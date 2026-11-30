@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Takes every php-src test that passes on real PHP and on Phera into
-# tests/upstream/, and rewrites tests/upstream/README.md with the result.
+# Adds every php-src test that passes on real PHP and on Phera to
+# tests/phpt/selected.txt, and rewrites tests/upstream/README.md with the
+# result.
 #
-#   tests/phpt/sweep.sh <php-src checkout> [git ref]
+#   tests/phpt/sweep.sh
 #
-# The checkout is only read (`git archive`). The ref defaults to the PHP
-# version Phera is compared with. Set SWEEP_DIRS to try other directories and
-# PHERA_PHP to name the real PHP binary.
+# The tests are those of the php-src commit tests/phpt/fetch-upstream.sh
+# names; set PHP_SRC to a checkout that has it to stay off the network. Set
+# SWEEP_DIRS to try fewer of that script's directories and PHERA_PHP to name
+# the real PHP binary.
 #
 # A test is taken only if real PHP passes it under our runner, so tests that
 # need a section the runner lacks, or an extension that is not loaded, stay
@@ -15,22 +17,19 @@
 # regression for `make phpt` to report, not something to drop here.
 set -euo pipefail
 
-source_checkout=${1:?usage: tests/phpt/sweep.sh <php-src checkout> [git ref]}
-ref=${2:-origin/PHP-8.5.12}
 directories=${SWEEP_DIRS:-Zend/tests tests ext/standard/tests ext/json/tests ext/pcre/tests ext/ctype/tests}
 php=${PHERA_PHP:-php}
-# A support file larger than this (a browscap.ini, a font) is not copied.
-largest_support_file=256k
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+fetch=$root/tests/phpt/fetch-upstream.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/phera-sweep.XXXXXX")
 tree=$work/tree
-mkdir -p "$tree/upstream" "$tree/phpt" "$tree/fixtures"
+mkdir -p "$tree/phpt" "$tree/fixtures"
 
-echo "exporting $ref from $source_checkout into $work"
+echo "exporting the php-src tests into $work"
+"$fetch" --tree "$tree/upstream"
 # shellcheck disable=SC2086  # the directories are separate arguments
-git -C "$source_checkout" archive "$ref" $directories LICENSE | tar -x -C "$tree/upstream"
-(cd "$tree/upstream" && find . -name '*.phpt' | sed 's#^\./##' | LC_ALL=C sort) |
+(cd "$tree/upstream" && find $directories -name '*.phpt' | LC_ALL=C sort) |
   awk -F '\t' 'FILENAME == ARGV[1] { omit[$1]; next } !($0 in omit)' \
     "$root/tests/phpt/out-of-scope.txt" - >"$tree/phpt/selected.txt"
 
@@ -75,18 +74,7 @@ run_all php "$php" -n -d fatal_error_backtraces=0 -d display_errors=1
 run_all phera "$work/capped.sh" "$root/target/release/phera" -d fatal_error_backtraces=0
 LC_ALL=C comm -12 "$work/php.pass" "$work/phera.pass" >"$work/both.pass"
 
-# Copy the tests, and every small file that is not a test: tests include
-# them from their own directory, from a subdirectory or from a sibling, so
-# picking by test does not work. There are a few hundred, half a megabyte.
 upstream=$root/tests/upstream
-while read -r test; do
-  mkdir -p "$upstream/$(dirname "$test")"
-  cp "$tree/upstream/$test" "$upstream/$test"
-done <"$work/both.pass"
-(cd "$tree/upstream" && find . -type f ! -name '*.phpt' -size "-$largest_support_file") | while read -r file; do
-  mkdir -p "$upstream/$(dirname "$file")"
-  cp "$tree/upstream/$file" "$upstream/$file"
-done
 
 # The selection: what was selected before, plus what passes now.
 selection=$root/tests/phpt/selected.txt
@@ -97,20 +85,21 @@ selection=$root/tests/phpt/selected.txt
   { grep -v -e '^#' -e '^$' "$selection" || true; cat "$work/both.pass"; } | LC_ALL=C sort -u
 } >"$work/selected.txt"
 mv "$work/selected.txt" "$selection"
+"$fetch"
 
 # CI runs the debug build, which is many times slower than the release build
 # used above. A newly taken test that fails or times out there (heavy hashing,
 # long loops) is taken out again; a test that was selected before stays, so
 # that its failure is seen.
 cargo test -q -p phera-cli --test phpt >"$work/debug.log" 2>&1 || true
-grep '^FAIL ' "$work/debug.log" | awk '{print $2}' | sed 's#^upstream/##' | LC_ALL=C sort >"$work/debug.fail"
+{ grep '^FAIL ' "$work/debug.log" || true; } | awk '{print $2}' | sed 's#^upstream/##' | LC_ALL=C sort >"$work/debug.fail"
 LC_ALL=C comm -12 "$work/debug.fail" "$work/both.pass" | LC_ALL=C comm -23 - "$work/selected.before" >"$work/too-slow"
 while read -r test; do
   echo "taken out again (fails on the debug build): $test"
-  rm -f "$upstream/$test"
 done <"$work/too-slow"
 grep -v -x -F -f "$work/too-slow" "$selection" >"$work/selected.txt" || true
 mv "$work/selected.txt" "$selection"
+"$fetch"
 LC_ALL=C comm -23 "$work/both.pass" "$work/too-slow" >"$work/both.kept"
 mv "$work/both.kept" "$work/both.pass"
 
@@ -126,12 +115,18 @@ for directory in $directories; do
   LC_ALL=C sort "$work/results.tsv" >"$results"
 done
 {
-  echo "# Tests copied from php-src"
+  echo "# Tests from php-src"
   echo
-  echo "These files come from the PHP source tree ($ref) and are covered by the"
-  echo "PHP License in \`LICENSE\`. \`tests/phpt/selected.txt\` lists the ones"
-  echo "\`make phpt\` runs. Do not edit them; \`tests/phpt/sweep.sh\` copies them"
-  echo "again and adds every test that newly passes."
+  echo "\`tests/phpt/fetch-upstream.sh\` puts the php-src tests that \`make phpt\`"
+  echo "runs here: those \`tests/phpt/selected.txt\` lists and the files they"
+  echo "include, from the php-src commit that script names. They are covered by"
+  echo "the PHP License in \`LICENSE\` and are not kept in this repository."
+  echo
+  echo "The tests git does track here are ours, and the fetch never replaces"
+  echo "them: tests changed for Phera (an \`--XFAIL--\` section, Unix line"
+  echo "endings) and tests taken from another PHP version. \`git add -f\` adds"
+  echo "another. \`tests/phpt/sweep.sh\` adds every test that newly passes to the"
+  echo "selection."
   echo
   echo "The last sweep of each directory: real PHP and Phera on every test in it."
   echo "\"Usable\" is what real PHP passes under our runner; the rest needs a"

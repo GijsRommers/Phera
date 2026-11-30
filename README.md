@@ -841,8 +841,10 @@ check, which compares every built-in function with real PHP 8.5.
 ## 🧪 Testing
 
 Phera runs the tests of PHP's own `.phpt` suite that it passes: those listed in
-[`tests/phpt/selected.txt`](tests/phpt/selected.txt), copied from php-src into
-`tests/upstream/`. [`tests/phpt/sweep.sh`](tests/phpt/sweep.sh) runs whole
+[`tests/phpt/selected.txt`](tests/phpt/selected.txt). They are not kept in this
+repository: `make upstream` fetches them from php-src into `tests/upstream/`,
+and `make test` and `make phpt` do that first.
+[`tests/phpt/sweep.sh`](tests/phpt/sweep.sh) runs whole
 directories of php-src with real PHP and with Phera and adds every test that
 passes on both; [`tests/upstream/README.md`](tests/upstream/README.md) shows how
 far that is. `tests/fixtures/` holds Phera's own `.phpt` test programs.

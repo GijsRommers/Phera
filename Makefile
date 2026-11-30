@@ -2,7 +2,7 @@ CARGO ?= cargo
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build release check test fmt fmt-check lint ci ci-prerequisites ci-build safe-rust run clean phpt phpt-sweep phpt-lexer
+.PHONY: help build release check test fmt fmt-check lint ci ci-prerequisites ci-build safe-rust run clean upstream phpt phpt-sweep phpt-lexer
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -17,7 +17,7 @@ release:
 check: 
 	$(CARGO) check --workspace --all-targets
 
-test: 
+test: upstream
 	$(CARGO) test --workspace --no-fail-fast
 
 fmt: 
@@ -48,13 +48,19 @@ run:
 clean: 
 	$(CARGO) clean
 
-phpt:
+# The php-src tests are not in the repository: this fetches the ones
+# tests/phpt/selected.txt names into tests/upstream/, from the checkout
+# PHP_SRC names or from GitHub. Does nothing when they are already there.
+upstream:
+	PHP_SRC=$(PHP_SRC) tests/phpt/fetch-upstream.sh
+
+phpt: upstream
 	$(CARGO) test -p phera-cli --test phpt -- $(FILTER)
 
-# Set PHP_SRC to a php-src checkout: adds every test of it that passes on real
-# PHP and on Phera to tests/upstream/ (see tests/phpt/sweep.sh).
+# Adds every php-src test that passes on real PHP and on Phera to
+# tests/phpt/selected.txt (see tests/phpt/sweep.sh).
 phpt-sweep:
-	tests/phpt/sweep.sh $(PHP_SRC)
+	PHP_SRC=$(PHP_SRC) tests/phpt/sweep.sh
 
 # Set PHP_SRC to a php-src checkout to compare against all of its tests.
 phpt-lexer:
