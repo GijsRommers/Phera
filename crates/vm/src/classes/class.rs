@@ -26,6 +26,9 @@ pub(crate) struct Class {
     pub(crate) name_value: Value,
     /// Complete lowercase ancestry is built at linking and stays immutable.
     pub(crate) ancestors: HashSet<String>,
+    /// Dense transitive parent and interface `ClassIndex`es built once at
+    /// linking for single-cache-line `derives_from` checks without pointer chasing.
+    pub(crate) ancestor_indices: Box<[super::ClassIndex]>,
     pub(crate) parent: Option<Rc<Class>>,
     pub(crate) interfaces: Vec<Rc<Class>>,
     pub(crate) traits: Vec<String>,
@@ -369,6 +372,25 @@ pub(crate) fn ancestor_names(
     names
 }
 
+/// Dense transitive ancestor and interface indices built once at linking.
+pub(crate) fn ancestor_indices(
+    parent: &Option<Rc<Class>>,
+    interfaces: &[Rc<Class>],
+) -> Box<[super::ClassIndex]> {
+    let mut indices: Vec<super::ClassIndex> = Vec::new();
+    for class in parent.iter().chain(interfaces) {
+        if !indices.contains(&class.index) {
+            indices.push(class.index);
+        }
+        for &anc in &class.ancestor_indices {
+            if !indices.contains(&anc) {
+                indices.push(anc);
+            }
+        }
+    }
+    indices.into_boxed_slice()
+}
+
 impl Class {
     pub(crate) fn matches_declaration(&self, name: &str) -> bool {
         self.is_a(name)
@@ -415,13 +437,6 @@ pub(crate) fn widen_property_value(value: Value, ty: Option<&phera_bytecode::Typ
         .unwrap_or(value)
 }
 
-/// How many classes the ancestry walk keeps waiting at once, and how many
-/// it visits in all (an interface reached along two paths is visited
-/// twice). Real hierarchies stay far below both; a larger one answers
-/// `None`, for the caller's general path.
-const WALK_DEPTH: usize = 32;
-const WALK_VISITS: usize = 256;
-
 impl Class {
     /// What this class's property accesses may involve.
     #[inline]
@@ -452,53 +467,17 @@ impl Class {
             .get_or_init(|| super::property_table::StaticPropTable::build(self))
     }
 
+    /// Whether this class is `target`, extends it or implements it, via its
+    /// precomputed flat `ClassIndex` slice (zero pointer chasing, exact at any depth).
+    #[inline(always)]
+    pub(crate) fn derives_from_index(&self, target: super::ClassIndex) -> bool {
+        self.index == target || self.ancestor_indices.contains(&target)
+    }
+
     /// Whether this class is `target`, extends it or implements it: the same
     /// ancestry as `Class::ancestors`, its parent and interfaces and theirs.
-    /// `None` when the walk outgrows its stack or its visits.
+    #[inline(always)]
     pub(crate) fn derives_from(&self, target: &Class) -> Option<bool> {
-        if std::ptr::eq(self, target) {
-            return Some(true);
-        }
-        if self.parent.is_none() && self.interfaces.is_empty() {
-            return Some(false);
-        }
-        if let Some(parent) = &self.parent
-            && std::ptr::eq(&**parent, target)
-        {
-            return Some(true);
-        }
-        if self
-            .interfaces
-            .iter()
-            .any(|interface| std::ptr::eq(&**interface, target))
-        {
-            return Some(true);
-        }
-        let mut waiting: [Option<&Class>; WALK_DEPTH] = [None; WALK_DEPTH];
-        let mut count: usize = 0;
-        for ancestor in self.parent.iter().chain(&self.interfaces) {
-            for grand in ancestor.parent.iter().chain(&ancestor.interfaces) {
-                *waiting.get_mut(count)? = Some(&**grand);
-                count += 1;
-            }
-        }
-        if count == 0 {
-            return Some(false);
-        }
-        for _ in 0..WALK_VISITS {
-            let Some(last) = count.checked_sub(1) else {
-                return Some(false);
-            };
-            count = last;
-            let class = waiting.get(last).copied().flatten()?;
-            if std::ptr::eq(class, target) {
-                return Some(true);
-            }
-            for ancestor in class.parent.iter().chain(&class.interfaces) {
-                *waiting.get_mut(count)? = Some(&**ancestor);
-                count += 1;
-            }
-        }
-        None
+        Some(self.derives_from_index(target.index))
     }
 }

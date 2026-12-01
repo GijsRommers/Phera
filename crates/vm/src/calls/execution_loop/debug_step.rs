@@ -48,6 +48,7 @@ impl Vm {
             globals: &self.globals,
             constant_epoch,
             property_references: &self.property_references,
+            finally_stack: &mut self.finally_stack,
             prop_cache_fn: crate::code_table::FunctionIndex(u32::MAX),
             prop_cache_sites: &[],
             method_cache_fn: crate::code_table::FunctionIndex(u32::MAX),

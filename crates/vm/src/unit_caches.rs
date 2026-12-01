@@ -44,6 +44,10 @@ pub(crate) struct UnitCache {
     /// Keyed by immutable unit TypeId and made at first unit use; spelling cannot
     /// change, so scope classification needs no invalidation. Relative types resolve per call.
     pub(crate) type_scopes: Arc<[crate::types::DeclarationScope]>,
+    /// Flat per-TypeId resolved single-class `ClassIndex` cache (`0` = unresolved,
+    /// `u32::MAX` = not a single absolute class, `n` = `ClassIndex(n - 1)`).
+    /// Lazily allocated on the first class-type check in this unit.
+    pub(crate) resolved_type_classes: OnceCell<Box<[Cell<u32>]>>,
     /// What each method site (`CallMethod`) of the file found the last time
     /// it ran: one flat array for the whole file, one fixed entry per site,
     /// made when the first of the file's sites runs, so a file whose sites
@@ -279,6 +283,33 @@ pub(crate) enum SiteOutcome {
         required: u8,
         flags: u8,
     },
+    /// A plain PHP 0-arg property getter (`return $this->prop;`) verified for
+    /// this receiver class and declaring scope: reads `slot` directly with
+    /// zero frame push/pop or `$this` refcount traffic.
+    PropGetter {
+        function: crate::code_table::FunctionIndex,
+        slot: u16,
+        return_mask: phera_bytecode::TypeMask,
+        parameters: u8,
+        flags: u8,
+    },
+    /// A plain PHP 1-arg identity leaf (`return $x;`) evaluated in-place with
+    /// zero frame push/pop or `$this` refcount traffic.
+    LeafParam {
+        function: crate::code_table::FunctionIndex,
+        param0_mask: phera_bytecode::TypeMask,
+        return_mask: phera_bytecode::TypeMask,
+        parameters: u8,
+        flags: u8,
+    },
+    /// A plain PHP 0-arg integer literal leaf (`return 42;`) evaluated in-place.
+    LeafInt {
+        function: crate::code_table::FunctionIndex,
+        value: i32,
+        return_mask: phera_bytecode::TypeMask,
+        parameters: u8,
+        flags: u8,
+    },
     /// A method written in PHP the site's scope may call: entered from the
     /// site (general shape or > 255 parameters).
     Enter(crate::code_table::FunctionIndex),
@@ -308,6 +339,8 @@ impl SiteOutcome {
     pub(crate) const PLAIN_UNTYPED: u8 = 1 << 0;
     pub(crate) const PLAIN_VALUES_ONLY: u8 = 1 << 1;
     pub(crate) const PLAIN_FAST_RETURN: u8 = 1 << 2;
+    pub(crate) const LEAF_UNTYPED_RETURN: u8 = 1 << 3;
+    pub(crate) const LEAF_UNTYPED_PARAM0: u8 = 1 << 4;
 }
 
 impl SiteRecord {
@@ -508,6 +541,7 @@ impl UnitCache {
                     .map(crate::types::DeclarationScope::of)
                     .collect(),
             },
+            resolved_type_classes: OnceCell::new(),
             records: Records::new(),
             record_starts: {
                 let mut next = unit.main.method_sites.len() as u32;
@@ -583,6 +617,7 @@ impl UnitCache {
         }
         self.records.take();
         self.prop_sites.take();
+        self.resolved_type_classes.take();
         self.global_constants.take();
         self.global_bindings.take();
         let closures = self.closure_signatures.get_mut();
@@ -605,6 +640,7 @@ impl UnitCache {
             constants: self.constants.clone(),
             class_names: self.class_names.clone(),
             type_scopes: self.type_scopes.clone(),
+            resolved_type_classes: OnceCell::new(),
             records: Records::new(),
             record_starts: self.record_starts.clone(),
             prop_sites: OnceCell::new(),

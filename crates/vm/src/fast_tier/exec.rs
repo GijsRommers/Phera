@@ -2681,6 +2681,9 @@ pub(crate) fn run_fast(
                     } else {
                         break 'frame_loop;
                     }
+                    if op.c != 0 && loc != src {
+                        t[src] = TAG_UNINIT;
+                    }
                     ip += 1;
                 }
                 Op::SubAssign => {
@@ -2705,6 +2708,9 @@ pub(crate) fn run_fast(
                     } else {
                         break 'frame_loop;
                     }
+                    if op.c != 0 && loc != src {
+                        t[src] = TAG_UNINIT;
+                    }
                     ip += 1;
                 }
                 Op::MulAssign => {
@@ -2728,6 +2734,9 @@ pub(crate) fn run_fast(
                         v[loc] = db;
                     } else {
                         break 'frame_loop;
+                    }
+                    if op.c != 0 && loc != src {
+                        t[src] = TAG_UNINIT;
                     }
                     ip += 1;
                 }
@@ -3834,68 +3843,201 @@ pub(crate) fn run_fast(
                     let callee_idx = FunctionIndex(op.imm as u32);
                     let by_copy = (op.c & 0x80) != 0;
                     let count = (op.c & 0x7f) as usize;
-                    // Inline 0-arg and 1-arg scalar fast path (avoids out-of-line
-                    // `call_fast_setup` and 16-element slice copy on hot leaf calls).
-                    if count <= 1
-                        && fast_stack.frames.len() < max_fast_frames
+                    if fast_stack.frames.len() < max_fast_frames
                         && let Some(FastEntry::Compiled(callee)) =
                             fast_table.get(callee_idx.index())
-                        && callee.is_plain
-                        && callee.takes_values_only
-                        && callee.typed_params == 0
-                        && !callee.is_empty_return_null
-                        && count == callee.param_count as usize
                     {
-                        let arg_r = op.b as usize;
-                        if count == 0 || (t[arg_r] != TAG_UNINIT && t[arg_r] != TAG_HEAP) {
-                            let (at, ab) = if count == 1 {
-                                let at = t[arg_r];
-                                let ab = v[arg_r];
-                                if !by_copy {
-                                    t[arg_r] = TAG_UNINIT;
+                        // Zero-frame evaluation for pure straight-line scalar leaf
+                        // callees (`return $x`, `return 42`, `return $a + $b`, etc.).
+                        if let Some(leaf) = callee.leaf_body
+                            && count == callee.param_count as usize
+                            && t[op.a as usize] != TAG_HEAP
+                        {
+                            let arg_r = op.b as usize;
+                            let args_ok = match count {
+                                0 => true,
+                                1 => {
+                                    let t0 = t[arg_r];
+                                    t0 != TAG_UNINIT
+                                        && t0 != TAG_HEAP
+                                        && ((callee.typed_params & 1) == 0
+                                            || tag_type_mask(t0, v[arg_r], heap, unit_consts)
+                                                .is_some_and(|m| {
+                                                    callee.param_masks[0].intersects(m)
+                                                }))
                                 }
-                                (at, ab)
-                            } else {
-                                (TAG_UNINIT, 0)
+                                2 => {
+                                    let (t0, t1) = (t[arg_r], t[arg_r + 1]);
+                                    t0 != TAG_UNINIT
+                                        && t0 != TAG_HEAP
+                                        && t1 != TAG_UNINIT
+                                        && t1 != TAG_HEAP
+                                        && ((callee.typed_params & 1) == 0
+                                            || tag_type_mask(t0, v[arg_r], heap, unit_consts)
+                                                .is_some_and(|m| {
+                                                    callee.param_masks[0].intersects(m)
+                                                }))
+                                        && ((callee.typed_params & 2) == 0
+                                            || tag_type_mask(t1, v[arg_r + 1], heap, unit_consts)
+                                                .is_some_and(|m| {
+                                                    callee.param_masks[1].intersects(m)
+                                                }))
+                                }
+                                _ => false,
                             };
-                            let new_base = base + cur_reg_count as usize;
-                            fast_stack.frames.push(FastFrame {
-                                function: cur_fn_idx,
-                                base: base as u32,
-                                reg_count: cur_reg_count,
-                                has_heap: cur_has_heap,
-                                return_dst: op.a,
-                                return_fast_ip: (ip + 1) as u16,
-                                return_bc_ip: cur_fn.bc_ip[ip] + 1,
-                            });
-                            fast_stack.ensure_window(new_base);
-                            if count == 1 {
-                                fast_stack.tags[new_base] = at;
-                                fast_stack.bits[new_base] = ab;
+                            if args_ok {
+                                let res: Option<(u8, u64)> = match leaf {
+                                    crate::fast_tier::LeafBody::ReturnParam { param } => {
+                                        let p = arg_r + param as usize;
+                                        Some((t[p], v[p]))
+                                    }
+                                    crate::fast_tier::LeafBody::ReturnInt(val) => {
+                                        Some((TAG_INT, i64::from(val) as u64))
+                                    }
+                                    crate::fast_tier::LeafBody::ReturnNull => Some((TAG_NULL, 0)),
+                                    crate::fast_tier::LeafBody::BinParamParam {
+                                        kind,
+                                        lhs,
+                                        rhs,
+                                    } => {
+                                        let (l, r) = (arg_r + lhs as usize, arg_r + rhs as usize);
+                                        if t[l] == TAG_INT && t[r] == TAG_INT {
+                                            let (a, b) = (v[l] as i64, v[r] as i64);
+                                            match kind {
+                                                0 => a.checked_add(b).map(|x| (TAG_INT, x as u64)),
+                                                1 => a.checked_sub(b).map(|x| (TAG_INT, x as u64)),
+                                                2 => a.checked_mul(b).map(|x| (TAG_INT, x as u64)),
+                                                _ => None,
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    crate::fast_tier::LeafBody::BinParamImm { kind, lhs, imm } => {
+                                        let l = arg_r + lhs as usize;
+                                        if t[l] == TAG_INT {
+                                            let (a, b) = (v[l] as i64, i64::from(imm));
+                                            match kind {
+                                                0 => a.checked_add(b).map(|x| (TAG_INT, x as u64)),
+                                                1 => a.checked_sub(b).map(|x| (TAG_INT, x as u64)),
+                                                2 => a.checked_mul(b).map(|x| (TAG_INT, x as u64)),
+                                                _ => None,
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                };
+                                if let Some((rt, rb)) = res
+                                    && callee.return_mask.is_none_or(|mask| {
+                                        return_mask_fits(mask, rt, rb, heap, unit_consts)
+                                    })
+                                {
+                                    if !by_copy {
+                                        if count >= 1 {
+                                            t[arg_r] = TAG_UNINIT;
+                                        }
+                                        if count == 2 {
+                                            t[arg_r + 1] = TAG_UNINIT;
+                                        }
+                                    }
+                                    let dst = op.a as usize;
+                                    t[dst] = rt;
+                                    v[dst] = rb;
+                                    ip += 1;
+                                    work += 1;
+                                    if work >= YIELD_AFTER_STEPS {
+                                        work = 0;
+                                        yield_now = true;
+                                        break 'frame_loop;
+                                    }
+                                    continue;
+                                }
                             }
-                            let regs_n = callee.reg_count as usize;
-                            if regs_n > count {
-                                fast_stack.tags[new_base + count..new_base + regs_n]
-                                    .fill(TAG_UNINIT);
+                        }
+
+                        // Inline 0-arg, 1-arg, and 2-arg untyped scalar fast path.
+                        if count <= 2
+                            && callee.is_plain
+                            && callee.takes_values_only
+                            && callee.typed_params == 0
+                            && !callee.is_empty_return_null
+                            && count == callee.param_count as usize
+                        {
+                            let arg_r = op.b as usize;
+                            let scalars_ok = match count {
+                                0 => true,
+                                1 => t[arg_r] != TAG_UNINIT && t[arg_r] != TAG_HEAP,
+                                2 => {
+                                    t[arg_r] != TAG_UNINIT
+                                        && t[arg_r] != TAG_HEAP
+                                        && t[arg_r + 1] != TAG_UNINIT
+                                        && t[arg_r + 1] != TAG_HEAP
+                                }
+                                _ => false,
+                            };
+                            if scalars_ok {
+                                let (t0, b0) = if count >= 1 {
+                                    let pair = (t[arg_r], v[arg_r]);
+                                    if !by_copy {
+                                        t[arg_r] = TAG_UNINIT;
+                                    }
+                                    pair
+                                } else {
+                                    (TAG_UNINIT, 0)
+                                };
+                                let (t1, b1) = if count == 2 {
+                                    let pair = (t[arg_r + 1], v[arg_r + 1]);
+                                    if !by_copy {
+                                        t[arg_r + 1] = TAG_UNINIT;
+                                    }
+                                    pair
+                                } else {
+                                    (TAG_UNINIT, 0)
+                                };
+                                let new_base = base + cur_reg_count as usize;
+                                fast_stack.frames.push(FastFrame {
+                                    function: cur_fn_idx,
+                                    base: base as u32,
+                                    reg_count: cur_reg_count,
+                                    has_heap: cur_has_heap,
+                                    return_dst: op.a,
+                                    return_fast_ip: (ip + 1) as u16,
+                                    return_bc_ip: cur_fn.bc_ip[ip] + 1,
+                                });
+                                fast_stack.ensure_window(new_base);
+                                if count >= 1 {
+                                    fast_stack.tags[new_base] = t0;
+                                    fast_stack.bits[new_base] = b0;
+                                }
+                                if count == 2 {
+                                    fast_stack.tags[new_base + 1] = t1;
+                                    fast_stack.bits[new_base + 1] = b1;
+                                }
+                                let regs_n = callee.reg_count as usize;
+                                if regs_n > count {
+                                    fast_stack.tags[new_base + count..new_base + regs_n]
+                                        .fill(TAG_UNINIT);
+                                }
+                                if callee_idx != cur_fn_idx {
+                                    cur_fn_idx = callee_idx;
+                                    cur_fn = callee.as_ref();
+                                    cur_ops = &callee.ops[..];
+                                    cur_f64 = &callee.f64_consts[..];
+                                    cur_local_count = callee.local_count;
+                                    cur_reg_count = callee.reg_count;
+                                }
+                                cur_has_heap = false;
+                                base = new_base;
+                                ip = 0;
+                                work += 1;
+                                if work >= YIELD_AFTER_STEPS {
+                                    work = 0;
+                                    yield_now = true;
+                                    break 'frame_loop;
+                                }
+                                continue 'frame_loop;
                             }
-                            if callee_idx != cur_fn_idx {
-                                cur_fn_idx = callee_idx;
-                                cur_fn = callee.as_ref();
-                                cur_ops = &callee.ops[..];
-                                cur_f64 = &callee.f64_consts[..];
-                                cur_local_count = callee.local_count;
-                                cur_reg_count = callee.reg_count;
-                            }
-                            cur_has_heap = false;
-                            base = new_base;
-                            ip = 0;
-                            work += 1;
-                            if work >= YIELD_AFTER_STEPS {
-                                work = 0;
-                                yield_now = true;
-                                break 'frame_loop;
-                            }
-                            continue 'frame_loop;
                         }
                     }
                     match call_fast_setup(

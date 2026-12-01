@@ -610,13 +610,16 @@ fn lower_body(
                 bc_ip.push(i as u32);
             }
             I::AssignOp { op, local, src } | I::AssignOpTake { op, local, src } => {
+                let take = u8::from(matches!(inst, I::AssignOpTake { .. }));
                 let fast = match op {
-                    BinaryOp::Add => FastOp::new(Op::AddAssign, local.0 as u8, src.0 as u8, 0, 0),
+                    BinaryOp::Add => {
+                        FastOp::new(Op::AddAssign, local.0 as u8, src.0 as u8, take, 0)
+                    }
                     BinaryOp::Subtract => {
-                        FastOp::new(Op::SubAssign, local.0 as u8, src.0 as u8, 0, 0)
+                        FastOp::new(Op::SubAssign, local.0 as u8, src.0 as u8, take, 0)
                     }
                     BinaryOp::Multiply => {
-                        FastOp::new(Op::MulAssign, local.0 as u8, src.0 as u8, 0, 0)
+                        FastOp::new(Op::MulAssign, local.0 as u8, src.0 as u8, take, 0)
                     }
                     BinaryOp::Concat if local != src => {
                         FastOp::new(Op::StrAppend, local.0 as u8, src.0 as u8, 0, 0)
@@ -625,7 +628,7 @@ fn lower_body(
                 };
                 ops.push(fast);
                 bc_ip.push(i as u32);
-                if matches!(inst, I::AssignOpTake { .. }) && fast.op != Op::Deopt {
+                if take != 0 && fast.op == Op::StrAppend {
                     ops.push(FastOp::new(Op::Clear, src.0 as u8, 0, 0, 0));
                     bc_ip.push(i as u32);
                 }
@@ -1028,6 +1031,14 @@ fn lower_body(
     // alongside a clean scalar loop) never bounce in and out of Tier 2.
     prune_deopt_entries(&ops, &mut bc_to_fast);
 
+    let leaf_body = detect_leaf_body(
+        &ops,
+        facts.parameters as u8,
+        facts.required as u8,
+        facts.shape == FunctionShape::Plain,
+        facts.takes_values_only(),
+    );
+
     Some((
         FastFunction {
             ops: ops.into_boxed_slice(),
@@ -1037,6 +1048,7 @@ fn lower_body(
             scalar_loops: scalar_loops.into_boxed_slice(),
             list_loops: list_loops.into_boxed_slice(),
             int_rec,
+            leaf_body,
             type_deopts: AtomicU8::new(0),
             reg_count: function.registers as u8,
             local_count,
@@ -1050,6 +1062,106 @@ fn lower_body(
         },
         direct_callees,
     ))
+}
+
+/// Detect pure straight-line scalar leaf functions (`return $x;`, `return 42;`,
+/// `return $a + $b;`, `return $x + 1;`) eligible for zero-frame evaluation in
+/// `Op::CallFast`.
+fn detect_leaf_body(
+    ops: &[FastOp],
+    param_count: u8,
+    required_count: u8,
+    is_plain: bool,
+    takes_values_only: bool,
+) -> Option<crate::fast_tier::LeafBody> {
+    use crate::fast_tier::LeafBody;
+    if !is_plain || !takes_values_only || required_count != param_count || param_count > 2 {
+        return None;
+    }
+    // Strip the trailing unreachable `Op::ReturnNull` appended to PHP functions.
+    let body = match ops {
+        [
+            head @ ..,
+            FastOp {
+                op: Op::ReturnNull, ..
+            },
+        ] if !head.is_empty() => head,
+        slice => slice,
+    };
+    match body {
+        [
+            FastOp {
+                op: Op::ReturnReg,
+                a,
+                ..
+            },
+        ] if *a < param_count => Some(LeafBody::ReturnParam { param: *a }),
+        [
+            FastOp {
+                op: Op::RetIntImm,
+                imm,
+                ..
+            },
+        ] => Some(LeafBody::ReturnInt(*imm)),
+        [
+            FastOp {
+                op: Op::ReturnNull, ..
+            },
+        ] => Some(LeafBody::ReturnNull),
+        [
+            FastOp {
+                op: bin_op,
+                a: dst,
+                b: lhs,
+                c: rhs,
+                ..
+            },
+            FastOp {
+                op: Op::ReturnReg,
+                a: ret,
+                ..
+            },
+        ] if *dst == *ret && *lhs < param_count && *rhs < param_count => {
+            let kind = match bin_op {
+                Op::AddNum => 0,
+                Op::SubNum => 1,
+                Op::MulNum => 2,
+                _ => return None,
+            };
+            Some(LeafBody::BinParamParam {
+                kind,
+                lhs: *lhs,
+                rhs: *rhs,
+            })
+        }
+        [
+            FastOp {
+                op: bin_op,
+                a: dst,
+                b: lhs,
+                imm,
+                ..
+            },
+            FastOp {
+                op: Op::ReturnReg,
+                a: ret,
+                ..
+            },
+        ] if *dst == *ret && *lhs < param_count => {
+            let kind = match bin_op {
+                Op::AddImm => 0,
+                Op::SubImm => 1,
+                Op::MulImm => 2,
+                _ => return None,
+            };
+            Some(LeafBody::BinParamImm {
+                kind,
+                lhs: *lhs,
+                imm: *imm,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Remove `bc_to_fast` entry points from which control can reach an `Op::Deopt`
@@ -1299,6 +1411,67 @@ fn peel_rotated_loop_entries(ops: &mut Vec<FastOp>, bc_ip: &mut Vec<u32>, bc_to_
                         _ => None,
                     };
                     fop.map(|op| FastOp::new(op, local, next.c, 0, next.imm))
+                }
+                // Top-tested `for` loop (`head: Branch*(when=false, local, exit=i+2);
+                // body...; IncLocalFast(local); Jump(head); exit:`): fuse the latch
+                // directly into `IncLoop*`/`DecLoop*` targeting `head + 1`, keeping
+                // `ops[head]` as the entry guard!
+                Op::Jump => {
+                    let head = next.imm as usize;
+                    let exit = i + 2;
+                    if head < i && head + 1 < 32_768 {
+                        let body_start = head + 1;
+                        let guard = ops[head];
+                        match guard.op {
+                            Op::BranchCmp
+                                if (guard.a & 0x10) == 0
+                                    && guard.b == local
+                                    && guard.imm as usize == exit =>
+                            {
+                                let cmp = guard.a & 0x0f;
+                                let fop = match (is_inc, cmp) {
+                                    (true, CMP_LT) => Some(Op::IncLoopLtReg),
+                                    (true, CMP_LE) => Some(Op::IncLoopLeReg),
+                                    (false, CMP_GE) => Some(Op::DecLoopGeReg),
+                                    (false, CMP_GT) => Some(Op::DecLoopGtReg),
+                                    _ => None,
+                                };
+                                fop.map(|op| FastOp::new(op, local, guard.c, 0, body_start as i32))
+                            }
+                            Op::BranchLtImm
+                            | Op::BranchLeImm
+                            | Op::BranchGeImm
+                            | Op::BranchGtImm
+                                if guard.a == local && (guard.c & 0x80) == 0 =>
+                            {
+                                let target =
+                                    (guard.b as usize) | (((guard.c & 0x7f) as usize) << 8);
+                                if target == exit {
+                                    let fop = match (is_inc, guard.op) {
+                                        (true, Op::BranchLtImm) => Some(Op::IncLoopLtImm),
+                                        (true, Op::BranchLeImm) => Some(Op::IncLoopLeImm),
+                                        (false, Op::BranchGeImm) => Some(Op::DecLoopGeImm),
+                                        (false, Op::BranchGtImm) => Some(Op::DecLoopGtImm),
+                                        _ => None,
+                                    };
+                                    fop.map(|op| {
+                                        FastOp::new(
+                                            op,
+                                            local,
+                                            (body_start & 0xff) as u8,
+                                            ((body_start >> 8) & 0xff) as u8,
+                                            guard.imm,
+                                        )
+                                    })
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
                 }
                 _ => None,
             };

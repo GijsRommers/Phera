@@ -93,13 +93,13 @@ impl Machine<'_> {
     pub(super) fn call_site_direct(
         &mut self,
         position: Position,
-        (body, site): (&phera_bytecode::Function, &MethodSite),
+        (site_arguments, site): (&[phera_bytecode::SiteArgument], &MethodSite),
         direct: (phera_extension_api::DirectMethod, &DirectMasks),
         destination: Reg,
     ) -> Step {
         let base = position.frame.base();
         let declined = Step::Done(position.ip);
-        let Some(sent) = body.site_arguments.get(site.argument_range()) else {
+        let Some(sent) = site_arguments.get(site.argument_range()) else {
             return declined;
         };
         let Some([Some(Value::Object(object))]) = self

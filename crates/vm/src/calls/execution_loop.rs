@@ -144,6 +144,9 @@ pub(super) struct Machine<'a> {
     /// avoiding a `RefCell::borrow()` on every `run_batch_loop` iteration.
     pub(super) property_references:
         &'a std::cell::RefCell<crate::reference_holders::ReferenceHolders>,
+    /// Active `finally` continuations for in-loop non-throwing `FinallyCall` /
+    /// `FinallyReturn` / `FinallyDiscard` without exiting to `Vm::execute`.
+    pub(super) finally_stack: &'a mut Vec<crate::finally::SavedFinally>,
     /// 1-entry inline property-site cache kept on `Machine` (zero extra live
     /// registers inside the inner scalar loop).
     pub(super) prop_cache_fn: FunctionIndex,
@@ -213,6 +216,7 @@ impl Vm {
                 globals: &self.globals,
                 constant_epoch,
                 property_references: &self.property_references,
+                finally_stack: &mut self.finally_stack,
                 prop_cache_fn: FunctionIndex(u32::MAX),
                 prop_cache_sites: &[],
                 method_cache_fn: FunctionIndex(u32::MAX),
@@ -585,6 +589,51 @@ impl<'a> Machine<'a> {
             Instruction::CheckType { local, ty } => self.check_type(position, local, ty),
             Instruction::New { class } => self.new_object::<GUARDED>(position, class),
             Instruction::InitDynamicCall { callee } => self.prepare_closure(position, callee),
+            Instruction::FinallyCall {
+                state,
+                target,
+                reason,
+            } => {
+                let target_ip = target.index();
+                if target_ip <= self.code.instructions(position.frame.function).len() {
+                    self.finally_stack.push(crate::finally::SavedFinally {
+                        frame_base: base,
+                        state,
+                        start: target_ip,
+                        continuation: crate::finally::Continuation::Resume {
+                            target: position.ip,
+                            reason,
+                        },
+                    });
+                    Step::Done(target_ip)
+                } else {
+                    Step::Slow
+                }
+            }
+            Instruction::FinallyReturn { state } => {
+                if let Some(last) = self.finally_stack.last()
+                    && last.frame_base == base
+                    && last.state == state
+                    && let crate::finally::Continuation::Resume { target, .. } = last.continuation
+                    && target <= self.code.instructions(position.frame.function).len()
+                {
+                    self.finally_stack.pop();
+                    Step::Done(target)
+                } else {
+                    Step::Slow
+                }
+            }
+            Instruction::FinallyDiscard { state } => {
+                if let Some(last) = self.finally_stack.last()
+                    && last.frame_base == base
+                    && last.state == state
+                {
+                    self.finally_stack.pop();
+                    Step::Done(position.ip)
+                } else {
+                    Step::Slow
+                }
+            }
             _ => Step::Slow,
         }
     }
@@ -736,7 +785,10 @@ impl<'a> Machine<'a> {
             | Instruction::StaticCall { .. }
             | Instruction::CheckType { .. }
             | Instruction::New { .. }
-            | Instruction::InitDynamicCall { .. } => {
+            | Instruction::InitDynamicCall { .. }
+            | Instruction::FinallyCall { .. }
+            | Instruction::FinallyReturn { .. }
+            | Instruction::FinallyDiscard { .. } => {
                 self.work = *work;
                 let step = self.cold_step::<GUARDED>(*instruction, position);
                 *work = self.work;
@@ -793,12 +845,12 @@ impl<'a> Machine<'a> {
             }
             Instruction::InitMethodCall { receiver, method } => {
                 self.work = *work;
-                let step = self.prepare_method(position, receiver, method);
+                let step = self.prepare_method::<GUARDED>(position, receiver, method);
                 *work = self.work;
                 step
             }
             Instruction::CallMethod { site, dst, .. } => {
-                self.call_method(position, site, dst, work)
+                self.call_method::<GUARDED>(position, site, dst, work)
             }
             Instruction::SendValue { src, .. } => self.send(position, src),
             // A temporary read once: moved into the callee's window. A

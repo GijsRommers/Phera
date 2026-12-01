@@ -56,6 +56,22 @@ impl FastCandidate {
     }
 }
 
+/// Compact leaf-body classification computed once at unit load time so direct,
+/// static, and monomorphic method calls can elide trivial frames cleanly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FunctionLeaf {
+    #[default]
+    None,
+    /// `[ReturnNull]`
+    ReturnNull,
+    /// `[LoadInt { dst, value }, Return { src }]` with `dst == src`
+    ReturnInt(i32),
+    /// `[Return { src }]` with `src < parameters`
+    ReturnParam(u8),
+    /// `[FetchProp { dst, path, mode: Read, is_this: true }, Return { src }]` with `dst == src`
+    ReturnThisProp(phera_bytecode::PathId),
+}
+
 /// What a call needs to know about the function it enters, read on every
 /// call, so it is kept small and next to nothing else.
 #[derive(Clone)]
@@ -89,6 +105,8 @@ pub(crate) struct FunctionFacts {
     /// Tier-2 eligibility computed once at unit load time so non-candidate
     /// routes and dirty loops inside mixed functions pay zero Tier-2 overhead.
     pub(crate) fast_candidate: FastCandidate,
+    /// Leaf-body shape computed once at unit load time.
+    pub(crate) leaf: FunctionLeaf,
     /// The class that declares this function as a method: a method frame's
     /// class scope.
     pub(crate) class: Option<crate::classes::ClassIndex>,
@@ -180,6 +198,40 @@ impl FunctionFacts {
         if signature.special == 0 && signature.parameters <= 64 {
             call_flags |= Self::CALL_VALUES_ONLY;
         }
+        let leaf = if signature.shape == FunctionShape::Plain {
+            use phera_bytecode::{FetchMode, Instruction as I};
+            // Every compiled PHP function ends with a trailing fallback `ReturnNull`;
+            // strip it when preceded by an unconditional return sequence.
+            let body = match instructions.as_ref() {
+                [head @ .., I::ReturnNull] if !head.is_empty() => head,
+                slice => slice,
+            };
+            match body {
+                [I::ReturnNull] => FunctionLeaf::ReturnNull,
+                [I::LoadInt { dst, value }, I::Return { src }] if dst == src => {
+                    FunctionLeaf::ReturnInt(*value)
+                }
+                [I::Return { src }]
+                    if src.index() < signature.parameters as usize
+                        && src.index() <= u8::MAX as usize =>
+                {
+                    FunctionLeaf::ReturnParam(src.0 as u8)
+                }
+                [
+                    I::FetchProp {
+                        dst,
+                        path,
+                        mode: FetchMode::Read,
+                        is_this: true,
+                        ..
+                    },
+                    I::Return { src },
+                ] if dst == src => FunctionLeaf::ReturnThisProp(*path),
+                _ => FunctionLeaf::None,
+            }
+        } else {
+            FunctionLeaf::None
+        };
         Self {
             instructions,
             unit,
@@ -196,6 +248,7 @@ impl FunctionFacts {
             shape: signature.shape,
             call_flags,
             fast_candidate: FastCandidate::None,
+            leaf,
             class: None,
         }
     }

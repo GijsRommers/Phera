@@ -596,6 +596,31 @@ impl Machine<'_> {
                     return Step::Done(position.ip);
                 }
             }
+            SlotRead::Float(float) => {
+                let dst_idx = base + dst.index();
+                if let Some(slot) = self.registers.slot_mut_at(dst_idx) {
+                    match slot {
+                        Some(Value::Float(target)) => {
+                            *target = float;
+                            return Step::Done(position.ip);
+                        }
+                        slot @ None => {
+                            *slot = Some(Value::Float(float));
+                            return Step::Done(position.ip);
+                        }
+                        slot => {
+                            if !GUARDED {
+                                *slot = Some(Value::Float(float));
+                                return Step::Done(position.ip);
+                            }
+                        }
+                    }
+                }
+                let slots = self.registers.tail_mut(base);
+                if store::<GUARDED, _>(slots, dst, Value::Float(float)) != ScalarStep::Fallback {
+                    return Step::Done(position.ip);
+                }
+            }
             SlotRead::Value(value) => {
                 if !GUARDED {
                     self.registers.put_fast(base + dst.index(), value);
@@ -666,9 +691,23 @@ impl Machine<'_> {
         let Some(Some(source_val)) = self.registers.slot_at(base + src.index()) else {
             return self.fill_and_assign_prop::<GUARDED>(position, path, src);
         };
+        let fill_missing = (cached.scope_flags & PropSite::PROP_FILLS_MISSING) != 0;
         if let Value::Int(integer) = *source_val {
-            if (cached.scope_flags & (PropSite::PROP_UNTYPED | PropSite::PROP_ALLOWS_INT)) != 0
-                && object.write_slot_int_fast(cached.slot as usize, integer)
+            if (cached.scope_flags & (PropSite::PROP_UNTYPED | PropSite::PROP_ALLOWS_INT)) != 0 {
+                if object.write_slot_int_fast(cached.slot as usize, integer, fill_missing) {
+                    return Step::Done(position.ip);
+                }
+            } else if cached.type_mask.intersects(TypeMask::FLOAT)
+                && object.write_slot_float_fast(cached.slot as usize, integer as f64, fill_missing)
+            {
+                return Step::Done(position.ip);
+            }
+            return self.fill_and_assign_prop::<GUARDED>(position, path, src);
+        }
+        if let Value::Float(float) = *source_val {
+            if ((cached.scope_flags & PropSite::PROP_UNTYPED) != 0
+                || cached.type_mask.intersects(TypeMask::FLOAT))
+                && object.write_slot_float_fast(cached.slot as usize, float, fill_missing)
             {
                 return Step::Done(position.ip);
             }

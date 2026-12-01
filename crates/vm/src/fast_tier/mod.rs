@@ -197,6 +197,22 @@ pub(crate) enum Op {
     Deopt,
 }
 
+/// Compact descriptor for a pure straight-line scalar leaf function that
+/// `Op::CallFast` can evaluate inline without pushing a `FastFrame`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LeafBody {
+    /// `[ReturnReg(param)]` (`param < param_count`).
+    ReturnParam { param: u8 },
+    /// `[RetIntImm(value)]`.
+    ReturnInt(i32),
+    /// `[ReturnNull]`.
+    ReturnNull,
+    /// `[AddNum|SubNum|MulNum(dst, p0, p1), ReturnReg(dst)]`.
+    BinParamParam { kind: u8, lhs: u8, rhs: u8 },
+    /// `[AddImm|SubImm|MulImm(dst, p0, imm), ReturnReg(dst)]`.
+    BinParamImm { kind: u8, lhs: u8, imm: i32 },
+}
+
 /// Lazily compiled Tier-2 representation of a single PHP function.
 pub(crate) struct FastFunction {
     pub(crate) ops: Box<[FastOp]>,
@@ -212,6 +228,8 @@ pub(crate) struct FastFunction {
     pub(crate) list_loops: Box<[list_loop::ListLoop]>,
     /// Optional pure-`i64` self-recursion kernel (`fibo_r`, `Ack`, etc.).
     pub(crate) int_rec: Option<int_rec::IntRecFunc>,
+    /// Optional pure straight-line scalar leaf body for zero-frame `Op::CallFast`.
+    pub(crate) leaf_body: Option<LeafBody>,
     /// Count of runtime type-deopts; after 2 strikes the function is disabled.
     pub(crate) type_deopts: AtomicU8,
     pub(crate) reg_count: u8,

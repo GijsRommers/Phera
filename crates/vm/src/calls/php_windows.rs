@@ -47,7 +47,7 @@ pub(crate) fn push_php_call(
     registers.grow_to(start + kind.prefix() + php_window(code, function));
     for (offset, value) in below.into_iter().enumerate() {
         if let Some(value) = value {
-            registers.put(start + offset, value);
+            registers.put_empty(start + offset, value);
         }
     }
     let call = PreparedCall::of_kind(PreparedCallee::Php(function), kind, start);
@@ -117,10 +117,10 @@ fn push_closure_call_inner(
     let Some(call) = stack.last_call() else {
         return false;
     };
-    let captures = call.base() + code.function(function).parameters.len();
+    let captures = call.base() + code.facts(function).parameters as usize;
     for (index, value) in state.captures.iter().enumerate() {
         if let Some(value) = value {
-            registers.put(captures + index, value.clone());
+            registers.put_empty(captures + index, crate::fast::duplicate(value));
         }
     }
     true

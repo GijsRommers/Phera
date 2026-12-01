@@ -14,26 +14,44 @@
 //! defaults that run code, a native constructor, a closure made from a
 //! callable) answers [`Step::Slow`] without having changed anything.
 
+use std::rc::Rc;
+
 use phera_bytecode::{ClassKind, Instruction, Reg, SymbolId, Visibility};
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
+use crate::calls::frame::Frame;
 use crate::calls::php_windows::{push_constructed, push_lexical_closure_call, push_php_call};
 use crate::calls::prepared_call::CallKind;
 use crate::classes::MethodBody;
 use crate::classes::class::ClassOrigin;
+use crate::closures::{ClosureOrigin, ClosureState};
+use crate::code_table::FunctionShape;
 
 impl Machine<'_> {
-    /// `New` of a class this file has linked, with literal defaults and no
-    /// constructor or a public one written in PHP.
+    /// `New` of a class this file has linked (including `self` and `static`),
+    /// with literal defaults and no constructor or a public one written in PHP.
     #[inline(always)]
     pub(super) fn new_object<const GUARDED: bool>(
         &mut self,
         position: Position,
         symbol: SymbolId,
     ) -> Step {
+        use phera_bytecode::name_keys::{key_self, key_static};
         let key = self.code.unit_symbol_key(position.frame.function, symbol);
-        let Some(class) = self.classes.by_key(key).cloned() else {
+        let class = if let Some(named) = self.classes.by_key(key) {
+            named.clone()
+        } else if key == key_static() {
+            let Some(called) = self.current_context().and_then(|ctx| ctx.called()) else {
+                return Step::Slow;
+            };
+            called
+        } else if key == key_self() {
+            let Some(scope) = self.caller_scope(position) else {
+                return Step::Slow;
+            };
+            scope.clone()
+        } else {
             return Step::Slow;
         };
         let Some(template) = class.property_template.as_ref() else {
@@ -102,20 +120,125 @@ impl Machine<'_> {
         Step::Done(position.ip)
     }
 
-    /// `InitDynamicCall` of a closure written in PHP: the closure object,
-    /// its bound `$this` and its captured values go into the window.
+    /// `InitDynamicCall` of a closure written in PHP: when immediately followed
+    /// by a 0-arg `Call` or 1-arg `Send* + Call`, enter the closure frame
+    /// directly without pushing/popping a `PreparedCall`. Otherwise prepare the
+    /// window with the closure object, bound `$this`, and captures.
     #[inline(always)]
     pub(super) fn prepare_closure(&mut self, position: Position, callee: Reg) -> Step {
-        let slot = position.frame.base() + callee.index();
-        let object = match self.registers.window(slot, 1) {
-            [Some(Value::Object(object))] => object.clone(),
-            _ => return Step::Slow,
+        let base = position.frame.base();
+        let slot = base + callee.index();
+        let Some(Some(Value::Object(object))) = self.registers.slot_at(slot) else {
+            return Step::Slow;
         };
+        let object = Rc::clone(object);
+        if let Some(step) = self.try_enter_lexical_closure(position, base, &object) {
+            return step;
+        }
         let parts = (&mut *self.stack, &mut *self.registers);
         if !push_lexical_closure_call(self.code, parts, &object) {
             return Step::Slow;
         }
         Step::Done(position.ip)
+    }
+
+    fn try_enter_lexical_closure(
+        &mut self,
+        position: Position,
+        base: usize,
+        object: &Rc<phera_value::Object>,
+    ) -> Option<Step> {
+        if self.stack.depth() >= self.frame_limit {
+            return None;
+        }
+        let instructions = self.code.instructions(position.frame.function);
+        let next0 = *instructions.get(position.ip)?;
+        let (arg_send, destination, after_ip) = match next0 {
+            Instruction::Call { dst, .. } => (None, dst, position.ip + 1),
+            Instruction::SendLocal { local: src }
+            | Instruction::SendValue { src, .. }
+            | Instruction::SendTake { src, .. } => {
+                let Instruction::Call { dst, .. } = *instructions.get(position.ip + 1)? else {
+                    return None;
+                };
+                let take = matches!(next0, Instruction::SendTake { .. });
+                (Some((src, take)), dst, position.ip + 2)
+            }
+            _ => return None,
+        };
+        let native = object.native.try_borrow().ok()?;
+        let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
+        if state.origin != ClosureOrigin::Lexical {
+            return None;
+        }
+        let function = state.callee.user_function()?;
+        let facts = self.code.facts(function);
+        if facts.shape != FunctionShape::Plain {
+            return None;
+        }
+        let sent = usize::from(arg_send.is_some());
+        if sent < facts.required as usize || sent > facts.parameters as usize {
+            return None;
+        }
+        let arg_value = if let Some((src, take)) = arg_send {
+            if !facts.takes_value(0) {
+                return None;
+            }
+            let src_idx = base + src.index();
+            let Some(Some(val)) = self.registers.slot_at(src_idx) else {
+                return None;
+            };
+            if val.is_reference() {
+                return None;
+            }
+            if facts.is_typed(0)
+                && !facts.parameter_masks[0].intersects(crate::types::own_type(val))
+            {
+                return None;
+            }
+            if take {
+                self.registers.take_defined(src_idx)?
+            } else {
+                crate::fast::duplicate(val)
+            }
+        } else {
+            Value::Null
+        };
+        let this = state
+            .context
+            .as_ref()
+            .and_then(|context| context.receiver.clone());
+        let start = self.registers.len();
+        let first = start + CallKind::Closure.prefix();
+        let window = (facts.registers.max(facts.parameters) as usize).max(1);
+        self.registers.grow_to(first + window);
+        self.registers
+            .put_empty(start, Value::Object(Rc::clone(object)));
+        if let Some(this) = this {
+            self.registers.put_empty(start + 1, Value::Object(this));
+        }
+        if arg_send.is_some() {
+            self.registers.put_empty(first, arg_value);
+        }
+        let captures_base = first + facts.parameters as usize;
+        for (index, value) in state.captures.iter().enumerate() {
+            if let Some(value) = value {
+                self.registers
+                    .put_empty(captures_base + index, crate::fast::duplicate(value));
+            }
+        }
+        drop(native);
+        self.publish(after_ip);
+        let mut frame = Frame::of_kind(function, CallKind::Closure, first, Some(destination))
+            .with_fast_return(facts.is_fast_return());
+        if sent < facts.parameters as usize {
+            frame = frame.with_passed(sent);
+        }
+        self.stack.push(frame);
+        if self.spend_work() {
+            return Some(Step::Yield);
+        }
+        Some(Step::Switched(Position { frame, ip: 0 }))
     }
 
     /// `FetchThis` and `ThisOrNull` in a frame that has `$this`. Without

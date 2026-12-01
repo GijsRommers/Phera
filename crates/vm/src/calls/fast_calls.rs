@@ -314,7 +314,28 @@ impl Machine<'_> {
                 .code
                 .function(frame.function)
                 .return_type
-                .is_some_and(|declared| self.class_type_matches(frame.function, declared, value))
+                .is_some_and(|declared| {
+                    let called = if kind == CallKind::Method {
+                        match self.registers.slot_at(frame.base() - 1) {
+                            Some(Some(Value::Object(this))) => this
+                                .class
+                                .as_any()
+                                .downcast_ref::<crate::classes::Class>()
+                                .map(|c| c.index),
+                            _ => self.stack.extras(depth - 1).called.or(facts.class),
+                        }
+                    } else {
+                        None
+                    };
+                    crate::class_types::fast_class_type_matches_in(
+                        self.code,
+                        self.classes,
+                        frame.function,
+                        declared,
+                        value,
+                        called,
+                    )
+                })
         {
             return Step::Slow;
         }

@@ -118,6 +118,8 @@ pub struct Object {
 pub enum SlotRead {
     /// Slot holds an integer (copied without touching refcounts).
     Int(i64),
+    /// Slot holds a float (copied without touching refcounts).
+    Float(f64),
     /// Slot holds another non-reference value (cloned inside the borrow).
     Value(Value),
     /// Declared slot exists in the object's layout, but is unset/uninitialized.
@@ -263,6 +265,7 @@ impl Object {
         };
         match properties.slot_entry(slot) {
             Some(Some(Value::Int(integer))) => SlotRead::Int(*integer),
+            Some(Some(Value::Float(float))) => SlotRead::Float(*float),
             Some(Some(Value::Reference(_))) => SlotRead::Slow,
             Some(Some(value)) => SlotRead::Value(value.clone()),
             Some(None) => SlotRead::Missing,
@@ -271,17 +274,44 @@ impl Object {
     }
 
     /// Overwrite declared slot `slot` with an `i64` when it already holds an `i64`
+    /// or is uninitialized and `fill_missing` allows direct initialization
     /// (zero drop glue, single borrow).
     #[inline(always)]
-    pub fn write_slot_int_fast(&self, slot: usize, value: i64) -> bool {
+    pub fn write_slot_int_fast(&self, slot: usize, value: i64, fill_missing: bool) -> bool {
         let Ok(mut properties) = self.properties.try_borrow_mut() else {
             return false;
         };
-        if let Some(Some(Value::Int(target))) = properties.slot_entry_mut(slot) {
-            *target = value;
-            true
-        } else {
-            false
+        match properties.slot_entry_mut(slot) {
+            Some(Some(Value::Int(target))) => {
+                *target = value;
+                true
+            }
+            Some(entry @ None) if fill_missing => {
+                *entry = Some(Value::Int(value));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Overwrite declared slot `slot` with an `f64` when it already holds an `f64`
+    /// or is uninitialized and `fill_missing` allows direct initialization
+    /// (zero drop glue, single borrow).
+    #[inline(always)]
+    pub fn write_slot_float_fast(&self, slot: usize, value: f64, fill_missing: bool) -> bool {
+        let Ok(mut properties) = self.properties.try_borrow_mut() else {
+            return false;
+        };
+        match properties.slot_entry_mut(slot) {
+            Some(Some(Value::Float(target))) => {
+                *target = value;
+                true
+            }
+            Some(entry @ None) if fill_missing => {
+                *entry = Some(Value::Float(value));
+                true
+            }
+            _ => false,
         }
     }
 

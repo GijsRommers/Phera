@@ -23,6 +23,10 @@ pub(crate) struct ClassIndex(u32);
 impl ClassIndex {
     pub(crate) const INVALID: Self = Self(u32::MAX);
 
+    pub(crate) const fn from_number(number: u32) -> Self {
+        Self(number)
+    }
+
     pub(crate) fn number(self) -> u32 {
         self.0
     }
