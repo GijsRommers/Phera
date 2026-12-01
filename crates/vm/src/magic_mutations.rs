@@ -117,6 +117,13 @@ impl Vm {
                     (Step::Index(index), _) => {
                         PathKey::Index(Some(self.write_index_key(&current, index)?))
                     }
+                    // `$object->list[] = $value` checks its container as an
+                    // indexed write does: `false` becomes an array with
+                    // PHP's deprecation, a scalar cannot be appended to.
+                    (Step::Append, _) => {
+                        self.check_write_container(&current)?;
+                        PathKey::Index(None)
+                    }
                     _ => self.magic_path_key(step).await?,
                 }
             };

@@ -542,12 +542,10 @@ impl Machine<'_> {
         mode: FetchMode,
         is_this: bool,
     ) -> Step {
-        if self.prop_cache_fn != position.frame.function {
-            let (body, cache, facts) = self.code.function_parts(position.frame.function);
-            self.prop_cache_sites = cache.prop_sites_slice(facts, body.paths.len());
-            self.prop_cache_fn = position.frame.function;
-        }
-        let Some(site_cell) = self.prop_cache_sites.get(path.index()) else {
+        let Some(site_cell) = self
+            .prop_sites_of(position.frame.function)
+            .get(path.index())
+        else {
             return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
         };
         let base = position.frame.base();
@@ -660,12 +658,10 @@ impl Machine<'_> {
         path: PathId,
         is_this: bool,
     ) -> Step {
-        if self.prop_cache_fn != position.frame.function {
-            let (body, cache, facts) = self.code.function_parts(position.frame.function);
-            self.prop_cache_sites = cache.prop_sites_slice(facts, body.paths.len());
-            self.prop_cache_fn = position.frame.function;
-        }
-        let Some(site_cell) = self.prop_cache_sites.get(path.index()) else {
+        let Some(site_cell) = self
+            .prop_sites_of(position.frame.function)
+            .get(path.index())
+        else {
             return self.fill_and_assign_prop::<GUARDED>(position, path, src);
         };
         let base = position.frame.base();
@@ -731,12 +727,10 @@ impl Machine<'_> {
         path: PathId,
         is_this: bool,
     ) -> Step {
-        if self.prop_cache_fn != position.frame.function {
-            let (body, cache, facts) = self.code.function_parts(position.frame.function);
-            self.prop_cache_sites = cache.prop_sites_slice(facts, body.paths.len());
-            self.prop_cache_fn = position.frame.function;
-        }
-        let Some(site_cell) = self.prop_cache_sites.get(path.index()) else {
+        let Some(site_cell) = self
+            .prop_sites_of(position.frame.function)
+            .get(path.index())
+        else {
             return self.fill_and_inc_dec_prop::<GUARDED>(position, mode, dst, path);
         };
         let base = position.frame.base();

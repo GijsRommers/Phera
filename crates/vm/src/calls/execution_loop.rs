@@ -147,15 +147,62 @@ pub(super) struct Machine<'a> {
     /// Active `finally` continuations for in-loop non-throwing `FinallyCall` /
     /// `FinallyReturn` / `FinallyDiscard` without exiting to `Vm::execute`.
     pub(super) finally_stack: &'a mut Vec<crate::finally::SavedFinally>,
-    /// 1-entry inline property-site cache kept on `Machine` (zero extra live
-    /// registers inside the inner scalar loop).
-    pub(super) prop_cache_fn: FunctionIndex,
-    pub(super) prop_cache_sites: &'a [Cell<PropSite>],
-    /// 1-entry inline method-site cache kept on `Machine`.
-    pub(super) method_cache_fn: FunctionIndex,
-    pub(super) method_cache_sites: &'a [MethodSite],
-    pub(super) method_cache_args: &'a [SiteArgument],
-    pub(super) method_cache_records: &'a [Cell<SiteRecord>],
+    /// The property sites of the function the last property op ran in, so
+    /// that the next op in the same function does not look them up. `None`
+    /// until a property op runs: a loop is entered for every slow
+    /// instruction (each step of a generator, for one), and an empty table
+    /// costs one store there.
+    pub(super) prop_sites: Option<(FunctionIndex, &'a [Cell<PropSite>])>,
+    /// What decides whether `echo` in Tier 2 may collect its output; `None`
+    /// under the debugger, which sees every write.
+    pub(super) echo: Option<crate::output::EchoGate<'a>>,
+    /// The method sites of the function the last method call ran in, kept
+    /// as [`Machine::prop_sites`] is.
+    pub(super) method_sites: Option<MethodSiteTables<'a>>,
+}
+
+/// A function's method call sites, their arguments and their records.
+#[derive(Clone, Copy)]
+pub(super) struct MethodSiteTables<'a> {
+    pub(super) function: FunctionIndex,
+    pub(super) sites: &'a [MethodSite],
+    pub(super) arguments: &'a [SiteArgument],
+    pub(super) records: &'a [Cell<SiteRecord>],
+}
+
+impl<'a> Machine<'a> {
+    /// The property sites of `function` (see [`Machine::prop_sites`]).
+    #[inline(always)]
+    pub(super) fn prop_sites_of(&mut self, function: FunctionIndex) -> &'a [Cell<PropSite>] {
+        match self.prop_sites {
+            Some((cached, sites)) if cached == function => sites,
+            _ => {
+                let (body, cache, facts) = self.code.function_parts(function);
+                let sites = cache.prop_sites_slice(facts, body.paths.len());
+                self.prop_sites = Some((function, sites));
+                sites
+            }
+        }
+    }
+
+    /// The method sites of `function` (see [`Machine::method_sites`]).
+    #[inline(always)]
+    pub(super) fn method_sites_of(&mut self, function: FunctionIndex) -> MethodSiteTables<'a> {
+        match self.method_sites {
+            Some(tables) if tables.function == function => tables,
+            _ => {
+                let (body, cache, facts) = self.code.function_parts(function);
+                let tables = MethodSiteTables {
+                    function,
+                    sites: &body.method_sites,
+                    arguments: &body.site_arguments,
+                    records: cache.site_records_slice(facts, body.method_sites.len()),
+                };
+                self.method_sites = Some(tables);
+                tables
+            }
+        }
+    }
 }
 
 /// Where the loop is: which function, its registers, its next instruction.
@@ -193,12 +240,6 @@ impl Vm {
     ) -> Result<BatchExit, NativeError> {
         loop {
             let constant_epoch = self.constants.epoch();
-            if self.fast_stack.is_some() {
-                let open = self.fast_echo_allowed();
-                if let Some(fast_stack) = self.fast_stack.as_deref_mut() {
-                    fast_stack.scratch.echo_open = open;
-                }
-            }
             let mut machine = Machine {
                 code: &self.code,
                 classes: &mut self.classes,
@@ -217,12 +258,12 @@ impl Vm {
                 constant_epoch,
                 property_references: &self.property_references,
                 finally_stack: &mut self.finally_stack,
-                prop_cache_fn: FunctionIndex(u32::MAX),
-                prop_cache_sites: &[],
-                method_cache_fn: FunctionIndex(u32::MAX),
-                method_cache_sites: &[],
-                method_cache_args: &[],
-                method_cache_records: &[],
+                echo: Some(crate::output::EchoGate {
+                    reporter: &self.diagnostic_reporter,
+                    output: &self.output_writer,
+                }),
+                prop_sites: None,
+                method_sites: None,
             };
             // While no live object has a destructor due, no release can
             // make one due, and the loop is the plain one (see
@@ -768,6 +809,7 @@ impl<'a> Machine<'a> {
         let fast_stack = self
             .fast_stack
             .get_or_insert_with(|| Box::new(crate::fast_tier::FastStack::new()));
+        fast_stack.scratch.echo_open = self.echo.is_some_and(crate::output::EchoGate::allows);
         Some(crate::fast_tier::exec::run_fast(
             self.code,
             self.classes,

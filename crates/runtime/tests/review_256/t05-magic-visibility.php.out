@@ -1,0 +1,177 @@
+magic-after-unset n=1 r=1 out=
+
+magic-after-unset n=3 r=2 out=
+get real
+
+magic-after-unset n=300 r=2 out=cb2e50d6cb2e1dfa5883b6f58b958c20 2682
+magic-set-get n=1 r=1 out=
+set dyn
+get dyn
+isset dyn
+
+magic-set-get n=3 r=6 out=
+set dyn
+get dyn
+isset dyn
+set dyn
+get dyn
+isset dyn
+set dyn
+get dyn
+isset dyn
+
+magic-set-get n=300 r=45150 out=d9573f7a1377c23ed87dab646d50b8f4 7800
+magic-private-outside n=1 r=11 out=
+get priv
+
+magic-private-outside n=3 r=33 out=
+get priv
+get priv
+get priv
+
+magic-private-outside n=300 r=3300 out=7c9126310203eda0e8081f4f644c576c 2700
+private-outside n=1 r=1 out=
+
+private-outside n=3 r='Error:Cannot access private property Plain::$priv@27' out=
+
+private-outside n=300 r='Error:Cannot access private property Plain::$priv@27' out=d41d8cd98f00b204e9800998ecf8427e 0
+private-outside n=5000 r='Error:Cannot access private property Plain::$priv@27' out=d41d8cd98f00b204e9800998ecf8427e 0
+protected-outside n=1 r=1 out=
+
+protected-outside n=3 r='Error:Cannot access protected property Plain::$prot@28' out=
+
+protected-outside n=300 r='Error:Cannot access protected property Plain::$prot@28' out=d41d8cd98f00b204e9800998ecf8427e 0
+protected-outside n=5000 r='Error:Cannot access protected property Plain::$prot@28' out=d41d8cd98f00b204e9800998ecf8427e 0
+shadowed-private n=1 r=61 out=
+
+shadowed-private n=3 r=183 out=
+
+shadowed-private n=300 r=18300 out=d41d8cd98f00b204e9800998ecf8427e 0
+shadowed-private n=5000 r=305000 out=d41d8cd98f00b204e9800998ecf8427e 0
+dynamic-deprecated n=1 r='{"p":1,"d0":0,"fresh":0}' out=
+
+Deprecated: Creation of dynamic property Plain::$d0 is deprecated in %DIR%/t05-magic-visibility.php on line 30
+
+Deprecated: Creation of dynamic property Plain::$fresh is deprecated in %DIR%/t05-magic-visibility.php on line 30
+
+dynamic-deprecated n=3 r='{"p":1,"d0":2,"fresh":2,"d1":1}' out=
+
+Deprecated: Creation of dynamic property Plain::$d0 is deprecated in %DIR%/t05-magic-visibility.php on line 30
+
+Deprecated: Creation of dynamic property Plain::$fresh is deprecated in %DIR%/t05-magic-visibility.php on line 30
+
+Deprecated: Creation of dynamic property Plain::$d1 is deprecated in %DIR%/t05-magic-visibility.php on line 30
+
+dynamic-deprecated n=300 r='{"p":1,"d0":298,"fresh":299,"d1":299}' out=2f5d55313372ae03f427d89b7adc666f 339
+dynamic-allowed n=1 r='0{"p":1,"extra":1}' out=
+
+dynamic-allowed n=3 r='3{"p":1,"extra":3}' out=
+
+dynamic-allowed n=300 r='44850{"p":1,"extra":300}' out=d41d8cd98f00b204e9800998ecf8427e 0
+dynamic-allowed n=5000 r='12497500{"p":1,"extra":5000}' out=d41d8cd98f00b204e9800998ecf8427e 0
+undefined-read n=1 r=0 out=
+
+Warning: Undefined property: Dyn::$nope in %DIR%/t05-magic-visibility.php on line 32
+
+undefined-read n=3 r=0 out=
+
+Warning: Undefined property: Dyn::$nope in %DIR%/t05-magic-visibility.php on line 32
+
+Warning: Undefined property: Dyn::$nope in %DIR%/t05-magic-visibility.php on line 32
+
+Warning: Undefined property: Dyn::$nope in %DIR%/t05-magic-visibility.php on line 32
+
+undefined-read n=300 r=0 out=d6b082444e49333761b6927ad263bb8c 25800
+undefined-increment n=1 r='{"p":1,"fresh":1,"other":2}' out=
+
+Warning: Undefined property: Dyn::$fresh in %DIR%/t05-magic-visibility.php on line 33
+
+Warning: Undefined property: Dyn::$other in %DIR%/t05-magic-visibility.php on line 33
+
+undefined-increment n=3 r='{"p":1,"fresh":3,"other":6}' out=
+
+Warning: Undefined property: Dyn::$fresh in %DIR%/t05-magic-visibility.php on line 33
+
+Warning: Undefined property: Dyn::$other in %DIR%/t05-magic-visibility.php on line 33
+
+undefined-increment n=300 r='{"p":1,"fresh":300,"other":600}' out=24568730091f21968dd5be721454bbab 174
+hooks n=1 r='4:22' out=
+
+hooks n=3 r='18:38' out=
+
+hooks n=300 r='91390:2414' out=d41d8cd98f00b204e9800998ecf8427e 0
+hooks n=5000 r='25028890:40014' out=d41d8cd98f00b204e9800998ecf8427e 0
+asymmetric-inside n=1 r=2 out=
+
+asymmetric-inside n=3 r=12 out=
+
+asymmetric-inside n=300 r=90300 out=d41d8cd98f00b204e9800998ecf8427e 0
+asymmetric-inside n=5000 r=25005000 out=d41d8cd98f00b204e9800998ecf8427e 0
+asymmetric-outside n=1 r=0 out=
+
+asymmetric-outside n=3 r='Error:Cannot modify private(set) property Asym::$c from global scope@36' out=
+
+asymmetric-outside n=300 r='Error:Cannot modify private(set) property Asym::$c from global scope@36' out=d41d8cd98f00b204e9800998ecf8427e 0
+asymmetric-outside n=5000 r='Error:Cannot modify private(set) property Asym::$c from global scope@36' out=d41d8cd98f00b204e9800998ecf8427e 0
+asymmetric-outside-assign n=1 r=0 out=
+
+asymmetric-outside-assign n=3 r='Error:Cannot modify private(set) property Asym::$c from global scope@37' out=
+
+asymmetric-outside-assign n=300 r='Error:Cannot modify private(set) property Asym::$c from global scope@37' out=d41d8cd98f00b204e9800998ecf8427e 0
+asymmetric-outside-assign n=5000 r='Error:Cannot modify private(set) property Asym::$c from global scope@37' out=d41d8cd98f00b204e9800998ecf8427e 0
+reference-property n=1 r='4:5' out=
+
+reference-property n=3 r='24:13' out=
+
+reference-property n=300 r='180600:1201' out=d41d8cd98f00b204e9800998ecf8427e 0
+reference-property n=5000 r='50010000:20001' out=d41d8cd98f00b204e9800998ecf8427e 0
+reference-to-typed n=1 r=4 out=
+
+reference-to-typed n=3 r='TypeError:Cannot assign string to reference held by property H::$y of type int@39' out=
+
+reference-to-typed n=300 r='TypeError:Cannot assign string to reference held by property H::$y of type int@39' out=d41d8cd98f00b204e9800998ecf8427e 0
+reference-to-typed n=5000 r='TypeError:Cannot assign string to reference held by property H::$y of type int@39' out=d41d8cd98f00b204e9800998ecf8427e 0
+static-properties n=1 r='102:3:101:1' out=
+
+static-properties n=3 r='330:12:104:4' out=
+
+static-properties n=300 r='214800:912:404:304' out=d41d8cd98f00b204e9800998ecf8427e 0
+static-properties n=5000 r='56580000:15912:5404:5304' out=d41d8cd98f00b204e9800998ecf8427e 0
+static-typed-bad n=1 r=5304 out=
+
+static-typed-bad n=3 r='TypeError:Cannot assign string to property St::$typed of type int@41' out=
+
+static-typed-bad n=300 r='TypeError:Cannot assign string to property St::$typed of type int@41' out=d41d8cd98f00b204e9800998ecf8427e 0
+static-typed-bad n=5000 r='TypeError:Cannot assign string to property St::$typed of type int@41' out=d41d8cd98f00b204e9800998ecf8427e 0
+object-property-is-object n=1 r=1 out=
+
+object-property-is-object n=3 r='TypeError:Cannot increment Dyn@42' out=
+
+object-property-is-object n=300 r='TypeError:Cannot increment Dyn@42' out=d41d8cd98f00b204e9800998ecf8427e 0
+object-property-is-object n=5000 r='TypeError:Cannot increment Dyn@42' out=d41d8cd98f00b204e9800998ecf8427e 0
+property-on-null n=1 r=0 out=
+
+Warning: Attempt to read property "p" on null in %DIR%/t05-magic-visibility.php on line 43
+
+property-on-null n=3 r=0 out=
+
+Warning: Attempt to read property "p" on null in %DIR%/t05-magic-visibility.php on line 43
+
+Warning: Attempt to read property "p" on null in %DIR%/t05-magic-visibility.php on line 43
+
+Warning: Attempt to read property "p" on null in %DIR%/t05-magic-visibility.php on line 43
+
+property-on-null n=300 r=0 out=fd913e23ea123ca4e02d1fa12e31169b 27600
+write-on-null n=1 r=1 out=
+
+write-on-null n=3 r='Error:Attempt to assign property "p" on null@44' out=
+
+write-on-null n=300 r='Error:Attempt to assign property "p" on null@44' out=d41d8cd98f00b204e9800998ecf8427e 0
+write-on-null n=5000 r='Error:Attempt to assign property "p" on null@44' out=d41d8cd98f00b204e9800998ecf8427e 0
+nullsafe n=1 r=1 out=
+
+nullsafe n=3 r=2 out=
+
+nullsafe n=300 r=150 out=d41d8cd98f00b204e9800998ecf8427e 0
+nullsafe n=5000 r=2500 out=d41d8cd98f00b204e9800998ecf8427e 0
+done

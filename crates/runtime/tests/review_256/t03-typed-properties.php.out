@@ -1,0 +1,190 @@
+int-from-float n=1 r='[0,0,null,"",0,false,0] double integer integer' out=
+
+int-from-float n=3 r='[4,0,null,"",0,false,0] double integer integer' out=
+
+int-from-float n=300 r='[598,0,null,"",0,false,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-from-float n=5000 r='[9998,0,null,"",0,false,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-from-fraction n=1 r='[0,0,null,"",0,false,0] double integer integer' out=
+
+Deprecated: Implicit conversion from float 0.5 to int loses precision in %DIR%/t03-typed-properties.php on line 14
+
+int-from-fraction n=3 r='[2,0,null,"",0,false,0] double integer integer' out=
+
+Deprecated: Implicit conversion from float 0.5 to int loses precision in %DIR%/t03-typed-properties.php on line 14
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in %DIR%/t03-typed-properties.php on line 14
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in %DIR%/t03-typed-properties.php on line 14
+
+int-from-fraction n=300 r='[299,0,null,"",0,false,0] double integer integer' out=bf43f0bc09fb0bc2dda220bc2b6bfa8b 35290
+int-from-fraction n=5000 r='[4999,0,null,"",0,false,0] double integer integer' out=45b761281ccd91c47cbc382340341b66 593890
+float-plus-int n=1 r='[0,0,null,"",0,false,0] double integer integer' out=
+
+float-plus-int n=3 r='[0,2,null,"",0,false,0] double integer integer' out=
+
+float-plus-int n=300 r='[0,299,null,"",0,false,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+float-plus-int n=5000 r='[0,4999,null,"",0,false,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+float-method n=1 r='double[0,0,null,"",0,false,0] double integer integer' out=
+
+float-method n=3 r='double[0,3,null,"",0,false,0] double integer integer' out=
+
+float-method n=300 r='double[0,44850,null,"",0,false,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+float-method n=5000 r='double[0,12497500,null,"",0,false,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-overflow-typed n=1 r='[9223372036854775806,0,null,"",0,false,0] double integer integer' out=
+
+int-overflow-typed n=3 r='TypeError:Cannot increment property T::$i of type int past its maximal value@17' out=
+
+int-overflow-typed n=300 r='TypeError:Cannot increment property T::$i of type int past its maximal value@17' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-overflow-typed n=5000 r='TypeError:Cannot increment property T::$i of type int past its maximal value@17' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-overflow-typed-method n=1 r='[9223372036854775806,0,null,"",0,false,0] double integer integer' out=
+
+int-overflow-typed-method n=3 r='TypeError:Cannot increment property T::$i of type int past its maximal value@8' out=
+
+int-overflow-typed-method n=300 r='TypeError:Cannot increment property T::$i of type int past its maximal value@8' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-overflow-typed-method n=5000 r='TypeError:Cannot increment property T::$i of type int past its maximal value@8' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-overflow-add-typed n=1 r='[9223372036854775806,0,null,"",0,false,0] double integer integer' out=
+
+int-overflow-add-typed n=3 r='TypeError:Cannot assign float to property T::$i of type int@19' out=
+
+int-overflow-add-typed n=300 r='TypeError:Cannot assign float to property T::$i of type int@19' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-overflow-add-typed n=5000 r='TypeError:Cannot assign float to property T::$i of type int@19' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-overflow-untyped n=1 r='[0,0,null,"",9223372036854775806,false,0] double integer integer' out=
+
+int-overflow-untyped n=3 r='[0,0,null,"",9.223372036854776e+18,false,0] double double integer' out=
+
+int-overflow-untyped n=300 r='[0,0,null,"",9.223372036854776e+18,false,0] double double integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-overflow-untyped n=5000 r='[0,0,null,"",9.223372036854776e+18,false,0] double double integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-underflow-untyped n=1 r='[0,0,null,"",-9223372036854775808,false,0] double integer integer' out=
+
+int-underflow-untyped n=3 r='[0,0,null,"",-9.223372036854776e+18,false,0] double double integer' out=
+
+int-underflow-untyped n=300 r='[0,0,null,"",-9.223372036854776e+18,false,0] double double integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-underflow-untyped n=5000 r='[0,0,null,"",-9.223372036854776e+18,false,0] double double integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+readonly-write n=1 r=7 out=
+
+readonly-write n=3 r='Error:Cannot modify readonly property T::$r@22' out=
+
+readonly-write n=300 r='Error:Cannot modify readonly property T::$r@22' out=d41d8cd98f00b204e9800998ecf8427e 0
+readonly-write n=5000 r='Error:Cannot modify readonly property T::$r@22' out=d41d8cd98f00b204e9800998ecf8427e 0
+readonly-increment n=1 r=7 out=
+
+readonly-increment n=3 r='Error:Cannot modify readonly property T::$r@23' out=
+
+readonly-increment n=300 r='Error:Cannot modify readonly property T::$r@23' out=d41d8cd98f00b204e9800998ecf8427e 0
+readonly-increment n=5000 r='Error:Cannot modify readonly property T::$r@23' out=d41d8cd98f00b204e9800998ecf8427e 0
+uninitialized-read n=1 r=0 out=
+
+uninitialized-read n=3 r='Error:Typed property T::$u must not be accessed before initialization@24' out=
+
+uninitialized-read n=300 r='Error:Typed property T::$u must not be accessed before initialization@24' out=d41d8cd98f00b204e9800998ecf8427e 0
+uninitialized-read n=5000 r='Error:Typed property T::$u must not be accessed before initialization@24' out=d41d8cd98f00b204e9800998ecf8427e 0
+uninitialized-increment n=1 r=1 out=
+
+uninitialized-increment n=3 r='Error:Typed property T::$u must not be accessed before initialization@25' out=
+
+uninitialized-increment n=300 r='Error:Typed property T::$u must not be accessed before initialization@25' out=d41d8cd98f00b204e9800998ecf8427e 0
+uninitialized-increment n=5000 r='Error:Typed property T::$u must not be accessed before initialization@25' out=d41d8cd98f00b204e9800998ecf8427e 0
+string-coercion n=1 r='[0,0,null,"00",0,false,0] double integer integer' out=
+
+string-coercion n=3 r='[0,0,null,"22",0,false,0] double integer integer' out=
+
+string-coercion n=300 r='[0,0,null,"299299",0,false,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+string-coercion n=5000 r='[0,0,null,"49994999",0,false,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+bool-coercion n=1 r='[0,0,null,"",0,false,0] double integer integer' out=
+
+bool-coercion n=3 r='[0,0,null,"",0,true,0] double integer integer' out=
+
+bool-coercion n=300 r='[0,0,null,"",0,true,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+bool-coercion n=5000 r='[0,0,null,"",0,true,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+nullable n=1 r='[0,0,1,"",0,false,0] double integer integer' out=
+
+nullable n=3 r='[0,0,3,"",0,false,0] double integer integer' out=
+
+nullable n=300 r='[0,0,1,"",0,false,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+nullable n=5000 r='[0,0,1,"",0,false,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+union n=1 r='[0,0,null,"",0,false,0] double integer integer' out=
+
+union n=3 r='[0,0,null,"",0,false,2] double integer integer' out=
+
+union n=300 r='[0,0,null,"",0,false,299] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+union n=5000 r='[0,0,null,"",0,false,4999] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-from-string n=1 r='[2,0,null,"",0,false,0] double integer integer' out=
+
+int-from-string n=3 r='[4,0,null,"",0,false,0] double integer integer' out=
+
+int-from-string n=300 r='[301,0,null,"",0,false,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-from-string n=5000 r='[5001,0,null,"",0,false,0] double integer integer' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-from-bad-string n=1 r='[0,0,null,"",0,false,0] double integer integer' out=
+
+int-from-bad-string n=3 r='TypeError:Cannot assign string to property T::$i of type int@31' out=
+
+int-from-bad-string n=300 r='TypeError:Cannot assign string to property T::$i of type int@31' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-from-bad-string n=5000 r='TypeError:Cannot assign string to property T::$i of type int@31' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-from-null n=1 r='[0,0,null,"",0,false,0] double integer integer' out=
+
+int-from-null n=3 r='TypeError:Cannot assign null to property T::$i of type int@32' out=
+
+int-from-null n=300 r='TypeError:Cannot assign null to property T::$i of type int@32' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-from-null n=5000 r='TypeError:Cannot assign null to property T::$i of type int@32' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-from-array n=1 r='[0,0,null,"",0,false,0] double integer integer' out=
+
+int-from-array n=3 r='TypeError:Cannot assign array to property T::$i of type int@33' out=
+
+int-from-array n=300 r='TypeError:Cannot assign array to property T::$i of type int@33' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-from-array n=5000 r='TypeError:Cannot assign array to property T::$i of type int@33' out=d41d8cd98f00b204e9800998ecf8427e 0
+untyped-mixed n=1 r='410a1deaf66ac66d5d9b212f96f2f34c 1|1|10|10|\'b\'|TypeErrorUnsupported operand types: string + int|\'a\'|\'Ba\'' out=
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Warning: Increment on type bool has no effect, this will change in the next major version of PHP in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Warning: A non-numeric value encountered in %DIR%/t03-typed-properties.php on line 41
+
+untyped-mixed n=3 r='78747c2be6f21ff41a1c631d313c52f6 3|3|12|12|\'d\'|TypeErrorUnsupported operand types: string + int|\'a\'|\'Bc\'' out=
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Warning: Increment on type bool has no effect, this will change in the next major version of PHP in %DIR%/t03-typed-properties.php on line 38
+
+Warning: Increment on type bool has no effect, this will change in the next major version of PHP in %DIR%/t03-typed-properties.php on line 38
+
+Warning: Increment on type bool has no effect, this will change in the next major version of PHP in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in %DIR%/t03-typed-properties.php on line 38
+
+Warning: A non-numeric value encountered in %DIR%/t03-typed-properties.php on line 41
+
+untyped-mixed n=40 r='a688bd63e54fdc82f2f3e038f1eb4835 40|40|49|49|\'ao\'|TypeErrorUnsupported operand types: string + int|\'a\'|\'Cn\'' out=ed03ecd0b4f3a8ccac4509e1b48b0c17 27087
+unset-typed-then-read n=1 r=0 out=
+
+unset-typed-then-read n=3 r='Error:Typed property T::$i must not be accessed before initialization@46' out=
+
+unset-typed-then-read n=300 r='Error:Typed property T::$i must not be accessed before initialization@46' out=d41d8cd98f00b204e9800998ecf8427e 0
+unset-typed-then-read n=5000 r='Error:Typed property T::$i must not be accessed before initialization@46' out=d41d8cd98f00b204e9800998ecf8427e 0
+done

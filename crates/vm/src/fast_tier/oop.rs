@@ -22,7 +22,7 @@ use crate::classes::{Class, ClassIndex, ClassTable, MethodBody};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape, NameKey};
 use crate::fast_tier::stack::{FastFrame, FastStack, PendingNew};
 use crate::fast_tier::{
-    FastEntry, FastFunction, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL,
+    FastEntry, FastFunction, FastOp, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL,
     TAG_UNINIT,
 };
 use crate::function_facts::FunctionLeaf;
@@ -61,22 +61,108 @@ impl<'a> FrameOop<'a> {
     }
 }
 
+/// The function whose property sites a Tier-2 op uses: the code and
+/// classes they resolve against, and the function's OOP tables.
+#[derive(Clone, Copy)]
+pub(crate) struct PropScope<'c, 'a> {
+    pub(crate) code: &'a CodeTable,
+    pub(crate) classes: &'c ClassTable,
+    pub(crate) function: FunctionIndex,
+    pub(crate) oop: &'c FrameOop<'a>,
+}
+
+/// The register window of the running frame, for the helpers that write a
+/// register out of line.
+pub(crate) struct Window<'w> {
+    pub(crate) t: &'w mut [u8; 256],
+    pub(crate) v: &'w mut [u64; 256],
+    pub(crate) heap: &'w mut Vec<Option<Value>>,
+    pub(crate) free_heap: &'w mut Vec<u32>,
+    /// How many registers are named variables: one of them holding a PHP
+    /// reference is not overwritten here.
+    pub(crate) local_count: u8,
+    /// Set when a register gets a heap value.
+    pub(crate) has_heap: &'w mut bool,
+}
+
+impl Window<'_> {
+    /// Whether register `dst` is a named variable holding a PHP reference.
+    #[inline(always)]
+    fn holds_reference(&self, dst: usize) -> bool {
+        dst < self.local_count as usize
+            && self.t[dst] == TAG_HEAP
+            && self
+                .heap
+                .get(self.v[dst] as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(Value::is_reference)
+    }
+
+    /// Writes a scalar into register `dst`, releasing the heap value it held.
+    #[inline(always)]
+    fn write_scalar(&mut self, dst: usize, tag: u8, bit: u64) -> bool {
+        if self.holds_reference(dst) {
+            return false;
+        }
+        if self.t[dst] == TAG_HEAP {
+            let idx = self.v[dst] as usize;
+            if let Some(entry) = self.heap.get_mut(idx) {
+                *entry = None;
+                self.free_heap.push(idx as u32);
+            }
+        }
+        self.t[dst] = tag;
+        self.v[dst] = bit;
+        true
+    }
+
+    /// Writes a heap value into register `dst`, reusing the heap slot it held.
+    #[inline(always)]
+    fn write_heap(&mut self, dst: usize, value: Value) -> bool {
+        if self.holds_reference(dst) {
+            return false;
+        }
+        if self.t[dst] == TAG_HEAP
+            && let Some(entry) = self.heap.get_mut(self.v[dst] as usize)
+        {
+            *entry = Some(value);
+            *self.has_heap = true;
+            return true;
+        }
+        let idx = if let Some(slot) = self.free_heap.pop() {
+            self.heap[slot as usize] = Some(value);
+            slot
+        } else {
+            let slot = self.heap.len() as u32;
+            self.heap.push(Some(value));
+            slot
+        };
+        self.t[dst] = TAG_HEAP;
+        self.v[dst] = u64::from(idx);
+        *self.has_heap = true;
+        true
+    }
+}
+
 /// Cold property-site resolver for Tier 2 (`FetchProp`, `AssignProp`,
 /// `IncDecProp`, `PropArrPush`, `ArrPropGet`): populates `site_cell` in place
 /// so hot loops warm up on iteration 0 without deopting.
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn fill_prop_site_fast(
-    code: &CodeTable,
-    classes: &ClassTable,
-    function: FunctionIndex,
-    scope: Option<ClassIndex>,
+    at: PropScope<'_, '_>,
     path_idx: usize,
     object: &Object,
     site_cell: &Cell<PropSite>,
     allow_chain: bool,
 ) -> Option<PropSite> {
+    let PropScope {
+        code,
+        classes,
+        function,
+        oop,
+    } = at;
+    let scope = oop.scope_index;
     if classes.has_lazy_objects && object.lazy().is_some() {
         return None;
     }
@@ -148,19 +234,15 @@ pub(crate) fn fill_prop_site_fast(
 /// overflows to `f64`.
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn prop_add_assign_slow(
-    code: &CodeTable,
-    classes: &ClassTable,
-    function: FunctionIndex,
-    oop: &FrameOop<'_>,
-    obj_heap_idx: usize,
-    path_idx: usize,
+    at: PropScope<'_, '_>,
+    (obj_heap_idx, path_idx): (usize, usize),
     loc: usize,
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     heap: &[Option<Value>],
 ) -> bool {
+    let (classes, oop) = (at.classes, at.oop);
     let (rt, rb) = {
         let Some(Some(Value::Object(object))) = heap.get(obj_heap_idx) else {
             return false;
@@ -177,16 +259,7 @@ pub(crate) fn prop_add_assign_slow(
         if cached.class != addr
             || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_READABLE)) != expected
         {
-            let Some(filled) = fill_prop_site_fast(
-                code,
-                classes,
-                function,
-                oop.scope_index,
-                path_idx,
-                object,
-                site_cell,
-                false,
-            ) else {
+            let Some(filled) = fill_prop_site_fast(at, path_idx, object, site_cell, false) else {
                 return false;
             };
             if (filled.scope_flags & PropSite::PROP_READABLE) == 0 {
@@ -232,38 +305,23 @@ pub(crate) fn prop_add_assign_slow(
 /// value (string/array/object) or an uninitialized/missing slot.
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn fetch_prop_other_fast(
+    window: &mut Window<'_>,
     obj_heap_idx: usize,
     cached: PropSite,
     quiet: bool,
     dst: usize,
-    cur_local_count: u8,
-    cur_has_heap: &mut bool,
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
-    heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
 ) -> bool {
     let read = {
-        let Some(Some(Value::Object(object))) = heap.get(obj_heap_idx) else {
+        let Some(Some(Value::Object(object))) = window.heap.get(obj_heap_idx) else {
             return false;
         };
         object.read_slot_fast(cached.slot as usize)
     };
     match read {
-        SlotRead::Value(val) => write_heap_slice(
-            t,
-            v,
-            dst,
-            val,
-            cur_local_count,
-            cur_has_heap,
-            heap,
-            free_heap,
-        ),
+        SlotRead::Value(val) => window.write_heap(dst, val),
         SlotRead::Missing if quiet && (cached.scope_flags & PropSite::PROP_QUIET_NULL) != 0 => {
-            write_scalar_slice(t, v, dst, TAG_NULL, 0, cur_local_count, heap, free_heap)
+            window.write_scalar(dst, TAG_NULL, 0)
         }
         _ => false,
     }
@@ -271,40 +329,27 @@ pub(crate) fn fetch_prop_other_fast(
 
 /// Cold fallback for `SiteOutcome::PropGetter` when `read_slot_copy_fast` saw a
 /// heap value (string/array/object) or missing slot.
+/// `return_mask` is the getter's declared return type, `None` when it has none.
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn prop_getter_other_fast(
+    window: &mut Window<'_>,
     recv_heap_idx: u32,
     slot: usize,
-    return_mask: TypeMask,
-    untyped: bool,
+    return_mask: Option<TypeMask>,
     dst: usize,
-    cur_local_count: u8,
-    cur_has_heap: &mut bool,
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
-    heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
 ) -> bool {
     let read = {
-        let Some(Some(Value::Object(object))) = heap.get(recv_heap_idx as usize) else {
+        let Some(Some(Value::Object(object))) = window.heap.get(recv_heap_idx as usize) else {
             return false;
         };
         object.read_slot_fast(slot)
     };
     match read {
-        SlotRead::Value(val) if untyped || return_mask.intersects(crate::types::own_type(&val)) => {
-            write_heap_slice(
-                t,
-                v,
-                dst,
-                val,
-                cur_local_count,
-                cur_has_heap,
-                heap,
-                free_heap,
-            )
+        SlotRead::Value(val)
+            if return_mask.is_none_or(|mask| mask.intersects(crate::types::own_type(&val))) =>
+        {
+            window.write_heap(dst, val)
         }
         _ => false,
     }
@@ -313,25 +358,19 @@ pub(crate) fn prop_getter_other_fast(
 /// Read `$arr[$idx]->prop` (`Op::ArrPropGet`) without cloning the intermediate
 /// `Rc<Object>`! Directly indexes `PhpArray::list_slots()` and reads the
 /// object's declared slot using `read_slot_copy_fast`.
+///
+/// The op's registers: `a` the destination, `b` the array, `c` the index;
+/// `imm` the property path in its low 24 bits, a quiet read (`??`) above.
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn arr_prop_get_fast(
-    code: &CodeTable,
-    classes: &ClassTable,
-    function: FunctionIndex,
-    oop: &FrameOop<'_>,
-    dst: usize,
-    arr_r: usize,
-    idx_r: usize,
-    path_idx: usize,
-    quiet: bool,
-    cur_local_count: u8,
-    cur_has_heap: &mut bool,
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
-    heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
+    at: PropScope<'_, '_>,
+    window: &mut Window<'_>,
+    op: FastOp,
 ) -> bool {
+    let (classes, oop) = (at.classes, at.oop);
+    let (dst, arr_r, idx_r) = (op.a as usize, op.b as usize, op.c as usize);
+    let (path_idx, quiet) = ((op.imm & 0x00FF_FFFF) as usize, (op.imm >> 24) != 0);
+    let (t, v) = (&*window.t, &*window.v);
     if t[arr_r] != TAG_HEAP || t[idx_r] != TAG_INT {
         return false;
     }
@@ -343,7 +382,7 @@ pub(crate) fn arr_prop_get_fast(
         Bail,
     }
     let got = {
-        let Some(Some(Value::Array(rc))) = heap.get(arr_idx) else {
+        let Some(Some(Value::Array(rc))) = window.heap.get(arr_idx) else {
             return false;
         };
         let elem = if let Some((start, slots)) = rc.list_slots() {
@@ -369,16 +408,9 @@ pub(crate) fn arr_prop_get_fast(
                             == expected
                     {
                         true
-                    } else if let Some(filled) = fill_prop_site_fast(
-                        code,
-                        classes,
-                        function,
-                        oop.scope_index,
-                        path_idx,
-                        object,
-                        site_cell,
-                        true,
-                    ) && (filled.scope_flags & PropSite::PROP_READABLE) != 0
+                    } else if let Some(filled) =
+                        fill_prop_site_fast(at, path_idx, object, site_cell, true)
+                        && (filled.scope_flags & PropSite::PROP_READABLE) != 0
                     {
                         cached = filled;
                         true
@@ -414,102 +446,16 @@ pub(crate) fn arr_prop_get_fast(
         }
     };
     match got {
-        Got::Scalar(rt, rb) => {
-            write_scalar_slice(t, v, dst, rt, rb, cur_local_count, heap, free_heap)
-        }
-        Got::Heap(val) => write_heap_slice(
-            t,
-            v,
-            dst,
-            val,
-            cur_local_count,
-            cur_has_heap,
-            heap,
-            free_heap,
-        ),
+        Got::Scalar(rt, rb) => window.write_scalar(dst, rt, rb),
+        Got::Heap(val) => window.write_heap(dst, val),
         Got::Bail => false,
     }
-}
-
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn write_scalar_slice(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
-    dst: usize,
-    tag: u8,
-    bit: u64,
-    local_count: u8,
-    heap: &mut [Option<Value>],
-    free_heap: &mut Vec<u32>,
-) -> bool {
-    if t[dst] == TAG_HEAP {
-        let idx = v[dst] as usize;
-        if dst < local_count as usize
-            && heap
-                .get(idx)
-                .and_then(Option::as_ref)
-                .is_some_and(Value::is_reference)
-        {
-            return false;
-        }
-        if let Some(entry) = heap.get_mut(idx) {
-            *entry = None;
-            free_heap.push(idx as u32);
-        }
-    }
-    t[dst] = tag;
-    v[dst] = bit;
-    true
-}
-
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn write_heap_slice(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
-    dst: usize,
-    value: Value,
-    local_count: u8,
-    has_heap: &mut bool,
-    heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
-) -> bool {
-    if t[dst] == TAG_HEAP {
-        let idx = v[dst] as usize;
-        if dst < local_count as usize
-            && heap
-                .get(idx)
-                .and_then(Option::as_ref)
-                .is_some_and(Value::is_reference)
-        {
-            return false;
-        }
-        if let Some(entry) = heap.get_mut(idx) {
-            *entry = Some(value);
-            *has_heap = true;
-            return true;
-        }
-    }
-    let idx = if let Some(slot) = free_heap.pop() {
-        heap[slot as usize] = Some(value);
-        slot
-    } else {
-        let slot = heap.len() as u32;
-        heap.push(Some(value));
-        slot
-    };
-    t[dst] = TAG_HEAP;
-    v[dst] = u64::from(idx);
-    *has_heap = true;
-    true
 }
 
 /// Out-of-line general property write for `Op::AssignProp` (strings, arrays,
 /// objects including class-typed properties, bools, nulls, and int/float
 /// fallback when overwriting a slot holding a different variant).
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn assign_prop_other_fast(
     classes: &ClassTable,
     object: &Object,
@@ -564,22 +510,21 @@ pub(crate) fn assign_prop_other_fast(
 }
 
 /// Append a value into a declared array property (`$this->items[] = $v`).
+///
+/// The op's registers: `a` the object (unless `c` says `$this`, in heap
+/// slot `this_slot`), `b` the value; `imm` the property path.
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn prop_arr_push_fast(
-    code: &CodeTable,
-    classes: &ClassTable,
-    function: FunctionIndex,
-    oop: &FrameOop<'_>,
+    at: PropScope<'_, '_>,
     this_slot: u32,
-    obj_reg: usize,
-    src_reg: usize,
-    is_this: bool,
-    path_idx: usize,
+    op: FastOp,
     t: &[u8; 256],
     v: &[u64; 256],
     heap: &[Option<Value>],
 ) -> bool {
+    let (classes, oop) = (at.classes, at.oop);
+    let (obj_reg, src_reg, is_this, path_idx) =
+        (op.a as usize, op.b as usize, op.c != 0, op.imm as usize);
     let obj_heap_idx = if is_this {
         if this_slot == u32::MAX {
             return false;
@@ -603,16 +548,7 @@ pub(crate) fn prop_arr_push_fast(
         || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE)) != expected
         || (classes.has_lazy_objects && object.lazy().is_some())
     {
-        let Some(filled) = fill_prop_site_fast(
-            code,
-            classes,
-            function,
-            oop.scope_index,
-            path_idx,
-            object,
-            site_cell,
-            true,
-        ) else {
+        let Some(filled) = fill_prop_site_fast(at, path_idx, object, site_cell, true) else {
             return false;
         };
         if (filled.scope_flags & PropSite::PROP_WRITABLE) == 0 {
@@ -1007,22 +943,35 @@ pub(crate) enum OopCallResult<'a> {
     Bail,
 }
 
+/// The parameters a Tier-2 call checks its arguments against: those of
+/// `function`, compiled as `func`.
+#[derive(Clone, Copy)]
+struct Params<'c> {
+    code: &'c CodeTable,
+    classes: &'c ClassTable,
+    function: FunctionIndex,
+    func: &'c FastFunction,
+}
+
 /// Validate and copy one argument `(tag, bit)` against parameter `index` of
 /// `callee`, supporting PHP `int -> float` widening and class parameter types.
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
 fn prepare_arg_fast(
-    code: &CodeTable,
-    classes: &ClassTable,
-    callee_idx: FunctionIndex,
-    callee: &FastFunction,
+    params: Params<'_>,
     index: usize,
-    mut tag: u8,
-    mut bit: u64,
-    heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
+    (mut tag, mut bit): (u8, u64),
+    fast_stack: &mut FastStack,
     consts: &[Value],
 ) -> Option<(u8, u64, bool)> {
+    let Params {
+        code,
+        classes,
+        function: callee_idx,
+        func: callee,
+    } = params;
+    let FastStack {
+        heap, free_heap, ..
+    } = fast_stack;
     if tag == TAG_UNINIT {
         return None;
     }
@@ -1171,18 +1120,13 @@ pub(crate) fn call_method_enter_fast<'a>(
         let r = base + argument.register().index();
         let at = fast_stack.tags[r];
         let ab = fast_stack.bits[r];
-        match prepare_arg_fast(
+        let params = Params {
             code,
             classes,
-            callee_idx,
-            callee,
-            idx,
-            at,
-            ab,
-            &mut fast_stack.heap,
-            &mut fast_stack.free_heap,
-            consts,
-        ) {
+            function: callee_idx,
+            func: callee,
+        };
+        match prepare_arg_fast(params, idx, (at, ab), fast_stack, consts) {
             Some((nt, nb, is_heap)) => {
                 arg_tags[idx] = nt;
                 arg_bits[idx] = nb;
@@ -1502,95 +1446,76 @@ fn is_plain_new_class(class: &Class) -> bool {
         })
 }
 
+/// Where a `new` expression is written: its function, that function's OOP
+/// tables, and the `$this` it runs with (for `new static`).
+#[derive(Clone, Copy)]
+pub(crate) struct NewScope<'o, 'a> {
+    pub(crate) function: FunctionIndex,
+    pub(crate) oop: &'o FrameOop<'a>,
+    pub(crate) this_slot: u32,
+}
+
+impl NewScope<'_, '_> {
+    /// The class `static` names: the class of `$this`, else the class that
+    /// declares the function.
+    fn static_class(&self, heap: &[Option<Value>]) -> Option<ClassIndex> {
+        if self.this_slot != u32::MAX
+            && let Some(Some(Value::Object(this))) = heap.get(self.this_slot as usize)
+        {
+            let ci = this.class.class_index();
+            if ci != u32::MAX {
+                return Some(ClassIndex::from_number(ci));
+            }
+        }
+        self.oop.scope_index
+    }
+}
+
 /// Resolve a plain non-destructor user class index for `Op::NewObj0` /
 /// `Op::BeginNew` using the per-unit `resolved_new_classes` flat cache
 /// (zero hash lookups and zero `Rc::clone`!).
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
 fn resolve_plain_new_class_index(
     code: &CodeTable,
     classes: &ClassTable,
-    cache: &UnitCache,
-    function: FunctionIndex,
-    scope_index: Option<ClassIndex>,
-    this_slot: u32,
+    scope: NewScope<'_, '_>,
     heap: &[Option<Value>],
     symbol: SymbolId,
 ) -> Option<ClassIndex> {
-    let cells = cache.resolved_new_classes_slice();
+    let cells = scope.oop.cache.resolved_new_classes_slice();
     let cached = cells.get(symbol.index()).map(Cell::get).unwrap_or(0);
     if cached != 0 {
         if cached < NEW_CLASS_SELF {
             return Some(ClassIndex::from_number((cached & NEW_CLASS_NUM_MASK) - 1));
         }
         let idx = if cached == NEW_CLASS_STATIC {
-            if this_slot != u32::MAX {
-                match heap.get(this_slot as usize) {
-                    Some(Some(Value::Object(this))) => {
-                        let ci = this.class.class_index();
-                        if ci != u32::MAX {
-                            ClassIndex::from_number(ci)
-                        } else {
-                            scope_index?
-                        }
-                    }
-                    _ => scope_index?,
-                }
-            } else {
-                scope_index?
-            }
+            scope.static_class(heap)?
         } else {
-            scope_index?
+            scope.oop.scope_index?
         };
         let class = classes.class(idx);
         return is_plain_new_class(class).then_some(idx);
     }
-    resolve_plain_new_class_index_cold(
-        code,
-        classes,
-        cells,
-        function,
-        scope_index,
-        this_slot,
-        heap,
-        symbol,
-    )
+    resolve_plain_new_class_index_cold(code, classes, cells, scope, heap, symbol)
 }
 
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 fn resolve_plain_new_class_index_cold(
     code: &CodeTable,
     classes: &ClassTable,
     cells: &[Cell<u32>],
-    function: FunctionIndex,
-    scope_index: Option<ClassIndex>,
-    this_slot: u32,
+    scope: NewScope<'_, '_>,
     heap: &[Option<Value>],
     symbol: SymbolId,
 ) -> Option<ClassIndex> {
     use phera_bytecode::name_keys::{key_self, key_static};
-    let key = code.unit_symbol_key(function, symbol);
+    let key = code.unit_symbol_key(scope.function, symbol);
     if key == key_static() {
         if let Some(cell) = cells.get(symbol.index()) {
             cell.set(NEW_CLASS_STATIC);
         }
-        let idx = if this_slot != u32::MAX {
-            match heap.get(this_slot as usize) {
-                Some(Some(Value::Object(this))) => {
-                    let ci = this.class.class_index();
-                    if ci != u32::MAX {
-                        ClassIndex::from_number(ci)
-                    } else {
-                        scope_index?
-                    }
-                }
-                _ => scope_index?,
-            }
-        } else {
-            scope_index?
-        };
+        let idx = scope.static_class(heap)?;
         let class = classes.class(idx);
         return is_plain_new_class(class).then_some(idx);
     }
@@ -1598,7 +1523,7 @@ fn resolve_plain_new_class_index_cold(
         if let Some(cell) = cells.get(symbol.index()) {
             cell.set(NEW_CLASS_SELF);
         }
-        let idx = scope_index?;
+        let idx = scope.oop.scope_index?;
         let class = classes.class(idx);
         return is_plain_new_class(class).then_some(idx);
     }
@@ -1664,16 +1589,14 @@ pub(crate) fn new_obj0_fast<'a>(
     bc_after: u32,
     max_fast_frames: usize,
 ) -> OopCallResult<'a> {
-    let Some(class_idx) = resolve_plain_new_class_index(
-        code,
-        classes,
-        oop.cache,
-        cur_fn_idx,
-        oop.scope_index,
-        cur_this_slot,
-        &fast_stack.heap,
-        symbol,
-    ) else {
+    let scope = NewScope {
+        function: cur_fn_idx,
+        oop,
+        this_slot: cur_this_slot,
+    };
+    let Some(class_idx) =
+        resolve_plain_new_class_index(code, classes, scope, &fast_stack.heap, symbol)
+    else {
         return OopCallResult::Bail;
     };
     let ctor_fn_opt = {
@@ -1772,27 +1695,15 @@ pub(crate) fn new_obj0_fast<'a>(
 /// Begin `new Class(...)` (`Op::BeginNew`) by resolving the plain class and
 /// pushing an empty `PendingNew` slot onto `scratch.pending_news`.
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn begin_new_fast(
     code: &CodeTable,
     classes: &ClassTable,
-    oop: &FrameOop<'_>,
-    function: FunctionIndex,
-    this_slot: u32,
+    scope: NewScope<'_, '_>,
     heap: &[Option<Value>],
     pending_news: &mut Vec<PendingNew>,
     symbol: SymbolId,
 ) -> bool {
-    let Some(class_idx) = resolve_plain_new_class_index(
-        code,
-        classes,
-        oop.cache,
-        function,
-        oop.scope_index,
-        this_slot,
-        heap,
-        symbol,
-    ) else {
+    let Some(class_idx) = resolve_plain_new_class_index(code, classes, scope, heap, symbol) else {
         return false;
     };
     let class = classes.class(class_idx);
@@ -1990,18 +1901,14 @@ pub(crate) fn finish_new_fast<'a>(
     let mut arg_bits = [0u64; 4];
     let mut callee_has_heap = false;
     for idx in 0..count {
-        match prepare_arg_fast(
+        let params = Params {
             code,
             classes,
-            ctor_fn,
-            callee,
-            idx,
-            pending.arg_tags[idx],
-            pending.arg_bits[idx],
-            &mut fast_stack.heap,
-            &mut fast_stack.free_heap,
-            consts,
-        ) {
+            function: ctor_fn,
+            func: callee,
+        };
+        let arg = (pending.arg_tags[idx], pending.arg_bits[idx]);
+        match prepare_arg_fast(params, idx, arg, fast_stack, consts) {
             Some((nt, nb, is_heap)) => {
                 arg_tags[idx] = nt;
                 arg_bits[idx] = nb;

@@ -121,6 +121,10 @@ impl Vm {
                 key
             } else if let Step::Index(index) = step {
                 PathKey::Index(Some(self.write_index_key(&current, index)?))
+            } else if step == Step::Append {
+                // `&$object->list[]` checks its container as `[...]` does.
+                self.check_write_container(&current)?;
+                PathKey::Index(None)
             } else {
                 self.magic_path_key(step).await?
             };

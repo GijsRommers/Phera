@@ -1,0 +1,234 @@
+receiver-killed-by-reference n=1 r=0 out=
+in0
+D0
+after
+
+receiver-killed-by-reference n=3 r=3 out=
+in0
+D0
+after
+in1
+D1
+after
+in2
+D2
+after
+
+receiver-killed-by-reference n=300 r=44850 out=077d7bd4500157e35943736630b3fdd8 4880
+receiver-killed-by-reference n=5000 r=12497500 out=97caacc811430e0009fdaafa5fb856a8 92780
+receiver-killed-by-own-reference n=1 r=0 out=
+in0
+D0
+after
+
+receiver-killed-by-own-reference n=3 r=3 out=
+in0
+D0
+after
+in1
+D1
+after
+in2
+D2
+after
+
+receiver-killed-by-own-reference n=300 r=44850 out=077d7bd4500157e35943736630b3fdd8 4880
+receiver-killed-by-own-reference n=5000 r=12497500 out=97caacc811430e0009fdaafa5fb856a8 92780
+receiver-killed-in-array n=1 r=0 out=
+in0
+D0
+after
+
+receiver-killed-in-array n=3 r=3 out=
+in0
+D0
+after
+in1
+D1
+after
+in2
+D2
+after
+
+receiver-killed-in-array n=300 r=44850 out=077d7bd4500157e35943736630b3fdd8 4880
+receiver-killed-in-array n=5000 r=12497500 out=97caacc811430e0009fdaafa5fb856a8 92780
+receiver-killed-global n=1 r=0 out=
+in0
+D0
+after
+
+receiver-killed-global n=3 r=3 out=
+in0
+D0
+after
+in1
+D1
+after
+in2
+D2
+after
+
+receiver-killed-global n=300 r=44850 out=077d7bd4500157e35943736630b3fdd8 4880
+receiver-killed-global n=5000 r=12497500 out=97caacc811430e0009fdaafa5fb856a8 92780
+receiver-killed-static n=1 r=0 out=
+in0
+D0
+after
+
+receiver-killed-static n=3 r=3 out=
+in0
+D0
+after
+in1
+D1
+after
+in2
+D2
+after
+
+receiver-killed-static n=300 r=44850 out=077d7bd4500157e35943736630b3fdd8 4880
+receiver-killed-static n=5000 r=12497500 out=97caacc811430e0009fdaafa5fb856a8 92780
+fiber-suspend-in-method n=1 r=0 out=
+main-cleared
+resumed0
+D0
+back
+
+fiber-suspend-in-method n=3 r=3 out=
+main-cleared
+resumed0
+D0
+back
+main-cleared
+resumed1
+D1
+back
+main-cleared
+resumed2
+D2
+back
+
+fiber-suspend-in-method n=300 r=44850 out=7b39088cca3e08f78346e0b14a2a6e64 9980
+fiber-suspend-in-method n=5000 r=12497500 out=179bdaa566eb7af6c3259a979fdaaa2a 177780
+this-stashed n=1 r=0 out=
+after
+D0
+
+this-stashed n=3 r=5 out=
+after
+D0
+after
+D1
+after
+D2
+
+this-stashed n=300 r=45149 out=d82787329181737ed97ae9e2689d8a39 3190
+this-stashed n=5000 r=12502499 out=04b13b176655650bdc9c0f275db0c99f 58890
+this-in-closure n=1 r=0 out=
+made
+D0
+freed
+
+this-in-closure n=3 r=3 out=
+made
+D0
+freed
+made
+D1
+freed
+made
+D2
+freed
+
+this-in-closure n=300 r=44850 out=9f711f2ef296f2438167bc738f92e484 4690
+this-in-closure n=5000 r=12497500 out=19f3ccea871e43fb2d322e7d81d26e9a 83890
+this-in-thrower n=1 r=2 out=
+D0
+caught
+after
+
+this-in-thrower n=3 r=6 out=
+D0
+caught
+after
+D1
+caught
+after
+D2
+caught
+after
+
+this-in-thrower n=300 r=1090 out=bf7ab30cb7482c65238282a127f4f00f 5290
+this-in-thrower n=5000 r=23890 out=a51a88e49ccebd096511b8f0dbbe2c05 93890
+this-in-generator n=1 r=1 out=
+y
+gen-after
+y
+D0
+after
+
+this-in-generator n=3 r=9 out=
+y
+gen-after
+y
+D0
+after
+y
+gen-after
+y
+D1
+after
+y
+gen-after
+y
+D2
+after
+
+this-in-generator n=300 r=90000 out=b9337c8d34bca7cb06b90645631673c5 7390
+this-in-generator n=5000 r=25000000 out=fe18a74a4fc2c50d93ada4a4420cf991 128890
+inner-destructors n=1 r=1 out=
+D0
+D500000
+x
+end
+D1000
+D501000
+
+inner-destructors n=3 r=1 out=
+D0
+D500000
+x
+D1
+D500001
+x
+D1000
+D501000
+D2
+D500002
+x
+D1001
+D501001
+end
+D1002
+D501002
+
+inner-destructors n=300 r=1 out=49646088662682e14df1ec3c6c406d40 8594
+recycled-state-is-fresh n=1 r='c32ba24bb6f28673eeb48e072e50decb {"p":1,"t":2,"arr":[]} Typed property Dyn::$ro must not be accessed before initialization' out=
+
+recycled-state-is-fresh n=3 r='1e4f5cf123d14f1a796b7b7ed623a7f9 {"p":1,"t":2,"arr":[]} Typed property Dyn::$ro must not be accessed before initialization' out=
+
+recycled-state-is-fresh n=300 r='173258c2a6093d7772fdd4d784678d51 {"p":1,"t":2,"ro":299,"arr":[]} Typed property Dyn::$ro must not be accessed before initialization' out=d41d8cd98f00b204e9800998ecf8427e 0
+recycled-state-is-fresh n=5000 r='f2d36951fa9295f5ab319c66e3a88adf {"p":1,"t":2,"ro":4999,"arr":[]} Typed property Dyn::$ro must not be accessed before initialization' out=d41d8cd98f00b204e9800998ecf8427e 0
+recycled-mixed-classes n=1 r='bf0d2a35e84f12f53c4eb9d3c4c2d72c 6.5.2.7' out=
+
+recycled-mixed-classes n=3 r='16a38177c4e9dbfc60d8f92eb9a2a3a1 7.6.5.2' out=
+
+recycled-mixed-classes n=300 r='8394b7c81bbf085f70e6c147e1727ed5 7.6.5.2' out=d41d8cd98f00b204e9800998ecf8427e 0
+recycled-mixed-classes n=5000 r='e483bf02d15de772d9f8b71e10679158 7.6.5.2' out=d41d8cd98f00b204e9800998ecf8427e 0
+get-objects-while-parked n=1 r=0 out=
+
+get-objects-while-parked n=3 r=0 out=
+
+get-objects-while-parked n=300 r=0 out=d41d8cd98f00b204e9800998ecf8427e 0
+get-objects-while-parked n=5000 r=0 out=d41d8cd98f00b204e9800998ecf8427e 0
+done

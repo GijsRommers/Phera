@@ -1,0 +1,61 @@
+strict-float-from-int n=1 r='double0' out=
+
+strict-float-from-int n=3 r='double2' out=
+
+strict-float-from-int n=300 r='double299' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-float-from-int n=5000 r='double4999' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-int-from-string n=1 r=0 out=
+
+strict-int-from-string n=3 r='TypeError:Cannot assign string to property S::$i of type int@13' out=
+
+strict-int-from-string n=300 r='TypeError:Cannot assign string to property S::$i of type int@13' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-int-from-string n=5000 r='TypeError:Cannot assign string to property S::$i of type int@13' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-int-from-float n=1 r=0 out=
+
+strict-int-from-float n=3 r='TypeError:Cannot assign float to property S::$i of type int@14' out=
+
+strict-int-from-float n=300 r='TypeError:Cannot assign float to property S::$i of type int@14' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-int-from-float n=5000 r='TypeError:Cannot assign float to property S::$i of type int@14' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-string-from-int n=1 r='' out=
+
+strict-string-from-int n=3 r='TypeError:Cannot assign int to property S::$s of type string@15' out=
+
+strict-string-from-int n=300 r='TypeError:Cannot assign int to property S::$s of type string@15' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-string-from-int n=5000 r='TypeError:Cannot assign int to property S::$s of type string@15' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-param n=1 r=0 out=
+
+strict-param n=3 r='TypeError:S::takes(): Argument #1 ($x) must be of type int, string given, called in %DIR%/t04-strict.php on line 16@8' out=
+
+strict-param n=300 r='TypeError:S::takes(): Argument #1 ($x) must be of type int, string given, called in %DIR%/t04-strict.php on line 16@8' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-param n=5000 r='TypeError:S::takes(): Argument #1 ($x) must be of type int, string given, called in %DIR%/t04-strict.php on line 16@8' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-param-float n=1 r=0 out=
+
+strict-param-float n=3 r='TypeError:S::takes(): Argument #1 ($x) must be of type int, float given, called in %DIR%/t04-strict.php on line 17@8' out=
+
+strict-param-float n=300 r='TypeError:S::takes(): Argument #1 ($x) must be of type int, float given, called in %DIR%/t04-strict.php on line 17@8' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-param-float n=5000 r='TypeError:S::takes(): Argument #1 ($x) must be of type int, float given, called in %DIR%/t04-strict.php on line 17@8' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-float-param-int n=1 r='double0' out=
+
+strict-float-param-int n=3 r='double2' out=
+
+strict-float-param-int n=300 r='double299' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-float-param-int n=5000 r='double4999' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-return n=1 r=0 out=
+
+strict-return n=3 r='TypeError:S::gives(): Return value must be of type int, string returned@9' out=
+
+strict-return n=300 r='TypeError:S::gives(): Return value must be of type int, string returned@9' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-return n=5000 r='TypeError:S::gives(): Return value must be of type int, string returned@9' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-promoted n=1 r='0double' out=
+
+strict-promoted n=3 r='3double' out=
+
+strict-promoted n=300 r='44850double' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-promoted n=5000 r='12497500double' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-promoted-bad n=1 r=0 out=
+
+strict-promoted-bad n=3 r='TypeError:S::__construct(): Argument #1 ($a) must be of type int, string given, called in %DIR%/t04-strict.php on line 21@7' out=
+
+strict-promoted-bad n=300 r='TypeError:S::__construct(): Argument #1 ($a) must be of type int, string given, called in %DIR%/t04-strict.php on line 21@7' out=d41d8cd98f00b204e9800998ecf8427e 0
+strict-promoted-bad n=5000 r='TypeError:S::__construct(): Argument #1 ($a) must be of type int, string given, called in %DIR%/t04-strict.php on line 21@7' out=d41d8cd98f00b204e9800998ecf8427e 0
+done

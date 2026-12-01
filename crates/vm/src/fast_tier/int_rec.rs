@@ -1364,6 +1364,19 @@ enum Parked {
 }
 
 impl IntRecFunc {
+    /// Whether the kernel is the one [`try_eval_int_rec_1`] runs, so that a
+    /// call does not leave the loop to learn that it is not.
+    #[inline(always)]
+    pub(crate) fn is_unary(&self) -> bool {
+        matches!(self.kernel, RecKernel::UnaryBinOp(_))
+    }
+
+    /// Whether the kernel is the one [`try_eval_int_rec_2`] runs.
+    #[inline(always)]
+    pub(crate) fn is_nested(&self) -> bool {
+        matches!(self.kernel, RecKernel::BinaryNested(_))
+    }
+
     /// The bytecode instruction a frame continues at after the self-call
     /// whose return lands at `RecOp` index `ret_ip`.
     fn resume_bc_ip(&self, ret_ip: u16) -> Option<usize> {

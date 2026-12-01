@@ -205,6 +205,11 @@ impl Machine<'_> {
         frame: Frame,
         source: Option<Reg>,
     ) -> Step {
+        debug_assert_eq!(
+            Some(frame.has_extras()),
+            self.stack.current().map(Frame::has_extras),
+            "the loop's frame lost its side-table mark"
+        );
         // Hot inline path: extras-free, non-constructor PHP return (both
         // untyped `is_fast_return()` and built-in typed returns).
         let kind = frame.kind();

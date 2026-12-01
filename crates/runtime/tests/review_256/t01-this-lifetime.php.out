@@ -1,0 +1,114 @@
+kill-own-reference n=1 r=0 out=
+in0
+D0
+after
+
+kill-own-reference n=3 r=3 out=
+in0
+D0
+after
+in1
+D1
+after
+in2
+D2
+after
+
+kill-own-reference n=300 r=44850 out=077d7bd4500157e35943736630b3fdd8 4880
+kill-own-reference n=5000 r=12497500 out=97caacc811430e0009fdaafa5fb856a8 92780
+temporary-receiver n=1 r=0 out=
+D0
+t
+
+temporary-receiver n=3 r=3 out=
+D0
+t
+D1
+t
+D2
+t
+
+temporary-receiver n=300 r=44850 out=45567a47d4105f09ca9cce752cdc5ebe 1990
+temporary-receiver n=5000 r=12497500 out=96e19b7eefa00fb0503731f1748f4f0a 38890
+replace-receiver n=1 r=0 out=
+replaced
+D0
+a
+D1000
+
+replace-receiver n=3 r=3000 out=
+replaced
+D0
+a
+replaced
+D1000
+a
+replaced
+D2000
+a
+D3000
+
+replace-receiver n=300 r=44850000 out=83676f2f4980542c9cfcdc0cab9a9c76 5595
+replace-receiver n=5000 r=12497500000 out=4545295a9832279b1a0ce127030a912d 98896
+reassign-local n=1 r=0 out=
+endloop
+D0
+
+reassign-local n=3 r=3 out=
+D0
+D1
+endloop
+D2
+
+reassign-local n=300 r=44850 out=d4801f2849a5e7bd2f032eae2e107782 1398
+reassign-local n=5000 r=12497500 out=fb1b75b1208b7d3ed5518aa3a990745d 28898
+nested-call-after-kill n=1 r=1 out=
+inner0
+D0
+after
+
+nested-call-after-kill n=3 r=6 out=
+inner0
+D0
+after
+inner1
+D1
+after
+inner2
+D2
+after
+
+nested-call-after-kill n=300 r=45150 out=6901e623995ae072f729cbfbc4508adf 5780
+nested-call-after-kill n=5000 r=12502500 out=819b674e88ad492bba6cc39cb7945c6c 107780
+returned-this-outlives n=1 r=0 out=
+k
+end
+D0
+
+returned-this-outlives n=3 r=3 out=
+k
+D0
+k
+D1
+k
+end
+D2
+
+returned-this-outlives n=300 r=44850 out=cbf43908b6db832ba0d087957592194d 1994
+returned-this-outlives n=5000 r=12497500 out=1312dc3fbf843902fc62a819da1185fb 38894
+destruct-order-at-return n=1 r=1 out=
+returning
+D0
+D-1
+
+destruct-order-at-return n=3 r=3 out=
+D-1
+D-2
+returning
+D0
+D1
+D2
+D-3
+
+destruct-order-at-return n=300 r=300 out=5e46a690e4750e7d914b962243c6e48c 3092
+done

@@ -1599,12 +1599,9 @@ fn call_fast_setup<'a>(
         return_bc_ip: cur_fn.bc_ip[ip] + 1,
     });
 
+    fast_stack.clear_window(new_base, callee.reg_count as usize);
     fast_stack.tags[new_base..new_base + count].copy_from_slice(&arg_tags[..count]);
     fast_stack.bits[new_base..new_base + count].copy_from_slice(&arg_bits[..count]);
-    let callee_regs = callee.reg_count as usize;
-    if callee_regs > count {
-        fast_stack.tags[new_base + count..new_base + callee_regs].fill(TAG_UNINIT);
-    }
 
     CallSetup::Enter {
         callee_idx,
@@ -1799,6 +1796,73 @@ pub(crate) fn run_fast(
     let mut structural_deopt = false;
     let mut compile_callee: Option<FunctionIndex> = None;
 
+    // Switches the loop to the code of `callee`, the function a call at
+    // frame depth `depth` entered, saving the caller's OOP tables for the
+    // return (the stack keeps the first 16 frames' tables).
+    macro_rules! switch_function {
+        ($depth:expr, $callee_idx:expr, $callee:expr) => {{
+            let depth = $depth;
+            if depth < 16 {
+                oop_stack[depth] = cur_oop;
+            }
+            cur_fn_idx = $callee_idx;
+            cur_fn = $callee;
+            cur_ops = &cur_fn.ops[..];
+            cur_f64 = &cur_fn.f64_consts[..];
+            cur_local_count = cur_fn.local_count;
+            cur_reg_count = cur_fn.reg_count;
+            let slot = &mut oop_cache[cur_fn_idx.0 as usize & 3];
+            cur_oop = if slot.0 == cur_fn_idx {
+                slot.1
+            } else {
+                let loaded = FrameOop::for_function(code, cur_fn_idx);
+                *slot = (cur_fn_idx, loaded);
+                loaded
+            };
+        }};
+    }
+
+    // Continues in the callee frame a call set up at `new_base`: its state,
+    // then one unit of work, and a yield once `limit` units are done.
+    macro_rules! enter_frame {
+        (
+            $frame_loop:lifetime,
+            $new_base:expr,
+            $limit:expr,
+            has_heap: $has_heap:expr,
+            this: ($this_slot:expr, $this_borrowed:expr),
+            kind: $kind:expr,
+            constructor: $constructor:expr,
+        ) => {{
+            cur_has_heap = $has_heap;
+            cur_this_slot = $this_slot;
+            cur_this_borrowed = $this_borrowed;
+            cur_kind = $kind;
+            cur_is_constructor = $constructor;
+            base = $new_base;
+            ip = 0;
+            work += 1;
+            if work >= $limit {
+                work = 0;
+                yield_now = true;
+                break $frame_loop;
+            }
+            continue $frame_loop;
+        }};
+    }
+
+    // The function whose property sites the current op uses.
+    macro_rules! prop_scope {
+        () => {
+            oop::PropScope {
+                code,
+                classes: &*classes,
+                function: cur_fn_idx,
+                oop: &cur_oop,
+            }
+        };
+    }
+
     'frame_loop: loop {
         fast_stack.ensure_window(base);
         let t: &mut [u8; 256] = (&mut fast_stack.tags[base..base + 256])
@@ -1810,6 +1874,20 @@ pub(crate) fn run_fast(
         let heap = &mut fast_stack.heap;
         let free_heap = &mut fast_stack.free_heap;
         let scratch = &mut fast_stack.scratch;
+
+        // The current frame's registers, for a helper that writes one.
+        macro_rules! window {
+            () => {
+                oop::Window {
+                    t: &mut *t,
+                    v: &mut *v,
+                    heap: &mut *heap,
+                    free_heap: &mut *free_heap,
+                    local_count: cur_local_count,
+                    has_heap: &mut cur_has_heap,
+                }
+            };
+        }
 
         loop {
             let Some(&op) = cur_ops.get(ip) else {
@@ -3760,7 +3838,7 @@ pub(crate) fn run_fast(
                     let at = t[arg_r];
                     if at == TAG_INT
                         && t[op.a as usize] != TAG_HEAP
-                        && let Some(ref int_rec) = cur_fn.int_rec
+                        && let Some(int_rec) = cur_fn.int_rec.as_ref().filter(|rec| rec.is_unary())
                         && let Some((ret, spent)) = crate::fast_tier::int_rec::try_eval_int_rec_1(
                             int_rec,
                             v[arg_r] as i64,
@@ -3801,26 +3879,18 @@ pub(crate) fn run_fast(
                             return_bc_ip: cur_fn.bc_ip[ip] + 1,
                         });
                         fast_stack.ensure_window(new_base);
+                        fast_stack.clear_window(new_base, cur_reg_count as usize);
                         fast_stack.tags[new_base] = at;
                         fast_stack.bits[new_base] = ab;
-                        let regs_n = cur_reg_count as usize;
-                        if regs_n > 1 {
-                            fast_stack.tags[new_base + 1..new_base + regs_n].fill(TAG_UNINIT);
-                        }
-                        cur_has_heap = false;
-                        cur_this_slot = u32::MAX;
-                        cur_this_borrowed = false;
-                        cur_kind = CallKind::Function;
-                        cur_is_constructor = false;
-                        base = new_base;
-                        ip = 0;
-                        work += 1;
-                        if work >= YIELD_AFTER_STEPS {
-                            work = 0;
-                            yield_now = true;
-                            break 'frame_loop;
-                        }
-                        continue 'frame_loop;
+                        enter_frame!(
+                            'frame_loop,
+                            new_base,
+                            YIELD_AFTER_STEPS,
+                            has_heap: false,
+                            this: (u32::MAX, false),
+                            kind: CallKind::Function,
+                            constructor: false,
+                        );
                     }
                     match call_fast_setup(
                         fast_table,
@@ -3848,20 +3918,15 @@ pub(crate) fn run_fast(
                             callee_has_heap,
                             ..
                         } => {
-                            cur_has_heap = callee_has_heap;
-                            cur_this_slot = u32::MAX;
-                            cur_this_borrowed = false;
-                            cur_kind = CallKind::Function;
-                            cur_is_constructor = false;
-                            base = new_base;
-                            ip = 0;
-                            work += 1;
-                            if work >= YIELD_AFTER_STEPS {
-                                work = 0;
-                                yield_now = true;
-                                break 'frame_loop;
-                            }
-                            continue 'frame_loop;
+                            enter_frame!(
+                                'frame_loop,
+                                new_base,
+                                YIELD_AFTER_STEPS,
+                                has_heap: callee_has_heap,
+                                this: (u32::MAX, false),
+                                kind: CallKind::Function,
+                                constructor: false,
+                            );
                         }
                         CallSetup::EmptyDone => {
                             ip += 1;
@@ -3877,7 +3942,7 @@ pub(crate) fn run_fast(
                     if t0 == TAG_INT
                         && t1 == TAG_INT
                         && t[op.a as usize] != TAG_HEAP
-                        && let Some(ref int_rec) = cur_fn.int_rec
+                        && let Some(int_rec) = cur_fn.int_rec.as_ref().filter(|rec| rec.is_nested())
                         && let Some((ret, spent)) = crate::fast_tier::int_rec::try_eval_int_rec_2(
                             int_rec,
                             &mut scratch.rec_stack,
@@ -3920,28 +3985,20 @@ pub(crate) fn run_fast(
                             return_bc_ip: cur_fn.bc_ip[ip] + 1,
                         });
                         fast_stack.ensure_window(new_base);
+                        fast_stack.clear_window(new_base, cur_reg_count as usize);
                         fast_stack.tags[new_base] = t0;
                         fast_stack.bits[new_base] = b0;
                         fast_stack.tags[new_base + 1] = t1;
                         fast_stack.bits[new_base + 1] = b1;
-                        let regs_n = cur_reg_count as usize;
-                        if regs_n > 2 {
-                            fast_stack.tags[new_base + 2..new_base + regs_n].fill(TAG_UNINIT);
-                        }
-                        cur_has_heap = false;
-                        cur_this_slot = u32::MAX;
-                        cur_this_borrowed = false;
-                        cur_kind = CallKind::Function;
-                        cur_is_constructor = false;
-                        base = new_base;
-                        ip = 0;
-                        work += 1;
-                        if work >= YIELD_AFTER_STEPS {
-                            work = 0;
-                            yield_now = true;
-                            break 'frame_loop;
-                        }
-                        continue 'frame_loop;
+                        enter_frame!(
+                            'frame_loop,
+                            new_base,
+                            YIELD_AFTER_STEPS,
+                            has_heap: false,
+                            this: (u32::MAX, false),
+                            kind: CallKind::Function,
+                            constructor: false,
+                        );
                     }
                     match call_fast_setup(
                         fast_table,
@@ -3969,20 +4026,15 @@ pub(crate) fn run_fast(
                             callee_has_heap,
                             ..
                         } => {
-                            cur_has_heap = callee_has_heap;
-                            cur_this_slot = u32::MAX;
-                            cur_this_borrowed = false;
-                            cur_kind = CallKind::Function;
-                            cur_is_constructor = false;
-                            base = new_base;
-                            ip = 0;
-                            work += 1;
-                            if work >= YIELD_AFTER_STEPS {
-                                work = 0;
-                                yield_now = true;
-                                break 'frame_loop;
-                            }
-                            continue 'frame_loop;
+                            enter_frame!(
+                                'frame_loop,
+                                new_base,
+                                YIELD_AFTER_STEPS,
+                                has_heap: callee_has_heap,
+                                this: (u32::MAX, false),
+                                kind: CallKind::Function,
+                                constructor: false,
+                            );
                         }
                         CallSetup::EmptyDone => {
                             ip += 1;
@@ -4181,38 +4233,17 @@ pub(crate) fn run_fast(
                                         .fill(TAG_UNINIT);
                                 }
                                 if callee_idx != cur_fn_idx {
-                                    if depth < 16 {
-                                        oop_stack[depth] = cur_oop;
-                                    }
-                                    cur_fn_idx = callee_idx;
-                                    cur_fn = callee.as_ref();
-                                    cur_ops = &callee.ops[..];
-                                    cur_f64 = &callee.f64_consts[..];
-                                    cur_local_count = callee.local_count;
-                                    cur_reg_count = callee.reg_count;
-                                    let slot = &mut oop_cache[cur_fn_idx.0 as usize & 3];
-                                    cur_oop = if slot.0 == cur_fn_idx {
-                                        slot.1
-                                    } else {
-                                        let loaded = FrameOop::for_function(code, cur_fn_idx);
-                                        *slot = (cur_fn_idx, loaded);
-                                        loaded
-                                    };
+                                    switch_function!(depth, callee_idx, callee.as_ref());
                                 }
-                                cur_has_heap = false;
-                                cur_this_slot = u32::MAX;
-                                cur_this_borrowed = false;
-                                cur_kind = CallKind::Function;
-                                cur_is_constructor = false;
-                                base = new_base;
-                                ip = 0;
-                                work += 1;
-                                if work >= YIELD_AFTER_STEPS {
-                                    work = 0;
-                                    yield_now = true;
-                                    break 'frame_loop;
-                                }
-                                continue 'frame_loop;
+                                enter_frame!(
+                                    'frame_loop,
+                                    new_base,
+                                    YIELD_AFTER_STEPS,
+                                    has_heap: false,
+                                    this: (u32::MAX, false),
+                                    kind: CallKind::Function,
+                                    constructor: false,
+                                );
                             }
                         }
                     }
@@ -4244,39 +4275,17 @@ pub(crate) fn run_fast(
                             callee_has_heap,
                         } => {
                             if callee_idx != cur_fn_idx {
-                                let depth = fast_stack.frames.len() - 1;
-                                if depth < 16 {
-                                    oop_stack[depth] = cur_oop;
-                                }
-                                cur_fn_idx = callee_idx;
-                                cur_fn = callee;
-                                cur_ops = &callee.ops[..];
-                                cur_f64 = &callee.f64_consts[..];
-                                cur_local_count = callee.local_count;
-                                cur_reg_count = callee.reg_count;
-                                let slot = &mut oop_cache[cur_fn_idx.0 as usize & 3];
-                                cur_oop = if slot.0 == cur_fn_idx {
-                                    slot.1
-                                } else {
-                                    let loaded = FrameOop::for_function(code, cur_fn_idx);
-                                    *slot = (cur_fn_idx, loaded);
-                                    loaded
-                                };
+                                switch_function!(fast_stack.frames.len() - 1, callee_idx, callee);
                             }
-                            cur_has_heap = callee_has_heap;
-                            cur_this_slot = u32::MAX;
-                            cur_this_borrowed = false;
-                            cur_kind = CallKind::Function;
-                            cur_is_constructor = false;
-                            base = new_base;
-                            ip = 0;
-                            work += 1;
-                            if work >= YIELD_AFTER_STEPS {
-                                work = 0;
-                                yield_now = true;
-                                break 'frame_loop;
-                            }
-                            continue 'frame_loop;
+                            enter_frame!(
+                                'frame_loop,
+                                new_base,
+                                YIELD_AFTER_STEPS,
+                                has_heap: callee_has_heap,
+                                this: (u32::MAX, false),
+                                kind: CallKind::Function,
+                                constructor: false,
+                            );
                         }
                         CallSetup::EmptyDone => {
                             ip += 1;
@@ -4462,10 +4471,7 @@ pub(crate) fn run_fast(
                                 != expected
                         {
                             let Some(filled) = oop::fill_prop_site_fast(
-                                code,
-                                classes,
-                                cur_fn_idx,
-                                cur_oop.scope_index,
+                                prop_scope!(),
                                 path_idx,
                                 object,
                                 site_cell,
@@ -4487,16 +4493,11 @@ pub(crate) fn run_fast(
                             break 'frame_loop;
                         }
                     } else if !oop::fetch_prop_other_fast(
+                        &mut window!(),
                         obj_heap_idx,
                         cached,
                         (op.c & 2) != 0,
                         dst,
-                        cur_local_count,
-                        &mut cur_has_heap,
-                        t,
-                        v,
-                        heap,
-                        free_heap,
                     ) {
                         break 'frame_loop;
                     }
@@ -4536,12 +4537,8 @@ pub(crate) fn run_fast(
                         }
                     }
                     if !oop::prop_add_assign_slow(
-                        code,
-                        classes,
-                        cur_fn_idx,
-                        &cur_oop,
-                        obj_heap_idx,
-                        path_idx,
+                        prop_scope!(),
+                        (obj_heap_idx, path_idx),
                         loc,
                         t,
                         v,
@@ -4587,10 +4584,7 @@ pub(crate) fn run_fast(
                             != expected
                     {
                         let Some(filled) = oop::fill_prop_site_fast(
-                            code,
-                            classes,
-                            cur_fn_idx,
-                            cur_oop.scope_index,
+                            prop_scope!(),
                             path_idx,
                             object,
                             site_cell,
@@ -4701,10 +4695,7 @@ pub(crate) fn run_fast(
                                 != expected
                         {
                             let Some(filled) = oop::fill_prop_site_fast(
-                                code,
-                                classes,
-                                cur_fn_idx,
-                                cur_oop.scope_index,
+                                prop_scope!(),
                                 path_idx,
                                 object,
                                 site_cell,
@@ -4747,42 +4738,13 @@ pub(crate) fn run_fast(
                     ip += 1;
                 }
                 Op::PropArrPush => {
-                    if !oop::prop_arr_push_fast(
-                        code,
-                        classes,
-                        cur_fn_idx,
-                        &cur_oop,
-                        cur_this_slot,
-                        op.a as usize,
-                        op.b as usize,
-                        op.c != 0,
-                        op.imm as usize,
-                        t,
-                        v,
-                        heap,
-                    ) {
+                    if !oop::prop_arr_push_fast(prop_scope!(), cur_this_slot, op, t, v, heap) {
                         break 'frame_loop;
                     }
                     ip += 1;
                 }
                 Op::ArrPropGet => {
-                    if !oop::arr_prop_get_fast(
-                        code,
-                        classes,
-                        cur_fn_idx,
-                        &cur_oop,
-                        op.a as usize,
-                        op.b as usize,
-                        op.c as usize,
-                        (op.imm & 0x00FF_FFFF) as usize,
-                        (op.imm >> 24) != 0,
-                        cur_local_count,
-                        &mut cur_has_heap,
-                        t,
-                        v,
-                        heap,
-                        free_heap,
-                    ) {
+                    if !oop::arr_prop_get_fast(prop_scope!(), &mut window!(), op) {
                         break 'frame_loop;
                     }
                     ip += 1;
@@ -4895,17 +4857,11 @@ pub(crate) fn run_fast(
                                     )
                             } else {
                                 oop::prop_getter_other_fast(
+                                    &mut window!(),
                                     recv_heap_idx,
                                     slot as usize,
-                                    return_mask,
-                                    untyped,
+                                    (!untyped).then_some(return_mask),
                                     dst,
-                                    cur_local_count,
-                                    &mut cur_has_heap,
-                                    t,
-                                    v,
-                                    heap,
-                                    free_heap,
                                 )
                             };
                             if !ok {
@@ -5275,38 +5231,17 @@ pub(crate) fn run_fast(
                                             .fill(TAG_UNINIT);
                                     }
                                     if callee_idx != cur_fn_idx {
-                                        if depth < 16 {
-                                            oop_stack[depth] = cur_oop;
-                                        }
-                                        cur_fn_idx = callee_idx;
-                                        cur_fn = callee.as_ref();
-                                        cur_ops = &callee.ops[..];
-                                        cur_f64 = &callee.f64_consts[..];
-                                        cur_local_count = callee.local_count;
-                                        cur_reg_count = callee.reg_count;
-                                        let slot = &mut oop_cache[cur_fn_idx.0 as usize & 3];
-                                        cur_oop = if slot.0 == cur_fn_idx {
-                                            slot.1
-                                        } else {
-                                            let loaded = FrameOop::for_function(code, cur_fn_idx);
-                                            *slot = (cur_fn_idx, loaded);
-                                            loaded
-                                        };
+                                        switch_function!(depth, callee_idx, callee.as_ref());
                                     }
-                                    cur_has_heap = callee_has_heap_arg;
-                                    cur_this_slot = callee_this_slot;
-                                    cur_this_borrowed = callee_this_borrowed;
-                                    cur_kind = CallKind::Method;
-                                    cur_is_constructor = false;
-                                    base = new_base;
-                                    ip = 0;
-                                    work += 1;
-                                    if work >= YIELD_AFTER_STEPS * 4 {
-                                        work = 0;
-                                        yield_now = true;
-                                        break 'frame_loop;
-                                    }
-                                    continue 'frame_loop;
+                                    enter_frame!(
+                                        'frame_loop,
+                                        new_base,
+                                        YIELD_AFTER_STEPS * 4,
+                                        has_heap: callee_has_heap_arg,
+                                        this: (callee_this_slot, callee_this_borrowed),
+                                        kind: CallKind::Method,
+                                        constructor: false,
+                                    );
                                 }
                             }
                             match oop::call_method_enter_fast(
@@ -5342,39 +5277,21 @@ pub(crate) fn run_fast(
                                     callee_is_constructor,
                                 } => {
                                     if callee_idx != cur_fn_idx {
-                                        let depth = fast_stack.frames.len() - 1;
-                                        if depth < 16 {
-                                            oop_stack[depth] = cur_oop;
-                                        }
-                                        cur_fn_idx = callee_idx;
-                                        cur_fn = callee;
-                                        cur_ops = &callee.ops[..];
-                                        cur_f64 = &callee.f64_consts[..];
-                                        cur_local_count = callee.local_count;
-                                        cur_reg_count = callee.reg_count;
-                                        let slot = &mut oop_cache[cur_fn_idx.0 as usize & 3];
-                                        cur_oop = if slot.0 == cur_fn_idx {
-                                            slot.1
-                                        } else {
-                                            let loaded = FrameOop::for_function(code, cur_fn_idx);
-                                            *slot = (cur_fn_idx, loaded);
-                                            loaded
-                                        };
+                                        switch_function!(
+                                            fast_stack.frames.len() - 1,
+                                            callee_idx,
+                                            callee
+                                        );
                                     }
-                                    cur_has_heap = callee_has_heap;
-                                    cur_this_slot = callee_this_slot;
-                                    cur_this_borrowed = callee_this_borrowed;
-                                    cur_kind = CallKind::Method;
-                                    cur_is_constructor = callee_is_constructor;
-                                    base = new_base;
-                                    ip = 0;
-                                    work += 1;
-                                    if work >= YIELD_AFTER_STEPS * 4 {
-                                        work = 0;
-                                        yield_now = true;
-                                        break 'frame_loop;
-                                    }
-                                    continue 'frame_loop;
+                                    enter_frame!(
+                                        'frame_loop,
+                                        new_base,
+                                        YIELD_AFTER_STEPS * 4,
+                                        has_heap: callee_has_heap,
+                                        this: (callee_this_slot, callee_this_borrowed),
+                                        kind: CallKind::Method,
+                                        constructor: callee_is_constructor,
+                                    );
                                 }
                                 OopCallResult::CompileCallee(fn_idx) => {
                                     compile_callee = Some(fn_idx);
@@ -5456,43 +5373,17 @@ pub(crate) fn run_fast(
                             callee_is_constructor,
                         } => {
                             if callee_idx != cur_fn_idx {
-                                let depth = fast_stack.frames.len() - 1;
-                                if depth < 16 {
-                                    oop_stack[depth] = cur_oop;
-                                }
-                                cur_fn_idx = callee_idx;
-                                cur_fn = callee;
-                                cur_ops = &callee.ops[..];
-                                cur_f64 = &callee.f64_consts[..];
-                                cur_local_count = callee.local_count;
-                                cur_reg_count = callee.reg_count;
-                                let slot = &mut oop_cache[cur_fn_idx.0 as usize & 3];
-                                cur_oop = if slot.0 == cur_fn_idx {
-                                    slot.1
-                                } else {
-                                    let loaded = FrameOop::for_function(code, cur_fn_idx);
-                                    *slot = (cur_fn_idx, loaded);
-                                    loaded
-                                };
+                                switch_function!(fast_stack.frames.len() - 1, callee_idx, callee);
                             }
-                            cur_has_heap = callee_has_heap;
-                            cur_this_slot = callee_this_slot;
-                            cur_this_borrowed = callee_this_borrowed;
-                            cur_kind = if callee_this_slot != u32::MAX {
-                                CallKind::Method
-                            } else {
-                                CallKind::Function
-                            };
-                            cur_is_constructor = callee_is_constructor;
-                            base = new_base;
-                            ip = 0;
-                            work += 1;
-                            if work >= YIELD_AFTER_STEPS * 4 {
-                                work = 0;
-                                yield_now = true;
-                                break 'frame_loop;
-                            }
-                            continue 'frame_loop;
+                            enter_frame!(
+                                'frame_loop,
+                                new_base,
+                                YIELD_AFTER_STEPS * 4,
+                                has_heap: callee_has_heap,
+                                this: (callee_this_slot, callee_this_borrowed),
+                                kind: if callee_this_slot != u32::MAX { CallKind::Method } else { CallKind::Function },
+                                constructor: callee_is_constructor,
+                            );
                         }
                         OopCallResult::CompileCallee(fn_idx) => {
                             compile_callee = Some(fn_idx);
@@ -5597,39 +5488,17 @@ pub(crate) fn run_fast(
                             callee_is_constructor,
                         } => {
                             if callee_idx != cur_fn_idx {
-                                let depth = fast_stack.frames.len() - 1;
-                                if depth < 16 {
-                                    oop_stack[depth] = cur_oop;
-                                }
-                                cur_fn_idx = callee_idx;
-                                cur_fn = callee;
-                                cur_ops = &callee.ops[..];
-                                cur_f64 = &callee.f64_consts[..];
-                                cur_local_count = callee.local_count;
-                                cur_reg_count = callee.reg_count;
-                                let slot = &mut oop_cache[cur_fn_idx.0 as usize & 3];
-                                cur_oop = if slot.0 == cur_fn_idx {
-                                    slot.1
-                                } else {
-                                    let loaded = FrameOop::for_function(code, cur_fn_idx);
-                                    *slot = (cur_fn_idx, loaded);
-                                    loaded
-                                };
+                                switch_function!(fast_stack.frames.len() - 1, callee_idx, callee);
                             }
-                            cur_has_heap = callee_has_heap;
-                            cur_this_slot = callee_this_slot;
-                            cur_this_borrowed = callee_this_borrowed;
-                            cur_kind = CallKind::Constructor;
-                            cur_is_constructor = callee_is_constructor;
-                            base = new_base;
-                            ip = 0;
-                            work += 1;
-                            if work >= YIELD_AFTER_STEPS * 4 {
-                                work = 0;
-                                yield_now = true;
-                                break 'frame_loop;
-                            }
-                            continue 'frame_loop;
+                            enter_frame!(
+                                'frame_loop,
+                                new_base,
+                                YIELD_AFTER_STEPS * 4,
+                                has_heap: callee_has_heap,
+                                this: (callee_this_slot, callee_this_borrowed),
+                                kind: CallKind::Constructor,
+                                constructor: callee_is_constructor,
+                            );
                         }
                         OopCallResult::CompileCallee(fn_idx) => {
                             compile_callee = Some(fn_idx);
@@ -5660,12 +5529,15 @@ pub(crate) fn run_fast(
                             continue;
                         }
                     }
+                    let scope = oop::NewScope {
+                        function: cur_fn_idx,
+                        oop: &cur_oop,
+                        this_slot: cur_this_slot,
+                    };
                     if !oop::begin_new_fast(
                         code,
                         classes,
-                        &cur_oop,
-                        cur_fn_idx,
-                        cur_this_slot,
+                        scope,
                         heap,
                         &mut scratch.pending_news,
                         sym,
@@ -5765,39 +5637,17 @@ pub(crate) fn run_fast(
                             callee_is_constructor,
                         } => {
                             if callee_idx != cur_fn_idx {
-                                let depth = fast_stack.frames.len() - 1;
-                                if depth < 16 {
-                                    oop_stack[depth] = cur_oop;
-                                }
-                                cur_fn_idx = callee_idx;
-                                cur_fn = callee;
-                                cur_ops = &callee.ops[..];
-                                cur_f64 = &callee.f64_consts[..];
-                                cur_local_count = callee.local_count;
-                                cur_reg_count = callee.reg_count;
-                                let slot = &mut oop_cache[cur_fn_idx.0 as usize & 3];
-                                cur_oop = if slot.0 == cur_fn_idx {
-                                    slot.1
-                                } else {
-                                    let loaded = FrameOop::for_function(code, cur_fn_idx);
-                                    *slot = (cur_fn_idx, loaded);
-                                    loaded
-                                };
+                                switch_function!(fast_stack.frames.len() - 1, callee_idx, callee);
                             }
-                            cur_has_heap = callee_has_heap;
-                            cur_this_slot = callee_this_slot;
-                            cur_this_borrowed = callee_this_borrowed;
-                            cur_kind = CallKind::Constructor;
-                            cur_is_constructor = callee_is_constructor;
-                            base = new_base;
-                            ip = 0;
-                            work += 1;
-                            if work >= YIELD_AFTER_STEPS * 4 {
-                                work = 0;
-                                yield_now = true;
-                                break 'frame_loop;
-                            }
-                            continue 'frame_loop;
+                            enter_frame!(
+                                'frame_loop,
+                                new_base,
+                                YIELD_AFTER_STEPS * 4,
+                                has_heap: callee_has_heap,
+                                this: (callee_this_slot, callee_this_borrowed),
+                                kind: CallKind::Constructor,
+                                constructor: callee_is_constructor,
+                            );
                         }
                         OopCallResult::CompileCallee(fn_idx) => {
                             compile_callee = Some(fn_idx);
