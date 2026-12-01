@@ -12,6 +12,7 @@ pub(crate) mod exec;
 pub(crate) mod int_rec;
 pub(crate) mod list_loop;
 pub(crate) mod lower;
+pub(crate) mod oop;
 pub(crate) mod scalar_loop;
 pub(crate) mod stack;
 
@@ -182,6 +183,7 @@ pub(crate) enum Op {
     ArrUnsetStepLoop,
     ArrSetRegStepLoop,
     ArrPush,
+    ArrPushFromArr,
     ArrUnsetInt,
 
     // In-loop direct calls & returns
@@ -192,6 +194,21 @@ pub(crate) enum Op {
     ReturnReg,
     RetIntImm,
     ReturnNull,
+
+    // In-loop OOP: properties, methods, static calls, and object construction
+    FetchProp,
+    PropAddAssign,
+    AssignProp,
+    IncDecProp,
+    PropArrPush,
+    ArrPropGet,
+    FetchThis,
+    CallMethod,
+    CallStatic0,
+    NewObj0,
+    BeginNew,
+    SendNew,
+    FinishNew,
 
     // Exact deoptimization escape hatch
     Deopt,
@@ -262,5 +279,8 @@ pub(crate) enum FastExit {
         /// When `Some`, `CodeTable::mark_fast_ineligible` should disable this
         /// function after repeated runtime type-deopts.
         disable_fn: Option<FunctionIndex>,
+        /// When `Some`, compile this newly reached Tier-2 callee method/ctor
+        /// and immediately resume Tier 2 without bouncing through Tier 1.
+        compile_callee: Option<FunctionIndex>,
     },
 }

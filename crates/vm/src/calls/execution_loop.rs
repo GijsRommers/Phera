@@ -371,21 +371,22 @@ impl<'a> Machine<'a> {
         };
         let mut frame = *frame;
         let mut ip = frame.ip();
+        let mut facts = self.code.facts(frame.function);
         if !GUARDED
-            && self.code.facts(frame.function).fast_candidate
-                != crate::function_facts::FastCandidate::None
+            && facts.fast_candidate != crate::function_facts::FastCandidate::None
+            && !facts.fast_disabled.get()
         {
             match self.try_run_fast_chain(Position { frame, ip }) {
                 Ok(next) => {
                     frame = next.frame;
                     ip = next.ip;
+                    facts = self.code.facts(frame.function);
                 }
                 Err(exit) => return exit,
             }
         }
         let mut executed: u64 = 0;
         let mut work = self.work;
-        let mut facts = self.code.facts(frame.function);
 
         'frames: loop {
             let instructions: &'a [Instruction] = &facts.instructions;
@@ -484,7 +485,7 @@ impl<'a> Machine<'a> {
                     ip = next.ip;
                     if !same_function {
                         facts = self.code.facts(frame.function);
-                        if !GUARDED {
+                        if !GUARDED && !facts.fast_disabled.get() {
                             let fc = facts.fast_candidate;
                             if fc >= crate::function_facts::FastCandidate::EntryLoop
                                 && (fc == crate::function_facts::FastCandidate::All || ip == 0)
@@ -697,8 +698,9 @@ impl<'a> Machine<'a> {
             match exit {
                 crate::fast_tier::FastExit::Returned(next) => {
                     position = next;
-                    if self.code.facts(next.frame.function).fast_candidate
-                        == crate::function_facts::FastCandidate::All
+                    let next_facts = self.code.facts(next.frame.function);
+                    if next_facts.fast_candidate == crate::function_facts::FastCandidate::All
+                        && !next_facts.fast_disabled.get()
                     {
                         continue;
                     }
@@ -708,8 +710,13 @@ impl<'a> Machine<'a> {
                     position: next,
                     yield_now,
                     disable_fn,
+                    compile_callee,
                 } => {
                     position = next;
+                    if let Some(callee_idx) = compile_callee {
+                        self.code.compile_fast_callee(callee_idx);
+                        continue;
+                    }
                     if let Some(fn_idx) = disable_fn {
                         self.code.mark_fast_ineligible(fn_idx);
                     }
@@ -727,8 +734,18 @@ impl<'a> Machine<'a> {
     #[inline(never)]
     fn try_run_fast(&mut self, position: Position) -> Option<crate::fast_tier::FastExit> {
         let frame = position.frame;
-        if frame.has_extras()
+        let extras_blocked = frame.has_extras()
+            && self
+                .stack
+                .depth()
+                .checked_sub(1)
+                .map(|depth| self.stack.extras(depth))
+                .is_some_and(|extras| {
+                    extras.called.is_some() || extras.property_hook.is_some() || extras.magic_guard
+                });
+        if extras_blocked
             || frame.passed().is_some()
+            || matches!(frame.kind(), CallKind::Closure | CallKind::Constructor)
             || self.stack.has_calls_from(frame.start())
         {
             return None;
@@ -753,6 +770,7 @@ impl<'a> Machine<'a> {
             .get_or_insert_with(|| Box::new(crate::fast_tier::FastStack::new()));
         Some(crate::fast_tier::exec::run_fast(
             self.code,
+            self.classes,
             &table,
             self.stack,
             self.registers,

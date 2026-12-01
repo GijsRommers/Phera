@@ -48,6 +48,11 @@ pub(crate) struct UnitCache {
     /// `u32::MAX` = not a single absolute class, `n` = `ClassIndex(n - 1)`).
     /// Lazily allocated on the first class-type check in this unit.
     pub(crate) resolved_type_classes: OnceCell<Box<[Cell<u32>]>>,
+    /// Flat per-SymbolId resolved plain user `ClassIndex` cache for `new Class`
+    /// (`0` = unresolved, `n` = `ClassIndex(n - 1)`). Lazily allocated on first `new`.
+    pub(crate) resolved_new_classes: OnceCell<Box<[Cell<u32>]>>,
+    /// Direct-mapped 16-entry cache for Tier-2 0-arg `CallStatic0` sites.
+    pub(crate) static0_sites: OnceCell<Box<[Cell<Static0Slot>; 16]>>,
     /// What each method site (`CallMethod`) of the file found the last time
     /// it ran: one flat array for the whole file, one fixed entry per site,
     /// made when the first of the file's sites runs, so a file whose sites
@@ -341,6 +346,9 @@ impl SiteOutcome {
     pub(crate) const PLAIN_FAST_RETURN: u8 = 1 << 2;
     pub(crate) const LEAF_UNTYPED_RETURN: u8 = 1 << 3;
     pub(crate) const LEAF_UNTYPED_PARAM0: u8 = 1 << 4;
+    /// Receiver's own class satisfies both `param0` and `return_type` on a
+    /// class-typed `LeafParam`, so `arg.class == receiver.class` passes in 1 compare.
+    pub(crate) const LEAF_ARG0_IS_SELF_CLASS: u8 = 1 << 5;
 }
 
 impl SiteRecord {
@@ -372,6 +380,29 @@ pub(crate) struct StaticCallCache {
     pub(crate) function: crate::code_table::FunctionIndex,
     pub(crate) called: crate::classes::ClassIndex,
     pub(crate) mode: StaticCallMode,
+}
+
+/// Direct-mapped Tier-2 `Op::CallStatic0` slot (keyed by `(fn_idx << 32) | bc_ip`).
+#[derive(Clone, Copy)]
+pub(crate) struct Static0Slot {
+    pub(crate) key: u64,
+    pub(crate) cache: StaticCallCache,
+    /// `0` = non-leaf, `1` = `ReturnInt(leaf_int)`, `2` = `ReturnNull`.
+    pub(crate) leaf_kind: u8,
+    pub(crate) leaf_int: i32,
+}
+
+impl Static0Slot {
+    pub(crate) const EMPTY: Self = Self {
+        key: u64::MAX,
+        cache: StaticCallCache {
+            function: crate::code_table::FunctionIndex(0),
+            called: crate::classes::ClassIndex::INVALID,
+            mode: StaticCallMode::Static,
+        },
+        leaf_kind: 0,
+        leaf_int: 0,
+    };
 }
 
 /// One cache cell per unit/function/instruction, not a hash lookup per access.
@@ -431,7 +462,7 @@ impl UnitCache {
     }
 
     /// The method-site record slice for `facts` (loaded once per frame switch).
-    #[inline]
+    #[inline(always)]
     pub(crate) fn site_records_slice(
         &self,
         facts: &crate::function_facts::FunctionFacts,
@@ -454,7 +485,7 @@ impl UnitCache {
 
     /// The property-site slice for `facts` (indexed by `PathId`, loaded once
     /// per frame switch). Empty slice when the function has no paths.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn prop_sites_slice(
         &self,
         facts: &crate::function_facts::FunctionFacts,
@@ -473,6 +504,20 @@ impl UnitCache {
         let total = self.prop_site_starts.last().copied().unwrap_or(0) as usize;
         let all = self.prop_sites.get_or_init(|| self.make_prop_sites(total));
         all.get(start..start + paths).unwrap_or(&[])
+    }
+
+    /// Flat per-SymbolId resolved plain-class slice for `new Class` sites.
+    #[inline(always)]
+    pub(crate) fn resolved_new_classes_slice(&self) -> &[Cell<u32>] {
+        self.resolved_new_classes
+            .get_or_init(|| (0..self.symbol_count).map(|_| Cell::new(0)).collect())
+    }
+
+    /// Direct-mapped 16-entry cache for Tier-2 `Op::CallStatic0` sites.
+    #[inline(always)]
+    pub(crate) fn static0_sites_slice(&self) -> &[Cell<Static0Slot>; 16] {
+        self.static0_sites
+            .get_or_init(|| Box::new([const { Cell::new(Static0Slot::EMPTY) }; 16]))
     }
 
     #[cold]
@@ -542,6 +587,8 @@ impl UnitCache {
                     .collect(),
             },
             resolved_type_classes: OnceCell::new(),
+            resolved_new_classes: OnceCell::new(),
+            static0_sites: OnceCell::new(),
             records: Records::new(),
             record_starts: {
                 let mut next = unit.main.method_sites.len() as u32;
@@ -641,6 +688,8 @@ impl UnitCache {
             class_names: self.class_names.clone(),
             type_scopes: self.type_scopes.clone(),
             resolved_type_classes: OnceCell::new(),
+            resolved_new_classes: OnceCell::new(),
+            static0_sites: OnceCell::new(),
             records: Records::new(),
             record_starts: self.record_starts.clone(),
             prop_sites: OnceCell::new(),

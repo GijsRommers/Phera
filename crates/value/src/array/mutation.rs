@@ -287,7 +287,9 @@ impl PhpArray {
                 storage.as_map(list_start).append(key, value);
             }
         }
-        self.maybe_compact();
+        if self.dead != 0 {
+            self.maybe_compact();
+        }
     }
 
     /// `$a[] = $value`: appends at the next free integer key. That key
@@ -490,6 +492,8 @@ impl PhpArray {
 
     /// Drops the holes once they outnumber the live entries. Runs after an
     /// append or a pop, never after a plain unset (see [`PhpArray::remove`]).
+    #[cold]
+    #[inline(never)]
     fn maybe_compact(&mut self) {
         if self.dead as usize <= self.len() {
             return;

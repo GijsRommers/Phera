@@ -57,6 +57,9 @@ pub(crate) struct Class {
     pub(crate) static_prop_table: std::cell::OnceCell<super::property_table::StaticPropTable>,
     pub(crate) serialized_fields:
         std::cell::OnceCell<Option<Rc<[phera_extension_api::serialization::SerializedProperty]>>>,
+    /// Compact descriptor for a plain promoted-property constructor (`public function
+    /// __construct(public T $a, public U $b) {}`), computed lazily on first `new`.
+    pub(crate) promoted_ctor: std::cell::OnceCell<Option<PromotedCtor>>,
     /// Constructor presence is immutable after linking, including inheritance.
     pub(crate) constructor: Option<Rc<Method>>,
     /// Root-first property keys reproduce the layout used by native testing helpers.
@@ -180,6 +183,11 @@ impl ClassHandle for Class {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    #[inline]
+    fn class_index(&self) -> u32 {
+        self.index.number()
     }
     fn order_lazy_properties(&self, properties: phera_value::PhpArray) -> phera_value::PhpArray {
         let mut ordered = phera_value::PhpArray::with_capacity(properties.len());
@@ -437,7 +445,48 @@ pub(crate) fn widen_property_value(value: Value, ty: Option<&phera_bytecode::Typ
         .unwrap_or(value)
 }
 
+/// One property slot initialized directly from a constructor parameter.
+#[derive(Clone, Copy)]
+pub(crate) struct PromotedField {
+    pub(crate) slot: u16,
+    pub(crate) param: u8,
+    pub(crate) flags: u8,
+    pub(crate) param_mask: phera_bytecode::TypeMask,
+    pub(crate) prop_mask: phera_bytecode::TypeMask,
+}
+
+impl PromotedField {
+    pub(crate) const PARAM_UNTYPED: u8 = 1 << 0;
+    pub(crate) const PROP_UNTYPED: u8 = 1 << 1;
+}
+
+/// Plain constructor whose body only assigns 1..=4 parameters directly into
+/// declared non-hook/non-readonly property slots before returning.
+#[derive(Clone, Copy)]
+pub(crate) struct PromotedCtor {
+    pub(crate) param_count: u8,
+    pub(crate) field_count: u8,
+    /// Non-zero (`1..=4`) when `fields[..field_count]` initializes every
+    /// declared slot of an inline layout, allowing direct `Properties::from_inline_slots`
+    /// without cloning `class.property_template`.
+    pub(crate) covers_inline: u8,
+    pub(crate) fields: [PromotedField; 4],
+}
+
 impl Class {
+    /// Lazily detect whether this class's constructor is a pure promoted-property
+    /// / direct-slot initializer (`AssignProp($this->p = $arg)*; ReturnNull`).
+    #[inline]
+    pub(crate) fn promoted_ctor(
+        &self,
+        code: &crate::code_table::CodeTable,
+        classes: &super::ClassTable,
+    ) -> Option<PromotedCtor> {
+        *self
+            .promoted_ctor
+            .get_or_init(|| detect_promoted_ctor(self, code, classes))
+    }
+
     /// What this class's property accesses may involve.
     #[inline]
     pub(crate) fn property_facts(&self) -> super::property_facts::PropertyFacts {
@@ -480,4 +529,124 @@ impl Class {
     pub(crate) fn derives_from(&self, target: &Class) -> Option<bool> {
         Some(self.derives_from_index(target.index))
     }
+}
+
+#[cold]
+#[inline(never)]
+fn detect_promoted_ctor(
+    class: &Class,
+    code: &crate::code_table::CodeTable,
+    classes: &super::ClassTable,
+) -> Option<PromotedCtor> {
+    use phera_bytecode::{Instruction as I, Step as PathStep, TypeMask, Visibility};
+    let ctor = class.constructor.as_ref()?;
+    if ctor.visibility != Visibility::Public || ctor.is_abstract {
+        return None;
+    }
+    let MethodBody::User(function) = ctor.body else {
+        return None;
+    };
+    let (body, _, facts) = code.function_parts(function);
+    if facts.shape != crate::code_table::FunctionShape::Plain
+        || !facts.takes_values_only()
+        || facts.parameters == 0
+        || facts.parameters > 4
+        || facts.required != facts.parameters
+    {
+        return None;
+    }
+    let insts = match facts.instructions.as_ref() {
+        [head @ .., I::ReturnNull] if !head.is_empty() && head.len() <= 4 => head,
+        _ => return None,
+    };
+    let table = class.property_table();
+    if table.has_native_props() || !table.fills_missing_directly() {
+        return None;
+    }
+    let empty_field = PromotedField {
+        slot: 0,
+        param: 0,
+        flags: 0,
+        param_mask: TypeMask(0),
+        prop_mask: TypeMask(0),
+    };
+    let mut fields = [empty_field; 4];
+    let mut field_count = 0usize;
+    for &inst in insts {
+        let I::AssignProp {
+            src,
+            path,
+            is_this: true,
+            ..
+        } = inst
+        else {
+            return None;
+        };
+        let p = src.index();
+        if p >= facts.parameters as usize {
+            return None;
+        }
+        let path_body = body.paths.get(path.index())?;
+        let [PathStep::Property(prop_name)] = path_body.steps.as_slice() else {
+            return None;
+        };
+        let key = code.unit_prop_key(function, *prop_name);
+        let packed = table.resolve(key, facts.class)?;
+        if !packed.visible_to(facts.class, classes)
+            || !packed.is_plain_writable()
+            || packed.has_class_type()
+            || packed.slot() > u16::MAX as usize
+        {
+            return None;
+        }
+        let mut flags = 0u8;
+        let param_mask = if !facts.is_typed(p) {
+            flags |= PromotedField::PARAM_UNTYPED;
+            TypeMask::MIXED
+        } else {
+            // Skip class-typed constructor parameters so the general path runs.
+            let mask = facts.parameter_masks.get(p).copied().unwrap_or(TypeMask(0));
+            if mask == TypeMask(0) {
+                return None;
+            }
+            mask
+        };
+        let prop_mask = if packed.is_untyped() {
+            flags |= PromotedField::PROP_UNTYPED;
+            TypeMask::MIXED
+        } else {
+            packed.type_mask()
+        };
+        fields[field_count] = PromotedField {
+            slot: packed.slot() as u16,
+            param: p as u8,
+            flags,
+            param_mask,
+            prop_mask,
+        };
+        field_count += 1;
+    }
+    let mut covered_mask = 0u8;
+    for field in &fields[..field_count] {
+        if field.slot < 4 {
+            covered_mask |= 1u8 << field.slot;
+        }
+    }
+    let covers_inline = match class.layout.as_ref() {
+        Some(layout) if !layout.is_empty() && layout.len() <= 4 => {
+            let full = (1u8 << layout.len()) - 1;
+            if covered_mask == full {
+                layout.len() as u8
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    };
+    Some(PromotedCtor {
+        param_count: facts.parameters as u8,
+        field_count: field_count as u8,
+        covers_inline,
+        fields,
+    })
 }

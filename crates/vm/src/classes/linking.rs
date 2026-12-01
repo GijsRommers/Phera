@@ -626,6 +626,7 @@ impl Vm {
             constant_table: std::cell::OnceCell::new(),
             static_prop_table: std::cell::OnceCell::new(),
             serialized_fields: std::cell::OnceCell::new(),
+            promoted_ctor: std::cell::OnceCell::new(),
             property_template,
             layout,
             property_names: super::property_names::PropertyNames::new(&defaults),

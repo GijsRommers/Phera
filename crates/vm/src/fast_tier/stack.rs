@@ -3,27 +3,46 @@
 
 use phera_value::Value;
 
+use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::Registers;
 use crate::code_table::FunctionIndex;
 use crate::fast_tier::int_rec::{RecFrame, WaitingCall};
 use crate::fast_tier::{TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT};
 
 /// One active nested caller frame inside `FastVm` (above the entry frame already
-/// on `CallStack`). 24 bytes, `Copy`, zero heap allocation.
+/// on `CallStack`). Compact `Copy`, zero heap allocation.
 #[derive(Clone, Copy)]
 pub(crate) struct FastFrame {
     pub(crate) function: FunctionIndex,
     pub(crate) base: u32,
+    /// Heap slot holding `$this` (`u32::MAX` for frames without `$this`).
+    pub(crate) this_slot: u32,
+    /// Whether `this_slot` is borrowed from a suspended caller frame (so return
+    /// must NOT free it, and deopt must clone rather than take it).
+    pub(crate) this_borrowed: bool,
     pub(crate) reg_count: u8,
     pub(crate) has_heap: bool,
+    pub(crate) kind: CallKind,
+    pub(crate) is_constructor: bool,
+    pub(crate) passed: u8,
     pub(crate) return_dst: u8,
     pub(crate) return_fast_ip: u16,
     pub(crate) return_bc_ip: u32,
 }
 
+/// A pending `new Class(...)` expression being constructed inside Tier 2 while
+/// its constructor arguments are evaluated.
+#[derive(Clone, Copy)]
+pub(crate) struct PendingNew {
+    pub(crate) class: crate::classes::ClassIndex,
+    pub(crate) arg_count: u8,
+    pub(crate) arg_tags: [u8; 4],
+    pub(crate) arg_bits: [u64; 4],
+}
+
 /// Cold scratch buffers shared behind one pointer in `run_fast` so list-loop
-/// unboxing and buffered `echo` add zero extra live registers to the hot Tier-2
-/// dispatch loop.
+/// unboxing, pending `new` expressions, and buffered `echo` add zero extra
+/// live registers to the hot Tier-2 dispatch loop.
 pub(crate) struct FastScratch {
     /// Reusable unboxed `i64` scratch slice for `list_loop::try_run_list_loop`.
     pub(crate) list_buf_i64: Vec<i64>,
@@ -32,6 +51,8 @@ pub(crate) struct FastScratch {
     /// Reusable stack of waiting frames for the `int_rec` nested-recursion
     /// kernels, which may go as deep as the frame limit.
     pub(crate) rec_stack: Vec<WaitingCall>,
+    /// Active in-progress `new Class(...)` argument buffers inside Tier 2.
+    pub(crate) pending_news: Vec<PendingNew>,
     /// What `echo` wrote during one run of the interpreter loop, which the
     /// VM sends to the request's output when the loop hands back, before
     /// anything else can write (`Vm::write_fast_echo`).
@@ -72,6 +93,7 @@ impl FastStack {
                 list_buf_i64: Vec::new(),
                 list_buf_f64: Vec::new(),
                 rec_stack: Vec::new(),
+                pending_news: Vec::new(),
                 echo: Vec::new(),
                 echo_open: false,
             },
@@ -117,6 +139,20 @@ impl FastStack {
     }
 
     #[inline(always)]
+    pub(crate) fn free_heap_slot_recycling(
+        &mut self,
+        idx: u32,
+        classes: &mut crate::classes::ClassTable,
+    ) {
+        if let Some(entry) = self.heap.get_mut(idx as usize) {
+            if let Some(old) = entry.take() {
+                classes.recycle_object(old);
+            }
+            self.free_heap.push(idx);
+        }
+    }
+
+    #[inline(always)]
     pub(crate) fn take_heap_slot(&mut self, idx: u32) -> Option<Value> {
         let val = self.heap.get_mut(idx as usize).and_then(Option::take);
         if val.is_some() {
@@ -129,6 +165,9 @@ impl FastStack {
     #[inline]
     pub(crate) fn reset(&mut self) {
         self.frames.clear();
+        if !self.scratch.pending_news.is_empty() {
+            self.scratch.pending_news.clear();
+        }
         if !self.heap.is_empty() {
             self.heap.clear();
             self.free_heap.clear();
@@ -218,13 +257,19 @@ impl FastStack {
         }
     }
 
-    /// Release any remaining heap slots owned by `[fast_base..fast_base + reg_count]`.
+    /// Release any remaining heap slots owned by `[fast_base..fast_base + reg_count]`,
+    /// recycling dead plain objects back into `classes`.
     #[inline]
-    pub(crate) fn release_frame_heap(&mut self, fast_base: usize, reg_count: usize) {
+    pub(crate) fn release_frame_heap_recycling(
+        &mut self,
+        fast_base: usize,
+        reg_count: usize,
+        classes: &mut crate::classes::ClassTable,
+    ) {
         for r in 0..reg_count {
             if self.tags[fast_base + r] == TAG_HEAP {
                 let idx = self.bits[fast_base + r] as u32;
-                self.free_heap_slot(idx);
+                self.free_heap_slot_recycling(idx, classes);
                 self.tags[fast_base + r] = TAG_UNINIT;
             }
         }

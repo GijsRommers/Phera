@@ -42,13 +42,24 @@ pub(crate) fn fast_class_type_matches_in(
     let Value::Object(object) = value else {
         return false;
     };
-    let Some(class) = object
-        .class
-        .as_any()
-        .downcast_ref::<crate::classes::Class>()
-    else {
+    let class_num = object.class.class_index();
+    if class_num == u32::MAX {
         return false;
-    };
+    }
+    let class = classes.class(crate::classes::ClassIndex::from_number(class_num));
+    fast_class_type_matches_class(code, classes, function, declaration, class, called)
+}
+
+/// Same as [`fast_class_type_matches_in`] when the object's [`Class`] is already resolved.
+#[inline]
+pub(crate) fn fast_class_type_matches_class(
+    code: &CodeTable,
+    classes: &ClassTable,
+    function: FunctionIndex,
+    declaration: phera_bytecode::TypeId,
+    class: &crate::classes::Class,
+    called: Option<crate::classes::ClassIndex>,
+) -> bool {
     let cache = code.cache(function);
     let idx = declaration.index();
     if let Some(cells) = cache.resolved_type_classes.get()

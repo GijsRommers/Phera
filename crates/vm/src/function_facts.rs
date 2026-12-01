@@ -105,6 +105,10 @@ pub(crate) struct FunctionFacts {
     /// Tier-2 eligibility computed once at unit load time so non-candidate
     /// routes and dirty loops inside mixed functions pay zero Tier-2 overhead.
     pub(crate) fast_candidate: FastCandidate,
+    /// Set once Tier 2 permanently disables this function after repeated
+    /// runtime type deopts (e.g. `Generator::send`, `SplFixedArray`), so
+    /// `Machine::run` never re-enters `try_run_fast_chain`.
+    pub(crate) fast_disabled: std::cell::Cell<bool>,
     /// Leaf-body shape computed once at unit load time.
     pub(crate) leaf: FunctionLeaf,
     /// The class that declares this function as a method: a method frame's
@@ -248,6 +252,7 @@ impl FunctionFacts {
             shape: signature.shape,
             call_flags,
             fast_candidate: FastCandidate::None,
+            fast_disabled: std::cell::Cell::new(false),
             leaf,
             class: None,
         }
