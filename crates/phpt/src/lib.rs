@@ -2,7 +2,8 @@
 //!
 //! Tests come from two places under the repository's `tests/` directory:
 //! upstream php-src tests listed in `tests/phpt/selected.txt` (paths relative to
-//! `tests/upstream/`), and every `.phpt` file under `tests/fixtures/`.
+//! `tests/upstream/`, which `tests/phpt/fetch-upstream.sh` fills), and every
+//! `.phpt` file under `tests/fixtures/`.
 
 mod expectf;
 
@@ -89,7 +90,9 @@ pub fn tests_dir() -> PathBuf {
 
 /// Every test Phera should pass: the selected upstream tests, then all fixtures.
 ///
-/// Fails if `selected.txt` names a file that doesn't exist in `tests/upstream/`.
+/// Fails if `selected.txt` names a file that doesn't exist in `tests/upstream/`:
+/// the php-src tests are not in the repository, `tests/phpt/fetch-upstream.sh`
+/// (`make upstream`) fetches them.
 pub fn selected_tests() -> Result<Vec<PathBuf>, String> {
     let tests = tests_dir();
     let list = tests.join("phpt/selected.txt");
@@ -109,7 +112,8 @@ pub fn selected_tests() -> Result<Vec<PathBuf>, String> {
 
         if !path.is_file() {
             return Err(format!(
-                "{}:{}: {line} does not exist in tests/upstream/",
+                "{}:{}: {line} does not exist in tests/upstream/ \
+                 (run tests/phpt/fetch-upstream.sh to fetch the php-src tests)",
                 list.display(),
                 number + 1
             ));

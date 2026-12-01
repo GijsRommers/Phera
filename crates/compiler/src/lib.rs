@@ -82,14 +82,6 @@ pub enum NativeFunction {
     Direct { positional_by_value: usize },
 }
 
-/// Compile a script under PHP's CLI scanner rules, including its first-line shebang.
-pub fn compile_cli_bytes(
-    source: &[u8],
-    file: &str,
-) -> Result<phera_bytecode::CompiledUnit, CompileError> {
-    compile_cli_source(source, file, None)
-}
-
 /// Compile a CLI script with the native registry used for that request.
 pub fn compile_cli_bytes_with_natives(
     source: &[u8],

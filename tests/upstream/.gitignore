@@ -1,0 +1,3 @@
+# tests/phpt/fetch-upstream.sh puts the php-src tests here. The files git
+# tracks are ours; `git add -f` adds another.
+*

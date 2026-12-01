@@ -415,11 +415,6 @@ impl Vm {
         self.include_state.set_loader(loader)
     }
 
-    /// The startup policy also governs the script that begins a web request.
-    pub fn include_cache_policy(&self) -> IncludeCachePolicy {
-        self.include_state.policy
-    }
-
     pub fn set_sink(&mut self, sink: Box<dyn OutputSink>) {
         self.output_writer.set_sink(sink)
     }

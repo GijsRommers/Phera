@@ -58,11 +58,6 @@ impl Server {
         })
     }
 
-    /// Process-wide WebSocket connection and room hub.
-    pub fn websocket_hub(&self) -> Arc<WebSocketHub> {
-        self.ws_hub.clone()
-    }
-
     /// The address the listening socket is bound to.
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
