@@ -110,6 +110,7 @@ pub(super) fn enter_php_callback_direct(
         && Some(called) != facts.class
     {
         env.stack.current_extras_mut().called = Some(called);
+        frame.mark_extras();
     }
     Some(frame)
 }
