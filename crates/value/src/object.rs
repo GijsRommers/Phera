@@ -58,6 +58,13 @@ pub trait ClassHandle: Any {
 
     fn as_any(&self) -> &dyn Any;
 
+    /// Compact numeric class index in the VM's class table (`u32::MAX` when
+    /// none), allowing hot type checks and `new static` without `Any` downcasts.
+    #[inline]
+    fn class_index(&self) -> u32 {
+        u32::MAX
+    }
+
     /// A lazy backing table still exposes declared properties in class order.
     fn order_lazy_properties(&self, properties: PhpArray) -> PhpArray {
         properties
@@ -112,6 +119,20 @@ pub struct Object {
     /// fields are dropped in order, and the id goes back last (see
     /// [`PoolHold`]).
     pub(crate) pool: Option<PoolHold>,
+}
+
+/// Fast-path result of reading a single declared property slot directly.
+pub enum SlotRead {
+    /// Slot holds an integer (copied without touching refcounts).
+    Int(i64),
+    /// Slot holds a float (copied without touching refcounts).
+    Float(f64),
+    /// Slot holds another non-reference value (cloned inside the borrow).
+    Value(Value),
+    /// Declared slot exists in the object's layout, but is unset/uninitialized.
+    Missing,
+    /// Borrow conflict, missing layout, or PHP reference — use the general path.
+    Slow,
 }
 
 impl Object {
@@ -224,6 +245,7 @@ impl Object {
     }
 
     /// Reads the stored table without cloning it or entering a PHP callback.
+    #[inline]
     pub fn with_properties<R>(&self, read: impl FnOnce(&Properties) -> R) -> Option<R> {
         let properties = self.properties.try_borrow().ok()?;
         Some(read(&properties))
@@ -236,9 +258,177 @@ impl Object {
     /// being changed further up the call stack. That cannot happen in
     /// ordinary execution; refusing is safer than the panic a `RefCell`
     /// would raise.
+    #[inline]
     pub fn update<R>(&self, change: impl FnOnce(&mut Properties) -> R) -> Option<R> {
         let mut properties = self.properties.try_borrow_mut().ok()?;
         Some(change(&mut properties))
+    }
+
+    /// Ultra-tight single-variant integer read of declared slot `slot`.
+    #[inline(always)]
+    pub fn read_slot_int_fast(&self, slot: usize) -> Option<i64> {
+        let properties = self.properties.try_borrow().ok()?;
+        match properties.slot_entry(slot) {
+            Some(Some(Value::Int(integer))) => Some(*integer),
+            _ => None,
+        }
+    }
+
+    /// Attempt to clear a dead non-destructible, non-native, non-WeakMap
+    /// object shell so it can be recycled by a subsequent `new` of the same
+    /// class without heap allocation.
+    #[inline]
+    pub fn try_reset_for_recycle(&self) -> bool {
+        if self.destruction.get() != Destruction::Never
+            || self.pool.is_none()
+            || self.has_attachments()
+        {
+            return false;
+        }
+        let Ok(native) = self.native.try_borrow() else {
+            return false;
+        };
+        if native.is_some() {
+            return false;
+        }
+        drop(native);
+        let Ok(mut properties) = self.properties.try_borrow_mut() else {
+            return false;
+        };
+        properties.clear_values_keep_layout()
+    }
+
+    /// Re-initialize a recycled object shell from its class's property template.
+    #[inline]
+    pub fn init_recycled_from_template(&self, template: &Properties) -> bool {
+        let Ok(mut properties) = self.properties.try_borrow_mut() else {
+            return false;
+        };
+        properties.copy_template_values(template)
+    }
+
+    /// Re-initialize a recycled object shell with explicit inline slot values.
+    #[inline(always)]
+    pub fn init_recycled_inline(&self, len: u8, values: [Option<Value>; 4]) -> bool {
+        let Ok(mut properties) = self.properties.try_borrow_mut() else {
+            return false;
+        };
+        properties.set_inline_values(len, values)
+    }
+
+    /// Zero-drop `Copy` scalar read of declared slot `slot`, returning
+    /// `(tag, bits)` matching Tier-2 register tags (`1=Null, 2=Bool, 3=Int,
+    /// 4=Float`) or `(0, 0)` when the slot holds a heap value, reference,
+    /// missing slot, or borrow conflict.
+    #[inline(always)]
+    pub fn read_slot_copy_fast(&self, slot: usize) -> (u8, u64) {
+        let Ok(properties) = self.properties.try_borrow() else {
+            return (0, 0);
+        };
+        match properties.slot_entry(slot) {
+            Some(Some(Value::Int(integer))) => (3, *integer as u64),
+            Some(Some(Value::Float(float))) => (4, float.to_bits()),
+            Some(Some(Value::Bool(b))) => (2, u64::from(*b)),
+            Some(Some(Value::Null)) => (1, 0),
+            _ => (0, 0),
+        }
+    }
+
+    /// Read declared slot `slot` in a single borrow without closure overhead.
+    #[inline(always)]
+    pub fn read_slot_fast(&self, slot: usize) -> SlotRead {
+        let Ok(properties) = self.properties.try_borrow() else {
+            return SlotRead::Slow;
+        };
+        match properties.slot_entry(slot) {
+            Some(Some(Value::Int(integer))) => SlotRead::Int(*integer),
+            Some(Some(Value::Float(float))) => SlotRead::Float(*float),
+            Some(Some(Value::Reference(_))) => SlotRead::Slow,
+            Some(Some(value)) => SlotRead::Value(value.clone()),
+            Some(None) => SlotRead::Missing,
+            None => SlotRead::Slow,
+        }
+    }
+
+    /// Overwrite declared slot `slot` with an `i64` when it already holds an `i64`
+    /// or is uninitialized and `fill_missing` allows direct initialization
+    /// (zero drop glue, single borrow).
+    #[inline(always)]
+    pub fn write_slot_int_fast(&self, slot: usize, value: i64, fill_missing: bool) -> bool {
+        let Ok(mut properties) = self.properties.try_borrow_mut() else {
+            return false;
+        };
+        match properties.slot_entry_mut(slot) {
+            Some(Some(Value::Int(target))) => {
+                *target = value;
+                true
+            }
+            Some(entry @ None) if fill_missing => {
+                *entry = Some(Value::Int(value));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Overwrite declared slot `slot` with an `f64` when it already holds an `f64`
+    /// or is uninitialized and `fill_missing` allows direct initialization
+    /// (zero drop glue, single borrow).
+    #[inline(always)]
+    pub fn write_slot_float_fast(&self, slot: usize, value: f64, fill_missing: bool) -> bool {
+        let Ok(mut properties) = self.properties.try_borrow_mut() else {
+            return false;
+        };
+        match properties.slot_entry_mut(slot) {
+            Some(Some(Value::Float(target))) => {
+                *target = value;
+                true
+            }
+            Some(entry @ None) if fill_missing => {
+                *entry = Some(Value::Float(value));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Write `value` into declared slot `slot`, releasing the `RefCell` borrow
+    /// BEFORE returning the replaced old value so any destructor runs outside
+    /// the borrow. Returns `Err(value)` untouched on reference/missing/conflict.
+    #[inline(always)]
+    pub fn write_slot_plain_fast(
+        &self,
+        slot: usize,
+        value: Value,
+        fill_missing: bool,
+    ) -> Result<Option<Value>, Value> {
+        let Ok(mut properties) = self.properties.try_borrow_mut() else {
+            return Err(value);
+        };
+        match properties.slot_entry_mut(slot) {
+            Some(Some(Value::Reference(_))) | None => Err(value),
+            Some(entry @ Some(_)) => Ok(entry.replace(value)),
+            Some(entry @ None) if fill_missing => {
+                *entry = Some(value);
+                Ok(None)
+            }
+            Some(None) => Err(value),
+        }
+    }
+
+    /// Increment or decrement an integer declared property slot in place.
+    #[inline(always)]
+    pub fn inc_dec_slot_int_fast(&self, slot: usize, delta: i64, post: bool) -> Option<i64> {
+        let Ok(mut properties) = self.properties.try_borrow_mut() else {
+            return None;
+        };
+        let Some(Some(Value::Int(target))) = properties.slot_entry_mut(slot) else {
+            return None;
+        };
+        let old = *target;
+        let next = old.checked_add(delta)?;
+        *target = next;
+        Some(if post { old } else { next })
     }
 
     /// The key under which PHP stores the private property `name` declared
@@ -269,6 +459,12 @@ impl Object {
 #[derive(Debug, Default)]
 pub struct ObjectIds {
     state: RefCell<IdState>,
+    /// Monotonic counter bumped on every `give_back` (`u64::MAX` once
+    /// `stop_reuse` is called), letting the VM's object-shell recycler verify
+    /// LIFO ID ordering with one integer load and zero `RefCell` borrows.
+    free_epoch: Cell<u64>,
+    /// Mirror of `state.free.len()` readable without borrowing `state`.
+    free_len: Cell<u32>,
     /// Objects whose destructor is due; see `crate::destruction`.
     pub(crate) doomed: DoomedObjects,
     /// The object that now carries each id whose object was handed over
@@ -293,12 +489,41 @@ impl ObjectIds {
         Rc::new(ObjectIds::default())
     }
 
+    /// Monotonic free-event epoch (`u64::MAX` when id reuse is disabled).
+    #[inline(always)]
+    pub fn free_epoch(&self) -> u64 {
+        self.free_epoch.get()
+    }
+
+    /// Current length of the freed-id stack without borrowing `RefCell`.
+    #[inline(always)]
+    pub fn free_len(&self) -> u32 {
+        self.free_len.get()
+    }
+
+    /// Re-insert the most recently pushed freed id at `pos` when flushing a
+    /// stale recycled object shell so LIFO order matches real PHP 8.5 exactly.
+    #[cold]
+    #[inline(never)]
+    pub fn move_last_free_to(&self, pos: usize) {
+        if let Ok(mut state) = self.state.try_borrow_mut() {
+            let len = state.free.len();
+            if len > 1
+                && pos < len - 1
+                && let Some(id) = state.free.pop()
+            {
+                state.free.insert(pos, id);
+            }
+        }
+    }
+
     /// A free id.
     pub(crate) fn take(&self) -> u32 {
         let mut state = self.state.borrow_mut();
         if !state.no_reuse
             && let Some(id) = state.free.pop()
         {
+            self.free_len.set(state.free.len() as u32);
             return id;
         }
         state.highest = state.highest.saturating_add(1);
@@ -315,6 +540,12 @@ impl ObjectIds {
         // not be reused.
         if let Ok(mut state) = self.state.try_borrow_mut() {
             state.free.push(id);
+            self.free_len.set(state.free.len() as u32);
+        }
+        let epoch = self.free_epoch.get();
+        if epoch != u64::MAX {
+            let next = epoch.wrapping_add(1);
+            self.free_epoch.set(if next == u64::MAX { 0 } else { next });
         }
         if incarnated
             && let Ok(mut incarnations) = self.incarnations.try_borrow_mut()
@@ -329,12 +560,15 @@ impl ObjectIds {
     /// in the same order. Nothing is waiting for its destructor in it yet.
     pub(crate) fn fork(&self) -> Rc<Self> {
         let state = self.state.borrow();
+        let free_len = state.free.len() as u32;
         Rc::new(ObjectIds {
             state: RefCell::new(IdState {
                 highest: state.highest,
                 free: state.free.clone(),
                 no_reuse: false,
             }),
+            free_epoch: Cell::new(0),
+            free_len: Cell::new(free_len),
             doomed: DoomedObjects::default(),
             incarnations: RefCell::default(),
         })
@@ -343,6 +577,7 @@ impl ObjectIds {
     /// From now on every object gets a new id.
     pub fn stop_reuse(&self) {
         self.state.borrow_mut().no_reuse = true;
+        self.free_epoch.set(u64::MAX);
     }
 
     /// How many objects are alive.

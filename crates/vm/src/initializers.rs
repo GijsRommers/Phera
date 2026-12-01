@@ -161,7 +161,8 @@ impl Vm {
                     (dst, self.fetch_global_constant(unit.clone(), constant)?)
                 }
                 Instruction::Fetch { dst, path, .. }
-                | Instruction::FetchIndex { dst, path, .. } => (
+                | Instruction::FetchIndex { dst, path, .. }
+                | Instruction::FetchProp { dst, path, .. } => (
                     dst,
                     self.initializer_path(&unit, &function.paths[path.index()], slots)?,
                 ),
@@ -181,6 +182,11 @@ impl Vm {
                 ),
                 // `'a' . self::B . 'c'` appends to its own left operand.
                 Instruction::AssignOp {
+                    op: operator,
+                    local,
+                    src,
+                }
+                | Instruction::AssignOpTake {
                     op: operator,
                     local,
                     src,

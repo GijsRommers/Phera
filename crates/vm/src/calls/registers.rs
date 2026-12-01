@@ -127,14 +127,20 @@ impl Registers {
     }
 
     /// Make the slots below `end` part of the stack. They are empty already.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn grow_to(&mut self, end: usize) {
         if self.top < end {
             if self.slots.len() < end {
-                self.slots.resize_with(end + 64, || None);
+                self.grow_backing(end);
             }
             self.top = end;
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow_backing(&mut self, end: usize) {
+        self.slots.resize_with(end + 64, || None);
     }
 
     /// Dynamic variables grow before reserved windows; their bases move with the insertion.
@@ -159,6 +165,35 @@ impl Registers {
                 }
             }
             self.top = base;
+        }
+    }
+
+    /// Fast frame teardown after `take_non_ref(base)` already emptied `slots[base]`.
+    /// When the callee used a single register (`top == base + 1`), skip the
+    /// general `truncate` loop and only release the optional `$this` prefix slot.
+    #[inline(always)]
+    pub(crate) fn truncate_after_take_zero(&mut self, start: usize, base: usize) {
+        if self.top == base + 1 {
+            if start + 1 == base {
+                // Method frames hold `$this` (`Value::Object(Rc<Object>)`) at
+                // `start`; taking and dropping the `Rc` directly avoids calling
+                // out-of-line `drop_in_place::<Option<Value>>` on every return.
+                if let Some(slot) = self.slots.get_mut(start) {
+                    match slot.take() {
+                        Some(Value::Object(object)) => drop(object),
+                        other => drop(other),
+                    }
+                }
+            } else if start < base {
+                for slot in &mut self.slots[start..base] {
+                    if slot.is_some() {
+                        *slot = None;
+                    }
+                }
+            }
+            self.top = start;
+        } else {
+            self.truncate(start);
         }
     }
 
@@ -241,6 +276,18 @@ impl Registers {
         self.slots.get_mut(index).and_then(Option::take)
     }
 
+    /// Take a defined non-reference value out of `index` in a single lookup;
+    /// returns `None` (leaving the slot untouched) if empty, out of bounds, or
+    /// holding a PHP reference.
+    #[inline(always)]
+    pub(crate) fn take_non_ref(&mut self, index: usize) -> Option<Value> {
+        let slot = self.slots.get_mut(index)?;
+        if matches!(slot, None | Some(Value::Reference(_))) {
+            return None;
+        }
+        slot.take()
+    }
+
     /// Exchange what a slot holds with `value`, so that a value can be lent
     /// out of the slot and back without a copy or a drop.
     #[inline(always)]
@@ -254,6 +301,33 @@ impl Registers {
     #[inline(always)]
     pub(crate) fn put(&mut self, index: usize, value: Value) {
         self.slots[index] = Some(value);
+    }
+
+    /// Store a value in a slot known to be empty (`None`, e.g. a freshly grown
+    /// callee window), avoiding inline drop glue on the hot path.
+    #[inline(always)]
+    pub(crate) fn put_empty(&mut self, index: usize, value: Value) {
+        match &mut self.slots[index] {
+            slot @ None => *slot = Some(value),
+            slot => Self::put_replace(slot, value),
+        }
+    }
+
+    /// Store a return value into a caller destination slot without inline drop
+    /// glue when the destination is empty or already holds an integer.
+    #[inline(always)]
+    pub(crate) fn put_fast(&mut self, index: usize, value: Value) {
+        match (&mut self.slots[index], value) {
+            (Some(Value::Int(target)), Value::Int(integer)) => *target = integer,
+            (slot @ None, value) => *slot = Some(value),
+            (slot, value) => Self::put_replace(slot, value),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn put_replace(slot: &mut Option<Value>, value: Value) {
+        *slot = Some(value);
     }
 
     /// Bounded slices keep callers separate from unfinished callees.
@@ -274,19 +348,27 @@ impl Registers {
         &mut self.slots[base..]
     }
 
-    /// The register window of a frame at `base`: [`WINDOW`] slots, so that
-    /// an operand indexed by its low byte (see [`slot`]) needs no bounds
-    /// check. The file is grown first, so the window always exists. Slots
-    /// above the frame's own registers may belong to a call being prepared;
-    /// the frame's code never names them (its operands stay below its
-    /// register count, which is at most [`WINDOW`] for code run this way).
+    /// Direct immutable lookup of one register slot.
+    #[inline(always)]
+    pub(crate) fn slot_at(&self, index: usize) -> Option<&Option<Value>> {
+        self.slots.get(index)
+    }
+
+    /// Direct mutable lookup of one register slot.
+    #[inline(always)]
+    pub(crate) fn slot_mut_at(&mut self, index: usize) -> Option<&mut Option<Value>> {
+        self.slots.get_mut(index)
+    }
+
+    /// The scalar loop borrows the frame's fixed window once per entry, so
+    /// register accesses inside it need no bounds check.
     #[inline(always)]
     pub(crate) fn window_at(&mut self, base: usize) -> Option<&mut Window> {
         let end = base + WINDOW;
         if self.slots.len() < end {
-            self.slots.resize_with(end + 64, || None);
+            self.grow_backing(end);
         }
-        (&mut self.slots[base..end]).try_into().ok()
+        self.slots.get_mut(base..end)?.try_into().ok()
     }
 }
 

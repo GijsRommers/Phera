@@ -19,6 +19,59 @@ use phera_bytecode::{Code, FunctionSignature, TypeMask};
 
 use crate::code_table::{FunctionIndex, UnitIndex};
 
+/// Tier-2 eligibility classification computed once at unit load time.
+///
+/// Kept in 1 byte so `FunctionFacts` stays compact, and ordered so the
+/// `Step::Switched` fast check (`fc >= FastCandidate::EntryLoop`) rejects both
+/// `None` and `Mixed` in a single comparison.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum FastCandidate {
+    /// Never enters Tier 2.
+    #[default]
+    None = 0,
+    /// Contains both a Tier-2-clean loop and unsupported ops (`Op::Deopt`)
+    /// reachable from function entry. Entered only on batch start/yield at
+    /// `bc_to_fast` IPs proven not to reach `Op::Deopt` before a clean loop,
+    /// never re-probed on `Step::Switched` returns inside dirty loops.
+    Mixed = 1,
+    /// Function entry (`ip == 0`) reaches a Tier-2-clean loop without hitting
+    /// `Op::Deopt`, though later code (e.g. trailing `echo`) may deopt.
+    /// Entered on batch start/yield and on `Step::Switched` at `ip == 0`.
+    EntryLoop = 2,
+    /// Every instruction is natively handled by Tier 2 (zero `Op::Deopt`).
+    /// Safe to enter on any call entry or return.
+    All = 3,
+}
+
+impl FastCandidate {
+    #[inline(always)]
+    pub(crate) const fn from_bits(bits: u8) -> Self {
+        match bits & 0b11 {
+            1 => Self::Mixed,
+            2 => Self::EntryLoop,
+            3 => Self::All,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Compact leaf-body classification computed once at unit load time so direct,
+/// static, and monomorphic method calls can elide trivial frames cleanly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FunctionLeaf {
+    #[default]
+    None,
+    /// `[ReturnNull]`
+    ReturnNull,
+    /// `[LoadInt { dst, value }, Return { src }]` with `dst == src`
+    ReturnInt(i32),
+    /// `[Return { src }]` with `src < parameters`
+    ReturnParam(u8),
+    /// `[FetchProp { dst, path, mode: Read, is_this: true }, Return { src }]` with `dst == src`
+    ReturnThisProp(phera_bytecode::PathId),
+}
+
 /// What a call needs to know about the function it enters, read on every
 /// call, so it is kept small and next to nothing else.
 #[derive(Clone)]
@@ -46,16 +99,40 @@ pub(crate) struct FunctionFacts {
     /// The declared return type's built-in types, when there is a return type.
     pub(crate) return_mask: Option<TypeMask>,
     pub(crate) shape: FunctionShape,
-    /// Whether this function has a Tier-2-clean loop or self-recursive body,
-    /// computed once at unit load time so non-candidate routes pay zero Tier-2
-    /// lookup cost.
-    pub(crate) fast_candidate: bool,
+    /// Packed immutable call/return flags computed once at load time so hot
+    /// call/return checks need a single byte test instead of loading multiple fields.
+    pub(crate) call_flags: u8,
+    /// Tier-2 eligibility computed once at unit load time so non-candidate
+    /// routes and dirty loops inside mixed functions pay zero Tier-2 overhead.
+    pub(crate) fast_candidate: FastCandidate,
+    /// Set once Tier 2 permanently disables this function after repeated
+    /// runtime type deopts (e.g. `Generator::send`, `SplFixedArray`), so
+    /// `Machine::run` never re-enters `try_run_fast_chain`.
+    pub(crate) fast_disabled: std::cell::Cell<bool>,
+    /// Leaf-body shape computed once at unit load time.
+    pub(crate) leaf: FunctionLeaf,
     /// The class that declares this function as a method: a method frame's
     /// class scope.
     pub(crate) class: Option<crate::classes::ClassIndex>,
 }
 
 impl FunctionFacts {
+    pub(crate) const CALL_PLAIN: u8 = 1 << 0;
+    pub(crate) const CALL_UNTYPED: u8 = 1 << 1;
+    pub(crate) const CALL_FAST_RETURN: u8 = 1 << 2;
+    pub(crate) const CALL_EMPTY_RETURN_NULL: u8 = 1 << 3;
+    pub(crate) const CALL_VALUES_ONLY: u8 = 1 << 4;
+
+    #[inline(always)]
+    pub(crate) fn is_fast_return(&self) -> bool {
+        self.call_flags & Self::CALL_FAST_RETURN != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_empty_return_null(&self) -> bool {
+        self.call_flags & Self::CALL_EMPTY_RETURN_NULL != 0
+    }
+
     /// Declared-type bits for a caller checking positional arguments in order.
     pub(crate) fn typed_parameters(&self) -> u64 {
         self.typed
@@ -109,6 +186,56 @@ impl FunctionFacts {
         signature: FunctionSignature,
         instructions: Code,
     ) -> Self {
+        let mut call_flags = 0u8;
+        if signature.shape == FunctionShape::Plain {
+            call_flags |= Self::CALL_PLAIN;
+        }
+        if signature.typed == 0 {
+            call_flags |= Self::CALL_UNTYPED;
+        }
+        if local.is_some() && signature.return_mask.is_none() {
+            call_flags |= Self::CALL_FAST_RETURN;
+        }
+        if instructions.as_ref() == [phera_bytecode::Instruction::ReturnNull] {
+            call_flags |= Self::CALL_EMPTY_RETURN_NULL;
+        }
+        if signature.special == 0 && signature.parameters <= 64 {
+            call_flags |= Self::CALL_VALUES_ONLY;
+        }
+        let leaf = if signature.shape == FunctionShape::Plain {
+            use phera_bytecode::{FetchMode, Instruction as I};
+            // Every compiled PHP function ends with a trailing fallback `ReturnNull`;
+            // strip it when preceded by an unconditional return sequence.
+            let body = match instructions.as_ref() {
+                [head @ .., I::ReturnNull] if !head.is_empty() => head,
+                slice => slice,
+            };
+            match body {
+                [I::ReturnNull] => FunctionLeaf::ReturnNull,
+                [I::LoadInt { dst, value }, I::Return { src }] if dst == src => {
+                    FunctionLeaf::ReturnInt(*value)
+                }
+                [I::Return { src }]
+                    if src.index() < signature.parameters as usize
+                        && src.index() <= u8::MAX as usize =>
+                {
+                    FunctionLeaf::ReturnParam(src.0 as u8)
+                }
+                [
+                    I::FetchProp {
+                        dst,
+                        path,
+                        mode: FetchMode::Read,
+                        is_this: true,
+                        ..
+                    },
+                    I::Return { src },
+                ] if dst == src => FunctionLeaf::ReturnThisProp(*path),
+                _ => FunctionLeaf::None,
+            }
+        } else {
+            FunctionLeaf::None
+        };
         Self {
             instructions,
             unit,
@@ -123,7 +250,10 @@ impl FunctionFacts {
             parameter_masks: signature.parameter_masks,
             return_mask: signature.return_mask,
             shape: signature.shape,
-            fast_candidate: false,
+            call_flags,
+            fast_candidate: FastCandidate::None,
+            fast_disabled: std::cell::Cell::new(false),
+            leaf,
             class: None,
         }
     }

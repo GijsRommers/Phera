@@ -65,6 +65,37 @@ pub(crate) fn fuse_integer_operands(function: &mut Function) {
 /// giving up only means an operand is not fused.
 const DEAD_AFTER_SCAN: usize = 256;
 
+/// Fuse dead-result `IncDecLocal` immediately followed by unconditional `Jump`
+/// (standard `for ($k = 0; $k < $n; $k++)` back-edges) into `IncLocalJump`.
+pub(crate) fn fuse_inc_local_jump(function: &mut Function) {
+    let boundaries = block_boundaries(function);
+    let locals = function.locals.len();
+    for index in 0..function.instructions.len().saturating_sub(1) {
+        if boundaries.contains(&(index + 1)) {
+            continue;
+        }
+        let Instruction::IncDecLocal { mode, dst, local } = function.instructions[index] else {
+            continue;
+        };
+        let Instruction::Jump { target } = function.instructions[index + 1] else {
+            continue;
+        };
+        if dst.index() < locals || !dead_after_from(function, vec![target.index()], dst) {
+            continue;
+        }
+        let delta: i8 = match mode {
+            phera_bytecode::IncDec::PreIncrement | phera_bytecode::IncDec::PostIncrement => 1,
+            phera_bytecode::IncDec::PreDecrement | phera_bytecode::IncDec::PostDecrement => -1,
+        };
+        function.instructions[index] = Instruction::IncLocalJump {
+            local,
+            delta,
+            target,
+        };
+        function.instructions[index + 1] = Instruction::Nop;
+    }
+}
+
 /// A deliberately conservative proof: only straight-line overwrites are accepted.
 pub(crate) fn dead_after(function: &Function, index: usize, register: phera_bytecode::Reg) -> bool {
     dead_after_from(function, vec![index + 1], register)
@@ -221,10 +252,17 @@ fn dead_after_from(
                     pending.push(target.index());
                 }
                 Instruction::ReturnNull => break,
-                Instruction::AssignOp { src, local, .. } => {
+                Instruction::AssignOp { src, local, .. }
+                | Instruction::AssignOpTake { src, local, .. } => {
                     if src == register || local == register {
                         return false;
                     }
+                }
+                Instruction::IncLocalJump { local, target, .. } => {
+                    if local == register {
+                        return false;
+                    }
+                    cursor = target.index();
                 }
                 Instruction::Jump { target } => cursor = target.index(),
                 Instruction::JumpIf { condition, target }

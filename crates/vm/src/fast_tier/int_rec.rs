@@ -1622,5 +1622,6 @@ fn materialize_int_rec(
         },
         yield_now,
         disable_fn: None,
+        compile_callee: None,
     }
 }

@@ -8,7 +8,7 @@ use std::{
 
 use foldhash::HashMap;
 
-use phera_value::{Object, ObjectIds};
+use phera_value::{Object, ObjectIds, Value};
 
 use super::method_table::MethodTable;
 use super::operations::ClassOperations;
@@ -22,6 +22,10 @@ pub(crate) struct ClassIndex(u32);
 
 impl ClassIndex {
     pub(crate) const INVALID: Self = Self(u32::MAX);
+
+    pub(crate) const fn from_number(number: u32) -> Self {
+        Self(number)
+    }
 
     pub(crate) fn number(self) -> u32 {
         self.0
@@ -107,6 +111,16 @@ enum Declared {
     Alias(u32),
 }
 
+/// A dead, cleared plain object shell parked during a Tier-2 burst so the next
+/// same-class `new` can reuse its `Rc<Object>` allocation with zero allocator
+/// traffic while preserving exact PHP 8.5 LIFO `spl_object_id` ordering.
+struct RecycledObject {
+    class: ClassIndex,
+    object: Rc<Object>,
+    epoch: u64,
+    free_len: u32,
+}
+
 /// One request's classes and objects. Built-ins are the worker's; PHP classes
 /// are entries of the worker's table of linked classes (see
 /// `super::worker_classes`), and the request holds which it has declared.
@@ -141,6 +155,10 @@ pub(crate) struct ClassTable {
     native_count: Cell<Option<NonZeroU32>>,
     pub(crate) objects: Vec<Weak<Object>>,
     ids: Rc<ObjectIds>,
+    /// Bounded LIFO recycle pool of cleared dead object shells (at most 4
+    /// entries, flushed whenever Tier 2 returns/deopts or an allocation does
+    /// not match).
+    recycled: Vec<RecycledObject>,
     /// Allocations left before the cycle collector should run (see
     /// `crate::cycles`).
     allocations_before_collection: crate::cycles::Countdown,
@@ -175,6 +193,7 @@ impl ClassTable {
             local: Vec::new(),
             objects: Vec::new(),
             ids: Rc::default(),
+            recycled: Vec::new(),
             allocations_before_collection: Default::default(),
             collection_requested: false,
         }
@@ -488,6 +507,9 @@ impl ClassTable {
         class: Rc<Class>,
         properties: phera_value::Properties,
     ) -> Rc<Object> {
+        if !self.recycled.is_empty() {
+            self.flush_recycled();
+        }
         self.has_dimensions |= class.operations.has(ClassOperations::DIMENSIONS);
         let has_destructor = class
             .magic
@@ -501,6 +523,95 @@ impl ClassTable {
         self.track(&object);
         self.count_allocation();
         object
+    }
+
+    /// Park a dead `Value::Object` shell (if uniquely owned, no `WeakReference`,
+    /// no `WeakMap`, no destructor, no native state) so a subsequent same-class
+    /// `new` in Tier 2 can reuse its allocation without `malloc`/`free`.
+    #[inline(always)]
+    pub(crate) fn recycle_object(&mut self, value: Value) {
+        if let Value::Object(object) = value {
+            self.recycle_object_inner(object);
+        }
+    }
+
+    #[inline]
+    fn recycle_object_inner(&mut self, object: Rc<Object>) {
+        if self.ids.free_epoch() == u64::MAX
+            || self.recycled.len() >= 4
+            || Rc::strong_count(&object) != 1
+            || Rc::weak_count(&object) != 1
+        {
+            return;
+        }
+        let ci = object.class.class_index();
+        if ci == u32::MAX || !object.try_reset_for_recycle() {
+            return;
+        }
+        let post_epoch = self.ids.free_epoch();
+        if post_epoch == u64::MAX {
+            return;
+        }
+        let (final_epoch, free_len) = if let Some(prev) = self.recycled.last() {
+            if prev.epoch == post_epoch {
+                (post_epoch, prev.free_len)
+            } else {
+                self.flush_recycled();
+                let ep = self.ids.free_epoch();
+                if ep == u64::MAX {
+                    return;
+                }
+                (ep, self.ids.free_len())
+            }
+        } else {
+            (post_epoch, self.ids.free_len())
+        };
+        self.recycled.push(RecycledObject {
+            class: ClassIndex::from_number(ci),
+            object,
+            epoch: final_epoch,
+            free_len,
+        });
+    }
+
+    /// Pop the most recently freed object shell if it belongs to `class` and no
+    /// newer object was freed into `ObjectIds` in between.
+    #[inline(always)]
+    pub(crate) fn try_take_recycled(&mut self, class: ClassIndex) -> Option<Rc<Object>> {
+        let top = self.recycled.last()?;
+        if top.class == class && top.epoch == self.ids.free_epoch() {
+            let item = self.recycled.pop().expect("checked non-empty");
+            self.count_allocation();
+            return Some(item.object);
+        }
+        self.flush_recycled();
+        None
+    }
+
+    /// Release all parked object shells back to `ObjectIds` in exact PHP LIFO
+    /// order. Called on Tier-2 exit and whenever an allocation mismatches.
+    #[inline]
+    pub(crate) fn flush_recycled(&mut self) {
+        if !self.recycled.is_empty() {
+            self.flush_recycled_cold();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flush_recycled_cold(&mut self) {
+        let current_epoch = self.ids.free_epoch();
+        let mut items = std::mem::take(&mut self.recycled);
+        let mut inserted = 0usize;
+        for item in items.drain(..) {
+            let stale = item.epoch != current_epoch && current_epoch != u64::MAX;
+            let target_pos = item.free_len as usize + inserted;
+            drop(item.object);
+            if stale {
+                self.ids.move_last_free_to(target_pos);
+                inserted += 1;
+            }
+        }
     }
 
     /// One more allocation towards the next automatic cycle collection.
@@ -526,7 +637,13 @@ impl ClassTable {
     /// Every live object, each handle made as it is taken, for the cycle
     /// collector.
     pub(crate) fn live_objects(&self) -> impl Iterator<Item = Rc<Object>> + '_ {
-        self.objects.iter().filter_map(Weak::upgrade)
+        self.objects.iter().filter_map(|weak| {
+            let obj = weak.upgrade()?;
+            if !self.recycled.is_empty() && self.recycled.iter().any(|r| r.object.id == obj.id) {
+                return None;
+            }
+            Some(obj)
+        })
     }
 
     /// Records a live object under its id, for the end of the request: its
@@ -561,6 +678,7 @@ impl ClassTable {
 impl Drop for ClassTable {
     /// Break request-local object cycles without retaining objects during normal execution.
     fn drop(&mut self) {
+        self.recycled.clear();
         // A request that ended without its destructor phase (stopped by the
         // server's timeout) frees its objects without destructors. Closing
         // the pool first matters: an object queued for its destructor holds
@@ -637,6 +755,7 @@ impl ClassTable {
             native_count: self.native_count.clone(),
             objects,
             ids,
+            recycled: Vec::new(),
             allocations_before_collection: self.allocations_before_collection.clone(),
             collection_requested: false,
         }

@@ -44,6 +44,15 @@ pub(crate) struct UnitCache {
     /// Keyed by immutable unit TypeId and made at first unit use; spelling cannot
     /// change, so scope classification needs no invalidation. Relative types resolve per call.
     pub(crate) type_scopes: Arc<[crate::types::DeclarationScope]>,
+    /// Flat per-TypeId resolved single-class `ClassIndex` cache (`0` = unresolved,
+    /// `u32::MAX` = not a single absolute class, `n` = `ClassIndex(n - 1)`).
+    /// Lazily allocated on the first class-type check in this unit.
+    pub(crate) resolved_type_classes: OnceCell<Box<[Cell<u32>]>>,
+    /// Flat per-SymbolId resolved plain user `ClassIndex` cache for `new Class`
+    /// (`0` = unresolved, `n` = `ClassIndex(n - 1)`). Lazily allocated on first `new`.
+    pub(crate) resolved_new_classes: OnceCell<Box<[Cell<u32>]>>,
+    /// Direct-mapped 16-entry cache for Tier-2 0-arg `CallStatic0` sites.
+    pub(crate) static0_sites: OnceCell<Box<[Cell<Static0Slot>; 16]>>,
     /// What each method site (`CallMethod`) of the file found the last time
     /// it ran: one flat array for the whole file, one fixed entry per site,
     /// made when the first of the file's sites runs, so a file whose sites
@@ -54,6 +63,13 @@ pub(crate) struct UnitCache {
     /// at 0, function `i`'s at `record_starts[i]`, and the total last. Made
     /// with the file, shared by every fork.
     record_starts: Rc<[u32]>,
+    /// Flat per-path property site cache (`FetchProp` / `AssignProp` / `IncDecProp`),
+    /// indexed by `prop_site_starts[fn] + path.index()`. Lazily allocated on
+    /// first property access in the file; zero `RefCell` borrows.
+    prop_sites: OnceCell<Box<[Cell<PropSite>]>>,
+    /// Start index of each function's path slice in `prop_sites` (main at 0,
+    /// function `i` at `prop_site_starts[i]`, total last). Shared across forks.
+    prop_site_starts: Rc<[u32]>,
     pub(crate) closure_signatures: RefCell<Vec<Option<crate::calls::call_state::Callee>>>,
     /// What the snapshot this cache was forked from had filled in the same
     /// file, which this request reads and never changes: a cell of this
@@ -202,11 +218,105 @@ impl SiteRecord {
     }
 }
 
+/// What a single-property site (`FetchProp`, `AssignProp`, `IncDecProp`) found
+/// for a receiver of class `class` in caller scope `scope`.
+///
+/// 16 bytes `Copy` (4 entries per 64-byte cache line), stored in a flat
+/// `Box<[Cell<PropSite>]>` on [`UnitCache`] with zero `RefCell` borrows and
+/// zero virtual calls on a hit.
+#[derive(Clone, Copy)]
+pub(crate) struct PropSite {
+    /// Address of `Rc<dyn ClassHandle>` (`0` = empty). Safe because linked
+    /// classes live for the entire VM request.
+    pub(crate) class: usize,
+    /// Low 24 bits: caller scope (`ClassIndex::number()` or `NO_SCOPE`).
+    /// Upper 8 bits: property access flags (`PROP_*`).
+    pub(crate) scope_flags: u32,
+    /// Declared property slot index in `Properties::slots`.
+    pub(crate) slot: u16,
+    /// Allowed built-in `TypeMask` for typed writes.
+    pub(crate) type_mask: phera_bytecode::TypeMask,
+}
+
+const _: () = assert!(std::mem::size_of::<PropSite>() == 16);
+
+impl PropSite {
+    pub(crate) const SCOPE_MASK: u32 = 0x00FF_FFFF;
+    pub(crate) const NO_SCOPE: u32 = 0x00FF_FFFF;
+    pub(crate) const PROP_READABLE: u32 = 1 << 24;
+    pub(crate) const PROP_QUIET_NULL: u32 = 1 << 25;
+    pub(crate) const PROP_WRITABLE: u32 = 1 << 26;
+    pub(crate) const PROP_UNTYPED: u32 = 1 << 27;
+    pub(crate) const PROP_FILLS_MISSING: u32 = 1 << 28;
+    pub(crate) const PROP_ALLOWS_INT: u32 = 1 << 29;
+    pub(crate) const PROP_HAS_CLASS_TYPE: u32 = 1 << 30;
+    pub(crate) const PROP_DIRECT_ASSIGN: u32 = 1 << 31;
+
+    pub(crate) const EMPTY: Self = Self {
+        class: 0,
+        scope_flags: 0,
+        slot: 0,
+        type_mask: phera_bytecode::TypeMask(0),
+    };
+
+    #[inline(always)]
+    pub(crate) fn scope_bits(scope: Option<crate::classes::ClassIndex>) -> u32 {
+        match scope {
+            Some(index) => {
+                let n = index.number();
+                if n < Self::NO_SCOPE {
+                    n
+                } else {
+                    Self::NO_SCOPE
+                }
+            }
+            None => Self::NO_SCOPE,
+        }
+    }
+}
+
 /// How a method site calls the method it found.
 #[derive(Clone, Copy)]
 pub(crate) enum SiteOutcome {
+    /// A plain PHP method with compact inline facts (<= 255 params) so hot
+    /// calls skip reading `CodeTable::facts(callee)`.
+    EnterPlain {
+        function: crate::code_table::FunctionIndex,
+        registers: u16,
+        param0_mask: phera_bytecode::TypeMask,
+        parameters: u8,
+        required: u8,
+        flags: u8,
+    },
+    /// A plain PHP 0-arg property getter (`return $this->prop;`) verified for
+    /// this receiver class and declaring scope: reads `slot` directly with
+    /// zero frame push/pop or `$this` refcount traffic.
+    PropGetter {
+        function: crate::code_table::FunctionIndex,
+        slot: u16,
+        return_mask: phera_bytecode::TypeMask,
+        parameters: u8,
+        flags: u8,
+    },
+    /// A plain PHP 1-arg identity leaf (`return $x;`) evaluated in-place with
+    /// zero frame push/pop or `$this` refcount traffic.
+    LeafParam {
+        function: crate::code_table::FunctionIndex,
+        param0_mask: phera_bytecode::TypeMask,
+        return_mask: phera_bytecode::TypeMask,
+        parameters: u8,
+        flags: u8,
+    },
+    /// A plain PHP 0-arg integer literal leaf (`return 42;`) evaluated in-place.
+    LeafInt {
+        function: crate::code_table::FunctionIndex,
+        value: i32,
+        return_mask: phera_bytecode::TypeMask,
+        parameters: u8,
+        flags: u8,
+    },
     /// A method written in PHP the site's scope may call: entered from the
-    /// site.
+    /// site (general shape or > 255 parameters).
     Enter(crate::code_table::FunctionIndex),
     /// A public PHP `__call(string $name, array $arguments)` handler invoked
     /// directly from the site when the class does not declare the method.
@@ -229,6 +339,17 @@ pub(crate) enum SiteOutcome {
 // outcome's variants, the direct one with the masks of its arguments
 // included, stay in 16 bytes.
 const _: () = assert!(std::mem::size_of::<SiteOutcome>() == 16);
+
+impl SiteOutcome {
+    pub(crate) const PLAIN_UNTYPED: u8 = 1 << 0;
+    pub(crate) const PLAIN_VALUES_ONLY: u8 = 1 << 1;
+    pub(crate) const PLAIN_FAST_RETURN: u8 = 1 << 2;
+    pub(crate) const LEAF_UNTYPED_RETURN: u8 = 1 << 3;
+    pub(crate) const LEAF_UNTYPED_PARAM0: u8 = 1 << 4;
+    /// Receiver's own class satisfies both `param0` and `return_type` on a
+    /// class-typed `LeafParam`, so `arg.class == receiver.class` passes in 1 compare.
+    pub(crate) const LEAF_ARG0_IS_SELF_CLASS: u8 = 1 << 5;
+}
 
 impl SiteRecord {
     const EMPTY: SiteRecord = SiteRecord {
@@ -259,6 +380,29 @@ pub(crate) struct StaticCallCache {
     pub(crate) function: crate::code_table::FunctionIndex,
     pub(crate) called: crate::classes::ClassIndex,
     pub(crate) mode: StaticCallMode,
+}
+
+/// Direct-mapped Tier-2 `Op::CallStatic0` slot (keyed by `(fn_idx << 32) | bc_ip`).
+#[derive(Clone, Copy)]
+pub(crate) struct Static0Slot {
+    pub(crate) key: u64,
+    pub(crate) cache: StaticCallCache,
+    /// `0` = non-leaf, `1` = `ReturnInt(leaf_int)`, `2` = `ReturnNull`.
+    pub(crate) leaf_kind: u8,
+    pub(crate) leaf_int: i32,
+}
+
+impl Static0Slot {
+    pub(crate) const EMPTY: Self = Self {
+        key: u64::MAX,
+        cache: StaticCallCache {
+            function: crate::code_table::FunctionIndex(0),
+            called: crate::classes::ClassIndex::INVALID,
+            mode: StaticCallMode::Static,
+        },
+        leaf_kind: 0,
+        leaf_int: 0,
+    };
 }
 
 /// One cache cell per unit/function/instruction, not a hash lookup per access.
@@ -317,6 +461,77 @@ impl UnitCache {
             .get(start + site.index())
     }
 
+    /// The method-site record slice for `facts` (loaded once per frame switch).
+    #[inline(always)]
+    pub(crate) fn site_records_slice(
+        &self,
+        facts: &crate::function_facts::FunctionFacts,
+        sites: usize,
+    ) -> &[Cell<SiteRecord>] {
+        if sites == 0 {
+            return &[];
+        }
+        let start = match facts.local {
+            Some(function) => match self.record_starts.get(function as usize) {
+                Some(&start) => start as usize,
+                None => return &[],
+            },
+            None => 0,
+        };
+        let total = self.record_starts.last().copied().unwrap_or(0) as usize;
+        let all = self.records.get_or_init(|| self.make_records(total));
+        all.get(start..start + sites).unwrap_or(&[])
+    }
+
+    /// The property-site slice for `facts` (indexed by `PathId`, loaded once
+    /// per frame switch). Empty slice when the function has no paths.
+    #[inline(always)]
+    pub(crate) fn prop_sites_slice(
+        &self,
+        facts: &crate::function_facts::FunctionFacts,
+        paths: usize,
+    ) -> &[Cell<PropSite>] {
+        if paths == 0 {
+            return &[];
+        }
+        let start = match facts.local {
+            Some(function) => match self.prop_site_starts.get(function as usize) {
+                Some(&start) => start as usize,
+                None => return &[],
+            },
+            None => 0,
+        };
+        let total = self.prop_site_starts.last().copied().unwrap_or(0) as usize;
+        let all = self.prop_sites.get_or_init(|| self.make_prop_sites(total));
+        all.get(start..start + paths).unwrap_or(&[])
+    }
+
+    /// Flat per-SymbolId resolved plain-class slice for `new Class` sites.
+    #[inline(always)]
+    pub(crate) fn resolved_new_classes_slice(&self) -> &[Cell<u32>] {
+        self.resolved_new_classes
+            .get_or_init(|| (0..self.symbol_count).map(|_| Cell::new(0)).collect())
+    }
+
+    /// Direct-mapped 16-entry cache for Tier-2 `Op::CallStatic0` sites.
+    #[inline(always)]
+    pub(crate) fn static0_sites_slice(&self) -> &[Cell<Static0Slot>; 16] {
+        self.static0_sites
+            .get_or_init(|| Box::new([const { Cell::new(Static0Slot::EMPTY) }; 16]))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn make_prop_sites(&self, total: usize) -> Box<[Cell<PropSite>]> {
+        let known = self.base.as_ref().and_then(|base| base.prop_sites.get());
+        match known {
+            Some(cells) if cells.len() == total => {
+                cells.iter().map(|cell| Cell::new(cell.get())).collect()
+            }
+            _ => (0..total).map(|_| Cell::new(PropSite::EMPTY)).collect(),
+        }
+    }
+
     /// The records of a file whose first method site runs: a copy of the
     /// snapshot's, which stay true in every fork (the classes they name are
     /// the snapshot's, which a fork shares), or empty ones.
@@ -371,6 +586,9 @@ impl UnitCache {
                     .map(crate::types::DeclarationScope::of)
                     .collect(),
             },
+            resolved_type_classes: OnceCell::new(),
+            resolved_new_classes: OnceCell::new(),
+            static0_sites: OnceCell::new(),
             records: Records::new(),
             record_starts: {
                 let mut next = unit.main.method_sites.len() as u32;
@@ -378,6 +596,17 @@ impl UnitCache {
                 for function in &unit.functions {
                     starts.push(next);
                     next += function.method_sites.len() as u32;
+                }
+                starts.push(next);
+                starts.into()
+            },
+            prop_sites: OnceCell::new(),
+            prop_site_starts: {
+                let mut next = unit.main.paths.len() as u32;
+                let mut starts = Vec::with_capacity(unit.functions.len() + 1);
+                for function in &unit.functions {
+                    starts.push(next);
+                    next += function.paths.len() as u32;
                 }
                 starts.push(next);
                 starts.into()
@@ -434,6 +663,8 @@ impl UnitCache {
             symbols.clear();
         }
         self.records.take();
+        self.prop_sites.take();
+        self.resolved_type_classes.take();
         self.global_constants.take();
         self.global_bindings.take();
         let closures = self.closure_signatures.get_mut();
@@ -456,8 +687,13 @@ impl UnitCache {
             constants: self.constants.clone(),
             class_names: self.class_names.clone(),
             type_scopes: self.type_scopes.clone(),
+            resolved_type_classes: OnceCell::new(),
+            resolved_new_classes: OnceCell::new(),
+            static0_sites: OnceCell::new(),
             records: Records::new(),
             record_starts: self.record_starts.clone(),
+            prop_sites: OnceCell::new(),
+            prop_site_starts: self.prop_site_starts.clone(),
             closure_signatures: RefCell::new(Vec::new()),
             base: None,
         }
@@ -471,6 +707,11 @@ impl UnitCache {
         if let Some(cells) = self.records.get() {
             let _ = frozen
                 .records
+                .set(cells.iter().map(|cell| Cell::new(cell.get())).collect());
+        }
+        if let Some(cells) = self.prop_sites.get() {
+            let _ = frozen
+                .prop_sites
                 .set(cells.iter().map(|cell| Cell::new(cell.get())).collect());
         }
         *frozen.symbols.get_mut() = self

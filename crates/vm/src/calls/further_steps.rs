@@ -56,6 +56,7 @@ impl Machine<'_> {
             | Instruction::BinaryIntBranch { .. }
             | Instruction::BinaryIntBranchIf { .. }
             | Instruction::AssignOp { .. }
+            | Instruction::AssignOpTake { .. }
             | Instruction::Unary { .. }
             | Instruction::Cast { .. }
             | Instruction::JumpIfNull { .. }

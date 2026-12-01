@@ -510,17 +510,18 @@ pub enum Instruction {
         result: CallResult,
     },
     /// Calls a function declared unconditionally at the top level of this
-    /// file, which therefore exists before any of the file's code runs. The
-    /// compiler has put the `count` arguments in the registers from `args`
-    /// on, in order and by value; the call moves them into the callee's
-    /// registers, so no `InitCall` or `Send` is needed. `dst` receives the
-    /// return value.
+    /// file, which therefore exists before any of the file's code runs. When
+    /// `by_copy` is `false`, the compiler has put the `count` arguments in the
+    /// registers from `args` on and the call moves them into the callee's
+    /// registers; when `by_copy` is `true`, `args` is a caller local/register
+    /// copied directly into the callee without an intermediate `Move`.
     CallDirect {
         function: FunctionId,
         args: Reg,
         count: u16,
         dst: Reg,
         result: CallResult,
+        by_copy: bool,
     },
     /// `f(...)`: instead of calling, puts the prepared callee into `dst` as a
     /// callable value.
@@ -727,6 +728,49 @@ pub enum Instruction {
     SendUserCallback {
         src: Reg,
         arguments: crate::CallbackArguments,
+    },
+    /// `AssignOp` whose temporary `src` is read nowhere else and cleared right
+    /// after: performs `$local op= src` and empties `src` in one step.
+    AssignOpTake {
+        op: BinaryOp,
+        local: Reg,
+        src: Reg,
+    },
+    /// Dead-result `IncDecLocal` immediately followed by `Jump`: updates
+    /// `$local` by `delta` (`+1` or `-1`) and jumps to `target` in one step.
+    IncLocalJump {
+        local: Reg,
+        delta: i8,
+        target: Target,
+    },
+    /// Specialized single-property read (`$obj->p` or `$this->p`) backed by a
+    /// flat per-path property site cache, with `path` retained for exact slow
+    /// fallback (magic `__get`, hooks, lazy objects, diagnostics).
+    FetchProp {
+        dst: Reg,
+        object: Reg,
+        path: PathId,
+        mode: FetchMode,
+        is_this: bool,
+    },
+    /// Specialized single-property write (`$obj->p = $src` or `$this->p = $src`)
+    /// backed by a flat per-path property site cache, with `path` retained for
+    /// exact slow fallback.
+    AssignProp {
+        object: Reg,
+        src: Reg,
+        path: PathId,
+        is_this: bool,
+    },
+    /// Specialized single-property increment/decrement (`$obj->p++` / `$this->p++`)
+    /// backed by a flat per-path property site cache, with `path` retained for
+    /// exact slow fallback.
+    IncDecProp {
+        dst: Reg,
+        object: Reg,
+        path: PathId,
+        mode: IncDec,
+        is_this: bool,
     },
 }
 

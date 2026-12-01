@@ -593,6 +593,52 @@ impl Vm {
 
         Ok(())
     }
+
+    /// Increment or decrement a local variable whose expression result is dead
+    /// (`IncLocalJump` slow path).
+    pub(crate) fn execute_inc_dec_discard(
+        &mut self,
+        mode: phera_bytecode::IncDec,
+        local: Reg,
+    ) -> Result<(), NativeError> {
+        let old = self.read_local(local);
+        let increment = matches!(mode, IncDec::PreIncrement | IncDec::PostIncrement);
+        let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
+        let native = if old.is_object() {
+            let operator = if increment {
+                BinaryOp::Add
+            } else {
+                BinaryOp::Subtract
+            };
+            diagnostics
+                .vm
+                .native_binary(operator, &old, &Value::Int(1))?
+        } else {
+            None
+        };
+        let value = if let Some(value) = native {
+            Ok(value)
+        } else if let Value::Int(integer) = old {
+            let step = if increment { 1 } else { -1 };
+            Ok(integer
+                .checked_add(step)
+                .map(Value::Int)
+                .unwrap_or(Value::Float(integer as f64 + step as f64)))
+        } else if increment {
+            phera_value::increment(&old, &mut diagnostics.buffer)
+        } else {
+            phera_value::decrement(&old, &mut diagnostics.buffer)
+        };
+        drop(diagnostics);
+        let value = value?;
+        if let Some(limit) = crate::typed_increment::IntegerLimit::reached(&old, &value, mode)
+            && let Value::Reference(cell) = self.raw_local(local)
+        {
+            self.check_increment_reference(&cell, limit)?;
+        }
+        self.assign_local(local, value)?;
+        Ok(())
+    }
 }
 
 impl Vm {

@@ -112,11 +112,17 @@ impl CallStack {
 
     /// A PHP return already has its frame. Release the current activation
     /// and its optional side-table owners without handing the frame back.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn pop_for_return(&mut self) {
         if self.frames.pop().is_some_and(|frame| frame.has_extras()) {
             self.clear_popped_extras();
         }
+    }
+
+    /// Pop the current frame when the caller already proved `!frame.has_extras()`.
+    #[inline(always)]
+    pub(crate) fn pop_no_extras(&mut self) {
+        let _ = self.frames.pop();
     }
 
     /// Only frames that acquired side-table state have an entry to release.

@@ -55,6 +55,9 @@ pub(crate) fn rewrite(function: &mut Function) {
             Instruction::Assign { local, src } if src.index() >= locals => {
                 (Instruction::AssignTake { local, src }, src)
             }
+            Instruction::AssignOp { op, local, src } if src.index() >= locals => {
+                (Instruction::AssignOpTake { op, local, src }, src)
+            }
             Instruction::SendValue { src, of_call } if src.index() >= locals => {
                 (Instruction::SendTake { src, of_call }, src)
             }

@@ -330,7 +330,8 @@ impl CodeTable {
                     FunctionSignature::new(body, &unit.types),
                     body.instructions.clone(),
                 );
-                entry.fast_candidate = crate::fast_tier::lower::is_fast_candidate(body, local);
+                entry.fast_candidate =
+                    crate::fast_tier::lower::classify_fast_candidate(body, local);
                 entry
             }));
             let names: Vec<String> = unit
@@ -629,7 +630,7 @@ impl CodeTable {
 
     /// The function's bytecode, its file's request-local cache and its
     /// facts, from one lookup of the facts.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn function_parts(
         &self,
         function: FunctionIndex,
@@ -681,12 +682,26 @@ impl CodeTable {
         }
     }
 
+    /// Lazily compile a newly reached Tier-2 callee (e.g. a cross-unit method
+    /// or constructor) without requiring it to contain its own hot loop.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn compile_fast_callee(&self, function: FunctionIndex) {
+        self.compile_fast_transitive_with(function, false);
+    }
+
     #[cold]
     #[inline(never)]
     fn compile_fast_transitive(&self, root: FunctionIndex) {
+        self.compile_fast_transitive_with(root, true);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn compile_fast_transitive_with(&self, root: FunctionIndex, require_root_hot: bool) {
         use crate::fast_tier::{FastEntry, lower::lower_function};
         let mut queue = std::collections::VecDeque::new();
-        queue.push_back((root, true));
+        queue.push_back((root, require_root_hot));
         while let Some((func_idx, require_hot)) = queue.pop_front() {
             let idx = func_idx.index();
             if idx >= self.functions.len() || self.functions[idx].unit.0 == u32::MAX {
@@ -717,6 +732,9 @@ impl CodeTable {
                 }
                 None => {
                     table[idx] = FastEntry::Ineligible;
+                    if let Some(facts) = self.functions.get(idx) {
+                        facts.fast_disabled.set(true);
+                    }
                 }
             }
         }
@@ -735,6 +753,9 @@ impl CodeTable {
         }
         table[idx] = FastEntry::Ineligible;
         self.has_fast_tier.set(true);
+        if let Some(facts) = self.functions.get(idx) {
+            facts.fast_disabled.set(true);
+        }
     }
 }
 

@@ -12,6 +12,7 @@ pub(crate) mod exec;
 pub(crate) mod int_rec;
 pub(crate) mod list_loop;
 pub(crate) mod lower;
+pub(crate) mod oop;
 pub(crate) mod scalar_loop;
 pub(crate) mod stack;
 
@@ -182,6 +183,7 @@ pub(crate) enum Op {
     ArrUnsetStepLoop,
     ArrSetRegStepLoop,
     ArrPush,
+    ArrPushFromArr,
     ArrUnsetInt,
 
     // In-loop direct calls & returns
@@ -193,8 +195,39 @@ pub(crate) enum Op {
     RetIntImm,
     ReturnNull,
 
+    // In-loop OOP: properties, methods, static calls, and object construction
+    FetchProp,
+    PropAddAssign,
+    AssignProp,
+    IncDecProp,
+    PropArrPush,
+    ArrPropGet,
+    FetchThis,
+    CallMethod,
+    CallStatic0,
+    NewObj0,
+    BeginNew,
+    SendNew,
+    FinishNew,
+
     // Exact deoptimization escape hatch
     Deopt,
+}
+
+/// Compact descriptor for a pure straight-line scalar leaf function that
+/// `Op::CallFast` can evaluate inline without pushing a `FastFrame`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LeafBody {
+    /// `[ReturnReg(param)]` (`param < param_count`).
+    ReturnParam { param: u8 },
+    /// `[RetIntImm(value)]`.
+    ReturnInt(i32),
+    /// `[ReturnNull]`.
+    ReturnNull,
+    /// `[AddNum|SubNum|MulNum(dst, p0, p1), ReturnReg(dst)]`.
+    BinParamParam { kind: u8, lhs: u8, rhs: u8 },
+    /// `[AddImm|SubImm|MulImm(dst, p0, imm), ReturnReg(dst)]`.
+    BinParamImm { kind: u8, lhs: u8, imm: i32 },
 }
 
 /// Lazily compiled Tier-2 representation of a single PHP function.
@@ -212,6 +245,8 @@ pub(crate) struct FastFunction {
     pub(crate) list_loops: Box<[list_loop::ListLoop]>,
     /// Optional pure-`i64` self-recursion kernel (`fibo_r`, `Ack`, etc.).
     pub(crate) int_rec: Option<int_rec::IntRecFunc>,
+    /// Optional pure straight-line scalar leaf body for zero-frame `Op::CallFast`.
+    pub(crate) leaf_body: Option<LeafBody>,
     /// Count of runtime type-deopts; after 2 strikes the function is disabled.
     pub(crate) type_deopts: AtomicU8,
     pub(crate) reg_count: u8,
@@ -244,5 +279,8 @@ pub(crate) enum FastExit {
         /// When `Some`, `CodeTable::mark_fast_ineligible` should disable this
         /// function after repeated runtime type-deopts.
         disable_fn: Option<FunctionIndex>,
+        /// When `Some`, compile this newly reached Tier-2 callee method/ctor
+        /// and immediately resume Tier 2 without bouncing through Tier 1.
+        compile_callee: Option<FunctionIndex>,
     },
 }

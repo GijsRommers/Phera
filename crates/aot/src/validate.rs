@@ -647,6 +647,46 @@ fn validate_instruction(inst: Instruction, b: &FnBounds<'_>) -> Result<(), Image
             reg(index)?;
             path(p)
         }
+        Instruction::FetchProp {
+            dst,
+            object,
+            path: p,
+            is_this,
+            ..
+        }
+        | Instruction::IncDecProp {
+            dst,
+            object,
+            path: p,
+            is_this,
+            ..
+        } => {
+            reg(dst)?;
+            if !is_this {
+                reg(object)?;
+            }
+            path(p)
+        }
+        Instruction::AssignProp {
+            object,
+            src,
+            path: p,
+            is_this,
+        } => {
+            if !is_this {
+                reg(object)?;
+            }
+            reg(src)?;
+            path(p)
+        }
+        Instruction::AssignOpTake { local, src, .. } => {
+            reg(local)?;
+            reg(src)
+        }
+        Instruction::IncLocalJump { local, target, .. } => {
+            reg(local)?;
+            tgt(target)
+        }
         Instruction::BindGlobal { local, name: n }
         | Instruction::DeclareConstant {
             name: n,

@@ -67,7 +67,7 @@ pub(crate) fn duplicate(value: &Value) -> Value {
 /// `GUARDED` (see [`scalar_step`]): a register that holds an array, object
 /// or reference is written out of line, where its release is looked at.
 #[inline(always)]
-fn store_integer<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
+pub(crate) fn store_integer<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
     slots: &mut S,
     register: Reg,
     integer: i64,
@@ -174,7 +174,7 @@ pub(crate) fn owns_heap_values(slot: &Option<Value>) -> bool {
 /// the last handle on an array, object or PHP reference. Dropping a shared
 /// one only lowers its count.
 #[inline(always)]
-fn frees_on_drop(slot: &Option<Value>) -> bool {
+pub(crate) fn frees_on_drop(slot: &Option<Value>) -> bool {
     match slot {
         Some(Value::Array(array)) => std::rc::Rc::strong_count(array) == 1,
         Some(Value::Object(object)) => std::rc::Rc::strong_count(object) == 1,
@@ -441,7 +441,7 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots
             rhs,
             target,
         } => binary_branch_step::<GUARDED, true, _>(slots, op, lhs, rhs, target, ip),
-        Instruction::AssignOp { op, local, src } => {
+        Instruction::AssignOp { op, local, src } | Instruction::AssignOpTake { op, local, src } => {
             // Read the right operand before borrowing the local; `$x += $x`
             // uses the old value on both sides.
             if let Some(right) = integer_at(slots, src)
@@ -451,15 +451,47 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots
                     return ScalarStep::Fallback;
                 };
                 *left = result;
+                // For `AssignOpTake`, `src` is a dead temporary holding a plain
+                // `Value::Int` (no heap ownership or refcount); leaving it in
+                // place avoids a redundant clear and lets the next iteration
+                // overwrite `Int` in place without drop glue.
                 return ScalarStep::Complete;
+            }
+            let is_take = matches!(instruction, Instruction::AssignOpTake { .. });
+            if is_take && GUARDED && slots.slot(src).is_some_and(owns_heap_values) {
+                return ScalarStep::Fallback;
             }
             let (Some(Some(left)), Some(Some(right))) = (slots.slot(local), slots.slot(src)) else {
                 return ScalarStep::Fallback;
             };
             match fast_binary(op, left, right) {
-                Some(value) => store::<GUARDED, _>(slots, local, value),
+                Some(value) => {
+                    let step = store::<GUARDED, _>(slots, local, value);
+                    if is_take
+                        && step != ScalarStep::Fallback
+                        && let Some(slot) = slots.slot_mut(src)
+                    {
+                        *slot = None;
+                    }
+                    step
+                }
                 None => ScalarStep::Fallback,
             }
+        }
+        Instruction::IncLocalJump {
+            local,
+            delta,
+            target,
+        } => {
+            let Some(Some(Value::Int(local))) = slots.slot_mut(local) else {
+                return ScalarStep::Fallback;
+            };
+            let Some(next) = local.checked_add(i64::from(delta)) else {
+                return ScalarStep::Fallback;
+            };
+            *local = next;
+            *ip = target.index();
+            ScalarStep::Complete
         }
         Instruction::IncDecLocal { mode, dst, local } => {
             let Some(Some(Value::Int(local))) = slots.slot_mut(local) else {

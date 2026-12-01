@@ -105,6 +105,8 @@ pub(crate) fn optimize(function: &mut Function) {
     crate::passes::integer_operands::fuse_integer_branches(function);
     crate::passes::direct_operands::specialize_appends(function);
     crate::passes::direct_operands::specialize_indexes(function);
+    crate::passes::direct_operands::specialize_properties(function);
+    crate::passes::integer_operands::fuse_inc_local_jump(function);
     compact_nops(function);
 }
 
@@ -130,6 +132,7 @@ pub(crate) fn target_mut(instruction: &mut Instruction) -> Option<&mut Target> {
         | Instruction::JumpIfNot { target, .. }
         | Instruction::JumpIfNull { target, .. }
         | Instruction::JumpIfNotNull { target, .. }
+        | Instruction::IncLocalJump { target, .. }
         | Instruction::GuardBuiltin { call: target, .. } => Some(target),
         Instruction::ReceiveDefault { passed, .. } => Some(passed),
         Instruction::BindStatic { initialized, .. } => Some(initialized),
@@ -229,9 +232,12 @@ fn update_facts(function: &Function, facts: &mut [Fact], instruction: Instructio
             let value = arithmetic(op, fact(facts, lhs), fact(facts, rhs));
             set_fact(facts, dst, value)
         }
-        Instruction::AssignOp { op, local, src } => {
+        Instruction::AssignOp { op, local, src } | Instruction::AssignOpTake { op, local, src } => {
             let value = arithmetic(op, fact(facts, local), fact(facts, src));
-            set_fact(facts, local, value)
+            set_fact(facts, local, value);
+            if matches!(instruction, Instruction::AssignOpTake { .. }) {
+                set_fact(facts, src, Scalar);
+            }
         }
         // Cleared, the register holds nothing.
         Instruction::Clear { reg } => set_fact(facts, reg, Scalar),
@@ -242,7 +248,11 @@ fn update_facts(function: &Function, facts: &mut [Fact], instruction: Instructio
             set_fact(facts, local, Unknown);
             set_fact(facts, dst, Scalar);
         }
-        Instruction::IncDecPath { dst, .. } => {
+        Instruction::IncLocalJump { local, .. } => {
+            forget_written(function, facts, instruction);
+            set_fact(facts, local, Unknown);
+        }
+        Instruction::IncDecPath { dst, .. } | Instruction::IncDecProp { dst, .. } => {
             forget_written(function, facts, instruction);
             set_fact(facts, dst, Scalar);
         }
@@ -301,13 +311,15 @@ fn path_writes(function: &Function, instruction: Instruction) -> Option<[Option<
     let (path, destination, bound) = match instruction {
         Instruction::Fetch { dst, path, .. }
         | Instruction::FetchIndex { dst, path, .. }
+        | Instruction::FetchProp { dst, path, .. }
         | Instruction::MakeReference { dst, path }
         | Instruction::AssignOpPath { dst, path, .. }
         | Instruction::AssignPathFromLocal { dst, path, .. }
-        | Instruction::IncDecPath { dst, path, .. } => (path, Some(dst), None),
-        Instruction::AssignPath { path, .. } | Instruction::UnsetPath { path } => {
-            (path, None, None)
-        }
+        | Instruction::IncDecPath { dst, path, .. }
+        | Instruction::IncDecProp { dst, path, .. } => (path, Some(dst), None),
+        Instruction::AssignPath { path, .. }
+        | Instruction::AssignProp { path, .. }
+        | Instruction::UnsetPath { path } => (path, None, None),
         Instruction::BindReference { path, src } => (path, None, Some(src)),
         _ => return None,
     };

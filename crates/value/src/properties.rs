@@ -67,7 +67,7 @@ impl PropertyLayout {
 /// allocation for their slot slice.
 const INLINE_SLOTS: usize = 4;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 enum PropertySlots {
     #[default]
     Empty,
@@ -82,6 +82,37 @@ enum PropertySlots {
         slots: Rc<[Option<Value>]>,
         leaf: bool,
     },
+}
+
+impl Clone for PropertySlots {
+    #[inline]
+    fn clone(&self) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Inline { len, values } => {
+                let mut out = [const { None }; INLINE_SLOTS];
+                let count = usize::from(*len).min(INLINE_SLOTS);
+                for i in 0..count {
+                    out[i] = match &values[i] {
+                        None => None,
+                        Some(Value::Int(n)) => Some(Value::Int(*n)),
+                        Some(Value::Float(f)) => Some(Value::Float(*f)),
+                        Some(Value::Bool(b)) => Some(Value::Bool(*b)),
+                        Some(Value::Null) => Some(Value::Null),
+                        Some(other) => Some(other.clone()),
+                    };
+                }
+                Self::Inline {
+                    len: *len,
+                    values: out,
+                }
+            }
+            Self::Heap { slots, leaf } => Self::Heap {
+                slots: Rc::clone(slots),
+                leaf: *leaf,
+            },
+        }
+    }
 }
 
 const _: () = assert!(std::mem::size_of::<PropertySlots>() <= 72);
@@ -188,6 +219,86 @@ impl Properties {
         }
     }
 
+    /// Construct inline declared properties directly (zero template clone) for
+    /// small classes whose constructor initializes every slot.
+    #[inline(always)]
+    pub fn from_inline_slots(
+        layout: Option<Rc<PropertyLayout>>,
+        len: u8,
+        values: [Option<Value>; 4],
+    ) -> Self {
+        Self {
+            layout,
+            slots: PropertySlots::Inline { len, values },
+            others: None,
+        }
+    }
+
+    /// Clear all stored property values (dropping any held values immediately
+    /// and iteratively if recursive) while keeping the class `layout` and
+    /// inline slot shape intact for same-class shell reuse.
+    #[inline]
+    pub fn clear_values_keep_layout(&mut self) -> bool {
+        self.others = None;
+        match &mut self.slots {
+            PropertySlots::Empty => true,
+            PropertySlots::Inline { len, values } => {
+                let count = usize::from(*len).min(INLINE_SLOTS);
+                if values[..count].iter().any(may_recurse_on_drop) {
+                    drop_inline_recursive(values, count);
+                } else {
+                    for slot in &mut values[..count] {
+                        *slot = None;
+                    }
+                }
+                true
+            }
+            PropertySlots::Heap { .. } => false,
+        }
+    }
+
+    /// Populate an already-cleared same-class `Properties` from its class
+    /// template without cloning `layout`.
+    #[inline]
+    pub fn copy_template_values(&mut self, template: &Properties) -> bool {
+        self.others = None;
+        match (&mut self.slots, &template.slots) {
+            (PropertySlots::Empty, PropertySlots::Empty) => true,
+            (
+                PropertySlots::Inline {
+                    len: dst_len,
+                    values: dst,
+                },
+                PropertySlots::Inline {
+                    len: src_len,
+                    values: src,
+                },
+            ) if *dst_len == *src_len => {
+                let count = usize::from(*src_len).min(INLINE_SLOTS);
+                for i in 0..count {
+                    dst[i] = match &src[i] {
+                        None => None,
+                        Some(Value::Int(n)) => Some(Value::Int(*n)),
+                        Some(Value::Float(f)) => Some(Value::Float(*f)),
+                        Some(Value::Bool(b)) => Some(Value::Bool(*b)),
+                        Some(Value::Null) => Some(Value::Null),
+                        Some(other) => Some(other.clone()),
+                    };
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Overwrite every inline slot of a cleared same-class `Properties`.
+    #[inline(always)]
+    pub fn set_inline_values(&mut self, len: u8, values: [Option<Value>; 4]) -> bool {
+        self.others = None;
+        self.slots = PropertySlots::Inline { len, values };
+        true
+    }
+
     /// No properties yet, for an object of `class`: an empty slot for each
     /// declared property when the class keeps them in slots.
     pub fn for_class(class: &dyn crate::object::ClassHandle) -> Self {
@@ -229,12 +340,51 @@ impl Properties {
     // ----- By slot number -------------------------------------------------
 
     /// The value in slot `slot`, if it has one.
-    #[inline]
+    #[inline(always)]
     pub fn slot(&self, slot: usize) -> Option<&Value> {
         self.slots.as_slice().get(slot)?.as_ref()
     }
 
-    #[inline]
+    /// The raw `Option<Value>` entry for declared slot `slot` (`None` when the
+    /// object has no layout or `slot` is out of bounds).
+    #[inline(always)]
+    pub fn slot_entry(&self, slot: usize) -> Option<&Option<Value>> {
+        match &self.slots {
+            PropertySlots::Inline { len, values } => {
+                if slot < usize::from(*len) {
+                    values.get(slot)
+                } else {
+                    None
+                }
+            }
+            PropertySlots::Heap { slots, .. } => slots.get(slot),
+            PropertySlots::Empty => None,
+        }
+    }
+
+    /// Mutable access to the raw `Option<Value>` entry for declared slot `slot`.
+    #[inline(always)]
+    pub fn slot_entry_mut(&mut self, slot: usize) -> Option<&mut Option<Value>> {
+        match &mut self.slots {
+            PropertySlots::Inline { len, values } => {
+                if slot < usize::from(*len) {
+                    values.get_mut(slot)
+                } else {
+                    None
+                }
+            }
+            PropertySlots::Heap { slots, leaf } => {
+                *leaf = false;
+                if Rc::strong_count(slots) != 1 || Rc::weak_count(slots) != 0 {
+                    detach_heap_slots(slots);
+                }
+                Rc::get_mut(slots)?.get_mut(slot)
+            }
+            PropertySlots::Empty => None,
+        }
+    }
+
+    #[inline(always)]
     pub fn slot_mut(&mut self, slot: usize) -> Option<&mut Value> {
         self.slots.as_mut_slice().get_mut(slot)?.as_mut()
     }
@@ -628,26 +778,43 @@ fn copy_element(value: &Value) -> Value {
     value.clone()
 }
 
+#[cold]
+#[inline(never)]
+fn drop_inline_recursive(values: &mut [Option<Value>; INLINE_SLOTS], len: usize) {
+    let mut taken = [const { None }; INLINE_SLOTS];
+    for i in 0..len {
+        taken[i] = values[i].take();
+    }
+    PhpArray::release_entries(taken.into_iter().take(len).flatten());
+}
+
+#[cold]
+#[inline(never)]
+fn drop_heap_recursive(slice: &mut [Option<Value>]) {
+    PhpArray::release_entries(slice.iter_mut().filter_map(Option::take));
+}
+
 impl Drop for Properties {
     /// Releases the slots as an array releases its values: a nested array,
     /// object or reference goes through a work list instead of recursion,
     /// so that a list of 300,000 linked objects is freed without
     /// overflowing the stack. The other properties are a `PhpArray`, which
     /// does the same itself.
+    #[inline]
     fn drop(&mut self) {
-        match std::mem::take(&mut self.slots) {
+        match &mut self.slots {
             PropertySlots::Empty => {}
             PropertySlots::Inline { len, values } => {
-                let len = usize::from(len);
+                let len = usize::from(*len).min(INLINE_SLOTS);
                 if values[..len].iter().any(may_recurse_on_drop) {
-                    PhpArray::release_entries(values.into_iter().take(len).flatten());
+                    drop_inline_recursive(values, len);
                 }
             }
-            PropertySlots::Heap { mut slots, .. } => {
-                if let Some(slice) = Rc::get_mut(&mut slots)
+            PropertySlots::Heap { slots, .. } => {
+                if let Some(slice) = Rc::get_mut(slots)
                     && slice.iter().any(may_recurse_on_drop)
                 {
-                    PhpArray::release_entries(slice.iter_mut().filter_map(Option::take));
+                    drop_heap_recursive(slice);
                 }
             }
         }

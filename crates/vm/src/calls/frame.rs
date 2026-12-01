@@ -86,6 +86,10 @@ impl FrameFlags {
     /// A callback of a built-in that runs on the frame stack (`array_map`):
     /// its result goes to that built-in's next step (`calls::native_loops`).
     const NATIVE_LOOP: u16 = 1 << 5;
+    /// Immutable callee fact proven on frame entry: non-top-level, untyped
+    /// return, and not a constructor — `leave_plain` can skip loading
+    /// `FunctionFacts` entirely when `!has_extras()`.
+    const FAST_RETURN: u16 = 1 << 6;
     /// The top eight bits hold how many arguments the call passed, when it
     /// passed fewer than the function's parameters (at most 64, see
     /// `FunctionShape::Plain`), so that a call with defaults needs no
@@ -211,6 +215,21 @@ impl Frame {
     #[inline]
     pub(crate) fn destination(&self) -> Option<Reg> {
         (self.flags.0 & FrameFlags::CALLBACK == 0).then_some(self.destination)
+    }
+
+    /// Mark whether this frame can take the untyped fast-return path.
+    #[inline(always)]
+    pub(crate) fn with_fast_return(mut self, fast: bool) -> Self {
+        if fast {
+            self.flags.0 |= FrameFlags::FAST_RETURN;
+        }
+        self
+    }
+
+    /// Whether this frame is proven non-top-level, untyped-return, and non-constructor.
+    #[inline(always)]
+    pub(crate) fn is_fast_return(&self) -> bool {
+        self.flags.0 & FrameFlags::FAST_RETURN != 0
     }
 
     /// Whether the side table holds state for this frame.

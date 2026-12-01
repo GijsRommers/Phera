@@ -123,7 +123,8 @@ impl Vm {
                 };
                 self.array_write_with_warning(array, key, src, mode).await?;
             }
-            Instruction::AssignOp { op, local, src } => {
+            Instruction::AssignOp { op, local, src }
+            | Instruction::AssignOpTake { op, local, src } => {
                 // PHP reads the right side first, so when both are
                 // undefined its warning comes first.
                 let right = self.read_local(src);
@@ -136,6 +137,9 @@ impl Vm {
                 }
                 let value = self.binary_with_strings(op, left, right).await?;
                 self.assign_local(local, value)?;
+                if matches!(instruction, Instruction::AssignOpTake { .. }) {
+                    self.clear_local(src)?;
+                }
             }
             Instruction::Assign { local, src } => {
                 let value = self.coerce_stringable(self.get(src)).await?;
@@ -151,12 +155,15 @@ impl Vm {
             Instruction::Fetch { dst, path, mode }
             | Instruction::FetchIndex {
                 dst, path, mode, ..
+            }
+            | Instruction::FetchProp {
+                dst, path, mode, ..
             } => {
                 self.read_property_path(self.path(path)?, mode, ReadCompletion::Fetch(dst))
                     .await?;
             }
             Instruction::SendPath { path } => self.send_magic_place(&self.path(path)?).await?,
-            Instruction::AssignPath { path, src } => {
+            Instruction::AssignPath { path, src } | Instruction::AssignProp { path, src, .. } => {
                 let place = self.path(path)?;
                 let value = self.get(src).deref().clone();
                 if self.may_cast_typed_reference(&value)
@@ -198,7 +205,10 @@ impl Vm {
                 )
                 .await?
             }
-            Instruction::IncDecPath { mode, dst, path } => {
+            Instruction::IncDecPath { mode, dst, path }
+            | Instruction::IncDecProp {
+                mode, dst, path, ..
+            } => {
                 self.read_property_path(
                     self.path(path)?,
                     phera_bytecode::FetchMode::Read,
