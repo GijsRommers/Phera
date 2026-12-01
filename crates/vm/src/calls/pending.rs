@@ -187,15 +187,12 @@ impl Vm {
         if let Some(index) = self.function_table.get(&lower) {
             return Ok(self.function_callee(index));
         }
-        let (name, target, parameters): (_, _, Vec<_>) = if let Some(entry) =
-            self.registry.get_folded_function(&lower)
+        if let Some(entry) = self.registry.get_folded_function(&lower) {
+            return Ok(self.code.native_callee(*entry));
+        }
+        let (name, target, parameters): (_, _, Vec<_>) = if let Some(intrinsic) =
+            crate::intrinsics::Intrinsic::resolve_folded(&lower)
         {
-            (
-                entry.name.into(),
-                CallTarget::Native(*entry),
-                entry.params.iter().map(ParameterSpec::native).collect(),
-            )
-        } else if let Some(intrinsic) = crate::intrinsics::Intrinsic::resolve_folded(&lower) {
             let parameters = if let Some(parameters) = intrinsic.parameters() {
                 parameters.iter().map(ParameterSpec::native).collect()
             } else {

@@ -11,7 +11,7 @@ pub(crate) enum NativeFrame<'a> {
     Method(&'a Method),
 }
 
-pub(super) enum NativeArguments {
+pub(crate) enum NativeArguments {
     Empty,
     One(Value),
     Two([Value; 2]),
@@ -19,7 +19,12 @@ pub(super) enum NativeArguments {
 }
 
 impl NativeArguments {
-    pub(super) fn as_slice(&self) -> &[Value] {
+    /// Moves the copies out, leaving none.
+    pub(crate) fn take(&mut self) -> Self {
+        std::mem::replace(self, Self::Empty)
+    }
+
+    pub(crate) fn as_slice(&self) -> &[Value] {
         match self {
             Self::Empty => &[],
             Self::One(value) => std::slice::from_ref(value),

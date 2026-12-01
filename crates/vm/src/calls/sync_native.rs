@@ -517,11 +517,7 @@ impl Vm {
         arguments: &[Value],
     ) {
         let trace = self.native_function_trace(name, arguments);
-        if let Some(events) = self.error_handlers.pending.get_mut(start..) {
-            for event in events {
-                event.native = Some(trace.clone());
-            }
-        }
+        self.attach_native_trace(start, trace);
     }
 
     #[cold]

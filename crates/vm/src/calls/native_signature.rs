@@ -116,7 +116,7 @@ fn accepts_with(
         })
 }
 
-pub(super) fn exact_types(parameter: &Param) -> TypeMask {
+pub(crate) fn exact_types(parameter: &Param) -> TypeMask {
     use ParamType as P;
     use TypeMask as T;
     if parameter.by_ref
@@ -154,7 +154,7 @@ pub(super) fn exact_types(parameter: &Param) -> TypeMask {
 
 const RESOURCE: TypeMask = TypeMask(1 << 13);
 
-pub(super) fn native_type(value: &Value) -> TypeMask {
+pub(crate) fn native_type(value: &Value) -> TypeMask {
     match value {
         Value::Resource(_) => RESOURCE,
         value => crate::types::own_type(value),

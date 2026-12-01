@@ -1,0 +1,88 @@
+hits 1740
+[8192] strlen(): Passing null to parameter #1 ($string) of type string is deprecated @38
+  
+  noargs: 
+[8192] Implicit conversion from float 2.5 to int loses precision @39
+  str_repeat('ab', 2.5)@39
+  noargs: str_repeat(-)@39
+abab
+bcdef
+x--|
+[8192] str_pad(): Passing null to parameter #1 ($string) of type string is deprecated @42
+  str_pad(NULL, 2.5, '-')@42
+  noargs: str_pad(-)@42
+[8192] Implicit conversion from float 2.5 to int loses precision @42
+  str_pad('', 2.5, '-')@42
+  noargs: str_pad(-)@42
+2
+[8192] strtoupper(): Passing null to parameter #1 ($string) of type string is deprecated @43
+  strtoupper(NULL)@43
+  noargs: strtoupper(-)@43
+42|
+[8192] sodium_crypto_aead_chacha20poly1305_ietf_encrypt(): Passing null to parameter #2 ($additional_data) of type string is deprecated @47
+  sodium_crypto_aead_chacha20poly1305_ietf_encrypt(object(SensitiveParameterValue), NULL, 'nnnnnnnnnnnn', object(SensitiveParameterValue))@47
+  noargs: sodium_crypto_aead_chacha20poly1305_ietf_encrypt(-)@47
+encrypted
+[2] hex2bin(): Hexadecimal input string must have an even length @54
+  hex2bin('abc')@54
+  noargs: hex2bin(-)@54
+bool(false)
+[2] hex2bin(): Hexadecimal input string must have an even length @55
+  hex2bin('123')@55
+  noargs: hex2bin(-)@55
+bool(false)
+[2] preg_match(): Compilation failed: missing closing parenthesis at offset 1 @56
+  preg_match('/(/', 'x')@56
+  noargs: preg_match(-)@56
+bool(false)
+[2] preg_match(): Compilation failed: missing closing parenthesis at offset 1 @58
+  preg_match('/(/', 'x', 'before')@58
+  noargs: preg_match(-)@58
+bool(false)
+string(6) "before"
+[2] unserialize(): Error at offset 0 of 7 bytes @59
+  unserialize('garbage')@59
+  noargs: unserialize(-)@59
+bool(false)
+[2] unpack(): Type N: not enough input values, need 4 values but only 1 was provided @60
+  unpack('N', 'a')@60
+  noargs: unpack(-)@60
+bool(false)
+[2] preg_replace_callback(): Compilation failed: missing closing parenthesis at offset 1 @61
+  preg_replace_callback('/(/', object(Closure), 'x')@61
+  noargs: preg_replace_callback(-)@61
+NULL
+[2] Undefined array key "missing" @65
+  ArrayObject->offsetGet('missing')@65
+  noargs: ArrayObject->offsetGet(-)@65
+NULL
+[2] date_modify(): Failed to parse time string (garbage) at position 0 (g): The timezone could not be found in the database @67
+  date_modify(object(DateTime), 'garbage')@67
+  noargs: date_modify(-)@67
+bool(false)
+[2] hex2bin(): Hexadecimal input string must have an even length @70
+  hex2bin('a')@70 <- {closure:native_traces.php:70}('a') <- array_map(object(Closure), ['a', '41'])@70
+  noargs: hex2bin(-)@70 <- {closure:native_traces.php:70}(-) <- array_map(-)@70
+array(2) {
+  [0]=>
+  bool(false)
+  [1]=>
+  string(1) "A"
+}
+[8192] Implicit conversion from float 1.5 to int loses precision @72
+  str_repeat('x', 1.5)@72 <- {closure:native_traces.php:72}(3, 1) <- usort([3, 1], object(Closure))@72
+  noargs: str_repeat(-)@72 <- {closure:native_traces.php:72}(-) <- usort(-)@72
+1,3
+TypeError: strlen(): Argument #1 ($string) must be of type string, array given
+  
+TypeError: str_repeat(): Argument #2 ($times) must be of type int, string given
+  str_repeat('x', 'many')@82
+ErrorException: hex2bin(): Hexadecimal input string must have an even length
+  {closure:native_traces.php:88}(2, 'hex2bin(): Hexadecimal input string must have an even length', 'native_traces.php', 93) <- hex2bin('abc')@93
+ErrorException: strlen(): Passing null to parameter #1 ($string) of type string is deprecated
+  {closure:native_traces.php:88}(8192, 'strlen(): Passing null to parameter #1 ($string) of type string is deprecated', 'native_traces.php', 93) <- strlen(NULL)@93
+ErrorException: Implicit conversion from float 1.5 to int loses precision
+  {closure:native_traces.php:88}(8192, 'Implicit conversion from float 1.5 to int loses precision', 'native_traces.php', 93) <- str_repeat('ab', 1.5)@93
+ErrorException: Implicit conversion from float 2.5 to int loses precision
+  {closure:native_traces.php:88}(8192, 'Implicit conversion from float 2.5 to int loses precision', 'native_traces.php', 100) <- str_pad('x', 2.5, NULL)@100
+done

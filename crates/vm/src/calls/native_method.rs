@@ -117,22 +117,13 @@ impl Vm {
                 }
                 let result = match entry.handler {
                     phera_extension_api::NativeMethod::Sync(handler) => {
-                        let track =
-                            self.error_handlers.error.is_some() && !self.error_handlers.active;
-                        let previous = if track {
-                            let operator = if method.is_static { "::" } else { "->" };
-                            self.error_handlers.native_site.replace(
-                                crate::error_traces::NativeTrace::new(
-                                    &format!("{}{operator}{}", method.declaring, method.name),
-                                    &arguments,
-                                ),
-                            )
-                        } else {
-                            None
-                        };
+                        // A warning gets the method's frame only once one
+                        // is queued (see `native_diagnostics`).
+                        let start = self.error_handlers.pending.len();
                         let result = handler(self, context.receiver.as_ref(), &arguments);
-                        if track {
-                            self.error_handlers.native_site = previous;
+                        if self.error_handlers.pending.len() > start {
+                            let trace = self.native_method_trace(method, &arguments);
+                            self.attach_native_trace(start, trace);
                         }
                         // Kept for a second call (see `calls::native_retries`).
                         if let Err(error) = &result

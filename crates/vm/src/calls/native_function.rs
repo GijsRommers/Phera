@@ -8,52 +8,20 @@ use phera_value::Value;
 
 impl Vm {
     /// Validate native arguments using the calling syntax or internal callback rules.
+    ///
+    /// With a PHP error handler installed, a synchronous native call builds
+    /// the frame of a warning only once it raises one (see
+    /// `native_diagnostics`): the successful call copies no argument.
     pub(crate) async fn native_entry_origin(
-        &mut self,
-        entry: phera_extension_api::FunctionEntry,
-        arguments: Vec<Value>,
-        origin: ArgumentOrigin,
-        binding: ArgumentBinding,
-    ) -> NativeResult {
-        if binding.has_native_frame()
-            && self.error_handlers.error.is_some()
-            && !self.error_handlers.active
-        {
-            self.native_entry_traced(entry, arguments, origin, binding)
-                .await
-        } else {
-            self.native_entry_body(entry, arguments, origin, binding)
-                .await
-        }
-    }
-
-    /// Handler-only state uses an erased future so ordinary native calls retain their small frame.
-    fn native_entry_traced(
-        &mut self,
-        entry: phera_extension_api::FunctionEntry,
-        arguments: Vec<Value>,
-        origin: ArgumentOrigin,
-        binding: ArgumentBinding,
-    ) -> phera_extension_api::LocalFuture<'_, NativeResult> {
-        Box::pin(async move {
-            let trace = self.native_parameter_trace(entry.name, entry.params, &arguments);
-            let previous = self.error_handlers.native_site.replace(trace);
-            let result = self
-                .native_entry_body(entry, arguments, origin, binding)
-                .await;
-            self.error_handlers.native_site = previous;
-            result
-        })
-    }
-
-    /// Keep warning trace capture outside native execution when no handler is installed.
-    async fn native_entry_body(
         &mut self,
         entry: phera_extension_api::FunctionEntry,
         mut arguments: Vec<Value>,
         origin: ArgumentOrigin,
         binding: ArgumentBinding,
     ) -> NativeResult {
+        let traced = binding.has_native_frame()
+            && self.error_handlers.error.is_some()
+            && !self.error_handlers.active;
         if matches!(
             entry.handler,
             NativeFn::DeprecatedSync(_) | NativeFn::DeprecatedAsync(_)
@@ -61,14 +29,19 @@ impl Vm {
             phera_source::deprecations::ItemKind::Function,
             entry.name,
         ) {
+            let start = self.error_handlers.pending.len();
             self.diagnostic("Deprecated", message.into());
+            if traced && self.error_handlers.pending.len() > start {
+                let trace = self.native_parameter_trace(entry.name, entry.params, &arguments);
+                self.attach_native_trace(start, trace);
+            }
             self.drain_error_handlers().await?;
         }
         // Asked here, not inside the call: without a registered loader a
         // native call must not even build the future that would look.
         if !self.autoload.callbacks.is_empty()
             && let Err(error) = self
-                .autoload_native_parameters(entry.params, &arguments)
+                .autoload_native_callables(entry, &arguments, traced)
                 .await
         {
             if binding.has_native_frame() {
@@ -96,12 +69,19 @@ impl Vm {
             && let Some(handler) = self.registry.object_handler(entry.name)
         {
             return self
-                .run_async_native_function(entry.name, handler, arguments, binding)
+                .run_async_native_function(entry, handler, arguments, binding, traced)
                 .await;
         }
         match entry.handler {
             NativeFn::Sync(handler) | NativeFn::DeprecatedSync(handler) => {
+                let start = self.error_handlers.pending.len();
                 let result = handler(self, &arguments);
+                // A synchronous body runs no PHP, so everything queued since
+                // `start` is its own.
+                if traced && self.error_handlers.pending.len() > start {
+                    let trace = self.native_parameter_trace(entry.name, entry.params, &arguments);
+                    self.attach_native_trace(start, trace);
+                }
                 // Kept for a second call (see `calls::native_retries`).
                 if let Err(error) = &result
                     && crate::autoload::ClassMiss::is(error)
@@ -121,10 +101,31 @@ impl Vm {
                 result
             }
             NativeFn::Async(handler) | NativeFn::DeprecatedAsync(handler) => {
-                self.run_async_native_function(entry.name, handler, arguments, binding)
+                self.run_async_native_function(entry, handler, arguments, binding, traced)
                     .await
             }
         }
+    }
+
+    /// A callable named by a class, as in `usort($items, 'Sorter::compare')`,
+    /// can run an autoloader before the native body. Its warnings are the
+    /// native call's, so the call's frame is published while it runs.
+    async fn autoload_native_callables(
+        &mut self,
+        entry: phera_extension_api::FunctionEntry,
+        arguments: &[Value],
+        traced: bool,
+    ) -> Result<(), NativeError> {
+        if !traced || !names_a_class(entry.params, arguments) {
+            return self
+                .autoload_native_parameters(entry.params, arguments)
+                .await;
+        }
+        let trace = self.native_parameter_trace(entry.name, entry.params, arguments);
+        let previous = self.error_handlers.native_site.replace(trace);
+        let result = Box::pin(self.autoload_native_parameters(entry.params, arguments)).await;
+        self.error_handlers.native_site = previous;
+        result
     }
 
     /// The successful native call keeps the synchronous argument parser. Only
@@ -165,21 +166,34 @@ impl Vm {
         })
     }
 
+    /// An asynchronous body can run PHP, which takes queued warnings to the
+    /// handler before the body returns. With a handler installed (`traced`),
+    /// the call publishes the copies of its arguments it keeps for an
+    /// exception's frame, and a warning's frame is built from them only when
+    /// one is queued (see `error_traces::LazyNativeSite`).
     async fn run_async_native_function(
         &mut self,
-        name: &'static str,
+        entry: phera_extension_api::FunctionEntry,
         handler: phera_extension_api::AsyncFn,
         arguments: Vec<Value>,
         binding: ArgumentBinding,
+        traced: bool,
     ) -> NativeResult {
+        let name = entry.name;
         if !binding.has_native_frame() {
             return handler(self, arguments).await;
         }
         if self.registry.has_callback_frame(name) {
-            return self.native_callback_frame(name, handler, arguments).await;
+            return self
+                .native_callback_frame(name, handler, arguments, traced)
+                .await;
         }
-        let retained = self.retain_native_arguments(&arguments);
+        let mut retained = self.retain_native_arguments(&arguments);
+        let site = traced.then(|| self.publish_lazy_site(entry, retained.take()));
         let result = handler(self, arguments).await;
+        if let Some(id) = site {
+            retained = self.withdraw_lazy_site(id);
+        }
         // Kept for a second call (see `calls::native_retries`).
         if let Err(error) = &result
             && crate::autoload::ClassMiss::is(error)
@@ -195,8 +209,11 @@ impl Vm {
         name: &'static str,
         handler: phera_extension_api::AsyncFn,
         arguments: Vec<Value>,
+        traced: bool,
     ) -> phera_extension_api::LocalFuture<'_, NativeResult> {
         let native = self.native_function_trace(name, &arguments);
+        // The frame is built already, so a warning's frame is a copy of it.
+        let outer = traced.then(|| self.error_handlers.native_site.replace(native.clone()));
         Box::pin(async move {
             self.native_callback_sites
                 .push(crate::error_traces::NativeCallbackSite {
@@ -204,6 +221,9 @@ impl Vm {
                     native: crate::error_traces::NativeCaller::Saved(native),
                 });
             let result = handler(self, arguments).await;
+            if let Some(outer) = outer {
+                self.error_handlers.native_site = outer;
+            }
             let site = self.native_callback_sites.pop();
             // Kept for a second call (see `calls::native_retries`).
             if let Err(error) = &result
@@ -226,4 +246,25 @@ impl Vm {
             result
         })
     }
+}
+
+/// Whether a callable argument names a class, which an autoloader may load:
+/// `'Class::method'` or `['Class', 'method']`. A closure, an object or a
+/// function name loads nothing.
+fn names_a_class(parameters: &[phera_extension_api::Param], arguments: &[Value]) -> bool {
+    parameters
+        .iter()
+        .zip(arguments)
+        .any(|(parameter, argument)| {
+            parameter.ty == phera_extension_api::ParamType::Callable
+                && match &*argument.deref() {
+                    Value::Array(parts) => parts
+                        .values()
+                        .next()
+                        .is_some_and(|first| first.as_str_bytes().is_some()),
+                    value => value
+                        .as_str_bytes()
+                        .is_some_and(|name| name.windows(2).any(|pair| pair == b"::")),
+                }
+        })
 }

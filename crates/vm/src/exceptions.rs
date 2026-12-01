@@ -100,18 +100,8 @@ impl Vm {
         arguments: &mut [Value],
     ) -> Result<(), NativeError> {
         let call_name = method.signature(&self.code).name.as_ref();
-        let tracking = self.error_handlers.error.is_some() && !self.error_handlers.active;
-        let previous = if tracking {
-            self.error_handlers
-                .native_site
-                .replace(crate::error_traces::NativeTrace::new(call_name, arguments))
-        } else {
-            None
-        };
+        // The parser gives a warning its frame (see `native_diagnostics`).
         let prepared = self.prepare_throwable_constructor(call_name, parameters, arguments);
-        if tracking {
-            self.error_handlers.native_site = previous;
-        }
         if let Err(error) = &prepared {
             self.record_native_failure(
                 error,

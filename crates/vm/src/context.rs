@@ -559,12 +559,13 @@ impl Context for Vm {
         let level = diagnostic.kind.error_level();
         let calls_handler =
             diagnostic.kind == CompileDiagnosticKind::Deprecated && self.handles_diagnostic(level);
+        let native = self.queued_native_site();
         let event = crate::error_handlers::DiagnosticEvent {
             level,
             kind: diagnostic.kind.label().into(),
             message: diagnostic.message.as_str().into(),
             location,
-            native: self.error_handlers.native_site.clone(),
+            native,
             trace_location: Some(caller),
         };
         // Compile warnings bypass the PHP handler. If an earlier deprecation

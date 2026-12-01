@@ -34,6 +34,57 @@ impl NativeTrace {
     }
 }
 
+/// The frame of a native call with `arguments[index]` shown as `original`,
+/// the value it had before the parser converted it in place: a warning
+/// raised while parsing `str_repeat('ab', 2.5)` shows `2.5`, not `2`.
+/// A `#[\SensitiveParameter]` argument is shown as a `SensitiveParameterValue`.
+fn build_native_trace(
+    classes: &mut crate::classes::ClassTable,
+    name: &str,
+    parameters: &[phera_extension_api::Param],
+    arguments: &[Value],
+    replaced: Option<(usize, &Value)>,
+) -> NativeTrace {
+    let sensitive = parameters.iter().any(|parameter| parameter.sensitive);
+    let mut values = phera_value::PhpArray::new();
+    for (index, argument) in arguments.iter().enumerate() {
+        let argument = match replaced {
+            Some((at, original)) if at == index => original,
+            _ => argument,
+        };
+        let mut value = argument.deref().clone();
+        if sensitive
+            && parameters
+                .get(index)
+                .or_else(|| parameters.last().filter(|last| last.variadic))
+                .is_some_and(|parameter| parameter.sensitive)
+        {
+            value = crate::sensitive_parameters::wrap_value(classes, value);
+        }
+        let _ = values.push(value);
+    }
+    NativeTrace {
+        name: name.into(),
+        arguments: Value::from(values),
+    }
+}
+
+/// An asynchronous native call in progress, while a PHP error handler is
+/// installed. Its body may run PHP, which hands queued warnings to the
+/// handler before the body returns, so a warning's frame is built when the
+/// warning is queued ([`Vm::queued_native_site`]), from these copies of the
+/// arguments, which the call keeps anyway for an exception's frame.
+pub(crate) struct LazyNativeSite {
+    pub(crate) name: &'static str,
+    pub(crate) parameters: &'static [phera_extension_api::Param],
+    pub(crate) arguments: crate::calls::native_frames::NativeArguments,
+    /// The published trace of an enclosing call, put back afterwards.
+    pub(crate) outer: Option<NativeTrace>,
+    /// Which call published it: a fiber can suspend inside one call while
+    /// another finishes, so a call withdraws its own site, not the last.
+    pub(crate) id: u64,
+}
+
 /// Exception traces label arrays and objects without recursively dumping their contents.
 fn argument(value: &Value) -> String {
     crate::error_values::trace_argument(value, 15)
@@ -92,23 +143,84 @@ impl Vm {
         parameters: &[phera_extension_api::Param],
         arguments: &[Value],
     ) -> NativeTrace {
-        if !parameters.iter().any(|parameter| parameter.sensitive) {
-            return NativeTrace::new(name, arguments);
+        self.native_trace_replacing(name, parameters, arguments, None)
+    }
+
+    /// [`build_native_trace`] for one call.
+    pub(crate) fn native_trace_replacing(
+        &mut self,
+        name: &str,
+        parameters: &[phera_extension_api::Param],
+        arguments: &[Value],
+        replaced: Option<(usize, &Value)>,
+    ) -> NativeTrace {
+        build_native_trace(&mut self.classes, name, parameters, arguments, replaced)
+    }
+
+    /// Publishes the frame of an asynchronous native call in progress; the
+    /// call withdraws it with the returned id.
+    pub(crate) fn publish_lazy_site(
+        &mut self,
+        entry: phera_extension_api::FunctionEntry,
+        arguments: crate::calls::native_frames::NativeArguments,
+    ) -> u64 {
+        let handlers = &mut self.error_handlers;
+        handlers.lazy_site_count += 1;
+        let id = handlers.lazy_site_count;
+        let outer = handlers.native_site.take();
+        handlers.lazy_sites.push(LazyNativeSite {
+            name: entry.name,
+            parameters: entry.params,
+            arguments,
+            outer,
+            id,
+        });
+        id
+    }
+
+    /// Withdraws the site [`Vm::publish_lazy_site`] published, giving back
+    /// its copies of the arguments.
+    pub(crate) fn withdraw_lazy_site(
+        &mut self,
+        id: u64,
+    ) -> crate::calls::native_frames::NativeArguments {
+        let handlers = &mut self.error_handlers;
+        let Some(position) = handlers.lazy_sites.iter().rposition(|site| site.id == id) else {
+            return crate::calls::native_frames::NativeArguments::Empty;
+        };
+        let site = handlers.lazy_sites.remove(position);
+        handlers.native_site = site.outer;
+        site.arguments
+    }
+
+    /// The native frame a diagnostic queued now belongs to: the innermost
+    /// published trace, or else the frame of the innermost asynchronous
+    /// native call, built here from the copies of its arguments.
+    pub(crate) fn queued_native_site(&mut self) -> Option<NativeTrace> {
+        if let Some(trace) = &self.error_handlers.native_site {
+            return Some(trace.clone());
         }
-        let mut values = phera_value::PhpArray::new();
-        for (index, argument) in arguments.iter().enumerate() {
-            let parameter = parameters
-                .get(index)
-                .or_else(|| parameters.last().filter(|last| last.variadic));
-            let mut value = argument.deref().clone();
-            if parameter.is_some_and(|parameter| parameter.sensitive) {
-                value = crate::sensitive_parameters::wrap_value(&mut self.classes, value);
+        let site = self.error_handlers.lazy_sites.last()?;
+        Some(build_native_trace(
+            &mut self.classes,
+            site.name,
+            site.parameters,
+            site.arguments.as_slice(),
+            None,
+        ))
+    }
+
+    /// Give the diagnostics queued since `start` the frame of the native call
+    /// that raised them. A native call builds that frame only here, once one
+    /// of its warnings is queued for a PHP error handler, never on the way
+    /// to a successful result.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn attach_native_trace(&mut self, start: usize, trace: NativeTrace) {
+        if let Some(events) = self.error_handlers.pending.get_mut(start..) {
+            for event in events {
+                event.native = Some(trace.clone());
             }
-            let _ = values.push(value);
-        }
-        NativeTrace {
-            name: name.into(),
-            arguments: Value::from(values),
         }
     }
 
