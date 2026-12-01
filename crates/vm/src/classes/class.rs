@@ -225,8 +225,27 @@ impl Class {
         if self.name.eq_ignore_ascii_case(name) {
             return true;
         }
+        // Most hits are a parent class (a visibility check from a subclass):
+        // walk the chain of linked parents, comparing names in place.
+        let mut parents = 0;
+        let mut parent = self.parent.as_deref();
+        while let Some(class) = parent {
+            if class.name.eq_ignore_ascii_case(name) {
+                return true;
+            }
+            parents += 1;
+            parent = class.parent.as_deref();
+        }
+        // Only parents in the ancestry: nothing left to look at.
+        if self.ancestors.len() == parents {
+            return false;
+        }
         if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
-            self.ancestors.contains(&name.to_ascii_lowercase())
+            // Compare case-insensitively against the lowercase set instead of
+            // allocating a lowercase copy of `name` on every check.
+            self.ancestors
+                .iter()
+                .any(|ancestor| ancestor.len() == name.len() && ancestor.eq_ignore_ascii_case(name))
         } else {
             self.ancestors.contains(name)
         }

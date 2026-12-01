@@ -82,7 +82,7 @@ pub(crate) fn store_integer<const GUARDED: bool, S: crate::calls::registers::Slo
             // a loop; saying so keeps its test first in the compiled code
             // (measured: two instructions per store otherwise).
             unlikely();
-            *slot = Some(Value::Int(integer));
+            write_slot(slot, Some(Value::Int(integer)));
         }
         None => return ScalarStep::Fallback,
     }
@@ -104,7 +104,7 @@ fn overwrite_integer<S: crate::calls::registers::Slots + ?Sized>(
 ) -> ScalarStep {
     match slots.slot_mut(register) {
         Some(Some(Value::Int(target))) => *target = integer,
-        Some(slot) => *slot = Some(Value::Int(integer)),
+        Some(slot) => write_slot(slot, Some(Value::Int(integer))),
         None => return ScalarStep::Fallback,
     }
     ScalarStep::Complete
@@ -120,7 +120,7 @@ pub(crate) fn store<const GUARDED: bool, S: crate::calls::registers::Slots + ?Si
     match slots.slot_mut(register) {
         Some(slot) if GUARDED && owns_heap_values(slot) => replace(slot, value),
         Some(slot) => {
-            *slot = Some(value);
+            write_slot(slot, Some(value));
             ScalarStep::Complete
         }
         None => ScalarStep::Fallback,
@@ -156,6 +156,33 @@ fn write_releasing(slot: &mut Option<Value>, value: Option<Value>) -> ScalarStep
         ScalarStep::Released
     } else {
         ScalarStep::Complete
+    }
+}
+
+/// Whether a register is empty or holds a value that owns no memory (null,
+/// a boolean, a number or an interned string), so that overwriting it
+/// releases nothing.
+#[inline(always)]
+pub(crate) fn holds_plain(slot: &Option<Value>) -> bool {
+    matches!(
+        slot,
+        None | Some(
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::InternedStr(_)
+        )
+    )
+}
+
+/// Writes `value` into a register. A register that is empty or holds a value
+/// with nothing on the heap is overwritten without a call; otherwise the old
+/// value is released as usual. A plain `*slot = Some(value)` calls the drop
+/// glue of `Option<Value>` on every write, even over an integer.
+#[inline(always)]
+pub(crate) fn write_slot(slot: &mut Option<Value>, value: Option<Value>) {
+    if holds_plain(slot) {
+        // Nothing to release: the old value owns no memory.
+        std::mem::forget(std::mem::replace(slot, value));
+    } else {
+        *slot = value;
     }
 }
 
@@ -565,7 +592,7 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots
         Instruction::Clear { reg: register } => match slots.slot_mut(register) {
             Some(slot) if GUARDED && owns_heap_values(slot) => clear(slot),
             Some(slot) => {
-                *slot = None;
+                write_slot(slot, None);
                 ScalarStep::Complete
             }
             None => ScalarStep::Fallback,

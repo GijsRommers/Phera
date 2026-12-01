@@ -103,6 +103,10 @@ pub(crate) struct CodeTable {
     fast_tier: std::cell::RefCell<Vec<crate::fast_tier::FastEntry>>,
     /// Guard so HTTP forks/rollbacks never touch `fast_tier.borrow()`.
     has_fast_tier: std::cell::Cell<bool>,
+    /// Per native function number, what the interpreter loop answers for a
+    /// call prepared by `InitCall` (see `calls::fast_natives`): `0` not
+    /// looked at yet, `1` nothing, `2 + n` the `n`th pure built-in.
+    native_answers: std::cell::RefCell<Vec<u8>>,
 }
 
 impl Default for CodeTable {
@@ -132,6 +136,7 @@ impl CodeTable {
             imports: None,
             fast_tier: std::cell::RefCell::new(Vec::new()),
             has_fast_tier: std::cell::Cell::new(false),
+            native_answers: std::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -283,6 +288,7 @@ impl CodeTable {
             imports: None,
             fast_tier: std::cell::RefCell::new(Vec::new()),
             has_fast_tier: std::cell::Cell::new(false),
+            native_answers: std::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -749,6 +755,30 @@ impl CodeTable {
         }
     }
 
+    /// What the loop answers for a prepared call of native function `id`
+    /// (`0` when it has not looked yet; see the field `native_answers`).
+    #[inline]
+    pub(crate) fn native_answer(&self, id: phera_extension_api::NativeId) -> u8 {
+        self.native_answers
+            .try_borrow()
+            .ok()
+            .and_then(|answers| answers.get(id.0 as usize).copied())
+            .unwrap_or(0)
+    }
+
+    /// Records [`Self::native_answer`] for native function `id`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn set_native_answer(&self, id: phera_extension_api::NativeId, answer: u8) {
+        if let Ok(mut answers) = self.native_answers.try_borrow_mut() {
+            let index = id.0 as usize;
+            if answers.len() <= index {
+                answers.resize(index + 1, 0);
+            }
+            answers[index] = answer;
+        }
+    }
+
     /// Permanently disable Tier-2 entry for a function that repeatedly hits
     /// runtime type deopts (e.g. `SplFixedArray` or string-keyed maps).
     #[cold]
@@ -868,6 +898,7 @@ impl crate::snapshot::ForkCopy for CodeTable {
                 Vec::new()
             }),
             has_fast_tier: std::cell::Cell::new(self.has_fast_tier.get()),
+            native_answers: std::cell::RefCell::new(Vec::new()),
         }
     }
 }

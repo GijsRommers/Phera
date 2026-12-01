@@ -12,6 +12,57 @@ use super::execution_loop::{Machine, Position, Step};
 use crate::{classes::operations::NativeDimension, dimensions};
 
 impl Machine<'_> {
+    /// `FetchIndex` of an array element by a string literal key, in any
+    /// mode: `$route['method']`, `$row['id'] ?? null`. An integer key was
+    /// tried by the inner loop already (`fast::array_index_step`); anything
+    /// else (an object base, another key, a missing key outside a quiet
+    /// mode) goes to `further_step`.
+    #[inline(never)]
+    pub(super) fn fetch_index<const GUARDED: bool>(
+        &mut self,
+        instruction: phera_bytecode::Instruction,
+        position: Position,
+        (destination, base, index, mode): (Reg, Reg, Reg, phera_bytecode::FetchMode),
+    ) -> Step {
+        let frame = position.frame.base();
+        let slots = self.registers.tail_mut(frame);
+        let found = match (
+            slots.get(base.index()).and_then(Option::as_ref),
+            slots.get(index.index()).and_then(Option::as_ref),
+        ) {
+            (Some(Value::Array(array)), Some(Value::InternedStr(key))) => {
+                match array.get_interned(key) {
+                    Some(Value::Reference(cell)) => Some(cell.borrow().clone()),
+                    Some(value) => Some(crate::fast::duplicate(value)),
+                    None if mode != phera_bytecode::FetchMode::Read
+                        && mode != phera_bytecode::FetchMode::Destructure =>
+                    {
+                        Some(Value::Null)
+                    }
+                    None => None,
+                }
+            }
+            // An `ArrayAccess` object goes straight to its native read, as
+            // `further_step` would send it.
+            (Some(Value::Object(_)), _) if mode == phera_bytecode::FetchMode::Read => {
+                return match self.fetch_native_dimension(position, destination, base, index) {
+                    Step::Slow => self.further_step::<GUARDED>(instruction, position),
+                    done => done,
+                };
+            }
+            _ => None,
+        };
+        if let Some(value) = found {
+            return match crate::fast::store::<GUARDED, _>(slots, destination, value) {
+                crate::fast::ScalarStep::Complete | crate::fast::ScalarStep::Released => {
+                    Step::Done(position.ip)
+                }
+                crate::fast::ScalarStep::Fallback => Step::Slow,
+            };
+        }
+        self.further_step::<GUARDED>(instruction, position)
+    }
+
     pub(super) fn fetch_native_dimension(
         &mut self,
         position: Position,

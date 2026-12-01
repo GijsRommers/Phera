@@ -298,7 +298,7 @@ impl Machine<'_> {
         let facts = self.code.facts(frame.function);
         if depth <= self.stop + 1
             || facts.local.is_none()
-            || (frame.has_extras() && !self.stack.extras(depth - 1).plain_return_can_release())
+            || (frame.has_extras() && !self.extras_release_on_return::<GUARDED>(depth))
             || self.stack.has_calls_from(start)
         {
             return Step::Slow;
@@ -373,6 +373,16 @@ impl Machine<'_> {
 }
 
 impl Machine<'_> {
+    /// Whether a plain return may release the side state of the frame at
+    /// `depth - 1`. Outside the guarded loop that includes a `return` from
+    /// inside `foreach` over arrays: no object has a destructor due, so
+    /// dropping the loops' array handles first is not observable.
+    #[inline]
+    fn extras_release_on_return<const GUARDED: bool>(&self, depth: usize) -> bool {
+        let extras = self.stack.extras(depth - 1);
+        extras.plain_return_can_release() || (!GUARDED && extras.plain_return_releases_arrays())
+    }
+
     /// A plain return whose releases PHP orders visibly: an unused
     /// temporary result is freed first (see `discarded_results`), then the
     /// variables, then `$this` and the closure.
@@ -781,11 +791,15 @@ impl Machine<'_> {
         let function = match call.callee {
             PreparedCallee::Php(function) => function,
             PreparedCallee::Constructed => return self.finish_construction(position, destination),
-            // A lean native record is not a direct method, so it answers
-            // `Step::Slow` there, and the batch loop runs it
-            // (`Vm::call_lean_native`).
-            PreparedCallee::General | PreparedCallee::Native(_) => {
+            PreparedCallee::General => {
                 return self.finish_direct_method(position, destination, call);
+            }
+            // A pure built-in answers in the loop (`call_prepared_native`;
+            // its store is the guarded one, which is right in either loop).
+            // Any other lean native record answers `Step::Slow`, and the
+            // batch loop runs it (`Vm::call_lean_native`).
+            PreparedCallee::Native(id) => {
+                return self.call_prepared_native::<true>(position, destination, call, id);
             }
         };
         let facts = self.code.facts(function);

@@ -77,6 +77,79 @@ impl Machine<'_> {
         }
     }
 
+    /// `Call` of a native function prepared by `InitCall` (an unqualified
+    /// call in a namespace whose argument is itself a call,
+    /// `strlen($container->resolve($id))`, or a call through a name the
+    /// file linked): a pure built-in on exact-typed arguments is answered
+    /// here instead of leaving the loop for `Vm::call_lean_native`.
+    #[inline(never)]
+    pub(super) fn call_prepared_native<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        call: crate::calls::prepared_call::PreparedCall,
+        id: phera_extension_api::NativeId,
+    ) -> Step {
+        let answer = match self.code.native_answer(id) {
+            0 => {
+                let answer = self
+                    .registry
+                    .function_at(id)
+                    .map_or(1, |entry| prepared_answer(entry.name));
+                self.code.set_native_answer(id, answer);
+                answer
+            }
+            answer => answer,
+        };
+        if call.is_plain()
+            && let Some(&(_, pure)) = PREPARED_PURE.get(usize::from(answer).wrapping_sub(2))
+            && let Some(entry) = self.registry.function_at(id)
+        {
+            let count = call.sent as usize;
+            let max = entry.max_args().unwrap_or(usize::MAX);
+            if count >= entry.min_args() && count <= max {
+                let values = self.registers.window(call.base(), count);
+                let result = if values.len() != count {
+                    None
+                } else {
+                    match pure {
+                        PreparedPure::Strlen => match values {
+                            [Some(Value::String(string))] => {
+                                Some(Value::Int(string.as_bytes().len() as i64))
+                            }
+                            [Some(Value::InternedStr(string))] => {
+                                Some(Value::Int(string.as_bytes().len() as i64))
+                            }
+                            _ => None,
+                        },
+                        PreparedPure::Pure(pure) => eval_pure_native(pure, values),
+                    }
+                };
+                if let Some(result) = result
+                    && !self
+                        .registers
+                        .window(position.frame.base() + destination.index(), 1)
+                        .is_empty()
+                {
+                    self.stack.pop_plain();
+                    self.registers.truncate(call.start());
+                    let slots = self.registers.tail_mut(position.frame.base());
+                    return match store::<GUARDED, _>(slots, destination, result) {
+                        ScalarStep::Complete | ScalarStep::Released => {
+                            if self.spend_work() {
+                                self.publish(position.ip);
+                                return Step::Yield;
+                            }
+                            Step::Done(position.ip)
+                        }
+                        ScalarStep::Fallback => Step::Slow,
+                    };
+                }
+            }
+        }
+        self.finish_direct_method(position, destination, call)
+    }
+
     /// `InLiteralArray`: `in_array($needle, ['a', 'b', ...], $strict)` in the loop.
     #[inline(never)]
     pub(super) fn in_literal_array<const GUARDED: bool>(
@@ -142,6 +215,63 @@ fn as_int(slot: &Option<Value>) -> Option<i64> {
         Value::Int(n) => Some(*n),
         _ => None,
     }
+}
+
+/// A native function that `call_prepared_native` answers in the loop.
+#[derive(Clone, Copy)]
+enum PreparedPure {
+    Strlen,
+    Pure(PureNative),
+}
+
+/// The built-ins `call_prepared_native` answers, by registry name: the pure
+/// ones (see `PureNative`) and `strlen`.
+const PREPARED_PURE: [(&str, PreparedPure); 28] = [
+    ("strlen", PreparedPure::Strlen),
+    (
+        "str_starts_with",
+        PreparedPure::Pure(PureNative::StrStartsWith),
+    ),
+    ("str_ends_with", PreparedPure::Pure(PureNative::StrEndsWith)),
+    ("str_contains", PreparedPure::Pure(PureNative::StrContains)),
+    ("strpos", PreparedPure::Pure(PureNative::Strpos)),
+    ("strrpos", PreparedPure::Pure(PureNative::Strrpos)),
+    ("substr", PreparedPure::Pure(PureNative::Substr)),
+    ("trim", PreparedPure::Pure(PureNative::Trim)),
+    ("ltrim", PreparedPure::Pure(PureNative::Ltrim)),
+    ("rtrim", PreparedPure::Pure(PureNative::Rtrim)),
+    ("chop", PreparedPure::Pure(PureNative::Rtrim)),
+    ("in_array", PreparedPure::Pure(PureNative::InArray)),
+    (
+        "array_key_exists",
+        PreparedPure::Pure(PureNative::ArrayKeyExists),
+    ),
+    ("key_exists", PreparedPure::Pure(PureNative::ArrayKeyExists)),
+    ("implode", PreparedPure::Pure(PureNative::Implode)),
+    ("join", PreparedPure::Pure(PureNative::Implode)),
+    ("explode", PreparedPure::Pure(PureNative::Explode)),
+    ("str_replace", PreparedPure::Pure(PureNative::StrReplace)),
+    ("ord", PreparedPure::Pure(PureNative::Ord)),
+    ("chr", PreparedPure::Pure(PureNative::Chr)),
+    ("abs", PreparedPure::Pure(PureNative::Abs)),
+    ("array_keys", PreparedPure::Pure(PureNative::ArrayKeys)),
+    ("array_values", PreparedPure::Pure(PureNative::ArrayValues)),
+    ("array_merge", PreparedPure::Pure(PureNative::ArrayMerge)),
+    ("strtoupper", PreparedPure::Pure(PureNative::Strtoupper)),
+    ("dechex", PreparedPure::Pure(PureNative::Dechex)),
+    ("decbin", PreparedPure::Pure(PureNative::Decbin)),
+    ("decoct", PreparedPure::Pure(PureNative::Decoct)),
+];
+
+/// `CodeTable::native_answer` for a built-in's name: `2 + n` for the `n`th
+/// entry of [`PREPARED_PURE`], `1` for any other.
+#[cold]
+#[inline(never)]
+fn prepared_answer(name: &str) -> u8 {
+    PREPARED_PURE
+        .iter()
+        .position(|(pure, _)| *pure == name)
+        .map_or(1, |index| index as u8 + 2)
 }
 
 fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value> {
