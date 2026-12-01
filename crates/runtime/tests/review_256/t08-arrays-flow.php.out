@@ -1,0 +1,132 @@
+push-copy-on-write n=1 r=3 out=
+
+push-copy-on-write n=3 r=15 out=
+
+push-copy-on-write n=300 r=165600 out=d41d8cd98f00b204e9800998ecf8427e 0
+push-copy-on-write n=5000 r=49760000 out=d41d8cd98f00b204e9800998ecf8427e 0
+push-from-array n=1 r='0:2' out=
+
+push-from-array n=3 r='3:6' out=
+
+push-from-array n=300 r='1350:600' out=d41d8cd98f00b204e9800998ecf8427e 0
+push-from-array n=5000 r='22500:10000' out=d41d8cd98f00b204e9800998ecf8427e 0
+push-from-missing-index n=1 r=1 out=
+
+push-from-missing-index n=3 r=3 out=
+
+Warning: Undefined array key 2 in %DIR%/t08-arrays-flow.php on line 24
+
+push-from-missing-index n=30 r=30 out=6825790a1aac04064de7a2679bf5880c 2036
+read-missing-index n=1 r=1 out=
+
+read-missing-index n=3 r=2 out=
+
+Warning: Undefined array key 1 in %DIR%/t08-arrays-flow.php on line 7
+
+read-missing-index n=30 r=15 out=14447402da62c22cba7e1f726a165c87 1065
+autovivify-null n=1 r='1{"k0":1}' out=
+
+autovivify-null n=3 r='3{"k0":1,"k1":1,"k2":1}' out=
+
+autovivify-null n=300 r='300{"k0":100,"k1":100,"k2":100}' out=d41d8cd98f00b204e9800998ecf8427e 0
+autovivify-null n=5000 r='5000{"k0":1667,"k1":1667,"k2":1666}' out=d41d8cd98f00b204e9800998ecf8427e 0
+push-to-scalar n=1 r=1 out=
+
+push-to-scalar n=3 r='Error:Cannot use a scalar value as an array@27' out=
+
+push-to-scalar n=300 r='Error:Cannot use a scalar value as an array@27' out=d41d8cd98f00b204e9800998ecf8427e 0
+push-to-scalar n=5000 r='Error:Cannot use a scalar value as an array@27' out=d41d8cd98f00b204e9800998ecf8427e 0
+push-to-string n=1 r=1 out=
+
+push-to-string n=3 r='Error:[] operator not supported for strings@28' out=
+
+push-to-string n=300 r='Error:[] operator not supported for strings@28' out=d41d8cd98f00b204e9800998ecf8427e 0
+push-to-string n=5000 r='Error:[] operator not supported for strings@28' out=d41d8cd98f00b204e9800998ecf8427e 0
+push-to-false n=1 r=1 out=
+
+Deprecated: Automatic conversion of false to array is deprecated in %DIR%/t08-arrays-flow.php on line 29
+
+push-to-false n=3 r=3 out=
+
+Deprecated: Automatic conversion of false to array is deprecated in %DIR%/t08-arrays-flow.php on line 29
+
+push-to-false n=30 r=30 out=3ad54e3f554c5adf5df46c2c4afbbd66 106
+typed-array-bad n=1 r=1 out=
+
+typed-array-bad n=3 r='TypeError:Cannot assign string to property C::$typed of type array@30' out=
+
+typed-array-bad n=300 r='TypeError:Cannot assign string to property C::$typed of type array@30' out=d41d8cd98f00b204e9800998ecf8427e 0
+typed-array-bad n=5000 r='TypeError:Cannot assign string to property C::$typed of type array@30' out=d41d8cd98f00b204e9800998ecf8427e 0
+array-access-property n=1 r='0none2' out=
+
+array-access-property n=3 r='2none4' out=
+
+array-access-property n=300 r='299none301' out=d41d8cd98f00b204e9800998ecf8427e 0
+array-access-property n=5000 r='4999none5001' out=d41d8cd98f00b204e9800998ecf8427e 0
+counting-map n=1 r='{"k0":1,"0":0}' out=
+
+counting-map n=3 r='{"k0":1,"0":0,"k1":1,"1":1,"k2":1,"2":2}' out=
+
+counting-map n=300 r='{"k0":43,"0":295,"k1":43,"1":296,"k2":43,"2":297,"k3":43,"3":298,"k4":43,"4":299,"k5":43,"k6":42}' out=d41d8cd98f00b204e9800998ecf8427e 0
+counting-map n=5000 r='{"k0":715,"0":4995,"k1":715,"1":4996,"k2":714,"2":4997,"k3":714,"3":4998,"k4":714,"4":4999,"k5":714,"k6":714}' out=d41d8cd98f00b204e9800998ecf8427e 0
+reference-loop n=1 r='0:0' out=
+
+reference-loop n=3 r='12:6' out=
+
+reference-loop n=300 r='179400:89700' out=d41d8cd98f00b204e9800998ecf8427e 0
+reference-loop n=5000 r='49990000:24995000' out=d41d8cd98f00b204e9800998ecf8427e 0
+generator n=1 r='0:0' out=
+
+generator n=3 r='6:3' out=
+
+generator n=300 r='89700:44850' out=d41d8cd98f00b204e9800998ecf8427e 0
+generator n=5000 r='24995000:12497500' out=d41d8cd98f00b204e9800998ecf8427e 0
+static-variable n=1 r=3 out=
+
+static-variable n=3 r=33 out=
+
+static-variable n=300 r=185100 out=d41d8cd98f00b204e9800998ecf8427e 0
+static-variable n=5000 r=56085000 out=d41d8cd98f00b204e9800998ecf8427e 0
+sum-overflow n=1 r='integer9223372036854775806' out=
+
+sum-overflow n=3 r='double9.2233720368548E+18' out=
+
+sum-overflow n=300 r='double9.2233720368548E+18' out=d41d8cd98f00b204e9800998ecf8427e 0
+sum-overflow n=5000 r='double9.2233720368548E+18' out=d41d8cd98f00b204e9800998ecf8427e 0
+string-append n=1 r='f6f8ca1ed640b8a47a692332d6cd0a191' out=
+
+string-append n=3 r='61e7c29299122ce0d0f8c77c3bc9832e5' out=
+
+string-append n=300 r='a43391819c46362d06b626891f409e3d1089' out=d41d8cd98f00b204e9800998ecf8427e 0
+string-append n=5000 r='7b2a4bb773128cfbbc3ccee4d9b9094b23889' out=d41d8cd98f00b204e9800998ecf8427e 0
+include-in-function n=1 r='0:1:1:n,total,obj,fromInclude,j' out=
+
+include-in-function n=3 r='3:3:3:n,total,obj,fromInclude,j' out=
+
+include-in-function n=300 r='44850:300:300:n,total,obj,fromInclude,j' out=d41d8cd98f00b204e9800998ecf8427e 0
+compact-extract n=1 r='{"s":1,"i":0}' out=
+
+compact-extract n=3 r='{"s":6,"i":2}' out=
+
+compact-extract n=300 r='{"s":45150,"i":299}' out=d41d8cd98f00b204e9800998ecf8427e 0
+compact-extract n=5000 r='{"s":12502500,"i":4999}' out=d41d8cd98f00b204e9800998ecf8427e 0
+variable-variables n=1 r='5:1' out=
+
+variable-variables n=3 r='19:3' out=
+
+variable-variables n=300 r='4501450:300' out=d41d8cd98f00b204e9800998ecf8427e 0
+variable-variables n=5000 r='20833357500:5000' out=d41d8cd98f00b204e9800998ecf8427e 0
+nested-objects n=1 r='1:5:1' out=
+
+nested-objects n=3 r='3:8:3' out=
+
+nested-objects n=300 r='300:44855:300' out=d41d8cd98f00b204e9800998ecf8427e 0
+nested-objects n=5000 r='5000:12497505:5000' out=d41d8cd98f00b204e9800998ecf8427e 0
+swap-object-mid-loop n=1 r=1 out=
+
+swap-object-mid-loop n=3 r=4 out=
+
+Deprecated: Creation of dynamic property C::$d is deprecated in %DIR%/t08-arrays-flow.php on line 42
+
+swap-object-mid-loop n=300 r=44851 out=e80a30bba747902b0e56b76b515c5244 102
+done

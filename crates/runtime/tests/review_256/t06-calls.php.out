@@ -1,0 +1,165 @@
+polymorphic n=1 r='c4ca4238a0b923820dcc509a6f75849b1' out=
+
+polymorphic n=3 r='c6bff625bdb0393992c9d4db0c6bbe454' out=
+
+polymorphic n=300 r='3ffdca85f74714a20739832d3a28460c675' out=d41d8cd98f00b204e9800998ecf8427e 0
+polymorphic n=5000 r='c4f1e1cf33ba79df0889352209fe93f511250' out=d41d8cd98f00b204e9800998ecf8427e 0
+late-class-change n=1 r=16 out=
+
+late-class-change n=3 r=38 out=
+
+late-class-change n=300 r=1820 out=d41d8cd98f00b204e9800998ecf8427e 0
+late-class-change n=5000 r=30020 out=d41d8cd98f00b204e9800998ecf8427e 0
+typed-coercion n=1 r=1 out=
+
+typed-coercion n=3 r=9 out=
+
+typed-coercion n=300 r=90000 out=d41d8cd98f00b204e9800998ecf8427e 0
+typed-coercion n=5000 r=25000000 out=d41d8cd98f00b204e9800998ecf8427e 0
+typed-bad n=1 r=0 out=
+
+typed-bad n=3 r='TypeError:Base::typed(): Argument #1 ($x) must be of type int, string given, called in %DIR%/t06-calls.php on line 35@9' out=
+
+typed-bad n=300 r='TypeError:Base::typed(): Argument #1 ($x) must be of type int, string given, called in %DIR%/t06-calls.php on line 35@9' out=d41d8cd98f00b204e9800998ecf8427e 0
+typed-bad n=5000 r='TypeError:Base::typed(): Argument #1 ($x) must be of type int, string given, called in %DIR%/t06-calls.php on line 35@9' out=d41d8cd98f00b204e9800998ecf8427e 0
+typed-fraction n=1 r=0 out=
+
+typed-fraction n=3 r=2 out=
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in %DIR%/t06-calls.php on line 9
+
+typed-fraction n=300 r=44849 out=210e772569c3457ffefee9796d81599d 104
+typed-fraction n=5000 r=12497499 out=210e772569c3457ffefee9796d81599d 104
+typed-null n=1 r=0 out=
+
+typed-null n=3 r='TypeError:Base::typed(): Argument #1 ($x) must be of type int, null given, called in %DIR%/t06-calls.php on line 37@9' out=
+
+typed-null n=300 r='TypeError:Base::typed(): Argument #1 ($x) must be of type int, null given, called in %DIR%/t06-calls.php on line 37@9' out=d41d8cd98f00b204e9800998ecf8427e 0
+typed-null n=5000 r='TypeError:Base::typed(): Argument #1 ($x) must be of type int, null given, called in %DIR%/t06-calls.php on line 37@9' out=d41d8cd98f00b204e9800998ecf8427e 0
+too-few n=1 r=0 out=
+
+too-few n=3 r='ArgumentCountError:Too few arguments to function Base::id(), 0 passed in %DIR%/t06-calls.php on line 38 and exactly 1 expected@7' out=
+
+too-few n=300 r='ArgumentCountError:Too few arguments to function Base::id(), 0 passed in %DIR%/t06-calls.php on line 38 and exactly 1 expected@7' out=d41d8cd98f00b204e9800998ecf8427e 0
+too-few n=5000 r='ArgumentCountError:Too few arguments to function Base::id(), 0 passed in %DIR%/t06-calls.php on line 38 and exactly 1 expected@7' out=d41d8cd98f00b204e9800998ecf8427e 0
+too-few-typed n=1 r=0 out=
+
+too-few-typed n=3 r='ArgumentCountError:Too few arguments to function Base::typed(), 0 passed in %DIR%/t06-calls.php on line 39 and exactly 1 expected@9' out=
+
+too-few-typed n=300 r='ArgumentCountError:Too few arguments to function Base::typed(), 0 passed in %DIR%/t06-calls.php on line 39 and exactly 1 expected@9' out=d41d8cd98f00b204e9800998ecf8427e 0
+too-few-typed n=5000 r='ArgumentCountError:Too few arguments to function Base::typed(), 0 passed in %DIR%/t06-calls.php on line 39 and exactly 1 expected@9' out=d41d8cd98f00b204e9800998ecf8427e 0
+extra-named-spread n=1 r=7 out=
+
+extra-named-spread n=3 r=33 out=
+
+extra-named-spread n=300 r=181500 out=d41d8cd98f00b204e9800998ecf8427e 0
+extra-named-spread n=5000 r=50025000 out=d41d8cd98f00b204e9800998ecf8427e 0
+return-coercion n=1 r='string0' out=
+
+return-coercion n=3 r='string2' out=
+
+return-coercion n=300 r='string299' out=d41d8cd98f00b204e9800998ecf8427e 0
+return-coercion n=5000 r='string4999' out=d41d8cd98f00b204e9800998ecf8427e 0
+return-bad n=1 r=0 out=
+
+return-bad n=3 r='TypeError:Base::retInt(): Return value must be of type int, string returned@11' out=
+
+return-bad n=300 r='TypeError:Base::retInt(): Return value must be of type int, string returned@11' out=d41d8cd98f00b204e9800998ecf8427e 0
+return-bad n=5000 r='TypeError:Base::retInt(): Return value must be of type int, string returned@11' out=d41d8cd98f00b204e9800998ecf8427e 0
+return-float-to-int n=1 r='dbac223eb5dcafacefe60a18f237c74c0i' out=
+
+return-float-to-int n=3 r='b739d0b077e0b3ae8f04656874583e2f0iii' out=
+
+return-float-to-int n=300 r='f7ace790d03db4eb4395b1d5b8f417330iiii' out=d41d8cd98f00b204e9800998ecf8427e 0
+return-float-to-int n=5000 r='491934074829879c6a9a567ff5c230140iiii' out=d41d8cd98f00b204e9800998ecf8427e 0
+magic-call n=1 r='call:missing:1call:hidden:0static:nope' out=
+
+magic-call n=3 r='call:missing:1call:hidden:0static:nope' out=
+
+magic-call n=300 r='call:missing:1call:hidden:0static:nope' out=d41d8cd98f00b204e9800998ecf8427e 0
+magic-call n=5000 r='call:missing:1call:hidden:0static:nope' out=d41d8cd98f00b204e9800998ecf8427e 0
+null-receiver n=1 r=1 out=
+
+null-receiver n=3 r='Error:Call to a member function get() on null@45' out=
+
+null-receiver n=300 r='Error:Call to a member function get() on null@45' out=d41d8cd98f00b204e9800998ecf8427e 0
+null-receiver n=5000 r='Error:Call to a member function get() on null@45' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-receiver n=1 r=5 out=
+
+int-receiver n=3 r='Error:Call to a member function five() on int@46' out=
+
+int-receiver n=300 r='Error:Call to a member function five() on int@46' out=d41d8cd98f00b204e9800998ecf8427e 0
+int-receiver n=5000 r='Error:Call to a member function five() on int@46' out=d41d8cd98f00b204e9800998ecf8427e 0
+by-reference n=1 r=1 out=
+
+by-reference n=3 r=3 out=
+
+by-reference n=300 r=300 out=d41d8cd98f00b204e9800998ecf8427e 0
+by-reference n=5000 r=5000 out=d41d8cd98f00b204e9800998ecf8427e 0
+statics n=1 r='KidBaseKidBaseBase' out=
+
+statics n=3 r='KidBaseKidBaseBase' out=
+
+statics n=300 r='KidBaseKidBaseBase' out=d41d8cd98f00b204e9800998ecf8427e 0
+statics n=5000 r='KidBaseKidBaseBase' out=d41d8cd98f00b204e9800998ecf8427e 0
+backtrace-depth n=1 r=3 out=
+
+backtrace-depth n=3 r=9 out=
+
+backtrace-depth n=300 r=900 out=d41d8cd98f00b204e9800998ecf8427e 0
+backtrace-depth n=5000 r=15000 out=d41d8cd98f00b204e9800998ecf8427e 0
+exception-trace n=1 r=0 out=
+
+exception-trace n=3 r='boom2@16#3:boom:50[2]' out=
+
+exception-trace n=300 r='boom2@16#3:boom:50[2]' out=d41d8cd98f00b204e9800998ecf8427e 0
+exception-trace n=5000 r='boom2@16#3:boom:50[2]' out=d41d8cd98f00b204e9800998ecf8427e 0
+exception-in-loop n=1 r=1 out=
+
+exception-in-loop n=3 r=104 out=
+
+exception-in-loop n=300 r=8100 out=d41d8cd98f00b204e9800998ecf8427e 0
+exception-in-loop n=5000 r=135000 out=d41d8cd98f00b204e9800998ecf8427e 0
+finally-flow n=1 r=1000 out=
+
+finally-flow n=3 r=3010 out=
+
+finally-flow n=300 r=251830 out=d41d8cd98f00b204e9800998ecf8427e 0
+finally-flow n=5000 r=251830 out=d41d8cd98f00b204e9800998ecf8427e 0
+recursion n=1 r=1 out=
+
+recursion n=3 r=4 out=
+
+recursion n=300 r=1878565366280 out=d41d8cd98f00b204e9800998ecf8427e 0
+recursion n=5000 r=31278113348596 out=d41d8cd98f00b204e9800998ecf8427e 0
+deep-recursion n=1 r=1 out=
+
+deep-recursion n=3 r=1 out=
+
+deep-recursion n=300 r=3 out=d41d8cd98f00b204e9800998ecf8427e 0
+deep-recursion n=5000 r=3 out=d41d8cd98f00b204e9800998ecf8427e 0
+array-copy-on-write n=1 r=5 out=
+
+array-copy-on-write n=3 r=15 out=
+
+array-copy-on-write n=300 r=1500 out=d41d8cd98f00b204e9800998ecf8427e 0
+array-copy-on-write n=5000 r=25000 out=d41d8cd98f00b204e9800998ecf8427e 0
+chained n=1 r='3NULL' out=
+
+chained n=3 r='7NULL' out=
+
+chained n=300 r='601NULL' out=d41d8cd98f00b204e9800998ecf8427e 0
+chained n=5000 r='10001NULL' out=d41d8cd98f00b204e9800998ecf8427e 0
+closures n=1 r=8 out=
+
+closures n=3 r=30 out=
+
+closures n=300 r=92100 out=d41d8cd98f00b204e9800998ecf8427e 0
+closures n=5000 r=25035000 out=d41d8cd98f00b204e9800998ecf8427e 0
+callable-strings n=1 r='10KidKidBase' out=
+
+callable-strings n=3 r='10KidKidBase' out=
+
+callable-strings n=300 r='10KidKidBase' out=d41d8cd98f00b204e9800998ecf8427e 0
+callable-strings n=5000 r='10KidKidBase' out=d41d8cd98f00b204e9800998ecf8427e 0
+done

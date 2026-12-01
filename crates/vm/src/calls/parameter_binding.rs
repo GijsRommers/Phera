@@ -140,7 +140,18 @@ impl Vm {
             .filter(|_| scope == types::DeclarationScope::Relative)
             .map(|context| crate::closure_types::parameter_type(declared, context));
         let ty = scoped.as_ref().unwrap_or(declared);
-        self.check_argument(value, ty, &function_name, offset, (&name, context.as_ref()))
+        let declared_at = crate::diagnostics::SourceLocation {
+            file: unit.file.clone(),
+            line: self.code.function(entry).definition_line as usize,
+        };
+        self.check_argument(
+            value,
+            ty,
+            &function_name,
+            offset,
+            (&name, context.as_ref()),
+            declared_at,
+        )
     }
 
     /// Arity errors keep the caller's source location and the complete supplied arity.

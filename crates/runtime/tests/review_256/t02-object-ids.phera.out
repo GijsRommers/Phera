@@ -1,0 +1,55 @@
+id-reuse n=1 r='0080c656d3490d29b75dadcd8d24c0f9 2:3 2+3' out=
+
+id-reuse n=3 r='841e29928c63ba16a6df4be0629d758f 3:2 2+4' out=
+
+id-reuse n=300 r='c04fd65f3746e612bcb02884884dd4fd 4:2 2+3' out=d41d8cd98f00b204e9800998ecf8427e 0
+id-reuse n=5000 r='bc928a61d6541f1ddd94c2234f42592a 3:2 4+3' out=d41d8cd98f00b204e9800998ecf8427e 0
+weak-reference n=1 r=0 out=
+
+weak-reference n=3 r=0 out=
+
+weak-reference n=300 r=0 out=d41d8cd98f00b204e9800998ecf8427e 0
+weak-reference n=5000 r=0 out=d41d8cd98f00b204e9800998ecf8427e 0
+weak-map n=1 r='1:1' out=
+
+weak-map n=3 r='1:1' out=
+
+weak-map n=300 r='100:100' out=d41d8cd98f00b204e9800998ecf8427e 0
+weak-map n=5000 r='1667:1667' out=d41d8cd98f00b204e9800998ecf8427e 0
+resurrect-in-destructor n=1 r='cfcd208495d565ef66e7dff9f98764da 1 1' out=
+
+resurrect-in-destructor n=3 r='e214aaf89941ccfe9f2b1d3bd2c4fc76 3 3' out=
+
+resurrect-in-destructor n=300 r='a506e550ab4667aef068ab4b9a66cfbf 300 300' out=d41d8cd98f00b204e9800998ecf8427e 0
+resurrect-in-destructor n=5000 r='d364c1dd43a862401a4a531502e89f5c 5000 5000' out=d41d8cd98f00b204e9800998ecf8427e 0
+objects-made-in-destructor n=1 r=0 out=
+5002/5004
+5003
+
+objects-made-in-destructor n=3 r=0 out=
+5004/5002
+5003
+5004/5005
+5002
+5005/5004
+5003
+
+objects-made-in-destructor n=300 r=0 out=1f5d9b77a9c5515e934689ca8f81eae6 4500
+object-storage n=1 r='1:1' out=
+
+object-storage n=3 r='1:3' out=
+
+object-storage n=300 r='75:77' out=d41d8cd98f00b204e9800998ecf8427e 0
+object-storage n=5000 r='1250:1252' out=d41d8cd98f00b204e9800998ecf8427e 0
+cycles n=1 r=true out=
+collect c0
+1
+
+cycles n=3 r=true out=
+collect c2
+c0
+c1
+3
+
+cycles n=300 r=true out=80644e0c74d709d17fe3cc33ca7e1afc 1402
+done

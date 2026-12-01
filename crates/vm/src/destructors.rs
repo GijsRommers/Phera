@@ -69,6 +69,12 @@ impl Vm {
             for released in doomed {
                 let result = match released {
                     Doomed::Object(object) => self.destruct(object).await,
+                    // The id of an object freed behind the destructors
+                    // before it comes free now that they have run.
+                    Doomed::Id(id) => {
+                        drop(id);
+                        Ok(())
+                    }
                     Doomed::Resource(resource) => {
                         match self.registry.resource_release(resource.kind) {
                             Some(close) => close(self, resource.id).await,

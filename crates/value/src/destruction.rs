@@ -69,6 +69,40 @@ pub enum Destruction {
 pub enum Doomed {
     Object(Rc<Object>),
     Resource(Box<ReleasedResource>),
+    /// The id of an object freed while what it held still waited for its
+    /// destructor; see [`DeferredId`].
+    Id(DeferredId),
+}
+
+/// The id of an object that is gone, kept taken until the destructors
+/// queued before it have run.
+///
+/// PHP frees what an object holds before the object itself, and an object
+/// it holds that has a destructor runs that destructor right there, so
+/// the holder's id is the last one to come free:
+///
+/// ```php
+/// class Lock { function __destruct() {} }
+/// class Holder { public $lock; }
+/// function work() { $h = new Holder; $h->lock = new Lock; }  // #1 holds #2
+/// work();                         // ~Lock runs, #2 is freed, then #1
+/// var_dump(new stdClass);         // #1
+/// ```
+///
+/// Here the lock waits in the queue for the interpreter, so the holder's
+/// id goes into the queue behind it and comes free when the interpreter
+/// reaches it (or when the queue is dropped).
+#[derive(Debug)]
+pub struct DeferredId {
+    pool: Rc<ObjectIds>,
+    id: u32,
+    incarnated: bool,
+}
+
+impl Drop for DeferredId {
+    fn drop(&mut self) {
+        self.pool.give_back(self.id, self.incarnated);
+    }
 }
 
 /// The values of a request whose release callback is due, oldest first.
@@ -87,6 +121,27 @@ pub(crate) struct DoomedObjects {
 }
 
 impl DoomedObjects {
+    /// Whether something waits in the queue for the interpreter (not only
+    /// a wake-up for other work). Cheap while nothing does: one flag.
+    #[inline]
+    pub(crate) fn holds_released(&self) -> bool {
+        self.waiting.get()
+            && !self.closed.get()
+            && self.queue.try_borrow().is_ok_and(|queue| !queue.is_empty())
+    }
+
+    /// Queues the id of an object freed after a release still waiting in
+    /// the queue (see [`DeferredId`]).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn defer_id(&self, pool: &Rc<ObjectIds>, id: u32, incarnated: bool) {
+        self.push(Doomed::Id(DeferredId {
+            pool: pool.clone(),
+            id,
+            incarnated,
+        }));
+    }
+
     fn push(&self, released: Doomed) {
         // The queue is only ever borrowed for a push or a `take`, neither of
         // which can drop an object, so this borrow cannot be taken already.
@@ -225,6 +280,10 @@ impl ObjectIds {
 
 #[cfg(test)]
 impl Doomed {
+    pub(crate) fn is_object(&self) -> bool {
+        matches!(self, Self::Object(_))
+    }
+
     pub(crate) fn object(&self) -> &Rc<Object> {
         let Self::Object(object) = self else {
             panic!("expected an object")
@@ -327,7 +386,7 @@ mod tests {
             if doomed.is_empty() {
                 break;
             }
-            destructed += doomed.len();
+            destructed += doomed.iter().filter(|item| item.is_object()).count();
         }
         assert_eq!(destructed, 100_000);
         assert_eq!(ids.live(), 0);

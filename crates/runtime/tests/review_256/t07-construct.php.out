@@ -1,0 +1,144 @@
+promoted n=1 r='1.5ddoubleNULL' out=
+
+promoted n=3 r='7.5ddoubleNULL' out=
+
+promoted n=300 r='45300ddoubleNULL' out=d41d8cd98f00b204e9800998ecf8427e 0
+promoted n=5000 r='12505000ddoubleNULL' out=d41d8cd98f00b204e9800998ecf8427e 0
+promoted-coercion n=1 r='0integerdoublestring[0]' out=
+
+promoted-coercion n=3 r='6integerdoublestring[2]' out=
+
+promoted-coercion n=300 r='89700integerdoublestring[299]' out=d41d8cd98f00b204e9800998ecf8427e 0
+promoted-coercion n=5000 r='24995000integerdoublestring[4999]' out=d41d8cd98f00b204e9800998ecf8427e 0
+promoted-named n=1 r=2.0 out=
+
+promoted-named n=3 r=12.0 out=
+
+promoted-named n=300 r=90300.0 out=d41d8cd98f00b204e9800998ecf8427e 0
+promoted-named n=5000 r=25005000.0 out=d41d8cd98f00b204e9800998ecf8427e 0
+promoted-bad n=1 r=0 out=
+
+promoted-bad n=3 r='TypeError:P::__construct(): Argument #1 ($a) must be of type int, string given, called in %DIR%/t07-construct.php on line 25@5' out=
+
+promoted-bad n=300 r='TypeError:P::__construct(): Argument #1 ($a) must be of type int, string given, called in %DIR%/t07-construct.php on line 25@5' out=d41d8cd98f00b204e9800998ecf8427e 0
+promoted-bad n=5000 r='TypeError:P::__construct(): Argument #1 ($a) must be of type int, string given, called in %DIR%/t07-construct.php on line 25@5' out=d41d8cd98f00b204e9800998ecf8427e 0
+promoted-readonly-write n=1 r='d' out=
+
+promoted-readonly-write n=3 r='Error:Cannot modify readonly property P::$c@26' out=
+
+promoted-readonly-write n=300 r='Error:Cannot modify readonly property P::$c@26' out=d41d8cd98f00b204e9800998ecf8427e 0
+promoted-readonly-write n=5000 r='Error:Cannot modify readonly property P::$c@26' out=d41d8cd98f00b204e9800998ecf8427e 0
+inherited-ctor n=1 r='5Q' out=
+
+inherited-ctor n=3 r='21Q' out=
+
+inherited-ctor n=300 r='91200Q' out=d41d8cd98f00b204e9800998ecf8427e 0
+inherited-ctor n=5000 r='25020000Q' out=d41d8cd98f00b204e9800998ecf8427e 0
+ctor-throws n=1 r=1 out=
+dtor
+
+ctor-throws n=3 r=102 out=
+dtor
+dtor
+
+ctor-throws n=300 r=10200 out=c4eab2e81e46e48c80c4bf7cc2ff1637 1000
+private-ctor n=1 r=1 out=
+
+private-ctor n=3 r='Error:Call to private Priv::__construct() from global scope@29' out=
+
+private-ctor n=300 r='Error:Call to private Priv::__construct() from global scope@29' out=d41d8cd98f00b204e9800998ecf8427e 0
+private-ctor n=5000 r='Error:Call to private Priv::__construct() from global scope@29' out=d41d8cd98f00b204e9800998ecf8427e 0
+abstract n=1 r=1 out=
+
+abstract n=3 r='Error:Cannot instantiate abstract class Abs@30' out=
+
+abstract n=300 r='Error:Cannot instantiate abstract class Abs@30' out=d41d8cd98f00b204e9800998ecf8427e 0
+abstract n=5000 r='Error:Cannot instantiate abstract class Abs@30' out=d41d8cd98f00b204e9800998ecf8427e 0
+interface n=1 r=1 out=
+
+interface n=3 r='Error:Cannot instantiate interface I@31' out=
+
+interface n=300 r='Error:Cannot instantiate interface I@31' out=d41d8cd98f00b204e9800998ecf8427e 0
+interface n=5000 r='Error:Cannot instantiate interface I@31' out=d41d8cd98f00b204e9800998ecf8427e 0
+enum n=1 r=1 out=
+
+enum n=3 r='Error:Cannot instantiate enum E@32' out=
+
+enum n=300 r='Error:Cannot instantiate enum E@32' out=d41d8cd98f00b204e9800998ecf8427e 0
+enum n=5000 r='Error:Cannot instantiate enum E@32' out=d41d8cd98f00b204e9800998ecf8427e 0
+missing-class n=1 r=1 out=
+
+missing-class n=3 r='Error:Class "Nope" not found@33' out=
+
+missing-class n=300 r='Error:Class "Nope" not found@33' out=d41d8cd98f00b204e9800998ecf8427e 0
+missing-class n=5000 r='Error:Class "Nope" not found@33' out=d41d8cd98f00b204e9800998ecf8427e 0
+too-few n=1 r=1 out=
+
+too-few n=3 r='ArgumentCountError:Too few arguments to function Fin::__construct(), 0 passed in %DIR%/t07-construct.php on line 34 and at least 1 expected@20' out=
+
+too-few n=300 r='ArgumentCountError:Too few arguments to function Fin::__construct(), 0 passed in %DIR%/t07-construct.php on line 34 and at least 1 expected@20' out=d41d8cd98f00b204e9800998ecf8427e 0
+too-few n=5000 r='ArgumentCountError:Too few arguments to function Fin::__construct(), 0 passed in %DIR%/t07-construct.php on line 34 and at least 1 expected@20' out=d41d8cd98f00b204e9800998ecf8427e 0
+array-defaults-fresh n=1 r='16{"items":[],"cfg":{"a":1,"n":[1]},"o":null,"k":10}' out=
+
+array-defaults-fresh n=3 r='48{"items":[],"cfg":{"a":1,"n":[1]},"o":null,"k":10}' out=
+
+array-defaults-fresh n=300 r='4800{"items":[],"cfg":{"a":1,"n":[1]},"o":null,"k":10}' out=d41d8cd98f00b204e9800998ecf8427e 0
+array-defaults-fresh n=5000 r='80000{"items":[],"cfg":{"a":1,"n":[1]},"o":null,"k":10}' out=d41d8cd98f00b204e9800998ecf8427e 0
+new-in-initializer n=1 r=10 out=
+
+new-in-initializer n=3 r=33 out=
+
+new-in-initializer n=300 r=47850 out=d41d8cd98f00b204e9800998ecf8427e 0
+new-in-initializer n=5000 r=12547500 out=d41d8cd98f00b204e9800998ecf8427e 0
+by-ref-promoted n=1 r=1 out=
+
+by-ref-promoted n=3 r=3 out=
+
+by-ref-promoted n=300 r=300 out=d41d8cd98f00b204e9800998ecf8427e 0
+by-ref-promoted n=5000 r=5000 out=d41d8cd98f00b204e9800998ecf8427e 0
+clone n=1 r=3 out=
+
+clone n=3 r=12 out=
+
+clone n=300 r=45750 out=d41d8cd98f00b204e9800998ecf8427e 0
+clone n=5000 r=12512500 out=d41d8cd98f00b204e9800998ecf8427e 0
+readonly-wither n=1 r=0 out=
+
+readonly-wither n=3 r=3 out=
+
+readonly-wither n=300 r=44850 out=d41d8cd98f00b204e9800998ecf8427e 0
+readonly-wither n=5000 r=12497500 out=d41d8cd98f00b204e9800998ecf8427e 0
+no-ctor n=1 r=5 out=
+
+no-ctor n=3 r=18 out=
+
+no-ctor n=300 r=46350 out=d41d8cd98f00b204e9800998ecf8427e 0
+no-ctor n=5000 r=12522500 out=d41d8cd98f00b204e9800998ecf8427e 0
+hooked-promoted n=1 r=0 out=
+
+hooked-promoted n=3 r=6 out=
+
+hooked-promoted n=300 r=89700 out=d41d8cd98f00b204e9800998ecf8427e 0
+hooked-promoted n=5000 r=24995000 out=d41d8cd98f00b204e9800998ecf8427e 0
+anonymous n=1 r=0 out=
+
+anonymous n=3 r=3 out=
+
+anonymous n=300 r=44850 out=d41d8cd98f00b204e9800998ecf8427e 0
+anonymous n=5000 r=12497500 out=d41d8cd98f00b204e9800998ecf8427e 0
+variable-class n=1 r=1 out=
+
+variable-class n=3 r=3 out=
+
+variable-class n=300 r=300 out=d41d8cd98f00b204e9800998ecf8427e 0
+variable-class n=5000 r=5000 out=d41d8cd98f00b204e9800998ecf8427e 0
+new-without-assign n=1 r=1 out=
+dtor
+
+new-without-assign n=3 r=1 out=
+dtor
+dtor
+dtor
+
+new-without-assign n=300 r=1 out=4a8f533d1e5b60f6b7b3de3cbecc0edf 1500
+done

@@ -534,7 +534,7 @@ impl ObjectIds {
     /// object that took over another's contents for its destructor is
     /// unregistered too.
     #[inline]
-    fn give_back(&self, id: u32, incarnated: bool) {
+    pub(crate) fn give_back(&self, id: u32, incarnated: bool) {
         // Nothing borrows the state across a call that could free an
         // object, so this cannot fail; if it ever did, the id would simply
         // not be reused.
@@ -623,6 +623,14 @@ impl std::ops::Deref for PoolHold {
 impl Drop for PoolHold {
     #[inline]
     fn drop(&mut self) {
+        // What the object held that has a destructor is still queued: the
+        // id comes free after it (see `crate::destruction::DeferredId`).
+        if self.pool.doomed.holds_released() {
+            self.pool
+                .doomed
+                .defer_id(&self.pool, self.id, self.incarnated);
+            return;
+        }
         self.pool.give_back(self.id, self.incarnated);
     }
 }
