@@ -721,9 +721,12 @@ fn this_property_site(frame: crate::calls::frame::FrameView<'_>) -> bool {
         Some(
             Instruction::Fetch { path, .. }
             | Instruction::FetchIndex { path, .. }
+            | Instruction::FetchProp { path, .. }
             | Instruction::AssignPath { path, .. }
+            | Instruction::AssignProp { path, .. }
             | Instruction::AssignPathFromLocal { path, .. }
             | Instruction::IncDecPath { path, .. }
+            | Instruction::IncDecProp { path, .. }
             | Instruction::SendPath { path },
         ) => path,
         _ => return false,

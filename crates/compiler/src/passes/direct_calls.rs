@@ -84,9 +84,13 @@ pub(crate) fn rewrite(
     if calls.is_empty() {
         return None;
     }
+    let boundaries = crate::passes::optimize::block_boundaries(function);
     let first = function.registers as usize;
     let mut areas = Vec::new();
     for call in &calls {
+        if direct_local_copy(function, call, &boundaries).is_some() {
+            continue;
+        }
         if areas.len() <= call.level {
             areas.resize(call.level + 1, 0);
         }
@@ -104,13 +108,15 @@ pub(crate) fn rewrite(
     let registers = u16::try_from(end).ok()?;
     function.registers = registers;
     for call in calls {
-        let area = starts[call.level];
-        rewrite_call(function, &call, area);
+        let area = starts.get(call.level).copied().unwrap_or(first);
+        rewrite_call(function, &call, area, &boundaries);
     }
-    for handler in &mut function.handlers {
-        handler
-            .cleanup
-            .extend((first..end).map(|index| Reg(index as u16)));
+    if end > first {
+        for handler in &mut function.handlers {
+            handler
+                .cleanup
+                .extend((first..end).map(|index| Reg(index as u16)));
+        }
     }
     Some(first)
 }
@@ -177,12 +183,14 @@ fn retarget(instruction: Instruction, from: Reg, to: Reg) -> Option<Instruction>
             count,
             dst,
             result,
+            by_copy,
         } if dst == from => I::CallDirect {
             function,
             args,
             count,
             dst: to,
             result,
+            by_copy,
         },
         I::CallNativeDirect {
             function,
@@ -301,10 +309,54 @@ fn direct_call(call: OpenCall, index: usize) -> Option<DirectCall> {
     })
 }
 
+/// A 1-argument PHP direct call whose sole send is `SendLocal` immediately
+/// before `Call` (with no jump landing on `Call`): `CallDirect` reads the local
+/// by copy directly, skipping the intermediate `Move` into an argument area.
+fn direct_local_copy(
+    function: &Function,
+    call: &DirectCall,
+    boundaries: &std::collections::HashSet<usize>,
+) -> Option<Reg> {
+    let DirectTarget::Php(_) = call.callee else {
+        return None;
+    };
+    let [send] = call.sends.as_slice() else {
+        return None;
+    };
+    if *send + 1 != call.call || boundaries.contains(&call.call) {
+        return None;
+    }
+    match function.instructions[*send] {
+        Instruction::SendLocal { local } => Some(local),
+        _ => None,
+    }
+}
+
 /// Replace one call's instructions: the start disappears, each `Send`
-/// copies its argument into the area, `Call` becomes `CallDirect`.
-fn rewrite_call(function: &mut Function, call: &DirectCall, area: usize) {
+/// copies its argument into the area (or a single local is passed directly by
+/// copy), and `Call` becomes `CallDirect`.
+fn rewrite_call(
+    function: &mut Function,
+    call: &DirectCall,
+    area: usize,
+    boundaries: &std::collections::HashSet<usize>,
+) {
     function.instructions[call.init] = Instruction::Nop;
+    if let Some(local) = direct_local_copy(function, call, boundaries)
+        && let DirectTarget::Php(callee) = call.callee
+        && let Instruction::Call { dst, result } = function.instructions[call.call]
+    {
+        function.instructions[call.sends[0]] = Instruction::Nop;
+        function.instructions[call.call] = Instruction::CallDirect {
+            function: callee.function,
+            args: local,
+            count: 1,
+            dst,
+            result,
+            by_copy: true,
+        };
+        return;
+    }
     for (position, &send) in call.sends.iter().enumerate() {
         let dst = Reg((area + position) as u16);
         function.instructions[send] = match function.instructions[send] {
@@ -328,6 +380,7 @@ fn rewrite_call(function: &mut Function, call: &DirectCall, area: usize) {
                 count,
                 dst,
                 result,
+                by_copy: false,
             },
             DirectTarget::Native { symbol, .. } => Instruction::CallNativeDirect {
                 function: symbol,

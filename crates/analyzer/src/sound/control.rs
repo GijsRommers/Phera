@@ -22,7 +22,8 @@ pub(crate) fn branch_target(instruction: &Instruction) -> Option<Target> {
         | Instruction::JumpIfNull { target, .. }
         | Instruction::JumpIfNotNull { target, .. }
         | Instruction::DynamicInstanceOfBranch { target, .. }
-        | Instruction::DynamicInstanceOfBranchIf { target, .. } => Some(target),
+        | Instruction::DynamicInstanceOfBranchIf { target, .. }
+        | Instruction::IncLocalJump { target, .. } => Some(target),
         Instruction::BindStatic { initialized, .. } => Some(initialized),
         Instruction::IterStart { end, .. }
         | Instruction::IterStartReference { end, .. }
@@ -132,7 +133,11 @@ pub(crate) fn branch_target(instruction: &Instruction) -> Option<Target> {
         | Instruction::ArrayKeyExists { .. }
         | Instruction::InLiteralArray { .. }
         | Instruction::InitUserCallback { .. }
-        | Instruction::SendUserCallback { .. } => None,
+        | Instruction::SendUserCallback { .. }
+        | Instruction::AssignOpTake { .. }
+        | Instruction::FetchProp { .. }
+        | Instruction::AssignProp { .. }
+        | Instruction::IncDecProp { .. } => None,
     }
 }
 
@@ -181,7 +186,10 @@ pub(crate) fn path_of(instruction: &Instruction) -> Option<PathId> {
         | Instruction::BindReference { path, .. }
         | Instruction::IterStartReference { path, .. }
         | Instruction::SendPath { path }
-        | Instruction::FetchIndex { path, .. } => Some(path),
+        | Instruction::FetchIndex { path, .. }
+        | Instruction::FetchProp { path, .. }
+        | Instruction::AssignProp { path, .. }
+        | Instruction::IncDecProp { path, .. } => Some(path),
         _ => None,
     }
 }

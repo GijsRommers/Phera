@@ -37,8 +37,8 @@ pub use integer_text::{integer_string, power_of_two_digits, push_integer};
 pub use intern::{InternedStr, StrRef};
 pub use lazy_object::{LazyObject, LazyStrategy};
 pub use object::{
-    ClassHandle, Object, ObjectCast, ObjectIds, PropertyScope, Resource, class_display_name,
-    split_property_key,
+    ClassHandle, Object, ObjectCast, ObjectIds, PropertyScope, Resource, SlotRead,
+    class_display_name, split_property_key,
 };
 pub use ops::compare::{smart_strcmp, threeway};
 pub use ops::{

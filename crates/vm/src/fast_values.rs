@@ -99,7 +99,38 @@ pub(crate) fn value_step<const GUARDED: bool>(
             local,
             src,
         } if local != src => assign_concat_plain(slots, local, src),
-        Instruction::AssignOp { op, local, src } if op != BinaryOp::Concat => {
+        Instruction::AssignOpTake {
+            op: BinaryOp::Concat,
+            local,
+            src,
+        } if local != src => {
+            if GUARDED
+                && slots
+                    .get(src.index())
+                    .is_some_and(crate::fast::owns_heap_values)
+            {
+                return ScalarStep::Fallback;
+            }
+            let step = assign_concat_plain(slots, local, src);
+            if step != ScalarStep::Fallback
+                && let Some(slot) = slots.get_mut(src.index())
+            {
+                *slot = None;
+            }
+            step
+        }
+        Instruction::AssignOp { op, local, src } | Instruction::AssignOpTake { op, local, src }
+            if op != BinaryOp::Concat =>
+        {
+            let taking = matches!(instruction, Instruction::AssignOpTake { .. });
+            if taking
+                && GUARDED
+                && slots
+                    .get(src.index())
+                    .is_some_and(crate::fast::owns_heap_values)
+            {
+                return ScalarStep::Fallback;
+            }
             let (Some(Some(left)), Some(Some(right))) =
                 (slots.get(local.index()), slots.get(src.index()))
             else {
@@ -113,7 +144,16 @@ pub(crate) fn value_step<const GUARDED: bool>(
                 .or_else(|| quiet_binary(op, left, &right));
             drop(right);
             match result {
-                Some(value) => store::<GUARDED, _>(slots, local, value),
+                Some(value) => {
+                    let step = store::<GUARDED, _>(slots, local, value);
+                    if taking
+                        && step != ScalarStep::Fallback
+                        && let Some(slot) = slots.get_mut(src.index())
+                    {
+                        *slot = None;
+                    }
+                    step
+                }
                 None => ScalarStep::Fallback,
             }
         }

@@ -317,8 +317,6 @@ impl Tables<'_> {
         // uses the last register implicitly on its VM fallback. Direct calls
         // can also name the end of the window, even for zero arguments.
         if areas.is_none()
-            && scratch.0 > 0
-            && function.registers == scratch.0 + 1
             && !function.instructions.iter().any(|op| {
                 matches!(
                     op,
@@ -328,7 +326,27 @@ impl Tables<'_> {
                 )
             })
         {
-            function.registers = scratch.0;
+            let mut needed = function.locals.len().max(function.parameters.len());
+            for instruction in function.instructions.iter() {
+                let (mut r_max, mut w_max) = (0usize, 0usize);
+                crate::passes::operand_regs::visit(
+                    &function,
+                    *instruction,
+                    |reg| r_max = r_max.max(reg.index() + 1),
+                    |reg| w_max = w_max.max(reg.index() + 1),
+                );
+                needed = needed.max(r_max).max(w_max);
+            }
+            for handler in &function.handlers {
+                for reg in &handler.cleanup {
+                    needed = needed.max(reg.index() + 1);
+                }
+            }
+            if let Ok(needed) = u16::try_from(needed)
+                && needed < function.registers
+            {
+                function.registers = needed;
+            }
         }
         function
     }

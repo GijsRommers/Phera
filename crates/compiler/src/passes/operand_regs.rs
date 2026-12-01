@@ -7,10 +7,13 @@ pub(crate) fn path_operand(instruction: Instruction) -> Option<PathId> {
     match instruction {
         Instruction::Fetch { path, .. }
         | Instruction::FetchIndex { path, .. }
+        | Instruction::FetchProp { path, .. }
         | Instruction::AssignPath { path, .. }
+        | Instruction::AssignProp { path, .. }
         | Instruction::AssignPathFromLocal { path, .. }
         | Instruction::AssignOpPath { path, .. }
         | Instruction::IncDecPath { path, .. }
+        | Instruction::IncDecProp { path, .. }
         | Instruction::UnsetPath { path }
         | Instruction::IssetPath { path, .. }
         | Instruction::MakeReference { path, .. }
@@ -94,10 +97,13 @@ pub(super) fn visit(
         I::Move { dst, src } => ops!(w [dst]; r [src]),
         I::Clear { reg } | I::UnsetLocal { local: reg } => ops!(w [reg]; r []),
         I::Assign { local, src } => ops!(w [local]; r [src]),
-        I::AssignOp { local, src, .. } | I::AppendLocal { local, src } => {
+        I::AssignOp { local, src, .. }
+        | I::AssignOpTake { local, src, .. }
+        | I::AppendLocal { local, src } => {
             ops!(w [local]; r [local, src])
         }
         I::IncDecLocal { dst, local, .. } => ops!(w [dst, local]; r [local]),
+        I::IncLocalJump { local, .. } => ops!(w [local]; r [local]),
         I::IssetLocal { dst, local } => ops!(w [dst]; r [local]),
         I::CheckType { local, .. } | I::BindStatic { local, .. } => ops!(w [local]; r [local]),
         I::BindGlobal { local, .. } | I::ReceiveDefault { param: local, .. } => {
@@ -166,12 +172,53 @@ pub(super) fn visit(
         I::FetchIndex {
             dst, base, index, ..
         } => ops!(w [dst]; r [base, index]),
+        I::FetchProp {
+            dst,
+            object,
+            is_this,
+            ..
+        }
+        | I::IncDecProp {
+            dst,
+            object,
+            is_this,
+            ..
+        } => {
+            write(dst);
+            if !is_this {
+                read(object);
+            }
+        }
+        I::AssignProp {
+            object,
+            src,
+            is_this,
+            ..
+        } => {
+            if !is_this {
+                read(object);
+            }
+            read(src);
+        }
         I::FetchDynamicClassConstant { dst, class, name } => ops!(w [dst]; r [class, name]),
         I::Eval { dst, source } => ops!(w [dst]; r [source]),
         I::CallDirect {
-            args, count, dst, ..
+            args,
+            count,
+            dst,
+            by_copy,
+            ..
+        } => {
+            write(dst);
+            for offset in 0..count {
+                let register = Reg(args.0 + offset);
+                read(register);
+                if !by_copy {
+                    write(register);
+                }
+            }
         }
-        | I::CallNativeDirect {
+        I::CallNativeDirect {
             args, count, dst, ..
         } => {
             write(dst);

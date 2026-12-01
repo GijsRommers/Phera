@@ -98,6 +98,7 @@ impl Vm {
         args: Reg,
         count: u16,
         destination: Reg,
+        by_copy: bool,
         work: &mut usize,
     ) -> Result<Option<BatchExit>, NativeError> {
         let frame = self
@@ -116,9 +117,13 @@ impl Vm {
             // parameter), so a reference that a call returned straight into
             // the argument area is read here: `grow(refret())` must not
             // change the variable `refret` returned.
-            let value = match self.registers.take(from + index) {
-                reference @ Value::Reference(_) => reference.deref().clone(),
-                value => value,
+            let value = if by_copy {
+                self.read_local(Reg(args.0 + index as u16))
+            } else {
+                match self.registers.take(from + index) {
+                    reference @ Value::Reference(_) => reference.deref().clone(),
+                    value => value,
+                }
             };
             self.store_sent_value(index, value)?;
         }

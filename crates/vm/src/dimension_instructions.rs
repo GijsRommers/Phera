@@ -130,12 +130,16 @@ impl Vm {
             .take()
             .ok_or_else(|| internal_error!("missing overloaded dimension"))?;
         let (write, destination) = match instruction {
-            Instruction::Fetch { dst, mode, .. } | Instruction::FetchIndex { dst, mode, .. } => {
+            Instruction::Fetch { dst, mode, .. }
+            | Instruction::FetchIndex { dst, mode, .. }
+            | Instruction::FetchProp { dst, mode, .. } => {
                 let value = self.fetch_dimension(path, mode).await?;
                 self.set(dst, value);
                 return Ok(());
             }
-            Instruction::AssignPath { src, .. } => (Write::Assign(self.get(src)), None),
+            Instruction::AssignPath { src, .. } | Instruction::AssignProp { src, .. } => {
+                (Write::Assign(self.get(src)), None)
+            }
             Instruction::AssignPathFromLocal { src, dst, .. } => {
                 let value = self.read_root(src, Missing::Warn);
                 self.write_dimension_path(path, Write::Assign(value.clone()))
@@ -147,7 +151,8 @@ impl Vm {
             Instruction::AssignOpPath { op, dst, src, .. } => {
                 (Write::Compound(op, self.get(src)), Some(dst))
             }
-            Instruction::IncDecPath { mode, dst, .. } => (Write::Increment(mode), Some(dst)),
+            Instruction::IncDecPath { mode, dst, .. }
+            | Instruction::IncDecProp { mode, dst, .. } => (Write::Increment(mode), Some(dst)),
             Instruction::MakeReference { dst, .. } => (Write::Reference, Some(dst)),
             Instruction::BindReference { src, .. } => {
                 let value = self

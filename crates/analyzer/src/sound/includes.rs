@@ -157,6 +157,14 @@ impl<'a> Tracer<'a> {
                 local,
                 src,
             } => self.set(local, concat(self.get(local), self.get(src))),
+            Instruction::AssignOpTake {
+                op: BinaryOp::Concat,
+                local,
+                src,
+            } => {
+                let rhs = self.take(src);
+                self.set(local, concat(self.get(local), rhs));
+            }
             // Reading a constant runs no code, and one constant is the same
             // in every request: `__DIR__ . DIRECTORY_SEPARATOR . 'a.php'`.
             Instruction::FetchConstant { dst, constant } => {

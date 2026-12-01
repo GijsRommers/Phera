@@ -129,6 +129,16 @@ impl PackedProp {
     }
 
     #[inline(always)]
+    pub(crate) fn is_untyped(self) -> bool {
+        self.flags & UNTYPED != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn type_mask(self) -> TypeMask {
+        self.type_mask
+    }
+
+    #[inline(always)]
     pub(crate) fn allows_array(self) -> bool {
         self.allows_type(TypeMask::ARRAY)
     }

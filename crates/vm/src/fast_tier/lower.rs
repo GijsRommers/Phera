@@ -25,12 +25,21 @@ const MAX_FAST_OPS: usize = 4096;
 
 /// Fast static check run once at `CodeTable::load` time (zero runtime cost!).
 ///
-/// A function is a Tier-2 candidate only if it contains:
-/// 1. At least one **Tier-2-clean loop** (a backward branch `target..=ip` where
-///    every instruction inside the loop body is natively handled by Tier 2,
-///    preventing deopt thrashing on OOP/native/foreach loops), OR
-/// 2. Direct self-recursion (`CallDirect` to itself) with no unhandled ops.
-pub(crate) fn is_fast_candidate(function: &Function, self_local: Option<u32>) -> bool {
+/// Classifies a function into [`crate::function_facts::FastCandidate`]:
+/// - `All`: has a Tier-2-clean loop or clean self-recursion AND every
+///   instruction in the function is natively handled by Tier 2 (zero `Deopt`).
+/// - `EntryLoop`: has a clean loop and some unsupported op later, but entry at
+///   `ip == 0` reaches a clean loop without hitting any unsupported op.
+/// - `Mixed`: has a clean loop AND an unsupported op reachable from `ip == 0`;
+///   entered only on batch entry/yield at proven deopt-free loop IPs, never
+///   re-probed on `Step::Switched` returns inside dirty loops.
+/// - `None`: no Tier-2-clean loop or clean self-recursion.
+pub(crate) fn classify_fast_candidate(
+    function: &Function,
+    self_local: Option<u32>,
+) -> crate::function_facts::FastCandidate {
+    use crate::function_facts::FastCandidate;
+
     if (function.registers as usize) > MAX_FAST_REGS
         || function.instructions.is_empty()
         || function.instructions.len() > MAX_FAST_OPS
@@ -39,12 +48,15 @@ pub(crate) fn is_fast_candidate(function: &Function, self_local: Option<u32>) ->
         || function.returns_reference
         || function.observes_arguments
     {
-        return false;
+        return FastCandidate::None;
     }
 
     let insts = &function.instructions;
+    let n = insts.len();
 
     // 1. Check for any Tier-2-clean loop body `target..=ip`.
+    let mut has_clean_loop = false;
+    let mut clean_loop_ip = vec![false; n];
     for (ip, &inst) in insts.iter().enumerate() {
         if let Some(target) = jump_target(inst) {
             let start = target.index();
@@ -53,9 +65,71 @@ pub(crate) fn is_fast_candidate(function: &Function, self_local: Option<u32>) ->
                     .iter()
                     .all(|&op| is_supported_in_loop(function, op))
             {
-                return true;
+                has_clean_loop = true;
+                for slot in &mut clean_loop_ip[start..=ip] {
+                    *slot = true;
+                }
             }
         }
+    }
+
+    if has_clean_loop {
+        if insts.iter().all(|&op| is_supported_in_loop(function, op)) {
+            return FastCandidate::All;
+        }
+        // Mark loops that contain an unsupported op and NO inner clean loop
+        // ("dirty-only loops"): exiting such a loop to a later clean loop must
+        // not make the dirty loop itself look like a safe entry point.
+        let mut in_dirty_only_loop = vec![false; n];
+        for (ip, &inst) in insts.iter().enumerate() {
+            if let Some(target) = jump_target(inst) {
+                let start = target.index();
+                if start <= ip
+                    && insts[start..=ip]
+                        .iter()
+                        .any(|&op| !is_supported_in_loop(function, op))
+                    && !clean_loop_ip[start..=ip].iter().any(|&c| c)
+                {
+                    for slot in &mut in_dirty_only_loop[start..=ip] {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+        // Check if `ip == 0` can reach a clean loop without crossing any
+        // unsupported instruction or entering a dirty-only loop.
+        let mut safe = clean_loop_ip;
+        loop {
+            let mut changed = false;
+            for i in (0..n).rev() {
+                if safe[i] || in_dirty_only_loop[i] || !is_supported_in_loop(function, insts[i]) {
+                    continue;
+                }
+                let can_enter = match insts[i] {
+                    I::Jump { target } => target.index() < n && safe[target.index()],
+                    I::Return { .. } | I::ReturnNull => false,
+                    op => {
+                        if let Some(t) = jump_target(op) {
+                            (t.index() < n && safe[t.index()]) || (i + 1 < n && safe[i + 1])
+                        } else {
+                            i + 1 < n && safe[i + 1]
+                        }
+                    }
+                };
+                if can_enter {
+                    safe[i] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        return if safe[0] {
+            FastCandidate::EntryLoop
+        } else {
+            FastCandidate::Mixed
+        };
     }
 
     // 2. Check for self-recursive plain functions (e.g. `fibo_r`, `Ack`).
@@ -79,11 +153,11 @@ pub(crate) fn is_fast_candidate(function: &Function, self_local: Option<u32>) ->
             }
         }
         if calls_self && !has_unsupported {
-            return true;
+            return FastCandidate::All;
         }
     }
 
-    false
+    FastCandidate::None
 }
 
 /// Whether `inst` executes natively inside Tier 2 without deopting.
@@ -101,17 +175,19 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
         | I::AssignTake { .. }
         | I::Clear { .. }
         | I::IncDecLocal { .. }
+        | I::IncLocalJump { .. }
         | I::Jump { .. }
         | I::JumpIf { .. }
         | I::JumpIfNot { .. }
         | I::JumpIfNull { .. }
         | I::JumpIfNotNull { .. }
         | I::AppendLocal { .. }
+        | I::Echo { .. }
         | I::Return { .. }
         | I::ReturnNull => true,
         I::Binary { op, .. } => lower_binary(op, 0, 0, 0, false).is_some(),
         I::BinaryInt { op, .. } => lower_binary_int(op, 0, 0, 0, false).is_some(),
-        I::AssignOp { op, local, src } => {
+        I::AssignOp { op, local, src } | I::AssignOpTake { op, local, src } => {
             matches!(op, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply)
                 || (op == BinaryOp::Concat && local != src)
         }
@@ -159,7 +235,7 @@ pub(crate) fn lower_function(
     require_candidate: bool,
 ) -> Option<(Arc<FastFunction>, Vec<FunctionIndex>)> {
     let (function, _cache, facts) = code.function_parts(function_idx);
-    if require_candidate && !facts.fast_candidate {
+    if require_candidate && facts.fast_candidate == crate::function_facts::FastCandidate::None {
         return None;
     }
     if (function.registers as usize) > MAX_FAST_REGS
@@ -533,7 +609,7 @@ fn lower_body(
                 }
                 bc_ip.push(i as u32);
             }
-            I::AssignOp { op, local, src } => {
+            I::AssignOp { op, local, src } | I::AssignOpTake { op, local, src } => {
                 let fast = match op {
                     BinaryOp::Add => FastOp::new(Op::AddAssign, local.0 as u8, src.0 as u8, 0, 0),
                     BinaryOp::Subtract => {
@@ -549,6 +625,10 @@ fn lower_body(
                 };
                 ops.push(fast);
                 bc_ip.push(i as u32);
+                if matches!(inst, I::AssignOpTake { .. }) && fast.op != Op::Deopt {
+                    ops.push(FastOp::new(Op::Clear, src.0 as u8, 0, 0, 0));
+                    bc_ip.push(i as u32);
+                }
             }
             I::Unary { op, dst, src } => {
                 let fast = match op {
@@ -595,6 +675,23 @@ fn lower_body(
                     0,
                 ));
                 bc_ip.push(i as u32);
+            }
+            I::IncLocalJump {
+                local,
+                delta,
+                target,
+            } => {
+                let inc_op = if delta > 0 {
+                    Op::IncLocalFast
+                } else {
+                    Op::DecLocalFast
+                };
+                ops.push(FastOp::new(inc_op, local.0 as u8, 0, 0, 0));
+                bc_ip.push(i as u32);
+                let op_pos = ops.len();
+                ops.push(FastOp::new(Op::Jump, 0, 0, 0, 0));
+                bc_ip.push(i as u32);
+                patch_jumps.push((op_pos, target.index(), JumpPatch::Imm));
             }
             I::Jump { target } => {
                 let op_pos = ops.len();
@@ -789,6 +886,7 @@ fn lower_body(
                 args,
                 count,
                 dst,
+                by_copy,
                 ..
             } if count <= 16 => {
                 let callee_idx = FunctionIndex(facts.unit_first.0 + 1 + declared.0);
@@ -798,18 +896,12 @@ fn lower_body(
                     && count == facts.parameters
                     && (count == 1 || count == 2)
                 {
-                    let op = if count == 1 {
-                        Op::CallSelf1
+                    let (op, c) = if count == 1 {
+                        (Op::CallSelf1, u8::from(by_copy))
                     } else {
-                        Op::CallSelf2
+                        (Op::CallSelf2, (args.0 + 1) as u8)
                     };
-                    ops.push(FastOp::new(
-                        op,
-                        dst.0 as u8,
-                        args.0 as u8,
-                        (args.0 + 1) as u8,
-                        0,
-                    ));
+                    ops.push(FastOp::new(op, dst.0 as u8, args.0 as u8, c, 0));
                 } else if let Some((_, callee_facts)) =
                     code.declared_facts(facts.unit_first, declared.index())
                     && callee_facts.shape == FunctionShape::Plain
@@ -823,22 +915,19 @@ fn lower_body(
                     && callee_facts.instructions.as_ref() == [I::ReturnNull]
                 {
                     // Empty-body `[ReturnNull]` untyped plain function -> single-op CallNoop!
-                    ops.push(FastOp::new(
-                        Op::CallNoop,
-                        dst.0 as u8,
-                        args.0 as u8,
-                        count as u8,
-                        0,
-                    ));
+                    // Bit 7 of `c` carries `by_copy` so caller locals are never cleared.
+                    let c = (count as u8) | if by_copy { 0x80 } else { 0 };
+                    ops.push(FastOp::new(Op::CallNoop, dst.0 as u8, args.0 as u8, c, 0));
                 } else {
                     if !direct_callees.contains(&callee_idx) {
                         direct_callees.push(callee_idx);
                     }
+                    let c = (count as u8) | if by_copy { 0x80 } else { 0 };
                     ops.push(FastOp::new(
                         Op::CallFast,
                         dst.0 as u8,
                         args.0 as u8,
-                        count as u8,
+                        c,
                         callee_idx.0 as i32,
                     ));
                 }
@@ -934,6 +1023,11 @@ fn lower_body(
         facts.return_mask.is_some(),
     );
 
+    // Post-pass 4: Prune `bc_to_fast` entry points that can reach `Op::Deopt`
+    // before entering a Tier-2-clean loop so dirty loops (e.g. method calls
+    // alongside a clean scalar loop) never bounce in and out of Tier 2.
+    prune_deopt_entries(&ops, &mut bc_to_fast);
+
     Some((
         FastFunction {
             ops: ops.into_boxed_slice(),
@@ -956,6 +1050,91 @@ fn lower_body(
         },
         direct_callees,
     ))
+}
+
+/// Remove `bc_to_fast` entry points from which control can reach an `Op::Deopt`
+/// without first entering a Tier-2-clean loop.
+///
+/// Functions with zero `Op::Deopt` keep every entry point. Mixed functions
+/// (e.g., a method-call loop beside a clean scalar loop) only permit Tier-2
+/// entry inside or strictly leading into their clean loops, eliminating
+/// per-iteration Tier-2 entry/deopt thrashing.
+fn prune_deopt_entries(ops: &[FastOp], bc_to_fast: &mut [u16]) {
+    let n = ops.len();
+    if !ops.iter().any(|op| op.op == Op::Deopt) {
+        return;
+    }
+
+    // 1. Mark all Tier-2-clean loop anchors.
+    let mut safe = vec![false; n];
+    for (i, op) in ops.iter().enumerate() {
+        if matches!(op.op, Op::EnterScalarLoop | Op::EnterListLoop) {
+            safe[i] = true;
+            continue;
+        }
+        if let Some(target) = crate::fast_tier::scalar_loop::fast_op_branch_target(*op)
+            && target <= i
+            && !ops[target..=i].iter().any(|o| o.op == Op::Deopt)
+        {
+            for slot in &mut safe[target..=i] {
+                *slot = true;
+            }
+        }
+    }
+
+    // 1b. Mark dirty-only loops (contain `Op::Deopt` and NO inner clean loop):
+    // an IP inside a dirty-only loop must never re-enter Tier 2 even if a later
+    // clean loop follows the loop exit.
+    let mut in_dirty_only_loop = vec![false; n];
+    for (i, op) in ops.iter().enumerate() {
+        if let Some(target) = crate::fast_tier::scalar_loop::fast_op_branch_target(*op)
+            && target <= i
+            && ops[target..=i].iter().any(|o| o.op == Op::Deopt)
+            && !safe[target..=i].iter().any(|&c| c)
+        {
+            for slot in &mut in_dirty_only_loop[target..=i] {
+                *slot = true;
+            }
+        }
+    }
+
+    // 2. Propagate backwards: non-Deopt ops outside dirty-only loops that can
+    // reach a clean loop before hitting `Op::Deopt` are safe entry points.
+    loop {
+        let mut changed = false;
+        for i in (0..n).rev() {
+            if safe[i] || in_dirty_only_loop[i] || ops[i].op == Op::Deopt {
+                continue;
+            }
+            let op = ops[i].op;
+            if matches!(op, Op::ReturnReg | Op::RetIntImm | Op::ReturnNull) {
+                continue;
+            }
+            let can_enter = if op == Op::Jump {
+                let target = ops[i].imm as usize;
+                target < n && safe[target]
+            } else if let Some(target) =
+                crate::fast_tier::scalar_loop::fast_op_branch_target(ops[i])
+            {
+                (target < n && safe[target]) || (i + 1 < n && safe[i + 1])
+            } else {
+                i + 1 < n && safe[i + 1]
+            };
+            if can_enter {
+                safe[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    for slot in bc_to_fast.iter_mut() {
+        if *slot != u16::MAX && !safe.get(*slot as usize).copied().unwrap_or(false) {
+            *slot = u16::MAX;
+        }
+    }
 }
 
 /// Thread trampoline jumps: if any branch or jump targets an unconditional
@@ -1962,7 +2141,7 @@ fn infer_float_hints(function: &Function, unit: &CompiledUnit) -> (Vec<bool>, Ve
                     inst_float[idx] = flt;
                     set_reg(&mut cur_float, &mut local_float, dst, flt, &mut changed);
                 }
-                I::AssignOp { op, local, src } => {
+                I::AssignOp { op, local, src } | I::AssignOpTake { op, local, src } => {
                     let lf = cur_float.get(local.index()).copied().unwrap_or(false);
                     let sf = cur_float.get(src.index()).copied().unwrap_or(false);
                     if matches!(op, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply)
@@ -2236,6 +2415,7 @@ fn branch_imm_op(op: BinaryOp) -> Option<Op> {
 fn jump_target(inst: I) -> Option<Target> {
     match inst {
         I::Jump { target }
+        | I::IncLocalJump { target, .. }
         | I::JumpIf { target, .. }
         | I::JumpIfNot { target, .. }
         | I::JumpIfNull { target, .. }
@@ -2407,8 +2587,11 @@ fn visit_reads(function: &Function, inst: I, read: &mut impl FnMut(Reg)) {
         I::SendLocal { local }
         | I::IssetLocal { local, .. }
         | I::IncDecLocal { local, .. }
+        | I::IncLocalJump { local, .. }
         | I::CheckType { local, .. } => read(local),
-        I::AssignOp { local, src, .. } | I::AppendLocal { local, src } => {
+        I::AssignOp { local, src, .. }
+        | I::AssignOpTake { local, src, .. }
+        | I::AppendLocal { local, src } => {
             read(local);
             read(src);
         }
@@ -2876,5 +3059,156 @@ mod tests {
             "Zend hash2 should match match_keyed_add_loop_fn; insts={:?}",
             hash2_fn.instructions
         );
+    }
+
+    #[tokio::test]
+    async fn method_loop_beside_clean_loop_does_not_thrash_fast_tier() {
+        use crate::function_facts::FastCandidate;
+        use phera_extension_api::{Extension, Registry};
+
+        let alone_src = r#"<?php
+class P { public $p = 1; function get($x) { return $x; } }
+function run(int $n): int { $acc = 0; $o = new P; for ($k = 0; $k < $n; $k++) { $acc += $o->get($k); } return $acc; }
+echo run(100000), "\n";
+"#;
+        let with_clean_src = r#"<?php
+class P { public $p = 1; function get($x) { return $x; } }
+function run(int $n): int { $acc = 0; $o = new P; for ($k = 0; $k < $n; $k++) { $acc += $o->get($k); } for ($j = 0; $j < 3; $j++) { $acc += $j; } return $acc; }
+echo run(100000), "\n";
+"#;
+        let shapes_method_src = r#"<?php
+function f($x) { return $x; }
+class P { public $p = 1; function get($x) { return $x; } }
+function run(string $what, int $n): int {
+    $acc = 0; $o = new P;
+    switch ($what) {
+        case 'loop': for ($k = 0; $k < $n; $k++) { $acc += $k; } break;
+        case 'function': for ($k = 0; $k < $n; $k++) { $acc += f($k); } break;
+        case 'method': for ($k = 0; $k < $n; $k++) { $acc += $o->get($k); } break;
+        case 'property': for ($k = 0; $k < $n; $k++) { $acc += $o->p; } break;
+    }
+    return $acc;
+}
+echo run('method', 100000), "\n";
+"#;
+
+        // 1. Static check: mixed functions classify as `Mixed` and prune every
+        // `bc_to_fast` entry inside their dirty method-call loop.
+        for (label, src) in [
+            ("method-with-clean-loop", with_clean_src),
+            ("shapes-method", shapes_method_src),
+        ] {
+            let unit = Arc::new(phera_compiler::compile(src, "thrash.php").unwrap());
+            let mut table = CodeTable::default();
+            let first = table.load(&unit);
+            let run_pos = unit
+                .functions
+                .iter()
+                .position(|f| f.name == "run")
+                .expect("run");
+            let run_idx = FunctionIndex(first.0 + 1 + run_pos as u32);
+            assert_eq!(
+                table.facts(run_idx).fast_candidate,
+                FastCandidate::Mixed,
+                "{label}: run() must classify as Mixed"
+            );
+            let (fast, _) = lower_function(&table, run_idx, true).expect("lowered");
+            let run_fn = &unit.functions[run_pos];
+            let call_ip = run_fn
+                .instructions
+                .iter()
+                .position(|i| matches!(i, phera_bytecode::Instruction::CallMethod { .. }))
+                .expect("CallMethod in run()");
+            let after_call_ip = run_fn.method_sites[0].after.index();
+            assert_eq!(
+                fast.bc_to_fast[call_ip],
+                u16::MAX,
+                "{label}: CallMethod IP must not be a Tier-2 entry"
+            );
+            assert_eq!(
+                fast.bc_to_fast[after_call_ip],
+                u16::MAX,
+                "{label}: return IP after CallMethod inside dirty loop must not re-enter Tier 2"
+            );
+        }
+
+        // 2. Runtime regression bound: `method-with-clean-loop` and `shapes('method')`
+        // must never allocate/bounce through `fast_stack`, and their executed
+        // instruction count must stay within 2% of `method-alone`.
+        async fn run_case(src: &str) -> (String, u64, bool) {
+            let mut registry = Registry::new();
+            phera_ext_core::Core.register(&mut registry);
+            let unit = Arc::new(phera_compiler::compile(src, "thrash.php").unwrap());
+            let mut vm = crate::Vm::new(Arc::new(registry));
+            let status = vm.run(unit).await;
+            assert_eq!(status, 0);
+            (
+                String::from_utf8_lossy(&vm.output).into_owned(),
+                vm.executed_instructions,
+                vm.fast_stack.is_some(),
+            )
+        }
+
+        let (out_alone, exec_alone, fast_alone) = run_case(alone_src).await;
+        let (out_clean, exec_clean, fast_clean) = run_case(with_clean_src).await;
+        let (out_shapes, exec_shapes, fast_shapes) = run_case(shapes_method_src).await;
+
+        assert_eq!(out_alone, "4999950000\n");
+        assert_eq!(out_clean, "4999950003\n");
+        assert_eq!(out_shapes, "4999950000\n");
+        assert!(!fast_alone);
+        assert!(
+            !fast_clean,
+            "method-with-clean-loop must not bounce through Tier 2 during its method loop"
+        );
+        assert!(
+            !fast_shapes,
+            "shapes('method') must not bounce through Tier 2 during its method loop"
+        );
+        // Bound: at most 2% extra executed VM instructions (the 3-iter tail loop
+        // and switch dispatch add < 0.01%).
+        assert!(
+            exec_clean <= exec_alone + exec_alone / 50,
+            "method-with-clean-loop executed {exec_clean} vs method-alone {exec_alone}"
+        );
+        assert!(
+            exec_shapes <= exec_alone + exec_alone / 50,
+            "shapes('method') executed {exec_shapes} vs method-alone {exec_alone}"
+        );
+    }
+
+    #[tokio::test]
+    async fn by_copy_direct_call_survives_fast_tier_transition() {
+        use phera_extension_api::{Extension, Registry};
+        use std::sync::Arc;
+
+        // Crosses the 65,536-step yield boundary inside a mixed function's
+        // clean direct-call loop, exercising `CallDirect { by_copy: true }`
+        // in both Tier 1 and Tier 2 (`Op::CallFast` and `Op::CallNoop`).
+        let src = r#"<?php
+function f($x) { return $x; }
+function noop($x) {}
+class P { public $p = 1; function get($x) { return $x; } }
+function run(string $what, int $n): int {
+    $acc = 0; $o = new P;
+    switch ($what) {
+        case 'loop': for ($k = 0; $k < $n; $k++) { $acc += $k; } break;
+        case 'function': for ($k = 0; $k < $n; $k++) { $acc += f($k); } break;
+        case 'noop': for ($k = 0; $k < $n; $k++) { noop($k); $acc += $k; } break;
+        case 'method': for ($k = 0; $k < $n; $k++) { $acc += $o->get($k); } break;
+        case 'property': for ($k = 0; $k < $n; $k++) { $acc += $o->p; } break;
+    }
+    return $acc;
+}
+echo run('function', 100000), ':', run('noop', 100000), ':', run('property', 100000), "\n";
+"#;
+        let mut registry = Registry::new();
+        phera_ext_core::Core.register(&mut registry);
+        let unit = Arc::new(phera_compiler::compile(src, "by_copy_tier2.php").unwrap());
+        let mut vm = crate::Vm::new(Arc::new(registry));
+        let status = vm.run(unit).await;
+        assert_eq!(status, 0);
+        let out = String::from_utf8_lossy(&vm.output);
+        assert_eq!(out, "4999950000:4999950000:100000\n");
     }
 }

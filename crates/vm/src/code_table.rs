@@ -330,7 +330,8 @@ impl CodeTable {
                     FunctionSignature::new(body, &unit.types),
                     body.instructions.clone(),
                 );
-                entry.fast_candidate = crate::fast_tier::lower::is_fast_candidate(body, local);
+                entry.fast_candidate =
+                    crate::fast_tier::lower::classify_fast_candidate(body, local);
                 entry
             }));
             let names: Vec<String> = unit

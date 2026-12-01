@@ -192,10 +192,15 @@ fn definitely_defined_locals(function: &Function) -> Vec<u64> {
             | Instruction::AssignConst { local, .. }
             | Instruction::AssignTake { local, .. }
             | Instruction::AssignOp { local, .. }
+            | Instruction::AssignOpTake { local, .. }
             | Instruction::IncDecLocal { local, .. }
             | Instruction::BindGlobal { local, .. }
             | Instruction::BindStatic { local, .. } => {
                 fallthrough_mask |= local_bit(local, tracked);
+            }
+            Instruction::IncLocalJump { local, .. } => {
+                taken_mask |= local_bit(local, tracked);
+                falls_through = false;
             }
             Instruction::UnsetLocal { local } => {
                 fallthrough_mask &= !local_bit(local, tracked);
@@ -361,5 +366,77 @@ pub(crate) fn specialize_indexes(function: &mut Function) {
             path,
             mode,
         };
+    }
+}
+
+/// Expose single-property reads, writes and increments (`$obj->p`, `$this->p`,
+/// `$obj->p = $v`, `$this->p++`) to the interpreter loop's inline property site
+/// cache while retaining `path` for exact slow-path fallback.
+pub(crate) fn specialize_properties(function: &mut Function) {
+    for instruction in &mut function.instructions {
+        match *instruction {
+            Instruction::Fetch { dst, path, mode }
+                if mode != phera_bytecode::FetchMode::Destructure =>
+            {
+                let Some(def) = function.paths.get(path.index()) else {
+                    continue;
+                };
+                if !matches!(def.steps.as_slice(), [phera_bytecode::Step::Property(_)]) {
+                    continue;
+                }
+                let (object, is_this) = match def.base {
+                    PathBase::Register(object) => (object, false),
+                    PathBase::This { .. } => (Reg(0), true),
+                    _ => continue,
+                };
+                *instruction = Instruction::FetchProp {
+                    dst,
+                    object,
+                    path,
+                    mode,
+                    is_this,
+                };
+            }
+            Instruction::AssignPath { path, src } => {
+                let Some(def) = function.paths.get(path.index()) else {
+                    continue;
+                };
+                if !matches!(def.steps.as_slice(), [phera_bytecode::Step::Property(_)]) {
+                    continue;
+                }
+                let (object, is_this) = match def.base {
+                    PathBase::Register(object) => (object, false),
+                    PathBase::This { .. } => (Reg(0), true),
+                    _ => continue,
+                };
+                *instruction = Instruction::AssignProp {
+                    object,
+                    src,
+                    path,
+                    is_this,
+                };
+            }
+            Instruction::IncDecPath { dst, path, mode } => {
+                let Some(def) = function.paths.get(path.index()) else {
+                    continue;
+                };
+                if !matches!(def.steps.as_slice(), [phera_bytecode::Step::Property(_)]) {
+                    continue;
+                }
+                let (object, is_this) = match def.base {
+                    PathBase::Register(object) => (object, false),
+                    PathBase::This { .. } => (Reg(0), true),
+                    _ => continue,
+                };
+                *instruction = Instruction::IncDecProp {
+                    dst,
+                    object,
+                    path,
+                    mode,
+                    is_this,
+                };
+            }
+            _ => {}
+        }
     }
 }

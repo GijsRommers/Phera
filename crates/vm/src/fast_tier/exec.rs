@@ -1412,6 +1412,7 @@ fn call_fast_setup<'a>(
     dst: u8,
     args_base: usize,
     count: usize,
+    by_copy: bool,
     callee_idx: FunctionIndex,
     entry_depth: usize,
     frame_limit: usize,
@@ -1480,12 +1481,14 @@ fn call_fast_setup<'a>(
         {
             return CallSetup::Bail;
         }
-        for i in 0..count {
-            if fast_stack.tags[base + args_base + i] == TAG_HEAP {
-                let idx = fast_stack.bits[base + args_base + i] as u32;
-                fast_stack.free_heap_slot(idx);
+        if !by_copy {
+            for i in 0..count {
+                if fast_stack.tags[base + args_base + i] == TAG_HEAP {
+                    let idx = fast_stack.bits[base + args_base + i] as u32;
+                    fast_stack.free_heap_slot(idx);
+                }
+                fast_stack.tags[base + args_base + i] = TAG_UNINIT;
             }
-            fast_stack.tags[base + args_base + i] = TAG_UNINIT;
         }
         fast_stack.tags[base + dst as usize] = TAG_NULL;
         fast_stack.bits[base + dst as usize] = 0;
@@ -1498,9 +1501,27 @@ fn call_fast_setup<'a>(
     let mut arg_tags = [TAG_UNINIT; 16];
     let mut arg_bits = [0u64; 16];
     for i in 0..count {
-        arg_tags[i] = fast_stack.tags[base + args_base + i];
-        arg_bits[i] = fast_stack.bits[base + args_base + i];
-        fast_stack.tags[base + args_base + i] = TAG_UNINIT;
+        let at = fast_stack.tags[base + args_base + i];
+        let ab = fast_stack.bits[base + args_base + i];
+        arg_tags[i] = at;
+        if by_copy {
+            if at == TAG_HEAP {
+                let Some(cloned) = fast_stack
+                    .heap
+                    .get(ab as usize)
+                    .and_then(Option::as_ref)
+                    .map(crate::fast::duplicate)
+                else {
+                    return CallSetup::Bail;
+                };
+                arg_bits[i] = u64::from(fast_stack.alloc_heap(cloned));
+            } else {
+                arg_bits[i] = ab;
+            }
+        } else {
+            arg_bits[i] = ab;
+            fast_stack.tags[base + args_base + i] = TAG_UNINIT;
+        }
     }
 
     fast_stack.frames.push(FastFrame {
@@ -1536,6 +1557,7 @@ fn call_noop_slow(
     dst: usize,
     args_base: usize,
     count: usize,
+    by_copy: bool,
     local_count: u8,
     heap: &mut [Option<Value>],
     free_heap: &mut Vec<u32>,
@@ -1557,14 +1579,16 @@ fn call_noop_slow(
     if t[dst] == TAG_HEAP && !release_dst_slot(v[dst] as u32, dst, local_count, heap, free_heap) {
         return false;
     }
-    for i in 0..count {
-        if t[args_base + i] == TAG_HEAP
-            && let Some(slot) = heap.get_mut(v[args_base + i] as usize)
-        {
-            *slot = None;
-            free_heap.push(v[args_base + i] as u32);
+    if !by_copy {
+        for i in 0..count {
+            if t[args_base + i] == TAG_HEAP
+                && let Some(slot) = heap.get_mut(v[args_base + i] as usize)
+            {
+                *slot = None;
+                free_heap.push(v[args_base + i] as u32);
+            }
+            t[args_base + i] = TAG_UNINIT;
         }
-        t[args_base + i] = TAG_UNINIT;
     }
     t[dst] = TAG_NULL;
     v[dst] = 0;
@@ -3573,13 +3597,16 @@ pub(crate) fn run_fast(
                 Op::CallNoop => {
                     let dst = op.a as usize;
                     let args_base = op.b as usize;
-                    let count = op.c as usize;
+                    let by_copy = (op.c & 0x80) != 0;
+                    let count = (op.c & 0x7f) as usize;
                     if count == 1
                         && t[args_base] != TAG_UNINIT
                         && t[args_base] != TAG_HEAP
                         && t[dst] != TAG_HEAP
                     {
-                        t[args_base] = TAG_UNINIT;
+                        if !by_copy {
+                            t[args_base] = TAG_UNINIT;
+                        }
                         t[dst] = TAG_NULL;
                         v[dst] = 0;
                     } else if count == 0 && t[dst] != TAG_HEAP {
@@ -3591,6 +3618,7 @@ pub(crate) fn run_fast(
                         dst,
                         args_base,
                         count,
+                        by_copy,
                         cur_local_count,
                         heap,
                         free_heap,
@@ -3601,6 +3629,7 @@ pub(crate) fn run_fast(
                 }
                 Op::CallSelf1 => {
                     let arg_r = op.b as usize;
+                    let by_copy = op.c != 0;
                     let at = t[arg_r];
                     if at == TAG_INT
                         && t[op.a as usize] != TAG_HEAP
@@ -3612,7 +3641,9 @@ pub(crate) fn run_fast(
                             YIELD_AFTER_STEPS.saturating_sub(work).max(1),
                         )
                     {
-                        t[arg_r] = TAG_UNINIT;
+                        if !by_copy {
+                            t[arg_r] = TAG_UNINIT;
+                        }
                         t[op.a as usize] = TAG_INT;
                         v[op.a as usize] = ret as u64;
                         work += spent;
@@ -3624,7 +3655,9 @@ pub(crate) fn run_fast(
                         && fast_stack.frames.len() < max_fast_frames
                     {
                         let ab = v[arg_r];
-                        t[arg_r] = TAG_UNINIT;
+                        if !by_copy {
+                            t[arg_r] = TAG_UNINIT;
+                        }
                         let new_base = base + cur_reg_count as usize;
                         fast_stack.frames.push(FastFrame {
                             function: cur_fn_idx,
@@ -3664,6 +3697,7 @@ pub(crate) fn run_fast(
                         op.a,
                         op.b as usize,
                         1,
+                        by_copy,
                         cur_fn_idx,
                         entry_depth,
                         frame_limit,
@@ -3767,6 +3801,7 @@ pub(crate) fn run_fast(
                         op.a,
                         op.b as usize,
                         2,
+                        false,
                         cur_fn_idx,
                         entry_depth,
                         frame_limit,
@@ -3797,6 +3832,72 @@ pub(crate) fn run_fast(
                 }
                 Op::CallFast => {
                     let callee_idx = FunctionIndex(op.imm as u32);
+                    let by_copy = (op.c & 0x80) != 0;
+                    let count = (op.c & 0x7f) as usize;
+                    // Inline 0-arg and 1-arg scalar fast path (avoids out-of-line
+                    // `call_fast_setup` and 16-element slice copy on hot leaf calls).
+                    if count <= 1
+                        && fast_stack.frames.len() < max_fast_frames
+                        && let Some(FastEntry::Compiled(callee)) =
+                            fast_table.get(callee_idx.index())
+                        && callee.is_plain
+                        && callee.takes_values_only
+                        && callee.typed_params == 0
+                        && !callee.is_empty_return_null
+                        && count == callee.param_count as usize
+                    {
+                        let arg_r = op.b as usize;
+                        if count == 0 || (t[arg_r] != TAG_UNINIT && t[arg_r] != TAG_HEAP) {
+                            let (at, ab) = if count == 1 {
+                                let at = t[arg_r];
+                                let ab = v[arg_r];
+                                if !by_copy {
+                                    t[arg_r] = TAG_UNINIT;
+                                }
+                                (at, ab)
+                            } else {
+                                (TAG_UNINIT, 0)
+                            };
+                            let new_base = base + cur_reg_count as usize;
+                            fast_stack.frames.push(FastFrame {
+                                function: cur_fn_idx,
+                                base: base as u32,
+                                reg_count: cur_reg_count,
+                                has_heap: cur_has_heap,
+                                return_dst: op.a,
+                                return_fast_ip: (ip + 1) as u16,
+                                return_bc_ip: cur_fn.bc_ip[ip] + 1,
+                            });
+                            fast_stack.ensure_window(new_base);
+                            if count == 1 {
+                                fast_stack.tags[new_base] = at;
+                                fast_stack.bits[new_base] = ab;
+                            }
+                            let regs_n = callee.reg_count as usize;
+                            if regs_n > count {
+                                fast_stack.tags[new_base + count..new_base + regs_n]
+                                    .fill(TAG_UNINIT);
+                            }
+                            if callee_idx != cur_fn_idx {
+                                cur_fn_idx = callee_idx;
+                                cur_fn = callee.as_ref();
+                                cur_ops = &callee.ops[..];
+                                cur_f64 = &callee.f64_consts[..];
+                                cur_local_count = callee.local_count;
+                                cur_reg_count = callee.reg_count;
+                            }
+                            cur_has_heap = false;
+                            base = new_base;
+                            ip = 0;
+                            work += 1;
+                            if work >= YIELD_AFTER_STEPS {
+                                work = 0;
+                                yield_now = true;
+                                break 'frame_loop;
+                            }
+                            continue 'frame_loop;
+                        }
+                    }
                     match call_fast_setup(
                         fast_table,
                         fast_stack,
@@ -3807,7 +3908,8 @@ pub(crate) fn run_fast(
                         ip,
                         op.a,
                         op.b as usize,
-                        op.c as usize,
+                        count,
+                        by_copy,
                         callee_idx,
                         entry_depth,
                         frame_limit,

@@ -510,9 +510,21 @@ opcode_table! {
         encode => |w| { w.x = encode_call_result(result); w.a = dst.0; w.d = site.0; },
         decode(w) => Ok(Instruction::CallMethod { site: MethodSiteId(w.d), dst: Reg(w.a), result: decode_call_result(w.x)? }),
     },
-    85 => CallDirect { function, args, count, dst, result } : "function:F,args:R,count:u16,dst:R,result:CR" {
-        encode => |w| { w.x = encode_call_result(result); w.a = args.0; w.b = count; w.c = dst.0; w.d = function.0; },
-        decode(w) => Ok(Instruction::CallDirect { function: FunctionId(w.d), args: Reg(w.a), count: w.b, dst: Reg(w.c), result: decode_call_result(w.x)? }),
+    85 => CallDirect { function, args, count, dst, result, by_copy } : "function:F,args:R,count:u16,dst:R,result:CR,by_copy:B" {
+        encode => |w| { w.x = encode_call_result(result) | (u8::from(by_copy) << 1); w.a = args.0; w.b = count; w.c = dst.0; w.d = function.0; },
+        decode(w) => {
+            if w.x > 3 {
+                return Err(ImageError::Corrupt(format!("invalid CallDirect flags {}", w.x)));
+            }
+            Ok(Instruction::CallDirect {
+                function: FunctionId(w.d),
+                args: Reg(w.a),
+                count: w.b,
+                dst: Reg(w.c),
+                result: decode_call_result(w.x & 1)?,
+                by_copy: (w.x & 2) != 0,
+            })
+        },
     },
     86 => MakeCallable { dst } : "dst:R" {
         encode => |w| { w.a = dst.0; },
@@ -705,6 +717,59 @@ opcode_table! {
     123 => SendUserCallback { src, arguments } : "src:R,arguments:CA" {
         encode => |w| { w.x = encode_callback_args(arguments); w.a = src.0; },
         decode(w) => Ok(Instruction::SendUserCallback { src: Reg(w.a), arguments: decode_callback_args(w.x)? }),
+    },
+    124 => AssignOpTake { op, local, src } : "op:BO,local:R,src:R" {
+        encode => |w| { w.x = encode_binary_op(op); w.a = local.0; w.b = src.0; },
+        decode(w) => Ok(Instruction::AssignOpTake { op: decode_binary_op(w.x)?, local: Reg(w.a), src: Reg(w.b) }),
+    },
+    125 => IncLocalJump { local, delta, target } : "local:R,delta:i8,target:T" {
+        encode => |w| { w.x = delta as u8; w.a = local.0; w.d = target.0; },
+        decode(w) => {
+            let delta = w.x as i8;
+            if delta != 1 && delta != -1 {
+                return Err(ImageError::Corrupt(format!("invalid IncLocalJump delta {delta}")));
+            }
+            Ok(Instruction::IncLocalJump { local: Reg(w.a), delta, target: Target(w.d) })
+        },
+    },
+    126 => FetchProp { dst, object, path, mode, is_this } : "dst:R,object:R,path:P,mode:FM,is_this:B" {
+        encode => |w| { w.x = encode_fetch_mode(mode) | (u8::from(is_this) << 4); w.a = dst.0; w.b = object.0; w.d = path.0; },
+        decode(w) => {
+            if w.x & !0x1f != 0 {
+                return Err(ImageError::Corrupt(format!("invalid FetchProp flags {}", w.x)));
+            }
+            Ok(Instruction::FetchProp {
+                dst: Reg(w.a),
+                object: Reg(w.b),
+                path: PathId(w.d),
+                mode: decode_fetch_mode(w.x & 0x0f)?,
+                is_this: (w.x & 0x10) != 0,
+            })
+        },
+    },
+    127 => AssignProp { object, src, path, is_this } : "object:R,src:R,path:P,is_this:B" {
+        encode => |w| { w.x = u8::from(is_this); w.a = object.0; w.b = src.0; w.d = path.0; },
+        decode(w) => Ok(Instruction::AssignProp {
+            object: Reg(w.a),
+            src: Reg(w.b),
+            path: PathId(w.d),
+            is_this: decode_bool(w.x, "AssignProp::is_this")?,
+        }),
+    },
+    128 => IncDecProp { dst, object, path, mode, is_this } : "dst:R,object:R,path:P,mode:ID,is_this:B" {
+        encode => |w| { w.x = encode_inc_dec(mode) | (u8::from(is_this) << 4); w.a = dst.0; w.b = object.0; w.d = path.0; },
+        decode(w) => {
+            if w.x & !0x1f != 0 {
+                return Err(ImageError::Corrupt(format!("invalid IncDecProp flags {}", w.x)));
+            }
+            Ok(Instruction::IncDecProp {
+                dst: Reg(w.a),
+                object: Reg(w.b),
+                path: PathId(w.d),
+                mode: decode_inc_dec(w.x & 0x0f)?,
+                is_this: (w.x & 0x10) != 0,
+            })
+        },
     },
 }
 

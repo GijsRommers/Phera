@@ -27,15 +27,16 @@ use phera_bytecode::CompiledUnit;
 /// Cached per-function Tier-2 eligibility flags for one compiled unit revision,
 /// computed once when the worker first numbers that revision so subsequent web
 /// requests pay zero bytecode scanning cost in `CodeTable::load`.
+///
+/// Packs 2 bits per function (`FastCandidate`, 32 functions per `u64`).
 #[derive(Clone, Default)]
 pub(crate) enum FastCandidates {
     /// No function in this unit is a Tier-2 candidate.
     #[default]
     None,
-    /// Bitmask for units with at most 64 functions (`main` + declared functions).
+    /// Packed 2-bit entries for units with at most 32 functions (`main` + declared).
     Small(u64),
-    /// Packed bitset for units with more than 64 functions: bit `n % 64`
-    /// of word `n / 64` is function offset `n`.
+    /// Packed 2-bit entries for units with more than 32 functions.
     Large(Rc<[u64]>),
 }
 
@@ -43,16 +44,23 @@ impl FastCandidates {
     #[cold]
     #[inline(never)]
     fn scan(unit: &CompiledUnit) -> Self {
+        use crate::function_facts::FastCandidate;
         let total = 1 + unit.functions.len();
-        let mut words = vec![0u64; total.div_ceil(64)];
-        let mut mark = |offset: usize| words[offset / 64] |= 1u64 << (offset % 64);
-        if crate::fast_tier::lower::is_fast_candidate(&unit.main, None) {
-            mark(0);
-        }
-        for (idx, func) in unit.functions.iter().enumerate() {
-            if crate::fast_tier::lower::is_fast_candidate(func, Some(idx as u32)) {
-                mark(idx + 1);
+        let mut words = vec![0u64; total.div_ceil(32)];
+        let mut mark = |offset: usize, kind: FastCandidate| {
+            if kind != FastCandidate::None {
+                words[offset / 32] |= u64::from(kind as u8) << ((offset % 32) * 2);
             }
+        };
+        mark(
+            0,
+            crate::fast_tier::lower::classify_fast_candidate(&unit.main, None),
+        );
+        for (idx, func) in unit.functions.iter().enumerate() {
+            mark(
+                idx + 1,
+                crate::fast_tier::lower::classify_fast_candidate(func, Some(idx as u32)),
+            );
         }
         match words.as_slice() {
             _ if words.iter().all(|&word| word == 0) => Self::None,
@@ -67,13 +75,20 @@ impl FastCandidates {
     }
 
     #[inline(always)]
-    pub(crate) fn get(&self, offset: usize) -> bool {
+    pub(crate) fn get(&self, offset: usize) -> crate::function_facts::FastCandidate {
+        use crate::function_facts::FastCandidate;
         match self {
-            Self::None => false,
-            Self::Small(mask) => offset < 64 && (mask >> offset) & 1 != 0,
-            Self::Large(words) => words
-                .get(offset / 64)
-                .is_some_and(|word| (word >> (offset % 64)) & 1 != 0),
+            Self::None => FastCandidate::None,
+            Self::Small(mask) => {
+                if offset < 32 {
+                    FastCandidate::from_bits(((mask >> (offset * 2)) & 0b11) as u8)
+                } else {
+                    FastCandidate::None
+                }
+            }
+            Self::Large(words) => words.get(offset / 32).map_or(FastCandidate::None, |word| {
+                FastCandidate::from_bits(((word >> ((offset % 32) * 2)) & 0b11) as u8)
+            }),
         }
     }
 }
@@ -301,11 +316,11 @@ mod tests {
             "<?php function sum($n) { $s = 0; for ($i = 0; $i < $n; $i++) { $s += $i; } return $s; }",
         );
         let (hot_first, hot_fc1) = worker.number_with_fast(&hot, 2, &leases);
-        assert!(!hot_fc1.get(0));
-        assert!(hot_fc1.get(1));
+        assert_eq!(hot_fc1.get(0), crate::function_facts::FastCandidate::None);
+        assert_eq!(hot_fc1.get(1), crate::function_facts::FastCandidate::All);
         let (hot_second, hot_fc2) = worker.number_with_fast(&hot, 2, &leases);
         assert_eq!(hot_first, hot_second);
-        assert!(!hot_fc2.get(0));
-        assert!(hot_fc2.get(1));
+        assert_eq!(hot_fc2.get(0), crate::function_facts::FastCandidate::None);
+        assert_eq!(hot_fc2.get(1), crate::function_facts::FastCandidate::All);
     }
 }

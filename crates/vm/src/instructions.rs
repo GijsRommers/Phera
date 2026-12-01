@@ -62,8 +62,9 @@ impl Vm {
                 args,
                 count,
                 dst,
+                by_copy,
                 ..
-            } => return self.call_direct_general(function, args, count, dst, work),
+            } => return self.call_direct_general(function, args, count, dst, by_copy, work),
             I::CallNativeDirect {
                 function,
                 args,
@@ -167,8 +168,36 @@ impl Vm {
             }
             I::AssignConst { local, constant } => self.assign_literal(local, constant)?,
             I::AssignOp { op, local, src } => return self.execute_assign_op(op, local, src),
+            I::AssignOpTake { op, local, src } => {
+                let exit = self.execute_assign_op(op, local, src)?;
+                if let Some(BatchExit::Instruction(I::AssignOp { op, local, src })) = exit {
+                    return Ok(Some(BatchExit::Instruction(I::AssignOpTake {
+                        op,
+                        local,
+                        src,
+                    })));
+                }
+                if exit.is_none() {
+                    self.clear_local(src)?;
+                }
+                return Ok(exit);
+            }
             I::CheckType { local, ty } => self.check_local_type(local, ty)?,
             I::IncDecLocal { mode, dst, local } => self.execute_inc_dec(mode, dst, local)?,
+            I::IncLocalJump {
+                local,
+                delta,
+                target,
+            } => {
+                let mode = if delta > 0 {
+                    phera_bytecode::IncDec::PostIncrement
+                } else {
+                    phera_bytecode::IncDec::PostDecrement
+                };
+                self.execute_inc_dec_discard(mode, local)?;
+                self.jump(target)?;
+                *work += 1;
+            }
 
             I::BinaryIntBranch {
                 op,
@@ -226,17 +255,23 @@ impl Vm {
             I::Fetch { dst, path, mode }
             | I::FetchIndex {
                 dst, path, mode, ..
+            }
+            | I::FetchProp {
+                dst, path, mode, ..
             } => {
                 return self.fetch_path(dst, path, mode);
             }
             I::AssignOpPath { op, dst, path, src } => {
                 return self.assign_op_path(op, dst, path, src);
             }
-            I::IncDecPath { mode, dst, path } => {
+            I::IncDecPath { mode, dst, path }
+            | I::IncDecProp {
+                mode, dst, path, ..
+            } => {
                 return self.inc_dec_path(mode, dst, path);
             }
             I::AppendLocal { local, src } => self.append_local(local, src)?,
-            I::AssignPath { path, src } => {
+            I::AssignPath { path, src } | I::AssignProp { path, src, .. } => {
                 return self.assign_path(path, src);
             }
             I::AssignPathFromLocal { path, src, dst } => {

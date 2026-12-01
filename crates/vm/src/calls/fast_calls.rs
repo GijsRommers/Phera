@@ -22,20 +22,22 @@ use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCallee};
 use crate::code_table::{FunctionIndex, FunctionShape};
 
 impl Machine<'_> {
-    /// `CallDirect` to a plain function with valid arguments: move the
-    /// arguments into a new window at the top of the register stack and
-    /// push a frame. Anything unusual (too few arguments, an argument that
-    /// fails its type's bit test, the frame limit) takes the general path.
+    /// `CallDirect` to a plain function with valid arguments: move (or copy,
+    /// when `by_copy`) the arguments into a new window at the top of the
+    /// register stack and push a frame. Anything unusual (too few arguments,
+    /// an argument that fails its type's bit test, the frame limit) takes the
+    /// general path.
     #[inline(always)]
     pub(super) fn enter_direct<const GUARDED: bool>(
         &mut self,
         caller: Position,
+        unit_first: FunctionIndex,
         declared: FunctionId,
-        (args, count): (Reg, u16),
+        (args, count, by_copy): (Reg, u16, bool),
         destination: Reg,
+        work: &mut usize,
     ) -> Step {
-        let first = self.code.facts(caller.frame.function).unit_first;
-        let Some((function, facts)) = self.code.declared_facts(first, declared.index()) else {
+        let Some((function, facts)) = self.code.declared_facts(unit_first, declared.index()) else {
             return Step::Slow;
         };
         let count = count as usize;
@@ -52,59 +54,142 @@ impl Machine<'_> {
         if from + count > base || count > size {
             return Step::Slow;
         }
+        // Fast path: 1-argument untyped call (`f($k)`, `fibo($n)`, etc.).
+        if count == 1 && facts.typed_parameters() == 0 && !facts.is_empty_return_null() {
+            let value = if by_copy {
+                match self.registers.window(from, 1) {
+                    [Some(Value::Int(integer))] => Value::Int(*integer),
+                    [Some(value)] if !value.is_reference() => crate::fast::duplicate(value),
+                    _ => return Step::Slow,
+                }
+            } else {
+                match self.registers.window(from, 1) {
+                    [Some(value)] if !value.is_reference() => Value::Null,
+                    _ => return Step::Slow,
+                }
+            };
+            self.registers.grow_to(base + size);
+            if by_copy {
+                self.registers.put_empty(base, value);
+            } else {
+                self.registers.move_slot(from, base);
+            }
+            self.publish(caller.ip);
+            let mut frame = Frame::new(function, base, Some(destination))
+                .with_fast_return(facts.is_fast_return());
+            if 1 < facts.parameters as usize {
+                frame = frame.with_passed(1);
+            }
+            self.stack.push(frame);
+            *work += 1;
+            if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
+                *work = 0;
+                return Step::Yield;
+            }
+            return Step::Switched(Position { frame, ip: 0 });
+        }
+        self.enter_direct_general::<GUARDED>(
+            caller,
+            function,
+            (from, base, size, count, by_copy),
+            destination,
+            work,
+        )
+    }
+
+    #[inline(never)]
+    fn enter_direct_general<const GUARDED: bool>(
+        &mut self,
+        caller: Position,
+        function: FunctionIndex,
+        (from, base, size, count, by_copy): (usize, usize, usize, usize, bool),
+        destination: Reg,
+        work: &mut usize,
+    ) -> Step {
+        let facts = self.code.facts(function);
         let arguments = self.registers.window(from, count);
         let mut typed = facts.typed_parameters();
-        for (index, (argument, mask)) in arguments
-            .iter()
-            .zip(facts.parameter_masks.iter())
-            .enumerate()
-        {
-            let Some(value) = argument else {
-                return Step::Slow;
-            };
-            if value.is_reference()
-                || (typed & 1 != 0
-                    && !mask.intersects(crate::types::own_type(value))
-                    && !self.code.function(function).parameters[index]
-                        .ty
-                        .is_some_and(|declared| self.class_type_matches(function, declared, value)))
-            {
-                return Step::Slow;
+        if typed == 0 {
+            for argument in arguments {
+                let Some(value) = argument else {
+                    return Step::Slow;
+                };
+                if value.is_reference() {
+                    return Step::Slow;
+                }
             }
-            typed >>= 1;
+        } else {
+            for (index, (argument, mask)) in arguments
+                .iter()
+                .zip(facts.parameter_masks.iter())
+                .enumerate()
+            {
+                let Some(value) = argument else {
+                    return Step::Slow;
+                };
+                if value.is_reference()
+                    || (typed & 1 != 0
+                        && !mask.intersects(crate::types::own_type(value))
+                        && !self.code.function(function).parameters[index]
+                            .ty
+                            .is_some_and(|declared| {
+                                self.class_type_matches(function, declared, value)
+                            }))
+                {
+                    return Step::Slow;
+                }
+                typed >>= 1;
+            }
         }
         // Empty-body plain function (`[ReturnNull]`): arguments already passed
         // type and frame-limit checks, and the body has no side effects or
         // observable stack frame. Skip pushing/popping a frame entirely.
         if !GUARDED
+            && facts.is_empty_return_null()
             && facts
                 .return_mask
                 .is_none_or(|mask| return_fits(mask, &Value::Null))
-            && self.code.instructions(function) == [Instruction::ReturnNull]
         {
-            for index in 0..count {
-                let _ = self.registers.take_defined(from + index);
+            if !by_copy {
+                for index in 0..count {
+                    let _ = self.registers.take_defined(from + index);
+                }
             }
             self.registers
-                .put(caller.frame.base() + destination.index(), Value::Null);
-            if self.spend_work() {
+                .put_fast(caller.frame.base() + destination.index(), Value::Null);
+            *work += 1;
+            if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
+                *work = 0;
                 self.publish(caller.ip);
                 return Step::Yield;
             }
             return Step::Done(caller.ip);
         }
         self.registers.grow_to(base + size);
-        for index in 0..count {
-            self.registers.move_slot(from + index, base + index);
+        if by_copy {
+            for index in 0..count {
+                let value = match self.registers.window(from + index, 1) {
+                    [Some(value)] => crate::fast::duplicate(value),
+                    _ => return Step::Slow,
+                };
+                self.registers.put_empty(base + index, value);
+            }
+        } else {
+            for index in 0..count {
+                self.registers.move_slot(from + index, base + index);
+            }
         }
         self.publish(caller.ip);
-        let mut frame = Frame::new(function, base, Some(destination));
+        let mut frame =
+            Frame::new(function, base, Some(destination)).with_fast_return(facts.is_fast_return());
         if count < facts.parameters as usize {
             frame = frame.with_passed(count);
         }
         self.stack.push(frame);
 
-        if self.spend_work() {
+        *work += 1;
+        if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
+            *work = 0;
             return Step::Yield;
         }
         Step::Switched(Position { frame, ip: 0 })
@@ -115,10 +200,82 @@ impl Machine<'_> {
     /// return type's bit test: write the value (for a constructor, the new
     /// object) into the caller's register and empty the callee's.
     #[inline(always)]
-    pub(super) fn leave_plain<const GUARDED: bool>(&mut self, source: Option<Reg>) -> Step {
-        let Some(frame) = self.stack.current().copied() else {
-            return Step::Slow;
-        };
+    pub(super) fn leave_plain<const GUARDED: bool>(
+        &mut self,
+        frame: Frame,
+        source: Option<Reg>,
+    ) -> Step {
+        // Hot inline path: extras-free, non-constructor PHP return (both
+        // untyped `is_fast_return()` and built-in typed returns).
+        let kind = frame.kind();
+        if let Some(destination) = frame.destination()
+            && !frame.has_extras()
+            && kind != CallKind::Constructor
+        {
+            let depth = self.stack.depth();
+            let start = frame.base() - kind.prefix();
+            if depth <= self.stop + 1 || self.stack.has_calls_from(start) {
+                return Step::Slow;
+            }
+            let Some(caller) = self.stack.caller().copied() else {
+                return Step::Slow;
+            };
+            if !frame.is_fast_return() {
+                let facts = self.code.facts(frame.function);
+                if facts.local.is_none() {
+                    return Step::Slow;
+                }
+                if let Some(mask) = facts.return_mask {
+                    let value = match source {
+                        Some(source) => {
+                            match self.registers.window(frame.base() + source.index(), 1) {
+                                [Some(value)] if !value.is_reference() => value,
+                                _ => return Step::Slow,
+                            }
+                        }
+                        None => &Value::Null,
+                    };
+                    if !return_fits(mask, value) {
+                        return self.leave_plain_general::<GUARDED>(frame, source);
+                    }
+                }
+            }
+            let value = match source {
+                Some(source) => match self.registers.take_non_ref(frame.base() + source.index()) {
+                    Some(value) => value,
+                    None => return Step::Slow,
+                },
+                None => Value::Null,
+            };
+            if GUARDED
+                && (frees_on_drop(&value)
+                    || (start != frame.base()
+                        && self.registers.holds_last_reference(start, frame.base())))
+            {
+                return self.leave_in_order(frame, caller, (source, destination), value);
+            }
+            self.stack.pop_no_extras();
+            if source == Some(Reg(0)) {
+                self.registers.truncate_after_take_zero(start, frame.base());
+            } else {
+                self.registers.truncate(start);
+            }
+            self.registers
+                .put_fast(caller.base() + destination.index(), value);
+            return Step::Switched(Position {
+                frame: caller,
+                ip: caller.ip(),
+            });
+        }
+        self.leave_plain_general::<GUARDED>(frame, source)
+    }
+
+    #[inline(never)]
+    fn leave_plain_general<const GUARDED: bool>(
+        &mut self,
+        frame: Frame,
+        source: Option<Reg>,
+    ) -> Step {
         let Some(destination) = frame.destination() else {
             return if frame.discards_result() {
                 self.leave_discarded(frame, source)
@@ -130,10 +287,10 @@ impl Machine<'_> {
                 Step::Slow
             };
         };
-        let facts = self.code.facts(frame.function);
         let depth = self.stack.depth();
         let kind = frame.kind();
         let start = frame.base() - kind.prefix();
+        let facts = self.code.facts(frame.function);
         if depth <= self.stop + 1
             || facts.local.is_none()
             || (frame.has_extras() && !self.stack.extras(depth - 1).plain_return_can_release())
@@ -174,10 +331,19 @@ impl Machine<'_> {
         {
             return self.leave_in_order(frame, caller, (source, destination), value);
         }
-        self.stack.pop_for_return();
-        self.registers.truncate(start);
+        if !frame.has_extras() {
+            self.stack.pop_no_extras();
+            if kind != CallKind::Constructor && source == Some(Reg(0)) {
+                self.registers.truncate_after_take_zero(start, frame.base());
+            } else {
+                self.registers.truncate(start);
+            }
+        } else {
+            self.stack.pop_for_return();
+            self.registers.truncate(start);
+        }
         self.registers
-            .put(caller.base() + destination.index(), value);
+            .put_fast(caller.base() + destination.index(), value);
         Step::Switched(Position {
             frame: caller,
             ip: caller.ip(),
@@ -615,7 +781,8 @@ impl Machine<'_> {
             return Step::Slow;
         };
         self.publish(position.ip);
-        let mut frame = Frame::of_kind(function, call.kind, call.base(), Some(destination));
+        let mut frame = Frame::of_kind(function, call.kind, call.base(), Some(destination))
+            .with_fast_return(call.kind != CallKind::Constructor && facts.is_fast_return());
         if sent < facts.parameters as usize {
             frame = frame.with_passed(sent);
         }

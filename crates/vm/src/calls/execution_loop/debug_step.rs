@@ -48,6 +48,12 @@ impl Vm {
             globals: &self.globals,
             constant_epoch,
             property_references: &self.property_references,
+            prop_cache_fn: crate::code_table::FunctionIndex(u32::MAX),
+            prop_cache_sites: &[],
+            method_cache_fn: crate::code_table::FunctionIndex(u32::MAX),
+            method_cache_sites: &[],
+            method_cache_args: &[],
+            method_cache_records: &[],
         };
         let progress = machine.debug_step(instruction)?;
         *work = machine.work;
@@ -99,22 +105,23 @@ impl Machine<'_> {
             }
             return Ok(Progress::Advanced);
         }
-        Ok(
-            match self.step::<true>(&instruction, Position { frame, ip }) {
-                Step::Done(ip) => {
-                    self.publish(ip);
-                    Progress::Advanced
-                }
-                Step::Switched(next) => {
-                    self.publish(next.ip);
-                    Progress::Advanced
-                }
-                Step::Slow => {
-                    self.publish(ip);
-                    Progress::Slow
-                }
-                Step::Yield => Progress::Yield,
-            },
-        )
+        let mut work = self.work;
+        let stepped = self.step::<true>(&instruction, Position { frame, ip }, &mut work);
+        self.work = work;
+        Ok(match stepped {
+            Step::Done(ip) => {
+                self.publish(ip);
+                Progress::Advanced
+            }
+            Step::Switched(next) => {
+                self.publish(next.ip);
+                Progress::Advanced
+            }
+            Step::Slow => {
+                self.publish(ip);
+                Progress::Slow
+            }
+            Step::Yield => Progress::Yield,
+        })
     }
 }

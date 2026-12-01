@@ -229,12 +229,25 @@ impl Properties {
     // ----- By slot number -------------------------------------------------
 
     /// The value in slot `slot`, if it has one.
-    #[inline]
+    #[inline(always)]
     pub fn slot(&self, slot: usize) -> Option<&Value> {
         self.slots.as_slice().get(slot)?.as_ref()
     }
 
-    #[inline]
+    /// The raw `Option<Value>` entry for declared slot `slot` (`None` when the
+    /// object has no layout or `slot` is out of bounds).
+    #[inline(always)]
+    pub fn slot_entry(&self, slot: usize) -> Option<&Option<Value>> {
+        self.slots.as_slice().get(slot)
+    }
+
+    /// Mutable access to the raw `Option<Value>` entry for declared slot `slot`.
+    #[inline(always)]
+    pub fn slot_entry_mut(&mut self, slot: usize) -> Option<&mut Option<Value>> {
+        self.slots.as_mut_slice().get_mut(slot)
+    }
+
+    #[inline(always)]
     pub fn slot_mut(&mut self, slot: usize) -> Option<&mut Value> {
         self.slots.as_mut_slice().get_mut(slot)?.as_mut()
     }

@@ -114,6 +114,18 @@ pub struct Object {
     pub(crate) pool: Option<PoolHold>,
 }
 
+/// Fast-path result of reading a single declared property slot directly.
+pub enum SlotRead {
+    /// Slot holds an integer (copied without touching refcounts).
+    Int(i64),
+    /// Slot holds another non-reference value (cloned inside the borrow).
+    Value(Value),
+    /// Declared slot exists in the object's layout, but is unset/uninitialized.
+    Missing,
+    /// Borrow conflict, missing layout, or PHP reference — use the general path.
+    Slow,
+}
+
 impl Object {
     /// An object with an id chosen by the caller, which is never reused.
     pub fn new(id: u32, class: Rc<dyn ClassHandle>) -> Self {
@@ -224,6 +236,7 @@ impl Object {
     }
 
     /// Reads the stored table without cloning it or entering a PHP callback.
+    #[inline]
     pub fn with_properties<R>(&self, read: impl FnOnce(&Properties) -> R) -> Option<R> {
         let properties = self.properties.try_borrow().ok()?;
         Some(read(&properties))
@@ -236,9 +249,79 @@ impl Object {
     /// being changed further up the call stack. That cannot happen in
     /// ordinary execution; refusing is safer than the panic a `RefCell`
     /// would raise.
+    #[inline]
     pub fn update<R>(&self, change: impl FnOnce(&mut Properties) -> R) -> Option<R> {
         let mut properties = self.properties.try_borrow_mut().ok()?;
         Some(change(&mut properties))
+    }
+
+    /// Read declared slot `slot` in a single borrow without closure overhead.
+    #[inline(always)]
+    pub fn read_slot_fast(&self, slot: usize) -> SlotRead {
+        let Ok(properties) = self.properties.try_borrow() else {
+            return SlotRead::Slow;
+        };
+        match properties.slot_entry(slot) {
+            Some(Some(Value::Int(integer))) => SlotRead::Int(*integer),
+            Some(Some(Value::Reference(_))) => SlotRead::Slow,
+            Some(Some(value)) => SlotRead::Value(value.clone()),
+            Some(None) => SlotRead::Missing,
+            None => SlotRead::Slow,
+        }
+    }
+
+    /// Overwrite declared slot `slot` with an `i64` when it already holds an `i64`
+    /// (zero drop glue, single borrow).
+    #[inline(always)]
+    pub fn write_slot_int_fast(&self, slot: usize, value: i64) -> bool {
+        let Ok(mut properties) = self.properties.try_borrow_mut() else {
+            return false;
+        };
+        if let Some(Some(Value::Int(target))) = properties.slot_entry_mut(slot) {
+            *target = value;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Write `value` into declared slot `slot`, releasing the `RefCell` borrow
+    /// BEFORE returning the replaced old value so any destructor runs outside
+    /// the borrow. Returns `Err(value)` untouched on reference/missing/conflict.
+    #[inline(always)]
+    pub fn write_slot_plain_fast(
+        &self,
+        slot: usize,
+        value: Value,
+        fill_missing: bool,
+    ) -> Result<Option<Value>, Value> {
+        let Ok(mut properties) = self.properties.try_borrow_mut() else {
+            return Err(value);
+        };
+        match properties.slot_entry_mut(slot) {
+            Some(Some(Value::Reference(_))) | None => Err(value),
+            Some(entry @ Some(_)) => Ok(entry.replace(value)),
+            Some(entry @ None) if fill_missing => {
+                *entry = Some(value);
+                Ok(None)
+            }
+            Some(None) => Err(value),
+        }
+    }
+
+    /// Increment or decrement an integer declared property slot in place.
+    #[inline(always)]
+    pub fn inc_dec_slot_int_fast(&self, slot: usize, delta: i64, post: bool) -> Option<i64> {
+        let Ok(mut properties) = self.properties.try_borrow_mut() else {
+            return None;
+        };
+        let Some(Some(Value::Int(target))) = properties.slot_entry_mut(slot) else {
+            return None;
+        };
+        let old = *target;
+        let next = old.checked_add(delta)?;
+        *target = next;
+        Some(if post { old } else { next })
     }
 
     /// The key under which PHP stores the private property `name` declared

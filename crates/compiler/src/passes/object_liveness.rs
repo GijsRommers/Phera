@@ -66,17 +66,20 @@ pub(crate) fn effect(
         | Instruction::NamespacedBuiltin { dst, src, .. } => read_write(src, dst, register),
         Instruction::Fetch { dst, path, .. }
         | Instruction::FetchIndex { dst, path, .. }
+        | Instruction::FetchProp { dst, path, .. }
         | Instruction::MakeReference { dst, path } => {
             path_effect(function, path, Some(dst), None, register)
         }
-        Instruction::AssignPath { path, src } | Instruction::BindReference { path, src } => {
+        Instruction::AssignPath { path, src }
+        | Instruction::AssignProp { path, src, .. }
+        | Instruction::BindReference { path, src } => {
             path_effect(function, path, None, Some(src), register)
         }
         Instruction::AssignOpPath { dst, path, src, .. }
         | Instruction::AssignPathFromLocal { dst, path, src } => {
             path_effect(function, path, Some(dst), Some(src), register)
         }
-        Instruction::IncDecPath { dst, path, .. } => {
+        Instruction::IncDecPath { dst, path, .. } | Instruction::IncDecProp { dst, path, .. } => {
             path_effect(function, path, Some(dst), None, register)
         }
         Instruction::UnsetPath { path } => path_effect(function, path, None, None, register),

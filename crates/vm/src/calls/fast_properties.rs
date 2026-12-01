@@ -27,17 +27,54 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{IncDec, NameId, PathBase, PathId, Reg, Step as PathStep, TypeMask};
-use phera_value::{ArrayKey, Object, Value};
+use phera_bytecode::{
+    FetchMode, IncDec, NameId, PathBase, PathId, Reg, Step as PathStep, TypeMask,
+};
+use phera_value::{ArrayKey, Object, SlotRead, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::prepared_call::CallKind;
 use crate::classes::property_table::PackedProp;
 use crate::classes::{Class, ClassIndex};
-use crate::fast::{ScalarStep, store};
+use crate::fast::{ScalarStep, duplicate, frees_on_drop, store, store_integer};
+use crate::unit_caches::{PropSite, SiteRecord};
 
 /// Maximum path depth walked directly in the loop.
 const MAX_CHAIN_STEPS: usize = 6;
+
+/// Out-of-line non-integer `AssignProp` hit so `duplicate` + `drop(old)` stay
+/// off the integer write fast path.
+#[inline(never)]
+fn assign_prop_non_int<const GUARDED: bool>(
+    object: &Rc<Object>,
+    source_val: &Value,
+    cached: PropSite,
+) -> ScalarStep {
+    if source_val.is_reference() {
+        return ScalarStep::Fallback;
+    }
+    if (cached.scope_flags & PropSite::PROP_UNTYPED) == 0
+        && !cached
+            .type_mask
+            .intersects(crate::types::own_type(source_val))
+    {
+        return ScalarStep::Fallback;
+    }
+    let fill_missing = (cached.scope_flags & PropSite::PROP_FILLS_MISSING) != 0;
+    let value = duplicate(source_val);
+    match object.write_slot_plain_fast(cached.slot as usize, value, fill_missing) {
+        Ok(old) => {
+            let released = GUARDED && frees_on_drop(&old);
+            drop(old);
+            if released {
+                ScalarStep::Released
+            } else {
+                ScalarStep::Complete
+            }
+        }
+        Err(_) => ScalarStep::Fallback,
+    }
+}
 
 impl Machine<'_> {
     /// Class scope index of the running frame without building a `WindowContext`.
@@ -460,6 +497,348 @@ impl Machine<'_> {
             Value::Object(object) => Some(object),
             _ => None,
         }
+    }
+
+    /// Populate `prop_sites[path]` for a single-property access and run the
+    /// read in-loop so the very next iteration hits the inline `run_simple` path.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn fill_and_fetch_prop<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        path: PathId,
+        mode: FetchMode,
+    ) -> Step {
+        self.try_fill_prop_site(position, path);
+        if mode == FetchMode::Read {
+            self.fetch_property::<GUARDED>(position, destination, path)
+        } else {
+            self.fetch_property_quietly::<GUARDED>(position, destination, path)
+        }
+    }
+
+    #[inline(always)]
+    fn fast_frame_scope(&self, frame: crate::calls::frame::Frame) -> u32 {
+        match frame.kind() {
+            CallKind::Function => PropSite::NO_SCOPE,
+            CallKind::Method | CallKind::Constructor => {
+                PropSite::scope_bits(self.code.facts(frame.function).class)
+            }
+            CallKind::Closure => PropSite::scope_bits(self.running_scope().map(|s| s.index)),
+        }
+    }
+
+    /// Fast out-of-line `FetchProp` using `Machine`'s cached flat `prop_sites`
+    /// slice and direct slot access (zero `this_and_window_at`, zero
+    /// `function_parts`, zero `OnceCell`, zero `PropertyTable` probe on hit).
+    #[inline(never)]
+    pub(super) fn fetch_prop_fast<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        dst: Reg,
+        object_reg: Reg,
+        path: PathId,
+        mode: FetchMode,
+        is_this: bool,
+    ) -> Step {
+        if self.prop_cache_fn != position.frame.function {
+            let (body, cache, facts) = self.code.function_parts(position.frame.function);
+            self.prop_cache_sites = cache.prop_sites_slice(facts, body.paths.len());
+            self.prop_cache_fn = position.frame.function;
+        }
+        let Some(site_cell) = self.prop_cache_sites.get(path.index()) else {
+            return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
+        };
+        let base = position.frame.base();
+        let receiver_idx = if is_this {
+            if position.frame.kind() == CallKind::Function {
+                return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
+            }
+            base - 1
+        } else {
+            base + object_reg.index()
+        };
+        let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver_idx) else {
+            return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
+        };
+        let cached = site_cell.get();
+        let expected = self.fast_frame_scope(position.frame) | PropSite::PROP_READABLE;
+        if cached.class != SiteRecord::address(&object.class)
+            || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_READABLE)) != expected
+            || (self.classes.has_lazy_objects && object.lazy().is_some())
+        {
+            return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
+        }
+        match object.read_slot_fast(cached.slot as usize) {
+            SlotRead::Int(integer) => {
+                let dst_idx = base + dst.index();
+                if let Some(slot) = self.registers.slot_mut_at(dst_idx) {
+                    match slot {
+                        Some(Value::Int(target)) => {
+                            *target = integer;
+                            return Step::Done(position.ip);
+                        }
+                        slot @ None => {
+                            *slot = Some(Value::Int(integer));
+                            return Step::Done(position.ip);
+                        }
+                        slot => {
+                            if !GUARDED {
+                                *slot = Some(Value::Int(integer));
+                                return Step::Done(position.ip);
+                            }
+                        }
+                    }
+                }
+                let slots = self.registers.tail_mut(base);
+                if store_integer::<GUARDED, _>(slots, dst, integer) != ScalarStep::Fallback {
+                    return Step::Done(position.ip);
+                }
+            }
+            SlotRead::Value(value) => {
+                if !GUARDED {
+                    self.registers.put_fast(base + dst.index(), value);
+                    return Step::Done(position.ip);
+                }
+                let slots = self.registers.tail_mut(base);
+                if store::<GUARDED, _>(slots, dst, value) != ScalarStep::Fallback {
+                    return Step::Done(position.ip);
+                }
+            }
+            SlotRead::Missing
+                if mode != FetchMode::Read
+                    && (cached.scope_flags & PropSite::PROP_QUIET_NULL) != 0 =>
+            {
+                if !GUARDED {
+                    self.registers.put_fast(base + dst.index(), Value::Null);
+                    return Step::Done(position.ip);
+                }
+                let slots = self.registers.tail_mut(base);
+                if store::<GUARDED, _>(slots, dst, Value::Null) != ScalarStep::Fallback {
+                    return Step::Done(position.ip);
+                }
+            }
+            SlotRead::Missing | SlotRead::Slow => {}
+        }
+        self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode)
+    }
+
+    /// Fast out-of-line `AssignProp` using `Machine`'s cached flat `prop_sites`
+    /// slice and direct slot access (zero `this_and_window_at`).
+    #[inline(never)]
+    pub(super) fn assign_prop_fast<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        object_reg: Reg,
+        src: Reg,
+        path: PathId,
+        is_this: bool,
+    ) -> Step {
+        if self.prop_cache_fn != position.frame.function {
+            let (body, cache, facts) = self.code.function_parts(position.frame.function);
+            self.prop_cache_sites = cache.prop_sites_slice(facts, body.paths.len());
+            self.prop_cache_fn = position.frame.function;
+        }
+        let Some(site_cell) = self.prop_cache_sites.get(path.index()) else {
+            return self.fill_and_assign_prop::<GUARDED>(position, path, src);
+        };
+        let base = position.frame.base();
+        let receiver_idx = if is_this {
+            if position.frame.kind() == CallKind::Function {
+                return self.fill_and_assign_prop::<GUARDED>(position, path, src);
+            }
+            base - 1
+        } else {
+            base + object_reg.index()
+        };
+        let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver_idx) else {
+            return self.fill_and_assign_prop::<GUARDED>(position, path, src);
+        };
+        let cached = site_cell.get();
+        let expected = self.fast_frame_scope(position.frame) | PropSite::PROP_WRITABLE;
+        if cached.class != SiteRecord::address(&object.class)
+            || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE)) != expected
+            || (self.classes.has_lazy_objects && object.lazy().is_some())
+        {
+            return self.fill_and_assign_prop::<GUARDED>(position, path, src);
+        }
+        let Some(Some(source_val)) = self.registers.slot_at(base + src.index()) else {
+            return self.fill_and_assign_prop::<GUARDED>(position, path, src);
+        };
+        if let Value::Int(integer) = *source_val {
+            if (cached.scope_flags & (PropSite::PROP_UNTYPED | PropSite::PROP_ALLOWS_INT)) != 0
+                && object.write_slot_int_fast(cached.slot as usize, integer)
+            {
+                return Step::Done(position.ip);
+            }
+            return self.fill_and_assign_prop::<GUARDED>(position, path, src);
+        }
+        if assign_prop_non_int::<GUARDED>(object, source_val, cached) != ScalarStep::Fallback {
+            return Step::Done(position.ip);
+        }
+        self.fill_and_assign_prop::<GUARDED>(position, path, src)
+    }
+
+    /// Fast out-of-line `IncDecProp` using `Machine`'s cached flat `prop_sites`
+    /// slice and direct slot access (zero `this_and_window_at`).
+    #[inline(never)]
+    pub(super) fn inc_dec_prop_fast<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        mode: IncDec,
+        dst: Reg,
+        object_reg: Reg,
+        path: PathId,
+        is_this: bool,
+    ) -> Step {
+        if self.prop_cache_fn != position.frame.function {
+            let (body, cache, facts) = self.code.function_parts(position.frame.function);
+            self.prop_cache_sites = cache.prop_sites_slice(facts, body.paths.len());
+            self.prop_cache_fn = position.frame.function;
+        }
+        let Some(site_cell) = self.prop_cache_sites.get(path.index()) else {
+            return self.fill_and_inc_dec_prop::<GUARDED>(position, mode, dst, path);
+        };
+        let base = position.frame.base();
+        let receiver_idx = if is_this {
+            if position.frame.kind() == CallKind::Function {
+                return self.fill_and_inc_dec_prop::<GUARDED>(position, mode, dst, path);
+            }
+            base - 1
+        } else {
+            base + object_reg.index()
+        };
+        let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver_idx) else {
+            return self.fill_and_inc_dec_prop::<GUARDED>(position, mode, dst, path);
+        };
+        let cached = site_cell.get();
+        let expected = self.fast_frame_scope(position.frame) | PropSite::PROP_WRITABLE;
+        if cached.class != SiteRecord::address(&object.class)
+            || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE)) != expected
+            || (cached.scope_flags & (PropSite::PROP_UNTYPED | PropSite::PROP_ALLOWS_INT)) == 0
+            || (self.classes.has_lazy_objects && object.lazy().is_some())
+        {
+            return self.fill_and_inc_dec_prop::<GUARDED>(position, mode, dst, path);
+        }
+        let delta = if matches!(mode, IncDec::PreIncrement | IncDec::PostIncrement) {
+            1
+        } else {
+            -1
+        };
+        let post = matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement);
+        if let Some(result) = object.inc_dec_slot_int_fast(cached.slot as usize, delta, post) {
+            if let Some(slot) = self.registers.slot_mut_at(base + dst.index()) {
+                match slot {
+                    Some(Value::Int(target)) => {
+                        *target = result;
+                        return Step::Done(position.ip);
+                    }
+                    slot @ None => {
+                        *slot = Some(Value::Int(result));
+                        return Step::Done(position.ip);
+                    }
+                    slot if !GUARDED => {
+                        *slot = Some(Value::Int(result));
+                        return Step::Done(position.ip);
+                    }
+                    _ => {}
+                }
+            }
+            let slots = self.registers.tail_mut(base);
+            if store_integer::<GUARDED, _>(slots, dst, result) != ScalarStep::Fallback {
+                return Step::Done(position.ip);
+            }
+        }
+        self.fill_and_inc_dec_prop::<GUARDED>(position, mode, dst, path)
+    }
+
+    /// Populate `prop_sites[path]` on an `AssignProp` miss and execute via `assign_property`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn fill_and_assign_prop<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        path: PathId,
+        src: Reg,
+    ) -> Step {
+        self.try_fill_prop_site(position, path);
+        self.assign_property::<GUARDED>(position, path, (src, None))
+    }
+
+    /// Populate `prop_sites[path]` on an `IncDecProp` miss and execute via `increment_property`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn fill_and_inc_dec_prop<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        mode: IncDec,
+        destination: Reg,
+        path: PathId,
+    ) -> Step {
+        self.try_fill_prop_site(position, path);
+        self.increment_property::<GUARDED>(position, (mode, destination), path)
+    }
+
+    /// Cold resolver for single-property sites: looks up the property once in
+    /// the class's flat [`PropertyTable`] and caches its 16-byte [`PropSite`].
+    fn try_fill_prop_site(&self, position: Position, path: PathId) {
+        let (body, cache, facts) = self.code.function_parts(position.frame.function);
+        let prop_sites = cache.prop_sites_slice(facts, body.paths.len());
+        let Some(cell) = prop_sites.get(path.index()) else {
+            return;
+        };
+        let Some(path_body) = body.paths.get(path.index()) else {
+            return;
+        };
+        let [PathStep::Property(name)] = path_body.steps.as_slice() else {
+            return;
+        };
+        let Some(object) = self.property_object(position, path_body.base) else {
+            return;
+        };
+        let scope = self.caller_scope_index(position);
+        let scope_bits = PropSite::scope_bits(scope);
+        // If `ClassIndex` ever exceeded 24 bits (16M classes), skip caching.
+        if scope.is_some() && scope_bits == PropSite::NO_SCOPE {
+            return;
+        }
+        let Some((table, packed)) = self.resolve_prop(position, object, *name, scope) else {
+            return;
+        };
+        let mut flags = scope_bits;
+        if packed.is_plain_readable() {
+            flags |= PropSite::PROP_READABLE;
+        }
+        if table.quiet_null_when_missing() {
+            flags |= PropSite::PROP_QUIET_NULL;
+        }
+        if packed.is_plain_writable() {
+            flags |= PropSite::PROP_WRITABLE;
+        }
+        if packed.is_untyped() {
+            flags |= PropSite::PROP_UNTYPED;
+        }
+        if table.fills_missing_directly() {
+            flags |= PropSite::PROP_FILLS_MISSING;
+        }
+        if packed.allows_int() {
+            flags |= PropSite::PROP_ALLOWS_INT;
+        }
+        if packed.has_class_type() {
+            flags |= PropSite::PROP_HAS_CLASS_TYPE;
+        }
+        if packed.is_direct_assignable()
+            && (!packed.has_set_visibility() || packed.set_visible_to(scope, self.classes))
+        {
+            flags |= PropSite::PROP_DIRECT_ASSIGN;
+        }
+        cell.set(PropSite {
+            class: SiteRecord::address(&object.class),
+            scope_flags: flags,
+            slot: packed.slot() as u16,
+            type_mask: packed.type_mask(),
+        });
     }
 
     /// `Fetch` in read mode of a property or chained property/index path.
