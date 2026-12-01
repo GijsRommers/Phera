@@ -97,7 +97,7 @@ fn append(
             ("time", time.into()),
             ("offset", Value::Int(i64::from(offset.seconds))),
             ("isdst", Value::Bool(offset.daylight)),
-            ("abbr", offset.abbreviation.into()),
+            ("abbr", offset.abbreviation.into_owned().into()),
         ])
         .into(),
     )?;

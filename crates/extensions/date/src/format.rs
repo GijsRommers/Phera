@@ -1,6 +1,7 @@
 //! PHP format letters are byte-oriented: `date('Y\\Y', 0)` returns `1970Y`.
 //! Unknown bytes pass through unchanged, including invalid UTF-8 and NUL.
 
+use std::borrow::Cow;
 use std::io::Write;
 
 use crate::calendar::{Civil, leap, month_days};
@@ -33,7 +34,7 @@ pub const MONTHS: [&str; 12] = [
 pub struct DateFormat {
     pub civil: Civil,
     pub offset: Offset,
-    pub zone: String,
+    pub zone: Cow<'static, str>,
     pub timestamp: i64,
     pub microsecond: u32,
     pub gmt: bool,
@@ -70,15 +71,15 @@ impl DateFormat {
 
     fn write_letter(&self, output: &mut Vec<u8>, letter: u8) -> bool {
         let c = self.civil;
-        let month = MONTHS[(c.month - 1) as usize];
-        let day = DAYS[c.weekday() as usize];
+        let month = || MONTHS[(c.month - 1) as usize];
+        let day = || DAYS[c.weekday() as usize];
         let twelve_hour = if c.hour % 12 == 0 { 12 } else { c.hour % 12 };
         let sign = if c.year < 0 { "-" } else { "" };
         match letter {
             b'd' => two_digits(output, c.day),
             b'j' => append(output, format_args!("{}", c.day)),
-            b'D' => output.extend_from_slice(&day.as_bytes()[..3]),
-            b'l' => output.extend_from_slice(day.as_bytes()),
+            b'D' => output.extend_from_slice(&day().as_bytes()[..3]),
+            b'l' => output.extend_from_slice(day().as_bytes()),
             b'S' => output.extend_from_slice(match c.day {
                 1 | 21 | 31 => b"st",
                 2 | 22 => b"nd",
@@ -90,14 +91,15 @@ impl DateFormat {
             b'z' => append(output, format_args!("{}", c.yearday())),
             b'W' => append(output, format_args!("{:02}", c.iso_week().1)),
             b'o' => append(output, format_args!("{}", c.iso_week().0)),
-            b'F' => output.extend_from_slice(month.as_bytes()),
-            b'M' => output.extend_from_slice(&month.as_bytes()[..3]),
+            b'F' => output.extend_from_slice(month().as_bytes()),
+            b'M' => output.extend_from_slice(&month().as_bytes()[..3]),
             b'm' => two_digits(output, c.month),
             b'n' => append(output, format_args!("{}", c.month)),
             b't' => append(output, format_args!("{}", month_days(c.year, c.month))),
             // timelib explicitly narrows the year to a C int for this letter.
             b'L' => output.push(b'0' + u8::from(leap(i64::from(c.year as i32)))),
             b'y' => append(output, format_args!("{:02}", c.year % 100)),
+            b'Y' if (0..10_000).contains(&c.year) => digits(output, c.year as u32, 4),
             b'Y' => append(output, format_args!("{sign}{:04}", c.year.unsigned_abs())),
             b'X' | b'x' => {
                 let sign = if c.year < 0 {
@@ -118,15 +120,16 @@ impl DateFormat {
             b'H' => two_digits(output, c.hour),
             b'i' => two_digits(output, c.minute),
             b's' => two_digits(output, c.second),
+            b'u' if self.microsecond < 1_000_000 => digits(output, self.microsecond, 6),
             b'u' => append(output, format_args!("{:06}", self.microsecond)),
+            b'v' if self.microsecond < 1_000_000 => digits(output, self.microsecond / 1000, 3),
             b'v' => append(output, format_args!("{:03}", self.microsecond / 1000)),
             b'e' => output.extend_from_slice(self.zone.as_bytes()),
             b'I' => output.push(b'0' + u8::from(self.offset.daylight)),
             b'O' => self.write_offset(output, b""),
             b'P' => self.write_offset(output, b":"),
             b'p' => {
-                if self.gmt || matches!(self.offset.abbreviation.as_str(), "UTC" | "Z" | "GMT+0000")
-                {
+                if self.gmt || matches!(&*self.offset.abbreviation, "UTC" | "Z" | "GMT+0000") {
                     output.push(b'Z');
                 } else {
                     self.write_offset(output, b":");
@@ -149,9 +152,9 @@ impl DateFormat {
                     output,
                     format_args!(
                         "{}, {:02} {} {:04} {:02}:{:02}:{:02} ",
-                        &day[..3],
+                        &day()[..3],
                         c.day,
-                        &month[..3],
+                        &month()[..3],
                         c.year,
                         c.hour,
                         c.minute,
@@ -169,9 +172,9 @@ impl DateFormat {
     fn write_offset(&self, output: &mut Vec<u8>, separator: &[u8]) {
         let offset = self.offset.seconds;
         output.push(if offset < 0 { b'-' } else { b'+' });
-        append(output, format_args!("{:02}", (offset / 3600).abs()));
+        two_digits(output, i64::from((offset / 3600).abs()));
         output.extend_from_slice(separator);
-        append(output, format_args!("{:02}", (offset % 3600 / 60).abs()));
+        two_digits(output, i64::from((offset % 3600 / 60).abs()));
     }
 
     pub fn beats(&self) -> i64 {
@@ -189,5 +192,15 @@ fn two_digits(output: &mut Vec<u8>, number: i64) {
         output.extend_from_slice(&[b'0' + number / 10, b'0' + number % 10]);
     } else {
         append(output, format_args!("{number:02}"));
+    }
+}
+
+/// `number`, which has at most `width` digits, padded with zeros to `width`.
+fn digits(output: &mut Vec<u8>, mut number: u32, width: usize) {
+    let start = output.len();
+    output.resize(start + width, b'0');
+    for slot in output[start..].iter_mut().rev() {
+        *slot = b'0' + (number % 10) as u8;
+        number /= 10;
     }
 }

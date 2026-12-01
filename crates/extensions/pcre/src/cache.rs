@@ -8,20 +8,49 @@
 use crate::compile::{self, Compiled};
 use crate::errors::{self, Error};
 use crate::settings::{self, Settings};
+use foldhash::fast::RandomState;
+use hashbrown::HashTable;
 use phera_extension_api::Context;
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::rc::Rc;
 
 const CAPACITY: usize = 4096;
+
+/// One compiled pattern, filed under the hash of its settings and bytes.
+/// The pattern bytes are stored once, here.
+struct Entry {
+    hash: u64,
+    settings: Settings,
+    pattern: Box<[u8]>,
+    compiled: Rc<Compiled>,
+    /// When it was added: the oldest go first when the cache is full.
+    added: u64,
+}
+
+/// A single flat table, so that a hit costs one fast hash of the pattern
+/// and one comparison of its bytes, and allocates nothing.
 #[derive(Default)]
 struct Cache {
-    patterns: HashMap<Settings, HashMap<Vec<u8>, Rc<Compiled>>>,
-    insertion_order: VecDeque<(Vec<u8>, Settings)>,
+    entries: HashTable<Entry>,
+    added: u64,
+    /// Seeded per worker, so that patterns built from request input cannot
+    /// be chosen to collide.
+    hasher: RandomState,
 }
 
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+}
+
+impl Cache {
+    /// The hash a pattern is filed under.
+    fn hash(&self, pattern: &[u8], settings: Settings) -> u64 {
+        let mut hasher = self.hasher.build_hasher();
+        settings.hash(&mut hasher);
+        pattern.hash(&mut hasher);
+        hasher.finish()
+    }
 }
 
 /// The compiled pattern, or `None` after PHP's warning for a pattern that
@@ -43,40 +72,37 @@ pub(crate) fn get(
 
 /// The compiled pattern, or the text of the warning.
 pub(crate) fn lookup(pattern: &[u8], settings: Settings) -> Result<Rc<Compiled>, String> {
-    let cached = CACHE.with(|cache| {
-        cache
-            .borrow()
-            .patterns
-            .get(&settings)?
-            .get(pattern)
-            .cloned()
+    let (hash, cached) = CACHE.with(|cache| {
+        let cache = cache.borrow();
+        let hash = cache.hash(pattern, settings);
+        let found = cache.entries.find(hash, |entry| {
+            entry.hash == hash && entry.settings == settings && *entry.pattern == *pattern
+        });
+        (hash, found.map(|entry| entry.compiled.clone()))
     });
     if let Some(compiled) = cached {
         return Ok(compiled);
     }
     let compiled = Rc::new(compile::compile(pattern, settings)?);
     CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.insertion_order.len() == CAPACITY {
-            for _ in 0..CAPACITY / 8 {
-                if let Some((key, settings)) = cache.insertion_order.pop_front()
-                    && let Some(patterns) = cache.patterns.get_mut(&settings)
-                {
-                    patterns.remove(&key);
-                    if patterns.is_empty() {
-                        cache.patterns.remove(&settings);
-                    }
-                }
-            }
+        let cache = &mut *cache.borrow_mut();
+        if cache.entries.len() >= CAPACITY {
+            // As PHP does: drop the oldest eighth.
+            let oldest_kept = cache.added - (CAPACITY - CAPACITY / 8) as u64;
+            cache.entries.retain(|entry| entry.added >= oldest_kept);
         }
-        cache
-            .insertion_order
-            .push_back((pattern.to_vec(), settings));
-        cache
-            .patterns
-            .entry(settings)
-            .or_default()
-            .insert(pattern.to_vec(), compiled.clone());
+        cache.entries.insert_unique(
+            hash,
+            Entry {
+                hash,
+                settings,
+                pattern: pattern.into(),
+                compiled: compiled.clone(),
+                added: cache.added,
+            },
+            |entry| entry.hash,
+        );
+        cache.added += 1;
     });
     Ok(compiled)
 }
@@ -96,7 +122,7 @@ mod tests {
         for index in 0..CAPACITY {
             lookup(format!("/entry{index}/").as_bytes(), Settings::default()).unwrap();
         }
-        CACHE.with(|cache| assert!(cache.borrow().insertion_order.len() <= CAPACITY));
+        CACHE.with(|cache| assert!(cache.borrow().entries.len() <= CAPACITY));
         assert!(plain.regex.is_match(b"a").unwrap());
     }
 }

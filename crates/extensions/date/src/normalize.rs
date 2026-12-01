@@ -50,11 +50,19 @@ pub fn timestamp(date: Civil) -> i64 {
 }
 
 fn carry(value: &mut i64, larger: &mut i64, base: i64) {
+    // A component already in range carries nothing: skip the divisions.
+    if (0..base).contains(value) {
+        return;
+    }
     *larger = larger.wrapping_add(value.div_euclid(base));
     *value = value.rem_euclid(base);
 }
 
 fn normalize_month(date: &mut Civil) {
+    // The usual case; the wide division below costs a library call.
+    if (1..=12).contains(&date.month) {
+        return;
+    }
     let month = i128::from(date.month) - 1;
     date.year = date.year.wrapping_add(month.div_euclid(12) as i64);
     date.month = (month.rem_euclid(12) + 1) as i64;
