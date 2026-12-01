@@ -145,3 +145,54 @@ echo $caller_only, ':', $shared, ':', $alias, ':', $child_result, "\n";
         "42:150:150:1275\n"
     );
 }
+
+#[test]
+fn late_static_binding_does_not_leak_called_class_across_frames() {
+    let out = run_file(
+        r#"<?php
+class Arr {
+    public static function exists($a, $k) { return true; }
+    public static function forget(&$array, $keys) {
+        foreach ((array) $keys as $key) {
+            if (static::exists($array, $key)) {
+                unset($array[$key]);
+                continue;
+            }
+        }
+    }
+    public static function except($array, $keys) {
+        static::forget($array, $keys);
+        return $array;
+    }
+}
+class Coll {
+    public function __construct(public array $items) {}
+    public static function range(int $a, int $b): static {
+        return new static([$a, $b]);
+    }
+}
+class Model {
+    public static $wrong = 0;
+    protected static $cache;
+    public static function __callStatic($n, $a) { static::$wrong++; return false; }
+    protected static function cache() { return static::$cache ??= new WeakMap(); }
+    protected static function stack($o): array { return static::cache()->offsetExists($o) ? [] : []; }
+    protected static function tagged(int $x): string { return static::class . ':' . $x; }
+    public function run() {
+        $a = Arr::except(static::stack($this), 'h');
+        $t = static::tagged(1);
+        $c = Coll::range(1, 2);
+        return [$a, $t, get_class($c)];
+    }
+}
+class Chirp extends Model {}
+$c = new Chirp();
+$last = null;
+for ($i = 0; $i < 100; $i++) {
+    $last = $c->run();
+}
+echo Model::$wrong, ':', $last[1], ':', $last[2], "\n";
+"#,
+    );
+    assert_eq!(out, "0:Chirp:1:Coll\n");
+}

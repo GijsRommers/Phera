@@ -1822,6 +1822,7 @@ impl Machine<'_> {
             self.stack.push(frame);
             if !has_this && called.is_some() && called != facts.class {
                 self.stack.current_extras_mut().called = called;
+                frame.mark_extras();
             }
             if self.spend_work() {
                 return Step::Yield;

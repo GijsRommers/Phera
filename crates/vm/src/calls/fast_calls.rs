@@ -254,7 +254,7 @@ impl Machine<'_> {
             {
                 return self.leave_in_order(frame, caller, (source, destination), value);
             }
-            self.stack.pop_no_extras();
+            self.stack.pop_for_return();
             if source == Some(Reg(0)) {
                 self.registers.truncate_after_take_zero(start, frame.base());
             } else {
@@ -352,15 +352,10 @@ impl Machine<'_> {
         {
             return self.leave_in_order(frame, caller, (source, destination), value);
         }
-        if !frame.has_extras() {
-            self.stack.pop_no_extras();
-            if kind != CallKind::Constructor && source == Some(Reg(0)) {
-                self.registers.truncate_after_take_zero(start, frame.base());
-            } else {
-                self.registers.truncate(start);
-            }
+        self.stack.pop_for_return();
+        if !frame.has_extras() && kind != CallKind::Constructor && source == Some(Reg(0)) {
+            self.registers.truncate_after_take_zero(start, frame.base());
         } else {
-            self.stack.pop_for_return();
             self.registers.truncate(start);
         }
         self.registers
@@ -810,6 +805,7 @@ impl Machine<'_> {
         self.stack.push(frame);
         if call.called.is_some() {
             self.stack.current_extras_mut().called = call.called;
+            frame.mark_extras();
         }
         if self.spend_work() {
             return Step::Yield;
