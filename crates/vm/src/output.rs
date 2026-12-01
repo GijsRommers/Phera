@@ -52,7 +52,16 @@ impl Vm {
     }
 }
 
-impl Vm {
+/// The output state that decides whether `echo` in the Tier-2 loop may
+/// collect its output, read by the interpreter loop when it enters Tier 2
+/// (not on every batch: most batches never enter it).
+#[derive(Clone, Copy)]
+pub(crate) struct EchoGate<'a> {
+    pub(crate) reporter: &'a crate::diagnostic_reporter::DiagnosticReporter,
+    pub(crate) output: &'a Output,
+}
+
+impl EchoGate<'_> {
     /// Whether `echo` in the Tier-2 loop may collect its output and leave
     /// it to [`Vm::write_fast_echo`] when the loop hands back: true when
     /// writing the bytes later, in one piece, is the same as writing each
@@ -61,18 +70,19 @@ impl Vm {
     /// for output that has started and is not flushed on every write. No
     /// operator diagnostic may be waiting to be written first, and no
     /// debugger may be capturing the output.
-    pub(crate) fn fast_echo_allowed(&self) -> bool {
-        if self.diagnostic_reporter.has_pending() || self.output_writer.debugger.is_some() {
+    pub(crate) fn allows(self) -> bool {
+        let output = self.output;
+        if self.reporter.has_pending() || output.debugger.is_some() {
             return false;
         }
-        if self.output_writer.buffers.len() > 0 {
-            return self.output_writer.buffers.writes_plainly();
+        if output.buffers.len() > 0 {
+            return output.buffers.writes_plainly();
         }
-        self.output_writer.origin.is_some()
-            && !self.output_writer.implicit_flush
-            && !self.output_writer.flushes_writes()
+        output.origin.is_some() && !output.implicit_flush && !output.flushes_writes()
     }
+}
 
+impl Vm {
     /// Writes what `echo` collected in the Tier-2 loop.
     #[cold]
     #[inline(never)]

@@ -59,7 +59,7 @@ pub(crate) struct FastScratch {
     pub(crate) echo: Vec<u8>,
     /// Whether `echo` may collect output in this run: the VM sets it when
     /// a later write of the same bytes is the same as writing them now (see
-    /// `Vm::fast_echo_allowed`).
+    /// `EchoGate::allows`).
     pub(crate) echo_open: bool,
 }
 
@@ -107,6 +107,19 @@ impl FastStack {
         let needed = base + 256;
         if self.tags.len() < needed {
             self.grow_regs(needed);
+        }
+    }
+
+    /// Marks the `regs` registers of a callee's window at `base` empty,
+    /// before its arguments are written. A small window is cleared with one
+    /// 8-byte store instead of a `memset` call: the tags above the callee's
+    /// registers belong to no frame yet. `ensure_window(base)` must hold.
+    #[inline(always)]
+    pub(crate) fn clear_window(&mut self, base: usize, regs: usize) {
+        if regs <= 8 {
+            self.tags[base..base + 8].fill(TAG_UNINIT);
+        } else {
+            self.tags[base..base + regs].fill(TAG_UNINIT);
         }
     }
 

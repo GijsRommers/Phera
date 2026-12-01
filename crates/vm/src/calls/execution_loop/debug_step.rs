@@ -28,9 +28,6 @@ impl Vm {
         work: &mut usize,
     ) -> Result<Option<BatchExit>, NativeError> {
         let constant_epoch = self.constants.epoch();
-        if let Some(fast_stack) = self.fast_stack.as_deref_mut() {
-            fast_stack.scratch.echo_open = false;
-        }
         let mut machine = Machine {
             code: &self.code,
             classes: &mut self.classes,
@@ -49,12 +46,9 @@ impl Vm {
             constant_epoch,
             property_references: &self.property_references,
             finally_stack: &mut self.finally_stack,
-            prop_cache_fn: crate::code_table::FunctionIndex(u32::MAX),
-            prop_cache_sites: &[],
-            method_cache_fn: crate::code_table::FunctionIndex(u32::MAX),
-            method_cache_sites: &[],
-            method_cache_args: &[],
-            method_cache_records: &[],
+            echo: None,
+            prop_sites: None,
+            method_sites: None,
         };
         let progress = machine.debug_step(instruction)?;
         *work = machine.work;

@@ -127,13 +127,7 @@ impl Machine<'_> {
         destination: Reg,
         work: &mut usize,
     ) -> Step {
-        if self.method_cache_fn != position.frame.function {
-            let (body, cache, facts) = self.code.function_parts(position.frame.function);
-            self.method_cache_records = cache.site_records_slice(facts, body.method_sites.len());
-            self.method_cache_sites = &body.method_sites;
-            self.method_cache_args = &body.site_arguments;
-            self.method_cache_fn = position.frame.function;
-        }
+        let tables = self.method_sites_of(position.frame.function);
         let scope_index = match position.frame.kind() {
             CallKind::Function => None,
             CallKind::Method | CallKind::Constructor => {
@@ -141,9 +135,8 @@ impl Machine<'_> {
             }
             CallKind::Closure => self.running_scope().map(|scope| scope.index),
         };
-        let method_sites = self.method_cache_sites;
-        let site_arguments = self.method_cache_args;
-        let site_records = self.method_cache_records;
+        let (method_sites, site_arguments, site_records) =
+            (tables.sites, tables.arguments, tables.records);
         let Some(site) = method_sites.get(site_id.index()) else {
             return Step::Slow;
         };
