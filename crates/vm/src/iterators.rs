@@ -22,6 +22,16 @@ impl Iterators {
         self.slots.iter().all(Option::is_none)
     }
 
+    /// Whether every active `foreach` walks an array, so that ending them
+    /// only drops array handles and cursors (no object traversal, no
+    /// property hooks).
+    pub(crate) fn only_arrays(&self) -> bool {
+        self.slots
+            .iter()
+            .flatten()
+            .all(|state| state.traversal.is_none() && state.property_hooks.is_none())
+    }
+
     /// Return releases every iterator owner without freeing its backing storage.
     pub(crate) fn clear(&mut self) {
         self.slots.fill_with(|| None);

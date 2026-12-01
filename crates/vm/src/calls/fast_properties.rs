@@ -824,9 +824,14 @@ impl Machine<'_> {
         let Some(path_body) = body.paths.get(path.index()) else {
             return;
         };
-        let [PathStep::Property(name)] = path_body.steps.as_slice() else {
+        // A single property, or a property whose elements the path reads
+        // (`$this->items[$key]`): the site describes the property either way.
+        let [PathStep::Property(name), rest @ ..] = path_body.steps.as_slice() else {
             return;
         };
+        if !rest.iter().all(|step| matches!(step, PathStep::Index(_))) {
+            return;
+        }
         let Some(object) = self.property_object(position, path_body.base) else {
             return;
         };
@@ -872,6 +877,88 @@ impl Machine<'_> {
             slot: packed.slot() as u16,
             type_mask: packed.type_mask(),
         });
+    }
+
+    /// `Fetch` of an element of a declared array property, in any mode:
+    /// `isset($this->bindings[$id])`, `$this->items[$group][$key] ?? $default`,
+    /// `return $this->instances[$id]`. The property comes from the path's
+    /// [`PropSite`] (class address, scope and slot, checked like `FetchProp`),
+    /// the elements are looked up in place and only the element found is
+    /// cloned. Anything else (another path shape, a miss of the site, a
+    /// reference, a missing key outside a quiet mode) goes to `further_step`.
+    #[inline(never)]
+    pub(super) fn fetch_path<const GUARDED: bool>(
+        &mut self,
+        instruction: phera_bytecode::Instruction,
+        position: Position,
+        (destination, path, mode): (Reg, PathId, FetchMode),
+    ) -> Step {
+        if mode != FetchMode::Destructure
+            && let Some(value) =
+                self.read_property_elements(position, path, mode != FetchMode::Read)
+        {
+            let slots = self.registers.tail_mut(position.frame.base());
+            return match store::<GUARDED, _>(slots, destination, value) {
+                ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
+                ScalarStep::Fallback => Step::Slow,
+            };
+        }
+        self.further_step::<GUARDED>(instruction, position)
+    }
+
+    /// The element that a `[Property, Index, ..]` path names, through the
+    /// path's property site; `None` when the fast read does not apply.
+    #[inline(always)]
+    fn read_property_elements(
+        &mut self,
+        position: Position,
+        path: PathId,
+        quiet: bool,
+    ) -> Option<Value> {
+        let function = position.frame.function;
+        let path_body = self.code.function(function).paths.get(path.index())?;
+        let [PathStep::Property(_), indices @ ..] = path_body.steps.as_slice() else {
+            return None;
+        };
+        if indices.is_empty() || indices.len() >= MAX_CHAIN_STEPS {
+            return None;
+        }
+        let site_cell = self.prop_sites_of(function).get(path.index())?;
+        let object = self.property_object(position, path_body.base)?;
+        let address = SiteRecord::address(&object.class);
+        let expected = self.fast_frame_scope(position.frame) | PropSite::PROP_READABLE;
+        let mut cached = site_cell.get();
+        if cached.class != address
+            || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_READABLE)) != expected
+        {
+            // A site already filled for this class and scope that is not
+            // readable directly (a hook, a native property) stays slow.
+            if cached.class == address
+                && (cached.scope_flags & PropSite::SCOPE_MASK) == (expected & PropSite::SCOPE_MASK)
+            {
+                return None;
+            }
+            self.try_fill_prop_site(position, path);
+            cached = site_cell.get();
+            if cached.class != address
+                || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_READABLE))
+                    != expected
+            {
+                return None;
+            }
+        }
+        if self.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        let quiet_null = quiet && (cached.scope_flags & PropSite::PROP_QUIET_NULL) != 0;
+        object
+            .with_properties(
+                |properties| match properties.slot_entry(cached.slot as usize)? {
+                    Some(root) => self.walk_array_indices(position, root, indices, quiet),
+                    None => quiet_null.then_some(Value::Null),
+                },
+            )
+            .flatten()
     }
 
     /// `Fetch` in read mode of a property or chained property/index path.

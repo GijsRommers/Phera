@@ -1769,10 +1769,13 @@ pub(crate) fn run_fast(
     let mut cur_f64 = &cur_fn.f64_consts[..];
     let mut cur_local_count = cur_fn.local_count;
     let mut cur_reg_count = cur_fn.reg_count;
+    // Per-function OOP metadata, cached by function number: a call or a
+    // return loads the running function's entry from here, so frames keep
+    // no copy of their own.
     let mut cur_oop = FrameOop::for_function(code, cur_fn_idx);
-    let mut oop_stack: [FrameOop<'_>; 16] = [cur_oop; 16];
-    let mut oop_cache: [(FunctionIndex, FrameOop<'_>); 4] = [(FunctionIndex(u32::MAX), cur_oop); 4];
-    oop_cache[cur_fn_idx.0 as usize & 3] = (cur_fn_idx, cur_oop);
+    let mut oop_fns = [FunctionIndex(u32::MAX); OOP_SLOTS];
+    let mut oop_cache: [FrameOop<'_>; OOP_SLOTS] = [cur_oop; OOP_SLOTS];
+    oop_fns[cur_fn_idx.0 as usize & (OOP_SLOTS - 1)] = cur_fn_idx;
     let mut cur_kind = entry_frame.kind();
     let mut cur_is_constructor = false;
     let mut cur_this_borrowed = false;
@@ -1794,31 +1797,22 @@ pub(crate) fn run_fast(
     let max_fast_frames = frame_limit.saturating_sub(entry_depth);
     let mut yield_now = false;
     let mut structural_deopt = false;
+    // A callee (not the entry frame) reached an instruction Tier 2 does not
+    // lower: it would leave Tier 2 at the same place on every call.
+    let mut callee_unsupported = false;
     let mut compile_callee: Option<FunctionIndex> = None;
 
-    // Switches the loop to the code of `callee`, the function a call at
-    // frame depth `depth` entered, saving the caller's OOP tables for the
-    // return (the stack keeps the first 16 frames' tables).
+    // Switches the loop to the code of `callee`, loading its OOP tables
+    // through the direct-mapped `oop_cache`.
     macro_rules! switch_function {
-        ($depth:expr, $callee_idx:expr, $callee:expr) => {{
-            let depth = $depth;
-            if depth < 16 {
-                oop_stack[depth] = cur_oop;
-            }
+        ($callee_idx:expr, $callee:expr) => {{
             cur_fn_idx = $callee_idx;
             cur_fn = $callee;
             cur_ops = &cur_fn.ops[..];
             cur_f64 = &cur_fn.f64_consts[..];
             cur_local_count = cur_fn.local_count;
             cur_reg_count = cur_fn.reg_count;
-            let slot = &mut oop_cache[cur_fn_idx.0 as usize & 3];
-            cur_oop = if slot.0 == cur_fn_idx {
-                slot.1
-            } else {
-                let loaded = FrameOop::for_function(code, cur_fn_idx);
-                *slot = (cur_fn_idx, loaded);
-                loaded
-            };
+            cur_oop = oop_load(code, &mut oop_fns, &mut oop_cache, cur_fn_idx);
         }};
     }
 
@@ -4203,7 +4197,6 @@ pub(crate) fn run_fast(
                                     (TAG_UNINIT, 0)
                                 };
                                 let new_base = base + cur_reg_count as usize;
-                                let depth = fast_stack.frames.len();
                                 fast_stack.frames.push(FastFrame {
                                     function: cur_fn_idx,
                                     base: base as u32,
@@ -4233,7 +4226,7 @@ pub(crate) fn run_fast(
                                         .fill(TAG_UNINIT);
                                 }
                                 if callee_idx != cur_fn_idx {
-                                    switch_function!(depth, callee_idx, callee.as_ref());
+                                    switch_function!(callee_idx, callee.as_ref());
                                 }
                                 enter_frame!(
                                     'frame_loop,
@@ -4275,7 +4268,7 @@ pub(crate) fn run_fast(
                             callee_has_heap,
                         } => {
                             if callee_idx != cur_fn_idx {
-                                switch_function!(fast_stack.frames.len() - 1, callee_idx, callee);
+                                switch_function!(callee_idx, callee);
                             }
                             enter_frame!(
                                 'frame_loop,
@@ -4384,12 +4377,7 @@ pub(crate) fn run_fast(
                             cur_f64 = &cur_fn.f64_consts[..];
                             cur_local_count = cur_fn.local_count;
                             cur_reg_count = cur_fn.reg_count;
-                            let depth = fast_stack.frames.len();
-                            cur_oop = if depth < 16 {
-                                oop_stack[depth]
-                            } else {
-                                FrameOop::for_function(code, cur_fn_idx)
-                            };
+                            cur_oop = oop_load(code, &mut oop_fns, &mut oop_cache, cur_fn_idx);
                         }
                         cur_has_heap = caller_has_heap;
                         cur_this_slot = caller_fast.this_slot;
@@ -5127,7 +5115,7 @@ pub(crate) fn run_fast(
                             let count = site.arguments as usize;
                             let untyped = (flags & SiteOutcome::PLAIN_UNTYPED) != 0;
                             // Inline 0-arg and 1-arg (untyped or scalar-typed) plain method entry
-                            // with borrowed `$this` and 4-entry `oop_cache`!
+                            // with borrowed `$this` and the per-function `oop_cache`.
                             if count <= 1
                                 && count >= required as usize
                                 && (flags & SiteOutcome::PLAIN_VALUES_ONLY) != 0
@@ -5205,7 +5193,6 @@ pub(crate) fn run_fast(
                                         (recv_heap_idx, true)
                                     };
                                     let new_base = base + cur_reg_count as usize;
-                                    let depth = fast_stack.frames.len();
                                     fast_stack.frames.push(FastFrame {
                                         function: cur_fn_idx,
                                         base: base as u32,
@@ -5231,7 +5218,7 @@ pub(crate) fn run_fast(
                                             .fill(TAG_UNINIT);
                                     }
                                     if callee_idx != cur_fn_idx {
-                                        switch_function!(depth, callee_idx, callee.as_ref());
+                                        switch_function!(callee_idx, callee.as_ref());
                                     }
                                     enter_frame!(
                                         'frame_loop,
@@ -5277,11 +5264,7 @@ pub(crate) fn run_fast(
                                     callee_is_constructor,
                                 } => {
                                     if callee_idx != cur_fn_idx {
-                                        switch_function!(
-                                            fast_stack.frames.len() - 1,
-                                            callee_idx,
-                                            callee
-                                        );
+                                        switch_function!(callee_idx, callee);
                                     }
                                     enter_frame!(
                                         'frame_loop,
@@ -5373,7 +5356,7 @@ pub(crate) fn run_fast(
                             callee_is_constructor,
                         } => {
                             if callee_idx != cur_fn_idx {
-                                switch_function!(fast_stack.frames.len() - 1, callee_idx, callee);
+                                switch_function!(callee_idx, callee);
                             }
                             enter_frame!(
                                 'frame_loop,
@@ -5488,7 +5471,7 @@ pub(crate) fn run_fast(
                             callee_is_constructor,
                         } => {
                             if callee_idx != cur_fn_idx {
-                                switch_function!(fast_stack.frames.len() - 1, callee_idx, callee);
+                                switch_function!(callee_idx, callee);
                             }
                             enter_frame!(
                                 'frame_loop,
@@ -5637,7 +5620,7 @@ pub(crate) fn run_fast(
                             callee_is_constructor,
                         } => {
                             if callee_idx != cur_fn_idx {
-                                switch_function!(fast_stack.frames.len() - 1, callee_idx, callee);
+                                switch_function!(callee_idx, callee);
                             }
                             enter_frame!(
                                 'frame_loop,
@@ -5663,25 +5646,27 @@ pub(crate) fn run_fast(
                 // =============================================================
                 Op::Deopt => {
                     structural_deopt = true;
+                    callee_unsupported = !fast_stack.frames.is_empty();
                     break 'frame_loop;
                 }
             }
         }
     }
 
-    // Track runtime type-deopts (ignore yields and structural `Op::Deopt`).
-    // After 2 runtime type-deopts on the same function, disable Tier 2 for it
-    // so `SplFixedArray` / string-keyed-map / native-method scripts never thrash!
-    let disable_fn = if !yield_now
-        && !structural_deopt
-        && compile_callee.is_none()
-        && fast_stack.frames.is_empty()
-    {
-        let prev = cur_fn.type_deopts.fetch_add(1, Ordering::Relaxed);
-        (prev >= 1).then_some(cur_fn_idx)
-    } else {
-        None
-    };
+    // Track runtime type-deopts (ignore yields and the entry frame's
+    // structural `Op::Deopt`). After 2 deopts of the same function, disable
+    // Tier 2 for it so `SplFixedArray` / string-keyed-map / native-method
+    // scripts never thrash. A callee counts too: its caller's loop would
+    // otherwise enter Tier 2, leave it inside the callee and come back on
+    // every round. Once the callee is disabled, the call to it deopts in the
+    // caller, which the same rule then disables.
+    let disable_fn =
+        if !yield_now && (!structural_deopt || callee_unsupported) && compile_callee.is_none() {
+            let prev = cur_fn.type_deopts.fetch_add(1, Ordering::Relaxed);
+            (prev >= 1).then_some(cur_fn_idx)
+        } else {
+            None
+        };
 
     materialize_deopt(
         code,
@@ -5706,6 +5691,27 @@ pub(crate) fn run_fast(
         work,
         (work.saturating_sub(work_start) as u64).max(1),
     )
+}
+
+/// Entries of `run_fast`'s per-function [`FrameOop`] cache (a power of two).
+const OOP_SLOTS: usize = 4;
+
+/// `function`'s [`FrameOop`] from the cache, loading it when another
+/// function had its slot. Loading is cheap and gives the same entry every
+/// time, so an evicted caller simply loads again when it is returned to.
+#[inline(always)]
+fn oop_load<'a>(
+    code: &'a CodeTable,
+    functions: &mut [FunctionIndex; OOP_SLOTS],
+    cache: &mut [FrameOop<'a>; OOP_SLOTS],
+    function: FunctionIndex,
+) -> FrameOop<'a> {
+    let slot = function.0 as usize & (OOP_SLOTS - 1);
+    if functions[slot] != function {
+        cache[slot] = FrameOop::for_function(code, function);
+        functions[slot] = function;
+    }
+    cache[slot]
 }
 
 #[cold]

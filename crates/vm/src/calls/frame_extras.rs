@@ -84,6 +84,18 @@ impl FrameExtras {
             && !self.magic_guard
     }
 
+    /// As [`Self::plain_return_can_release`], but a `return` from inside
+    /// `foreach` loops over arrays is allowed too: the loops end by dropping
+    /// array handles, which runs no PHP code while no destructor is due.
+    pub(crate) fn plain_return_releases_arrays(&self) -> bool {
+        self.dynamic_count.is_none()
+            && self.dynamic.is_empty()
+            && self.iterators.only_arrays()
+            && self.arguments.is_default()
+            && self.variadic.is_none()
+            && !self.magic_guard
+    }
+
     /// Releases what the frame owned, keeping the storage for the next frame
     /// at this depth.
     pub(crate) fn clear(&mut self) {

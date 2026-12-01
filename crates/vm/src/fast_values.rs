@@ -71,7 +71,9 @@ pub(crate) fn value_step<const GUARDED: bool>(
             };
             let left = left.deref();
             let right = right.deref();
-            let result = crate::operators::fast_numeric_binary(op, &left, &right)
+            let result = string_comparison(op, &left, &right)
+                .map(Value::Bool)
+                .or_else(|| crate::operators::fast_numeric_binary(op, &left, &right))
                 .or_else(|| quiet_binary(op, &left, &right));
             drop(left);
             drop(right);
@@ -576,6 +578,47 @@ impl Diagnostics for Silent {
     }
 }
 
+/// `===`, `!==`, `==` and `!=` between two strings, when the answer is
+/// whether their bytes are equal: always for `===` and `!==`, and for `==`
+/// and `!=` when either string cannot be numeric (PHP compares two strings
+/// as numbers only when both are numeric, as in `"1e1" == "10"`). Two
+/// interned strings that are the same pointer are equal without a look at
+/// the bytes. `None` for any other operator, operand or numeric pair.
+#[inline(always)]
+fn string_comparison(op: BinaryOp, left: &Value, right: &Value) -> Option<bool> {
+    let (equal, loose) = match op {
+        BinaryOp::Identical => (true, false),
+        BinaryOp::NotIdentical => (false, false),
+        BinaryOp::Equal => (true, true),
+        BinaryOp::NotEqual => (false, true),
+        _ => return None,
+    };
+    let (left, right) = match (left, right) {
+        (Value::InternedStr(a), Value::InternedStr(b)) if std::ptr::eq(*a, *b) => {
+            return Some(equal);
+        }
+        (Value::InternedStr(a), Value::InternedStr(b)) => (a.as_bytes(), b.as_bytes()),
+        (Value::InternedStr(a), Value::String(b)) => (a.as_bytes(), b.as_bytes()),
+        (Value::String(a), Value::InternedStr(b)) => (a.as_bytes(), b.as_bytes()),
+        (Value::String(a), Value::String(b)) => (a.as_bytes(), b.as_bytes()),
+        _ => return None,
+    };
+    if loose && may_be_numeric(left) && may_be_numeric(right) {
+        return None;
+    }
+    Some((left == right) == equal)
+}
+
+/// Whether a string could be numeric: a numeric string starts with
+/// whitespace, a sign, a dot or a digit. An empty string is not numeric.
+#[inline(always)]
+fn may_be_numeric(bytes: &[u8]) -> bool {
+    matches!(
+        bytes.first(),
+        Some(b'0'..=b'9' | b'+' | b'-' | b'.' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c')
+    )
+}
+
 /// Run a comparison in the value tier and jump when its truthiness equals WHEN.
 #[inline(always)]
 fn branch_on_binary<const WHEN: bool>(
@@ -585,6 +628,12 @@ fn branch_on_binary<const WHEN: bool>(
     target: Target,
     ip: &mut usize,
 ) -> ScalarStep {
+    if let Some(holds) = string_comparison(op, left, right) {
+        if holds == WHEN {
+            *ip = target.index();
+        }
+        return ScalarStep::Complete;
+    }
     match crate::operators::fast_numeric_binary(op, left, right)
         .or_else(|| quiet_binary(op, left, right))
     {

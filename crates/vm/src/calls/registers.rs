@@ -161,7 +161,7 @@ impl Registers {
         if base < self.top {
             for slot in &mut self.slots[base..self.top] {
                 if slot.is_some() {
-                    *slot = None;
+                    crate::fast::write_slot(slot, None);
                 }
             }
             self.top = base;

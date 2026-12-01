@@ -885,6 +885,16 @@ impl<'a> Machine<'a> {
                 is_this,
             } => self.inc_dec_prop_fast::<GUARDED>(position, mode, dst, object, path, is_this),
             Instruction::GuardBuiltin { .. } => self.builtin_guard(position),
+            Instruction::FetchIndex {
+                dst,
+                base,
+                index,
+                mode,
+                ..
+            } => self.fetch_index::<GUARDED>(*instruction, position, (dst, base, index, mode)),
+            Instruction::Fetch { dst, path, mode } => {
+                self.fetch_path::<GUARDED>(*instruction, position, (dst, path, mode))
+            }
             Instruction::CallDirect {
                 function,
                 args,
@@ -977,8 +987,6 @@ impl<'a> Machine<'a> {
             | Instruction::ArrayKeyExists { .. }
             | Instruction::InLiteralArray { .. }
             | Instruction::CallNativeDirect { .. }
-            | Instruction::FetchIndex { .. }
-            | Instruction::Fetch { .. }
             | Instruction::AssignPath { .. }
             | Instruction::AssignPathFromLocal { .. }
             | Instruction::AssignOpPath { .. }
