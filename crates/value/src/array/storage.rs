@@ -186,7 +186,10 @@ impl Storage {
     /// every position is unchanged.
     pub fn as_map(&mut self, list_start: i32) -> &mut OrderedMap {
         if let Self::List(values) = self {
-            let mut entries = Vec::with_capacity(values.capacity());
+            // An array that gets its first string key while empty is most
+            // often being built key by key (`$row['id'] = ...`): room for a
+            // map that is still scanned saves the regrowths at 4 and 8.
+            let mut entries = Vec::with_capacity(values.capacity().max(SCAN_LIMIT));
             entries.extend(std::mem::take(values).into_iter().enumerate().map(
                 |(position, value)| Entry {
                     key: ArrayKey::Int(list_key(list_start, position)),
@@ -226,8 +229,14 @@ impl Storage {
 }
 
 impl OrderedMap {
+    #[inline]
     pub fn new(entries: Vec<Entry>) -> Self {
-        let index = Index::build(&entries);
+        // A small map, the usual kind, has no index: decided without a call.
+        let index = if entries.len() > SCAN_LIMIT {
+            Index::build(&entries)
+        } else {
+            None
+        };
         Self { entries, index }
     }
 

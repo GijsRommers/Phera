@@ -21,6 +21,7 @@ use pcre2_sys::{
     PCRE2_ERROR_QUANTIFIER_INVALID, PCRE2_ERROR_UNKNOWN_ESCAPE,
     PCRE2_ERROR_UNMATCHED_CLOSING_PARENTHESIS, PCRE2_ERROR_UNRECOGNIZED_AFTER_QUERY_P,
 };
+use phera_extension_api::ArrayKey;
 use std::cell::{Cell, OnceCell};
 
 /// `PCRE_JIT_STACK_MAX_SIZE` in php-src's php_pcre.c.
@@ -42,6 +43,9 @@ const REPORTED_ONE_BYTE_LATER: [u32; 9] = [
 
 pub(crate) struct Compiled {
     pub regex: Regex,
+    /// The `$matches` key of each named group, by group number, made once
+    /// here rather than for every match.
+    pub names: Box<[Option<ArrayKey>]>,
     pub marks: Option<Box<Marks>>,
     /// Whether the subject is UTF-8: `/u`, or `(*UTF)` in the pattern.
     pub utf: bool,
@@ -137,8 +141,17 @@ pub(crate) fn compile(bytes: &[u8], settings: Settings) -> Result<Compiled, Stri
             options.anchored,
         ))
     });
+    let names = regex
+        .capture_names()
+        .iter()
+        .map(|name| {
+            name.as_deref()
+                .map(|name| ArrayKey::interned(name.as_bytes()))
+        })
+        .collect();
     Ok(Compiled {
         regex,
+        names,
         marks,
         utf: options.utf || source.text[..startup].contains("(*UTF"),
         retry_source: format!("(*NOTEMPTY_ATSTART){anchored}"),

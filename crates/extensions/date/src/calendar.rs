@@ -37,7 +37,9 @@ pub fn days(year: i64, month: i64, day: i64) -> i128 {
 
 impl Civil {
     pub fn from_timestamp(timestamp: i64) -> Self {
-        let day_number = i128::from(timestamp).div_euclid(86400);
+        // Every intermediate fits an i64: the day number is at most
+        // |i64::MIN| / 86400, about 1.1e14, and the rest stay below it.
+        let day_number = timestamp.div_euclid(86400);
         let shifted = day_number + 719468;
         let era = shifted.div_euclid(146097);
         let day_of_era = shifted - era * 146097;
@@ -50,9 +52,9 @@ impl Civil {
         let month = march_month + if march_month < 10 { 3 } else { -9 };
         let clock = timestamp.rem_euclid(86400);
         Self {
-            year: (year + i128::from(month <= 2)) as i64,
-            month: month as i64,
-            day: day as i64,
+            year: year + i64::from(month <= 2),
+            month,
+            day,
             hour: clock / 3600,
             minute: clock / 60 % 60,
             second: clock % 60,

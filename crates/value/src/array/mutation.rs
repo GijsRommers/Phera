@@ -492,9 +492,17 @@ impl PhpArray {
 
     /// Drops the holes once they outnumber the live entries. Runs after an
     /// append or a pop, never after a plain unset (see [`PhpArray::remove`]).
+    /// An array without holes, nearly every one, decides that inline.
+    #[inline(always)]
+    fn maybe_compact(&mut self) {
+        if self.dead != 0 {
+            self.compact_if_mostly_holes();
+        }
+    }
+
     #[cold]
     #[inline(never)]
-    fn maybe_compact(&mut self) {
+    fn compact_if_mostly_holes(&mut self) {
         if self.dead as usize <= self.len() {
             return;
         }

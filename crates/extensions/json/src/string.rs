@@ -20,11 +20,12 @@ pub(crate) fn encode_string(
 ) -> Result<(), Error> {
     out.reserve(bytes.len().saturating_add(2));
     out.push(b'"');
+    let plain_bytes = PlainBytes::new(flags);
     let mut remaining = bytes;
     while !remaining.is_empty() {
         let plain = remaining
             .iter()
-            .take_while(|&&byte| plain_ascii(byte, flags))
+            .take_while(|&&byte| plain_bytes.contains(byte))
             .count();
         let (run, rest) = remaining.split_at(plain);
         // Every byte in `run` is proven ASCII (`0x20..=0x7f`), so it is valid
@@ -57,19 +58,30 @@ pub(crate) fn encode_string(
     Ok(())
 }
 
-/// ASCII bytes that need no escaping under `flags`.
-#[inline]
-fn plain_ascii(byte: u8, flags: EncodeFlags) -> bool {
-    if !(b' '..=0x7f).contains(&byte) {
-        return false;
+/// The ASCII bytes that need no escaping under `flags`, one bit each, so
+/// that the scan for the next byte to escape tests a bit per byte.
+struct PlainBytes([u64; 2]);
+
+impl PlainBytes {
+    fn new(flags: EncodeFlags) -> Self {
+        // `0x20..=0x7f` except `"` and `\`.
+        let mut bits = [!0u64 << 32 & !(1 << b'"'), !(1u64 << (b'\\' - 64))];
+        let mut clear = |byte: u8, escaped: bool| {
+            if escaped {
+                bits[usize::from(byte >> 6)] &= !(1 << (byte & 63));
+            }
+        };
+        clear(b'/', !flags.unescaped_slashes);
+        clear(b'<', flags.hex_tag);
+        clear(b'>', flags.hex_tag);
+        clear(b'&', flags.hex_amp);
+        clear(b'\'', flags.hex_apos);
+        Self(bits)
     }
-    match byte {
-        b'"' | b'\\' => false,
-        b'/' => flags.unescaped_slashes,
-        b'<' | b'>' => !flags.hex_tag,
-        b'&' => !flags.hex_amp,
-        b'\'' => !flags.hex_apos,
-        _ => true,
+
+    #[inline(always)]
+    fn contains(&self, byte: u8) -> bool {
+        byte < 0x80 && self.0[usize::from(byte >> 6)] >> (byte & 63) & 1 != 0
     }
 }
 

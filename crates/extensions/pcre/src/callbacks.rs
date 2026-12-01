@@ -75,13 +75,8 @@ impl Operation<'_> {
                         return Ok(Value::Null);
                     }
                 };
-                let parameters = matches::row(
-                    &subject,
-                    &captures,
-                    compiled.regex.capture_names(),
-                    self.flags,
-                    mark,
-                );
+                let parameters =
+                    matches::row(&subject, &captures, &compiled.names, self.flags, mark);
                 self.count += 1;
                 // With an exception pending (from a callback on an earlier
                 // subject of the array), PHP still matches but calls no

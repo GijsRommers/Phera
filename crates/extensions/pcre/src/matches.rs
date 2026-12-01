@@ -36,7 +36,7 @@ pub(crate) fn captured(subject: &[u8], span: Option<(usize, usize)>, flags: Capt
     let value = match span {
         Some((start, end)) => Value::from(subject[start..end].to_vec()),
         None if flags.unmatched_null => Value::Null,
-        None => Value::from(""),
+        None => Value::interned(b""),
     };
     if flags.offsets {
         list([
@@ -54,7 +54,7 @@ pub(crate) fn captured(subject: &[u8], span: Option<(usize, usize)>, flags: Capt
 pub(crate) fn row(
     subject: &[u8],
     captures: &Captures,
-    names: &[Option<String>],
+    names: &[Option<ArrayKey>],
     flags: CaptureFlags,
     mark: Option<&[u8]>,
 ) -> Value {
@@ -66,15 +66,15 @@ pub(crate) fn row(
             .rposition(Option::is_some)
             .map_or(0, |i| i + 1)
     };
-    let mut result = PhpArray::new();
+    let named = names[..length].iter().filter(|name| name.is_some()).count();
+    let mut result = PhpArray::with_capacity(length + named + usize::from(mark.is_some()));
     for (index, span) in captures.iter().take(length).enumerate() {
         let value = captured(subject, *span, flags);
-        if let Some(name) = &names[index] {
-            let key = ArrayKey::str(name.as_str());
+        if let Some(key) = &names[index] {
             // With /J two groups may share a name; one that did not take
             // part does not overwrite one that did.
-            if span.is_some() || !result.contains_key(&key) {
-                result.insert(key, value.clone());
+            if span.is_some() || !result.contains_key(key) {
+                result.insert(key.clone(), value.clone());
             }
         }
         result.insert(ArrayKey::Int(index as i64), value);
@@ -90,7 +90,7 @@ pub(crate) fn table(
     subject: &[u8],
     rows: &[Captures],
     marks: &[Option<&[u8]>],
-    names: &[Option<String>],
+    names: &[Option<ArrayKey>],
     flags: CaptureFlags,
     order: Order,
 ) -> Value {
@@ -108,8 +108,8 @@ pub(crate) fn table(
             let mut result = PhpArray::new();
             for (index, name) in names.iter().enumerate() {
                 let column = list(rows.iter().map(|row| captured(subject, row[index], flags)));
-                if let Some(name) = name {
-                    result.insert(ArrayKey::str(name.as_str()), column.clone());
+                if let Some(key) = name {
+                    result.insert(key.clone(), column.clone());
                 }
                 result.insert(ArrayKey::Int(index as i64), column);
             }

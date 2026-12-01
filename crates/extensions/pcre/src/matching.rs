@@ -69,11 +69,16 @@ fn run(context: &mut dyn Context, arguments: &[Value], function: Function) -> Na
         )));
     }
     let captures_requested = args::reference(arguments, 2).is_some();
-    if captures_requested {
-        matches::assign(arguments, 2, Value::from(PhpArray::new()));
-    }
+    // PHP empties `$matches` before anything can fail. Only the failures
+    // below leave it at that; every other path assigns the result once, as
+    // nothing in between can observe `$matches`.
+    let empty_matches = || {
+        if captures_requested {
+            matches::assign(arguments, 2, Value::from(PhpArray::new()));
+        }
+    };
     let flags = args::int(arguments, 3).unwrap_or(0);
-    let order = function.order(flags)?;
+    let order = function.order(flags).inspect_err(|_| empty_matches())?;
     let subject = args::bytes(arguments, 1);
     // A negative offset counts from the end, and stops at the start.
     let position = if offset < 0 {
@@ -82,6 +87,7 @@ fn run(context: &mut dyn Context, arguments: &[Value], function: Function) -> Na
         offset as usize
     };
     if position > subject.len() {
+        empty_matches();
         errors::set(context, Error::Internal);
         return Ok(Value::Bool(false));
     }
@@ -103,7 +109,7 @@ fn run(context: &mut dyn Context, arguments: &[Value], function: Function) -> Na
         });
     }
     let capture_flags = CaptureFlags::parse(flags);
-    let names = compiled.regex.capture_names();
+    let names = &compiled.names;
     let Some(order) = order else {
         let result = match compiled.marks.as_deref() {
             Some(probe) => scanner.next_marked(probe),

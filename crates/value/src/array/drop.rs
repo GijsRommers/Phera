@@ -16,10 +16,15 @@ impl PhpArray {
     /// dropping it afterwards does nothing more. They go in last first, so
     /// that `pop` frees them in order: PHP destroys an array's elements
     /// first to last, which decides the order of their destructors.
+    ///
+    /// Scalars and strings are freed here instead: they own no PHP values
+    /// and run no code, so the moment they go is not observable, and a list
+    /// of flat rows is freed without the work list growing at all.
     pub(crate) fn take_values(&mut self, work: &mut Vec<Value>) {
         match std::mem::take(&mut self.storage) {
-            Storage::List(values) => work.extend(values.into_iter().rev().flatten()),
-            Storage::Map(map) => work.extend(
+            Storage::List(values) => push_owners(work, values.into_iter().rev().flatten()),
+            Storage::Map(map) => push_owners(
+                work,
                 map.entries
                     .into_iter()
                     .rev()
@@ -95,6 +100,31 @@ impl PhpArray {
             }
         }
     }
+}
+
+/// Pushes the values that can own others or run code when freed (arrays,
+/// objects, references and resources) and frees the rest on the spot.
+#[inline]
+fn push_owners(work: &mut Vec<Value>, values: impl Iterator<Item = Value>) {
+    for value in values {
+        if !is_inert(&value) {
+            work.push(value);
+        }
+    }
+}
+
+/// A value whose drop frees at most its own string and nothing else.
+#[inline(always)]
+fn is_inert(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Null
+            | Value::Bool(_)
+            | Value::Int(_)
+            | Value::Float(_)
+            | Value::InternedStr(_)
+            | Value::String(_)
+    )
 }
 
 impl Drop for PhpArray {

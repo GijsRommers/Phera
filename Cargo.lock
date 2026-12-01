@@ -3326,6 +3326,8 @@ dependencies = [
 name = "phera-ext-pcre"
 version = "0.1.0"
 dependencies = [
+ "foldhash",
+ "hashbrown",
  "pcre2",
  "pcre2-sys",
  "phera-ext-standard",

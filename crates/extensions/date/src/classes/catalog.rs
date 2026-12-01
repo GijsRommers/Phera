@@ -100,9 +100,9 @@ impl Location {
         Offset {
             seconds: i32::from_be_bytes(kind[..4].try_into().expect("offset seconds")),
             daylight: kind[4] != 0,
-            abbreviation: std::str::from_utf8(abbreviation)
-                .expect("abbreviation")
-                .into(),
+            abbreviation: std::borrow::Cow::Borrowed(
+                std::str::from_utf8(abbreviation).expect("abbreviation"),
+            ),
         }
     }
 
