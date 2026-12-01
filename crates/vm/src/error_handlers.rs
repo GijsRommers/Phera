@@ -42,6 +42,11 @@ pub(crate) struct ErrorHandlers {
     pub(crate) active: bool,
     /// Native warning sites are retained only while PHP error handlers are installed.
     pub(crate) native_site: Option<crate::error_traces::NativeTrace>,
+    /// Asynchronous native calls in progress that build a warning's frame
+    /// only when one is queued, innermost last.
+    pub(crate) lazy_sites: Vec<crate::error_traces::LazyNativeSite>,
+    /// The id of the last of `lazy_sites` published.
+    pub(crate) lazy_site_count: u64,
     pub(crate) warning_site: Option<crate::exception_traces::WarningSite>,
     pub(crate) pending: Vec<DiagnosticEvent>,
     pub(crate) reporting: i64,
@@ -62,6 +67,8 @@ impl Default for ErrorHandlers {
             error_history: Vec::new(),
             active: false,
             native_site: None,
+            lazy_sites: Vec::new(),
+            lazy_site_count: 0,
             warning_site: None,
             pending: Vec::new(),
             reporting: 30719,
@@ -237,12 +244,13 @@ impl Vm {
             _ => 0,
         };
         if self.handles_diagnostic(level) {
+            let native = self.queued_native_site();
             self.enqueue_diagnostic(DiagnosticEvent {
                 level,
                 kind: kind.into(),
                 message: message.clone(),
                 location: self.location(),
-                native: self.error_handlers.native_site.clone(),
+                native,
                 trace_location: None,
             });
             true

@@ -81,7 +81,7 @@ impl Vm {
             return;
         };
         let details = CallDetails {
-            callee: Some(Self::native_callee(entry)),
+            callee: Some(self.code.native_callee(entry)),
             ..CallDetails::default()
         };
         self.call_stack.describe_top_call(details);

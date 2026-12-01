@@ -97,6 +97,11 @@ impl FastCandidates {
 #[derive(Default)]
 pub(crate) struct WorkerCode {
     numbering: RefCell<Numbering>,
+    /// The general call path's description of each native function, by its
+    /// registry number (`NativeId`). The registry is the worker's, so the
+    /// description is the same in every request; a call clones two `Rc`s
+    /// instead of building a parameter list.
+    native_callees: RefCell<Vec<Option<crate::calls::call_state::Callee>>>,
 }
 
 #[derive(Default)]
@@ -156,6 +161,25 @@ impl Drop for Leases {
 }
 
 impl WorkerCode {
+    /// The description of the native function `entry` for the general call
+    /// path, made the first time the worker calls it that way.
+    pub(crate) fn native_callee(
+        &self,
+        entry: phera_extension_api::FunctionEntry,
+    ) -> crate::calls::call_state::Callee {
+        if entry.id == phera_extension_api::NativeId::NONE {
+            return crate::Vm::native_callee(entry);
+        }
+        let index = entry.id.0 as usize;
+        let mut callees = self.native_callees.borrow_mut();
+        if callees.len() <= index {
+            callees.resize(index + 1, None);
+        }
+        callees[index]
+            .get_or_insert_with(|| crate::Vm::native_callee(entry))
+            .clone()
+    }
+
     /// The first number of `unit`'s `count` functions. A file revision from
     /// the code cache keeps its numbers for every request; other code leases
     /// them into `leases`.

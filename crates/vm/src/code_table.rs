@@ -184,6 +184,15 @@ impl CodeTable {
         self.worker.clone()
     }
 
+    /// The general call path's description of a native function (see
+    /// [`crate::worker_code::WorkerCode::native_callee`]).
+    pub(crate) fn native_callee(
+        &self,
+        entry: phera_extension_api::FunctionEntry,
+    ) -> crate::calls::call_state::Callee {
+        self.worker.native_callee(entry)
+    }
+
     /// The leases of this request, the last of `leases`.
     fn own_leases(&self) -> &crate::worker_code::Leases {
         self.leases
