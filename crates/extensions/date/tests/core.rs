@@ -129,7 +129,7 @@ fn embedded_zone_calendar_matrix() {
                 }
             }
         }
-        for transition in zone.rules.transitions() {
+        for transition in zone.rules().transitions() {
             for delta in [-86401, -1, 0, 1, 86401] {
                 if let Some(timestamp) = transition.unix_leap_time().checked_add(delta) {
                     samples.push(timestamp);

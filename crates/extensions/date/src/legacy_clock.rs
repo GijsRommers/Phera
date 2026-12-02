@@ -166,7 +166,7 @@ fn write_directive(date: &DateFormat, letter: u8, output: &mut Vec<u8>) {
         _ => b"",
     };
     if !calendar.is_empty() {
-        output.extend(date.render(calendar));
+        date.render_into(calendar, output);
         return;
     }
     let date_value = date.civil;

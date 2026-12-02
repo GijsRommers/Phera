@@ -78,9 +78,9 @@ fn restore_into(data: &PhpArray, period: &mut Period) -> Result<(), NativeError>
         _ => Err(invalid()),
     };
     if let Some((start, class)) = date("start", true)? {
+        period.iteration_class = start.base_class();
         period.start = Some(start);
         period.date_class = class.class.name().into();
-        period.iteration_class = Instant::base_class(class);
     }
     if let Some((end, _)) = date("end", !period.date_class.is_empty())? {
         period.end = Some(end);

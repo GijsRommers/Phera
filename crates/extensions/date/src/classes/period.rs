@@ -113,7 +113,7 @@ impl Period {
         date: Option<Instant>,
     ) -> NativeResult {
         if let Some(date) = date {
-            make(context, &self.date_class, date)
+            date.make(context, &self.date_class)
         } else {
             Ok(Value::Null)
         }
@@ -176,13 +176,14 @@ pub fn construct(context: &mut dyn Context, this: This<'_>, arguments: &[Value])
         .map(|date| Instant::read(date).map_err(|_| uninitialized_date()))
         .transpose()?;
     let interval = Interval::read(interval)?;
+    let iteration_class = start_date.base_class();
     let period = Period::new(
         start_date,
         interval,
         end,
         count,
         start.class.name(),
-        Instant::base_class(start),
+        iteration_class,
     )
     .finish(options, SITE)?;
     period.store(object);

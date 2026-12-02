@@ -44,7 +44,8 @@ pub fn idate(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
         return Ok(Value::Bool(false));
     }
     let timestamp = args::int(arguments, 1).unwrap_or_else(now);
-    let date = DateFormat::new(timestamp, &zone::current(context), false);
+    let zone = zone::current(context);
+    let date = DateFormat::new(timestamp, &zone, false);
     let value = match format[0] {
         b'd' | b'j' | b'N' | b'w' | b'z' | b'W' | b'm' | b'n' | b't' | b'L' | b'y' | b'B'
         | b'g' | b'h' | b'H' | b'G' | b'i' | b's' | b'I' | b'Z' => {

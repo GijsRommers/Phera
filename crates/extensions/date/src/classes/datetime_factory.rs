@@ -4,7 +4,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use phera_extension_api::{Context, NativeError, NativeResult, Object, Value, args};
 
-use super::{This, instant::Instant, make, receiver, state, store, zone_kind::ZoneKind};
+use super::{
+    This,
+    instant::{Instant, local_civil},
+    receiver, state,
+    zone_kind::ZoneKind,
+};
 use crate::{
     parse::{self, state::State, token::WeekdayBehavior},
     parse_format::{self, result::Parsed},
@@ -53,7 +58,7 @@ pub fn construct(context: &mut dyn Context, this: This<'_>, arguments: &[Value])
         None,
     )? {
         Ok(date) => {
-            store(object, date);
+            date.initialize(object);
             Ok(Value::Null)
         }
         Err(error) => Err(NativeError::throw(
@@ -80,14 +85,14 @@ pub fn create(
     let timezone = args::object(arguments, index + 1).map(|object| object.as_ref());
     let format = formatted.then(|| args::bytes(arguments, 0));
     match parse_input(context, input, timezone, format)? {
-        Ok(date) => make(context, class, date),
+        Ok(date) => date.make(context, class),
         Err(_) => Ok(Value::Bool(false)),
     }
 }
 
 type FirstError = (usize, String);
 
-pub fn parse_input(
+pub(super) fn parse_input(
     context: &mut dyn Context,
     input: &[u8],
     timezone: Option<&Object>,
@@ -104,7 +109,7 @@ pub fn parse_input(
     parse_in_zone(context, input, timezone, format)
 }
 
-pub fn parse_in_zone(
+pub(super) fn parse_in_zone(
     context: &mut dyn Context,
     input: &[u8],
     timezone: Result<Option<ZoneKind>, NativeError>,
@@ -150,20 +155,20 @@ fn resolve(mut parsed: State, base: ZoneKind, explicit: Option<ZoneKind>, now: b
     let clock = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let base_time = base.format(clock.as_secs() as i64, i64::from(clock.subsec_micros()));
-    let daylight = matches!(explicit, Some(ZoneKind::Identifier(_))).then_some(true);
-    let mut date = Instant::new(
-        base_time.timestamp,
-        i64::from(base_time.microsecond),
-        explicit.unwrap_or(base),
-    );
-    if !now {
-        let has_fields = parsed.parsed.fields.iter().any(Option::is_some);
-        let default = if has_fields { 0 } else { date.micros };
-        parsed.parsed.microsecond.get_or_insert(default);
-        date.apply(&parsed, base_time.civil, daylight);
+    let timestamp = clock.as_secs() as i64;
+    let micros = i64::from(clock.subsec_micros());
+    if now {
+        return Instant::new(timestamp, micros, explicit.unwrap_or(base));
     }
-    date
+    let base_civil = local_civil(timestamp, base.local_offset(timestamp).seconds);
+    let daylight = matches!(explicit, Some(ZoneKind::Identifier(_))).then_some(true);
+    let zone = explicit.unwrap_or(base);
+    let has_fields = parsed.parsed.fields.iter().any(Option::is_some);
+    parsed
+        .parsed
+        .microsecond
+        .get_or_insert(if has_fields { 0 } else { micros });
+    Instant::from_parsed(&parsed, zone, base_civil, daylight)
 }
 
 pub fn from_timestamp(
@@ -198,11 +203,7 @@ pub fn from_timestamp(
             ));
         }
     };
-    make(
-        context,
-        class,
-        Instant::new(timestamp, micros, ZoneKind::Fixed(0)),
-    )
+    Instant::new(timestamp, micros, ZoneKind::Fixed(0)).make(context, class)
 }
 
 fn php_g(value: f64) -> String {
@@ -227,5 +228,5 @@ fn php_g(value: f64) -> String {
 
 pub fn from_object(context: &mut dyn Context, arguments: &[Value], class: &str) -> NativeResult {
     let source = args::object(arguments, 0).expect("date object");
-    make(context, class, Instant::read(source)?)
+    Instant::read(source)?.make(context, class)
 }
