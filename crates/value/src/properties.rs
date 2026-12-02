@@ -75,13 +75,49 @@ enum PropertySlots {
         len: u8,
         values: [Option<Value>; INLINE_SLOTS],
     },
-    /// Declared slots beyond `INLINE_SLOTS`, shared copy-on-write across
-    /// clones and leaf snapshot forks. `leaf` is true only when every slot is
-    /// known to hold no objects, references, resources, or non-leaf arrays.
-    Heap {
+    Heap(HeapSlots),
+}
+
+#[derive(Clone)]
+enum HeapSlots {
+    /// A writable slab, allocated directly on the first write to a template.
+    Owned(Box<[Option<Value>]>),
+    /// Default slabs and snapshot forks share slots until a write needs its own.
+    Shared {
         slots: Rc<[Option<Value>]>,
+        /// All values can be shared across snapshot forks.
         leaf: bool,
     },
+}
+
+impl HeapSlots {
+    #[inline]
+    fn as_slice(&self) -> &[Option<Value>] {
+        match self {
+            Self::Owned(slots) => slots,
+            Self::Shared { slots, .. } => slots,
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [Option<Value>] {
+        match self {
+            Self::Owned(slots) => slots,
+            shared @ Self::Shared { .. } => shared.detach(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn detach(&mut self) -> &mut [Option<Value>] {
+        if let Self::Shared { slots, .. } = self {
+            *self = Self::Owned(Box::from(slots.as_ref()));
+        }
+        match self {
+            Self::Owned(slots) => slots,
+            Self::Shared { .. } => unreachable!("shared property slots detach to owned storage"),
+        }
+    }
 }
 
 impl Clone for PropertySlots {
@@ -107,21 +143,12 @@ impl Clone for PropertySlots {
                     values: out,
                 }
             }
-            Self::Heap { slots, leaf } => Self::Heap {
-                slots: Rc::clone(slots),
-                leaf: *leaf,
-            },
+            Self::Heap(slots) => Self::Heap(slots.clone()),
         }
     }
 }
 
 const _: () = assert!(std::mem::size_of::<PropertySlots>() <= 72);
-
-#[cold]
-#[inline(never)]
-fn detach_heap_slots(slots: &mut Rc<[Option<Value>]>) {
-    *slots = Rc::from(slots.to_vec());
-}
 
 impl PropertySlots {
     #[inline]
@@ -134,10 +161,7 @@ impl PropertySlots {
                 values: [const { None }; INLINE_SLOTS],
             }
         } else {
-            Self::Heap {
-                slots: Rc::from(vec![None; len]),
-                leaf: false,
-            }
+            Self::Heap(HeapSlots::Owned(vec![None; len].into_boxed_slice()))
         }
     }
 
@@ -152,10 +176,10 @@ impl PropertySlots {
             }
             Self::Inline { len, values }
         } else {
-            Self::Heap {
+            Self::Heap(HeapSlots::Shared {
                 slots: Rc::from(slots),
                 leaf: false,
-            }
+            })
         }
     }
 
@@ -164,7 +188,7 @@ impl PropertySlots {
         match self {
             Self::Empty => &[],
             Self::Inline { len, values } => &values[..usize::from(*len)],
-            Self::Heap { slots, .. } => slots,
+            Self::Heap(slots) => slots.as_slice(),
         }
     }
 
@@ -173,13 +197,7 @@ impl PropertySlots {
         match self {
             Self::Empty => &mut [],
             Self::Inline { len, values } => &mut values[..usize::from(*len)],
-            Self::Heap { slots, leaf } => {
-                *leaf = false;
-                if Rc::strong_count(slots) != 1 || Rc::weak_count(slots) != 0 {
-                    detach_heap_slots(slots);
-                }
-                Rc::get_mut(slots).unwrap_or(&mut [])
-            }
+            Self::Heap(slots) => slots.as_mut_slice(),
         }
     }
 
@@ -187,10 +205,11 @@ impl PropertySlots {
     fn heap_bytes(&self) -> usize {
         match self {
             Self::Empty | Self::Inline { .. } => 0,
-            Self::Heap { slots, .. } if Rc::strong_count(slots) == 1 => {
-                slots.len() * std::mem::size_of::<Option<Value>>()
+            Self::Heap(HeapSlots::Owned(slots)) => std::mem::size_of_val(slots.as_ref()),
+            Self::Heap(HeapSlots::Shared { slots, .. }) if Rc::strong_count(slots) == 1 => {
+                std::mem::size_of_val(slots.as_ref())
             }
-            Self::Heap { .. } => 0,
+            Self::Heap(HeapSlots::Shared { .. }) => 0,
         }
     }
 }
@@ -253,7 +272,7 @@ impl Properties {
                 }
                 true
             }
-            PropertySlots::Heap { .. } => false,
+            PropertySlots::Heap(_) => false,
         }
     }
 
@@ -357,7 +376,7 @@ impl Properties {
                     None
                 }
             }
-            PropertySlots::Heap { slots, .. } => slots.get(slot),
+            PropertySlots::Heap(slots) => slots.as_slice().get(slot),
             PropertySlots::Empty => None,
         }
     }
@@ -373,13 +392,7 @@ impl Properties {
                     None
                 }
             }
-            PropertySlots::Heap { slots, leaf } => {
-                *leaf = false;
-                if Rc::strong_count(slots) != 1 || Rc::weak_count(slots) != 0 {
-                    detach_heap_slots(slots);
-                }
-                Rc::get_mut(slots)?.get_mut(slot)
-            }
+            PropertySlots::Heap(slots) => slots.as_mut_slice().get_mut(slot),
             PropertySlots::Empty => None,
         }
     }
@@ -623,7 +636,7 @@ impl Properties {
         self.others.as_mut().map(Rc::make_mut)
     }
 
-    /// One-pass fork copy of an object's properties: shares leaf `Heap`
+    /// One-pass fork copy of an object's properties: shares leaf heap
     /// slabs and leaf dynamic `others` arrays in O(1) via `Rc::clone`, and
     /// maps non-leaf slots directly without cloning-then-overwriting.
     pub(crate) fn fork_with(&self, fork: &mut crate::Fork<'_>) -> Self {
@@ -642,11 +655,14 @@ impl Properties {
                     values: out,
                 }
             }
-            PropertySlots::Heap { slots, leaf: true } => PropertySlots::Heap {
-                slots: slots.clone(),
-                leaf: true,
-            },
-            PropertySlots::Heap { slots, leaf: false } => {
+            PropertySlots::Heap(HeapSlots::Shared { slots, leaf: true }) => {
+                PropertySlots::Heap(HeapSlots::Shared {
+                    slots: slots.clone(),
+                    leaf: true,
+                })
+            }
+            PropertySlots::Heap(slots) => {
+                let slots = slots.as_slice();
                 let mut is_leaf = true;
                 let mut out = Vec::with_capacity(slots.len());
                 for slot in slots.iter() {
@@ -669,10 +685,10 @@ impl Properties {
                     };
                     out.push(mapped);
                 }
-                PropertySlots::Heap {
+                PropertySlots::Heap(HeapSlots::Shared {
                     slots: Rc::from(out),
                     leaf: is_leaf,
-                }
+                })
             }
         };
         let others = self.others.as_ref().map(|others| fork.array(others));
@@ -736,7 +752,10 @@ impl Properties {
                     values.into_iter().take(usize::from(len)).rev().flatten(),
                 );
             }
-            PropertySlots::Heap { mut slots, .. } => {
+            PropertySlots::Heap(HeapSlots::Owned(slots)) => {
+                push_owners(work, slots.into_vec().into_iter().rev().flatten());
+            }
+            PropertySlots::Heap(HeapSlots::Shared { mut slots, .. }) => {
                 if let Some(slice) = Rc::get_mut(&mut slots) {
                     push_owners(work, slice.iter_mut().rev().filter_map(Option::take));
                 }
@@ -819,7 +838,12 @@ impl Drop for Properties {
                     drop_inline_recursive(values, len);
                 }
             }
-            PropertySlots::Heap { slots, .. } => {
+            PropertySlots::Heap(HeapSlots::Owned(slots)) => {
+                if slots.iter().any(may_recurse_on_drop) {
+                    drop_heap_recursive(slots);
+                }
+            }
+            PropertySlots::Heap(HeapSlots::Shared { slots, .. }) => {
                 if let Some(slice) = Rc::get_mut(slots)
                     && slice.iter().any(may_recurse_on_drop)
                 {
