@@ -19,6 +19,8 @@ pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
     direct: Some(DirectDimensions {
         read: direct_get,
         write: direct_set,
+        exists: None,
+        unset: None,
     }),
     fallback_if_overridden: &[],
     get,

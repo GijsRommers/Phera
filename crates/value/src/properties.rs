@@ -27,7 +27,7 @@
 
 use std::rc::Rc;
 
-use crate::array::{ArrayKey, PhpArray};
+use crate::array::{ArrayKey, PhpArray, push_owners};
 use crate::value::Value;
 
 /// A class's declared instance properties, in the order PHP lists them.
@@ -722,23 +722,30 @@ impl Properties {
 
     /// Moves every value out, for a release that must not recurse. They go
     /// in last first, so that `pop` frees them in PHP's order: the
-    /// declared properties first to last, then the others.
+    /// properties the class does not declare first, then the declared
+    /// ones first to last (PHP frees an object's property table before its
+    /// declared slots). As in `PhpArray::take_values`, only the values that
+    /// can own others or run code go to `work`; scalars and strings are
+    /// freed here.
     pub(crate) fn take_values(mut self, work: &mut Vec<Value>) {
+        match std::mem::take(&mut self.slots) {
+            PropertySlots::Empty => {}
+            PropertySlots::Inline { len, values } => {
+                push_owners(
+                    work,
+                    values.into_iter().take(usize::from(len)).rev().flatten(),
+                );
+            }
+            PropertySlots::Heap { mut slots, .. } => {
+                if let Some(slice) = Rc::get_mut(&mut slots) {
+                    push_owners(work, slice.iter_mut().rev().filter_map(Option::take));
+                }
+            }
+        }
         if let Some(others) = self.others.take()
             && let Ok(mut others) = Rc::try_unwrap(others)
         {
             others.take_values(work);
-        }
-        match std::mem::take(&mut self.slots) {
-            PropertySlots::Empty => {}
-            PropertySlots::Inline { len, values } => {
-                work.extend(values.into_iter().take(usize::from(len)).rev().flatten());
-            }
-            PropertySlots::Heap { mut slots, .. } => {
-                if let Some(slice) = Rc::get_mut(&mut slots) {
-                    work.extend(slice.iter_mut().rev().filter_map(Option::take));
-                }
-            }
         }
     }
 }
@@ -799,9 +806,11 @@ impl Drop for Properties {
     /// object or reference goes through a work list instead of recursion,
     /// so that a list of 300,000 linked objects is freed without
     /// overflowing the stack. The other properties are a `PhpArray`, which
-    /// does the same itself.
+    /// does the same itself; they go first, as PHP frees an object's
+    /// property table before its declared slots.
     #[inline]
     fn drop(&mut self) {
+        drop(self.others.take());
         match &mut self.slots {
             PropertySlots::Empty => {}
             PropertySlots::Inline { len, values } => {

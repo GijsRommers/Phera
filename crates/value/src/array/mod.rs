@@ -36,6 +36,7 @@ mod storage;
 mod tests;
 
 use crate::value::Value;
+pub(crate) use drop::push_owners;
 pub use key::ArrayKey;
 pub(crate) use key::numeric_string_key;
 pub use mutation::{DistinctEntries, MapAddOutcome};

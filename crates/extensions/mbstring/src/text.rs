@@ -100,8 +100,19 @@ fn mb_substr(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     }
     let encoding = encoding::argument(ctx, a, 3, "mb_substr")?;
     let start = args::int(a, 1).unwrap_or(0);
-    let substring = substring(ctx, args::bytes(a, 0), start, args::int(a, 2), encoding);
-    Ok(Value::from(substring.into_owned()))
+    let string = args::value(a, 0);
+    let bytes = args::bytes(a, 0);
+    let substring = substring(ctx, bytes, start, args::int(a, 2), encoding);
+    if matches!(substring, Cow::Borrowed(slice) if slice.len() == bytes.len())
+        && matches!(string, Value::String(_) | Value::InternedStr(_))
+    {
+        // The whole string: the argument itself, without a copy.
+        return Ok(string.clone());
+    }
+    Ok(match substring {
+        Cow::Borrowed(slice) => Value::from(slice),
+        Cow::Owned(owned) => Value::from(owned),
+    })
 }
 
 /// `mb_substr` for an encoding already resolved. Valid UTF-8 and the
@@ -115,9 +126,9 @@ pub fn substring<'a>(
     encoding: Encoding,
 ) -> Cow<'a, [u8]> {
     if encoding == Encoding::Utf8
-        && let Ok(text) = std::str::from_utf8(bytes)
+        && let Some(slice) = utf8_substring(bytes, start, length)
     {
-        return Cow::Borrowed(utf8_substring(text, start, length).as_bytes());
+        return Cow::Borrowed(slice);
     }
     if let Some(width) = encoding.fixed_width() {
         return Cow::Borrowed(fixed_width_substring(bytes, width, start, length));
@@ -127,33 +138,50 @@ pub fn substring<'a>(
     Cow::Owned(encode_result(ctx, &points[start..end], encoding))
 }
 
-/// Valid UTF-8 is sliced at character boundaries. Counting the characters
-/// takes a pass over the whole string, which only negative offsets need.
-fn utf8_substring(text: &str, start: i64, length: Option<i64>) -> &str {
-    let from_end = start < 0 || length.is_some_and(|length| length < 0);
-    let (first, last) = if from_end {
-        let (start, end) = bounds(text.chars().count(), start, length);
-        let first = byte_offset(text, start);
-        (first, first + byte_offset(&text[first..], end - start))
-    } else {
-        let first = byte_offset(text, start as usize);
+/// Slices valid UTF-8 at character boundaries; `None` when the bytes that
+/// decide the slice are not valid UTF-8, which the decoder then handles.
+///
+/// Counting from the start, only the bytes up to the end of the slice
+/// decide it: what comes after cannot move it. So a short slice at the
+/// start of a long text validates and walks only that much. Counting from
+/// the end needs the number of characters, and so the whole text.
+fn utf8_substring(bytes: &[u8], start: i64, length: Option<i64>) -> Option<&[u8]> {
+    let (first, last) = if start >= 0 && length.is_none_or(|length| length >= 0) {
+        let first = char_offset(bytes, 0, start as usize);
         let last = match length {
-            None => text.len(),
-            Some(length) => first + byte_offset(&text[first..], length as usize),
+            None => bytes.len(),
+            Some(length) => char_offset(bytes, first, length as usize),
         };
+        std::str::from_utf8(&bytes[..last]).ok()?;
         (first, last)
+    } else {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let (start, end) = bounds(text.chars().count(), start, length);
+        let first = char_offset(bytes, 0, start);
+        (first, char_offset(bytes, first, end - start))
     };
-    &text[first..last]
+    Some(&bytes[first..last])
 }
 
-/// Where character `index` starts, or the end of the text: the offset of
-/// the `index`th byte that does not continue a character (`0b10xxxxxx`).
-fn byte_offset(text: &str, index: usize) -> usize {
-    text.bytes()
+/// Where the character `count` characters after byte `from` starts, or the
+/// end of the text: the offset of the `count`th byte from `from` on that
+/// does not continue a character (`0b10xxxxxx`). In valid UTF-8 that is a
+/// character boundary; in other bytes the caller's validation fails.
+fn char_offset(bytes: &[u8], from: usize, count: usize) -> usize {
+    let rest = &bytes[from..];
+    // ASCII, the usual case, is one byte per character.
+    if rest.get(..count).is_some_and(<[u8]>::is_ascii) {
+        return from + count;
+    }
+    rest.iter()
         .enumerate()
-        .filter(|&(_, byte)| byte & 0xC0 != 0x80)
-        .nth(index)
-        .map_or(text.len(), |(offset, _)| offset)
+        .filter(|&(_, &byte)| !is_continuation(byte))
+        .nth(count)
+        .map_or(bytes.len(), |(offset, _)| from + offset)
+}
+
+fn is_continuation(byte: u8) -> bool {
+    byte & 0xC0 == 0x80
 }
 
 /// PHP slices fixed-width encodings by bytes, and unlike [`bounds`] lets a

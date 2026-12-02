@@ -11,6 +11,8 @@ license.workspace = true
 # slower on the short keys PHP arrays have.
 foldhash.workspace = true
 hashbrown.workspace = true
+# The one inline entry of an object's WeakMap attachments.
+smallvec.workspace = true
 
 [dev-dependencies]
 phera-extension-api.workspace = true

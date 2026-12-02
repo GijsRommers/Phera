@@ -30,11 +30,12 @@ pub const FUNCTIONS: &[FunctionEntry] = &[
 ];
 
 /// A digest as PHP returns it: the raw bytes, or lowercase hexadecimal.
-pub fn output(digest: Vec<u8>, binary: bool) -> Value {
+pub fn output(digest: impl AsRef<[u8]>, binary: bool) -> Value {
+    let digest = digest.as_ref();
     if binary {
         Value::from(digest)
     } else {
-        Value::from(hex(&digest))
+        Value::from(hex(digest))
     }
 }
 
@@ -66,7 +67,7 @@ const HASH: FunctionEntry = FunctionEntry::sync(
 fn hash(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let algorithm = options::algorithm(args::bytes(arguments, 0), "hash")?;
     let options = Options::read(context, algorithm, arguments.get(3), "hash")?;
-    let digest = algorithm.digest_with(&options, args::bytes(arguments, 1));
+    let digest = algorithm.digest_once(&options, args::bytes(arguments, 1));
     Ok(output(digest, args::bool(arguments, 2).unwrap_or(false)))
 }
 
@@ -157,7 +158,7 @@ const MD5: FunctionEntry = FunctionEntry::sync(
 );
 
 fn md5(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    let digest = md5::Md5::digest(args::bytes(arguments, 0)).to_vec();
+    let digest = md5::Md5::digest(args::bytes(arguments, 0));
     Ok(output(digest, args::bool(arguments, 1).unwrap_or(false)))
 }
 
@@ -172,6 +173,6 @@ const SHA1: FunctionEntry = FunctionEntry::sync(
 );
 
 fn sha1(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    let digest = sha1::Sha1::digest(args::bytes(arguments, 0)).to_vec();
+    let digest = sha1::Sha1::digest(args::bytes(arguments, 0));
     Ok(output(digest, args::bool(arguments, 1).unwrap_or(false)))
 }
