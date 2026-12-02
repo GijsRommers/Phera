@@ -127,3 +127,16 @@ async fn frame_limit_failure_can_be_caught_and_retried() {
     assert_eq!(checkpoint(&mut vm).await, starting);
     assert_eq!(checkpoint(&mut vm).await, starting);
 }
+
+/// Every call of an asynchronous native method or of an intrinsic boxes this
+/// future (it was 1,752 bytes); rarer work inside it is boxed on its own.
+/// See `interpreter::future_sizes` for the interpreter's futures.
+#[test]
+fn native_method_future_stays_small() {
+    let mut vm = Vm::new(Arc::new(Registry::new()));
+    let size = std::mem::size_of_val(&vm.finish_other_native_window(None));
+    assert!(
+        size <= 768,
+        "finish_other_native_window is {size} bytes, over 768"
+    );
+}

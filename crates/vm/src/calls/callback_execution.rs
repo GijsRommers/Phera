@@ -66,7 +66,7 @@ impl Vm {
     pub(crate) async fn run_callback_window(&mut self, origin: ArgumentOrigin) -> NativeResult {
         self.warn_callback_references();
         if !self.error_handlers.pending.is_empty() {
-            self.drain_error_handlers().await?;
+            Box::pin(self.drain_error_handlers()).await?;
         }
         let stop = self.call_stack.depth();
         let mut entered = self.with_argument_origin(origin, |vm| vm.enter_prepared_call(None));
@@ -86,7 +86,8 @@ impl Vm {
             }
             Ok(CallEntry::Native) => {
                 let previous = std::mem::replace(&mut self.argument_origin, origin);
-                let result = Box::pin(self.finish_native_window()).await;
+                // A synchronous native function finishes without a future.
+                let result = self.finish_native_window().await;
                 self.argument_origin = previous;
                 if self.output_writer.buffers.pending.is_some() && result.is_ok() {
                     Box::pin(self.drain_output()).await?;

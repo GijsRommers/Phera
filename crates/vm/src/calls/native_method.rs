@@ -30,8 +30,7 @@ impl Vm {
                         Ok(miss) => miss,
                         Err(error) => break Err(error),
                     };
-                    match self
-                        .lookup_class_from(&miss.name, Some((&name, &arguments)))
+                    match Box::pin(self.lookup_class_from(&miss.name, Some((&name, &arguments))))
                         .await
                     {
                         Ok(Some(_)) => {}
@@ -60,9 +59,8 @@ impl Vm {
             }
             MethodBody::Native(entry) => {
                 if !self.autoload.callbacks.is_empty()
-                    && let Err(error) = self
-                        .autoload_native_parameters(entry.params, &arguments)
-                        .await
+                    && let Err(error) =
+                        Box::pin(self.autoload_native_parameters(entry.params, &arguments)).await
                 {
                     self.record_native_failure(&error, NativeFrame::Method(method), &arguments);
                     self.call_stack.recycle_native_arguments(arguments);
@@ -89,9 +87,13 @@ impl Vm {
                     {
                         let name = method.signature(&self.code).name.clone();
                         self.failed_native = None;
-                        if let Err(error) = self
-                            .coerce_native_strings(&name, entry.params, &mut arguments, origin)
-                            .await
+                        if let Err(error) = Box::pin(self.coerce_native_strings(
+                            &name,
+                            entry.params,
+                            &mut arguments,
+                            origin,
+                        ))
+                        .await
                         {
                             self.record_native_failure(
                                 &error,

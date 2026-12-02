@@ -201,8 +201,15 @@ impl RequestState {
     pub fn slot<T: StateSlot>(&self) -> Option<&T> {
         match self.slotted.get(T::slot()) {
             Some(Some(slot)) => slot.value.downcast_ref(),
-            // Made through `get_or_default` before its slot was used.
-            _ => self.get::<T>(),
+            // Made through `get_or_default` before its slot was used: then
+            // it is among the others, and nowhere else.
+            _ => {
+                let id = TypeId::of::<T>();
+                self.others
+                    .iter()
+                    .find(|slot| slot.type_id == id)
+                    .and_then(|slot| slot.value.downcast_ref())
+            }
         }
     }
 
