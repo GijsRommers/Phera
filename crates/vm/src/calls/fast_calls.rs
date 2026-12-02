@@ -18,6 +18,7 @@ use crate::calls::call_state::CallTarget;
 use crate::calls::discarded_results::{frees_on_drop, result_discarded};
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
+use crate::calls::frame_extras::IssetEntry;
 use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCallee};
 use crate::code_table::{FunctionIndex, FunctionShape};
 
@@ -345,15 +346,28 @@ impl Machine<'_> {
             return Step::Slow;
         }
         // A `__get` the loop entered drops its guard; a `__clone` it
-        // entered gives the copy (`$this`) as its result (`calls::fast_magic`).
-        let returns_this = kind == CallKind::Constructor
-            || (frame.has_extras()
-                && self.stack.extras(depth - 1).holds_magic_entry()
-                && self.release_magic_extras(depth));
+        // entered gives the copy (`$this`) as its result, an `__isset` a
+        // bool, or the `__get` that follows it (`calls::fast_magic`).
+        let result = if kind == CallKind::Constructor {
+            MagicResult::This
+        } else if frame.has_extras() && self.stack.extras(depth - 1).holds_magic_entry() {
+            match self.release_magic_extras(depth) {
+                Some(result) => result,
+                None => return Step::Slow,
+            }
+        } else {
+            MagicResult::Value
+        };
+        let returns_this = result == MagicResult::This;
         let value = match (returns_this, source) {
             (true, _) => self.registers.take(frame.base() - 1),
             (_, Some(source)) => self.registers.take(frame.base() + source.index()),
             (_, None) => Value::Null,
+        };
+        let value = if result == MagicResult::Isset {
+            isset_result(value)
+        } else {
+            value
         };
         // Where the order of releases can be seen, the slower way out.
         if GUARDED
@@ -391,18 +405,26 @@ impl Machine<'_> {
     }
 
     /// The side state a frame the loop entered for a magic method holds:
-    /// pops the `__get` guard it pushed, and says whether the frame is a
-    /// `__clone` whose result is its `$this`. Only once the return can no
-    /// longer fall back to the VM, which would pop the guard again.
+    /// pops the `__get` or `__isset` guard it pushed, and says what the
+    /// frame's result becomes. Only once the return can no longer fall
+    /// back to the VM, which would pop the guard again; `None`, with
+    /// nothing changed, for an `__isset` that a `__get` follows, which the
+    /// VM's return enters (`Vm::finish_return_value`).
     #[cold]
     #[inline(never)]
-    fn release_magic_extras(&mut self, depth: usize) -> bool {
+    fn release_magic_extras(&mut self, depth: usize) -> Option<MagicResult> {
         let extras = self.stack.extras_mut(depth - 1);
-        if extras.magic_guard {
-            extras.magic_guard = false;
-            self.property_guards.pop();
-        }
-        extras.returns_this
+        let result = match extras.isset {
+            IssetEntry::Empty | IssetEntry::Coalesce => return None,
+            IssetEntry::Isset => MagicResult::Isset,
+            IssetEntry::None if extras.returns_this => MagicResult::This,
+            IssetEntry::None => MagicResult::Value,
+        };
+        extras.isset = IssetEntry::None;
+        let guards = extras.take_magic_guards();
+        let kept = self.property_guards.len().saturating_sub(guards);
+        self.property_guards.truncate(kept);
+        Some(result)
     }
 
     /// A plain return whose releases PHP orders visibly: an unused
@@ -877,4 +899,25 @@ impl Machine<'_> {
 pub(crate) fn return_fits(mask: phera_bytecode::TypeMask, value: &Value) -> bool {
     mask.intersects(crate::types::own_type(value))
         || (mask.intersects(phera_bytecode::TypeMask::VOID) && value.is_null())
+}
+
+/// What a returning frame's result becomes in the caller.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MagicResult {
+    /// The returned value itself.
+    Value,
+    /// The frame's `$this`: a constructor's new object, or `__clone`'s copy.
+    This,
+    /// `isset()` of a property, from what `__isset` returned.
+    Isset,
+}
+
+/// `isset($object->name)` from what `__isset($name)` returned: `true` when
+/// it is truthy, otherwise null, as the loop's `isset` reads a property.
+pub(crate) fn isset_result(returned: Value) -> Value {
+    if phera_value::to_bool(&returned) {
+        Value::Bool(true)
+    } else {
+        Value::Null
+    }
 }

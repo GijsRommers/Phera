@@ -1,0 +1,139 @@
+literal formats n=1 r=["App\\Models\\User:getNameAttribute:42","0 items","App\\Models\\User","%getNameAttribute%","pre App\\Models\\User mid 12 post","4242","3","1.5","|1||-0","","no placeholders","name","-7","0-0","052f0888c323fb6a21090c6c107578c7"] out=
+toString
+
+literal formats n=3 r=["App\\Models\\User:getNameAttribute:42","2 items","App\\Models\\User","%getNameAttribute%","pre App\\Models\\User mid 12 post","4242","3","1.5","|1||-0","","no placeholders","name","-7","2-2","26bd55b2730f61b4d31296963713fb5f"] out=
+toString
+toString
+toString
+
+literal formats n=300 r=["App\\Models\\User:getNameAttribute:42","299 items","App\\Models\\User","%getNameAttribute%","pre App\\Models\\User mid 12 post","4242","3","1.5","|1||-0","","no placeholders","name","-7","299-299","2fe13f621605f4d76f3bc17b6e85bbb6"] out=36294f29f9225486dd22c9b021164752 2700
+literal format of an array n=1 r="x:Array" out=
+
+Warning: Array to string conversion in %DIR%/sprintf.php on line 36
+
+literal format of an array n=3 r="x:Array" out=
+
+Warning: Array to string conversion in %DIR%/sprintf.php on line 36
+
+Warning: Array to string conversion in %DIR%/sprintf.php on line 36
+
+Warning: Array to string conversion in %DIR%/sprintf.php on line 36
+
+literal format of an array n=300 r="x:Array" out=fdaa7dc4862946fec544c6f193b1f32e 20700
+literal format arguments change a local n=1 r="two,two" out=
+
+literal format arguments change a local n=3 r="two,two" out=
+
+literal format arguments change a local n=300 r="two,two" out=d41d8cd98f00b204e9800998ecf8427e 0
+interpolation n=1 r=["x:7:0","xx","x","pre x post"] out=
+
+interpolation n=3 r=["x:7:2","xx","x","pre x post"] out=
+
+interpolation n=300 r=["x:7:299","xx","x","pre x post"] out=d41d8cd98f00b204e9800998ecf8427e 0
+integers n=1 r=["00042|42   |+42|-42|ff|FF|10|101|18446744073709551615|A","00:00:07","0-0-0","*******pad|left      |       tru","-3   |000ab|    7|","-9223372036854775808","9223372036854775808","1111111111111111111111111111111111111111111111111111111111111111","9223372036854775807 -17","   12|-3   |000-3"] out=
+
+integers n=3 r=["00042|42   |+42|-42|ff|FF|10|101|18446744073709551615|A","02:02:07","fffffffffffffffe-2-2","*******pad|left      |       tru","-3   |000ab|    7|","-9223372036854775808","9223372036854775808","1111111111111111111111111111111111111111111111111111111111111111","9223372036854775807 -17","   12|-3   |000-3"] out=
+
+integers n=300 r=["00042|42   |+42|-42|ff|FF|10|101|18446744073709551615|A","11:59:07","fffffffffffffed5-12B-299","*******pad|left      |       tru","-3   |000ab|    7|","-9223372036854775808","9223372036854775808","1111111111111111111111111111111111111111111111111111111111111111","9223372036854775807 -17","   12|-3   |000-3"] out=d41d8cd98f00b204e9800998ecf8427e 0
+floats n=1 r=["0.00","100.0%","1234.567800|-0.500000|1.234568e+3|1.234500E-5|1.234e-5|1.0E+20","0|0.2|1.00|2.675","-0003.1416|2.50      |+0.0|+0.0","0.1|0.10000000000000001|100000|1.0e+6|1.0e-5","0.000e+0|1e+4|-1.000000e-300","INF|-INF|NaN","1000000000000000.25","0.33333333333333331482961625624739099293947219848632812","1.00000000000000005551115123125782702118158340454102e-1"," 3.14|3.142e+4|-0002.50",true,"1.0e+20|1.0E-20|1.23e+5","0.3","5076964154930102272"] out=
+
+Notice: sprintf(): Requested precision of 60 digits was truncated to PHP maximum of 53 digits in %DIR%/sprintf.php on line 65
+
+Warning: The float 1.0E+30 is not representable as an int, cast occurred in %DIR%/sprintf.php on line 67
+
+floats n=3 r=["0.29","100.0%","1234.567800|-0.500000|1.234568e+3|1.234500E-5|1.234e-5|1.0E+20","0|0.2|1.00|2.675","-0003.1416|2.50      |+0.0|+0.0","0.1|0.10000000000000001|100000|1.0e+6|1.0e-5","0.000e+0|1e+4|-1.000000e-300","INF|-INF|NaN","1000000000000000.25","0.33333333333333331482961625624739099293947219848632812","1.00000000000000005551115123125782702118158340454102e-1"," 3.14|3.142e+4|-0002.50",true,"1.0e+20|1.0E-20|1.23e+5","0.3","5076964154930102272"] out=
+
+Notice: sprintf(): Requested precision of 60 digits was truncated to PHP maximum of 53 digits in %DIR%/sprintf.php on line 65
+
+Warning: The float 1.0E+30 is not representable as an int, cast occurred in %DIR%/sprintf.php on line 67
+
+Notice: sprintf(): Requested precision of 60 digits was truncated to PHP maximum of 53 digits in %DIR%/sprintf.php on line 65
+
+Warning: The float 1.0E+30 is not representable as an int, cast occurred in %DIR%/sprintf.php on line 67
+
+Notice: sprintf(): Requested precision of 60 digits was truncated to PHP maximum of 53 digits in %DIR%/sprintf.php on line 65
+
+Warning: The float 1.0E+30 is not representable as an int, cast occurred in %DIR%/sprintf.php on line 67
+
+floats n=300 r=["42.71","100.0%","1234.567800|-0.500000|1.234568e+3|1.234500E-5|1.234e-5|1.0E+20","0|0.2|1.00|2.675","-0003.1416|2.50      |+0.0|+0.0","0.1|0.10000000000000001|100000|1.0e+6|1.0e-5","0.000e+0|1e+4|-1.000000e-300","INF|-INF|NaN","1000000000000000.25","0.33333333333333331482961625624739099293947219848632812","1.00000000000000005551115123125782702118158340454102e-1"," 3.14|3.142e+4|-0002.50",true,"1.0e+20|1.0E-20|1.23e+5","0.3","5076964154930102272"] out=7d43ac9a661c37431b45388dc829bd3b 69900
+positional, star and vsprintf n=1 r=["hello world hello","003.1|3.14159","   42|7   |3.14","1-2","x\/5","12.35%","","a a b","3"] out=
+
+positional, star and vsprintf n=3 r=["hello world hello","003.1|3.14159","   42|7   |3.14","1-2","x\/5","12.35%","","a a b","3"] out=
+
+positional, star and vsprintf n=300 r=["hello world hello","003.1|3.14159","   42|7   |3.14","1-2","x\/5","12.35%","","a a b","3"] out=d41d8cd98f00b204e9800998ecf8427e 0
+too few n=1 r="ArgumentCountError:3 arguments are required, 2 given@81" out=
+
+too few n=3 r="ArgumentCountError:3 arguments are required, 2 given@81" out=
+
+too few n=300 r="ArgumentCountError:3 arguments are required, 2 given@81" out=d41d8cd98f00b204e9800998ecf8427e 0
+too few positional n=1 r="ArgumentCountError:4 arguments are required, 2 given@82" out=
+
+too few positional n=3 r="ArgumentCountError:4 arguments are required, 2 given@82" out=
+
+too few positional n=300 r="ArgumentCountError:4 arguments are required, 2 given@82" out=d41d8cd98f00b204e9800998ecf8427e 0
+vsprintf too few n=1 r="ValueError:The arguments array must contain 3 items, 1 given@83" out=
+
+vsprintf too few n=3 r="ValueError:The arguments array must contain 3 items, 1 given@83" out=
+
+vsprintf too few n=300 r="ValueError:The arguments array must contain 3 items, 1 given@83" out=d41d8cd98f00b204e9800998ecf8427e 0
+unknown specifier n=1 r="ValueError:Unknown format specifier \"y\"@84" out=
+
+unknown specifier n=3 r="ValueError:Unknown format specifier \"y\"@84" out=
+
+unknown specifier n=300 r="ValueError:Unknown format specifier \"y\"@84" out=d41d8cd98f00b204e9800998ecf8427e 0
+missing specifier n=1 r="ValueError:Missing format specifier at end of string@85" out=
+
+missing specifier n=3 r="ValueError:Missing format specifier at end of string@85" out=
+
+missing specifier n=300 r="ValueError:Missing format specifier at end of string@85" out=d41d8cd98f00b204e9800998ecf8427e 0
+zero position n=1 r="ValueError:Argument number specifier must be greater than zero and less than 2147483647@86" out=
+
+zero position n=3 r="ValueError:Argument number specifier must be greater than zero and less than 2147483647@86" out=
+
+zero position n=300 r="ValueError:Argument number specifier must be greater than zero and less than 2147483647@86" out=d41d8cd98f00b204e9800998ecf8427e 0
+star not int n=1 r="ValueError:Width must be an integer@87" out=
+
+star not int n=3 r="ValueError:Width must be an integer@87" out=
+
+star not int n=300 r="ValueError:Width must be an integer@87" out=d41d8cd98f00b204e9800998ecf8427e 0
+star too large n=1 r="ValueError:Precision must be between -1 and 2147483647@88" out=
+
+star too large n=3 r="ValueError:Precision must be between -1 and 2147483647@88" out=
+
+star too large n=300 r="ValueError:Precision must be between -1 and 2147483647@88" out=d41d8cd98f00b204e9800998ecf8427e 0
+precision -1 n=1 r="ValueError:Unknown format specifier \"-\"@89" out=
+
+precision -1 n=3 r="ValueError:Unknown format specifier \"-\"@89" out=
+
+precision -1 n=300 r="ValueError:Unknown format specifier \"-\"@89" out=d41d8cd98f00b204e9800998ecf8427e 0
+width too big n=1 r="ValueError:Width must be between 0 and 2147483647@90" out=
+
+width too big n=3 r="ValueError:Width must be between 0 and 2147483647@90" out=
+
+width too big n=300 r="ValueError:Width must be between 0 and 2147483647@90" out=d41d8cd98f00b204e9800998ecf8427e 0
+precision notice n=1 r="1.50000000000000000000000000000000000000000000000000000e+0" out=
+
+Notice: sprintf(): Requested precision of 60 digits was truncated to PHP maximum of 53 digits in %DIR%/sprintf.php on line 91
+
+precision notice n=3 r="1.50000000000000000000000000000000000000000000000000000e+0" out=
+
+Notice: sprintf(): Requested precision of 60 digits was truncated to PHP maximum of 53 digits in %DIR%/sprintf.php on line 91
+
+Notice: sprintf(): Requested precision of 60 digits was truncated to PHP maximum of 53 digits in %DIR%/sprintf.php on line 91
+
+Notice: sprintf(): Requested precision of 60 digits was truncated to PHP maximum of 53 digits in %DIR%/sprintf.php on line 91
+
+precision notice n=300 r="1.50000000000000000000000000000000000000000000000000000e+0" out=48167a8ccb06e5b75d8a2c0386626dd5 38100
+array argument n=1 r="1|Array" out=
+
+Warning: Array to string conversion in %DIR%/sprintf.php on line 92
+
+array argument n=3 r="1|Array" out=
+
+Warning: Array to string conversion in %DIR%/sprintf.php on line 92
+
+Warning: Array to string conversion in %DIR%/sprintf.php on line 92
+
+Warning: Array to string conversion in %DIR%/sprintf.php on line 92
+
+array argument n=300 r="1|Array" out=4c8dc21d021f7f4523ecfeb19f0cbb7b 20700

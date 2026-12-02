@@ -21,6 +21,7 @@ pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
         write: direct_set,
         exists: None,
         unset: None,
+        update: None,
     }),
     fallback_if_overridden: &[],
     get,

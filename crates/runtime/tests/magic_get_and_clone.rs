@@ -27,6 +27,14 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/magic_get_and_clone")
 }
 
+fn normalize_dir(output: &str, directory: &Path) -> String {
+    let raw = directory.to_string_lossy();
+    let escaped = raw.replace('/', "\\/");
+    output
+        .replace(&escaped, "<DIR>")
+        .replace(raw.as_ref(), "<DIR>")
+}
+
 fn check(name: &str) {
     let directory = fixtures();
     let script = directory.join(format!("{name}.php"));
@@ -44,7 +52,7 @@ fn check(name: &str) {
             .expect("run PHP");
         assert!(output.status.success(), "PHP failed on {name}.php");
         assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
+            normalize_dir(&String::from_utf8_lossy(&output.stdout), &directory),
             expected,
             "{name}.php.out is not what PHP prints"
         );
@@ -54,7 +62,7 @@ fn check(name: &str) {
         .expect("run");
     assert_eq!(result.status, 0, "{name}.php exited with {}", result.status);
     assert_eq!(
-        String::from_utf8_lossy(&result.output),
+        normalize_dir(&String::from_utf8_lossy(&result.output), &directory),
         expected,
         "{name}: Phera differs from PHP"
     );

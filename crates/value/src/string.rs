@@ -18,6 +18,22 @@ impl PhpString {
         Rc::make_mut(&mut self.0).extend_from_slice(bytes);
     }
 
+    /// Appends what `write` writes (about `extra` bytes) for a
+    /// concatenation that keeps its result in place, `$text = $text . $more`
+    /// as string interpolation compiles: into the buffer itself when this
+    /// handle owns it, otherwise into a copy with room to grow, so that the
+    /// appends after it need no new buffer.
+    pub fn append_growing(&mut self, extra: usize, write: impl FnOnce(&mut Vec<u8>)) {
+        if let Some(buffer) = Rc::get_mut(&mut self.0) {
+            write(buffer);
+            return;
+        }
+        let mut buffer = Vec::with_capacity(self.0.len().saturating_add(extra).saturating_mul(2));
+        buffer.extend_from_slice(&self.0);
+        write(&mut buffer);
+        self.0 = Rc::new(buffer);
+    }
+
     /// Borrows mutable bytes only when this PHP string owns its buffer.
     /// A secure erase can preserve the bytes visible to other PHP values.
     pub fn as_unique_bytes_mut(&mut self) -> Option<&mut [u8]> {

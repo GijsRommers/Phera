@@ -136,9 +136,10 @@ fn unset(_: &mut dyn Context, map: &Object, offset: Value) -> Result<(), NativeE
 /// `$map[$key]`, `$map[$key] = $value`, `isset($map[$key])` and
 /// `unset($map[$key])` from the interpreter loop, without a context, as
 /// PHP's own WeakMap handlers do instead of calling `offsetGet()` and the
-/// rest. Every case with an error to throw (a key that is not an object,
-/// a key not in the map, `$map[] = ...`) declines and takes the handlers
-/// above.
+/// rest, and writes below an entry (`$map[$key][] = $value`) change the
+/// entry in place. Every case with an error to throw (a key that is not an
+/// object, a key not in the map, `$map[] = ...`) declines and takes the
+/// handlers above.
 const DIRECT: DirectDimensions = DirectDimensions {
     read: |map, offset| {
         let Value::Object(key) = offset else {
@@ -177,6 +178,17 @@ const DIRECT: DirectDimensions = DirectDimensions {
         };
         drop(removed);
         true
+    }),
+    // `$map[$key][$index] = $value`: the entry is changed where it is
+    // attached, as PHP writes through the zval its read handler returns.
+    update: Some(|map, offset, change| {
+        let Value::Object(key) = offset else {
+            return None;
+        };
+        read_state(map, |state: &Map| state.update(key, change))
+            .ok()
+            .flatten()
+            .flatten()
     }),
 };
 

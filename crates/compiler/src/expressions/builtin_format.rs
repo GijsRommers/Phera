@@ -1,4 +1,5 @@
-//! A literal `sprintf('%s: %d', $label, $number)` uses ordinary casts and concatenation.
+//! A literal `sprintf('%s: %d', $label, $number)` uses ordinary casts and
+//! concatenation, into one register as string interpolation does.
 
 use phera_ast::{Argument, ExpressionKind, Literal};
 use phera_bytecode::Reg;
@@ -33,7 +34,10 @@ impl Compiler<'_> {
             .map(|argument| self.builtin_operand(&argument.value, line))
             .collect::<Result<Vec<_>, _>>()?;
         let mut values = values.into_iter();
-        let mut result = None;
+        // The text grows in one register, as string interpolation builds
+        // it: `Concat r = r . piece` appends in place (`fast_values`). The
+        // first piece is a fresh register, never an argument's own.
+        let mut result: Option<Reg> = None;
         for part in parts {
             let piece = match part {
                 Part::Bytes(bytes) => self.literal(Constant::Bytes(bytes), line)?,
@@ -44,24 +48,26 @@ impl Compiler<'_> {
                     if matches!(part, Part::Int) {
                         source = self.format_cast(Unary::Int, source, line)?;
                     }
-                    self.format_cast(Unary::String, source, line)?
+                    // Concatenation converts the value as `(string)` does.
+                    if result.is_none() {
+                        source = self.format_cast(Unary::String, source, line)?;
+                    }
+                    source
                 }
             };
-            result = Some(if let Some(left) = result {
-                let destination = self.allocate_register()?;
-                self.emit(
-                    Instruction::Binary {
-                        destination,
-                        operator: Binary::Concat,
-                        left,
-                        right: piece,
-                    },
-                    line,
-                );
-                destination
-            } else {
-                piece
-            });
+            let Some(text) = result else {
+                result = Some(piece);
+                continue;
+            };
+            self.emit(
+                Instruction::Binary {
+                    destination: text,
+                    operator: Binary::Concat,
+                    left: text,
+                    right: piece,
+                },
+                line,
+            );
         }
         match result {
             Some(result) => Ok(Some(result)),

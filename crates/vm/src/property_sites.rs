@@ -326,7 +326,58 @@ impl Vm {
         {
             return Ok(false);
         }
-        let name_value = match &entry.key {
+        self.push_magic_get_frame(function, object, entry.key.clone(), destination, 0)?;
+        Ok(true)
+    }
+
+    /// `__get($name)` once the `__isset($name)` that the interpreter loop
+    /// entered for `empty()` or `??` returned a truthy result
+    /// (`calls::fast_magic`); its frame pops the `kept_guards` that are
+    /// still set (`empty()`'s `__isset` guard) as well as its own. `false`
+    /// when PHP does not call it: the read's own guard is set, so the
+    /// property reads as null.
+    pub(crate) fn enter_get_after_isset(
+        &mut self,
+        object: Rc<Object>,
+        name: ArrayKey,
+        destination: Reg,
+        kept_guards: usize,
+    ) -> Result<bool, NativeError> {
+        // The loop entered `__isset` only for a class whose `__get` it may
+        // enter too (`fast_magic::enter_magic_isset`).
+        let Some(function) = self
+            .classes
+            .for_object(&object)
+            .and_then(|class| crate::calls::plain_magic_get(&self.code, &class))
+        else {
+            return Ok(false);
+        };
+        if self.property_guarded(&object, &name, crate::magic_properties::PropertyHook::Get) {
+            return Ok(false);
+        }
+        let kept_guards = u8::try_from(kept_guards).unwrap_or(u8::MAX);
+        self.push_magic_get_frame(function, object, name, destination, kept_guards)?;
+        Ok(true)
+    }
+
+    /// Pops the last `count` property guards.
+    pub(crate) fn pop_property_guards(&mut self, count: usize) {
+        let kept = self.property_guards.len().saturating_sub(count);
+        self.property_guards.truncate(kept);
+    }
+
+    /// Pushes the frame of `__get($name)` on `object` with its recursion
+    /// guard, its result going to `destination`; the frame pops
+    /// `kept_guards` more when it ends.
+    fn push_magic_get_frame(
+        &mut self,
+        function: crate::code_table::FunctionIndex,
+        object: Rc<Object>,
+        name: ArrayKey,
+        destination: Reg,
+        kept_guards: u8,
+    ) -> Result<(), NativeError> {
+        let name_value = match &name {
             ArrayKey::Interned(name) => Value::InternedStr(name),
             ArrayKey::String(name) => Value::String(name.clone()),
             ArrayKey::Int(index) => Value::from(index.to_string()),
@@ -341,7 +392,7 @@ impl Vm {
         self.property_guards
             .push(crate::magic_properties::PropertyGuard {
                 object: Rc::downgrade(&object),
-                name: entry.key.clone(),
+                name,
                 hook: crate::magic_properties::PropertyHook::Get,
             });
         let frame = crate::calls::frame::Frame::of_kind(
@@ -351,8 +402,8 @@ impl Vm {
             Some(destination),
         );
         self.call_stack.push(frame);
-        self.call_stack.current_extras_mut().magic_guard = true;
-        Ok(true)
+        self.call_stack.current_extras_mut().magic_guards = 1 + kept_guards;
+        Ok(())
     }
 
     /// Synchronous frame-stack entry into `__set(string $name, mixed $value)`
@@ -422,7 +473,7 @@ impl Vm {
         );
         frame.discard_result();
         self.call_stack.push(frame);
-        self.call_stack.current_extras_mut().magic_guard = true;
+        self.call_stack.current_extras_mut().magic_guards = 1;
         Ok(true)
     }
 

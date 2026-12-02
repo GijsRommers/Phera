@@ -1,7 +1,10 @@
 //! Rendering and writing complete formats. `printf("%s", $value)` waits
 //! for `__toString` only when the format actually uses that object.
 
-use phera_extension_api::{Context, NativeError, Value, value::to_php_string};
+use phera_extension_api::{
+    Context, NativeError, Value,
+    value::{push_integer, to_php_string},
+};
 
 use super::{Values, parser, value::Specifier};
 use crate::strings::buffer;
@@ -26,13 +29,17 @@ pub async fn render(
 pub(super) struct Formatter<'a> {
     parser: parser::Parser<'a>,
     pub(super) result: Vec<u8>,
+    /// One converted value before it is padded into `result`, reused by
+    /// every specifier of the format.
+    text: Vec<u8>,
 }
 
 impl<'a> Formatter<'a> {
     pub(super) fn new(format: &'a [u8], values: &'a [Value]) -> Result<Self, NativeError> {
         Ok(Self {
             parser: parser::Parser::new(format, values),
-            result: buffer(format.len())?,
+            result: buffer(format.len().saturating_add(16))?,
+            text: Vec::new(),
         })
     }
 
@@ -46,12 +53,20 @@ impl<'a> Formatter<'a> {
         let parser = &mut self.parser;
         let format = parser.format;
         let result = &mut self.result;
+        let text = &mut self.text;
         while let Some(&byte) = format.get(parser.cursor) {
-            parser.cursor += 1;
             if byte != b'%' {
-                result.push(byte);
+                // The literal text up to the next `%`, in one copy.
+                let rest = &format[parser.cursor..];
+                let literal = rest
+                    .iter()
+                    .position(|&byte| byte == b'%')
+                    .map_or(rest, |end| &rest[..end]);
+                result.extend_from_slice(literal);
+                parser.cursor += literal.len();
                 continue;
             }
+            parser.cursor += 1;
             if format.get(parser.cursor) == Some(&b'%') {
                 result.push(b'%');
                 parser.cursor += 1;
@@ -66,14 +81,22 @@ impl<'a> Formatter<'a> {
                         specifier.append_string(result, string.as_bytes())?
                     }
                     Value::String(string) => specifier.append_string(result, string.as_bytes())?,
+                    Value::Int(number) => {
+                        text.clear();
+                        push_integer(text, *number);
+                        specifier.append_string(result, text)?;
+                    }
                     _ if value.is_object() => return Ok(Some((specifier, value))),
                     _ => {
                         let string = to_php_string(value, context.diagnostics())?;
                         specifier.append_string(result, string.as_bytes())?;
                     }
                 }
-            } else if let Some(text) = specifier.convert(context, value, function, result)? {
-                specifier.append(result, &text)?;
+            } else {
+                text.clear();
+                if specifier.convert(context, value, function, (result, text))? {
+                    specifier.append(result, text)?;
+                }
             }
         }
         if parser.needed > 0 {

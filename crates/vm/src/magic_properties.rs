@@ -331,8 +331,10 @@ impl Vm {
                 .read_declared_property(object, &name, missing)
                 .map(|value| ReadProperty::stored(value).into());
         }
+        let mut asked_isset = false;
         if !matches!(mode, PropertyRead::Read | PropertyRead::Update) {
             if let Some(method) = self.property_hook(&class, object, &key, PropertyHook::Isset) {
+                asked_isset = true;
                 let exists = self
                     .invoke_property_hook(
                         class.clone(),
@@ -358,6 +360,17 @@ impl Vm {
                 .read_declared_property(object, &name, missing)
                 .map(|value| ReadProperty::stored(value).into());
         };
+        // `empty()` asks `__get` while its `__isset` guard is still set, so
+        // an `isset()` of the same name inside `__get` does not call
+        // `__isset` again; `??` asks it once that guard is gone.
+        let held = asked_isset && mode == PropertyRead::Empty;
+        if held {
+            self.property_guards.push(PropertyGuard {
+                object: Rc::downgrade(object),
+                name: key.clone(),
+                hook: PropertyHook::Isset,
+            });
+        }
         let result = self
             .invoke_property_hook(
                 class.clone(),
@@ -367,7 +380,11 @@ impl Vm {
                 method,
                 None,
             )
-            .await?;
+            .await;
+        if held {
+            self.property_guards.pop();
+        }
+        let result = result?;
         self.validate_getter_value(&class, accessible.as_ref(), result)
             .await
             .map(|value| ReadProperty::from_getter(value).into())

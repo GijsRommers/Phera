@@ -1,0 +1,100 @@
+once n=1 r=[[1,2,null,null,"self"],2,3] out=
+
+once n=3 r=[[1,2,null,null,"self",1,2,null,null,"self"],2,3] out=
+
+once n=300 r=[[1,2,null,null,"self",1,2,null,null,"self"],2,3] out=d41d8cd98f00b204e9800998ecf8427e 0
+get set isset empty coalesce n=1 r=[false,true,"default",[true,true,0,0],[false,true,"default",null],[true,true,0],1,1,[false,"default"]] out=
+
+get set isset empty coalesce n=3 r=[false,true,"default",[true,false,2,2],[false,true,"default",null],[true,true,0],1,1,[false,"default"]] out=
+
+get set isset empty coalesce n=300 r=[false,true,"default",[true,false,299,299],[false,true,"default",null],[true,true,0],1,1,[false,"default"]] out=d41d8cd98f00b204e9800998ecf8427e 0
+nested n=1 r=[1,true,false,false,true,false,"default","default",{"k":0,"z":null,"e":""},{"k":0,"z":null,"e":"","new":[0]},{"k":0,"z":null,"e":"","new":[0],"0":"tail"},{"k":0,"z":null,"e":"","new":[0],"0":"tail","d":{"e":0}},[false,"default",true]] out=
+
+nested n=3 r=[1,true,false,false,true,false,"default","default",{"k":2,"z":null,"e":""},{"k":2,"z":null,"e":"","new":[2]},{"k":2,"z":null,"e":"","new":[2],"0":"tail"},{"k":2,"z":null,"e":"","new":[2],"0":"tail","d":{"e":2}},[false,"default",true]] out=
+
+nested n=300 r=[1,true,false,false,true,false,"default","default",{"k":299,"z":null,"e":""},{"k":299,"z":null,"e":"","new":[299]},{"k":299,"z":null,"e":"","new":[299],"0":"tail"},{"k":299,"z":null,"e":"","new":[299],"0":"tail","d":{"e":299}},[false,"default",true]] out=d41d8cd98f00b204e9800998ecf8427e 0
+copy on write n=1 r=[{"x":1},[3],[3,4]] out=
+
+copy on write n=3 r=[{"x":1},[3],[3,4]] out=
+
+copy on write n=300 r=[{"x":1},[3],[3,4]] out=d41d8cd98f00b204e9800998ecf8427e 0
+missing key read n=1 r="Error:Object stdClass#N not contained in WeakMap@38" out=
+
+missing key read n=3 r="Error:Object stdClass#N not contained in WeakMap@38" out=
+
+missing key read n=300 r="Error:Object stdClass#N not contained in WeakMap@38" out=d41d8cd98f00b204e9800998ecf8427e 0
+missing key nested write n=1 r="Error:Object stdClass#N not contained in WeakMap@48" out=
+
+missing key nested write n=3 r="Error:Object stdClass#N not contained in WeakMap@48" out=
+
+missing key nested write n=300 r="Error:Object stdClass#N not contained in WeakMap@48" out=d41d8cd98f00b204e9800998ecf8427e 0
+missing key nested read n=1 r="Error:Object stdClass#N not contained in WeakMap@47" out=
+
+missing key nested read n=3 r="Error:Object stdClass#N not contained in WeakMap@47" out=
+
+missing key nested read n=300 r="Error:Object stdClass#N not contained in WeakMap@47" out=d41d8cd98f00b204e9800998ecf8427e 0
+non-object key read n=1 r="TypeError:WeakMap key must be an object@38" out=
+
+non-object key read n=3 r="TypeError:WeakMap key must be an object@38" out=
+
+non-object key read n=300 r="TypeError:WeakMap key must be an object@38" out=d41d8cd98f00b204e9800998ecf8427e 0
+non-object key isset n=1 r="TypeError:WeakMap key must be an object@40" out=
+
+non-object key isset n=3 r="TypeError:WeakMap key must be an object@40" out=
+
+non-object key isset n=300 r="TypeError:WeakMap key must be an object@40" out=d41d8cd98f00b204e9800998ecf8427e 0
+non-object key coalesce n=1 r="TypeError:WeakMap key must be an object@44" out=
+
+non-object key coalesce n=3 r="TypeError:WeakMap key must be an object@44" out=
+
+non-object key coalesce n=300 r="TypeError:WeakMap key must be an object@44" out=d41d8cd98f00b204e9800998ecf8427e 0
+non-object key write n=1 r="TypeError:WeakMap key must be an object@39" out=
+
+non-object key write n=3 r="TypeError:WeakMap key must be an object@39" out=
+
+non-object key write n=300 r="TypeError:WeakMap key must be an object@39" out=d41d8cd98f00b204e9800998ecf8427e 0
+non-object key unset n=1 r="TypeError:WeakMap key must be an object@46" out=
+
+non-object key unset n=3 r="TypeError:WeakMap key must be an object@46" out=
+
+non-object key unset n=300 r="TypeError:WeakMap key must be an object@46" out=d41d8cd98f00b204e9800998ecf8427e 0
+scalar entry nested write n=1 r="Error:[] operator not supported for strings@49" out=
+
+scalar entry nested write n=3 r="Error:[] operator not supported for strings@49" out=
+
+scalar entry nested write n=300 r="Error:[] operator not supported for strings@49" out=d41d8cd98f00b204e9800998ecf8427e 0
+null entry nested write n=1 r={"k":0} out=
+
+null entry nested write n=3 r={"k":2} out=
+
+null entry nested write n=300 r={"k":299} out=d41d8cd98f00b204e9800998ecf8427e 0
+reference entry n=1 r=[{"0":"x","1":0,"k":"v"},{"0":"x","1":0,"k":"v"},true] out=
+
+reference entry n=3 r=[{"0":"x","1":2,"k":"v"},{"0":"x","1":2,"k":"v"},true] out=
+
+reference entry n=300 r=[{"0":"x","1":299,"k":"v"},{"0":"x","1":299,"k":"v"},true] out=d41d8cd98f00b204e9800998ecf8427e 0
+entry freed with its key n=1 r=[1,0] out=
+
+entry freed with its key n=3 r=[1,0] out=
+
+entry freed with its key n=300 r=[1,0] out=d41d8cd98f00b204e9800998ecf8427e 0
+typed readonly asymmetric untyped dynamic properties n=1 r=[{"0":0,"1":"typed","k":1},{"0":0,"1":"readonly","k":2},{"0":0,"1":"asymmetric","k":3},{"0":0,"1":"untyped","k":4},{"0":0,"k":5},[0],true,"none",true,[0,0,0,false]] out=
+
+typed readonly asymmetric untyped dynamic properties n=3 r=[{"0":2,"1":"typed","k":1},{"0":2,"1":"readonly","k":2},{"0":2,"1":"asymmetric","k":3},{"0":2,"1":"untyped","k":4},{"0":2,"k":5},[2],true,"none",true,[0,0,0,false]] out=
+
+typed readonly asymmetric untyped dynamic properties n=300 r=[{"0":299,"1":"typed","k":1},{"0":299,"1":"readonly","k":2},{"0":299,"1":"asymmetric","k":3},{"0":299,"1":"untyped","k":4},{"0":299,"k":5},[299],true,"none",true,[0,0,0,false]] out=d41d8cd98f00b204e9800998ecf8427e 0
+private property from outside n=1 r="Error:Cannot access private property Holder::$hidden@216" out=
+
+private property from outside n=3 r="Error:Cannot access private property Holder::$hidden@216" out=
+
+private property from outside n=300 r="Error:Cannot access private property Holder::$hidden@216" out=d41d8cd98f00b204e9800998ecf8427e 0
+uninitialized typed property n=1 r="none" out=
+
+uninitialized typed property n=3 r="none" out=
+
+uninitialized typed property n=300 r="none" out=d41d8cd98f00b204e9800998ecf8427e 0
+array object and object storage properties n=1 r=[1,0,true,"none",0,true,1,1] out=
+
+array object and object storage properties n=3 r=[1,2,true,"none",2,true,1,1] out=
+
+array object and object storage properties n=300 r=[1,299,true,"none",299,true,1,1] out=d41d8cd98f00b204e9800998ecf8427e 0
