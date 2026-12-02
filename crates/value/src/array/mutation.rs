@@ -279,7 +279,8 @@ impl PhpArray {
                     self.storage.as_map(list_start).append(key, value);
                 }
             }
-            Storage::List(values) if key == ArrayKey::Int(list_key(list_start, values.len())) => {
+            Storage::List(values) if matches!(key, ArrayKey::Int(index) if index == list_key(list_start, values.len())) =>
+            {
                 values.push(Some(value));
             }
             storage => {
@@ -484,7 +485,7 @@ impl PhpArray {
         }
         let value = match &mut self.storage {
             Storage::List(_) => return None,
-            Storage::Map(map) => map.remove_str_bytes(key.as_bytes())?,
+            Storage::Map(map) => map.remove_str(key)?,
         };
         self.dead += 1;
         Some(value)

@@ -18,7 +18,7 @@ use std::sync::{Mutex, OnceLock};
 
 use hashbrown::HashTable;
 
-use crate::array::{ArrayKey, hash_str_bytes, numeric_string_key};
+use crate::array::{ArrayKey, hash_str_bytes, numeric_string_key, string_index_hash};
 use crate::string::{PhpString, TextKind};
 use crate::value::Value;
 
@@ -101,8 +101,8 @@ impl InternedStr {
 
     /// Pre-computed hash under the process-wide array hash seed.
     #[inline(always)]
-    pub(crate) fn array_hash(&self) -> u64 {
-        self.hash
+    pub(crate) fn array_hash(&self) -> u32 {
+        string_index_hash(self.hash)
     }
 
     /// Canonical PHP decimal integer key if this string normalises to one.
@@ -301,7 +301,10 @@ impl PartialEq for StrRef<'_> {
     fn eq(&self, other: &Self) -> bool {
         match (*self, *other) {
             (Self::Interned(a), Self::Interned(b)) => std::ptr::eq(a, b),
-            (a, b) => a.as_bytes() == b.as_bytes(),
+            (Self::Dynamic(a), Self::Dynamic(b)) => a == b,
+            (Self::Interned(a), Self::Dynamic(b)) | (Self::Dynamic(b), Self::Interned(a)) => {
+                b.eq_interned(a)
+            }
         }
     }
 }
