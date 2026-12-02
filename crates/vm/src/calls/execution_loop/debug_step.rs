@@ -46,6 +46,8 @@ impl Vm {
             constant_epoch,
             property_references: &self.property_references,
             finally_stack: &mut self.finally_stack,
+            property_guards: &mut self.property_guards,
+            unset_typed_properties: &self.unset_typed_properties,
             echo: None,
             prop_sites: None,
             method_sites: None,

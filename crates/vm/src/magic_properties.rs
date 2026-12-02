@@ -51,6 +51,31 @@ impl PropertyGuard {
     }
 }
 
+/// Whether a `hook` of `object` for `name` is running, so that the same
+/// access inside it reads or writes the property itself instead of calling
+/// the hook again.
+pub(crate) fn guarded(
+    guards: &[PropertyGuard],
+    object: &Object,
+    name: &ArrayKey,
+    hook: PropertyHook,
+) -> bool {
+    guards
+        .iter()
+        .any(|guard| guard.hook == hook && guard.name == *name && guard.matches(object))
+}
+
+/// Whether `object` had a typed property `unset()`, which its clone keeps
+/// (see [`Vm::copy_unset_properties`]).
+pub(crate) fn has_unset_properties(
+    unset: &foldhash::HashMap<u32, UnsetProperties>,
+    object: &Rc<Object>,
+) -> bool {
+    unset
+        .get(&object.id)
+        .is_some_and(|entry| std::ptr::eq(entry.object.as_ptr(), Rc::as_ptr(object)))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PropertyRead {
     Read,
@@ -164,9 +189,7 @@ impl Vm {
         name: &ArrayKey,
         hook: PropertyHook,
     ) -> bool {
-        self.property_guards
-            .iter()
-            .any(|guard| guard.hook == hook && guard.name == *name && guard.matches(object))
+        guarded(&self.property_guards, object, name, hook)
     }
 
     pub(crate) fn property_guarded_locally(

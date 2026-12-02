@@ -439,7 +439,7 @@ impl Machine<'_> {
 
     /// Walk prefix steps of a write/increment path to reach the target object.
     /// Objects are handles in PHP, so intermediate reads do not detach them.
-    fn resolve_target_object(
+    pub(super) fn resolve_target_object(
         &self,
         position: Position,
         base: PathBase,
@@ -510,6 +510,12 @@ impl Machine<'_> {
         path: PathId,
         mode: FetchMode,
     ) -> Step {
+        // A site that holds `__get` for this receiver is not filled again.
+        if mode == FetchMode::Read
+            && let Some(step) = self.enter_magic_get(position, destination, path)
+        {
+            return step;
+        }
         self.try_fill_prop_site(position, path);
         if mode == FetchMode::Read {
             self.fetch_property::<GUARDED>(position, destination, path)
@@ -519,7 +525,7 @@ impl Machine<'_> {
     }
 
     #[inline(always)]
-    fn fast_frame_scope(&self, frame: crate::calls::frame::Frame) -> u32 {
+    pub(super) fn fast_frame_scope(&self, frame: crate::calls::frame::Frame) -> u32 {
         match frame.kind() {
             CallKind::Function => PropSite::NO_SCOPE,
             CallKind::Method | CallKind::Constructor => {
@@ -970,7 +976,7 @@ impl Machine<'_> {
         path: PathId,
     ) -> Step {
         let Some(value) = self.read_path_fast(position, path, false) else {
-            return Step::Slow;
+            return self.read_magic_or_slow(position, destination, path);
         };
         let slots = self.registers.tail_mut(position.frame.base());
         match store::<GUARDED, _>(slots, destination, value) {

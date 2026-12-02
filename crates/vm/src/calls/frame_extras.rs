@@ -34,6 +34,10 @@ pub(crate) struct FrameExtras {
     /// This frame pushed a `PropertyGuard` for a synchronous `__get`/`__set`
     /// entry that must be popped when the frame returns or unwinds.
     pub(crate) magic_guard: bool,
+    /// A `__clone` the interpreter loop entered for `clone $object`: the
+    /// frame's result is its `$this`, the copy, as `clone` evaluates to it
+    /// (`calls::fast_clone`).
+    pub(crate) returns_this: bool,
 }
 
 /// How many arguments a call passed and where the surplus ones are, for
@@ -70,6 +74,7 @@ impl FrameExtras {
             variadic: None,
             property_hook: None,
             magic_guard: false,
+            returns_this: false,
         }
     }
 
@@ -82,18 +87,28 @@ impl FrameExtras {
             && self.arguments.is_default()
             && self.variadic.is_none()
             && !self.magic_guard
+            && !self.returns_this
     }
 
-    /// As [`Self::plain_return_can_release`], but a `return` from inside
-    /// `foreach` loops over arrays is allowed too: the loops end by dropping
-    /// array handles, which runs no PHP code while no destructor is due.
-    pub(crate) fn plain_return_releases_arrays(&self) -> bool {
+    /// Whether the interpreter loop entered this frame for a magic method
+    /// (`__get` with its guard, or `__clone`).
+    #[inline]
+    pub(crate) fn holds_magic_entry(&self) -> bool {
+        self.magic_guard || self.returns_this
+    }
+
+    /// Whether the interpreter loop's own return (`Machine::leave_plain`)
+    /// may release this entry. It pops a `__get` guard and hands a
+    /// `__clone`'s `$this` back itself, so those two do not stop it. With
+    /// `arrays`, a `return` from inside `foreach` loops over arrays is
+    /// allowed too: the loops end by dropping array handles, which runs no
+    /// PHP code while no destructor is due.
+    pub(crate) fn loop_return_can_release(&self, arrays: bool) -> bool {
         self.dynamic_count.is_none()
             && self.dynamic.is_empty()
-            && self.iterators.only_arrays()
+            && (self.iterators.is_empty() || (arrays && self.iterators.only_arrays()))
             && self.arguments.is_default()
             && self.variadic.is_none()
-            && !self.magic_guard
     }
 
     /// Releases what the frame owned, keeping the storage for the next frame
@@ -107,12 +122,13 @@ impl FrameExtras {
         self.variadic = None;
         self.property_hook = None;
         self.magic_guard = false;
+        self.returns_this = false;
     }
 }
 
 impl crate::snapshot::ForkCopy for FrameExtras {
     fn fork_copy(&self, fork: &mut phera_value::Fork<'_>) -> Self {
-        if self.property_hook.is_some() || self.magic_guard {
+        if self.property_hook.is_some() || self.magic_guard || self.returns_this {
             fork.refuse_state(
                 "property hook",
                 "Phera\\snapshot() was called inside a property hook",
@@ -127,6 +143,7 @@ impl crate::snapshot::ForkCopy for FrameExtras {
             variadic: self.variadic.fork_copy(fork),
             property_hook: None,
             magic_guard: false,
+            returns_this: false,
         }
     }
 }

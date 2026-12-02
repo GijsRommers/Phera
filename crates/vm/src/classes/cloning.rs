@@ -44,7 +44,9 @@ impl Drop for CloneScope {
 
 pub(crate) struct CloneUpdates {
     object: Rc<Object>,
-    properties: Rc<PhpArray>,
+    /// The properties `clone($object, [...])` sets; `None` for a plain
+    /// `clone`, which allocates no empty array for them.
+    properties: Option<Rc<PhpArray>>,
     next: Option<usize>,
     _scope: Option<CloneScope>,
 }
@@ -119,7 +121,7 @@ impl Vm {
         &mut self,
         value: Value,
         with: Option<Value>,
-    ) -> Result<(Rc<Object>, Rc<PhpArray>), NativeError> {
+    ) -> Result<(Rc<Object>, Option<Rc<PhpArray>>), NativeError> {
         let Value::Object(original) = value.deref().clone() else {
             return Err(NativeError::type_error(format!(
                 "clone(): Argument #1 ($object) must be of type object, {} given",
@@ -127,14 +129,14 @@ impl Vm {
             )));
         };
         let with = match with {
-            Some(Value::Array(properties)) => properties,
+            Some(Value::Array(properties)) => Some(properties),
             Some(other) => {
                 return Err(NativeError::type_error(format!(
                     "clone(): Argument #2 ($withProperties) must be of type array, {} given",
                     other.type_name()
                 )));
             }
-            None => Rc::new(PhpArray::new()),
+            None => None,
         };
         let mut original = original;
         let mut proxies = Vec::new();
@@ -281,10 +283,15 @@ impl Vm {
         }
     }
 
-    fn clone_updates(&self, object: Rc<Object>, properties: Rc<PhpArray>) -> CloneUpdates {
+    fn clone_updates(&self, object: Rc<Object>, properties: Option<Rc<PhpArray>>) -> CloneUpdates {
+        let properties = properties.filter(|properties| !properties.is_empty());
         CloneUpdates {
-            next: properties.first_position(),
-            _scope: (!properties.is_empty()).then(|| self.begin_clone_updates(&object)),
+            next: properties
+                .as_ref()
+                .and_then(|properties| properties.first_position()),
+            _scope: properties
+                .is_some()
+                .then(|| self.begin_clone_updates(&object)),
             object,
             properties,
         }
@@ -317,14 +324,13 @@ impl Vm {
 
 impl CloneUpdates {
     fn next(&mut self) -> Result<Option<(ArrayKey, Value)>, NativeError> {
-        let Some(position) = self.next else {
+        let (Some(position), Some(properties)) = (self.next, &self.properties) else {
             return Ok(None);
         };
-        let (name, value) = self
-            .properties
+        let (name, value) = properties
             .entry_at(position)
             .ok_or_else(|| internal_error!("clone property cursor"))?;
-        self.next = self.properties.next_position(position);
+        self.next = properties.next_position(position);
         if let Value::Reference(cell) = value
             && Rc::strong_count(cell) > 1
         {

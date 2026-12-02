@@ -213,6 +213,14 @@ impl Vm {
                 extras.magic_guard = false;
                 self.property_guards.pop();
             }
+            // A `__clone` the interpreter loop entered: `clone` evaluates
+            // to the copy (`calls::fast_magic`).
+            if extras.returns_this {
+                extras.returns_this = false;
+                if let [Some(this)] = self.registers.window(frame.base() - 1, 1) {
+                    value = this.clone();
+                }
+            }
             if take_hook {
                 extras.property_hook.take()
             } else {

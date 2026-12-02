@@ -344,14 +344,20 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        let value = match (kind, source) {
-            (CallKind::Constructor, _) => self.registers.take(frame.base() - 1),
+        // A `__get` the loop entered drops its guard; a `__clone` it
+        // entered gives the copy (`$this`) as its result (`calls::fast_magic`).
+        let returns_this = kind == CallKind::Constructor
+            || (frame.has_extras()
+                && self.stack.extras(depth - 1).holds_magic_entry()
+                && self.release_magic_extras(depth));
+        let value = match (returns_this, source) {
+            (true, _) => self.registers.take(frame.base() - 1),
             (_, Some(source)) => self.registers.take(frame.base() + source.index()),
             (_, None) => Value::Null,
         };
         // Where the order of releases can be seen, the slower way out.
         if GUARDED
-            && ((kind != CallKind::Constructor && frees_on_drop(&value))
+            && ((!returns_this && frees_on_drop(&value))
                 || (start != frame.base()
                     && self.registers.holds_last_reference(start, frame.base())))
         {
@@ -379,8 +385,24 @@ impl Machine<'_> {
     /// dropping the loops' array handles first is not observable.
     #[inline]
     fn extras_release_on_return<const GUARDED: bool>(&self, depth: usize) -> bool {
-        let extras = self.stack.extras(depth - 1);
-        extras.plain_return_can_release() || (!GUARDED && extras.plain_return_releases_arrays())
+        self.stack
+            .extras(depth - 1)
+            .loop_return_can_release(!GUARDED)
+    }
+
+    /// The side state a frame the loop entered for a magic method holds:
+    /// pops the `__get` guard it pushed, and says whether the frame is a
+    /// `__clone` whose result is its `$this`. Only once the return can no
+    /// longer fall back to the VM, which would pop the guard again.
+    #[cold]
+    #[inline(never)]
+    fn release_magic_extras(&mut self, depth: usize) -> bool {
+        let extras = self.stack.extras_mut(depth - 1);
+        if extras.magic_guard {
+            extras.magic_guard = false;
+            self.property_guards.pop();
+        }
+        extras.returns_this
     }
 
     /// A plain return whose releases PHP orders visibly: an unused

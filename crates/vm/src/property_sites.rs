@@ -196,40 +196,9 @@ impl Vm {
                 class.property_access.is_none()
                     && !phera_value::ClassHandle::has_native_properties(class)
             });
-        let magic_get = if plain_magic_eligible {
-            class
-                .and_then(|class| class.magic.as_deref())
-                .and_then(|magic| magic.get.as_ref())
-                .and_then(|method| {
-                    if method.visibility != phera_bytecode::Visibility::Public {
-                        return None;
-                    }
-                    let crate::classes::MethodBody::User(function) = method.body else {
-                        return None;
-                    };
-                    if self.code.function(function).returns_reference {
-                        return None;
-                    }
-                    let facts = self.code.facts(function);
-                    if facts.shape != crate::function_facts::FunctionShape::Plain
-                        || facts.parameters != 1
-                        || !facts.takes_values_only()
-                    {
-                        return None;
-                    }
-                    if facts.is_typed(0)
-                        && !facts
-                            .parameter_masks
-                            .first()
-                            .is_some_and(|mask| mask.intersects(TypeMask::STRING))
-                    {
-                        return None;
-                    }
-                    Some(function)
-                })
-        } else {
-            None
-        };
+        let magic_get = class
+            .filter(|_| plain_magic_eligible)
+            .and_then(|class| crate::calls::plain_magic_get(&self.code, class));
         let magic_set = if plain_magic_eligible {
             class
                 .and_then(|class| class.magic.as_deref())
