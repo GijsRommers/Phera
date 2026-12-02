@@ -1,0 +1,58 @@
+a,b,c
+ABC
+abab
+3,2
+array(3) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(1)
+  [2]=>
+  int(2)
+}
+autoload Lazy
+2,4,6
+9
+RuntimeException: no beta
+in usort
+callback alpha
+destruct alpha
+callback beta
+destruct beta
+after walk
+namename
+[{"id":7},{"id":8}]
+{"seen":0,"label":"label-1"}
+array(2) {
+  ["seen"]=>
+  int(1)
+  ["label"]=>
+  string(7) "label-2"
+}
+3
+3---
+array(2) {
+  [0]=>
+  bool(false)
+  [1]=>
+  bool(true)
+}
+handler: hex2bin(): Hexadecimal input string must have an even length
+bool(false)
+strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack) at strpos
+handler: hex2bin(): Hexadecimal input string must have an even length
+handler: hex2bin(): Hexadecimal input string must have an even length
+int(0)
+No error
+bool(false)
+Backtrack limit exhausted
+int(0)
+No error
+int(1)
+array(1) {
+  [0]=>
+  string(2) "ac"
+}
+a2b4c6
+3,6,9
+done

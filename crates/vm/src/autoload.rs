@@ -379,7 +379,9 @@ impl Vm {
                 "self" | "static" | "parent"
             )
         {
-            self.lookup_class(&name).await?;
+            // Boxed: most callables name no class, and the future of every
+            // callback call embeds this one.
+            Box::pin(self.lookup_class(&name)).await?;
         }
         Ok(())
     }
