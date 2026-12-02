@@ -253,19 +253,17 @@ impl Machine<'_> {
                 },
                 None => Value::Null,
             };
+            // The registers go in PHP's order below; only an unused
+            // temporary result that is the last handle on its value is freed
+            // before them, the slower way out.
             if GUARDED
-                && (frees_on_drop(&value)
-                    || (start != frame.base()
-                        && self.registers.holds_last_reference(start, frame.base())))
+                && frees_on_drop(&value)
+                && self.discards_result(frame, caller, source, destination)
             {
                 return self.leave_in_order(frame, caller, (source, destination), value);
             }
             self.stack.pop_for_return();
-            if source == Some(Reg(0)) {
-                self.registers.truncate_after_take_zero(start, frame.base());
-            } else {
-                self.registers.truncate(start);
-            }
+            self.registers.release_returned(start, frame.base());
             self.registers
                 .put_fast(caller.base() + destination.index(), value);
             return Step::Switched(Position {
@@ -369,20 +367,18 @@ impl Machine<'_> {
         } else {
             value
         };
-        // Where the order of releases can be seen, the slower way out.
+        // An unused temporary result that is the last handle on its value
+        // is freed before the registers, the slower way out (see
+        // `leave_plain`).
         if GUARDED
-            && ((!returns_this && frees_on_drop(&value))
-                || (start != frame.base()
-                    && self.registers.holds_last_reference(start, frame.base())))
+            && !returns_this
+            && frees_on_drop(&value)
+            && self.discards_result(frame, caller, source, destination)
         {
             return self.leave_in_order(frame, caller, (source, destination), value);
         }
         self.stack.pop_for_return();
-        if !frame.has_extras() && kind != CallKind::Constructor && source == Some(Reg(0)) {
-            self.registers.truncate_after_take_zero(start, frame.base());
-        } else {
-            self.registers.truncate(start);
-        }
+        self.registers.release_returned(start, frame.base());
         self.registers
             .put_fast(caller.base() + destination.index(), value);
         Step::Switched(Position {
@@ -427,9 +423,9 @@ impl Machine<'_> {
         Some(result)
     }
 
-    /// A plain return whose releases PHP orders visibly: an unused
-    /// temporary result is freed first (see `discarded_results`), then the
-    /// variables, then `$this` and the closure.
+    /// A plain return whose unused temporary result is the last handle on
+    /// its value: the result is freed first (see `discarded_results`), then
+    /// the variables, then `$this` and the closure.
     #[cold]
     #[inline(never)]
     fn leave_in_order(
