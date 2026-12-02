@@ -142,7 +142,6 @@ mod tests {
     use super::{abbreviation, parse};
     use crate::parse_format::result::ParsedZone;
     use crate::zone::Zone;
-    use std::borrow::Cow;
 
     #[test]
     fn abbreviations_are_found_in_any_case_and_only_whole() {
@@ -169,9 +168,9 @@ mod tests {
     #[test]
     fn a_zone_keeps_the_spelling_it_was_given() {
         let canonical = Zone::named(b"Europe/Brussels").expect("zone");
-        assert!(matches!(canonical.name, Cow::Borrowed("Europe/Brussels")));
+        assert_eq!(canonical.name(), "Europe/Brussels");
         let lowercase = Zone::named(b"europe/brussels").expect("zone");
-        assert_eq!(lowercase.name, "europe/brussels");
+        assert_eq!(lowercase.name(), "europe/brussels");
         assert_eq!(
             canonical.offset(1_700_000_000).seconds,
             lowercase.offset(1_700_000_000).seconds

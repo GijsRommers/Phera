@@ -104,12 +104,7 @@ fn format(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 }
 
 fn modify(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    datetime::modify_with_site(
-        context,
-        args::object(arguments, 0),
-        &arguments[1..],
-        "date_modify",
-    )
+    datetime::modify_with_site(context, args::object(arguments, 0), &arguments[1..], true)
 }
 
 fn timezone(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {

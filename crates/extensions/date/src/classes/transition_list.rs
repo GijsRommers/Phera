@@ -12,7 +12,7 @@ use crate::{
 };
 
 pub fn list(zone: &Zone, begin: i64, end: i64) -> NativeResult {
-    let Some(location) = Location::find(&zone.name) else {
+    let Some(location) = Location::find(zone.name()) else {
         return Ok(Value::Bool(false));
     };
     let last = location.transitions().next_back().map(|entry| entry.0);
@@ -53,7 +53,7 @@ pub fn list(zone: &Zone, begin: i64, end: i64) -> NativeResult {
 
 /// The latest transition is needed by timelib's DST difference corrections.
 pub fn latest(zone: &Zone, timestamp: i64) -> i64 {
-    let Some(location) = Location::find(&zone.name) else {
+    let Some(location) = Location::find(zone.name()) else {
         return i64::MIN;
     };
     let explicit = location

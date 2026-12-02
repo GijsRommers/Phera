@@ -14,18 +14,18 @@ pub fn difference<'a>(
     mut second: &'a Instant,
     absolute: bool,
 ) -> Difference {
-    let identifier = match (&first.zone, &second.zone) {
+    let identifier = match (first.zone(), second.zone()) {
         (ZoneKind::Identifier(first), ZoneKind::Identifier(second))
-            if first.name == second.name =>
+            if first.name() == second.name() =>
         {
             Some(first)
         }
         _ => None,
     };
-    let mut from = first.format();
-    let mut to = second.format();
+    let mut a = first.civil();
+    let mut b = second.civil();
     let reversed = if identifier.is_some() {
-        let key = |date: &crate::format::DateFormat| {
+        let key = |civil: Civil, micros: i64| {
             let Civil {
                 year,
                 month,
@@ -33,27 +33,17 @@ pub fn difference<'a>(
                 hour,
                 minute,
                 second,
-            } = date.civil;
-            [
-                year,
-                month,
-                day,
-                hour,
-                minute,
-                second,
-                i64::from(date.microsecond),
-            ]
+            } = civil;
+            [year, month, day, hour, minute, second, micros]
         };
-        key(&from) > key(&to)
+        key(a, first.micros) > key(b, second.micros)
     } else {
         (first.timestamp, first.micros) > (second.timestamp, second.micros)
     };
     if reversed {
         std::mem::swap(&mut first, &mut second);
-        std::mem::swap(&mut from, &mut to);
+        std::mem::swap(&mut a, &mut b);
     }
-    let a = from.civil;
-    let b = to.civil;
     let mut result = Difference {
         fields: [
             b.year - a.year,
@@ -67,7 +57,7 @@ pub fn difference<'a>(
         days: total_days(first, second, a, b, identifier.is_some()),
         invert: i64::from(reversed),
     };
-    let offset_change = i64::from(to.offset.seconds) - i64::from(from.offset.seconds);
+    let offset_change = i64::from(second.offset.seconds) - i64::from(first.offset.seconds);
     if identifier.is_some() {
         if second.timestamp < first.timestamp {
             let flipped = (result.fields[4] * 60 + result.fields[5] - offset_change).abs();
@@ -83,7 +73,7 @@ pub fn difference<'a>(
     if let Some(zone) = identifier {
         let elapsed = second.timestamp.wrapping_sub(first.timestamp);
         let local = elapsed.wrapping_add(offset_change);
-        let daylight = (from.offset.daylight, to.offset.daylight);
+        let daylight = (first.offset.daylight, second.offset.daylight);
         let transition = transition_list::latest(zone, second.timestamp);
         let first_plus_day = first.timestamp.wrapping_add(86_400);
         if (daylight == (true, false) && local < 86_400)
@@ -95,10 +85,13 @@ pub fn difference<'a>(
         {
             result.fields[3] -= offset_change / 3600;
             result.fields[4] -= offset_change % 3600 / 60;
-        } else if from.offset.daylight == to.offset.daylight && elapsed >= 86_400 {
-            let probe = second.timestamp.wrapping_sub(i64::from(to.offset.seconds));
+        } else if first.offset.daylight == second.offset.daylight && elapsed >= 86_400 {
+            let probe = second
+                .timestamp
+                .wrapping_sub(i64::from(second.offset.seconds));
             let transition = transition_list::latest(zone, probe);
-            let correction = i64::from(from.offset.seconds) - i64::from(zone.offset(probe).seconds);
+            let correction =
+                i64::from(first.offset.seconds) - i64::from(zone.offset(probe).seconds);
             if second.timestamp >= transition.wrapping_sub(correction)
                 && second.timestamp < transition
             {
@@ -114,9 +107,9 @@ pub fn difference<'a>(
 }
 
 fn total_days(first: &Instant, second: &Instant, a: Civil, b: Civil, same_id: bool) -> i64 {
-    let same_fixed = first.zone.kind() == second.zone.kind()
-        && first.zone.kind() != 3
-        && first.zone.offset(0).seconds == second.zone.offset(0).seconds;
+    let same_fixed = first.zone().kind() == second.zone().kind()
+        && first.zone().kind() != 3
+        && first.offset.seconds == second.offset.seconds;
     if same_id || same_fixed {
         let mut total = (days(a.year, a.month, a.day) - days(b.year, b.month, b.day)).abs() as i32;
         let from = (a.hour, a.minute, a.second, first.micros);

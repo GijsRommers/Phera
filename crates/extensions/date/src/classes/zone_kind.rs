@@ -3,7 +3,7 @@ use std::borrow::Cow;
 
 use crate::{
     calendar::Civil,
-    format::DateFormat,
+    format::{DateFormat, write_fixed_zone, write_offset},
     parse_format::result::ParsedZone,
     zone::{Offset, Zone},
 };
@@ -42,76 +42,67 @@ impl ZoneKind {
     }
 
     pub fn name(&self) -> String {
-        self.label().into_owned()
+        match self {
+            Self::Fixed(seconds) => {
+                let mut name = Vec::with_capacity(9);
+                write_fixed_zone(&mut name, *seconds);
+                String::from_utf8(name).expect("ASCII timezone name")
+            }
+            _ => self.label().expect("named timezone").to_owned(),
+        }
     }
 
-    /// The name, borrowed where the zone holds it: `format('e')` and every
-    /// other format letter build a `DateFormat`, which keeps it.
-    fn label(&self) -> Cow<'static, str> {
+    pub(super) fn label(&self) -> Option<&str> {
         match self {
-            Self::Identifier(z) => z.name.clone(),
-            Self::Abbreviation(offset) => offset.abbreviation.clone(),
-            Self::Fixed(s) => {
-                let n = s.unsigned_abs();
-                let mut name = String::with_capacity(9);
-                name.push(if *s < 0 { '-' } else { '+' });
-                push_two_digits(&mut name, n / 3600);
-                name.push(':');
-                push_two_digits(&mut name, n / 60 % 60);
-                if n % 60 != 0 {
-                    name.push(':');
-                    push_two_digits(&mut name, n % 60);
-                }
-                Cow::Owned(name)
-            }
+            Self::Identifier(zone) => Some(zone.name()),
+            Self::Abbreviation(offset) => Some(&offset.abbreviation),
+            Self::Fixed(_) => None,
         }
     }
 
     pub fn offset(&self, timestamp: i64) -> Offset {
+        let mut offset = self.local_offset(timestamp);
+        if let Self::Fixed(seconds) = self {
+            let mut abbreviation = Vec::with_capacity(8);
+            abbreviation.extend_from_slice(b"GMT");
+            write_offset(&mut abbreviation, *seconds, false);
+            offset.abbreviation =
+                Cow::Owned(String::from_utf8(abbreviation).expect("ASCII timezone abbreviation"));
+        }
+        offset
+    }
+
+    // Fixed offsets have no stored abbreviation. Formatting generates it on demand.
+    pub(super) fn local_offset(&self, timestamp: i64) -> Offset {
         match self {
-            Self::Identifier(z) => z.offset(timestamp),
-            Self::Abbreviation(o) => o.clone(),
-            Self::Fixed(s) => Offset {
-                seconds: *s,
+            Self::Identifier(zone) => zone.offset(timestamp),
+            Self::Abbreviation(offset) => offset.clone(),
+            Self::Fixed(seconds) => Offset {
+                seconds: *seconds,
                 daylight: false,
-                abbreviation: Cow::Owned({
-                    let n = s.unsigned_abs();
-                    let mut name = String::with_capacity(8);
-                    name.push_str(if *s < 0 { "GMT-" } else { "GMT+" });
-                    push_two_digits(&mut name, n / 3600);
-                    push_two_digits(&mut name, n / 60 % 60);
-                    name
-                }),
+                abbreviation: Cow::Borrowed(""),
             },
         }
     }
 
-    pub fn format(&self, timestamp: i64, microsecond: i64) -> DateFormat {
+    pub fn format(&self, timestamp: i64, microsecond: i64) -> DateFormat<'_> {
         let offset = self.offset(timestamp);
         DateFormat {
-            civil: Civil::from_timestamp(timestamp.wrapping_add(i64::from(offset.seconds))),
-            offset,
+            civil: super::instant::local_civil(timestamp, offset.seconds),
+            offset: Cow::Owned(offset),
+            zone: self.label(),
             timestamp,
             microsecond: microsecond as u32,
-            zone: self.label(),
             gmt: false,
         }
     }
 
     pub fn resolve(&self, civil: Civil, daylight: Option<bool>) -> i64 {
-        match self {
-            Self::Identifier(z) => super::wall_time::resolve(z, civil, daylight),
-            _ => crate::normalize::timestamp(civil).wrapping_sub(i64::from(self.offset(0).seconds)),
-        }
-    }
-}
-
-/// `number` with at least two digits, as `{:02}` writes it.
-fn push_two_digits(text: &mut String, number: u32) {
-    if number < 100 {
-        text.push(char::from(b'0' + (number / 10) as u8));
-        text.push(char::from(b'0' + (number % 10) as u8));
-    } else {
-        text.push_str(&number.to_string());
+        let seconds = match self {
+            Self::Identifier(zone) => return super::wall_time::resolve(zone, civil, daylight),
+            Self::Fixed(seconds) => *seconds,
+            Self::Abbreviation(offset) => offset.seconds,
+        };
+        crate::normalize::timestamp(civil).wrapping_sub(i64::from(seconds))
     }
 }

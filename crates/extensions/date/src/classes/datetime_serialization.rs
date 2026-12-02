@@ -2,7 +2,7 @@
 
 use phera_extension_api::{ArrayKey, Context, NativeError, NativeResult, PhpArray, Value, args};
 
-use super::{This, assoc, datetime_factory, make, receiver, store};
+use super::{This, assoc, datetime_factory, receiver};
 use super::{
     instant::{IMMUTABLE, Instant, MUTABLE},
     zone_kind::ZoneKind,
@@ -11,11 +11,11 @@ use crate::zone::Zone;
 
 pub fn serialize(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
     let object = receiver(this)?;
-    let date = Instant::read(object)?;
+    let date = Instant::borrow(object)?;
     let mut properties = assoc([
         ("date", date.format().render(b"x-m-d H:i:s.u").into()),
-        ("timezone_type", Value::Int(date.zone.kind())),
-        ("timezone", date.zone.name().into()),
+        ("timezone_type", Value::Int(date.zone().kind())),
+        ("timezone", date.zone().name().into()),
     ]);
     for (key, value) in object.to_array().iter() {
         if properties.get(&key).is_none() {
@@ -28,8 +28,8 @@ pub fn serialize(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResu
 pub fn unserialize(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
     let object = receiver(this)?;
     let data = args::array(arguments, 0).expect("serialization data");
-    let date = restore(context, data, Instant::base_class(object))?;
-    store(object, date);
+    let date = restore(context, data, Instant::class_of(object))?;
+    date.initialize(object);
     for (key, value) in data.iter() {
         if let Some(name) = key.as_str_bytes()
             && !matches!(name, b"date" | b"timezone" | b"timezone_type")
@@ -52,7 +52,7 @@ pub fn set_immutable(context: &mut dyn Context, _: This<'_>, arguments: &[Value]
 fn set_state(context: &mut dyn Context, arguments: &[Value], class: &str) -> NativeResult {
     let data = args::array(arguments, 0).expect("serialization data");
     let date = restore(context, data, class)?;
-    make(context, class, date)
+    date.make(context, class)
 }
 
 fn restore(

@@ -102,8 +102,8 @@ fn compare_instants(
             "Trying to compare an incomplete DateTime or DateTimeImmutable object",
         )
     };
-    let left = Instant::read(left).map_err(incomplete)?;
-    let right = Instant::read(right).map_err(incomplete)?;
+    let left = Instant::borrow(left).map_err(incomplete)?;
+    let right = Instant::borrow(right).map_err(incomplete)?;
     Ok(NativeComparison::Ordered(
         (left.timestamp, left.micros).cmp(&(right.timestamp, right.micros)),
     ))
@@ -178,15 +178,15 @@ fn datetime_view(
     if !structured_view(purpose) {
         return Ok(stored);
     }
-    let Ok(date) = Instant::read(object) else {
+    let Ok(date) = Instant::borrow(object) else {
         return Ok(stored);
     };
     Ok(append(
         stored,
         &assoc([
             ("date", date.format().render(b"x-m-d H:i:s.u").into()),
-            ("timezone_type", Value::Int(date.zone.kind())),
-            ("timezone", date.zone.name().into()),
+            ("timezone_type", Value::Int(date.zone().kind())),
+            ("timezone", date.zone().name().into()),
         ]),
     ))
 }

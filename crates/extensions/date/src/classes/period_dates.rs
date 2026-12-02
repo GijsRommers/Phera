@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use phera_extension_api::{Context, NativeError, NativeIterator, NativeResult, Object, Value};
 
-use super::{This, make, receiver};
+use super::{This, receiver};
 
 use super::{instant::Instant, interval_arithmetic::apply_relative, period::Period};
 
@@ -101,7 +101,7 @@ impl NativeIterator for PeriodCursor {
                 period.iteration_class,
             ))
         })?;
-        make(context, class, date)
+        date.make(context, class)
     }
 
     fn key(&mut self, _: &mut dyn Context) -> NativeResult {
