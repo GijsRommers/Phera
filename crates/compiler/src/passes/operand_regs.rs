@@ -96,6 +96,7 @@ pub(super) fn visit(
         I::InstanceOf { dst, src, .. } | I::BuiltinUnary { dst, src, .. } => ops!(w [dst]; r [src]),
         I::Move { dst, src } => ops!(w [dst]; r [src]),
         I::Clear { reg } | I::UnsetLocal { local: reg } => ops!(w [reg]; r []),
+        I::ClearSet { registers } => registers.iter().for_each(&mut write),
         I::Assign { local, src } => ops!(w [local]; r [src]),
         I::AssignOp { local, src, .. }
         | I::AssignOpTake { local, src, .. }

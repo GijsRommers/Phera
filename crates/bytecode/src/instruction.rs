@@ -2,6 +2,80 @@
 
 use crate::{ConstId, FunctionId, IterId, NameId, PathId, Reg, StaticId, SymbolId, Target, TypeId};
 
+/// The registers a [`Instruction::ClearSet`] empties: `first`, then each
+/// register `first + 1 + i` whose bit `i` is set in `others`. They are
+/// visited in rising order, which is the order their `Clear`s had.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RegisterSet {
+    pub first: Reg,
+    pub others: u32,
+}
+
+impl RegisterSet {
+    /// How far above `first` the last register of a set may be.
+    pub const SPAN: u16 = 32;
+
+    /// A set of `first` alone.
+    pub fn new(first: Reg) -> Self {
+        Self { first, others: 0 }
+    }
+
+    /// Adds `register`, which must be above every register in the set and
+    /// at most [`Self::SPAN`] above `first`. Answers whether it was added.
+    pub fn push(&mut self, register: Reg) -> bool {
+        let Some(offset) = register
+            .0
+            .checked_sub(self.first.0)
+            .and_then(|distance| distance.checked_sub(1))
+        else {
+            return false;
+        };
+        if offset >= Self::SPAN || self.others >> offset != 0 {
+            return false;
+        }
+        self.others |= 1 << offset;
+        true
+    }
+
+    /// Whether `register` is one of the set.
+    pub fn contains(self, register: Reg) -> bool {
+        match register.0.checked_sub(self.first.0) {
+            Some(0) => true,
+            Some(offset) => offset <= Self::SPAN && self.others >> (offset - 1) & 1 == 1,
+            None => false,
+        }
+    }
+
+    /// The registers, in rising order.
+    pub fn iter(self) -> impl Iterator<Item = Reg> {
+        let after = self.first.0.wrapping_add(1);
+        let mut others = self.others;
+        let others = std::iter::from_fn(move || {
+            (others != 0).then(|| {
+                let offset = others.trailing_zeros() as u16;
+                // Drops the lowest set bit.
+                others &= others - 1;
+                Reg(after.wrapping_add(offset))
+            })
+        });
+        std::iter::once(self.first).chain(others)
+    }
+
+    /// The highest register of the set.
+    pub fn last(self) -> Reg {
+        match self.others {
+            0 => self.first,
+            others => Reg(self.first.0 + (Self::SPAN - others.leading_zeros() as u16)),
+        }
+    }
+}
+
+impl std::fmt::Debug for RegisterSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
 /// One step of the interpreter.
 ///
 /// Conventions that hold for every instruction:
@@ -771,6 +845,15 @@ pub enum Instruction {
         path: PathId,
         mode: IncDec,
         is_this: bool,
+    },
+    /// Several `Clear`s in one instruction, in rising register order, as
+    /// the end of a statement releases its temporaries: one dispatch instead
+    /// of one per register. The compiler makes it from a run of `Clear`s
+    /// (see `passes::clear_sets` in the compiler). Last in the enum, so that
+    /// adding it moved no other instruction's number: the interpreter loop's
+    /// code is laid out by those numbers.
+    ClearSet {
+        registers: RegisterSet,
     },
 }
 

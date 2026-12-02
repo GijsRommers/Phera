@@ -10,7 +10,7 @@
 //! a PHP reference goes on to the general handler, which writes through it.
 //! So the simple loop itself never tests for due destructors.
 
-use phera_bytecode::{BinaryOp, IncDec, Instruction, Reg, Target};
+use phera_bytecode::{BinaryOp, IncDec, Instruction, Reg, RegisterSet, Target};
 use phera_value::{Value, to_bool};
 
 use crate::operators::fast_binary;
@@ -597,7 +597,57 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots
             }
             None => ScalarStep::Fallback,
         },
+        Instruction::ClearSet { registers } if S::RUNS_CLEAR_SETS => {
+            clear_set::<GUARDED, _>(registers, slots, ip)
+        }
         _ => ScalarStep::Fallback,
+    }
+}
+
+/// `ClearSet`, as its `Clear`s one after another.
+///
+/// In the guarded loop, a release that may have queued a destructor must be
+/// followed by that destructor before the next array, object, resource or
+/// reference is released, as between two `Clear`s. So the step stops at the
+/// next such register, with `ip` back on this instruction: the loop runs the
+/// destructor if one is due, and the instruction then runs again and finds
+/// the registers it has cleared empty. A register that holds a string or a
+/// number is released at once: no destructor can tell when that happened.
+///
+/// [`scalar_step`] runs it only on the interpreter loop's window (see
+/// `Slots::RUNS_CLEAR_SETS`): as an arm in every copy of `scalar_step`, it
+/// changed how the generator loop compiled (`generators::in_place`) and
+/// slowed generators by 5%, even where no `ClearSet` runs. The other loops
+/// call it where `scalar_step` falls back.
+#[inline(always)]
+pub(crate) fn clear_set<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
+    registers: RegisterSet,
+    slots: &mut S,
+    ip: &mut usize,
+) -> ScalarStep {
+    let mut step = ScalarStep::Complete;
+    let mut register = registers.first;
+    let mut others = registers.others;
+    loop {
+        let Some(slot) = slots.slot_mut(register) else {
+            return ScalarStep::Fallback;
+        };
+        if GUARDED && owns_heap_values(slot) {
+            if step == ScalarStep::Released {
+                *ip -= 1;
+                return step;
+            }
+            step = clear(slot);
+        } else {
+            write_slot(slot, None);
+        }
+        if others == 0 {
+            return step;
+        }
+        let offset = others.trailing_zeros() as u16;
+        // Drops the lowest set bit.
+        others &= others - 1;
+        register = Reg(registers.first.0 + 1 + offset);
     }
 }
 

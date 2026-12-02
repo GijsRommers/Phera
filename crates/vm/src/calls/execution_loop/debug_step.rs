@@ -7,7 +7,7 @@ use phera_bytecode::Instruction;
 use phera_extension_api::NativeError;
 
 use crate::Vm;
-use crate::fast::{ScalarStep, array_index_step, scalar_step};
+use crate::fast::{ScalarStep, array_index_step, clear_set, scalar_step};
 
 use super::{BatchExit, Machine, Position, Step, YIELD_AFTER_STEPS};
 
@@ -87,6 +87,9 @@ impl Machine<'_> {
                     mode,
                     ..
                 } => array_index_step::<true, _>(dst, base, index, mode, slots),
+                Instruction::ClearSet { registers } => {
+                    clear_set::<true, _>(registers, slots, &mut ip)
+                }
                 _ => ScalarStep::Fallback,
             },
             complete => complete,
