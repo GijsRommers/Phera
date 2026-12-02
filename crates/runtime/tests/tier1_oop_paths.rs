@@ -4,6 +4,8 @@
 //! - `return` from inside `foreach` over arrays
 //! - string-key array reads and string comparisons in the loop
 //! - callees that leave the fast tier on every call
+//! - returns of frames called with more arguments than they declare
+//! - concatenation of strings and integers
 
 use phera_runtime::Runtime;
 use tempfile::tempdir;
@@ -437,6 +439,118 @@ echo $t, "\n";
         out,
         r###"7596734
 6000
+"###
+    );
+}
+
+/// Functions and closures called with more arguments than they declare
+/// (`array_filter` with `ARRAY_FILTER_USE_BOTH`, `array_map` over two
+/// arrays, direct calls), returning to a native loop and to PHP code,
+/// before and while objects with destructors are alive.
+#[test]
+fn surplus_argument_returns_match_php() {
+    let out = run(r###"<?php
+// Closures and functions called with more arguments than they declare,
+// returning to a native loop and to PHP code, with and without objects
+// that have destructors alive (which changes how a return releases).
+function one($a) { return $a * 2; }
+function counted($a) { return func_num_args() . ':' . implode(',', func_get_args()); }
+function looped($a) { $s = 0; foreach ([1, 2, 3] as $v) { if ($v === 2) { return $s + $a; } $s += $v; } return -1; }
+$items = ['a' => 1, 'b' => 2, 'c' => 3, 'd' => 4];
+for ($round = 0; $round < 3; $round++) {
+    echo json_encode(array_filter($items, fn ($v) => $v % 2 === 0, ARRAY_FILTER_USE_BOTH)), "\n";
+    echo json_encode(array_filter($items, function ($v) { return $v > 1; }, ARRAY_FILTER_USE_BOTH)), "\n";
+    echo json_encode(array_map(fn ($x) => $x + 1, [1, 2, 3], [4, 5, 6])), "\n";
+    echo json_encode(array_map('counted', [1, 2], [3, 4])), "\n";
+    echo json_encode(array_filter($items, function ($v) { return func_num_args() === 2 && $v < 3; }, ARRAY_FILTER_USE_BOTH)), "\n";
+    echo one(5, 6, 7), ' ', counted(1, 2, 3), ' ', looped(10, 20), "\n";
+    $f = function ($x) use ($round) { foreach ([$x, $round] as $v) { if ($v > 100) { return 'big'; } } return $x + $round; };
+    echo $f(1, 2), ' ', $f(200, 'extra'), ' ', implode(',', array_map($f, [1, 2], ['k', 'l'])), "\n";
+    $list = [3, 1, 2]; usort($list, fn ($a) => $a <=> 0); echo implode(",", $list), "\n";
+}
+class Noisy {
+    public function __construct(public string $name) {}
+    public function __destruct() { echo "destruct {$this->name}\n"; }
+}
+function keepFirst($a) { echo "in keepFirst {$a->name}\n"; return $a->name; }
+$kept = new Noisy('kept'); echo keepFirst($kept, new Noisy('surplus')), "\n"; unset($kept);
+$objects = [new Noisy('x'), new Noisy('y')];
+echo json_encode(array_map(fn ($o) => $o->name, $objects, [new Noisy('m'), new Noisy('n')])), "\n";
+echo json_encode(array_filter(['p' => 1, 'q' => 2], fn ($v) => $v === 2, ARRAY_FILTER_USE_BOTH)), "\n";
+unset($objects);
+echo "end\n";
+"###);
+    assert_eq!(
+        out,
+        r###"{"b":2,"d":4}
+{"b":2,"c":3,"d":4}
+[2,3,4]
+["2:1,3","2:2,4"]
+{"a":1,"b":2}
+10 3:1,2,3 11
+1 big 1,2
+1,2,3
+{"b":2,"d":4}
+{"b":2,"c":3,"d":4}
+[2,3,4]
+["2:1,3","2:2,4"]
+{"a":1,"b":2}
+10 3:1,2,3 11
+2 big 2,3
+1,2,3
+{"b":2,"d":4}
+{"b":2,"c":3,"d":4}
+[2,3,4]
+["2:1,3","2:2,4"]
+{"a":1,"b":2}
+10 3:1,2,3 11
+3 big 3,4
+1,2,3
+in keepFirst kept
+destruct surplus
+kept
+destruct kept
+destruct m
+destruct n
+["x","y"]
+{"q":2}
+destruct x
+destruct y
+end
+"###
+    );
+}
+
+/// `.` and `.=` on strings, integers (`PHP_INT_MIN` included) and the
+/// operands that convert in the general handler (floats, booleans, null).
+#[test]
+fn concatenation_matches_php() {
+    let out = run(r###"<?php
+$values = [0, -1, 7, PHP_INT_MAX, PHP_INT_MIN, '', 'ab', '0', '-5', 1.5, true, null, 'x y'];
+$out = [];
+for ($round = 0; $round < 3; $round++) {
+    foreach ($values as $a) {
+        foreach ($values as $b) {
+            $s = $a . $b;
+            $t = $a;
+            $t .= $b;
+            $out[] = var_export($s, true) . '|' . var_export($t, true);
+        }
+    }
+}
+echo md5(implode("\n", $out)), "\n";
+echo 1 . 2, ' ', -3 . 'x', ' ', 'y' . PHP_INT_MIN, ' ', '' . 5, ' ', 5 . '', "\n";
+$i = 10; $s = 'n=' . $i . ',' . ($i * 2) . ';';
+var_dump($s, 'a' . 'b' === 'ab', ('1' . '0') == '10', ('1' . 'e1') == '10');
+"###);
+    assert_eq!(
+        out,
+        r###"cd2082d20815d8ce7d78fde65d0b4fdc
+12 -3x y-9223372036854775808 5 5
+string(8) "n=10,20;"
+bool(true)
+bool(true)
+bool(true)
 "###
     );
 }
