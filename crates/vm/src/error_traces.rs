@@ -296,6 +296,13 @@ pub(crate) struct NativeCallbackSite {
 pub(crate) enum NativeCaller {
     Saved(NativeTrace),
     ArrayMap(Vec<Value>),
+    /// A built-in whose callbacks run on the frame stack
+    /// (`calls::native_extension_loops`), with its arguments: its frame is
+    /// built only when a trace shows it.
+    Function {
+        name: &'static str,
+        arguments: Vec<Value>,
+    },
     Method {
         name: &'static str,
         object: std::rc::Rc<phera_value::Object>,
@@ -311,6 +318,7 @@ impl NativeCaller {
             Self::Saved(trace) => Some(&trace.name),
             Self::Method { name, .. } => Some(name),
             Self::ArrayMap(_) => Some("array_map"),
+            Self::Function { name, .. } => Some(name),
             Self::Internal(_) => None,
         }
     }
@@ -318,9 +326,9 @@ impl NativeCaller {
     pub(crate) fn arguments(&self) -> Value {
         match self {
             Self::Saved(trace) => trace.arguments.clone(),
-            Self::ArrayMap(arguments) | Self::Method { arguments, .. } => {
-                NativeTrace::snapshot_arguments(arguments)
-            }
+            Self::ArrayMap(arguments)
+            | Self::Method { arguments, .. }
+            | Self::Function { arguments, .. } => NativeTrace::snapshot_arguments(arguments),
             Self::Internal(_) => Value::Null,
         }
     }

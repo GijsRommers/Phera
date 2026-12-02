@@ -12,13 +12,9 @@ use phera_extension_api::{ArrayKey, NativeResult, PhpArray, Value, args};
 
 /// A PHP list of `values`.
 pub(crate) fn list(values: impl IntoIterator<Item = Value>) -> Value {
-    Value::from(
-        values
-            .into_iter()
-            .enumerate()
-            .map(|(index, value)| (ArrayKey::Int(index as i64), value))
-            .collect::<PhpArray>(),
-    )
+    let values = values.into_iter();
+    let (capacity, _) = values.size_hint();
+    Value::from(PhpArray::from_values(values, capacity))
 }
 
 /// Writes `value` into the by-reference argument at `index`, if the
@@ -34,7 +30,7 @@ pub(crate) fn assign(arguments: &[Value], index: usize, value: Value) {
 /// `PREG_OFFSET_CAPTURE` the pair `[text, offset]`, the offset -1 then.
 pub(crate) fn captured(subject: &[u8], span: Option<(usize, usize)>, flags: CaptureFlags) -> Value {
     let value = match span {
-        Some((start, end)) => Value::from(subject[start..end].to_vec()),
+        Some((start, end)) => Value::from(&subject[start..end]),
         None if flags.unmatched_null => Value::Null,
         None => Value::interned(b""),
     };
@@ -67,6 +63,15 @@ pub(crate) fn row(
             .map_or(0, |i| i + 1)
     };
     let named = names[..length].iter().filter(|name| name.is_some()).count();
+    if named == 0 && mark.is_none() {
+        // The usual match, groups by number only: a packed list, built in
+        // one go.
+        return list(
+            captures[..length]
+                .iter()
+                .map(|span| captured(subject, *span, flags)),
+        );
+    }
     let mut result = PhpArray::with_capacity(length + named + usize::from(mark.is_some()));
     for (index, span) in captures.iter().take(length).enumerate() {
         let value = captured(subject, *span, flags);

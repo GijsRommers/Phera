@@ -1,0 +1,95 @@
+round 0
+Xa! Xb! Xc!
+XaXb
+<hidden hello> <hidden world>
+{hello} {world}
+{hello} {world}
+HELLO WORLD
+<hello> <world>
+<hello> <world>
+[hello] [world]
+HELLO WORLD
+{hello} {world}
+Hello World
+hello world
+sab scd
+
+Warning: {closure:%DIR%/t01-callables.php:91}(): Argument #1 ($m) must be passed by reference, value given in %DIR%/t01-callables.php on line 91
+
+Warning: {closure:%DIR%/t01-callables.php:91}(): Argument #1 ($m) must be passed by reference, value given in %DIR%/t01-callables.php on line 91
+r r
+n n
+a2b3
+Error: Object of class Generator could not be converted to string
+string(2) "ab"
+string(6) "a42b42"
+string(6) "a-7b-7"
+string(8) "a1.5b1.5"
+string(8) "a0.3b0.3"
+string(9) "a1.0E+100"
+string(3) "a-0"
+string(4) "a1b1"
+string(2) "ab"
+
+Warning: Array to string conversion in %DIR%/t01-callables.php on line 109
+
+Warning: Array to string conversion in %DIR%/t01-callables.php on line 109
+string(12) "aArraybArray"
+
+Warning: unexpected NAN value was coerced to string in %DIR%/t01-callables.php on line 110
+string(4) "aNAN"
+string(4) "aINF"
+(toString t1)(toString t2)string(6) "at1bt2"
+int(2)
+
+Warning: Array to string conversion in %DIR%/t01-callables.php on line 113
+string(6) "aArray"
+string(7) "ashared"
+round 1
+Xa! Xb! Xc!
+XaXb
+<hidden hello> <hidden world>
+{hello} {world}
+{hello} {world}
+HELLO WORLD
+<hello> <world>
+<hello> <world>
+[hello] [world]
+HELLO WORLD
+{hello} {world}
+Hello World
+hello world
+sab scd
+
+Warning: {closure:%DIR%/t01-callables.php:91}(): Argument #1 ($m) must be passed by reference, value given in %DIR%/t01-callables.php on line 91
+
+Warning: {closure:%DIR%/t01-callables.php:91}(): Argument #1 ($m) must be passed by reference, value given in %DIR%/t01-callables.php on line 91
+r r
+n n
+a2b3
+Error: Object of class Generator could not be converted to string
+string(2) "ab"
+string(6) "a42b42"
+string(6) "a-7b-7"
+string(8) "a1.5b1.5"
+string(8) "a0.3b0.3"
+string(9) "a1.0E+100"
+string(3) "a-0"
+string(4) "a1b1"
+string(2) "ab"
+
+Warning: Array to string conversion in %DIR%/t01-callables.php on line 109
+
+Warning: Array to string conversion in %DIR%/t01-callables.php on line 109
+string(12) "aArraybArray"
+
+Warning: unexpected NAN value was coerced to string in %DIR%/t01-callables.php on line 110
+string(4) "aNAN"
+string(4) "aINF"
+(toString t1)(toString t2)string(6) "at1bt2"
+int(2)
+
+Warning: Array to string conversion in %DIR%/t01-callables.php on line 113
+string(6) "aArray"
+string(7) "ashared"
+string(7) "a3.1416"

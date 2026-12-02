@@ -1,0 +1,82 @@
+round 0
+RuntimeException: two count=4 error=1
+#0 [internal function]: thrower(Array)
+#1 %DIR%/t03-exceptions.php(37): preg_replace_callback('/\\d/', 'thrower', Array, -1, NULL)
+#2 {main}
+RuntimeException: two count=2 error=0
+#0 [internal function]: thrower(Array)
+#1 %DIR%/t03-exceptions.php(43): preg_replace_callback('/\\d/', 'thrower', Array, -1, NULL)
+#2 {main}
+LogicException: x count=1 error=1
+#0 [internal function]: {closure:%DIR%/t03-exceptions.php:49}(Array)
+#1 %DIR%/t03-exceptions.php(49): preg_replace_callback('/\\d/', Object(Closure), 'a1b2', -1, NULL)
+#2 {main}
+LogicException: y count=2 error=1
+#0 [internal function]: {closure:%DIR%/t03-exceptions.php:55}(Array)
+#1 %DIR%/t03-exceptions.php(55): preg_replace_callback(Array, Object(Closure), Array, -1, NULL)
+#2 {main}
+Exception: boom count=2 error=1
+#0 [internal function]: Boom->__toString()
+#1 %DIR%/t03-exceptions.php(61): preg_replace_callback('/\\d/', Object(Closure), Array, -1, NULL)
+#2 {main}
+Error: Object of class stdClass could not be converted to string count=1 error=1
+#0 %DIR%/t03-exceptions.php(67): preg_replace_callback('/\\d/', Object(Closure), 'a1b2', -1, NULL)
+#1 {main}
+LogicException: L count=NULL error=0
+#0 [internal function]: {closure:%DIR%/t03-exceptions.php:74}(Array)
+#1 %DIR%/t03-exceptions.php(73): preg_replace_callback_array(Array, Array, -1, NULL)
+#2 {main}
+RuntimeException: two count=4 error=1
+
+Warning: {closure:%DIR%/t03-exceptions.php:93}(): Argument #1 ($m) must be passed by reference, value given in %DIR%/t03-exceptions.php on line 93
+
+Warning: {closure:%DIR%/t03-exceptions.php:93}(): Argument #1 ($m) must be passed by reference, value given in %DIR%/t03-exceptions.php on line 93
+RuntimeException: two count=3 error=1
+RuntimeException: two count=NULL error=0
+ainner
+in a in c
+round 1
+RuntimeException: two count=4 error=1
+#0 [internal function]: thrower(Array)
+#1 %DIR%/t03-exceptions.php(37): preg_replace_callback('/\\d/', 'thrower', Array, -1, NULL)
+#2 {main}
+RuntimeException: two count=2 error=0
+#0 [internal function]: thrower(Array)
+#1 %DIR%/t03-exceptions.php(43): preg_replace_callback('/\\d/', 'thrower', Array, -1, NULL)
+#2 {main}
+LogicException: x count=1 error=1
+#0 [internal function]: {closure:%DIR%/t03-exceptions.php:49}(Array)
+#1 %DIR%/t03-exceptions.php(49): preg_replace_callback('/\\d/', Object(Closure), 'a1b2', -1, NULL)
+#2 {main}
+LogicException: y count=2 error=1
+#0 [internal function]: {closure:%DIR%/t03-exceptions.php:55}(Array)
+#1 %DIR%/t03-exceptions.php(55): preg_replace_callback(Array, Object(Closure), Array, -1, NULL)
+#2 {main}
+Exception: boom count=2 error=1
+#0 [internal function]: Boom->__toString()
+#1 %DIR%/t03-exceptions.php(61): preg_replace_callback('/\\d/', Object(Closure), Array, -1, NULL)
+#2 {main}
+Error: Object of class stdClass could not be converted to string count=1 error=1
+#0 %DIR%/t03-exceptions.php(67): preg_replace_callback('/\\d/', Object(Closure), 'a1b2', -1, NULL)
+#1 {main}
+LogicException: L count=NULL error=0
+#0 [internal function]: {closure:%DIR%/t03-exceptions.php:74}(Array)
+#1 %DIR%/t03-exceptions.php(73): preg_replace_callback_array(Array, Array, -1, NULL)
+#2 {main}
+RuntimeException: two count=4 error=1
+
+Warning: {closure:%DIR%/t03-exceptions.php:93}(): Argument #1 ($m) must be passed by reference, value given in %DIR%/t03-exceptions.php on line 93
+
+Warning: {closure:%DIR%/t03-exceptions.php:93}(): Argument #1 ($m) must be passed by reference, value given in %DIR%/t03-exceptions.php on line 93
+RuntimeException: two count=3 error=1
+RuntimeException: two count=NULL error=0
+ainner
+in a in c
+finally
+
+Fatal error: Uncaught DomainException: uncaught in %DIR%/t03-exceptions.php:121
+Stack trace:
+#0 [internal function]: {closure:%DIR%/t03-exceptions.php:121}(Array)
+#1 %DIR%/t03-exceptions.php(121): preg_replace_callback('/\\d/', Object(Closure), 'a1')
+#2 {main}
+  thrown in %DIR%/t03-exceptions.php on line 121
