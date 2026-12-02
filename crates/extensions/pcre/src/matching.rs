@@ -58,7 +58,7 @@ impl Function {
 
 fn run(context: &mut dyn Context, arguments: &[Value], function: Function) -> NativeResult {
     let name = function.name();
-    let Some(compiled) = cache::get(context, name, args::bytes(arguments, 0)) else {
+    let Some(compiled) = cache::get_value(context, name, args::value(arguments, 0)) else {
         return Ok(Value::Bool(false));
     };
     let offset = args::int(arguments, 4).unwrap_or(0);

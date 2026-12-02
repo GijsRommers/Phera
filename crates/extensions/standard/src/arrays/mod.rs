@@ -43,6 +43,7 @@ pub(crate) fn register(registry: &mut Registry) {
     multisort::register(registry);
     filter::register_sync_selectors(registry);
     search::register_sync_selectors(registry);
+    sets::register_sync_selectors(registry);
     let modules = [
         build::FUNCTIONS,
         callback_sets::FUNCTIONS,

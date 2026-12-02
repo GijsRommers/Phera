@@ -4,9 +4,12 @@
 
 use foldhash::{HashSet, HashSetExt};
 use std::cmp::Ordering;
+use std::pin::pin;
+use std::task::{Context as TaskContext, Poll, Waker};
 
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, PhpArray, Value, args,
+    Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
+    Registry, Value, args,
 };
 
 use super::ordering::SortFlags;
@@ -210,6 +213,47 @@ const ARRAY_UNIQUE: FunctionEntry = FunctionEntry::asynchronous(
     ],
     array_unique,
 );
+
+/// `array_unique` of an array that holds no object runs synchronously:
+/// only an object's `__toString` or comparison can run PHP.
+pub(super) fn register_sync_selectors(registry: &mut Registry) {
+    registry.register_sync_selector("array_unique", |slots| {
+        let (array, flags) = match slots {
+            [Some(Value::Array(array))] => (array, SORT_STRING),
+            [Some(Value::Array(array)), Some(Value::Int(flags))] => (array, *flags),
+            _ => return None,
+        };
+        // `SORT_REGULAR` compares two arrays element by element, which can
+        // reach an object inside them.
+        let regular = matches!(SortFlags::from_flags(flags), SortFlags::Regular);
+        array
+            .values()
+            .all(|value| match value {
+                Value::Object(_) | Value::Reference(_) => false,
+                Value::Array(_) => !regular,
+                _ => true,
+            })
+            .then_some(array_unique_sync)
+    });
+}
+
+/// The general body, which without objects never waits, so that its first
+/// poll finishes it (as [`zend_sort::order`] finishes a sort).
+fn array_unique_sync(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+    let result = {
+        let mut unique = pin!(unique(context, arguments));
+        match unique
+            .as_mut()
+            .poll(&mut TaskContext::from_waker(Waker::noop()))
+        {
+            Poll::Ready(result) => result,
+            Poll::Pending => Err(NativeError::error(
+                "array_unique() waited for a comparison of values without objects",
+            )),
+        }
+    };
+    result.map_err(|error| context.native_call_error("array_unique", arguments, error))
+}
 
 fn array_unique(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

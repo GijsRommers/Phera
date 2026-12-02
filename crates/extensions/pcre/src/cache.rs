@@ -4,18 +4,32 @@
 //! Phera runs one single-threaded runtime per core, so each worker thread
 //! has its own cache, without locks, shared by the requests it serves. As
 //! in PHP, it holds 4096 patterns and drops the oldest eighth when full.
+//!
+//! A pattern written as a literal in the PHP source arrives as an interned
+//! string, which lives as long as the process and is the only interned
+//! string with its bytes. Such a pattern is found by the string's address
+//! in a few slots in front of the table ([`get_value`]), without hashing or
+//! comparing its bytes:
+//!
+//! ```php
+//! preg_match('/^\d+$/', $id);   // a literal: found by address
+//! preg_match($pattern, $id);    // built at run time: hashed and compared
+//! ```
 
 use crate::compile::{self, Compiled};
 use crate::errors::{self, Error};
 use crate::settings::{self, Settings};
 use foldhash::fast::RandomState;
 use hashbrown::HashTable;
-use phera_extension_api::Context;
+use phera_extension_api::{Context, InternedStr, Value};
 use std::cell::RefCell;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::rc::Rc;
 
 const CAPACITY: usize = 4096;
+
+/// How many literal patterns the slots in front of the table remember.
+const LITERAL_SLOTS: usize = 8;
 
 /// One compiled pattern, filed under the hash of its settings and bytes.
 /// The pattern bytes are stored once, here.
@@ -39,8 +53,26 @@ struct Cache {
     hasher: RandomState,
 }
 
+/// A literal pattern's compiled form under the settings it was compiled
+/// with.
+struct Literal {
+    pattern: &'static InternedStr,
+    settings: Settings,
+    compiled: Rc<Compiled>,
+}
+
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+    /// Direct-mapped by the literal's address: a literal that shares a
+    /// slot with another replaces it, and is found in the table again.
+    static LITERALS: RefCell<[Option<Literal>; LITERAL_SLOTS]> =
+        const { RefCell::new([const { None }; LITERAL_SLOTS]) };
+}
+
+/// The slot of a literal pattern: the top bits of its address, mixed.
+fn literal_slot(pattern: &'static InternedStr) -> usize {
+    let address = std::ptr::from_ref(pattern).addr() as u64;
+    (address.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - LITERAL_SLOTS.trailing_zeros())) as usize
 }
 
 impl Cache {
@@ -60,7 +92,34 @@ pub(crate) fn get(
     function: &str,
     pattern: &[u8],
 ) -> Option<Rc<Compiled>> {
-    match lookup(pattern, settings::read(context)) {
+    let found = lookup(pattern, settings::read(context));
+    compiled_or_warn(context, function, found)
+}
+
+/// [`get`] for a pattern argument as it was passed: a literal is found by
+/// its address.
+pub(crate) fn get_value(
+    context: &mut dyn Context,
+    function: &str,
+    pattern: &Value,
+) -> Option<Rc<Compiled>> {
+    let Value::InternedStr(literal) = pattern else {
+        return get(
+            context,
+            function,
+            pattern.as_str_bytes().unwrap_or_default(),
+        );
+    };
+    let found = lookup_literal(literal, settings::read(context));
+    compiled_or_warn(context, function, found)
+}
+
+fn compiled_or_warn(
+    context: &mut dyn Context,
+    function: &str,
+    found: Result<Rc<Compiled>, String>,
+) -> Option<Rc<Compiled>> {
+    match found {
         Ok(compiled) => Some(compiled),
         Err(message) => {
             context.warning(format!("{function}(): {message}"));
@@ -68,6 +127,33 @@ pub(crate) fn get(
             None
         }
     }
+}
+
+/// [`lookup`] for a literal pattern: by its address in the slots, else in
+/// the table, after which the literal takes its slot.
+pub(crate) fn lookup_literal(
+    pattern: &'static InternedStr,
+    settings: Settings,
+) -> Result<Rc<Compiled>, String> {
+    let slot = literal_slot(pattern);
+    let hit = LITERALS.with_borrow(|literals| match &literals[slot] {
+        Some(literal) if std::ptr::eq(literal.pattern, pattern) && literal.settings == settings => {
+            Some(literal.compiled.clone())
+        }
+        _ => None,
+    });
+    if let Some(compiled) = hit {
+        return Ok(compiled);
+    }
+    let compiled = lookup(pattern.as_bytes(), settings)?;
+    LITERALS.with_borrow_mut(|literals| {
+        literals[slot] = Some(Literal {
+            pattern,
+            settings,
+            compiled: compiled.clone(),
+        });
+    });
+    Ok(compiled)
 }
 
 /// The compiled pattern, or the text of the warning.
@@ -109,7 +195,26 @@ pub(crate) fn lookup(pattern: &[u8], settings: Settings) -> Result<Rc<Compiled>,
 
 #[cfg(test)]
 mod tests {
-    use super::{CACHE, CAPACITY, Settings, lookup};
+    use super::{CACHE, CAPACITY, InternedStr, Settings, lookup, lookup_literal};
+
+    #[test]
+    fn literals_are_found_by_address_under_their_settings() {
+        let pattern = InternedStr::try_intern(b"/literal-slot/").unwrap();
+        let first = lookup_literal(pattern, Settings::default()).unwrap();
+        let again = lookup_literal(pattern, Settings::default()).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&first, &again));
+        // The same bytes from the table: one compiled pattern for both.
+        let dynamic = lookup(b"/literal-slot/", Settings::default()).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&first, &dynamic));
+        // Other settings compile the pattern again.
+        let limited = Settings {
+            backtrack: 1,
+            ..Settings::default()
+        };
+        let other = lookup_literal(pattern, limited).unwrap();
+        assert!(!std::rc::Rc::ptr_eq(&first, &other));
+        assert!(lookup_literal(InternedStr::try_intern(b"/(/").unwrap(), limited).is_err());
+    }
 
     #[test]
     fn full_pattern_keys_and_bounded_worker_storage() {

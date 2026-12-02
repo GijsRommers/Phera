@@ -58,6 +58,8 @@ pub(crate) fn register(registry: &mut Registry) {
         Param::new("flags", ParamType::Int).optional(),
     ];
     registry.function(FunctionEntry::sync("preg_match", MATCH, matching::single));
+    registry.register_sync_selector("preg_replace", replace::select_replace);
+    registry.register_sync_selector("preg_filter", replace::select_filter);
     registry.function(FunctionEntry::sync("preg_match_all", MATCH, matching::all));
     registry.function(FunctionEntry::asynchronous(
         "preg_replace",

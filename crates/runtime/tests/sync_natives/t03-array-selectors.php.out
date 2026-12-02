@@ -1,0 +1,205 @@
+implode: '1,a,,2.5,1,'
+implode one: 'ab'
+implode objects: '1-x'
+implode throws: 'boom'
+handler: Array to string conversion
+implode nested: 'Array,a'
+join: '1+2'
+in_array 1: array (
+  0 => true,
+  1 => true,
+  2 => 0,
+  3 => 0,
+)
+in_array '1': array (
+  0 => true,
+  1 => false,
+  2 => 0,
+  3 => false,
+)
+in_array 2: array (
+  0 => true,
+  1 => false,
+  2 => 1,
+  3 => false,
+)
+in_array '02': array (
+  0 => true,
+  1 => false,
+  2 => 1,
+  3 => false,
+)
+in_array 'abc': array (
+  0 => true,
+  1 => true,
+  2 => 2,
+  3 => 2,
+)
+in_array 0: array (
+  0 => true,
+  1 => true,
+  2 => 3,
+  3 => 4,
+)
+in_array NULL: array (
+  0 => true,
+  1 => true,
+  2 => 3,
+  3 => 3,
+)
+in_array false: array (
+  0 => true,
+  1 => false,
+  2 => 3,
+  3 => false,
+)
+in_array '10': array (
+  0 => true,
+  1 => false,
+  2 => 5,
+  3 => false,
+)
+in_array 10: array (
+  0 => true,
+  1 => false,
+  2 => 5,
+  3 => false,
+)
+in_array array (
+  0 => 1,
+): array (
+  0 => true,
+  1 => true,
+  2 => 6,
+  3 => 6,
+)
+in_array 'ABC': array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => false,
+)
+in_array obj loose: true
+in_array obj strict: true
+array_search obj loose: 0
+array_search obj strict: false
+strict boom: 'no call'
+unique default: array (
+  0 => 4,
+  2 => '3',
+  5 => 'a',
+  6 => 'A',
+  7 => '1e1',
+  8 => 10,
+  10 => NULL,
+  13 => true,
+)
+unique string: array (
+  0 => 4,
+  2 => '3',
+  5 => 'a',
+  6 => 'A',
+  7 => '1e1',
+  8 => 10,
+  10 => NULL,
+  13 => true,
+)
+unique regular: array (
+  0 => 4,
+  2 => '3',
+  5 => 'a',
+  6 => 'A',
+  7 => '1e1',
+  10 => NULL,
+  14 => '1',
+)
+unique numeric: array (
+  0 => 4,
+  2 => '3',
+  5 => 'a',
+  7 => '1e1',
+  13 => true,
+)
+unique locale: array (
+  0 => 4,
+  2 => '3',
+  5 => 'a',
+  6 => 'A',
+  7 => '1e1',
+  8 => 10,
+  10 => NULL,
+  13 => true,
+)
+unique string|case: array (
+  0 => 4,
+  2 => '3',
+  5 => 'a',
+  7 => '1e1',
+  8 => 10,
+  10 => NULL,
+  13 => true,
+)
+unique natural: array (
+  0 => 4,
+  2 => '3',
+  5 => 'a',
+  6 => 'A',
+  7 => '1e1',
+  8 => 10,
+  10 => NULL,
+  13 => true,
+)
+handler: Array to string conversion
+handler: Array to string conversion
+unique arrays string: array (
+  0 => 
+  array (
+    0 => 1,
+  ),
+)
+unique arrays regular: array (
+  0 => 
+  array (
+    0 => 1,
+  ),
+  2 => 
+  array (
+    0 => 2,
+  ),
+)
+unique objects: array (
+  0 => 
+  \App\T::__set_state(array(
+     'v' => 1,
+  )),
+  2 => 
+  \App\T::__set_state(array(
+     'v' => 2,
+  )),
+)
+unique throws: 'boom'
+unique assoc: array (
+  'x' => 'a',
+  'y' => 'b',
+)
+direct: array (
+  0 => '1,2',
+  1 => true,
+  2 => 'b',
+  3 => 
+  array (
+    0 => 1,
+    2 => 2,
+  ),
+)
+refs: array (
+  0 => '1,2,5',
+  1 => true,
+  2 => 2,
+  3 => 
+  array (
+    0 => 1,
+    1 => 2,
+    2 => 5,
+  ),
+)

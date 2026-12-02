@@ -13,7 +13,10 @@ use crate::compile::Compiled;
 use crate::errors::Error;
 use crate::scan::{Captures, Scanner};
 use crate::{cache, errors, matches, replacement};
-use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, PhpArray, Value, args};
+use phera_extension_api::{
+    Context, LocalFuture, NativeError, NativeResult, PhpArray, SyncFn, Value, args,
+};
+use std::rc::Rc;
 
 pub(crate) fn replace(
     context: &mut dyn Context,
@@ -116,22 +119,85 @@ fn replacing(
     })
 }
 
-async fn run(context: &mut dyn Context, arguments: &[Value], function: Function) -> NativeResult {
-    if args::array(arguments, 0).is_none() && args::array(arguments, 1).is_some() {
-        return Err(NativeError::type_error(format!(
-            "{}(): Argument #1 ($pattern) must be of type array when argument #2 \
-             ($replacement) is an array, string given",
-            function.name()
-        )));
-    }
-    let mut operation = Operation {
-        function,
-        patterns: values(args::value(arguments, 0)),
-        replacements: values(args::value(arguments, 1)),
-        pairwise: args::array(arguments, 1).is_some(),
-        limit: match_limit(args::int(arguments, 3).unwrap_or(-1)),
-        count: 0,
+/// The synchronous body of `preg_replace` and `preg_filter` for a call
+/// whose pattern, replacement and subject are strings or arrays of
+/// strings: nothing to convert, so no `__toString` to run.
+///
+/// ```php
+/// preg_replace('/\s+/', ' ', $text, -1, $count);   // synchronous
+/// preg_replace('/x/', 'y', $stringable);           // the general body
+/// ```
+pub(crate) fn select_replace(slots: &[Option<Value>]) -> Option<SyncFn> {
+    texts_window(slots).then_some(replace_texts)
+}
+
+/// [`select_replace`] for `preg_filter`.
+pub(crate) fn select_filter(slots: &[Option<Value>]) -> Option<SyncFn> {
+    texts_window(slots).then_some(filter_texts)
+}
+
+/// Pattern, replacement and subject are texts, then maybe `$limit` and
+/// the variable for `$count`.
+fn texts_window(slots: &[Option<Value>]) -> bool {
+    let [pattern, replacement, subject, rest @ ..] = slots else {
+        return false;
     };
+    [pattern, replacement, subject]
+        .into_iter()
+        .all(|slot| slot.as_ref().is_some_and(is_texts))
+        && matches!(
+            rest,
+            [] | [Some(Value::Int(_))] | [Some(Value::Int(_)), Some(Value::Reference(_))]
+        )
+}
+
+/// A string, or an array of strings only.
+fn is_texts(value: &Value) -> bool {
+    match value {
+        Value::String(_) | Value::InternedStr(_) => true,
+        Value::Array(values) => values
+            .values()
+            .all(|value| matches!(value, Value::String(_) | Value::InternedStr(_))),
+        _ => false,
+    }
+}
+
+fn replace_texts(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+    replace_texts_as(context, arguments, Function::Replace)
+}
+
+fn filter_texts(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+    replace_texts_as(context, arguments, Function::Filter)
+}
+
+fn replace_texts_as(
+    context: &mut dyn Context,
+    arguments: &[Value],
+    function: Function,
+) -> NativeResult {
+    run_texts(context, arguments, function)
+        .map_err(|error| context.native_call_error(function.name(), arguments, error))
+}
+
+fn run_texts(context: &mut dyn Context, arguments: &[Value], function: Function) -> NativeResult {
+    let mut operation = Operation::new(arguments, function)?;
+    let result = if let Some(subjects) = args::array(arguments, 2) {
+        let mut output = PhpArray::new();
+        for (key, value) in subjects.iter() {
+            let result = operation.text_subject(context, value);
+            if !result.is_null() {
+                output.insert(key, result);
+            }
+        }
+        Value::from(output)
+    } else {
+        operation.text_subject(context, args::value(arguments, 2))
+    };
+    matches::finish(arguments, 4, operation.count, result)
+}
+
+async fn run(context: &mut dyn Context, arguments: &[Value], function: Function) -> NativeResult {
+    let mut operation = Operation::new(arguments, function)?;
     let result = if let Some(subjects) = args::array(arguments, 2) {
         let mut output = PhpArray::new();
         for (key, value) in subjects.iter() {
@@ -150,41 +216,94 @@ async fn run(context: &mut dyn Context, arguments: &[Value], function: Function)
 }
 
 impl Operation {
+    fn new(arguments: &[Value], function: Function) -> Result<Self, NativeError> {
+        if args::array(arguments, 0).is_none() && args::array(arguments, 1).is_some() {
+            return Err(NativeError::type_error(format!(
+                "{}(): Argument #1 ($pattern) must be of type array when argument #2 \
+                 ($replacement) is an array, string given",
+                function.name()
+            )));
+        }
+        Ok(Self {
+            function,
+            patterns: values(args::value(arguments, 0)),
+            replacements: values(args::value(arguments, 1)),
+            pairwise: args::array(arguments, 1).is_some(),
+            limit: match_limit(args::int(arguments, 3).unwrap_or(-1)),
+            count: 0,
+        })
+    }
+
+    /// The replacement for the pattern at `index`.
+    fn template(&self, index: usize) -> &Value {
+        self.replacements
+            .get(if self.pairwise { index } else { 0 })
+            .unwrap_or(&Value::Null)
+    }
+
     /// Every pattern over one subject, in turn. Null when a pattern does not
     /// compile or a match fails, and for `preg_filter` when nothing matched.
     async fn subject(&mut self, context: &mut dyn Context, value: &Value) -> NativeResult {
         let mut subject = context.stringify(value).await?.as_bytes().to_vec();
         let count_before = self.count;
-        for (index, pattern) in self.patterns.iter().enumerate() {
-            let pattern = context.stringify(pattern).await?;
-            let template = self
-                .replacements
-                .get(if self.pairwise { index } else { 0 })
-                .unwrap_or(&Value::Null);
-            let template = context.stringify(template).await?;
-            let Some(compiled) = cache::get(context, self.function.name(), pattern.as_bytes())
-            else {
+        for index in 0..self.patterns.len() {
+            let pattern = context.stringify(&self.patterns[index]).await?;
+            let template = context.stringify(self.template(index)).await?;
+            let compiled = cache::get(context, self.function.name(), pattern.as_bytes());
+            if !self.substitute(context, compiled, &mut subject, template.as_bytes()) {
                 return Ok(Value::Null);
-            };
-            errors::set(context, Error::None);
-            match substitute(
-                &compiled,
-                &subject,
-                template.as_bytes(),
-                self.limit,
-                &mut self.count,
-            ) {
-                Ok(replaced) => subject = replaced,
-                Err(error) => {
-                    errors::set(context, error);
-                    return Ok(Value::Null);
-                }
             }
         }
-        if self.function == Function::Filter && self.count == count_before {
-            return Ok(Value::Null);
+        Ok(self.finish_subject(subject, count_before))
+    }
+
+    /// [`Operation::subject`] when the subject, the patterns and the
+    /// replacements are strings; a literal pattern is found by address.
+    fn text_subject(&mut self, context: &mut dyn Context, value: &Value) -> Value {
+        let mut subject = value.as_str_bytes().unwrap_or_default().to_vec();
+        let count_before = self.count;
+        for index in 0..self.patterns.len() {
+            let compiled = cache::get_value(context, self.function.name(), &self.patterns[index]);
+            let template = self.template(index).clone();
+            let template = template.as_str_bytes().unwrap_or_default();
+            if !self.substitute(context, compiled, &mut subject, template) {
+                return Value::Null;
+            }
         }
-        Ok(Value::from(subject))
+        self.finish_subject(subject, count_before)
+    }
+
+    /// Replaces the matches of one pattern in `subject`; false when the
+    /// pattern does not compile or a match fails.
+    fn substitute(
+        &mut self,
+        context: &mut dyn Context,
+        compiled: Option<Rc<Compiled>>,
+        subject: &mut Vec<u8>,
+        template: &[u8],
+    ) -> bool {
+        let Some(compiled) = compiled else {
+            return false;
+        };
+        errors::set(context, Error::None);
+        match substitute(&compiled, subject, template, self.limit, &mut self.count) {
+            Ok(replaced) => {
+                *subject = replaced;
+                true
+            }
+            Err(error) => {
+                errors::set(context, error);
+                false
+            }
+        }
+    }
+
+    /// The replaced subject, or null for `preg_filter` when nothing matched.
+    fn finish_subject(&self, subject: Vec<u8>, count_before: usize) -> Value {
+        if self.function == Function::Filter && self.count == count_before {
+            return Value::Null;
+        }
+        Value::from(subject)
     }
 }
 
