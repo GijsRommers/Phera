@@ -63,6 +63,29 @@ impl Value {
         }
     }
 
+    /// A string value of `bytes`: the empty string and one-byte strings are
+    /// the static interned ones (no allocation, nothing to free), others are
+    /// copied into a new `PhpString`.
+    #[inline]
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        match bytes {
+            [] => Self::InternedStr(InternedStr::empty()),
+            [byte] => Self::InternedStr(InternedStr::byte(*byte)),
+            _ => Self::String(PhpString::from(bytes)),
+        }
+    }
+
+    /// Like [`Value::from_bytes`], taking a buffer that is kept when it is
+    /// too long to be stored inline.
+    #[inline]
+    pub fn from_vec(bytes: Vec<u8>) -> Self {
+        match bytes.as_slice() {
+            [] => Self::InternedStr(InternedStr::empty()),
+            [byte] => Self::InternedStr(InternedStr::byte(*byte)),
+            _ => Self::String(PhpString::from(bytes)),
+        }
+    }
+
     /// Borrows either an interned or dynamic PHP string without cloning.
     #[inline(always)]
     pub fn str_ref(&self) -> Option<StrRef<'_>> {
@@ -235,22 +258,22 @@ impl From<f64> for Value {
 }
 impl From<&str> for Value {
     fn from(s: &str) -> Self {
-        Value::String(PhpString::from(s))
+        Value::from_bytes(s.as_bytes())
     }
 }
 impl From<String> for Value {
     fn from(s: String) -> Self {
-        Value::String(PhpString::from(s))
+        Value::from_vec(s.into_bytes())
     }
 }
 impl From<Vec<u8>> for Value {
     fn from(b: Vec<u8>) -> Self {
-        Value::String(PhpString::from(b))
+        Value::from_vec(b)
     }
 }
 impl From<&[u8]> for Value {
     fn from(b: &[u8]) -> Self {
-        Value::String(PhpString::from(b))
+        Value::from_bytes(b)
     }
 }
 impl From<PhpString> for Value {

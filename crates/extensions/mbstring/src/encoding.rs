@@ -270,6 +270,10 @@ impl Encoding {
     /// an alias, ignoring ASCII case. Several encodings share a MIME name
     /// (`Shift_JIS`); the first in [`Encoding::ALL`] wins, as in PHP.
     pub fn find(name: &str) -> Option<Self> {
+        // The name almost every caller passes, before the walk over all.
+        if name.eq_ignore_ascii_case("UTF-8") {
+            return Some(Self::Utf8);
+        }
         Self::ALL.into_iter().find(|encoding| {
             let names = encoding.names();
             names.name.eq_ignore_ascii_case(name)
@@ -364,9 +368,10 @@ pub fn argument(
     function: &str,
 ) -> Result<Encoding, NativeError> {
     match args::string(arguments, index) {
+        // Borrowed, not copied, when the name is UTF-8, as names are.
         Some(name) => named(
             context,
-            &name.to_string_lossy(),
+            &String::from_utf8_lossy(name.as_bytes()),
             function,
             index + 1,
             "encoding",

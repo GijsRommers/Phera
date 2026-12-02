@@ -19,7 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use hashbrown::HashTable;
 
 use crate::array::{ArrayKey, hash_str_bytes, numeric_string_key};
-use crate::string::PhpString;
+use crate::string::{PhpString, TextKind};
 use crate::value::Value;
 
 /// Maximum number of unique strings held in the process-wide interner.
@@ -36,6 +36,7 @@ pub struct InternedStr {
     bytes: &'static [u8],
     is_numeric: bool,
     truthy: bool,
+    text: TextKind,
 }
 
 impl InternedStr {
@@ -44,8 +45,10 @@ impl InternedStr {
     /// cap has been reached.
     #[inline]
     pub fn try_intern(bytes: &[u8]) -> Option<&'static InternedStr> {
-        if bytes.is_empty() {
-            return Some(Self::empty());
+        match bytes {
+            [] => return Some(Self::empty()),
+            [byte] => return Some(Self::byte(*byte)),
+            _ => {}
         }
         if bytes.len() > MAX_SINGLE_INTERN_LEN {
             return None;
@@ -61,6 +64,24 @@ impl InternedStr {
             let mut table = interner().lock().expect("interner poisoned");
             table.intern_unchecked(hash_str_bytes(b""), b"")
         })
+    }
+
+    /// The canonical one-byte string for `byte`, from a table filled once:
+    /// an index, no hashing and no lock.
+    #[inline]
+    pub fn byte(byte: u8) -> &'static InternedStr {
+        static BYTES: OnceLock<[&'static InternedStr; 256]> = OnceLock::new();
+        BYTES.get_or_init(|| {
+            let mut table = interner().lock().expect("interner poisoned");
+            std::array::from_fn(|index| {
+                let bytes = [index as u8];
+                let hash = hash_str_bytes(&bytes);
+                match table.entries.find(hash, |entry| entry.bytes == bytes) {
+                    Some(&existing) => existing,
+                    None => table.intern_unchecked(hash, &bytes),
+                }
+            })
+        })[usize::from(byte)]
     }
 
     #[inline(always)]
@@ -88,6 +109,12 @@ impl InternedStr {
     #[inline(always)]
     pub fn numeric_key(&self) -> Option<i64> {
         self.is_numeric.then_some(self.numeric)
+    }
+
+    /// What the bytes are as text, found when the string was interned.
+    #[inline(always)]
+    pub fn text(&self) -> TextKind {
+        self.text
     }
 
     /// Pre-computed PHP truthiness (`!(empty || "0")`).
@@ -208,6 +235,25 @@ impl<'a> StrRef<'a> {
 
     pub fn to_string_lossy(self) -> String {
         String::from_utf8_lossy(self.as_bytes()).into_owned()
+    }
+
+    /// What the bytes are as text, remembered by both kinds of string.
+    #[inline]
+    pub fn text(self) -> TextKind {
+        match self {
+            Self::Interned(s) => s.text(),
+            Self::Dynamic(s) => s.text(),
+        }
+    }
+
+    /// What the bytes are as text if that is known without a scan: always
+    /// for an interned string, once asked for a dynamic one.
+    #[inline]
+    pub fn known_text(self) -> Option<TextKind> {
+        match self {
+            Self::Interned(s) => Some(s.text()),
+            Self::Dynamic(s) => s.known_text(),
+        }
     }
 
     pub fn to_php_string(self) -> PhpString {
@@ -340,6 +386,7 @@ impl InternTable {
             bytes: leaked_bytes,
             is_numeric: numeric.is_some(),
             truthy,
+            text: TextKind::of(leaked_bytes),
         }));
         self.total_bytes += leaked_bytes.len();
         self.entries.insert_unique(hash, entry, |other| other.hash);
@@ -416,6 +463,35 @@ mod tests {
         let empty = InternedStr::try_intern(b"").unwrap();
         assert!(std::ptr::eq(empty, InternedStr::empty()));
         assert!(!empty.is_truthy());
+    }
+
+    #[test]
+    fn one_byte_strings_are_the_canonical_interned_ones() {
+        // Interned before the byte table exists, then found by it.
+        let early = InternedStr::try_intern(b"Q").unwrap();
+        for byte in 0..=255u8 {
+            let fast = InternedStr::byte(byte);
+            assert_eq!(fast.as_bytes(), &[byte]);
+            assert!(std::ptr::eq(
+                fast,
+                InternedStr::try_intern(&[byte]).unwrap()
+            ));
+            assert_eq!(fast.text(), TextKind::of(&[byte]));
+        }
+        assert!(std::ptr::eq(early, InternedStr::byte(b'Q')));
+        assert_eq!(InternedStr::byte(b'7').to_array_key(), ArrayKey::Int(7));
+        assert_eq!(
+            InternedStr::byte(b'a').to_array_key(),
+            ArrayKey::from_string(PhpString::from("a"))
+        );
+        assert!(!InternedStr::byte(b'0').is_truthy());
+        assert!(InternedStr::byte(b'1').is_truthy());
+        assert_eq!(InternedStr::byte(0xFF).text(), TextKind::Binary);
+        let other_thread =
+            std::thread::spawn(|| InternedStr::byte(b'z') as *const InternedStr as usize)
+                .join()
+                .unwrap();
+        assert_eq!(other_thread, InternedStr::byte(b'z') as *const _ as usize);
     }
 
     #[test]

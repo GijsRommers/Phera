@@ -14,8 +14,10 @@
 
 use std::borrow::Cow;
 
+use phera_extension_api::value::TextKind;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
+    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Registry, StrRef, Value,
+    args,
 };
 
 use crate::codec::{BAD, decode};
@@ -89,10 +91,11 @@ fn mb_strripos(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
 
 fn position(ctx: &mut dyn Context, a: &[Value], function: &str, search: Search) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 3, function)?;
-    let haystack = searchable(args::bytes(a, 0), encoding, search.folded());
-    let needle = searchable(args::bytes(a, 1), encoding, search.folded());
+    let ascii = encoding == Encoding::Utf8 && both_ascii(a);
+    let haystack = searchable(args::bytes(a, 0), encoding, search.folded(), ascii);
+    let needle = searchable(args::bytes(a, 1), encoding, search.folded(), ascii);
     let offset = args::int(a, 2).unwrap_or(0);
-    let found = find(&haystack, &needle, offset, search.reverse()).ok_or_else(|| {
+    let found = find(&haystack, &needle, offset, search.reverse(), ascii).ok_or_else(|| {
         NativeError::value_error(format!(
             "{function}(): Argument #3 ($offset) must be contained in argument #1 ($haystack)"
         ))
@@ -131,17 +134,22 @@ fn mb_strrichr(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
 fn portion(ctx: &mut dyn Context, a: &[Value], function: &str, search: Search) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 3, function)?;
     let haystack = args::bytes(a, 0);
-    let searched = searchable(haystack, encoding, search.folded());
-    let needle = searchable(args::bytes(a, 1), encoding, search.folded());
-    let Some(Some(index)) = find(&searched, &needle, 0, search.reverse()) else {
+    let ascii = encoding == Encoding::Utf8 && both_ascii(a);
+    let searched = searchable(haystack, encoding, search.folded(), ascii);
+    let needle = searchable(args::bytes(a, 1), encoding, search.folded(), ascii);
+    let Some(Some(index)) = find(&searched, &needle, 0, search.reverse(), ascii) else {
         return Ok(Value::Bool(false));
     };
+    let known = ascii.then_some(TextKind::Ascii);
     let portion = if args::bool(a, 2).unwrap_or(false) {
-        text::substring(ctx, haystack, 0, Some(index as i64), encoding)
+        text::substring_of(ctx, haystack, known, 0, Some(index as i64), encoding)
     } else {
-        text::substring(ctx, haystack, index as i64, None, encoding)
+        text::substring_of(ctx, haystack, known, index as i64, None, encoding)
     };
-    Ok(Value::from(portion.into_owned()))
+    Ok(match (portion, known) {
+        (Cow::Borrowed(slice), Some(text)) => text::text_value(slice, text),
+        (portion, _) => Value::from(portion.into_owned()),
+    })
 }
 
 const MB_SUBSTR_COUNT: &[Param] = &[HAYSTACK, NEEDLE, crate::ENCODING];
@@ -169,11 +177,24 @@ fn mb_substr_count(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     Ok(Value::Int(count))
 }
 
+/// Whether the haystack and the needle are both ASCII, where a character
+/// is a byte. Searching reads the whole haystack, so its kind is worth
+/// finding and keeping.
+fn both_ascii(a: &[Value]) -> bool {
+    [0, 1]
+        .into_iter()
+        .all(|index| args::string(a, index).map(StrRef::text) == Some(TextKind::Ascii))
+}
+
 /// The string as PHP searches it: UTF-8, folded for the case-insensitive
-/// functions, invalid sequences as 0xFF.
-fn searchable(bytes: &[u8], encoding: Encoding, folded: bool) -> Cow<'_, [u8]> {
+/// functions, invalid sequences as 0xFF. Simple case folding maps ASCII
+/// letters to ASCII lower case and nothing else in ASCII.
+fn searchable(bytes: &[u8], encoding: Encoding, folded: bool, ascii: bool) -> Cow<'_, [u8]> {
     if encoding == Encoding::Utf8 && !folded {
         return Cow::Borrowed(bytes);
+    }
+    if ascii {
+        return Cow::Owned(bytes.to_ascii_lowercase());
     }
     let mut points = decode(bytes, encoding);
     if folded {
@@ -196,19 +217,35 @@ fn searchable(bytes: &[u8], encoding: Encoding, folded: bool) -> Cow<'_, [u8]> {
 /// A negative offset counts from the end. Searching backwards from a
 /// negative offset, as `mb_strrpos` does, a match may start up to there
 /// and extend past it.
-fn find(haystack: &[u8], needle: &[u8], offset: i64, reverse: bool) -> Option<Option<usize>> {
-    let position = byte_offset(haystack, offset)?;
+///
+/// With `ascii`, both strings are ASCII and a character is a byte.
+fn find(
+    haystack: &[u8],
+    needle: &[u8],
+    offset: i64,
+    reverse: bool,
+    ascii: bool,
+) -> Option<Option<usize>> {
+    let count = |utf8: &[u8]| {
+        if ascii { utf8.len() } else { characters(utf8) }
+    };
+    let offset_of = |utf8: &[u8], offset: i64| {
+        if ascii {
+            ascii_byte_offset(utf8, offset)
+        } else {
+            byte_offset(utf8, offset)
+        }
+    };
+    let position = offset_of(haystack, offset)?;
     let (from, end) = if reverse && offset < 0 {
-        let extra = byte_offset(&haystack[position..], characters(needle) as i64)
+        let extra = offset_of(&haystack[position..], count(needle) as i64)
             .unwrap_or(haystack.len() - position);
         (0, position + extra)
     } else {
         (position, haystack.len())
     };
     if needle.is_empty() {
-        return Some(Some(characters(
-            &haystack[..if reverse { end } else { from }],
-        )));
+        return Some(Some(count(&haystack[..if reverse { end } else { from }])));
     }
     if needle.len() > end - from {
         return Some(None);
@@ -220,7 +257,7 @@ fn find(haystack: &[u8], needle: &[u8], offset: i64, reverse: bool) -> Option<Op
     } else {
         matches.next()
     };
-    Some(found.map(|index| characters(&haystack[..index])))
+    Some(found.map(|index| count(&haystack[..index])))
 }
 
 fn is_continuation(byte: u8) -> bool {
@@ -229,6 +266,17 @@ fn is_continuation(byte: u8) -> bool {
 
 fn characters(utf8: &[u8]) -> usize {
     utf8.iter().filter(|&&byte| !is_continuation(byte)).count()
+}
+
+/// [`byte_offset`] in ASCII, where the character is the byte.
+fn ascii_byte_offset(ascii: &[u8], offset: i64) -> Option<usize> {
+    let size = ascii.len() as u64;
+    if offset < 0 {
+        size.checked_sub(offset.unsigned_abs())
+            .map(|at| at as usize)
+    } else {
+        (offset as u64 <= size).then_some(offset as usize)
+    }
 }
 
 /// The byte offset of character `offset`, counted from the end when it is

@@ -194,10 +194,8 @@ fn integer_digits_value(mut number: u64, base: u64) -> Value {
 }
 
 fn integer_digits(number: u64, base: u64) -> String {
-    match integer_digits_value(number, base) {
-        Value::String(s) => s.to_string_lossy(),
-        _ => unreachable!(),
-    }
+    let digits = integer_digits_value(number, base);
+    String::from_utf8_lossy(digits.as_str_bytes().unwrap_or_default()).into_owned()
 }
 
 /// Invalid characters are skipped but cause one deprecation per conversion.

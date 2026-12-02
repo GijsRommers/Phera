@@ -1,21 +1,218 @@
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
 /// A PHP string: an arbitrary byte string (need not be UTF-8), cheap to clone
 /// and copy-on-write, with amortised O(1) append for `.=`.
+///
+/// Short strings keep their bytes inside the one shared allocation, so
+/// making one costs a single `malloc` and dropping it a single `free`;
+/// longer ones keep a `Vec` there. The string also remembers what its bytes
+/// are as text (ASCII, UTF-8 or neither) once someone has asked, so
+/// `mb_substr` and friends do not validate the same bytes again.
 #[derive(Default, Clone)]
-pub struct PhpString(Rc<Vec<u8>>);
+pub struct PhpString(Rc<StringData>);
 
 const _: () = assert!(std::mem::size_of::<PhpString>() == 8);
+// With the two reference counts the allocation is 64 bytes, a whole
+// allocator size class.
+const _: () = assert!(std::mem::size_of::<StringData>() == 48);
+
+/// What a string's bytes are as text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextKind {
+    /// Every byte is below 0x80: one byte is one character in UTF-8.
+    Ascii,
+    /// Valid UTF-8, not known to be all ASCII.
+    Utf8,
+    /// Not valid UTF-8.
+    Binary,
+}
+
+impl TextKind {
+    pub fn of(bytes: &[u8]) -> Self {
+        if bytes.is_ascii() {
+            TextKind::Ascii
+        } else if std::str::from_utf8(bytes).is_ok() {
+            TextKind::Utf8
+        } else {
+            TextKind::Binary
+        }
+    }
+
+    #[inline]
+    pub fn is_utf8(self) -> bool {
+        self != TextKind::Binary
+    }
+}
+
+/// Strings up to this many bytes live inside the shared allocation.
+pub const INLINE_CAPACITY: usize = 38;
+
+#[derive(Clone)]
+struct StringData {
+    bytes: Bytes,
+    /// `None` until someone asks, and again after the bytes change.
+    text: Cell<Option<TextKind>>,
+}
+
+#[derive(Clone)]
+enum Bytes {
+    Inline {
+        len: u8,
+        buffer: [u8; INLINE_CAPACITY],
+    },
+    Heap(Vec<u8>),
+}
+
+impl Default for StringData {
+    fn default() -> Self {
+        StringData {
+            bytes: Bytes::EMPTY,
+            text: Cell::new(None),
+        }
+    }
+}
+
+impl Bytes {
+    const EMPTY: Bytes = Bytes::Inline {
+        len: 0,
+        buffer: [0; INLINE_CAPACITY],
+    };
+
+    /// A copy of `bytes`, inline when it fits.
+    #[inline]
+    fn copied(bytes: &[u8]) -> Bytes {
+        if bytes.len() <= INLINE_CAPACITY {
+            let mut buffer = [0; INLINE_CAPACITY];
+            buffer[..bytes.len()].copy_from_slice(bytes);
+            Bytes::Inline {
+                len: bytes.len() as u8,
+                buffer,
+            }
+        } else {
+            Bytes::Heap(bytes.to_vec())
+        }
+    }
+
+    /// The bytes of `parts` one after another, inline when they fit.
+    #[inline]
+    fn joined(parts: &[&[u8]]) -> Bytes {
+        let total: usize = parts.iter().map(|part| part.len()).sum();
+        if total <= INLINE_CAPACITY {
+            let mut buffer = [0; INLINE_CAPACITY];
+            let mut len = 0;
+            for part in parts {
+                buffer[len..len + part.len()].copy_from_slice(part);
+                len += part.len();
+            }
+            Bytes::Inline {
+                len: len as u8,
+                buffer,
+            }
+        } else {
+            let mut vec = Vec::with_capacity(total);
+            for part in parts {
+                vec.extend_from_slice(part);
+            }
+            Bytes::Heap(vec)
+        }
+    }
+
+    #[inline(always)]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            // `min` instead of indexing by `len` alone keeps a panic branch
+            // out of every read; `len` never exceeds the capacity.
+            Bytes::Inline { len, buffer } => &buffer[..usize::from(*len).min(INLINE_CAPACITY)],
+            Bytes::Heap(vec) => vec,
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        match self {
+            Bytes::Inline { len, buffer } => &mut buffer[..usize::from(*len).min(INLINE_CAPACITY)],
+            Bytes::Heap(vec) => vec,
+        }
+    }
+
+    fn extend(&mut self, extra: &[u8]) {
+        match self {
+            Bytes::Inline { len, buffer } => {
+                let old = usize::from(*len);
+                let new = old + extra.len();
+                if new <= INLINE_CAPACITY {
+                    buffer[old..new].copy_from_slice(extra);
+                    *len = new as u8;
+                } else {
+                    // Room to grow, so a `.=` loop does not reallocate on
+                    // every step after leaving the inline buffer.
+                    let mut vec = Vec::with_capacity(new.max(2 * INLINE_CAPACITY));
+                    vec.extend_from_slice(&buffer[..old]);
+                    vec.extend_from_slice(extra);
+                    *self = Bytes::Heap(vec);
+                }
+            }
+            Bytes::Heap(vec) => vec.extend_from_slice(extra),
+        }
+    }
+
+    fn into_vec(self) -> Vec<u8> {
+        match self {
+            Bytes::Inline { .. } => self.as_slice().to_vec(),
+            Bytes::Heap(vec) => vec,
+        }
+    }
+}
 
 impl PhpString {
     pub fn new() -> Self {
-        PhpString(Rc::new(Vec::new()))
+        Self::default()
+    }
+
+    #[inline]
+    fn from_bytes(bytes: Bytes) -> Self {
+        PhpString(Rc::new(StringData {
+            bytes,
+            text: Cell::new(None),
+        }))
+    }
+
+    /// A string of `bytes` that the caller knows to be `text` already, such
+    /// as a slice of an ASCII string at any place or of a UTF-8 string at
+    /// character boundaries.
+    pub fn with_text(bytes: &[u8], text: TextKind) -> Self {
+        debug_assert!(match text {
+            TextKind::Ascii => bytes.is_ascii(),
+            TextKind::Utf8 => std::str::from_utf8(bytes).is_ok(),
+            TextKind::Binary => true,
+        });
+        PhpString(Rc::new(StringData {
+            bytes: Bytes::copied(bytes),
+            text: Cell::new(Some(text)),
+        }))
+    }
+
+    /// `left` followed by `right`, in one allocation when they fit inline.
+    #[inline]
+    pub fn concat(left: &[u8], right: &[u8]) -> Self {
+        Self::from_bytes(Bytes::joined(&[left, right]))
     }
 
     /// Appends bytes, cloning the backing buffer only when shared.
-    pub fn push_bytes(&mut self, bytes: &[u8]) {
-        Rc::make_mut(&mut self.0).extend_from_slice(bytes);
+    pub fn push_bytes(&mut self, extra: &[u8]) {
+        let Some(data) = Rc::get_mut(&mut self.0) else {
+            // Shared: build the joined string at once instead of copying the
+            // old bytes and then growing the copy.
+            *self = Self::concat(self.as_bytes(), extra);
+            return;
+        };
+        data.bytes.extend(extra);
+        // ASCII stays ASCII when ASCII is appended; anything else is found
+        // again when asked.
+        if data.text.get() != Some(TextKind::Ascii) || !extra.is_ascii() {
+            data.text.set(None);
+        }
     }
 
     /// Appends what `write` writes (about `extra` bytes) for a
@@ -24,41 +221,65 @@ impl PhpString {
     /// handle owns it, otherwise into a copy with room to grow, so that the
     /// appends after it need no new buffer.
     pub fn append_growing(&mut self, extra: usize, write: impl FnOnce(&mut Vec<u8>)) {
-        if let Some(buffer) = Rc::get_mut(&mut self.0) {
-            write(buffer);
+        if let Some(data) = Rc::get_mut(&mut self.0) {
+            data.text.set(None);
+            match &mut data.bytes {
+                Bytes::Heap(buffer) => {
+                    write(buffer);
+                }
+                Bytes::Inline { len, buffer } => {
+                    let old = usize::from(*len).min(INLINE_CAPACITY);
+                    let mut vec = Vec::with_capacity(
+                        old.saturating_add(extra)
+                            .saturating_mul(2)
+                            .max(2 * INLINE_CAPACITY),
+                    );
+                    vec.extend_from_slice(&buffer[..old]);
+                    write(&mut vec);
+                    data.bytes = Bytes::Heap(vec);
+                }
+            }
             return;
         }
-        let mut buffer = Vec::with_capacity(self.0.len().saturating_add(extra).saturating_mul(2));
-        buffer.extend_from_slice(&self.0);
+        let slice = self.as_bytes();
+        let mut buffer = Vec::with_capacity(slice.len().saturating_add(extra).saturating_mul(2));
+        buffer.extend_from_slice(slice);
         write(&mut buffer);
-        self.0 = Rc::new(buffer);
+        *self = Self::from_bytes(Bytes::Heap(buffer));
     }
 
     /// Borrows mutable bytes only when this PHP string owns its buffer.
     /// A secure erase can preserve the bytes visible to other PHP values.
     pub fn as_unique_bytes_mut(&mut self) -> Option<&mut [u8]> {
-        Rc::get_mut(&mut self.0).map(Vec::as_mut_slice)
+        let data = Rc::get_mut(&mut self.0)?;
+        data.text.set(None);
+        Some(data.bytes.as_mut_slice())
     }
 
     /// Mutate the bytes, preserving other PHP values that share this buffer.
     pub fn make_mut_bytes(&mut self) -> &mut [u8] {
-        Rc::make_mut(&mut self.0).as_mut_slice()
+        let data = Rc::make_mut(&mut self.0);
+        data.text.set(None);
+        data.bytes.as_mut_slice()
     }
 
     /// The bytes as an owned buffer: moved out when this is the only
     /// handle on them, copied otherwise.
     pub fn into_bytes(self) -> Vec<u8> {
-        Rc::try_unwrap(self.0).unwrap_or_else(|shared| shared.as_ref().clone())
+        match Rc::try_unwrap(self.0) {
+            Ok(data) => data.bytes.into_vec(),
+            Err(shared) => shared.bytes.as_slice().to_vec(),
+        }
     }
 
     #[inline(always)]
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        self.0.bytes.as_slice()
     }
 
     #[inline(always)]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.as_bytes().len()
     }
 
     /// Number of values sharing the backing storage, for `debug_zval_dump()`.
@@ -68,42 +289,69 @@ impl PhpString {
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.as_bytes().is_empty()
+    }
+
+    /// What the bytes are as text, scanned on the first call and remembered
+    /// until the bytes change.
+    #[inline]
+    pub fn text(&self) -> TextKind {
+        match self.0.text.get() {
+            Some(kind) => kind,
+            None => self.find_text(),
+        }
+    }
+
+    /// What the bytes are as text if that is already known, without a scan.
+    #[inline]
+    pub fn known_text(&self) -> Option<TextKind> {
+        self.0.text.get()
+    }
+
+    #[cold]
+    fn find_text(&self) -> TextKind {
+        let kind = TextKind::of(self.as_bytes());
+        self.0.text.set(Some(kind));
+        kind
     }
 
     pub fn to_string_lossy(&self) -> String {
-        String::from_utf8_lossy(&self.0).into_owned()
+        String::from_utf8_lossy(self.as_bytes()).into_owned()
     }
 }
 
 impl From<&str> for PhpString {
     fn from(s: &str) -> Self {
-        PhpString(Rc::new(s.as_bytes().to_vec()))
+        PhpString::from(s.as_bytes())
     }
 }
 
 impl From<String> for PhpString {
     fn from(s: String) -> Self {
-        PhpString(Rc::new(s.into_bytes()))
+        PhpString::from(s.into_bytes())
     }
 }
 
 impl From<Vec<u8>> for PhpString {
-    fn from(b: Vec<u8>) -> Self {
-        PhpString(Rc::new(b))
+    /// The buffer is kept as it is, however short: copying a short one
+    /// inline and freeing it measured slower than keeping it. Code that
+    /// builds a short string should build it with [`PhpString::concat`] or
+    /// from a slice instead.
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::from_bytes(Bytes::Heap(bytes))
     }
 }
 
 impl From<&[u8]> for PhpString {
-    fn from(b: &[u8]) -> Self {
-        PhpString(Rc::new(b.to_vec()))
+    fn from(bytes: &[u8]) -> Self {
+        Self::from_bytes(Bytes::copied(bytes))
     }
 }
 
 impl PartialEq for PhpString {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+        Rc::ptr_eq(&self.0, &other.0) || self.as_bytes() == other.as_bytes()
     }
 }
 
@@ -111,7 +359,7 @@ impl Eq for PhpString {}
 
 impl Ord for PhpString {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.0.cmp(&other.0)
+        self.as_bytes().cmp(other.as_bytes())
     }
 }
 
@@ -123,7 +371,7 @@ impl PartialOrd for PhpString {
 
 impl std::hash::Hash for PhpString {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.hash(state);
+        self.as_bytes().hash(state);
     }
 }
 
@@ -131,7 +379,7 @@ impl std::ops::Deref for PhpString {
     type Target = [u8];
     #[inline(always)]
     fn deref(&self) -> &[u8] {
-        &self.0
+        self.as_bytes()
     }
 }
 
@@ -161,5 +409,102 @@ mod tests {
             s.push_bytes(i.to_string().as_bytes());
         }
         assert_eq!(s.len(), 38890);
+    }
+
+    fn pattern(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 7 % 251) as u8).collect()
+    }
+
+    #[test]
+    fn every_length_round_trips_through_each_constructor() {
+        for len in [0, 1, 16, 24, 31, 32, 33, 37, 38, 39, 64, 1024] {
+            let bytes = pattern(len);
+            let from_slice = PhpString::from(bytes.as_slice());
+            let from_vec = PhpString::from(bytes.clone());
+            assert_eq!(from_slice.as_bytes(), bytes.as_slice(), "slice {len}");
+            assert_eq!(from_vec.as_bytes(), bytes.as_slice(), "vec {len}");
+            assert_eq!(from_slice, from_vec);
+            assert_eq!(from_vec.into_bytes(), bytes);
+            let (left, right) = bytes.split_at(len / 3);
+            assert_eq!(PhpString::concat(left, right).as_bytes(), bytes.as_slice());
+        }
+    }
+
+    #[test]
+    fn growing_past_the_inline_buffer_keeps_every_byte() {
+        let target = pattern(1024);
+        for step in [1, 5, 13, 38, 39, 100] {
+            let mut grown = PhpString::new();
+            let mut snapshots = Vec::new();
+            for chunk in target.chunks(step) {
+                snapshots.push((grown.clone(), grown.len()));
+                grown.push_bytes(chunk);
+            }
+            assert_eq!(grown.as_bytes(), target.as_slice(), "step {step}");
+            // Every earlier copy kept the bytes it had: copy on write.
+            for (copy, len) in snapshots {
+                assert_eq!(copy.as_bytes(), &target[..len]);
+            }
+        }
+    }
+
+    #[test]
+    fn writing_through_a_shared_copy_leaves_the_other_alone() {
+        for len in [1, 38, 39, 64] {
+            let original = PhpString::from(pattern(len));
+            let mut changed = original.clone();
+            assert_eq!(original.storage_owners(), 2);
+            assert!(changed.as_unique_bytes_mut().is_none());
+            changed.make_mut_bytes()[0] = 0xFF;
+            assert_eq!(original.as_bytes(), pattern(len).as_slice());
+            assert_eq!(changed.as_bytes()[0], 0xFF);
+            assert_eq!(original.storage_owners(), 1);
+            assert_eq!(changed.storage_owners(), 1);
+        }
+    }
+
+    #[test]
+    fn hashes_like_the_bytes() {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        type Hasher = BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
+        for len in [0, 5, 38, 39, 200] {
+            let bytes = pattern(len);
+            assert_eq!(
+                Hasher::default().hash_one(PhpString::from(bytes.as_slice())),
+                Hasher::default().hash_one(bytes.as_slice())
+            );
+        }
+    }
+
+    #[test]
+    fn text_kind_is_found_once_and_forgotten_on_change() {
+        let mut s = PhpString::from("hello");
+        assert_eq!(s.text(), TextKind::Ascii);
+        s.push_bytes(b" world");
+        assert_eq!(s.text(), TextKind::Ascii);
+        s.push_bytes("é".as_bytes());
+        assert_eq!(s.text(), TextKind::Utf8);
+        s.push_bytes(b"\xFF");
+        assert_eq!(s.text(), TextKind::Binary);
+
+        let mut t = PhpString::from("abc");
+        assert_eq!(t.text(), TextKind::Ascii);
+        t.make_mut_bytes()[0] = 0xFF;
+        assert_eq!(t.text(), TextKind::Binary);
+        t.make_mut_bytes()[0] = b'a';
+        assert_eq!(t.text(), TextKind::Ascii);
+
+        let mut u = PhpString::from("abc");
+        assert_eq!(u.text(), TextKind::Ascii);
+        u.as_unique_bytes_mut().unwrap()[1] = 0xC3;
+        assert_eq!(u.text(), TextKind::Binary);
+
+        // A shared copy keeps its own answer when the other one changes.
+        let shared = PhpString::from("plain");
+        assert_eq!(shared.text(), TextKind::Ascii);
+        let mut other = shared.clone();
+        other.push_bytes(b"\x80");
+        assert_eq!(shared.text(), TextKind::Ascii);
+        assert_eq!(other.text(), TextKind::Binary);
     }
 }

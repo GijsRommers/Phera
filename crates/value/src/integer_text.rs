@@ -22,7 +22,7 @@ const PAIRS: &[u8; 200] = b"0001020304050607080910111213141516171819\
 /// The decimal digits of `number` at the end of the returned array, and
 /// where they start.
 #[inline]
-fn integer_digits(number: i64) -> ([u8; 20], usize) {
+pub(crate) fn integer_digits(number: i64) -> ([u8; 20], usize) {
     let mut digits = [0u8; 20];
     let mut at = digits.len();
     let mut rest = number.unsigned_abs();
