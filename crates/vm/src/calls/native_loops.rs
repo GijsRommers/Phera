@@ -27,6 +27,11 @@
 //! as before. An exception from a callback unwinds its frame and drops the
 //! state ([`Vm::abandon_native_loop`]); the built-in's frame in a trace
 //! comes from the callback site pushed while it runs, as before.
+//!
+//! An extension's built-in takes the same road when it comes as a
+//! `CallbackLoop` (`preg_replace_callback`, see
+//! `calls::native_extension_loops`): the state is the extension's, and the
+//! VM enters the callbacks it asks for.
 
 use std::rc::Rc;
 
@@ -47,7 +52,7 @@ pub(crate) struct NativeLoop {
     /// depth of the callback's frame.
     depth: usize,
     /// The register of the built-in's caller that gets the result.
-    destination: Reg,
+    pub(super) destination: Reg,
     kind: Kind,
     pub(super) callee: Callee,
     pub(super) origin: ArgumentOrigin,
@@ -64,6 +69,52 @@ pub(crate) struct NativeLoop {
     carry: Value,
     /// A user sort's own state, out of the state while its step runs.
     sort: Option<Box<NativeSort>>,
+    /// Or an extension's built-in, with its own state.
+    pub(super) extension: Option<Box<ExtensionLoop>>,
+}
+
+/// An extension's built-in in a native loop (`calls::native_extension_loops`).
+pub(super) struct ExtensionLoop {
+    /// Its state; `None` only while its step runs.
+    pub(super) state: Option<Box<dyn phera_extension_api::CallbackLoop>>,
+    /// Its callbacks, resolved, by the numbers its steps give them, and
+    /// the number of the one in the native loop's `callee`.
+    pub(super) callees: Vec<Callee>,
+    pub(super) current: usize,
+    /// What it asked to have converted to a string (`LoopStep::Stringify`):
+    /// an object, whose `__toString()` runs with the pending callbacks.
+    pub(super) wants_string: Option<Value>,
+}
+
+impl NativeLoop {
+    /// The native loop of an extension's built-in whose first callback is
+    /// `callee`.
+    pub(super) fn extension(
+        depth: usize,
+        destination: Reg,
+        callee: Callee,
+        origin: ArgumentOrigin,
+        extension: ExtensionLoop,
+    ) -> Self {
+        thread_local! {
+            static NO_INPUT: Rc<PhpArray> = Rc::new(PhpArray::new());
+        }
+        Self {
+            depth,
+            destination,
+            kind: Kind::Stepped,
+            callee,
+            origin,
+            input: NO_INPUT.with(Rc::clone),
+            position: None,
+            second: None,
+            key: ArrayKey::Int(0),
+            result: PhpArray::new(),
+            carry: Value::Null,
+            sort: None,
+            extension: Some(Box::new(extension)),
+        }
+    }
 }
 
 /// Which built-in, and for `array_filter` what its callback is given.
@@ -73,7 +124,9 @@ enum Kind {
     Map2,
     Filter(FilterArguments),
     Reduce,
-    Sort,
+    /// A built-in whose own state decides each callback: a user sort
+    /// (`sort`) or an extension's built-in (`extension`).
+    Stepped,
 }
 
 /// `array_filter`'s mode: the value, the key (`ARRAY_FILTER_USE_KEY`) or
@@ -188,7 +241,7 @@ impl Vm {
                 let input = input.clone();
                 drop(held);
                 sort = Some((which, variable.clone()));
-                (Kind::Sort, callback, input, None, Value::Null)
+                (Kind::Stepped, callback, input, None, Value::Null)
             }
             _ => return Ok(None),
         };
@@ -223,7 +276,7 @@ impl Vm {
             let result = match kind {
                 Kind::Reduce => carry,
                 Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::Array(Rc::new(PhpArray::new())),
-                Kind::Sort => Value::Bool(true),
+                Kind::Stepped => Value::Bool(true),
             };
             self.call_stack.recycle_native_arguments(arguments);
             self.set(destination, result);
@@ -246,7 +299,7 @@ impl Vm {
                     .len()
                     .max(second.as_ref().map_or(0, |array| array.len())),
             ),
-            Kind::Filter(_) | Kind::Reduce | Kind::Sort => PhpArray::new(),
+            Kind::Filter(_) | Kind::Reduce | Kind::Stepped => PhpArray::new(),
         };
         let sort = sort.map(|(which, variable)| NativeSort::new(which, &input, variable));
         self.call_stack.native_loops.push(NativeLoop {
@@ -262,9 +315,10 @@ impl Vm {
             result,
             carry,
             sort: sort.map(Box::new),
+            extension: None,
         });
         match kind {
-            Kind::Sort => self.sort_step(None)?,
+            Kind::Stepped => self.sort_step(None)?,
             Kind::Map | Kind::Map2 | Kind::Filter(_) | Kind::Reduce => {
                 self.enter_element_callback()?
             }
@@ -471,7 +525,7 @@ impl Vm {
             Kind::Filter(FilterArguments::Key) => [Some(Value::from(key.clone())), None],
             Kind::Filter(FilterArguments::Both) => [Some(element), Some(Value::from(key.clone()))],
             Kind::Reduce => [Some(std::mem::take(&mut state.carry)), Some(element)],
-            Kind::Map2 | Kind::Sort => return Err(internal_error!("native loop sort")),
+            Kind::Map2 | Kind::Stepped => return Err(internal_error!("native loop sort")),
         };
         state.key = key;
         Ok(arguments)
@@ -527,7 +581,7 @@ impl Vm {
                     .and_then(|pos| state.input.next_position(pos));
                 state.position.is_some()
             }
-            Kind::Sort => return self.sort_step(Some(value)),
+            Kind::Stepped => return self.sort_step(Some(value)),
         };
         if nan && filter {
             self.warn("unexpected NAN value was coerced to bool".into());
@@ -542,7 +596,7 @@ impl Vm {
         let result = match state.kind {
             Kind::Reduce => state.carry,
             Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::Array(Rc::new(state.result)),
-            Kind::Sort => Value::Bool(true),
+            Kind::Stepped => Value::Bool(true),
         };
         self.set(state.destination, result);
         Ok(())
@@ -550,7 +604,8 @@ impl Vm {
 
     /// The next step of a user sort: with the value its last callback
     /// returned, if any, the sort runs to its next comparison and enters
-    /// the callback for it, or it is done and the call returns `true`.
+    /// the callback for it, or it is done and the call returns `true`. An
+    /// extension's built-in, the other stepped kind, steps itself.
     fn sort_step(&mut self, returned: Option<Value>) -> Result<(), NativeError> {
         let Some(mut sort) = self
             .call_stack
@@ -558,7 +613,11 @@ impl Vm {
             .last_mut()
             .and_then(|state| state.sort.take())
         else {
-            return Err(internal_error!("native loop sort"));
+            // Not a sort: an extension's built-in, which steps itself.
+            return match returned {
+                Some(value) => self.resume_extension_loop(value),
+                None => Err(internal_error!("native loop sort")),
+            };
         };
         let again = returned.and_then(|value| sort.answered(&value.deref().clone(), self));
         let step = match again {
@@ -593,14 +652,17 @@ impl Vm {
             if let Some(sort) = state.sort {
                 sort.abandon();
             }
+            if let Some(mut state) = state.extension.and_then(|extension| extension.state) {
+                state.abandon(self);
+            }
             self.finish_native_loop_site();
         }
     }
 
     /// Takes the built-in out of traces again.
-    fn finish_native_loop_site(&mut self) {
+    pub(super) fn finish_native_loop_site(&mut self) {
         if let Some(crate::error_traces::NativeCallbackSite {
-            native: NativeCaller::ArrayMap(arguments),
+            native: NativeCaller::ArrayMap(arguments) | NativeCaller::Function { arguments, .. },
             ..
         }) = self.native_callback_sites.pop()
         {
@@ -612,8 +674,8 @@ impl Vm {
 /// Continues an active `array_map`/`array_filter`/`array_reduce` loop directly
 /// inside `Machine::run` when there is a next element whose callback enters via
 /// the direct PHP/closure fast path. Returns `None` with nothing mutated on the
-/// final element, on `Sort`, on a NaN filter verdict, or when the next element
-/// needs general coercion/binding.
+/// final element, on a stepped built-in (a user sort, an extension's), on a
+/// NaN filter verdict, or when the next element needs general coercion/binding.
 pub(crate) fn try_continue_in_machine(
     code: &crate::code_table::CodeTable,
     classes: &crate::classes::ClassTable,
@@ -629,7 +691,7 @@ pub(crate) fn try_continue_in_machine(
     let nan = matches!(value, Value::Float(float) if float.is_nan());
     let (kind, next_pos, next_second_pos, next_key, mut next_args, arg_count, target) = {
         let state = stack.native_loops.last()?;
-        if state.depth != depth + 1 || state.kind == Kind::Sort {
+        if state.depth != depth + 1 || state.kind == Kind::Stepped {
             return None;
         }
         if nan && matches!(state.kind, Kind::Filter(_)) {
@@ -683,7 +745,7 @@ pub(crate) fn try_continue_in_machine(
                 let (key, elem) = state.input.entry_at(next_pos?)?;
                 (key, [value.deref().clone(), elem.deref().clone()], 2)
             }
-            Kind::Sort => return None,
+            Kind::Stepped => return None,
         };
         (
             state.kind,
@@ -733,7 +795,7 @@ pub(crate) fn try_continue_in_machine(
         Kind::Reduce => {
             *value = Value::Null;
         }
-        Kind::Sort => {}
+        Kind::Stepped => {}
     }
     state.position = next_pos;
     state.key = next_key;
@@ -797,7 +859,7 @@ fn is_infallible_sync_callback(name: &str) -> bool {
 
 /// Whether `callback` can be resolved synchronously without invoking an
 /// autoloader or emitting legacy `Class::method` array-callback deprecations.
-fn callable_ready_for_loop(callback: &Value) -> bool {
+pub(super) fn callable_ready_for_loop(callback: &Value) -> bool {
     match callback {
         Value::Object(_) => true,
         Value::InternedStr(string) => !string.as_bytes().windows(2).any(|pair| pair == b"::"),

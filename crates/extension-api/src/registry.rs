@@ -94,6 +94,9 @@ struct Registration {
     /// Only calls already holding a first-argument object need to check this table.
     object_handlers: HashMap<&'static str, crate::AsyncFn>,
     sync_selectors: HashMap<&'static str, crate::SyncSelector>,
+    /// The few functions whose callbacks can run on the VM's frame stack
+    /// (`callback_loop`), by function number: a short list, scanned.
+    callback_loops: Vec<(crate::NativeId, crate::CallbackLoopFn)>,
     extra_named_handlers: HashMap<&'static str, crate::SyncFn>,
     trace_redacted_argument_errors: HashSet<&'static str>,
     callback_frames: HashSet<&'static str>,
@@ -504,6 +507,29 @@ impl Registry {
     pub fn object_handler(&self, name: &str) -> Option<crate::AsyncFn> {
         let entries = self.entries();
         entries.object_handlers.get(name).copied()
+    }
+
+    /// An async function that calls PHP back once per item, with the same
+    /// built-in written as a [`crate::CallbackLoop`]: the VM runs that one
+    /// when it can enter the callbacks on its own frame stack.
+    pub fn function_with_callback_loop(
+        &mut self,
+        entry: FunctionEntry,
+        start: crate::CallbackLoopFn,
+    ) {
+        self.function(entry);
+        let entries = self.entries_mut();
+        let id = crate::NativeId(entries.functions.len() as u32 - 1);
+        entries.callback_loops.push((id, start));
+    }
+
+    /// The callback loop of the function numbered `id`, if it has one.
+    pub fn callback_loop(&self, id: crate::NativeId) -> Option<crate::CallbackLoopFn> {
+        let entries = self.entries();
+        entries
+            .callback_loops
+            .iter()
+            .find_map(|&(loop_id, start)| (loop_id == id).then_some(start))
     }
 
     /// An async function can select a synchronous handler for an exact shape.

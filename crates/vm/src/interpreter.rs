@@ -252,6 +252,9 @@ impl Vm {
         if let Some(returned) = returned_hook {
             self.resume_property_hook(returned).await?;
         }
+        if self.native_loop_wants_string() {
+            self.stringify_for_native_loop().await?;
+        }
         self.refresh_pending_callbacks();
         Ok(())
     }
@@ -259,7 +262,8 @@ impl Vm {
     pub(crate) fn refresh_pending_callbacks(&mut self) {
         self.pending_callbacks = !self.error_handlers.pending.is_empty()
             || self.output_pending()
-            || self.returned_hook.is_some();
+            || self.returned_hook.is_some()
+            || self.native_loop_wants_string();
     }
 
     /// Backward branches consume the same fairness budget as calls.

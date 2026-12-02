@@ -5,6 +5,7 @@
 //! without breaking extensions.
 
 mod arguments;
+mod callback_loop;
 mod class;
 mod context;
 mod error;
@@ -30,6 +31,7 @@ pub use phera_value::{
 };
 
 pub use arguments::{args, prepare_arguments, prepare_call, prepare_single_argument};
+pub use callback_loop::{CallbackLoop, CallbackLoopFn, LoopStep};
 pub use class::{
     AsyncMethod, ClassEntry, ClassKind, DirectMethod, MethodEntry, MethodPreparation, MethodReturn,
     NativeMethod, NativePropertyAccess, NativePropertyMutation, NativePropertyRead,

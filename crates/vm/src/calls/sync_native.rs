@@ -421,6 +421,11 @@ impl Vm {
             {
                 return Ok(exit);
             }
+            // So do an extension's that come as a `CallbackLoop`
+            // (`calls::native_extension_loops`).
+            if let Some(exit) = self.start_extension_loop(destination, entry)? {
+                return Ok(exit);
+            }
             return Ok(Some(BatchExit::NativeCall(destination)));
         };
         let binding = callee.argument_binding;

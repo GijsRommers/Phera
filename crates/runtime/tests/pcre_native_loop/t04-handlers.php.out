@@ -1,0 +1,97 @@
+round 0
+handler: Undefined variable $undefined
+  {closure:%DIR%/t04-handlers.php:4} line 15
+  {closure:%DIR%/t04-handlers.php:14}
+  preg_replace_callback line 14
+handler: Undefined variable $undefined
+  {closure:%DIR%/t04-handlers.php:4} line 15
+  {closure:%DIR%/t04-handlers.php:14}
+  preg_replace_callback line 14
+aubu
+handler: Array to string conversion
+  {closure:%DIR%/t04-handlers.php:4}
+  preg_replace_callback line 17
+aArray
+handler: unexpected NAN value was coerced to string
+  {closure:%DIR%/t04-handlers.php:4}
+  preg_replace_callback line 18
+aNAN
+handler: preg_replace_callback(): Compilation failed: missing closing parenthesis at offset 1
+  {closure:%DIR%/t04-handlers.php:4}
+  preg_replace_callback line 19
+NULL
+handler: preg_replace_callback_array(): Compilation failed: missing closing parenthesis at offset 1
+  {closure:%DIR%/t04-handlers.php:4}
+  preg_replace_callback_array line 20
+NULL
+NULL
+handler: from callback 1
+  {closure:%DIR%/t04-handlers.php:4}
+  trigger_error line 22
+  {closure:%DIR%/t04-handlers.php:21}
+  preg_replace_callback line 21
+handler: from callback 2
+  {closure:%DIR%/t04-handlers.php:4}
+  trigger_error line 22
+  {closure:%DIR%/t04-handlers.php:21}
+  preg_replace_callback line 21
+adbd
+handler: Undefined variable $nothing
+  {closure:%DIR%/t04-handlers.php:4} line 28
+  {closure:%DIR%/t04-handlers.php:25}
+  preg_replace_callback line 25
+handler: Undefined variable $nothing
+  {closure:%DIR%/t04-handlers.php:4} line 28
+  {closure:%DIR%/t04-handlers.php:25}
+  preg_replace_callback line 25
+1b1d
+round 1
+handler: Undefined variable $undefined
+  {closure:%DIR%/t04-handlers.php:4} line 15
+  {closure:%DIR%/t04-handlers.php:14}
+  preg_replace_callback line 14
+handler: Undefined variable $undefined
+  {closure:%DIR%/t04-handlers.php:4} line 15
+  {closure:%DIR%/t04-handlers.php:14}
+  preg_replace_callback line 14
+aubu
+handler: Array to string conversion
+  {closure:%DIR%/t04-handlers.php:4}
+  preg_replace_callback line 17
+aArray
+handler: unexpected NAN value was coerced to string
+  {closure:%DIR%/t04-handlers.php:4}
+  preg_replace_callback line 18
+aNAN
+handler: preg_replace_callback(): Compilation failed: missing closing parenthesis at offset 1
+  {closure:%DIR%/t04-handlers.php:4}
+  preg_replace_callback line 19
+NULL
+handler: preg_replace_callback_array(): Compilation failed: missing closing parenthesis at offset 1
+  {closure:%DIR%/t04-handlers.php:4}
+  preg_replace_callback_array line 20
+NULL
+NULL
+handler: from callback 1
+  {closure:%DIR%/t04-handlers.php:4}
+  trigger_error line 22
+  {closure:%DIR%/t04-handlers.php:21}
+  preg_replace_callback line 21
+handler: from callback 2
+  {closure:%DIR%/t04-handlers.php:4}
+  trigger_error line 22
+  {closure:%DIR%/t04-handlers.php:21}
+  preg_replace_callback line 21
+adbd
+handler: Undefined variable $nothing
+  {closure:%DIR%/t04-handlers.php:4} line 28
+  {closure:%DIR%/t04-handlers.php:25}
+  preg_replace_callback line 25
+handler: Undefined variable $nothing
+  {closure:%DIR%/t04-handlers.php:4} line 28
+  {closure:%DIR%/t04-handlers.php:25}
+  preg_replace_callback line 25
+1b1d
+
+Warning: Undefined variable $undefinedToo in %DIR%/t04-handlers.php on line 32
+aw

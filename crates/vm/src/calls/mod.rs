@@ -53,6 +53,7 @@ pub(crate) mod magic_dispatch;
 mod native;
 mod native_calls;
 mod native_defaults;
+mod native_extension_loops;
 pub(crate) mod native_frames;
 mod native_function;
 mod native_loop_callbacks;

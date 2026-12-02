@@ -1,0 +1,142 @@
+round 0
+string(7) "x world"
+int(1)
+string(11) "hello world"
+int(0)
+string(45) "a[["1",1],["1",1]]b[["2x",3],["2",3],["x",4]]"
+int(2)
+string(30) "a["1","1",null]b["2x","2","x"]"
+int(2)
+string(55) "a[["1",1],["1",1],[null,-1]]b[["2x",3],["2",3],["x",4]]"
+string(69) "a{"0":"1","d":"1","1":"1"}b{"0":"2x","d":"2","1":"2","x":"x","2":"x"}"
+string(87) "a{"0":"1","d":"1","1":"1","x":null,"2":null}b{"0":"2x","d":"2","1":"2","x":"x","2":"x"}"
+string(57) "{"0":"a","n":"a","1":"a"}{"0":"b","n":"b","1":"","2":"b"}"
+string(44) "["a","a"] ["ab","a","b"] ["abc","a","b","c"]"
+string(3) "abc"
+int(0)
+string(0) ""
+int(0)
+string(7) "-a-b-c-"
+int(4)
+string(6) "|a||b|"
+NULL
+int(4)
+string(56) "Malformed UTF-8 characters, possibly incorrectly encoded"
+string(40) "{"0":"a","MARK":"A"}{"0":"b","MARK":"B"}"
+string(6) "a|ba|b"
+array(4) {
+  ["k"]=>
+  string(5) "ABbBb"
+  [5]=>
+  string(5) "BbABb"
+  [6]=>
+  string(2) "zz"
+  [7]=>
+  string(1) "7"
+}
+int(6)
+
+Warning: preg_replace_callback(): Compilation failed: missing closing parenthesis at offset 1 in %DIR%/t02-matches.php on line 34
+
+Warning: preg_replace_callback(): Compilation failed: missing closing parenthesis at offset 1 in %DIR%/t02-matches.php on line 34
+array(0) {
+}
+int(2)
+string(2) "xx"
+array(0) {
+}
+string(2) "aa"
+int(0)
+array(2) {
+  ["x"]=>
+  string(15) "["c"]["c"]["c"]"
+  ["y"]=>
+  string(1) "q"
+}
+int(8)
+string(4) "a2b2"
+int(1)
+string(18) "a[["1",1],["1",1]]"
+string(3) "abc"
+int(0)
+
+Warning: preg_replace_callback_array(): Compilation failed: missing closing parenthesis at offset 1 in %DIR%/t02-matches.php on line 48
+NULL
+int(0)
+preg_replace_callback_array(): Argument #1 ($pattern) must contain only string patterns as keys
+preg_replace_callback_array(): Argument #1 ($pattern) must contain only valid callbacks
+preg_replace_callback(): Argument #2 ($callback) must be a valid callback, no array or string given
+preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function "no_such_function" not found or invalid function name
+A.B. C.D.
+(((d))) (f)
+round 1
+string(7) "x world"
+int(1)
+string(11) "hello world"
+int(0)
+string(45) "a[["1",1],["1",1]]b[["2x",3],["2",3],["x",4]]"
+int(2)
+string(30) "a["1","1",null]b["2x","2","x"]"
+int(2)
+string(55) "a[["1",1],["1",1],[null,-1]]b[["2x",3],["2",3],["x",4]]"
+string(69) "a{"0":"1","d":"1","1":"1"}b{"0":"2x","d":"2","1":"2","x":"x","2":"x"}"
+string(87) "a{"0":"1","d":"1","1":"1","x":null,"2":null}b{"0":"2x","d":"2","1":"2","x":"x","2":"x"}"
+string(57) "{"0":"a","n":"a","1":"a"}{"0":"b","n":"b","1":"","2":"b"}"
+string(44) "["a","a"] ["ab","a","b"] ["abc","a","b","c"]"
+string(3) "abc"
+int(0)
+string(0) ""
+int(0)
+string(7) "-a-b-c-"
+int(4)
+string(6) "|a||b|"
+NULL
+int(4)
+string(56) "Malformed UTF-8 characters, possibly incorrectly encoded"
+string(40) "{"0":"a","MARK":"A"}{"0":"b","MARK":"B"}"
+string(6) "a|ba|b"
+array(4) {
+  ["k"]=>
+  string(5) "ABbBb"
+  [5]=>
+  string(5) "BbABb"
+  [6]=>
+  string(2) "zz"
+  [7]=>
+  string(1) "7"
+}
+int(6)
+
+Warning: preg_replace_callback(): Compilation failed: missing closing parenthesis at offset 1 in %DIR%/t02-matches.php on line 34
+
+Warning: preg_replace_callback(): Compilation failed: missing closing parenthesis at offset 1 in %DIR%/t02-matches.php on line 34
+array(0) {
+}
+int(2)
+string(2) "xx"
+array(0) {
+}
+string(2) "aa"
+int(0)
+array(2) {
+  ["x"]=>
+  string(15) "["c"]["c"]["c"]"
+  ["y"]=>
+  string(1) "q"
+}
+int(8)
+string(4) "a2b2"
+int(1)
+string(18) "a[["1",1],["1",1]]"
+string(3) "abc"
+int(0)
+
+Warning: preg_replace_callback_array(): Compilation failed: missing closing parenthesis at offset 1 in %DIR%/t02-matches.php on line 48
+NULL
+int(0)
+preg_replace_callback_array(): Argument #1 ($pattern) must contain only string patterns as keys
+preg_replace_callback_array(): Argument #1 ($pattern) must contain only valid callbacks
+preg_replace_callback(): Argument #2 ($callback) must be a valid callback, no array or string given
+preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function "no_such_function" not found or invalid function name
+A.B. C.D.
+(((d))) (f)

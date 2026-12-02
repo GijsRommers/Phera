@@ -69,16 +69,19 @@ pub(crate) fn register(registry: &mut Registry) {
         REPLACE,
         replace::filter,
     ));
-    registry.function(FunctionEntry::asynchronous(
-        "preg_replace_callback",
-        CALLBACK,
-        callbacks::replace,
-    ));
-    registry.function(FunctionEntry::asynchronous(
-        "preg_replace_callback_array",
-        CALLBACK_ARRAY,
-        callbacks::replace_array,
-    ));
+    // Their callbacks run on the VM's frame stack when they can.
+    registry.function_with_callback_loop(
+        FunctionEntry::asynchronous("preg_replace_callback", CALLBACK, callbacks::replace),
+        callbacks::replace_loop,
+    );
+    registry.function_with_callback_loop(
+        FunctionEntry::asynchronous(
+            "preg_replace_callback_array",
+            CALLBACK_ARRAY,
+            callbacks::replace_array,
+        ),
+        callbacks::replace_array_loop,
+    );
     registry.function(FunctionEntry::sync("preg_split", SPLIT, split::split));
     registry.function(FunctionEntry::sync("preg_quote", QUOTE, quote::quote));
     registry.function(FunctionEntry::asynchronous("preg_grep", GREP, grep::grep));
