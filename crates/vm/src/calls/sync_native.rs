@@ -808,7 +808,14 @@ fn accepts_with_references(parameters: &[Param], slots: &[Option<Value>]) -> boo
 
 #[cfg(test)]
 mod tests {
-    use super::PureNative;
+    use super::{NativeLink, PureNative};
+
+    /// A call site copies its link out of its cell on every call: it must
+    /// stay a few words (it was 72 bytes with the handler and the name).
+    #[test]
+    fn native_links_stay_small() {
+        assert!(std::mem::size_of::<Option<NativeLink>>() <= 24);
+    }
 
     /// `from_index` inverts the discriminant, which `call_prepared_native`
     /// keeps in a byte.
