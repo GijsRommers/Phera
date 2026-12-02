@@ -2029,6 +2029,15 @@ The one-loop design above assumed the trip between `run_simple` and the second d
 | The whole second dispatch called from inside the loop | 800 / 971 (control 748 / 926) | +2.75% | +2.44% |
 | Two small handlers (`FetchThis`, `SendLocal`) called from the loop | 784 / 955 (control 730 / 911) | +1.35% | +1.07% |
 
+Two more were tried on 2026-12-02 against main `15f01c401` with the counter already gone (`docs/decisions/2026-12-02-the-loop-counts-instructions-only-when-asked.md`). Both ran on Tier 2 in the shapes, so they are given on the routes and the scripts only:
+
+| Try | `/api/hello` | `/api/posts` | Scripts |
+|---|---|---|---|
+| `FetchIndex` in the first match, so that nothing stands between the two jump tables | -0.15% | -0.17% | `bench-exceptions` +0.37% |
+| `Step::Done` returns into the frame without reloading the function's facts | -0.26% | -0.46% | `bench-closures` +1.70%, `bench-generators` +1.59% |
+
+The per-instruction counter, which only `PHERA_INSTRUCTION_COUNT` reads, is now kept only in out-of-line counted copies of the loop: -0.78% on hello, -0.83% on posts.
+
 The last row is the deciding one. The handlers themselves are cheap (`FetchThis` saves about 4 per execution, its function saves two registers), but any call inside the scalar loop makes the loop compile worse for every scalar instruction: a loop that runs none of the handled kinds pays 16 more per iteration. About half of a request's instructions leave the scalar loop, so the trip is expensive; but in safe Rust under fat LTO, with this loop, putting anything in its place costs the scalar instructions more than the trip.
 
 So the structure stays: the scalar loop, the trip out, `step` inlined into `run`. The work goes into the handlers the trip reaches (the return's release and checks, the call's record lookup, push and argument writes), measured on the routes each time. The targets below are rewritten from the measured pieces of a method call (924 per iteration on main `c4750d18`: return 163, call 263, the trip about 230, the loop body and dispatch the rest).
