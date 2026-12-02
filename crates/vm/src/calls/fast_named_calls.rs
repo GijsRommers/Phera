@@ -27,7 +27,7 @@ use crate::calls::php_windows::push_php_call;
 use crate::calls::prepared_call::CallKind;
 use crate::calls::prepared_call::{PreparedCall, PreparedCallee};
 use crate::code_table::FunctionIndex;
-use crate::unit_caches::CachedSite;
+use crate::unit_caches::{CachedSite, NamedTarget};
 
 /// What the loop does for an `InitCall`, decided while the file's record
 /// is borrowed, so that nothing of it is cloned but a general callee.
@@ -43,8 +43,17 @@ impl Machine<'_> {
     /// `InitCall` of a function the file has linked already.
     #[inline(never)]
     pub(super) fn prepare_named_call(&mut self, position: Position, symbol: SymbolId) -> Step {
-        let Some(call) = self.linked(position, symbol, named_call).flatten() else {
-            return Step::Slow;
+        let call = match self.named_target(position, symbol) {
+            NamedTarget::Php(function) => NamedCall::Php(function),
+            NamedTarget::Native(id, slots) => NamedCall::Native(id, slots as usize),
+            // The full record: a general callee, or what this site bound.
+            NamedTarget::Other | NamedTarget::Diverged => {
+                match self.linked(position, symbol, named_call).flatten() {
+                    Some(call) => call,
+                    None => return Step::Slow,
+                }
+            }
+            NamedTarget::Unknown => return Step::Slow,
         };
         let parts = (&mut *self.stack, &mut *self.registers);
         match call {
@@ -61,6 +70,29 @@ impl Machine<'_> {
             NamedCall::General(callee) => prepare_general(parts.0, parts.1, callee),
         }
         Step::Done(position.ip)
+    }
+
+    /// What the file's cell for `symbol` says this site calls: no `RefCell`
+    /// is borrowed and nothing is looked up (see `NamedCalls`). A cell of
+    /// an unqualified name in a namespace holds only at a site that bound
+    /// its callee; [`NamedTarget::Unknown`] anywhere else.
+    #[inline(always)]
+    fn named_target(&self, position: Position, symbol: SymbolId) -> NamedTarget {
+        let (_, cache, facts) = self.code.function_parts(position.frame.function);
+        let Some(calls) = cache.named_calls() else {
+            return NamedTarget::Unknown;
+        };
+        let Some(link) = calls.links.get(symbol.index()).map(std::cell::Cell::get) else {
+            return NamedTarget::Unknown;
+        };
+        if link.per_site
+            && !cache
+                .site_position(facts, position.ip)
+                .is_some_and(|at| calls.is_bound(at))
+        {
+            return NamedTarget::Unknown;
+        }
+        link.target
     }
 
     /// `decide` applied to what the file, or for a namespace fallback this

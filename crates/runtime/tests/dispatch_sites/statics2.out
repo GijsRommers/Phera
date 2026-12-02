@@ -1,0 +1,7 @@
+P>P>tag:P Q>Q>tag:Q Q>R>tag:Q box-secret,box-prot box-secret,crate-prot box-prot/crate-prot/crate-prot box-magic:secret box-magic:prot inst:Box;inst:Box;fn crate-inst:Crate;inst:Crate;fn crate-prot+box-secret
+P>P>tag:P Q>Q>tag:Q Q>R>tag:Q box-secret,box-prot box-secret,crate-prot box-prot/crate-prot/crate-prot box-magic:secret box-magic:prot inst:Box;inst:Box;fn crate-inst:Crate;inst:Crate;fn crate-prot+box-secret
+P>P>tag:P Q>Q>tag:Q Q>R>tag:Q box-secret,box-prot box-secret,crate-prot box-prot/crate-prot/crate-prot box-magic:secret box-magic:prot inst:Box;inst:Box;fn crate-inst:Crate;inst:Crate;fn crate-prot+box-secret
+P>P>tag:P Q>Q>tag:Q Q>R>tag:Q box-secret,box-prot box-secret,crate-prot box-prot/crate-prot/crate-prot box-magic:secret box-magic:prot inst:Box;inst:Box;fn crate-inst:Crate;inst:Crate;fn crate-prot+box-secret
+Tri=3 Sq=4 Tri=3 Error: Cannot call abstract method Shape::sides()
+Tri=3 Sq=4 Tri=3 Error: Cannot call abstract method Shape::sides()
+Tri=3 Sq=4 Tri=3 Error: Cannot call abstract method Shape::sides()

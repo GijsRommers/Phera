@@ -86,7 +86,7 @@ impl Vm {
                     .for_object(object)
                     .is_some_and(|receiver_class| self.class_matches(&receiver_class, name))
             });
-        let resolved = self.find_method(&class, method, Invocation::Method);
+        let resolved = self.find_static_method_lowercase(&class, &method.to_ascii_lowercase());
         self.prepare_method_lookup(class, receiver, method, MethodSyntax::Static, resolved)?;
         if binding == ClassBinding::Forward
             && let Some(context) = context

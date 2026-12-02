@@ -15,7 +15,10 @@
 
 use crate::Vm;
 use crate::calls::callback_binding::ArgumentBinding;
-use phera_extension_api::{NativeError, Param, ParamType, prepare_call, prepare_single_argument};
+use phera_extension_api::{
+    Context, NativeError, Param, ParamType, argument_is_ready, prepare_call,
+    prepare_single_argument_with,
+};
 use phera_value::Value;
 
 impl Vm {
@@ -37,23 +40,16 @@ impl Vm {
         arguments: &mut [Value],
         binding: ArgumentBinding,
     ) -> Result<(), NativeError> {
-        let callbacks = parameters
-            .iter()
-            .any(|parameter| parameter.ty == ParamType::Callable);
         let traced = binding.has_native_frame()
             && self.error_handlers.error.is_some()
             && !self.error_handlers.active;
-        if !callbacks && !traced {
+        let shape = Shape::of(parameters);
+        if !shape.callbacks && !traced {
             return prepare_call(name, parameters, arguments, self);
         }
-        let required = parameters
-            .iter()
-            .filter(|parameter| !parameter.optional)
-            .count();
-        let variadic = parameters
-            .last()
-            .is_some_and(|parameter| parameter.variadic);
-        if arguments.len() < required || (!variadic && arguments.len() > parameters.len()) {
+        if arguments.len() < shape.required
+            || (!shape.variadic && arguments.len() > parameters.len())
+        {
             let start = self.error_handlers.pending.len();
             let prepared = prepare_call(name, parameters, arguments, self);
             if traced && self.error_handlers.pending.len() > start {
@@ -62,23 +58,39 @@ impl Vm {
             }
             return prepared;
         }
+        // Whether the calling file declares `strict_types`, asked once and
+        // only for an argument that may need converting.
+        let mut strict = None;
         for index in 0..arguments.len() {
             // The arity check above leaves an argument past the list only
             // for a variadic last parameter.
             let Some(parameter) = parameters.get(index).or(parameters.last()) else {
                 break;
             };
+            let callable = parameters
+                .get(index)
+                .filter(|parameter| parameter.ty == ParamType::Callable);
+            // An argument of exactly the type its parameter takes is not
+            // touched and raises nothing: no frame to keep for a warning.
+            if callable.is_none() && argument_is_ready(parameter, &arguments[index]) {
+                continue;
+            }
+            let strict = *strict.get_or_insert_with(|| Context::strict_types(self));
             let start = self.error_handlers.pending.len();
             // The value before conversion, for a warning's frame; kept only
             // when the parser may convert it.
             let original = (traced && may_convert(parameter, &arguments[index]))
                 .then(|| arguments[index].deref().clone());
-            let mut prepared =
-                prepare_single_argument(name, index, parameter, &mut arguments[index], self);
+            let mut prepared = prepare_single_argument_with(
+                name,
+                index,
+                parameter,
+                &mut arguments[index],
+                strict,
+                self,
+            );
             if prepared.is_ok()
-                && let Some(parameter) = parameters
-                    .get(index)
-                    .filter(|parameter| parameter.ty == ParamType::Callable)
+                && let Some(parameter) = callable
             {
                 let value = &arguments[index];
                 if !(parameter.nullable && value.is_null()) {
@@ -102,6 +114,33 @@ impl Vm {
             prepared?;
         }
         Ok(())
+    }
+}
+
+/// What a parameter list asks of a call, read in one pass over it.
+struct Shape {
+    /// A parameter takes a callable, which the VM resolves.
+    callbacks: bool,
+    /// How many arguments a call must pass.
+    required: usize,
+    /// The last parameter collects the arguments past the list.
+    variadic: bool,
+}
+
+impl Shape {
+    #[inline]
+    fn of(parameters: &[Param]) -> Self {
+        let mut shape = Shape {
+            callbacks: false,
+            required: 0,
+            variadic: false,
+        };
+        for parameter in parameters {
+            shape.callbacks |= parameter.ty == ParamType::Callable;
+            shape.required += usize::from(!parameter.optional);
+            shape.variadic = parameter.variadic;
+        }
+        shape
     }
 }
 

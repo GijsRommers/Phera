@@ -1,35 +1,45 @@
 //! Find instance declarations by their case-sensitive PHP name. Private
 //! declarations with the same name keep their original, root-first order.
+//!
+//! ```php
+//! $model->$key;              // a dynamic name: looked up by its text
+//! property_exists($m, 'id'); // the same lookup
+//! ```
+//!
+//! Each declaration's name is kept as a 32-bit hash next to the
+//! declarations, in their order: a lookup hashes the name once, compares
+//! numbers, and compares names only where the numbers match.
 use super::Class;
 use super::class::PropertyDefault;
 use phera_bytecode::Visibility;
+use std::hash::BuildHasher;
 
-/// Wide classes keep a sorted index into their existing declarations. Small
-/// classes scan their declarations directly and need no separate allocation.
+/// The hash of each declaration's name, in the declarations' order.
 #[derive(Default)]
-pub(crate) struct PropertyNames(Box<[usize]>);
+pub(crate) struct PropertyNames(Box<[u32]>);
 
 impl PropertyNames {
     pub(super) fn new(defaults: &[PropertyDefault]) -> Self {
-        if defaults.len() <= 8 {
-            return Self::default();
-        }
-        let mut indices: Vec<_> = (0..defaults.len()).collect();
-        indices.sort_by(|&a, &b| defaults[a].name.cmp(&defaults[b].name));
-        Self(indices.into_boxed_slice())
+        Self(
+            defaults
+                .iter()
+                .map(|property| name_hash(&property.name))
+                .collect(),
+        )
     }
+}
+
+/// A fixed hash, the same in every request of the process.
+#[inline]
+fn name_hash(name: &str) -> u32 {
+    foldhash::fast::FixedState::with_seed(0x7068_6572_615f_7072).hash_one(name) as u32
 }
 
 impl Class {
     pub(crate) fn instance_property_named(&self, name: &str, scope: Option<&str>) -> Option<usize> {
-        let indices = &self.property_names.0;
-        if indices.is_empty() {
-            if scope.is_none() {
-                return self
-                    .defaults
-                    .iter()
-                    .rposition(|property| property.name == name);
-            }
+        let hashes = &self.property_names.0;
+        // A class made without the hashes (one with no declarations).
+        if hashes.len() != self.defaults.len() {
             return select(
                 self.defaults
                     .iter()
@@ -38,11 +48,16 @@ impl Class {
                 scope,
             );
         }
-        let first = indices.partition_point(|&i| self.defaults[i].name.as_str() < name);
-        let matches = indices[first..]
+        let hash = name_hash(name);
+        let matches = hashes
             .iter()
-            .map(|&i| (i, &self.defaults[i]))
-            .take_while(|(_, property)| property.name == name);
+            .enumerate()
+            .filter(|&(_, &candidate)| candidate == hash)
+            .map(|(position, _)| (position, &self.defaults[position]))
+            .filter(|(_, property)| property.name == name);
+        if scope.is_none() {
+            return matches.last().map(|(position, _)| position);
+        }
         select(matches, scope)
     }
 }

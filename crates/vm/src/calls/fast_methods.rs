@@ -34,7 +34,9 @@ use crate::classes::method_table::{MethodExtra, MethodKind, PackedMethod};
 use crate::classes::{Class, ClassIndex, ClassTable, MethodBody};
 use crate::code_table::{FunctionIndex, FunctionShape, NameKey};
 use crate::function_facts::FunctionLeaf;
-use crate::unit_caches::{CachedSite, SiteOutcome, SiteRecord, StaticCallCache, StaticCallMode};
+use crate::unit_caches::{
+    PropSite, SiteOutcome, SiteRecord, StaticCallCache, StaticCallMode, StaticSite,
+};
 
 impl Machine<'_> {
     /// `InitMethodCall` of a public instance method written in PHP: reserve
@@ -1364,12 +1366,7 @@ impl Machine<'_> {
         binding: ClassBinding,
     ) -> Step {
         if position.frame.kind() != CallKind::Closure
-            && let Some(Some(cached)) =
-                self.code
-                    .read_site(position.frame.function, position.ip, |site| match site {
-                        CachedSite::StaticCall(cached) => Some(*cached),
-                        _ => None,
-                    })
+            && let Some(cached) = self.known_static_call(position)
         {
             return match cached.mode {
                 StaticCallMode::Static => self.prepare_php_method::<GUARDED>(
@@ -1422,6 +1419,25 @@ impl Machine<'_> {
             };
         }
         self.resolve_static_call::<GUARDED>(position, symbols, binding)
+    }
+
+    /// What the file's record for this call site says to call, if it was
+    /// made in the same class scope and, for `static::`, for the same
+    /// called class (see [`StaticSite`]).
+    #[inline(always)]
+    fn known_static_call(&self, position: Position) -> Option<StaticCallCache> {
+        let (_, cache, facts) = self.code.function_parts(position.frame.function);
+        let site = cache.static_site(cache.site_position(facts, position.ip)?)?;
+        let scope = PropSite::scope_bits(self.caller_scope_index(position));
+        if site.scope & !StaticSite::LATE != scope {
+            return None;
+        }
+        if site.scope & StaticSite::LATE != 0
+            && self.current_context()?.called_index()? != site.call.called
+        {
+            return None;
+        }
+        Some(site.call)
     }
 
     #[cold]
@@ -1510,7 +1526,11 @@ impl Machine<'_> {
             return Step::Slow;
         }
         let class_index = class_ref.index;
-        if !is_late_static && position.frame.kind() != CallKind::Closure {
+        let (_, cache, facts) = self.code.function_parts(function);
+        if position.frame.kind() != CallKind::Closure
+            && let Some(at) = cache.site_position(facts, position.ip)
+            && let Some(tag) = StaticSite::tag(at)
+        {
             let mode = if receiver.is_some() {
                 StaticCallMode::Instance
             } else if binding == ClassBinding::Forward {
@@ -1518,15 +1538,17 @@ impl Machine<'_> {
             } else {
                 StaticCallMode::Static
             };
-            self.code.write_site(
-                function,
-                position.ip,
-                CachedSite::StaticCall(StaticCallCache {
+            let late = if is_late_static { StaticSite::LATE } else { 0 };
+            let site = StaticSite {
+                at: tag,
+                scope: PropSite::scope_bits(scope.map(|scope| scope.index)) | late,
+                call: StaticCallCache {
                     function: target_function,
                     called: class_index,
                     mode,
-                }),
-            );
+                },
+            };
+            cache.remember_static_site(at, site);
         }
         // A call with `$this` takes its called class from `$this`; only a
         // static call needs it worked out here.

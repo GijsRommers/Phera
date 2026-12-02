@@ -71,6 +71,23 @@ pub(crate) struct UnitCache {
     /// function `i` at `prop_site_starts[i]`, total last). Shared across forks.
     prop_site_starts: Rc<[u32]>,
     pub(crate) closure_signatures: RefCell<Vec<Option<crate::calls::call_state::Callee>>>,
+    /// What each function symbol of the file calls, as the interpreter
+    /// loop prepares it (see [`NamedCalls`]). Made at the file's first
+    /// linked call in a request; until then a fork reads its snapshot's.
+    named_calls: OnceCell<NamedCalls>,
+    /// Where each function's instructions start among the positions of the
+    /// file's sites ([`NamedCalls::bound`], [`StaticSite::at`]): the
+    /// top-level code's at 0, function `i`'s at `instruction_starts[i]`,
+    /// the total last. Each function has one position past its last
+    /// instruction, where the VM keys a site. Shared by every fork.
+    instruction_starts: Rc<[u32]>,
+    /// What each static call (`InitStaticCall`) of the file found, by its
+    /// site (see [`StaticSite`]). Made at the file's first resolved static
+    /// call in a request; until then a fork reads its snapshot's.
+    static_sites: OnceCell<Box<[Cell<StaticSite>]>>,
+    /// How many cells `static_sites` has: a power of two, at least twice
+    /// the file's static calls (0 for a file without any).
+    static_site_cells: u32,
     /// What the snapshot this cache was forked from had filled in the same
     /// file, which this request reads and never changes: a cell of this
     /// cache that is empty is made from the snapshot's cell when it is
@@ -412,6 +429,155 @@ pub(crate) struct StaticCallCache {
     pub(crate) mode: StaticCallMode,
 }
 
+/// What a static call (`InitStaticCall`) of a file found the last time it
+/// ran: one cell per call site, in a flat direct-mapped table for the
+/// file, read with no `RefCell` borrow and no lookup by name. It holds for
+/// the same class scope and, for `static::`, the same called class:
+///
+/// ```php
+/// self::boot();            // self: the scope decides the class
+/// static::query();         // static: the called class decides it
+/// Carbon::parse($value);   // a named class: the scope decides visibility
+/// ```
+///
+/// The table has at least twice as many cells as the file has static
+/// calls; two sites that land on the same cell take it in turn, each
+/// resolving again when it finds the other's.
+#[derive(Clone, Copy)]
+pub(crate) struct StaticSite {
+    /// The site's position in the file (see [`UnitCache::site_position`])
+    /// + 1; 0 for a cell not made yet.
+    pub(crate) at: u32,
+    /// The caller's class scope (`PropSite::scope_bits`), with
+    /// [`StaticSite::LATE`] set for `static::`.
+    pub(crate) scope: u32,
+    /// What to call; for `static::`, `called` is the called class the
+    /// record was made for.
+    pub(crate) call: StaticCallCache,
+}
+
+const _: () = assert!(std::mem::size_of::<StaticSite>() == 20);
+
+impl StaticSite {
+    /// The record of a `static::` call.
+    pub(crate) const LATE: u32 = 1 << 31;
+
+    const EMPTY: Self = Self {
+        at: 0,
+        scope: 0,
+        call: StaticCallCache {
+            function: crate::code_table::FunctionIndex(0),
+            called: crate::classes::ClassIndex::INVALID,
+            mode: StaticCallMode::Static,
+        },
+    };
+
+    /// The tag of the site at position `at`, `None` past what a record can
+    /// name.
+    #[inline]
+    pub(crate) fn tag(at: usize) -> Option<u32> {
+        u32::try_from(at).ok()?.checked_add(1)
+    }
+}
+
+/// What a function symbol of a file calls, as the interpreter loop
+/// prepares it without the VM: a copy of what [`crate::calls::pending::LinkedFunction`]
+/// holds, in eight bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum NamedTarget {
+    /// Not linked yet in this request.
+    Unknown,
+    /// A PHP function.
+    Php(crate::code_table::FunctionIndex),
+    /// A synchronous native function, and how many registers its
+    /// arguments take.
+    Native(phera_extension_api::NativeId, u32),
+    /// Anything else (a native function the loop does not prepare, an
+    /// intrinsic): the loop reads the file's full record.
+    Other,
+    /// Sites of an unqualified name in a namespace that bound different
+    /// functions: each keeps its own, which the loop reads at the site.
+    Diverged,
+}
+
+/// One flat cell per function symbol of a file, and one bit per
+/// instruction, so that `InitCall` is prepared with no `RefCell` borrow:
+///
+/// ```php
+/// namespace App;
+/// is_string($value);   // \is_string, unless App\is_string is declared first
+/// \count($items);      // a qualified name: linked once for the file
+/// ```
+///
+/// A qualified name (or one outside a namespace) means the same function
+/// at every site of the file, so its cell holds for every site. An
+/// unqualified name in a namespace is bound at each site when it first
+/// runs (`App\is_string` if declared by then, else `\is_string`), and a
+/// site keeps what it bound. Its cell holds for the sites whose bit in
+/// `bound` is set: the VM sets the bit when the site binds, and keeps the
+/// cell equal to what every such site bound, or marks it
+/// [`NamedTarget::Diverged`] for good once two sites bound different
+/// functions.
+pub(crate) struct NamedCalls {
+    pub(crate) links: Box<[Cell<NamedLink>]>,
+    pub(crate) bound: Box<[Cell<u64>]>,
+}
+
+/// A symbol's cell in [`NamedCalls`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct NamedLink {
+    pub(crate) target: NamedTarget,
+    /// An unqualified name in a namespace: the cell holds only at the
+    /// sites that bound it.
+    pub(crate) per_site: bool,
+}
+
+// Four cells per cache line.
+const _: () = assert!(std::mem::size_of::<NamedLink>() == 16);
+
+impl NamedLink {
+    const UNKNOWN: Self = Self {
+        target: NamedTarget::Unknown,
+        per_site: false,
+    };
+}
+
+impl NamedCalls {
+    fn new(symbols: usize, instructions: usize) -> Self {
+        Self {
+            links: (0..symbols)
+                .map(|_| Cell::new(NamedLink::UNKNOWN))
+                .collect(),
+            bound: (0..instructions.div_ceil(64))
+                .map(|_| Cell::new(0))
+                .collect(),
+        }
+    }
+
+    fn copy(&self) -> Self {
+        Self {
+            links: self
+                .links
+                .iter()
+                .map(|cell| Cell::new(cell.get()))
+                .collect(),
+            bound: self
+                .bound
+                .iter()
+                .map(|cell| Cell::new(cell.get()))
+                .collect(),
+        }
+    }
+
+    /// Whether the site at position `at` of the file bound its callee.
+    #[inline]
+    pub(crate) fn is_bound(&self, at: usize) -> bool {
+        self.bound
+            .get(at / 64)
+            .is_some_and(|word| word.get() & (1 << (at % 64)) != 0)
+    }
+}
+
 /// Direct-mapped Tier-2 `Op::CallStatic0` slot (keyed by `(fn_idx << 32) | bc_ip`).
 #[derive(Clone, Copy)]
 pub(crate) struct Static0Slot {
@@ -578,6 +744,140 @@ impl UnitCache {
     }
 }
 
+impl UnitCache {
+    /// The file's named-call cells: this request's, or until it changes
+    /// one, its snapshot's.
+    #[inline(always)]
+    pub(crate) fn named_calls(&self) -> Option<&NamedCalls> {
+        match self.named_calls.get() {
+            Some(calls) => Some(calls),
+            None => self.base.as_deref()?.named_calls.get(),
+        }
+    }
+
+    /// The position in the file of the site at `ip` of the function
+    /// `facts` describes: its bit in [`NamedCalls::bound`], its tag in a
+    /// [`StaticSite`].
+    #[inline(always)]
+    pub(crate) fn site_position(
+        &self,
+        facts: &crate::function_facts::FunctionFacts,
+        ip: usize,
+    ) -> Option<usize> {
+        let start = match facts.local {
+            Some(function) => *self.instruction_starts.get(function as usize)? as usize,
+            None => 0,
+        };
+        Some(start + ip)
+    }
+
+    /// This request's named-call cells, made (from the snapshot's, if it
+    /// has any) when it changes the first one.
+    #[cold]
+    fn own_named_calls(&self) -> &NamedCalls {
+        self.named_calls.get_or_init(|| {
+            match self.base.as_deref().and_then(|base| base.named_calls.get()) {
+                Some(calls) => calls.copy(),
+                None => NamedCalls::new(
+                    self.symbol_count,
+                    self.instruction_starts.last().copied().unwrap_or(0) as usize,
+                ),
+            }
+        })
+    }
+
+    /// Remembers that symbol `symbol`, a name that means the same function
+    /// at every site, calls `target`.
+    pub(crate) fn remember_named_call(&self, symbol: usize, target: NamedTarget) {
+        let link = NamedLink {
+            target,
+            per_site: false,
+        };
+        // Known already (also from the snapshot): a fork copies no cells.
+        let known = self
+            .named_calls()
+            .and_then(|calls| calls.links.get(symbol))
+            .map(Cell::get);
+        if known == Some(link) {
+            return;
+        }
+        if let Some(cell) = self.own_named_calls().links.get(symbol) {
+            cell.set(link);
+        }
+    }
+
+    /// Remembers that the site at position `at` of the file bound
+    /// `bound` for symbol `symbol`, an unqualified name in a namespace,
+    /// while a site binding now would bind `now`. The symbol's cell keeps
+    /// what every bound site bound, or becomes [`NamedTarget::Diverged`].
+    pub(crate) fn remember_site_call(
+        &self,
+        symbol: usize,
+        at: usize,
+        bound: NamedTarget,
+        now: NamedTarget,
+    ) {
+        let calls = self.own_named_calls();
+        let (Some(cell), Some(word)) = (calls.links.get(symbol), calls.bound.get(at / 64)) else {
+            return;
+        };
+        let target = match cell.get().target {
+            NamedTarget::Diverged => NamedTarget::Diverged,
+            _ if bound != now => NamedTarget::Diverged,
+            NamedTarget::Unknown => bound,
+            old if old == bound => bound,
+            _ => NamedTarget::Diverged,
+        };
+        cell.set(NamedLink {
+            target,
+            per_site: true,
+        });
+        word.set(word.get() | (1 << (at % 64)));
+    }
+
+    /// The cell of the static call at position `at` (see
+    /// [`UnitCache::site_position`]).
+    #[inline(always)]
+    fn static_cell(at: usize, cells: usize) -> usize {
+        // Fibonacci hashing spreads the positions of nearby sites.
+        (at as u32).wrapping_mul(0x9E37_79B9).rotate_left(16) as usize & (cells - 1)
+    }
+
+    /// What the static call at position `at` last found: this request's
+    /// record, or until it makes one, its snapshot's.
+    #[inline(always)]
+    pub(crate) fn static_site(&self, at: usize) -> Option<StaticSite> {
+        let cells = match self.static_sites.get() {
+            Some(cells) => cells,
+            None => self.base.as_deref()?.static_sites.get()?,
+        };
+        let site = cells.get(Self::static_cell(at, cells.len()))?.get();
+        (Some(site.at) == StaticSite::tag(at)).then_some(site)
+    }
+
+    /// Remembers what the static call at position `at` found.
+    #[cold]
+    pub(crate) fn remember_static_site(&self, at: usize, site: StaticSite) {
+        let count = self.static_site_cells as usize;
+        if count == 0 {
+            return;
+        }
+        let cells = self.static_sites.get_or_init(|| {
+            match self
+                .base
+                .as_deref()
+                .and_then(|base| base.static_sites.get())
+            {
+                Some(cells) => cells.iter().map(|cell| Cell::new(cell.get())).collect(),
+                None => (0..count).map(|_| Cell::new(StaticSite::EMPTY)).collect(),
+            }
+        });
+        if let Some(cell) = cells.get(Self::static_cell(at, cells.len())) {
+            cell.set(site);
+        }
+    }
+}
+
 /// The site cells of one function, made when it first writes one: a request
 /// loads every function of a file but runs few of them, so most functions
 /// never allocate any, and forks read immutable snapshot sites directly from
@@ -642,6 +942,35 @@ impl UnitCache {
                 starts.into()
             },
             closure_signatures: RefCell::new(Vec::new()),
+            named_calls: OnceCell::new(),
+            instruction_starts: {
+                let mut next = unit.main.instructions.len() as u32 + 1;
+                let mut starts = Vec::with_capacity(unit.functions.len() + 1);
+                for function in &unit.functions {
+                    starts.push(next);
+                    next += function.instructions.len() as u32 + 1;
+                }
+                starts.push(next);
+                starts.into()
+            },
+            static_sites: OnceCell::new(),
+            static_site_cells: {
+                let calls = std::iter::once(&unit.main)
+                    .chain(&unit.functions)
+                    .flat_map(|function| &function.instructions)
+                    .filter(|instruction| {
+                        matches!(
+                            instruction,
+                            phera_bytecode::Instruction::InitStaticCall { .. }
+                        )
+                    })
+                    .count() as u32;
+                if calls == 0 {
+                    0
+                } else {
+                    (calls * 2).next_power_of_two()
+                }
+            },
             class_names: unit
                 .symbols
                 .iter()
@@ -694,6 +1023,8 @@ impl UnitCache {
         }
         self.records.take();
         self.prop_sites.take();
+        self.named_calls.take();
+        self.static_sites.take();
         self.resolved_type_classes.take();
         self.global_constants.take();
         self.global_bindings.take();
@@ -725,6 +1056,10 @@ impl UnitCache {
             prop_sites: OnceCell::new(),
             prop_site_starts: self.prop_site_starts.clone(),
             closure_signatures: RefCell::new(Vec::new()),
+            named_calls: OnceCell::new(),
+            instruction_starts: self.instruction_starts.clone(),
+            static_sites: OnceCell::new(),
+            static_site_cells: self.static_site_cells,
             base: None,
         }
     }
@@ -742,6 +1077,14 @@ impl UnitCache {
         if let Some(cells) = self.prop_sites.get() {
             let _ = frozen
                 .prop_sites
+                .set(cells.iter().map(|cell| Cell::new(cell.get())).collect());
+        }
+        if let Some(calls) = self.named_calls.get() {
+            let _ = frozen.named_calls.set(calls.copy());
+        }
+        if let Some(cells) = self.static_sites.get() {
+            let _ = frozen
+                .static_sites
                 .set(cells.iter().map(|cell| Cell::new(cell.get())).collect());
         }
         *frozen.symbols.get_mut() = self

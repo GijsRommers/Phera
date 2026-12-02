@@ -48,6 +48,28 @@ impl Vm {
         })
     }
 
+    /// [`Vm::find_method_lowercase`] for a call written `Class::method()`,
+    /// `self::`, `parent::` or `static::`: the class's own method, even
+    /// where the calling class has a private method of the name (an
+    /// instance call `$object->method()` would call that one). PHP raises
+    /// the error of a method the caller may not call:
+    ///
+    /// ```php
+    /// class Base { private static function f() {} static function g() { static::f(); } }
+    /// class Other extends Base { private static function f() {} }
+    /// Other::g();   // Error: Call to private method Other::f() from scope Base
+    /// ```
+    pub(crate) fn find_static_method_lowercase(
+        &mut self,
+        class: &Rc<Class>,
+        lower: &str,
+    ) -> Result<Option<ResolvedMethod>, NativeError> {
+        let invocation = Invocation::Method;
+        self.find_method_with_visibility(class, lower, invocation, None, |vm, method| {
+            vm.check_invocation_visibility(method, invocation)
+        })
+    }
+
     pub(super) fn find_method_in_scope(
         &mut self,
         class: &Rc<Class>,
@@ -72,7 +94,9 @@ impl Vm {
         check: impl FnOnce(&Self, &Method) -> Result<(), NativeError>,
     ) -> Result<Option<ResolvedMethod>, NativeError> {
         let private = caller
-            .filter(|scope| invocation == Invocation::Method && class.is_a(&scope.name))
+            .filter(|scope| {
+                invocation == Invocation::Method && class.derives_from_index(scope.index)
+            })
             .and_then(|scope| scope.methods.get(lower))
             .filter(|method| method.visibility == Visibility::Private);
         let Some(method) = private.or_else(|| class.methods.get(lower)).cloned() else {

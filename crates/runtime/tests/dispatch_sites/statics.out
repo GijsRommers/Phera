@@ -1,0 +1,42 @@
+Base:base:base Base:base:base Base:base:base
+B:Base/B:Base/plain:Base Base
+base-priv
+1 none
+Child:child:base Child:child:base Child:child:base
+C:B:Child/B:Child/plain:Child|plain:Child Child
+base-priv
+1 none
+Other:base:base Other:base:base Other:base:base
+B:Other/B:Other/plain:Other Other
+Error: Call to private method Other::priv() from scope Base
+1 none
+Base:base:baseChild:child:baseBase:base:baseChild:child:baseChild:child:base
+magic:get(a,b) real magic:other()
+Base:base:base Base:base:base Base:base:base
+B:Base/B:Base/plain:Base Base
+base-priv
+1 none
+Child:child:base Child:child:base Child:child:base
+C:B:Child/B:Child/plain:Child|plain:Child Child
+base-priv
+1 none
+Other:base:base Other:base:base Other:base:base
+B:Other/B:Other/plain:Other Other
+Error: Call to private method Other::priv() from scope Base
+1 none
+Base:base:baseChild:child:baseBase:base:baseChild:child:baseChild:child:base
+magic:get(a,b) real magic:other()
+Base:base:base Base:base:base Base:base:base
+B:Base/B:Base/plain:Base Base
+base-priv
+1 none
+Child:child:base Child:child:base Child:child:base
+C:B:Child/B:Child/plain:Child|plain:Child Child
+base-priv
+1 none
+Other:base:base Other:base:base Other:base:base
+B:Other/B:Other/plain:Other Other
+Error: Call to private method Other::priv() from scope Base
+1 none
+Base:base:baseChild:child:baseBase:base:baseChild:child:baseChild:child:base
+magic:get(a,b) real magic:other()

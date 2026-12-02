@@ -1,0 +1,12 @@
+[3,"abab",3,3,3,"ell",true,5,"1,2",true,true,"ab","x--",2,"003.1"]
+handler: strlen(): Passing null to parameter #1 ($string) of type string is deprecated | strlen(NULL)
+[3,"abab",3,3,3,"234","named","500","12",0,"xx",1,2,true]
+handler: Implicit conversion from float 1.5 to int loses precision | substr('abc', 1.5)
+["TypeError: strlen(): Argument #1 ($string) must be of type string, array given","TypeError: str_repeat(): Argument #2 ($times) must be of type int, string given","TypeError: intdiv(): Argument #1 ($num1) must be of type int, string given","'bc'","TypeError: strtolower(): Argument #1 ($string) must be of type string, stdClass given"]
+["A,B","2,4","1,2","1,2,3","array_map(): Argument #1 ($callback) must be a valid callback or null, function \"no_such_function\" not found or invalid function name","usort(): Argument #2 ($callback) must be a valid callback, class \"Nope\" not found","true","zzz","k=v"]
+[3,"abab",3,3,3,"ell",true,5,"1,2",true,true,"ab","x--",2,"003.1"]
+handler: strlen(): Passing null to parameter #1 ($string) of type string is deprecated | strlen(NULL)
+[3,"abab",3,3,3,"234","named","500","12",0,"xx",1,2,true]
+handler: Implicit conversion from float 1.5 to int loses precision | substr('abc', 1.5)
+["TypeError: strlen(): Argument #1 ($string) must be of type string, array given","TypeError: str_repeat(): Argument #2 ($times) must be of type int, string given","TypeError: intdiv(): Argument #1 ($num1) must be of type int, string given","'bc'","TypeError: strtolower(): Argument #1 ($string) must be of type string, stdClass given"]
+["A,B","2,4","1,2","1,2,3","array_map(): Argument #1 ($callback) must be a valid callback or null, function \"no_such_function\" not found or invalid function name","usort(): Argument #2 ($callback) must be a valid callback, class \"Nope\" not found","true","zzz","k=v"]

@@ -19,6 +19,7 @@ use phera_value::Value;
 use crate::calls::call_state::{CallTarget, Callee, ParameterSpec};
 use crate::calls::prepared_call::{CallDetails, CallKind, PreparedCall, PreparedCallee};
 use crate::code_table::{CodeTable, FunctionIndex};
+use crate::unit_caches::NamedTarget;
 use crate::{AccessPath, Vm};
 
 /// What a function symbol of a file was linked to: a PHP function, or the
@@ -32,6 +33,26 @@ pub(crate) enum LinkedFunction {
 }
 
 impl LinkedFunction {
+    /// What the interpreter loop prepares for a call of this link: a PHP
+    /// function, a synchronous native function linked from a name (see
+    /// `calls::native_calls`), or anything else, which it reads from the
+    /// full record.
+    pub(crate) fn target(&self) -> NamedTarget {
+        use phera_extension_api::{NativeFn, NativeId};
+        match self {
+            LinkedFunction::Php(function) => NamedTarget::Php(*function),
+            LinkedFunction::Other(Callee {
+                argument_binding: crate::calls::callback_binding::ArgumentBinding::Caller,
+                target: CallTarget::Native(entry),
+                ..
+            }) if matches!(entry.handler, NativeFn::Sync(_)) && entry.id != NativeId::NONE => {
+                NamedTarget::Native(entry.id, entry.params.len().max(1) as u32)
+            }
+            LinkedFunction::Other(_) => NamedTarget::Other,
+            LinkedFunction::NamespaceFallback => NamedTarget::Unknown,
+        }
+    }
+
     /// This link as a request forked from a snapshot may use it, if it may:
     /// a function by number or a native one, which hold no object of the
     /// VM they were made in.
@@ -48,7 +69,15 @@ impl Vm {
     pub(crate) fn init_call(&mut self, symbol: SymbolId) -> Result<(), NativeError> {
         let linked = match self.linked_function(symbol)? {
             LinkedFunction::NamespaceFallback => self.link_namespace_call_site(symbol)?,
-            linked => linked,
+            linked => {
+                // For the loop's next call of the name (see `NamedCalls`).
+                if let Some(frame) = self.current() {
+                    frame
+                        .cache()
+                        .remember_named_call(symbol.index(), linked.target());
+                }
+                linked
+            }
         };
         match linked {
             LinkedFunction::Php(function) => {
@@ -105,6 +134,10 @@ impl Vm {
 
     /// Zend remembers the first successful target at an INIT_NS_FCALL site.
     /// A different site can see a declaration that happened in the meantime.
+    ///
+    /// The file's cell for the name learns what the site bound, and what a
+    /// site binding now would bind, so that the loop can prepare the
+    /// site's next call itself (see `NamedCalls`).
     #[inline(never)]
     fn link_namespace_call_site(&self, symbol: SymbolId) -> Result<LinkedFunction, NativeError> {
         use crate::unit_caches::CachedSite;
@@ -113,6 +146,8 @@ impl Vm {
             .ok_or_else(|| internal_error!("namespace call frame"))?;
         let function = frame.frame.function;
         let ip = frame.ip();
+        let cache = frame.cache();
+        let at = cache.site_position(self.code.facts(function), ip);
         if let Some(callee) = self
             .code
             .read_site(function, ip, |site| match site {
@@ -121,11 +156,32 @@ impl Vm {
             })
             .flatten()
         {
+            let bound = callee.target();
+            let known = cache.named_calls().and_then(|calls| {
+                let link = calls.links.get(symbol.index())?.get();
+                let at = at?;
+                Some(
+                    calls.is_bound(at)
+                        && (link.target == bound || link.target == NamedTarget::Diverged),
+                )
+            });
+            // A site the cell does not know yet: what would a site bind
+            // now? Asked once per site, on its way through the VM.
+            if known != Some(true)
+                && let Some(at) = at
+                && let Ok(now) = self.resolve_function_symbol(&self.function_symbol(symbol)?)
+            {
+                cache.remember_site_call(symbol.index(), at, bound, now.target());
+            }
             return Ok(callee);
         }
         let linked = self.resolve_function_symbol(&self.function_symbol(symbol)?)?;
         self.code
             .write_site(function, ip, CachedSite::Function(Box::new(linked.clone())));
+        if let Some(at) = at {
+            let target = linked.target();
+            cache.remember_site_call(symbol.index(), at, target, target);
+        }
         Ok(linked)
     }
 
