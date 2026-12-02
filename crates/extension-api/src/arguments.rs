@@ -48,16 +48,82 @@ pub fn prepare_call(
     {
         return Err(error);
     }
-    let strict = context.strict_types();
+    // Asked once, and only when an argument may need converting: most
+    // calls pass exactly the types the parameters take.
+    let mut strict = None;
     for (index, argument) in arguments.iter_mut().enumerate() {
         // Arguments past the declared list belong to the variadic parameter.
         // `check_count` has already rejected them when there is none.
         let Some(param) = params.get(index).or(params.last()) else {
             break;
         };
+        if argument_is_ready(param, argument) {
+            continue;
+        }
+        let strict = *strict.get_or_insert_with(|| context.strict_types());
         prepare_argument(name, index, param, argument, strict, context)?;
     }
     Ok(())
+}
+
+/// Whether `argument` already is what `param` takes, so that preparing it
+/// would neither change it nor raise anything: `strlen('abc')`,
+/// `count($array)`, `is_string($value)`. Anything else (a reference, a
+/// by-reference parameter, a value to convert, a class to check, a string
+/// that may hold a NUL byte the parameter rejects) takes the full
+/// preparation.
+#[inline]
+pub fn argument_is_ready(param: &Param, argument: &Value) -> bool {
+    use ParamType as P;
+    if param.by_ref || param.rejects_nul {
+        return false;
+    }
+    match argument {
+        Value::Reference(_) => false,
+        Value::Null if param.accepts_null() => true,
+        _ if matches!(
+            param.ty,
+            P::Untyped | P::Mixed | P::Callable | P::ReflectedObject
+        ) =>
+        {
+            true
+        }
+        Value::Bool(_) => matches!(param.ty, P::Bool | P::ArrayOrBool),
+        Value::Int(_) => matches!(
+            param.ty,
+            P::Int
+                | P::Number
+                | P::IntOrString
+                | P::StringOrNumber
+                | P::ArrayOrNumber
+                | P::ArrayOrInt
+                | P::RoundingModeOrInt
+        ),
+        Value::Float(_) => matches!(
+            param.ty,
+            P::Float | P::Number | P::StringOrNumber | P::ArrayOrNumber | P::ArrayOrFloat
+        ),
+        Value::String(_) | Value::InternedStr(_) => matches!(
+            param.ty,
+            P::String | P::IntOrString | P::StringOrNumber | P::ArrayOrString | P::ObjectOrString
+        ),
+        Value::Array(_) => matches!(
+            param.ty,
+            P::Array
+                | P::ObjectOrArray
+                | P::ArrayOrObject
+                | P::ArrayOrInt
+                | P::ArrayOrString
+                | P::ArrayOrNumber
+                | P::ArrayOrFloat
+                | P::ArrayOrBool
+        ),
+        Value::Object(_) => matches!(
+            param.ty,
+            P::Object | P::ObjectOrArray | P::ArrayOrObject | P::ObjectOrString
+        ),
+        _ => false,
+    }
 }
 
 /// Prepare one supplied argument when the VM parses a list that may call PHP.
@@ -76,6 +142,20 @@ pub fn prepare_single_argument(
         context.strict_types(),
         context,
     )
+}
+
+/// [`prepare_single_argument`] under `strict` (`declare(strict_types=1)`
+/// of the calling file), for a VM that parses a list one argument at a
+/// time and asks the calling file once for all of them.
+pub fn prepare_single_argument_with(
+    name: &str,
+    index: usize,
+    param: &Param,
+    argument: &mut Value,
+    strict: bool,
+    context: &mut dyn Context,
+) -> Result<(), NativeError> {
+    prepare_argument(name, index, param, argument, strict, context)
 }
 
 #[inline]

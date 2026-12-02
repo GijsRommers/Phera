@@ -30,7 +30,10 @@ pub use phera_value::{
     ArrayKey, Diagnostics, InternedStr, Object, PhpArray, PhpString, StrRef, Value,
 };
 
-pub use arguments::{args, prepare_arguments, prepare_call, prepare_single_argument};
+pub use arguments::{
+    args, argument_is_ready, prepare_arguments, prepare_call, prepare_single_argument,
+    prepare_single_argument_with,
+};
 pub use callback_loop::{CallbackLoop, CallbackLoopFn, LoopStep};
 pub use class::{
     AsyncMethod, ClassEntry, ClassKind, DirectMethod, MethodEntry, MethodPreparation, MethodReturn,

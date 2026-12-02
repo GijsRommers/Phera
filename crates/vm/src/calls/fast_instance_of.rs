@@ -19,6 +19,7 @@
 //! the interfaces to walk do not fit the walk's fixed stack, and in the
 //! guarded loop (some object has a destructor due).
 
+use phera_bytecode::name_keys::{key_parent, key_self};
 use phera_bytecode::{Reg, SymbolId, Target};
 use phera_value::Value;
 
@@ -82,55 +83,36 @@ impl Machine<'_> {
             return None;
         }
         let slot = position.frame.base() + source.index();
+        let key = self.code.unit_symbol_key(position.frame.function, symbol);
         match self.registers.window(slot, 1) {
             [Some(Value::Object(object))] => {
                 let class = object.class.as_any().downcast_ref::<Class>()?;
-                let function = position.frame.function;
-                let key = self.code.unit_symbol_key(function, symbol);
-                // Fast path: non-relative loaded class — no Rc clone, no written-string scan.
-                if let Some(target) = self.classes.by_key(key) {
-                    return class.derives_from(target);
-                }
-                let written = &self
-                    .code
-                    .unit(function)
-                    .symbols
-                    .get(symbol.index())?
-                    .written;
-                match written.as_str() {
-                    "self" => class.derives_from(self.caller_scope(position)?),
-                    "parent" => class.derives_from(self.caller_scope(position)?.parent.as_deref()?),
-                    "static" => {
-                        let called = self.current_context()?.called()?;
-                        class.derives_from(&called)
+                // A relative name is told apart by its key, so that the
+                // class table is not asked for it: no class has the name.
+                let target = if !key.is_relative() {
+                    match self.classes.by_key(key) {
+                        Some(target) => target,
+                        // A name no class of this request has: nothing is
+                        // an instance of it, and `instanceof` never
+                        // autoloads.
+                        None => return Some(false),
                     }
-                    // A name no class of this request has: nothing is an
-                    // instance of it, and `instanceof` never autoloads.
-                    _ => Some(false),
-                }
-            }
-            // Only an object is an instance; `self` outside a class is an
-            // error the VM raises.
-            [Some(Value::Reference(_))] | [None] | [] => None,
-            [Some(_)] => {
-                let function = position.frame.function;
-                let key = self.code.unit_symbol_key(function, symbol);
-                if self.classes.by_key(key).is_some() || !self.relative_symbol(position, symbol) {
-                    Some(false)
+                } else if key == key_self() {
+                    self.caller_scope(position)?
+                } else if key == key_parent() {
+                    self.caller_scope(position)?.parent.as_ref()?
                 } else {
-                    None
-                }
+                    let called = self.current_context()?.called()?;
+                    return class.derives_from(&called);
+                };
+                class.derives_from(target)
             }
+            // An undefined variable warns, which the VM does.
+            [Some(Value::Reference(_))] | [None] | [] => None,
+            // Only an object is an instance; the name is not even resolved
+            // (`self` outside a class raises nothing here).
+            [Some(_)] => Some(false),
             _ => None,
         }
-    }
-
-    /// Whether `symbol` is `self`, `static` or `parent`.
-    fn relative_symbol(&self, position: Position, symbol: SymbolId) -> bool {
-        self.code
-            .unit(position.frame.function)
-            .symbols
-            .get(symbol.index())
-            .is_none_or(|symbol| matches!(symbol.written.as_str(), "self" | "static" | "parent"))
     }
 }

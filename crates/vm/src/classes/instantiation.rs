@@ -54,8 +54,10 @@ impl Vm {
             .ok_or_else(|| internal_error!("new symbol"))?
             .written;
         if matches!(written.as_str(), "self" | "parent" | "static") {
-            let name = self.class_symbol(symbol)?;
-            return self.new_named_object(&name);
+            return match self.symbol_class(symbol)? {
+                Some(class) => self.new_linked_object(class),
+                None => self.new_named_object(&self.class_symbol(symbol)?),
+            };
         }
         let key = self.code.unit_symbol_key(frame.frame.function, symbol);
         let class = match self.classes.by_key(key) {
@@ -181,16 +183,67 @@ impl Vm {
         source: Reg,
         symbol: SymbolId,
     ) -> Result<(), NativeError> {
-        let name = self.class_symbol(symbol)?;
-        let matches = match self.read_local(source) {
-            Value::Object(object) => self
-                .classes
-                .get(object.class.name())
-                .is_some_and(|class| self.class_matches(&class, &name)),
-            _ => false,
-        };
+        let matches = self.instance_of_symbol(source, symbol)?;
         self.set(destination, Value::Bool(matches));
         Ok(())
+    }
+
+    /// `$value instanceof Name`. Only an object is an instance: for any
+    /// other value the name is not even resolved, so `self` outside a
+    /// class raises no error there, as in PHP.
+    fn instance_of_symbol(&mut self, source: Reg, symbol: SymbolId) -> Result<bool, NativeError> {
+        let value = self.read_local(source);
+        if !matches!(value, Value::Object(_)) {
+            return Ok(false);
+        }
+        let class = self.symbol_class(symbol)?;
+        Ok(self.is_instance(&value, class.as_deref()))
+    }
+
+    /// Whether `value` is an object of `target`, a class extending it or
+    /// one implementing it, by the classes' numbers: no name is compared.
+    fn is_instance(&self, value: &Value, target: Option<&super::Class>) -> bool {
+        let (Value::Object(object), Some(target)) = (value, target) else {
+            return false;
+        };
+        match object.class.as_any().downcast_ref::<super::Class>() {
+            Some(class) => class.derives_from_index(target.index),
+            None => self
+                .classes
+                .get_ref(object.class.name())
+                .is_some_and(|class| class.derives_from_index(target.index)),
+        }
+    }
+
+    /// The class a class symbol of the running code names, without copying
+    /// or hashing its name: `self`, `static` and `parent` as the frame sees
+    /// them, any other name by its key. `Ok(None)` for a name no class of
+    /// the request has (nothing is autoloaded); PHP's error for a relative
+    /// name the frame has no class for.
+    pub(crate) fn symbol_class(
+        &self,
+        symbol: SymbolId,
+    ) -> Result<Option<Rc<super::Class>>, NativeError> {
+        match self.relative_class(symbol) {
+            Some(Some(class)) => return Ok(Some(class)),
+            // PHP's error, or the class a trait method's own name means.
+            Some(None) => return Ok(self.classes.get(&self.class_symbol(symbol)?)),
+            None => {}
+        }
+        let frame = self
+            .current()
+            .ok_or_else(|| internal_error!("class symbol"))?;
+        let key = self.code.unit_symbol_key(frame.frame.function, symbol);
+        if let Some(class) = self.classes.by_key(key) {
+            return Ok(Some(class.clone()));
+        }
+        let written = &frame
+            .unit()
+            .symbols
+            .get(symbol.index())
+            .ok_or_else(|| internal_error!("class symbol"))?
+            .written;
+        Ok(self.classes.get(written))
     }
 
     /// The four `instanceof` branches, out of line: one arm of `execute`
@@ -230,14 +283,7 @@ impl Vm {
         when: bool,
         work: &mut usize,
     ) -> Result<(), NativeError> {
-        let name = self.class_symbol(symbol)?;
-        let matches = match self.read_local(source) {
-            Value::Object(object) => self
-                .classes
-                .get(object.class.name())
-                .is_some_and(|class| self.class_matches(&class, &name)),
-            _ => false,
-        };
+        let matches = self.instance_of_symbol(source, symbol)?;
         if matches == when {
             if self.backward(target) {
                 *work += 1;

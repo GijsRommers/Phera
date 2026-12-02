@@ -18,6 +18,7 @@
 //! - a level that is not an array, or a PHP reference on the way;
 //! - a key that is not an integer or a string.
 
+use phera_bytecode::name_keys::{key_parent, key_self};
 use phera_bytecode::{FetchMode, PathBase, PathId, Reg, Step as PathStep};
 use phera_value::Value;
 
@@ -54,28 +55,28 @@ impl Machine<'_> {
         let prop_key = self.code.unit_prop_key(function, name);
         let scope = self.caller_scope_index(position);
         let key = self.code.unit_symbol_key(function, class);
-        let packed = if let Some(linked) = self.classes.by_key(key) {
-            linked.static_prop_table().get(prop_key)?
+        // A relative name is told apart by its key, so that the class
+        // table is not asked for it: no class has the name.
+        let packed = if !key.is_relative() {
+            self.classes
+                .by_key(key)?
+                .static_prop_table()
+                .get(prop_key)?
+        } else if key == key_self() {
+            self.caller_scope(position)?
+                .static_prop_table()
+                .get(prop_key)?
+        } else if key == key_parent() {
+            self.caller_scope(position)?
+                .parent
+                .as_deref()?
+                .static_prop_table()
+                .get(prop_key)?
         } else {
-            let written = &self.code.unit(function).symbols.get(class.index())?.written;
-            match written.as_str() {
-                "self" => self
-                    .caller_scope(position)?
-                    .static_prop_table()
-                    .get(prop_key)?,
-                "parent" => self
-                    .caller_scope(position)?
-                    .parent
-                    .as_deref()?
-                    .static_prop_table()
-                    .get(prop_key)?,
-                "static" => self
-                    .current_context()?
-                    .called()?
-                    .static_prop_table()
-                    .get(prop_key)?,
-                _ => return None,
-            }
+            self.current_context()?
+                .called()?
+                .static_prop_table()
+                .get(prop_key)?
         };
         if !packed.visible_to(scope, self.classes) {
             return None;

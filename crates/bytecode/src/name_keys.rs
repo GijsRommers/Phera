@@ -26,28 +26,48 @@ pub struct PropKey(pub u32);
 
 /// The numbers given so far. Only compiling a file and building a method
 /// table take the lock, never the interpreter.
-static KEYS: LazyLock<Mutex<HashMap<Box<str>, NameKey>>> = LazyLock::new(Mutex::default);
+/// `self`, `static` and `parent` have the first three numbers, so that
+/// telling a relative class name from a class's name is one comparison.
+static KEYS: LazyLock<Mutex<HashMap<Box<str>, NameKey>>> = LazyLock::new(|| {
+    let mut keys = HashMap::default();
+    for (name, key) in [
+        ("self", KEY_SELF),
+        ("static", KEY_STATIC),
+        ("parent", KEY_PARENT),
+    ] {
+        keys.insert(name.into(), key);
+    }
+    Mutex::new(keys)
+});
 static PROP_KEYS: LazyLock<Mutex<HashMap<Box<str>, PropKey>>> = LazyLock::new(Mutex::default);
-static KEY_SELF: LazyLock<NameKey> = LazyLock::new(|| key("self"));
-static KEY_STATIC: LazyLock<NameKey> = LazyLock::new(|| key("static"));
-static KEY_PARENT: LazyLock<NameKey> = LazyLock::new(|| key("parent"));
+const KEY_SELF: NameKey = NameKey(0);
+const KEY_STATIC: NameKey = NameKey(1);
+const KEY_PARENT: NameKey = NameKey(2);
 
 /// Process-wide key for `"self"`.
 #[inline]
-pub fn key_self() -> NameKey {
-    *KEY_SELF
+pub const fn key_self() -> NameKey {
+    KEY_SELF
 }
 
 /// Process-wide key for `"static"`.
 #[inline]
-pub fn key_static() -> NameKey {
-    *KEY_STATIC
+pub const fn key_static() -> NameKey {
+    KEY_STATIC
 }
 
 /// Process-wide key for `"parent"`.
 #[inline]
-pub fn key_parent() -> NameKey {
-    *KEY_PARENT
+pub const fn key_parent() -> NameKey {
+    KEY_PARENT
+}
+
+impl NameKey {
+    /// Whether this is the key of `self`, `static` or `parent`.
+    #[inline]
+    pub const fn is_relative(self) -> bool {
+        self.0 <= KEY_PARENT.0
+    }
 }
 
 /// The key of `lowercase`, numbering it if no compiled file used it yet.
@@ -97,6 +117,15 @@ fn number_prop(keys: &mut HashMap<Box<str>, PropKey>, name: &str) -> PropKey {
 #[cfg(test)]
 mod tests {
     use super::{key, keys};
+
+    #[test]
+    fn relative_names_have_the_first_keys() {
+        assert_eq!(key("self"), super::key_self());
+        assert_eq!(key("static"), super::key_static());
+        assert_eq!(key("parent"), super::key_parent());
+        assert!(key("parent").is_relative());
+        assert!(!key("phera_name_keys_relative").is_relative());
+    }
 
     #[test]
     fn a_name_has_one_key_for_the_process() {
