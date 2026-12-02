@@ -150,6 +150,7 @@ mod magic_places;
 mod magic_properties;
 mod magic_property_write;
 mod magic_references;
+pub mod native_aot;
 mod native_diagnostics;
 mod native_property_views;
 mod native_tables;
@@ -422,6 +423,18 @@ impl Vm {
 
     pub fn set_loader(&mut self, loader: Arc<dyn CodeLoader>) {
         self.set_local_loader(Rc::new(loader))
+    }
+
+    /// Attaches an AOT-compiled native Rust function registry to this VM.
+    /// Matching units loaded into `CodeTable` will dispatch directly into
+    /// their compiled bodies.
+    pub fn set_native_registry(&mut self, registry: Arc<native_aot::NativeAotRegistry>) {
+        self.code.set_native_registry(registry);
+    }
+
+    /// Returns the attached native AOT registry, if any.
+    pub fn native_registry(&self) -> Option<&Arc<native_aot::NativeAotRegistry>> {
+        self.code.native_registry()
     }
 
     /// A worker-local loader stays on the same thread as the VM.

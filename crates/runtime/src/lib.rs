@@ -58,6 +58,7 @@ pub use phera_aot::{AotImage, ImageTarget};
 pub use phera_ext_http::ResponseHead;
 pub use phera_extension_api::web_log::flush as flush_web_log;
 pub use phera_extension_api::websocket::{WebSocketEvent, WebSocketEventOutcome, WebSocketSink};
+pub use phera_vm::native_aot::NativeAotRegistry;
 pub use phera_vm::{DebugConfig, DebugTimeLimit, OutputSink};
 pub use preload::PreloadSummary;
 pub use snapshots::{remembered as snapshot_remembered, requests_from_the_top};
@@ -106,6 +107,8 @@ pub struct Runtime {
     max_concurrent_requests_per_worker: Option<usize>,
     /// Optional pre-compiled `.phb` AOT image backing this runtime.
     image: Option<Arc<phera_aot::AotImage>>,
+    /// Optional native AOT compiled Rust function registry.
+    native_registry: Option<Arc<NativeAotRegistry>>,
 }
 
 /// A web worker links the process's native definitions once on its own
@@ -155,6 +158,11 @@ impl WebWorker {
     /// The worker's number.
     pub fn index(&self) -> usize {
         self.index
+    }
+
+    /// Returns the attached native AOT registry, if any.
+    pub fn native_registry(&self) -> Option<&Arc<NativeAotRegistry>> {
+        self.runtime.native_registry()
     }
 
     /// Give scripts a way to open a transport if they flush or finish early.
@@ -271,6 +279,7 @@ impl Runtime {
             websocket_sink: None,
             max_concurrent_requests_per_worker: default_max_concurrent_requests_per_worker(),
             image: None,
+            native_registry: None,
         }
     }
 
@@ -289,6 +298,41 @@ impl Runtime {
     /// Returns the attached AOT image, if any.
     pub fn image(&self) -> Option<&Arc<phera_aot::AotImage>> {
         self.image.as_ref()
+    }
+
+    /// Attaches an AOT-compiled native Rust function registry to all VMs
+    /// created by this runtime and its web workers.
+    ///
+    /// Verifies `registry.runtime_abi_hash()` against this runtime's exact
+    /// ABI hash; a mismatched (stale) registry is ignored so stale compiled
+    /// code can never execute. Use [`Self::try_with_native_registry`] to
+    /// surface a mismatch as an explicit error.
+    pub fn with_native_registry(mut self, registry: Arc<NativeAotRegistry>) -> Self {
+        if registry.matches_abi(crate::image::runtime_abi_hash()) {
+            self.native_registry = Some(registry);
+        }
+        self
+    }
+
+    /// Fallible variant of [`Self::with_native_registry`] that returns an error
+    /// if `registry`'s runtime ABI hash does not match this runtime.
+    pub fn try_with_native_registry(
+        mut self,
+        registry: Arc<NativeAotRegistry>,
+    ) -> Result<Self, RuntimeError> {
+        let expected = crate::image::runtime_abi_hash();
+        if !registry.matches_abi(expected) {
+            return Err(RuntimeError::Internal(
+                "native AOT registry runtime ABI hash mismatch".into(),
+            ));
+        }
+        self.native_registry = Some(registry);
+        Ok(self)
+    }
+
+    /// Returns the attached native AOT registry, if any.
+    pub fn native_registry(&self) -> Option<&Arc<NativeAotRegistry>> {
+        self.native_registry.as_ref()
     }
 
     /// Attaches the WebSocket hub used by `Phera\WebSocket\*`.
@@ -798,6 +842,9 @@ impl Runtime {
 
     fn new_vm(&self, native: &NativeTables, sapi: Sapi, environment: Rc<PhpArray>) -> Vm {
         let mut vm = Vm::with_native_tables(native);
+        if let Some(native_registry) = &self.native_registry {
+            vm.set_native_registry(native_registry.clone());
+        }
         vm.set_websocket_sink(self.websocket_sink.clone());
         *vm.state_mut().get_or_default::<Sapi>() = sapi;
         if matches!(sapi, Sapi::Web) {

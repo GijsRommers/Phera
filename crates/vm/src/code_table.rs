@@ -108,6 +108,14 @@ pub(crate) struct CodeTable {
     /// looked at yet, `1` nothing, `2` `strlen`, `3 + n` the pure built-in
     /// `n`.
     native_answers: std::cell::RefCell<Vec<u8>>,
+    /// Optional process-shared native AOT registry keyed by unit source hash.
+    native_registry: Option<Arc<crate::native_aot::NativeAotRegistry>>,
+    /// Flat table of AOT-compiled native Rust bodies indexed by `FunctionIndex`.
+    /// Stays empty when no loaded unit matches `native_registry`.
+    compiled_bodies: Vec<Option<crate::native_aot::CompiledBody>>,
+    /// Fast single-byte guard checked by `Machine::run`: false whenever no
+    /// native AOT bodies are registered for this request.
+    has_compiled_bodies: bool,
 }
 
 impl Default for CodeTable {
@@ -138,6 +146,80 @@ impl CodeTable {
             fast_tier: std::cell::RefCell::new(Vec::new()),
             has_fast_tier: std::cell::Cell::new(false),
             native_answers: std::cell::RefCell::new(Vec::new()),
+            native_registry: None,
+            compiled_bodies: Vec::new(),
+            has_compiled_bodies: false,
+        }
+    }
+
+    /// Attaches a native AOT registry and binds any units already loaded.
+    pub(crate) fn set_native_registry(
+        &mut self,
+        registry: Arc<crate::native_aot::NativeAotRegistry>,
+    ) {
+        self.native_registry = Some(registry);
+        if !self.units.is_empty() {
+            let loaded: Vec<(Arc<CompiledUnit>, FunctionIndex)> = self
+                .units
+                .iter()
+                .map(|u| (u.unit.clone(), u.first))
+                .collect();
+            for (unit, first) in loaded {
+                self.bind_unit_compiled_bodies(&unit, first);
+            }
+        }
+    }
+
+    /// Returns the attached native AOT registry, if any.
+    #[inline]
+    pub(crate) fn native_registry(&self) -> Option<&Arc<crate::native_aot::NativeAotRegistry>> {
+        self.native_registry.as_ref()
+    }
+
+    /// Whether any loaded function in this request has a native AOT body.
+    #[inline(always)]
+    pub(crate) fn has_compiled_bodies(&self) -> bool {
+        self.has_compiled_bodies
+    }
+
+    /// Looks up the native AOT compiled body for `function`, if registered.
+    #[inline(always)]
+    pub(crate) fn compiled_body(
+        &self,
+        function: FunctionIndex,
+    ) -> Option<crate::native_aot::CompiledBody> {
+        self.compiled_bodies
+            .get(function.index())
+            .copied()
+            .flatten()
+    }
+
+    /// Populates `compiled_bodies` for all functions in `unit` whose source
+    /// hash matches the attached [`NativeAotRegistry`].
+    #[cold]
+    #[inline(never)]
+    fn bind_unit_compiled_bodies(&mut self, unit: &CompiledUnit, first: FunctionIndex) {
+        let Some(registry) = &self.native_registry else {
+            return;
+        };
+        let Some(source_hash) = unit.source_hash else {
+            return;
+        };
+        let Some(entries) = registry.unit_entries(&source_hash) else {
+            return;
+        };
+        let total = 1 + unit.functions.len();
+        let start = first.index();
+        let end = start + total;
+        if self.compiled_bodies.len() < end {
+            self.compiled_bodies.resize(end, None);
+        }
+        for entry in entries {
+            let ordinal = entry.ordinal as usize;
+            if ordinal < total {
+                self.compiled_bodies[start + ordinal] = Some(entry.body);
+                self.has_compiled_bodies = true;
+            }
         }
     }
 
@@ -169,6 +251,14 @@ impl CodeTable {
         let index = *number as usize;
         self.cover(index + 1);
         self.functions[index] = facts;
+        if self.has_compiled_bodies
+            && let Some(compiled) = self.compiled_body(FunctionIndex(*source))
+        {
+            if self.compiled_bodies.len() <= index {
+                self.compiled_bodies.resize(index + 1, None);
+            }
+            self.compiled_bodies[index] = Some(compiled);
+        }
         self.name_trait_method(*number, name);
     }
 
@@ -256,6 +346,10 @@ impl CodeTable {
         if self.functions.len() > functions_len {
             self.functions.truncate(functions_len);
         }
+        if self.has_compiled_bodies && self.compiled_bodies.len() > functions_len {
+            self.compiled_bodies.truncate(functions_len);
+            self.has_compiled_bodies = self.compiled_bodies.iter().any(Option::is_some);
+        }
         if self.has_fast_tier.get() {
             let mut fast = self.fast_tier.borrow_mut();
             if fast.len() > functions_len {
@@ -290,6 +384,9 @@ impl CodeTable {
             fast_tier: std::cell::RefCell::new(Vec::new()),
             has_fast_tier: std::cell::Cell::new(false),
             native_answers: std::cell::RefCell::new(Vec::new()),
+            native_registry: None,
+            compiled_bodies: Vec::new(),
+            has_compiled_bodies: false,
         }
     }
 
@@ -381,6 +478,9 @@ impl CodeTable {
             symbol_keys,
             class_keys,
         });
+        if self.native_registry.is_some() {
+            self.bind_unit_compiled_bodies(unit, first);
+        }
         first
     }
 
@@ -489,6 +589,14 @@ impl CodeTable {
         let function = FunctionIndex(self.worker.lease_one(self.own_leases()));
         self.cover(function.index() + 1);
         self.functions[function.index()] = facts;
+        if self.has_compiled_bodies
+            && let Some(compiled) = self.compiled_body(source)
+        {
+            if self.compiled_bodies.len() <= function.index() {
+                self.compiled_bodies.resize(function.index() + 1, None);
+            }
+            self.compiled_bodies[function.index()] = Some(compiled);
+        }
         function
     }
 
@@ -723,6 +831,15 @@ impl CodeTable {
             if idx >= self.functions.len() || self.functions[idx].unit.0 == u32::MAX {
                 continue;
             }
+            if self.has_compiled_bodies && self.compiled_body(func_idx).is_some() {
+                let mut table = self.fast_tier.borrow_mut();
+                if table.len() <= idx {
+                    table.resize(idx + 1, FastEntry::Unchecked);
+                }
+                table[idx] = FastEntry::Ineligible;
+                self.has_fast_tier.set(true);
+                continue;
+            }
             {
                 let table = self.fast_tier.borrow();
                 if matches!(
@@ -900,6 +1017,13 @@ impl crate::snapshot::ForkCopy for CodeTable {
             }),
             has_fast_tier: std::cell::Cell::new(self.has_fast_tier.get()),
             native_answers: std::cell::RefCell::new(Vec::new()),
+            native_registry: self.native_registry.clone(),
+            compiled_bodies: if self.has_compiled_bodies {
+                self.compiled_bodies.clone()
+            } else {
+                Vec::new()
+            },
+            has_compiled_bodies: self.has_compiled_bodies,
         }
     }
 }

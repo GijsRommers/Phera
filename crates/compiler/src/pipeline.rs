@@ -21,6 +21,14 @@ pub(super) enum SourceKind {
     Eval { anonymous_seed: u64 },
 }
 
+/// Computes the 16-byte BLAKE2b-128 source digest matching `phera_aot::blake2b_128`.
+pub(super) fn source_hash_128(bytes: &[u8]) -> [u8; 16] {
+    let hash = blake2b_simd::Params::new().hash_length(16).hash(bytes);
+    let mut out = [0u8; 16];
+    out.copy_from_slice(hash.as_bytes());
+    out
+}
+
 /// Parse and lower on the dedicated parser stack, returning immutable bytecode.
 pub(super) fn compile_on_stack(
     source: &[u8],
@@ -50,6 +58,9 @@ pub(super) fn compile_on_stack(
                 || !unit.constant_metadata.is_empty()
             {
                 unit.reflection_lines = Some(lines);
+            }
+            if !matches!(kind, SourceKind::Eval { .. }) {
+                unit.source_hash = Some(source_hash_128(source));
             }
             Ok(unit)
         }

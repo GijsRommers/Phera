@@ -127,12 +127,14 @@ fn compile_cli_source(
                     *byte = b' ';
                 }
             }
-            return compile_source(
+            let mut unit = compile_source(
                 &normalized,
                 file,
                 pipeline::SourceKind::CliFile,
                 native_functions,
-            );
+            )?;
+            unit.source_hash = Some(pipeline::source_hash_128(source));
+            return Ok(unit);
         }
     }
     compile_source(
