@@ -24,11 +24,16 @@
 //! `add(1, add(2, 3))` keeps the outer call's first argument while the inner
 //! call runs. Calls with named or spread arguments, more arguments than
 //! parameters, a variadic or by-reference parameter keep the general
-//! sequence.
+//! sequence, except that a native function's by-reference parameter may
+//! receive a variable: `preg_match($pattern, $subject, $matches)` makes
+//! `$matches` a reference into the area (`MakeReference`), as the general
+//! `SendLocal` would at the same point.
 
 use std::collections::HashMap;
 
-use phera_bytecode::{FetchMode, Function, FunctionId, Instruction, Reg, Symbol, SymbolId};
+use phera_bytecode::{
+    FetchMode, Function, FunctionId, Instruction, Path, PathBase, PathId, Reg, Symbol, SymbolId,
+};
 
 /// What the pass needs to know about a function the file declares at its
 /// top level.
@@ -68,7 +73,10 @@ enum DirectTarget {
     Php(DirectCallee),
     Native {
         symbol: SymbolId,
-        positional_by_value: usize,
+        positional: usize,
+        /// Bit `n`: parameter `n` takes a reference (see
+        /// [`crate::NativeFunction::Direct`]).
+        by_reference: u64,
     },
 }
 
@@ -232,10 +240,12 @@ fn find_direct_calls(
                     }
                     match (native_functions?.lookup)(&symbol.name)? {
                         crate::NativeFunction::Direct {
-                            positional_by_value,
+                            positional,
+                            by_reference,
                         } => Some(DirectTarget::Native {
                             symbol: *function,
-                            positional_by_value,
+                            positional,
+                            by_reference,
                         }),
                         crate::NativeFunction::General => None,
                     }
@@ -263,7 +273,10 @@ fn find_direct_calls(
                 }
             }
             Instruction::Call { .. } => {
-                if let Some(call) = open.pop().and_then(|call| direct_call(call, index)) {
+                if let Some(call) = open
+                    .pop()
+                    .and_then(|call| direct_call(function, call, index))
+                {
                     found.push(call);
                 }
             }
@@ -288,17 +301,26 @@ fn open_call(open: &[OpenCall], callee: Option<DirectTarget>, init: usize) -> Op
     }
 }
 
-/// The finished call, if it can be a `CallDirect`.
-fn direct_call(call: OpenCall, index: usize) -> Option<DirectCall> {
+/// The finished call, if it can be a `CallDirect`. A native function's
+/// by-reference parameter must receive a variable (`SendLocal`); anything
+/// else there (a property, an element, a value) keeps the general call.
+fn direct_call(function: &Function, call: OpenCall, index: usize) -> Option<DirectCall> {
     let callee = call.callee?;
     let count = call.sends.len();
     let fits = !call.general
         && match callee {
             DirectTarget::Php(callee) => !callee.needs_general_call && count <= callee.parameters,
             DirectTarget::Native {
-                positional_by_value,
+                positional,
+                by_reference,
                 ..
-            } => count <= positional_by_value,
+            } => {
+                count <= positional
+                    && call.sends.iter().enumerate().all(|(position, &send)| {
+                        by_reference & (1 << position) == 0
+                            || matches!(function.instructions[send], Instruction::SendLocal { .. })
+                    })
+            }
         };
     fits.then_some(DirectCall {
         callee,
@@ -357,10 +379,23 @@ fn rewrite_call(
         };
         return;
     }
+    let by_reference = match call.callee {
+        DirectTarget::Native { by_reference, .. } => by_reference,
+        DirectTarget::Php(_) => 0,
+    };
     for (position, &send) in call.sends.iter().enumerate() {
         let dst = Reg((area + position) as u16);
         function.instructions[send] = match function.instructions[send] {
             Instruction::SendValue { src, .. } => Instruction::Move { dst, src },
+            // The variable becomes a reference, which the argument shares.
+            Instruction::SendLocal { local } if by_reference & (1 << position) != 0 => {
+                let path = PathId(function.paths.len() as u32);
+                function.paths.push(Path {
+                    base: PathBase::Register(local),
+                    steps: Vec::new(),
+                });
+                Instruction::MakeReference { dst, path }
+            }
             Instruction::SendLocal { local } => Instruction::Move { dst, src: local },
             Instruction::SendPath { path } => Instruction::Fetch {
                 dst,

@@ -799,9 +799,20 @@ impl Machine<'_> {
         {
             return index == 0 && matches!(value, Value::Object(_));
         }
-        let intrinsic = matches!(callee.target, CallTarget::Intrinsic(_));
+        // An intrinsic (`class_exists`, `is_a`, `method_exists`, ...) takes
+        // its arguments as the VM's send stores them: its parameters are
+        // untyped, and it converts them itself. Only `extract($array)`
+        // takes a variable as a reference, which the general send makes.
+        if index == 0
+            && matches!(
+                callee.target,
+                CallTarget::Intrinsic(crate::intrinsics::Intrinsic::Extract)
+            )
+        {
+            return false;
+        }
         callee.parameters.get(index).is_some_and(|parameter| {
-            !intrinsic && !parameter.by_reference && !parameter.variadic && parameter.ty.is_none()
+            !parameter.by_reference && !parameter.variadic && parameter.ty.is_none()
         })
     }
 
@@ -821,14 +832,22 @@ impl Machine<'_> {
         }
     }
 
-    /// For a lean native call: a by-value parameter that is not variadic
-    /// (its type is the function's to check, at the call).
+    /// For a lean native call: a by-value parameter that is not variadic,
+    /// or any argument of a function whose parameters all take values,
+    /// its variadic one collecting arguments by position (their types are
+    /// the function's to check, at the call).
     #[inline(never)]
     fn native_accepts(&self, id: phera_extension_api::NativeId, index: usize) -> bool {
-        self.registry
-            .function_at(id)
-            .and_then(|entry| entry.params.get(index))
-            .is_some_and(|parameter| !parameter.by_ref && !parameter.variadic)
+        let Some(entry) = self.registry.function_at(id) else {
+            return false;
+        };
+        match entry.params.get(index) {
+            Some(parameter) if !parameter.variadic => !parameter.by_ref,
+            _ => {
+                entry.params.last().is_some_and(|last| last.variadic)
+                    && entry.params.iter().all(|parameter| !parameter.by_ref)
+            }
+        }
     }
 
     /// `Call` of a prepared function, method or closure written in PHP whose

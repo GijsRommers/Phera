@@ -105,7 +105,8 @@ pub(crate) struct CodeTable {
     has_fast_tier: std::cell::Cell<bool>,
     /// Per native function number, what the interpreter loop answers for a
     /// call prepared by `InitCall` (see `calls::fast_natives`): `0` not
-    /// looked at yet, `1` nothing, `2 + n` the `n`th pure built-in.
+    /// looked at yet, `1` nothing, `2` `strlen`, `3 + n` the pure built-in
+    /// `n`.
     native_answers: std::cell::RefCell<Vec<u8>>,
 }
 

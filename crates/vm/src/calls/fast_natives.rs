@@ -102,7 +102,7 @@ impl Machine<'_> {
             answer => answer,
         };
         if call.is_plain()
-            && let Some(&(_, pure)) = PREPARED_PURE.get(usize::from(answer).wrapping_sub(2))
+            && let Some(pure) = prepared_pure(answer)
             && let Some(entry) = self.registry.function_at(id)
         {
             let count = call.sent as usize;
@@ -224,54 +224,26 @@ enum PreparedPure {
     Pure(PureNative),
 }
 
-/// The built-ins `call_prepared_native` answers, by registry name: the pure
-/// ones (see `PureNative`) and `strlen`.
-const PREPARED_PURE: [(&str, PreparedPure); 28] = [
-    ("strlen", PreparedPure::Strlen),
-    (
-        "str_starts_with",
-        PreparedPure::Pure(PureNative::StrStartsWith),
-    ),
-    ("str_ends_with", PreparedPure::Pure(PureNative::StrEndsWith)),
-    ("str_contains", PreparedPure::Pure(PureNative::StrContains)),
-    ("strpos", PreparedPure::Pure(PureNative::Strpos)),
-    ("strrpos", PreparedPure::Pure(PureNative::Strrpos)),
-    ("substr", PreparedPure::Pure(PureNative::Substr)),
-    ("trim", PreparedPure::Pure(PureNative::Trim)),
-    ("ltrim", PreparedPure::Pure(PureNative::Ltrim)),
-    ("rtrim", PreparedPure::Pure(PureNative::Rtrim)),
-    ("chop", PreparedPure::Pure(PureNative::Rtrim)),
-    ("in_array", PreparedPure::Pure(PureNative::InArray)),
-    (
-        "array_key_exists",
-        PreparedPure::Pure(PureNative::ArrayKeyExists),
-    ),
-    ("key_exists", PreparedPure::Pure(PureNative::ArrayKeyExists)),
-    ("implode", PreparedPure::Pure(PureNative::Implode)),
-    ("join", PreparedPure::Pure(PureNative::Implode)),
-    ("explode", PreparedPure::Pure(PureNative::Explode)),
-    ("str_replace", PreparedPure::Pure(PureNative::StrReplace)),
-    ("ord", PreparedPure::Pure(PureNative::Ord)),
-    ("chr", PreparedPure::Pure(PureNative::Chr)),
-    ("abs", PreparedPure::Pure(PureNative::Abs)),
-    ("array_keys", PreparedPure::Pure(PureNative::ArrayKeys)),
-    ("array_values", PreparedPure::Pure(PureNative::ArrayValues)),
-    ("array_merge", PreparedPure::Pure(PureNative::ArrayMerge)),
-    ("strtoupper", PreparedPure::Pure(PureNative::Strtoupper)),
-    ("dechex", PreparedPure::Pure(PureNative::Dechex)),
-    ("decbin", PreparedPure::Pure(PureNative::Decbin)),
-    ("decoct", PreparedPure::Pure(PureNative::Decoct)),
-];
-
-/// `CodeTable::native_answer` for a built-in's name: `2 + n` for the `n`th
-/// entry of [`PREPARED_PURE`], `1` for any other.
+/// `CodeTable::native_answer` for a built-in's name: `2` for `strlen`,
+/// `3 + n` for the pure built-in `n` (see [`PureNative::for_name`]), `1` for
+/// any other.
 #[cold]
 #[inline(never)]
 fn prepared_answer(name: &str) -> u8 {
-    PREPARED_PURE
-        .iter()
-        .position(|(pure, _)| *pure == name)
-        .map_or(1, |index| index as u8 + 2)
+    if name == "strlen" {
+        return 2;
+    }
+    PureNative::for_name(name).map_or(1, |pure| pure as u8 + 3)
+}
+
+/// The built-in a non-zero `native_answer` names.
+#[inline]
+fn prepared_pure(answer: u8) -> Option<PreparedPure> {
+    match answer {
+        2 => Some(PreparedPure::Strlen),
+        3.. => PureNative::from_index(answer - 3).map(PreparedPure::Pure),
+        _ => None,
+    }
 }
 
 fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value> {
@@ -419,8 +391,14 @@ fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value>
             Some(Value::from(out))
         }
         PureNative::Explode => {
-            let [sep, subject] = values else {
-                return None;
+            // A limit of 0 is 1; a negative one (all but the last pieces)
+            // is the general handler's.
+            let (sep, subject, limit) = match values {
+                [sep, subject] => (sep, subject, usize::MAX),
+                [sep, subject, limit] => {
+                    (sep, subject, usize::try_from(as_int(limit)?).ok()?.max(1))
+                }
+                _ => return None,
             };
             let sep = as_str_bytes(sep)?;
             let subject = as_str_bytes(subject)?;
@@ -429,7 +407,9 @@ fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value>
             }
             let mut array = PhpArray::new();
             let mut rest = subject;
-            while let Some(pos) = find_bytes(rest, sep) {
+            while array.len() + 1 < limit
+                && let Some(pos) = find_bytes(rest, sep)
+            {
                 array.push(Value::from(&rest[..pos])).ok()?;
                 rest = &rest[pos + sep.len()..];
             }
@@ -556,7 +536,145 @@ fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value>
             }
             Some(Value::from(bytes.to_ascii_uppercase()))
         }
+        PureNative::Strtolower => {
+            let [s] = values else { return None };
+            let bytes = as_str_bytes(s)?;
+            if !bytes.iter().any(u8::is_ascii_uppercase) {
+                return s.clone();
+            }
+            Some(Value::from(bytes.to_ascii_lowercase()))
+        }
+        PureNative::Ucfirst | PureNative::Lcfirst => {
+            let [s] = values else { return None };
+            let bytes = as_str_bytes(s)?;
+            let Some(&first) = bytes.first() else {
+                return s.clone();
+            };
+            let changed = match pure {
+                PureNative::Ucfirst => first.to_ascii_uppercase(),
+                _ => first.to_ascii_lowercase(),
+            };
+            if changed == first {
+                return s.clone();
+            }
+            let mut out = bytes.to_vec();
+            out[0] = changed;
+            Some(Value::from(out))
+        }
+        PureNative::Strrev => {
+            let [s] = values else { return None };
+            let mut out = as_str_bytes(s)?.to_vec();
+            out.reverse();
+            Some(Value::from(out))
+        }
+        PureNative::StrRepeat => {
+            let [s, times] = values else { return None };
+            let bytes = as_str_bytes(s)?;
+            let times = usize::try_from(as_int(times)?).ok()?;
+            // A negative count throws, and a long result is the general
+            // handler's to allocate against the memory limit.
+            let length = bytes.len().checked_mul(times)?;
+            if length > MAX_PURE_REPEAT {
+                return None;
+            }
+            Some(Value::from(repeat_bytes(bytes, times, length)))
+        }
+        PureNative::Strcasecmp => {
+            let [left, right] = values else { return None };
+            Some(compare_ignoring_case(
+                as_str_bytes(left)?,
+                as_str_bytes(right)?,
+            ))
+        }
+        PureNative::IsNull
+        | PureNative::IsBool
+        | PureNative::IsInt
+        | PureNative::IsFloat
+        | PureNative::IsString
+        | PureNative::IsArray => {
+            let [Some(value)] = values else { return None };
+            let is = match (pure, value) {
+                (_, Value::Reference(_)) => return None,
+                (PureNative::IsNull, Value::Null)
+                | (PureNative::IsBool, Value::Bool(_))
+                | (PureNative::IsInt, Value::Int(_))
+                | (PureNative::IsFloat, Value::Float(_))
+                | (PureNative::IsString, Value::String(_) | Value::InternedStr(_))
+                | (PureNative::IsArray, Value::Array(_)) => true,
+                _ => false,
+            };
+            Some(Value::Bool(is))
+        }
+        // An object is iterable when it is `Traversable`: the general
+        // handler's question.
+        PureNative::IsIterable => match values {
+            [Some(Value::Array(_))] => Some(Value::Bool(true)),
+            [Some(Value::Object(_) | Value::Reference(_))] => None,
+            [Some(_)] => Some(Value::Bool(false)),
+            _ => None,
+        },
+        PureNative::ArrayFirst | PureNative::ArrayLast => {
+            let [Some(Value::Array(array))] = values else {
+                return None;
+            };
+            let end = match pure {
+                PureNative::ArrayFirst => array.first(),
+                _ => array.last(),
+            };
+            match end {
+                None => Some(Value::Null),
+                Some((_, value)) if !value.is_reference() => Some(value.clone()),
+                Some(_) => None,
+            }
+        }
+        PureNative::ArrayKeyFirst | PureNative::ArrayKeyLast => {
+            let [Some(Value::Array(array))] = values else {
+                return None;
+            };
+            let end = match pure {
+                PureNative::ArrayKeyFirst => array.first(),
+                _ => array.last(),
+            };
+            Some(end.map_or(Value::Null, |(key, _)| Value::from(key)))
+        }
     }
+}
+
+/// The longest `str_repeat` result answered in the loop.
+const MAX_PURE_REPEAT: usize = 1 << 16;
+
+/// `bytes` `times` times, `length` bytes in all, copied by doubling.
+fn repeat_bytes(bytes: &[u8], times: usize, length: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(length);
+    match bytes {
+        [] => {}
+        [byte] => out.resize(length, *byte),
+        _ if times > 0 => {
+            out.extend_from_slice(bytes);
+            while out.len() < length {
+                let take = out.len().min(length - out.len());
+                out.extend_from_within(..take);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// `strcasecmp`: the difference of the first unequal bytes, lowercased,
+/// else -1, 0 or 1 by length.
+fn compare_ignoring_case(left: &[u8], right: &[u8]) -> Value {
+    for (&left, &right) in left.iter().zip(right) {
+        let (left, right) = (left.to_ascii_lowercase(), right.to_ascii_lowercase());
+        if left != right {
+            return Value::Int(i64::from(left) - i64::from(right));
+        }
+    }
+    Value::Int(match left.len().cmp(&right.len()) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    })
 }
 
 fn eval_trim(values: &[Option<Value>], left: bool, right: bool) -> Option<Value> {

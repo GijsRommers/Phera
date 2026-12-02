@@ -430,16 +430,11 @@ fn compile_unit_on_stack(
                         && entry.params.iter().all(|parameter| !parameter.by_ref) =>
                 {
                     phera_compiler::NativeFunction::Direct {
-                        positional_by_value: 4,
+                        positional: 4,
+                        by_reference: 0,
                     }
                 }
-                _ => phera_compiler::NativeFunction::Direct {
-                    positional_by_value: entry
-                        .params
-                        .iter()
-                        .take_while(|parameter| !parameter.by_ref)
-                        .count(),
-                },
+                _ => direct_positions(entry.params),
             })
         },
         fold_string_call: &|name, argument| crate::constant_calls::fold(registry, name, argument),
@@ -454,6 +449,36 @@ fn compile_unit_on_stack(
         (FileMode::Cli, _) => {
             phera_compiler::compile_cli_bytes_with_natives(source, file, &natives)
         }
+    }
+}
+
+/// How a native function's leading parameters can be passed by position:
+/// by value, and (within the four a direct call checks) by reference when
+/// the parameter takes a variable of any type as it is, as `$matches` of
+/// `preg_match`. A by-reference parameter of a declared type, or one a
+/// variadic follows, ends them.
+fn direct_positions(parameters: &[phera_extension_api::Param]) -> phera_compiler::NativeFunction {
+    let mut by_reference = 0u64;
+    let mut positional = 0;
+    for (index, parameter) in parameters.iter().enumerate() {
+        if parameter.variadic {
+            break;
+        }
+        if parameter.by_ref {
+            let any = matches!(
+                parameter.ty,
+                phera_extension_api::ParamType::Mixed | phera_extension_api::ParamType::Untyped
+            );
+            if !any || index >= 4 || parameters.iter().any(|later| later.variadic) {
+                break;
+            }
+            by_reference |= 1 << index;
+        }
+        positional = index + 1;
+    }
+    phera_compiler::NativeFunction::Direct {
+        positional,
+        by_reference,
     }
 }
 

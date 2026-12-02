@@ -1,0 +1,18 @@
+repeat: 'abab'
+lower: 'ab'
+is_int: false
+TypeError: str_repeat(): Argument #1 ($string) must be of type string, int given
+TypeError: str_repeat(): Argument #2 ($times) must be of type int, string given
+TypeError: strtolower(): Argument #1 ($string) must be of type string, int given
+TypeError: ucfirst(): Argument #1 ($string) must be of type string, null given
+TypeError: strcasecmp(): Argument #2 ($string2) must be of type string, int given
+TypeError: array_last(): Argument #1 ($array) must be of type array, string given
+TypeError: preg_match(): Argument #2 ($subject) must be of type string, int given
+preg strict: array (
+  0 => 1,
+  1 => 
+  array (
+    0 => 'a',
+    1 => 'a',
+  ),
+)

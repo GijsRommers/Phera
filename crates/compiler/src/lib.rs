@@ -79,7 +79,14 @@ type StringCallEvaluator<'a> = dyn Fn(&str, &[u8]) -> Option<phera_bytecode::Con
 #[derive(Clone, Copy)]
 pub enum NativeFunction {
     General,
-    Direct { positional_by_value: usize },
+    /// Up to `positional` arguments can be passed by position. Bit `n` of
+    /// `by_reference` marks a parameter that takes a reference: a call
+    /// passes a variable there (`preg_match($pattern, $subject, $matches)`)
+    /// as a reference made just before it.
+    Direct {
+        positional: usize,
+        by_reference: u64,
+    },
 }
 
 /// Compile a script under PHP's CLI scanner rules, including its first-line shebang.

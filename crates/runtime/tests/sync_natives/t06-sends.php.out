@@ -1,0 +1,117 @@
+class_exists: true
+class_exists false: false
+is_a: true
+is_a string: true
+method_exists: true
+method_exists class: true
+is_callable: true
+is_callable name: array (
+  0 => true,
+  1 => 'App\\Box::method',
+)
+class_implements: array (
+  'App\\Shape' => 'App\\Shape',
+)
+array_map: array (
+  0 => 'METHOD',
+)
+call_user_func: 'dohtem'
+is_a int: false
+
+Warning: Undefined variable $undefined in %DIR%/t06-sends.php on line 52
+
+Deprecated: class_exists(): Passing null to parameter #1 ($class) of type string is deprecated in %DIR%/t06-sends.php on line 52
+undefined: false
+reference: true
+extract: 1
+named: true
+merge 2: array (
+  0 => 1,
+  1 => 2,
+  'x' => 3,
+)
+merge 3: array (
+  0 => 1,
+  1 => 2,
+  'x' => 3,
+  2 => 4,
+)
+merge 0: array (
+)
+max: 9
+sprintf: 'a-5-b'
+TypeError: array_merge(): Argument #2 must be of type array, string given
+push: array (
+  0 => 1,
+  1 => 2,
+  2 => 9,
+  3 => 10,
+)
+pop: array (
+  0 => 3,
+  1 => 
+  array (
+    0 => 1,
+    1 => 2,
+  ),
+)
+pop hidden: array (
+  0 => 'h',
+  1 => 
+  array (
+  ),
+)
+pop typed: array (
+  0 => 5,
+  1 => 
+  array (
+    0 => 4,
+  ),
+)
+shift other: array (
+  0 => 1,
+  1 => 
+  array (
+    0 => 2,
+  ),
+)
+clone independent: array (
+  0 => 
+  array (
+    0 => 2,
+  ),
+  1 => 
+  array (
+  ),
+)
+pop unset: 'TypeError: array_pop(): Argument #1 ($array) must be of type array, null given'
+__get(list)
+
+Notice: Indirect modification of overloaded property App\Magic::$list has no effect in %DIR%/t06-sends.php on line 34
+pop magic: 8
+settype: array (
+  0 => 'abc',
+)
+php by ref: array (
+  0 => 1,
+  1 => 2,
+  2 => 3,
+  3 => 'z',
+)
+local object: array (
+  0 => 3,
+  1 => 
+  array (
+    0 => 1,
+    1 => 2,
+  ),
+)
+eval needle
+eval haystack
+order: true
+eval a
+eval b
+order merge: array (
+  0 => 1,
+  1 => 2,
+)
