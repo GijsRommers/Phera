@@ -17,27 +17,35 @@ pub struct ScanReport {
     pub nesting_error: Option<ScannerError>,
 }
 
+/// The diagnostics of one scan. Their lines are filled in by
+/// [`ScannerDiagnostics::finish`], so a source with nothing to report never
+/// builds a line table.
 pub(super) struct ScannerDiagnostics {
     scan: ScanMode,
     nesting: Nesting,
-    lines: LineTable,
     entries: Vec<(usize, CompileDiagnostic)>,
 }
 
 impl ScannerDiagnostics {
-    pub(super) fn new(source: &[u8], scan: ScanMode) -> Self {
+    pub(super) fn new(scan: ScanMode) -> Self {
         Self {
             scan,
             nesting: Nesting::default(),
-            lines: LineTable::from_bytes(source),
             entries: Vec::new(),
         }
     }
 
-    pub(super) fn finish(self) -> ScanReport {
+    pub(super) fn finish(mut self, source: &[u8]) -> ScanReport {
+        if self.entries.is_empty() && !self.nesting.has_error() {
+            return ScanReport::default();
+        }
+        let lines = LineTable::from_bytes(source);
+        for (offset, diagnostic) in &mut self.entries {
+            diagnostic.line = lines.line(*offset);
+        }
         ScanReport {
             diagnostics: self.entries,
-            nesting_error: self.nesting.into_error(),
+            nesting_error: self.nesting.into_error(&lines),
         }
     }
 
@@ -45,7 +53,7 @@ impl ScannerDiagnostics {
         use TokenKind::*;
 
         if self.scan == ScanMode::Parsed {
-            self.nesting.inspect(mode, token, &self.lines);
+            self.nesting.inspect(mode, token);
         }
 
         let text = &source[token.span.start..token.span.end];
@@ -119,7 +127,8 @@ impl ScannerDiagnostics {
             CompileDiagnostic {
                 kind,
                 message,
-                line: self.lines.line(offset),
+                // Filled in by `finish`.
+                line: 0,
             },
         ));
     }

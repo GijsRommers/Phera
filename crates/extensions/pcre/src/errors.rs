@@ -26,6 +26,7 @@ pub(crate) enum Error {
     Utf8Offset = 5,
     JitStack = 6,
 }
+phera_extension_api::state_slot!(Error);
 
 impl Error {
     pub(crate) fn message(self) -> &'static str {
@@ -60,15 +61,17 @@ impl From<pcre2::Error> for Error {
 
 /// Records the error of the current call.
 pub(crate) fn set(context: &mut dyn Context, error: Error) {
-    *context.state().get_or_default::<Error>() = error;
+    *context.state().slot_or_default::<Error>() = error;
 }
 
 pub(crate) fn last(context: &mut dyn Context, _: &[Value]) -> NativeResult {
-    Ok(Value::Int(*context.state().get_or_default::<Error>() as i64))
+    Ok(Value::Int(
+        *context.state().slot_or_default::<Error>() as i64
+    ))
 }
 
 pub(crate) fn message(context: &mut dyn Context, _: &[Value]) -> NativeResult {
     Ok(Value::from(
-        context.state().get_or_default::<Error>().message(),
+        context.state().slot_or_default::<Error>().message(),
     ))
 }

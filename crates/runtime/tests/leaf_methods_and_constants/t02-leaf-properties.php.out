@@ -1,0 +1,45 @@
+array (
+  'Model' => 
+  array (
+    0 => 'id',
+    1 => 'int',
+    2 => true,
+    3 => 'model secret',
+  ),
+  'Post' => 
+  array (
+    0 => 'post_id',
+    1 => 'int',
+    2 => true,
+    3 => 'model secret',
+  ),
+  'Uuid' => 
+  array (
+    0 => 'id',
+    1 => 'uuid:string',
+    2 => true,
+    3 => 'model secret',
+  ),
+)
+Error: Typed property Model::$count must not be accessed before initialization line 15 in getCount
+42
+43
+'yes'
+
+Warning: Undefined property: Post::$incrementing in %DIR%/t02-leaf-properties.php on line 13
+NULL
+by reference
+PHERA
+PHERA
+PHERA
+magic declared
+magic declared
+magic declared
+lazy
+initializing
+id
+ready
+id
+string(2) "12"
+float(12)
+Converted::asString(): Return value must be of type string, array returned

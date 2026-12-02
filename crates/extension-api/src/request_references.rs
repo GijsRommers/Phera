@@ -21,12 +21,13 @@ type Cell = RefCell<Value>;
 
 #[derive(Default)]
 struct CycleReferences(HashMap<*const Cell, Weak<Cell>>);
+crate::state_slot!(CycleReferences);
 
 impl RequestState {
     /// Remember a reference cell that can keep an array alive by pointing
     /// back into it. Ordinary unreachable cells remain free to drop.
     pub fn track_cycle_reference(&mut self, cell: &Rc<RefCell<Value>>) {
-        let references = &mut self.get_or_default::<CycleReferences>().0;
+        let references = &mut self.slot_or_default::<CycleReferences>().0;
         if references.len() == references.capacity() {
             references.retain(|_, entry| entry.strong_count() != 0);
         }

@@ -1,0 +1,80 @@
+array (
+  0 => 
+  array (
+    0 => '2024-03-31 00:30:00 UTC',
+    1 => '2024-10-27T00:30:00+00:00',
+    2 => '2024-03-02',
+    3 => 0,
+  ),
+  1 => 
+  array (
+    0 => '2024-03-31 01:30:00 CET',
+    1 => '2024-10-27T02:30:00+02:00',
+    2 => '2024-03-02',
+    3 => 3600,
+  ),
+  2 => 
+  array (
+    0 => '2024-03-31 00:30:00 UTC',
+    1 => '2024-10-27T00:30:00+00:00',
+    2 => '2024-03-02',
+    3 => 0,
+  ),
+  3 => 
+  array (
+    0 => '2024-03-31 01:30:00 CET',
+    1 => '2024-10-27T02:30:00+02:00',
+    2 => '2024-03-02',
+    3 => 3600,
+  ),
+)
+DateMalformedStringException: DateTime::modify(): Failed to parse time string (not a date) at position 0 (n): The timezone could not be found in the database
+DateMalformedStringException: DateTimeImmutable::modify(): Failed to parse time string (not a date either) at position 0 (n): The timezone could not be found in the database
+DateTime::format() expects exactly 1 argument, 0 given
+DateTime::setTimezone(): Argument #1 ($timezone) must be of type DateTimeZone, string given
+|
+UTF-8 11 éllo
+8bit 13 éll
+UTF-8 11 éllo
+int(0)
+int(0)
+string(8) "No error"
+int(1)
+int(0)
+int(1)
+array(2) {
+  [0]=>
+  string(3) "023"
+  [1]=>
+  string(3) "023"
+}
+int(1)
+array(2) {
+  [0]=>
+  string(3) "123"
+  [1]=>
+  string(3) "123"
+}
+int(1)
+array(2) {
+  [0]=>
+  string(3) "223"
+  [1]=>
+  string(3) "223"
+}
+NULL
+int(4)
+string(12) "Syntax error"
+array(1) {
+  [0]=>
+  int(1)
+}
+int(0)
+Asia/Tokyo 09
+bool(false)
+array(2) {
+  [0]=>
+  string(36) "A four digit year could not be found"
+  [4]=>
+  string(43) "Not enough data available to satisfy format"
+}

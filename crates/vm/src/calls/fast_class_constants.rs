@@ -86,10 +86,13 @@ impl Machine<'_> {
         }
         let linked = match &*target {
             Value::Object(object) => object.class.as_any().downcast_ref::<Class>()?,
-            Value::InternedStr(class_name) => {
-                let class_name = std::str::from_utf8(class_name.as_bytes()).ok()?;
-                self.classes.get_ref(class_name)?.as_ref()
-            }
+            Value::InternedStr(class_name) => match self.context_class_named(class_name) {
+                Some(class) => class,
+                None => {
+                    let class_name = std::str::from_utf8(class_name.as_bytes()).ok()?;
+                    self.classes.get_ref(class_name)?.as_ref()
+                }
+            },
             Value::String(class_name) => {
                 let class_name = std::str::from_utf8(class_name.as_bytes()).ok()?;
                 self.classes.get_ref(class_name)?.as_ref()
@@ -98,6 +101,25 @@ impl Machine<'_> {
         };
         let prop_key = self.code.unit_prop_key(function, name);
         self.read_linked_constant(position, linked, prop_key)
+    }
+
+    /// The running frame's called class or class scope, when `name` is
+    /// that class's own interned name: `static::CONST` and `self::CONST`
+    /// reach this through `FetchClassName`, which stores exactly that
+    /// string. An interned string is the only one with its bytes, so the
+    /// same address is the same name, found without hashing it.
+    #[inline]
+    fn context_class_named(&self, name: &'static phera_value::InternedStr) -> Option<&Class> {
+        let named = |class: &Class| matches!(&class.name_value, Value::InternedStr(own) if std::ptr::eq(*own, name));
+        let context = self.current_context()?;
+        if let Some(index) = context.called_index() {
+            let called = self.classes.class(index);
+            if named(called) {
+                return Some(called);
+            }
+        }
+        let scope = context.scope()?;
+        named(scope).then_some(scope.as_ref())
     }
 
     fn ready_named_class_constant(

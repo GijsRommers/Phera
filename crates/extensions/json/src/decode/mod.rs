@@ -40,7 +40,7 @@ pub(crate) fn decode_bytes(
         flags.associative = associative;
     }
     if !flags.throw_on_error {
-        *context.state().get_or_default::<Error>() = Error::None;
+        *context.state().slot_or_default::<Error>() = Error::None;
     }
     if bytes.is_empty() {
         return error::finish(context, Error::Syntax, flags.throw_on_error, Value::Null);
@@ -82,7 +82,7 @@ pub(crate) fn json_validate(context: &mut dyn Context, arguments: &[Value]) -> N
     if bytes.is_empty() {
         return error::finish(context, Error::Syntax, false, Value::Bool(false));
     }
-    *context.state().get_or_default::<Error>() = Error::None;
+    *context.state().slot_or_default::<Error>() = Error::None;
     let depth = depth(args::int(arguments, 1).unwrap_or(512), "json_validate", 2)?;
     let result = validate(bytes, depth, bits);
     let error = result.as_ref().err().copied().unwrap_or_default();

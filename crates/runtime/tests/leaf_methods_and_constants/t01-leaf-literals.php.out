@@ -1,0 +1,112 @@
+30000
+Base
+yes: true
+  direct: true
+no: false
+  direct: false
+onlyFalse: false
+  direct: false
+onlyTrue: true
+  direct: true
+name: 'id'
+  direct: 'id'
+keyType: 'int'
+  direct: 'int'
+ratio: 1.5
+  direct: 1.5
+list: array (
+  0 => 'a',
+  1 => 'b',
+)
+  direct: array (
+  0 => 'a',
+  1 => 'b',
+)
+nothing: NULL
+  direct: NULL
+maybe: NULL
+  direct: NULL
+empty: NULL
+  direct: NULL
+done: NULL
+  direct: NULL
+doneReturn: NULL
+  direct: NULL
+mixedNull: NULL
+  direct: NULL
+intFromBool: 1
+  direct: 1
+stringFromFloat: '2.5'
+  direct: '2.5'
+floatFromString: 2.5
+  direct: 2.5
+nullFromString: 7
+  direct: 7
+callSecret: 'base secret'
+  direct: 'base secret'
+TypeError: Base::intFromString(): Return value must be of type int, string returned @23
+Error: Call to protected method Base::guarded() from global scope
+Child
+yes: true
+  direct: true
+no: false
+  direct: false
+onlyFalse: false
+  direct: false
+onlyTrue: true
+  direct: true
+name: 'uuid'
+  direct: 'uuid'
+keyType: 'int'
+  direct: 'int'
+ratio: 1.5
+  direct: 1.5
+list: array (
+  0 => 'a',
+  1 => 'b',
+)
+  direct: array (
+  0 => 'a',
+  1 => 'b',
+)
+nothing: NULL
+  direct: NULL
+maybe: NULL
+  direct: NULL
+empty: NULL
+  direct: NULL
+done: NULL
+  direct: NULL
+doneReturn: NULL
+  direct: NULL
+mixedNull: NULL
+  direct: NULL
+intFromBool: 1
+  direct: 1
+stringFromFloat: '2.5'
+  direct: '2.5'
+floatFromString: 2.5
+  direct: 2.5
+nullFromString: 7
+  direct: 7
+callSecret: 'base secret'
+  direct: 'base secret'
+TypeError: Base::intFromString(): Return value must be of type int, string returned @23
+Error: Call to protected method Base::guarded() from global scope
+guarded
+side effect
+side effect
+true
+'made'
+'child made'
+'made'
+'child made'
+
+Deprecated: Method Base::old() is deprecated in %DIR%/t01-leaf-literals.php on line 81
+'old'
+
+Deprecated: Method Base::old() is deprecated in %DIR%/t01-leaf-literals.php on line 81
+'old'
+
+Deprecated: Method Base::old() is deprecated in %DIR%/t01-leaf-literals.php on line 81
+'old'

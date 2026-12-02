@@ -32,7 +32,7 @@ pub(crate) fn register(registry: &mut Registry) {
 
 fn send_mail(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
-        let settings = context.state().get_or_default::<Settings>().clone();
+        let settings = context.state().slot_or_default::<Settings>().clone();
         let mut headers = additional_headers(NAME, arguments.get(3))?;
         let newline: &[u8] = if mixed_newlines(context) {
             b"\n"

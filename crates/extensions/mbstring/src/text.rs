@@ -49,7 +49,7 @@ pub fn decode_argument(
 
 /// `points` encoded with the request's substitute character.
 pub fn encode_result(ctx: &mut dyn Context, points: &[u32], encoding: Encoding) -> Vec<u8> {
-    let substitute = &ctx.state().get_or_default::<Settings>().substitute;
+    let substitute = &ctx.state().slot_or_default::<Settings>().substitute;
     encode(points, encoding, substitute)
 }
 

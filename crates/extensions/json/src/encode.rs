@@ -491,14 +491,14 @@ mod tests {
             Poll::Ready(result) => result,
             Poll::Pending => panic!("async json_encode unexpectedly suspended"),
         };
-        let err = *ctx.state().get_or_default::<Error>();
+        let err = *ctx.state().slot_or_default::<Error>();
         (result, err)
     }
 
     fn run_sync(args: &[Value]) -> (NativeResult, Error) {
         let mut ctx = TestContext::default();
         let result = encode_sync(&mut ctx, args);
-        let err = *ctx.state().get_or_default::<Error>();
+        let err = *ctx.state().slot_or_default::<Error>();
         (result, err)
     }
 

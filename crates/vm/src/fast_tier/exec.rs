@@ -208,6 +208,30 @@ fn write_scalar(
     true
 }
 
+/// Stores the literal of a `SiteOutcome::LeafLiteral` method: a scalar in
+/// the register's bits, anything else in a heap slot. Out of line, so the
+/// method-call arm of the loop stays small.
+#[inline(never)]
+fn write_leaf_literal(
+    (t, v): (&mut [u8; 256], &mut [u64; 256]),
+    dst: usize,
+    value: Option<Value>,
+    local_count: u8,
+    has_heap: &mut bool,
+    heap: &mut Vec<Option<Value>>,
+    free_heap: &mut Vec<u32>,
+) -> bool {
+    let (tag, bits) = match value {
+        Some(Value::Null) => (TAG_NULL, 0),
+        Some(Value::Bool(value)) => (TAG_BOOL, u64::from(value)),
+        Some(value) => {
+            return write_heap(t, v, dst, value, local_count, has_heap, heap, free_heap);
+        }
+        None => return false,
+    };
+    write_scalar(t, v, dst, tag, bits, local_count, heap, free_heap)
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn write_heap(
@@ -5010,6 +5034,33 @@ pub(crate) fn run_fast(
                                 heap,
                                 free_heap,
                             ) {
+                                break 'frame_loop;
+                            }
+                            if receiver_taken && recv_r != dst {
+                                if let Some(entry) = heap.get_mut(recv_heap_idx as usize) {
+                                    if let Some(old) = entry.take() {
+                                        classes.recycle_object(old);
+                                    }
+                                    free_heap.push(recv_heap_idx);
+                                }
+                                t[recv_r] = TAG_UNINIT;
+                            }
+                            ip += 1;
+                        }
+                        SiteOutcome::LeafLiteral { function, literal } => {
+                            if site.arguments != 0 {
+                                break 'frame_loop;
+                            }
+                            let written = write_leaf_literal(
+                                (t, v),
+                                dst,
+                                literal.value(&code.cache(function).constants),
+                                cur_local_count,
+                                &mut cur_has_heap,
+                                heap,
+                                free_heap,
+                            );
+                            if !written {
                                 break 'frame_loop;
                             }
                             if receiver_taken && recv_r != dst {

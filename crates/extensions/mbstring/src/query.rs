@@ -34,7 +34,7 @@ const MB_PARSE_STR: &[Param] = &[
 
 /// `mb_parse_str(string $string, array &$result): bool`
 fn mb_parse_str(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
-    let settings = ctx.state().get_or_default::<Settings>().clone();
+    let settings = ctx.state().slot_or_default::<Settings>().clone();
     let input = args::bytes(a, 0);
     let mut result = PhpArray::new();
     for (index, pair) in input.split(|&byte| byte == b'&').enumerate() {

@@ -86,7 +86,8 @@ impl Vm {
             .is_some_and(|class| self.needs_enum_backing(class))
             && let Some(value) = self.ready_value(&constant.initializer)
         {
-            self.check_constant_access(&constant, name, access)?;
+            let accessed = linked.as_ref().map(|class| class.name.as_str());
+            self.check_constant_access((accessed, &constant), name, access)?;
             return Ok(value);
         }
         self.run_unresolved_constant(class, name, access)
@@ -126,7 +127,8 @@ impl Vm {
                 Continuation::AfterValidation(lookup, self.initializer_scope.clone()),
             ));
         }
-        self.check_constant_access(&constant, name, *access)?;
+        let accessed = linked.as_ref().map(|class| class.name.as_str());
+        self.check_constant_access((accessed, &constant), name, *access)?;
         match &constant.initializer {
             ConstantInitializer::EnumCase { name, backing, .. } => {
                 let class = linked.ok_or_else(|| internal_error!("unlinked enum"))?;
@@ -219,7 +221,7 @@ impl Vm {
 
     fn check_constant_access(
         &mut self,
-        constant: &LinkedConstant,
+        (accessed, constant): (Option<&str>, &LinkedConstant),
         name: &str,
         access: ConstantAccess,
     ) -> Result<(), NativeError> {
@@ -229,9 +231,10 @@ impl Vm {
             } else {
                 "protected"
             };
+            // Named by the class it was read through: `Child::HIDDEN`.
+            let class = accessed.unwrap_or(&constant.declaring);
             return Err(NativeError::error(format!(
-                "Cannot access {visibility} constant {}::{name}",
-                constant.declaring
+                "Cannot access {visibility} constant {class}::{name}"
             )));
         }
         if access == ConstantAccess::Read

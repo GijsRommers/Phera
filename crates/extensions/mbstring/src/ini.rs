@@ -59,15 +59,15 @@ fn update_default(
 
     if override_for(context, b"mbstring.internal_encoding").is_none() {
         let internal = encoding_or_warn(context, function, internal);
-        let settings = context.state().get_or_default::<Settings>();
+        let settings = context.state().slot_or_default::<Settings>();
         settings.internal = internal;
     }
     if override_for(context, b"mbstring.http_output").is_none() {
         let output = String::from_utf8_lossy(output);
         if let Some(encoding) = Encoding::find(&output) {
-            context.state().get_or_default::<Settings>().output = Some(encoding);
+            context.state().slot_or_default::<Settings>().output = Some(encoding);
         } else if output.eq_ignore_ascii_case("pass") {
-            context.state().get_or_default::<Settings>().output = None;
+            context.state().slot_or_default::<Settings>().output = None;
         } else {
             context.warning(format!(
                 "{function}(): INI setting contains invalid encoding \"{output}\""
@@ -101,7 +101,7 @@ fn update_mbstring(
             } else {
                 text.as_bytes()
             };
-            context.state().get_or_default::<Settings>().internal =
+            context.state().slot_or_default::<Settings>().internal =
                 encoding_or_warn(context, function, encoding);
         }
         "mbstring.http_output" => {
@@ -122,14 +122,14 @@ fn update_mbstring(
                 ));
                 return false;
             };
-            context.state().get_or_default::<Settings>().output = output;
+            context.state().slot_or_default::<Settings>().output = output;
         }
         "mbstring.language" => {
             let Some(language) = Language::parse(&text) else {
-                context.state().get_or_default::<Settings>().language = Language::Neutral;
+                context.state().slot_or_default::<Settings>().language = Language::Neutral;
                 return false;
             };
-            context.state().get_or_default::<Settings>().language = language;
+            context.state().slot_or_default::<Settings>().language = language;
         }
         "mbstring.detect_order" => {
             let detect = if value.is_none() {
@@ -140,13 +140,13 @@ fn update_mbstring(
                 };
                 detect
             };
-            context.state().get_or_default::<Settings>().detect = detect;
+            context.state().slot_or_default::<Settings>().detect = detect;
         }
         "mbstring.http_input" if !text.is_empty() && text != "pass" => {
             return encoding_list(context, function, &text).is_some();
         }
         "mbstring.substitute_character" => {
-            let settings = context.state().get_or_default::<Settings>();
+            let settings = context.state().slot_or_default::<Settings>();
             if value.is_none() {
                 settings.substitute_character = '?';
             }

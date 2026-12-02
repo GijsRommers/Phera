@@ -753,7 +753,23 @@ pub(crate) fn resolve_method_site_fast(
                                 });
                                 return out;
                             }
-                            _ => {}
+                            _ => {
+                                if let Some(literal) = crate::unit_caches::LeafLiteral::of(
+                                    callee_facts,
+                                    &code.cache(callee_fn).constants,
+                                ) {
+                                    let out = SiteOutcome::LeafLiteral {
+                                        function: callee_fn,
+                                        literal,
+                                    };
+                                    record_cell.set(SiteRecord {
+                                        class: SiteRecord::address(&object.class),
+                                        scope: scope_index,
+                                        outcome: out,
+                                    });
+                                    return out;
+                                }
+                            }
                         }
                         let mut flags = 0u8;
                         if callee_facts.typed_parameters() == 0 {
