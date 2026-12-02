@@ -3705,6 +3705,7 @@ echo run('method', 100000), ':', run('property', 100000), "\n";
             phera_ext_core::Core.register(&mut registry);
             let unit = Arc::new(phera_compiler::compile(src, "thrash.php").unwrap());
             let mut vm = crate::Vm::new(Arc::new(registry));
+            vm.count_instructions = true;
             let status = vm.run(unit).await;
             assert_eq!(status, 0);
             (

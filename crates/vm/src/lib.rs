@@ -127,6 +127,13 @@ mod intrinsics;
 pub fn is_intrinsic_function(name: &str) -> bool {
     intrinsics::Intrinsic::resolve(name).is_some()
 }
+
+/// Whether `PHERA_INSTRUCTION_COUNT` asks for the count of executed
+/// instructions, which `phera run` prints at the end. Read once per process.
+pub fn instruction_count_requested() -> bool {
+    static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REQUESTED.get_or_init(|| std::env::var_os("PHERA_INSTRUCTION_COUNT").is_some())
+}
 mod iteration;
 mod iterator_instructions;
 mod iterators;
@@ -262,7 +269,13 @@ pub struct Vm {
     draining_generators: bool,
     closing_generator: Option<usize>,
     /// Number of dispatched instructions, for reproducible benchmark reports.
+    /// Counted only while [`Vm::count_instructions`] is set.
     pub executed_instructions: u64,
+    /// Whether the interpreter loop counts the instructions it runs into
+    /// `executed_instructions`. Off by default, so that the loop does not
+    /// pay for a counter per instruction; `PHERA_INSTRUCTION_COUNT` turns it
+    /// on (see [`instruction_count_requested`]).
+    pub count_instructions: bool,
     registry: Arc<Registry>,
     /// All PHP output emitted during this request.
     pub output: Vec<u8>,
@@ -388,6 +401,7 @@ impl Vm {
             draining_generators: false,
             closing_generator: None,
             executed_instructions: 0,
+            count_instructions: instruction_count_requested(),
             registry: native.registry.clone(),
             output: vec![],
             output_writer: output::Output::new(),

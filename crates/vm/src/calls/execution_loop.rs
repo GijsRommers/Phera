@@ -120,7 +120,8 @@ pub(super) struct Machine<'a> {
     pub(super) fast_stack: &'a mut Option<Box<crate::fast_tier::FastStack>>,
     /// Loop rounds and calls since the last hand-over.
     pub(super) work: usize,
-    /// Instructions run, for `Vm::executed_instructions`.
+    /// Instructions run, for `Vm::executed_instructions`: counted by the
+    /// loop only when `Vm::count_instructions` is set (`run`'s `COUNT`).
     executed: u64,
     /// The depth at which the function that native code called returns.
     pub(super) stop: usize,
@@ -246,6 +247,7 @@ impl Vm {
         stop: usize,
         work: &mut usize,
     ) -> Result<BatchExit, NativeError> {
+        let count_instructions = self.count_instructions;
         loop {
             let constant_epoch = self.constants.epoch();
             let mut machine = Machine {
@@ -279,10 +281,12 @@ impl Vm {
             // make one due, and the loop is the plain one (see
             // `crate::destructors`). Making such an object leaves the loop,
             // so the next batch is guarded.
-            let exit = if self.object_ids.has_due() {
+            let exit = if count_instructions {
+                machine.run_counted(self.object_ids.has_due())
+            } else if self.object_ids.has_due() {
                 machine.run_guarded()
             } else {
-                machine.run::<false>()
+                machine.run::<false, false>()
             };
             *work = machine.work;
             self.executed_instructions += machine.executed;
@@ -409,14 +413,30 @@ impl<'a> Machine<'a> {
     #[cold]
     #[inline(never)]
     fn run_guarded(&mut self) -> LoopExit {
-        self.run::<true>()
+        self.run::<true, false>()
+    }
+
+    /// The loop that counts every instruction it runs, for
+    /// `PHERA_INSTRUCTION_COUNT`. Out of line, as `run_guarded` is: the
+    /// plain loop keeps no counter.
+    #[cold]
+    #[inline(never)]
+    fn run_counted(&mut self, guarded: bool) -> LoopExit {
+        if guarded {
+            self.run::<true, true>()
+        } else {
+            self.run::<false, true>()
+        }
     }
 
     /// Unified interpreter loop: scalar instructions, inline property sites,
     /// direct calls, monomorphic method calls, and plain returns run inside
-    /// one `'frames` loop with `ip`, `work`, `executed`, and 1-entry inline
-    /// site caches kept in registers across calls and returns.
-    fn run<const GUARDED: bool>(&mut self) -> LoopExit {
+    /// one `'frames` loop with `ip`, `work`, and 1-entry inline site caches
+    /// kept in registers across calls and returns.
+    ///
+    /// `COUNT` counts the instructions run into `executed`; the plain loop
+    /// (`COUNT == false`) has no counter at all.
+    fn run<const GUARDED: bool, const COUNT: bool>(&mut self) -> LoopExit {
         let [.., frame] = self.stack.frames() else {
             return LoopExit::Invalid;
         };
@@ -447,7 +467,9 @@ impl<'a> Machine<'a> {
                 match instructions.get(ip) {
                     Some(instruction) => {
                         ip += 1;
-                        executed += 1;
+                        if COUNT {
+                            executed += 1;
+                        }
                         instruction
                     }
                     None => {
@@ -473,7 +495,9 @@ impl<'a> Machine<'a> {
                     };
                     let previous = ip;
                     ip += 1;
-                    executed += 1;
+                    if COUNT {
+                        executed += 1;
+                    }
                     let step = match scalar_step::<GUARDED, _>(instruction, slots, &mut ip) {
                         ScalarStep::Fallback => match *instruction {
                             Instruction::FetchIndex {

@@ -181,6 +181,7 @@ impl Vm {
                 draining_generators: false,
                 closing_generator: None,
                 executed_instructions: 0,
+                count_instructions: self.count_instructions,
                 registry: self.registry.clone(),
                 output: Vec::new(),
                 output_writer,
