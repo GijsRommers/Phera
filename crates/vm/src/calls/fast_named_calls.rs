@@ -17,7 +17,7 @@
 
 use phera_bytecode::SymbolId;
 
-use phera_extension_api::{NativeFn, NativeId};
+use phera_extension_api::{NativeFn, NativeId, Registry};
 
 use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::callback_binding::ArgumentBinding;
@@ -48,7 +48,10 @@ impl Machine<'_> {
             NamedTarget::Native(id, slots) => NamedCall::Native(id, slots as usize),
             // The full record: a general callee, or what this site bound.
             NamedTarget::Other | NamedTarget::Diverged => {
-                match self.linked(position, symbol, named_call).flatten() {
+                match self
+                    .linked(position, symbol, |linked| named_call(linked, self.registry))
+                    .flatten()
+                {
                     Some(call) => call,
                     None => return Step::Slow,
                 }
@@ -124,15 +127,17 @@ impl Machine<'_> {
 /// How the loop prepares a call of `linked`, if it does: a PHP function, a
 /// synchronous native function linked from a name, or other native code
 /// (the callee's description). Methods and closures go to the VM.
-fn named_call(linked: &LinkedFunction) -> Option<NamedCall> {
+fn named_call(linked: &LinkedFunction, registry: &Registry) -> Option<NamedCall> {
     match linked {
         LinkedFunction::Php(function) => Some(NamedCall::Php(*function)),
         LinkedFunction::Other(Callee {
             argument_binding: ArgumentBinding::Caller,
-            target: CallTarget::Native(entry),
+            target: CallTarget::Native(id),
             ..
-        }) if matches!(entry.handler, NativeFn::Sync(_)) && entry.id != NativeId::NONE => {
-            Some(NamedCall::Native(entry.id, entry.params.len().max(1)))
+        }) if let Some(entry) = registry.function_at(*id)
+            && matches!(entry.handler, NativeFn::Sync(_)) =>
+        {
+            Some(NamedCall::Native(*id, entry.params.len().max(1)))
         }
         LinkedFunction::Other(callee)
             if matches!(

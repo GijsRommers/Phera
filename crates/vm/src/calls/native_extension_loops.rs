@@ -48,8 +48,8 @@ impl Vm {
         let plain = call.is_plain()
             && self
                 .call_stack
-                .top_details()
-                .is_none_or(|details| details.named.is_none() && details.extra_named.is_empty())
+                .top_named()
+                .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty)
             && self.error_handlers.pending.is_empty();
         if !plain {
             return Ok(None);

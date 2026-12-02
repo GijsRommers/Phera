@@ -122,7 +122,7 @@ impl Machine<'_> {
         } else {
             for (index, (argument, mask)) in arguments
                 .iter()
-                .zip(facts.parameter_masks.iter())
+                .zip(self.code.parameter_masks(function).iter())
                 .enumerate()
             {
                 let Some(value) = argument else {
@@ -228,7 +228,7 @@ impl Machine<'_> {
             };
             if !frame.is_fast_return() {
                 let facts = self.code.facts(frame.function);
-                if facts.local.is_none() {
+                if facts.local().is_none() {
                     return Step::Slow;
                 }
                 if let Some(mask) = facts.return_mask {
@@ -253,19 +253,17 @@ impl Machine<'_> {
                 },
                 None => Value::Null,
             };
+            // The registers go in PHP's order below; only an unused
+            // temporary result that is the last handle on its value is freed
+            // before them, the slower way out.
             if GUARDED
-                && (frees_on_drop(&value)
-                    || (start != frame.base()
-                        && self.registers.holds_last_reference(start, frame.base())))
+                && frees_on_drop(&value)
+                && self.discards_result(frame, caller, source, destination)
             {
                 return self.leave_in_order(frame, caller, (source, destination), value);
             }
             self.stack.pop_for_return();
-            if source == Some(Reg(0)) {
-                self.registers.truncate_after_take_zero(start, frame.base());
-            } else {
-                self.registers.truncate(start);
-            }
+            self.registers.release_returned(start, frame.base());
             self.registers
                 .put_fast(caller.base() + destination.index(), value);
             return Step::Switched(Position {
@@ -298,7 +296,7 @@ impl Machine<'_> {
         let start = frame.base() - kind.prefix();
         let facts = self.code.facts(frame.function);
         if depth <= self.stop + 1
-            || facts.local.is_none()
+            || facts.local().is_none()
             || (frame.has_extras() && !self.extras_release_on_return::<GUARDED>(depth))
             || self.stack.has_calls_from(start)
         {
@@ -328,7 +326,7 @@ impl Machine<'_> {
                                 .as_any()
                                 .downcast_ref::<crate::classes::Class>()
                                 .map(|c| c.index),
-                            _ => self.stack.extras(depth - 1).called.or(facts.class),
+                            _ => self.stack.extras(depth - 1).called.or(facts.class()),
                         }
                     } else {
                         None
@@ -369,20 +367,18 @@ impl Machine<'_> {
         } else {
             value
         };
-        // Where the order of releases can be seen, the slower way out.
+        // An unused temporary result that is the last handle on its value
+        // is freed before the registers, the slower way out (see
+        // `leave_plain`).
         if GUARDED
-            && ((!returns_this && frees_on_drop(&value))
-                || (start != frame.base()
-                    && self.registers.holds_last_reference(start, frame.base())))
+            && !returns_this
+            && frees_on_drop(&value)
+            && self.discards_result(frame, caller, source, destination)
         {
             return self.leave_in_order(frame, caller, (source, destination), value);
         }
         self.stack.pop_for_return();
-        if !frame.has_extras() && kind != CallKind::Constructor && source == Some(Reg(0)) {
-            self.registers.truncate_after_take_zero(start, frame.base());
-        } else {
-            self.registers.truncate(start);
-        }
+        self.registers.release_returned(start, frame.base());
         self.registers
             .put_fast(caller.base() + destination.index(), value);
         Step::Switched(Position {
@@ -427,9 +423,9 @@ impl Machine<'_> {
         Some(result)
     }
 
-    /// A plain return whose releases PHP orders visibly: an unused
-    /// temporary result is freed first (see `discarded_results`), then the
-    /// variables, then `$this` and the closure.
+    /// A plain return whose unused temporary result is the last handle on
+    /// its value: the result is freed first (see `discarded_results`), then
+    /// the variables, then `$this` and the closure.
     #[cold]
     #[inline(never)]
     fn leave_in_order(
@@ -471,7 +467,7 @@ impl Machine<'_> {
         let facts = self.code.facts(frame.function);
         let depth = self.stack.depth();
         let function = self.code.function(frame.function);
-        if facts.local.is_none()
+        if facts.local().is_none()
             || frame.returns_to_native_loop()
             || function.is_generator
             || function.returns_reference
@@ -522,7 +518,7 @@ impl Machine<'_> {
         let facts = self.code.facts(frame.function);
         let depth = self.stack.depth();
         let function = self.code.function(frame.function);
-        if facts.local.is_none()
+        if facts.local().is_none()
             || function.is_generator
             || function.returns_reference
             || (frame.has_extras() && {
@@ -683,7 +679,7 @@ impl Machine<'_> {
         let index = call.sent as usize;
         let accepted = match call.callee {
             PreparedCallee::Php(function) => {
-                !call.flags.contains(CallFlags::DETAILS)
+                !call.flags.contains(CallFlags::SIDE_ENTRIES)
                     && (self.accepts_argument(function, index, &value)
                         || self.accepts_on_second_look(function, index, &mut value))
             }
@@ -733,8 +729,9 @@ impl Machine<'_> {
             return false;
         };
         let widens = facts.takes_value(index)
-            && facts
-                .parameter_masks
+            && self
+                .code
+                .parameter_masks(function)
                 .get(index)
                 .is_some_and(|mask| mask.intersects(phera_bytecode::TypeMask::FLOAT));
         if widens {
@@ -758,7 +755,7 @@ impl Machine<'_> {
             return false;
         }
         !facts.is_typed(index)
-            || facts.parameter_masks[index].intersects(crate::types::own_type(value))
+            || self.code.parameter_masks(function)[index].intersects(crate::types::own_type(value))
     }
 
     /// Whether `value` is an object of a class that the absolute class, union,
@@ -785,10 +782,14 @@ impl Machine<'_> {
     /// general path.
     #[inline(always)]
     fn general_accepts(&self, index: usize, value: &Value) -> bool {
-        let Some(details) = self.stack.top_details() else {
+        if self
+            .stack
+            .top_named()
+            .is_some_and(|named| named.next.is_some())
+        {
             return false;
-        };
-        let Some(callee) = details.callee.as_ref().filter(|_| details.named.is_none()) else {
+        }
+        let Some(callee) = self.stack.top_callee() else {
             return false;
         };
         // `spl_object_id($object)`: an object needs no coercion, and the

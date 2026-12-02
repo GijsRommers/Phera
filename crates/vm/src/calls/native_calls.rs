@@ -25,15 +25,17 @@ use crate::Vm;
 use crate::calls::call_state::{CallTarget, Callee, ParameterSpec};
 use crate::calls::callback_binding::ArgumentBinding;
 use crate::calls::execution_loop::BatchExit;
-use crate::calls::prepared_call::{CallDetails, PreparedCallee};
+use crate::calls::prepared_call::PreparedCallee;
 
 /// Arguments a lean native call passes from an array on the Rust stack.
 const SHORT_ARGUMENTS: usize = 4;
 
 impl Vm {
     /// The description of a native function that the general path reads, as
-    /// linking a name to it makes it.
+    /// linking a name to it makes it. The entry is a registered one: the
+    /// callee names it by its number in the registry.
     pub(crate) fn native_callee(entry: FunctionEntry) -> Callee {
+        debug_assert_ne!(entry.id, NativeId::NONE, "unregistered native callee");
         Callee {
             argument_binding: ArgumentBinding::Caller,
             name: entry.name.into(),
@@ -43,8 +45,13 @@ impl Vm {
                 .map(ParameterSpec::native)
                 .collect::<Vec<_>>()
                 .into(),
-            target: CallTarget::Native(entry),
+            target: CallTarget::Native(entry.id),
         }
+    }
+
+    /// The registered native function a [`CallTarget::Native`] names.
+    pub(crate) fn native_entry(&self, id: NativeId) -> Result<FunctionEntry, NativeError> {
+        native_entry(&self.registry, id)
     }
 
     /// The native function the innermost prepared call names, if it is a
@@ -82,11 +89,8 @@ impl Vm {
         let Some(entry) = self.registry.function_at(id).copied() else {
             return;
         };
-        let details = CallDetails {
-            callee: Some(self.code.native_callee(entry)),
-            ..CallDetails::default()
-        };
-        self.call_stack.describe_top_call(details);
+        let callee = self.code.native_callee(entry);
+        self.call_stack.describe_top_call(callee);
     }
 
     /// `Call` of a lean native call, from the batch loop: the function runs
@@ -158,4 +162,15 @@ impl Vm {
         self.call_stack.recycle_native_arguments(arguments);
         result
     }
+}
+
+/// The registered native function `id`, as [`CallTarget::Native`] names it.
+pub(crate) fn native_entry(
+    registry: &phera_extension_api::Registry,
+    id: NativeId,
+) -> Result<FunctionEntry, NativeError> {
+    registry
+        .function_at(id)
+        .copied()
+        .ok_or_else(|| internal_error!("native function"))
 }

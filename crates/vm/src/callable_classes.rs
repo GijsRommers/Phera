@@ -104,8 +104,11 @@ impl Vm {
         if !call.flags.contains(CallFlags::DETAILS) {
             return Ok(());
         }
-        let details = self.call_stack.top_details_mut()?;
-        match details.callee.as_mut().map(|callee| &mut callee.target) {
+        match self
+            .call_stack
+            .top_callee_mut()
+            .map(|callee| &mut callee.target)
+        {
             Some(CallTarget::Method { context, .. }) => context.called = class,
             Some(CallTarget::Magic(magic)) => Rc::make_mut(magic).context.called = class,
             _ => {}

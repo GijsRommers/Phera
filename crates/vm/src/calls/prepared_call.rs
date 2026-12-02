@@ -11,11 +11,13 @@
 //! few numbers copied onto and off a `Vec` that keeps its capacity, so
 //! preparing a call allocates nothing and touches no reference count.
 //!
-//! What only some calls need is kept in a [`CallDetails`] entry beside the
-//! record: the full description of a callee that is not plain PHP code (a
-//! native function, an intrinsic, a method), and the state of named
-//! arguments. Everything else, such as a parameter's name for a named
-//! argument, is read from the callee's bytecode when it is needed.
+//! What only some calls need is kept on two stacks beside the records, each
+//! entry marked by a flag of its record: the full description of a callee
+//! that is not plain PHP code (a native function, an intrinsic, a method),
+//! and the state of named arguments ([`NamedArguments`]), which most calls
+//! do not have. Taking a call off the stack gives both as [`CallDetails`].
+//! Everything else, such as a parameter's name for a named argument, is
+//! read from the callee's bytecode when it is needed.
 
 use phera_bytecode::{CompiledUnit, Function, Type};
 use phera_value::PhpString;
@@ -92,7 +94,7 @@ impl CallKind {
 
 /// Small facts about a prepared call, one bit each.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct CallFlags(u8);
+pub(crate) struct CallFlags(u16);
 
 impl CallFlags {
     /// An argument did not pass its type's quick test; it is checked (and
@@ -100,12 +102,10 @@ impl CallFlags {
     pub(crate) const DEFERRED_CHECKS: Self = Self(1);
     /// A named argument was sent, so a positional one is now an error.
     pub(crate) const NAMED: Self = Self(1 << 1);
-    /// The call has an entry on the details stack.
+    /// The call has an entry on the callee stack: its full description.
     pub(crate) const DETAILS: Self = Self(1 << 2);
-    /// The call is an explicit `Closure::__invoke`: it binds its arguments
-    /// as an internal function does (weakly typed, without the caller's
-    /// location in errors), and messages name it `Closure::__invoke`.
-    pub(crate) const INVOKE: Self = Self(1 << 3);
+    /// The call has an entry on the named-arguments stack.
+    pub(crate) const NAMED_ENTRY: Self = Self(1 << 3);
     /// A deferred PHP argument can need an interpreter call to __toString.
     pub(crate) const STRING_ARGUMENT: Self = Self(1 << 4);
     /// The general callee is a trampoline for __call or __callStatic.
@@ -114,6 +114,14 @@ impl CallFlags {
     pub(crate) const WINDOW_ARGUMENT: Self = Self(1 << 6);
     /// A legal simple native call may return straight from its argument window.
     pub(crate) const DIRECT_NATIVE: Self = Self(1 << 7);
+    /// The call is an explicit `Closure::__invoke`: it binds its arguments
+    /// as an internal function does (weakly typed, without the caller's
+    /// location in errors), and messages name it `Closure::__invoke`.
+    pub(crate) const INVOKE: Self = Self(1 << 8);
+    /// Either side entry: a test of one of them is a test of this. The two
+    /// bits are next to each other, so that the test is one instruction (a
+    /// run of set bits is an AArch64 logical immediate).
+    pub(crate) const SIDE_ENTRIES: Self = Self(Self::DETAILS.0 | Self::NAMED_ENTRY.0);
 
     pub(crate) fn contains(self, flag: Self) -> bool {
         self.0 & flag.0 != 0
@@ -193,15 +201,31 @@ impl PreparedCall {
     }
 }
 
-/// What only some prepared calls need, kept beside the record.
+/// The named arguments of a prepared call, kept on a stack of their own
+/// beside the records: most calls have none, and a call's callee entry
+/// stays small without them.
+#[derive(Clone, Default)]
+pub(crate) struct NamedArguments {
+    /// The parameter name the next `Send` is for.
+    pub(crate) next: Option<PhpString>,
+    /// Named arguments that the variadic parameter collects, by position.
+    pub(crate) extra: Vec<(usize, PhpString)>,
+}
+
+impl NamedArguments {
+    /// Whether no named argument is pending or collected.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.next.is_none() && self.extra.is_empty()
+    }
+}
+
+/// What only some prepared calls need, as taking the call off the stack
+/// gives it: its callee's description and its named arguments.
 #[derive(Default)]
 pub(crate) struct CallDetails {
     /// The callee, when it is not plain PHP code.
     pub(crate) callee: Option<Callee>,
-    /// The parameter name the next `Send` is for.
-    pub(crate) named: Option<PhpString>,
-    /// Named arguments that the variadic parameter collects, by position.
-    pub(crate) extra_named: Vec<(usize, PhpString)>,
+    pub(crate) named: NamedArguments,
 }
 
 /// The parameters of a prepared call's callee, read from its bytecode or
@@ -290,7 +314,6 @@ impl crate::snapshot::ForkCopy for CallDetails {
         CallDetails {
             callee: self.callee.fork_copy(fork),
             named: self.named.clone(),
-            extra_named: self.extra_named.clone(),
         }
     }
 }

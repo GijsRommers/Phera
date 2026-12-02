@@ -50,8 +50,7 @@ async fn checkpoint(vm: &mut Vm) -> (usize, usize, usize) {
             Ok(BatchExit::NativeCall(destination)) => {
                 let checkpoint = vm
                     .call_stack
-                    .top_details()
-                    .and_then(|details| details.callee.as_ref())
+                    .top_callee()
                     .is_some_and(|callee| callee.name.as_ref() == "checkpoint");
                 let value = vm.finish_native_window().await.unwrap();
                 vm.set(destination, value);

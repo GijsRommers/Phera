@@ -74,7 +74,7 @@ pub(crate) fn fast_class_type_matches_class(
             return match cached {
                 RESOLVED_SELF => code
                     .facts(function)
-                    .class
+                    .class()
                     .is_some_and(|scope| class.derives_from_index(scope)),
                 RESOLVED_STATIC => called.is_some_and(|target| class.derives_from_index(target)),
                 RESOLVED_MULTI => {
@@ -120,7 +120,7 @@ fn fast_class_type_matches_cold(
         return match tag {
             RESOLVED_SELF => code
                 .facts(function)
-                .class
+                .class()
                 .is_some_and(|scope| class.derives_from_index(scope)),
             RESOLVED_STATIC => called.is_some_and(|target| class.derives_from_index(target)),
             _ => false,

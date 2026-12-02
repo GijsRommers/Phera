@@ -55,8 +55,8 @@ impl<'a> FrameOop<'a> {
             method_sites: &body.method_sites,
             site_args: &body.site_arguments,
             site_records: cache.site_records_slice(facts, body.method_sites.len()),
-            scope_index: facts.class,
-            scope_bits: PropSite::scope_bits(facts.class),
+            scope_index: facts.class(),
+            scope_bits: PropSite::scope_bits(facts.class()),
         }
     }
 }
@@ -645,9 +645,9 @@ pub(crate) fn resolve_method_site_fast(
                                         path_body.steps.as_slice()
                                     && let Some(prop_packed) = prop_table.resolve(
                                         code.unit_prop_key(callee_fn, *prop_name),
-                                        callee_facts.class,
+                                        callee_facts.class(),
                                     )
-                                    && prop_packed.visible_to(callee_facts.class, classes)
+                                    && prop_packed.visible_to(callee_facts.class(), classes)
                                     && prop_packed.is_plain_readable()
                                     && prop_packed.slot() <= u16::MAX as usize
                                 {
@@ -675,8 +675,7 @@ pub(crate) fn resolve_method_site_fast(
                                 let param0_mask = if untyped_p0 {
                                     TypeMask::MIXED
                                 } else {
-                                    callee_facts
-                                        .parameter_masks
+                                    code.parameter_masks(callee_fn)
                                         .first()
                                         .copied()
                                         .unwrap_or(TypeMask(0))
@@ -782,8 +781,7 @@ pub(crate) fn resolve_method_site_fast(
                             flags |= SiteOutcome::PLAIN_FAST_RETURN;
                         }
                         let param0_mask = if callee_facts.is_typed(0) {
-                            callee_facts
-                                .parameter_masks
+                            code.parameter_masks(callee_fn)
                                 .first()
                                 .copied()
                                 .unwrap_or(TypeMask(0))
@@ -928,13 +926,13 @@ pub(crate) fn return_class_fits_fast(
                 if ci != u32::MAX {
                     Some(ClassIndex::from_number(ci))
                 } else {
-                    code.facts(function).class
+                    code.facts(function).class()
                 }
             }
-            _ => code.facts(function).class,
+            _ => code.facts(function).class(),
         }
     } else {
-        code.facts(function).class
+        code.facts(function).class()
     };
     crate::class_types::fast_class_type_matches_in(code, classes, function, declared, value, called)
 }
@@ -1310,7 +1308,7 @@ pub(crate) fn call_static0_fast<'a>(
     }
     // Full non-leaf Tier-2 method entry (when called class matches declaring class
     // or `$this` carries the called class).
-    if cached.mode == StaticCallMode::Static && Some(cached.called) != callee_facts.class {
+    if cached.mode == StaticCallMode::Static && Some(cached.called) != callee_facts.class() {
         return OopCallResult::Bail;
     }
     if cached.mode == StaticCallMode::Forward {
@@ -1319,12 +1317,12 @@ pub(crate) fn call_static0_fast<'a>(
                 Some(Some(Value::Object(this))) => {
                     SiteRecord::address(&this.class)
                         == Rc::as_ptr(classes.class(cached.called)).cast::<()>() as usize
-                        && Some(cached.called) == callee_facts.class
+                        && Some(cached.called) == callee_facts.class()
                 }
                 _ => false,
             }
         } else {
-            Some(cached.called) == callee_facts.class
+            Some(cached.called) == callee_facts.class()
         };
         if !called_matches {
             return OopCallResult::Bail;

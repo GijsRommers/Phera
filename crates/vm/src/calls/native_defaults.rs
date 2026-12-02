@@ -17,7 +17,10 @@ impl Vm {
     #[cold]
     pub(super) fn fill_native_gap(&mut self, callee: &Callee, index: usize) -> NativeResult {
         let (name, parameters) = match &callee.target {
-            CallTarget::Native(entry) => (entry.name, Some(entry.params)),
+            CallTarget::Native(id) => match self.registry.function_at(*id) {
+                Some(entry) => (entry.name, Some(entry.params)),
+                None => (&*callee.name, None),
+            },
             CallTarget::Method { method, .. } => match method.body {
                 MethodBody::Native(entry) => {
                     (&*method.signature(&self.code).name, Some(entry.params))

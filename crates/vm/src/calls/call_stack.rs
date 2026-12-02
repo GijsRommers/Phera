@@ -2,9 +2,12 @@
 
 use phera_extension_api::NativeError;
 
+use crate::calls::call_state::Callee;
 use crate::calls::frame::Frame;
 use crate::calls::frame_extras::FrameExtras;
-use crate::calls::prepared_call::{CallDetails, CallFlags, PreparedCall, PreparedCallee};
+use crate::calls::prepared_call::{
+    CallDetails, CallFlags, NamedArguments, PreparedCall, PreparedCallee,
+};
 
 /// How deeply native code may nest on the Rust stack: callbacks a built-in
 /// awaits, and fiber switches (each counts `fibers::switch::SWITCH_DEPTH`
@@ -26,8 +29,12 @@ pub(crate) struct CallStack {
     empty: FrameExtras,
     /// The calls whose arguments are being evaluated, innermost last.
     preparing: Vec<PreparedCall>,
-    /// The details of the prepared calls that have some, in the same order.
-    details: Vec<CallDetails>,
+    /// The callees of the prepared calls that have a full description
+    /// ([`CallFlags::DETAILS`]), in the same order.
+    callees: Vec<Callee>,
+    /// The named arguments of the prepared calls that have some
+    /// ([`CallFlags::NAMED_ENTRY`]), in the same order.
+    named: Vec<NamedArguments>,
     /// Native callbacks have an independent bound because they await Rust futures.
     callback_depth: usize,
     /// Sync natives return their temporary API buffers to this request-local pool.
@@ -52,7 +59,8 @@ impl CallStack {
             native_loops: Vec::new(),
             handed_back: None,
             preparing: Vec::new(),
-            details: Vec::new(),
+            callees: Vec::new(),
+            named: Vec::new(),
         }
     }
     /// The last activation owns the currently executing instruction.
@@ -206,23 +214,40 @@ impl CallStack {
         self.preparing.len()
     }
 
-    /// Start preparing a call, with its details if it has any.
+    /// Start preparing a call, with its callee's description if it has one.
     #[inline]
-    pub(crate) fn push_call(&mut self, mut call: PreparedCall, details: Option<CallDetails>) {
-        if let Some(details) = details {
+    pub(crate) fn push_call(&mut self, mut call: PreparedCall, callee: Option<Callee>) {
+        if let Some(callee) = callee {
             call.flags.insert(CallFlags::DETAILS);
-            self.details.push(details);
+            self.callees.push(callee);
         }
         self.preparing.push(call);
     }
 
-    /// Gives the innermost prepared call the details it did not need so far:
-    /// it becomes a `General` call described by `details`.
-    pub(crate) fn describe_top_call(&mut self, details: CallDetails) {
+    /// Put back a call that [`CallStack::pop_call`] took off, with what it
+    /// had beside it (a suspended generator's, or a native call retried).
+    pub(crate) fn restore_call(&mut self, mut call: PreparedCall, details: Option<CallDetails>) {
+        call.flags.remove(CallFlags::SIDE_ENTRIES);
+        if let Some(CallDetails { callee, named }) = details {
+            if let Some(callee) = callee {
+                call.flags.insert(CallFlags::DETAILS);
+                self.callees.push(callee);
+            }
+            if !named.is_empty() {
+                call.flags.insert(CallFlags::NAMED_ENTRY);
+                self.named.push(named);
+            }
+        }
+        self.preparing.push(call);
+    }
+
+    /// Gives the innermost prepared call the description it did not need so
+    /// far: it becomes a `General` call of `callee`.
+    pub(crate) fn describe_top_call(&mut self, callee: Callee) {
         if let Some(call) = self.preparing.last_mut() {
             call.callee = PreparedCallee::General;
             call.flags.insert(CallFlags::DETAILS);
-            self.details.push(details);
+            self.callees.push(callee);
         }
     }
 
@@ -252,42 +277,74 @@ impl CallStack {
             .ok_or_else(|| internal_error!("call not initialized"))
     }
 
-    /// The details of the innermost prepared call, if it has any.
+    /// The description of the innermost prepared call's callee, if it has
+    /// one.
     #[inline]
-    pub(crate) fn top_details(&self) -> Option<&CallDetails> {
+    pub(crate) fn top_callee(&self) -> Option<&Callee> {
         let call = self.preparing.last()?;
         call.flags
             .contains(CallFlags::DETAILS)
-            .then(|| self.details.last())
+            .then(|| self.callees.last())
             .flatten()
     }
 
-    /// The details of the innermost prepared call, made empty if it has none.
-    pub(crate) fn top_details_mut(&mut self) -> Result<&mut CallDetails, NativeError> {
+    /// The description of the innermost prepared call's callee, for
+    /// writing, if it has one.
+    pub(crate) fn top_callee_mut(&mut self) -> Option<&mut Callee> {
+        let call = self.preparing.last()?;
+        call.flags
+            .contains(CallFlags::DETAILS)
+            .then(|| self.callees.last_mut())
+            .flatten()
+    }
+
+    /// The named arguments of the innermost prepared call, if it has an
+    /// entry for them.
+    #[inline]
+    pub(crate) fn top_named(&self) -> Option<&NamedArguments> {
+        let call = self.preparing.last()?;
+        call.flags
+            .contains(CallFlags::NAMED_ENTRY)
+            .then(|| self.named.last())
+            .flatten()
+    }
+
+    /// The named arguments of the innermost prepared call, with an empty
+    /// entry made if it has none.
+    pub(crate) fn top_named_mut(&mut self) -> Result<&mut NamedArguments, NativeError> {
         let call = self
             .preparing
             .last_mut()
             .ok_or_else(|| internal_error!("call not initialized"))?;
-        if !call.flags.contains(CallFlags::DETAILS) {
-            call.flags.insert(CallFlags::DETAILS);
-            self.details.push(CallDetails::default());
+        if !call.flags.contains(CallFlags::NAMED_ENTRY) {
+            call.flags.insert(CallFlags::NAMED_ENTRY);
+            self.named.push(NamedArguments::default());
         }
-        self.details
+        self.named
             .last_mut()
             .ok_or_else(|| internal_error!("call details"))
     }
 
-    /// Finish preparing the innermost call: `Call` runs it, or it is abandoned.
+    /// Finish preparing the innermost call: `Call` runs it, or it is
+    /// abandoned. Its callee's description and named arguments come with
+    /// it, if it has either.
     pub(crate) fn pop_call(&mut self) -> Result<(PreparedCall, Option<CallDetails>), NativeError> {
         let call = self
             .preparing
             .pop()
             .ok_or_else(|| internal_error!("call not initialized"))?;
-        let details = match call.flags.contains(CallFlags::DETAILS) {
-            true => self.details.pop(),
+        if !call.flags.contains(CallFlags::SIDE_ENTRIES) {
+            return Ok((call, None));
+        }
+        let callee = match call.flags.contains(CallFlags::DETAILS) {
+            true => self.callees.pop(),
             false => None,
         };
-        Ok((call, details))
+        let named = match call.flags.contains(CallFlags::NAMED_ENTRY) {
+            true => self.named.pop().unwrap_or_default(),
+            false => NamedArguments::default(),
+        };
+        Ok((call, Some(CallDetails { callee, named })))
     }
 
     /// A register was inserted at `insertion`: every prepared call whose
@@ -305,10 +362,21 @@ impl CallStack {
     #[inline(always)]
     pub(crate) fn pop_plain(&mut self) -> Option<PreparedCall> {
         let call = self.preparing.pop()?;
-        if call.flags.contains(CallFlags::DETAILS) {
-            self.details.pop();
+        if call.flags.contains(CallFlags::SIDE_ENTRIES) {
+            self.drop_side_entries(call.flags);
         }
         Some(call)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drop_side_entries(&mut self, flags: CallFlags) {
+        if flags.contains(CallFlags::DETAILS) {
+            self.callees.pop();
+        }
+        if flags.contains(CallFlags::NAMED_ENTRY) {
+            self.named.pop();
+        }
     }
 
     /// Abandon the prepared calls above the first `depth`.
@@ -402,7 +470,12 @@ impl crate::snapshot::ForkCopy for CallStack {
             extras,
             empty: FrameExtras::new(),
             preparing: self.preparing.clone(),
-            details: self.details.fork_copy(fork),
+            callees: self
+                .callees
+                .iter()
+                .map(|callee| callee.fork_copy(fork))
+                .collect(),
+            named: self.named.clone(),
             callback_depth: self.callback_depth,
             native_arguments: Vec::new(),
             // A snapshot is taken from top-level code, never inside a

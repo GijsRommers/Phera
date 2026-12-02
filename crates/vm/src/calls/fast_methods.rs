@@ -133,7 +133,7 @@ impl Machine<'_> {
         let scope_index = match position.frame.kind() {
             CallKind::Function => None,
             CallKind::Method | CallKind::Constructor => {
-                self.code.facts(position.frame.function).class
+                self.code.facts(position.frame.function).class()
             }
             CallKind::Closure => self.running_scope().map(|scope| scope.index),
         };
@@ -659,7 +659,7 @@ impl Machine<'_> {
         let scope = match position.frame.kind() {
             CallKind::Function => None,
             CallKind::Closure => self.running_scope().map(|scope| scope.index),
-            CallKind::Method | CallKind::Constructor => facts.class,
+            CallKind::Method | CallKind::Constructor => facts.class(),
         };
         let outcome = match record.map(Cell::get) {
             Some(SiteRecord {
@@ -815,9 +815,9 @@ impl Machine<'_> {
                                         path_body.steps.as_slice()
                                     && let Some(packed) = table.resolve(
                                         self.code.unit_prop_key(function, *prop_name),
-                                        callee_facts.class,
+                                        callee_facts.class(),
                                     )
-                                    && packed.visible_to(callee_facts.class, self.classes)
+                                    && packed.visible_to(callee_facts.class(), self.classes)
                                     && packed.is_plain_readable()
                                     && packed.slot() <= u16::MAX as usize
                                 {
@@ -840,8 +840,8 @@ impl Machine<'_> {
                                 let param0_mask = if untyped_p0 {
                                     TypeMask::MIXED
                                 } else {
-                                    callee_facts
-                                        .parameter_masks
+                                    self.code
+                                        .parameter_masks(function)
                                         .first()
                                         .copied()
                                         .unwrap_or(TypeMask(0))
@@ -889,8 +889,8 @@ impl Machine<'_> {
                             flags |= SiteOutcome::PLAIN_FAST_RETURN;
                         }
                         let param0_mask = if callee_facts.is_typed(0) {
-                            callee_facts
-                                .parameter_masks
+                            self.code
+                                .parameter_masks(function)
                                 .first()
                                 .copied()
                                 .unwrap_or(TypeMask(0))
@@ -1082,7 +1082,8 @@ impl Machine<'_> {
                 _ => return self.record_site_call(function, start, sends),
             };
             let plain = !facts.is_typed(index)
-                || facts.parameter_masks[index].intersects(crate::types::own_type(value));
+                || self.code.parameter_masks(function)[index]
+                    .intersects(crate::types::own_type(value));
             let mut value = crate::fast::duplicate(value);
             if !plain && !self.accepts_on_second_look(function, index, &mut value) {
                 return self.record_site_call(function, start, sends);
@@ -1145,16 +1146,18 @@ impl Machine<'_> {
             return SiteOutcome::Vm;
         }
         if facts.is_typed(0)
-            && !facts
-                .parameter_masks
+            && !self
+                .code
+                .parameter_masks(function)
                 .first()
                 .is_some_and(|mask| mask.intersects(phera_bytecode::TypeMask::STRING))
         {
             return SiteOutcome::Vm;
         }
         if facts.is_typed(1)
-            && !facts
-                .parameter_masks
+            && !self
+                .code
+                .parameter_masks(function)
                 .get(1)
                 .is_some_and(|mask| mask.intersects(phera_bytecode::TypeMask::ARRAY))
         {
@@ -1337,7 +1340,7 @@ impl Machine<'_> {
             CallKind::Method | CallKind::Constructor => self
                 .code
                 .facts(position.frame.function)
-                .class
+                .class()
                 .map(|index| self.classes.class(index)),
             CallKind::Closure => self.running_scope(),
         }
@@ -1888,7 +1891,7 @@ impl Machine<'_> {
                 frame = frame.with_passed(0);
             }
             self.stack.push(frame);
-            if !has_this && called.is_some() && called != facts.class {
+            if !has_this && called.is_some() && called != facts.class() {
                 self.stack.current_extras_mut().called = called;
                 frame.mark_extras();
             }
@@ -1914,7 +1917,7 @@ impl Machine<'_> {
         push_php_call(self.code, parts, function, CallKind::Method, [this]);
         if !has_this
             && let Some(call) = self.stack.last_call_mut()
-            && called != facts.class
+            && called != facts.class()
         {
             call.called = called;
         }

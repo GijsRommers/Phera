@@ -50,7 +50,7 @@ impl Machine<'_> {
             phera_bytecode::TRAIT_CLASS_NAME => self
                 .code
                 .facts(function)
-                .class
+                .class()
                 .map(|class| self.classes.class(class))
                 .or_else(|| context?.scope())?
                 .clone(),

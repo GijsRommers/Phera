@@ -166,12 +166,14 @@ impl Machine<'_> {
         if !call.flags.contains(CallFlags::DIRECT_NATIVE) || !call.is_plain() {
             return Step::Slow;
         }
-        let Some(callee) = self
+        if self
             .stack
-            .top_details()
-            .filter(|details| details.named.is_none())
-            .and_then(|details| details.callee.as_ref())
-        else {
+            .top_named()
+            .is_some_and(|named| named.next.is_some())
+        {
+            return Step::Slow;
+        }
+        let Some(callee) = self.stack.top_callee() else {
             return Step::Slow;
         };
         let CallTarget::Method { method, context } = &callee.target else {

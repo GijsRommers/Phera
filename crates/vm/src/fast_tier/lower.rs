@@ -1411,7 +1411,7 @@ fn lower_body(
             local_count,
             param_count: facts.parameters as u8,
             typed_params: facts.typed_parameters(),
-            param_masks: facts.parameter_masks.clone(),
+            param_masks: code.cold_facts(self_idx).parameter_masks.clone(),
             return_mask: facts.return_mask,
             takes_values_only: facts.takes_values_only(),
             is_plain: facts.shape == FunctionShape::Plain,

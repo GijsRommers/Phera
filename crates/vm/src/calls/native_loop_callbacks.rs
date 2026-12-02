@@ -66,8 +66,9 @@ pub(super) fn callback_arguments_fit_direct(
             .all(|(index, argument)| {
                 facts.takes_value(index)
                     && (!facts.is_typed(index)
-                        || facts
-                            .parameter_masks
+                        || env
+                            .code
+                            .parameter_masks(function)
                             .get(index)
                             .is_some_and(|mask| mask.intersects(crate::types::own_type(argument)))
                         || env
@@ -114,7 +115,7 @@ pub(super) fn enter_php_callback_direct(
     frame.mark_native_loop();
     env.stack.push(frame);
     if let Some(called) = target.called
-        && Some(called) != facts.class
+        && Some(called) != facts.class()
     {
         env.stack.current_extras_mut().called = Some(called);
         frame.mark_extras();

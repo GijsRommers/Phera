@@ -168,33 +168,42 @@ impl Registers {
         }
     }
 
-    /// Fast frame teardown after `take_non_ref(base)` already emptied `slots[base]`.
-    /// When the callee used a single register (`top == base + 1`), skip the
-    /// general `truncate` loop and only release the optional `$this` prefix slot.
+    /// Empty the registers of a frame that the interpreter loop returns
+    /// from, its result already taken: its variables from `base` up, in
+    /// order, then what it keeps below `base` (`$this`, the closure). That
+    /// is the order PHP releases them in (see [`Registers::release_frame`]),
+    /// so a destructor this queues runs when it would in PHP, and a return
+    /// needs no look at who holds `$this` first.
+    ///
+    /// The variables cost what `truncate` costs (an empty slot is only
+    /// tested); a method's `$this`, the usual prefix, is dropped by its
+    /// `Rc` without the general drop glue.
     #[inline(always)]
-    pub(crate) fn truncate_after_take_zero(&mut self, start: usize, base: usize) {
-        if self.top == base + 1 {
-            if start + 1 == base {
-                // Method frames hold `$this` (`Value::Object(Rc<Object>)`) at
-                // `start`; taking and dropping the `Rc` directly avoids calling
-                // out-of-line `drop_in_place::<Option<Value>>` on every return.
-                if let Some(slot) = self.slots.get_mut(start) {
-                    match slot.take() {
-                        Some(Value::Object(object)) => drop(object),
-                        other => drop(other),
-                    }
-                }
-            } else if start < base {
-                for slot in &mut self.slots[start..base] {
-                    if slot.is_some() {
-                        *slot = None;
-                    }
+    pub(crate) fn release_returned(&mut self, start: usize, base: usize) {
+        let top = self.top;
+        if start >= top {
+            return;
+        }
+        if base < top {
+            for slot in &mut self.slots[base..top] {
+                if slot.is_some() {
+                    crate::fast::write_slot(slot, None);
                 }
             }
-            self.top = start;
-        } else {
-            self.truncate(start);
         }
+        if start + 1 == base {
+            match self.slots[start].take() {
+                Some(Value::Object(object)) => drop(object),
+                other => drop(other),
+            }
+        } else {
+            for slot in &mut self.slots[start..base.min(top)] {
+                if slot.is_some() {
+                    crate::fast::write_slot(slot, None);
+                }
+            }
+        }
+        self.top = start;
     }
 
     /// Empty the registers of a frame that ends, from `start` (its window,
@@ -217,18 +226,6 @@ impl Registers {
             self.top = start;
         }
         drop(prefix);
-    }
-
-    /// Whether a slot from `start` up to `base` holds the only reference to
-    /// an object: `$this` or the closure of a frame that is the last to
-    /// hold it.
-    #[inline]
-    pub(crate) fn holds_last_reference(&self, start: usize, base: usize) -> bool {
-        self.slots
-            .get(start..base)
-            .unwrap_or_default()
-            .iter()
-            .any(|slot| matches!(slot, Some(Value::Object(object)) if std::rc::Rc::strong_count(object) == 1))
     }
 
     /// Move the active tail into a generator without retaining the stack's capacity.

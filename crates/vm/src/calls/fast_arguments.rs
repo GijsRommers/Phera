@@ -88,7 +88,7 @@ impl Machine<'_> {
         let takes_reference = match call.callee {
             PreparedCallee::Php(function) => {
                 let facts = self.code.facts(function);
-                facts.takes_reference(index) && !facts.is_typed(index)
+                self.code.takes_reference(function, index) && !facts.is_typed(index)
             }
             // `preg_match($pattern, $subject, $matches)` in a namespace: the
             // general send would make the same reference and store it as it
