@@ -17,6 +17,7 @@ use crate::Vm;
 use crate::calls::call_stack::CallStack;
 use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::frame::Frame;
+use crate::calls::frame_extras::ArgumentFacts;
 use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::Registers;
 use crate::classes::{ClassIndex, ClassTable, Invocation, MethodBody};
@@ -40,7 +41,10 @@ pub(super) struct PhpCallbackTarget {
 }
 
 /// Whether `arguments` match a plain PHP function/method/closure directly
-/// without coercion, defaults, or reference binding.
+/// without coercion, defaults, or reference binding. More arguments than
+/// parameters fit too, as `array_filter($items, fn ($item) => ...,
+/// ARRAY_FILTER_USE_BOTH)` passes them, when the function has no variadic
+/// parameter: the surplus ones go above the window (see [`place_arguments`]).
 pub(super) fn callback_arguments_fit_direct(
     env: &DirectLoopEnv<'_>,
     function: FunctionIndex,
@@ -49,33 +53,39 @@ pub(super) fn callback_arguments_fit_direct(
     use crate::function_facts::FunctionShape;
     let facts = env.code.facts(function);
     let count = arguments.len();
+    let parameters = usize::from(facts.parameters);
     facts.shape == FunctionShape::Plain
         && usize::from(facts.required) <= count
-        && usize::from(facts.parameters) >= count
+        && (parameters >= count
+            || env.code.function(function).argument_layout == phera_bytecode::ArgumentLayout::Fixed)
         && env.stack.depth() < env.frame_limit
-        && arguments.iter().enumerate().all(|(index, argument)| {
-            facts.takes_value(index)
-                && (!facts.is_typed(index)
-                    || facts
-                        .parameter_masks
-                        .get(index)
-                        .is_some_and(|mask| mask.intersects(crate::types::own_type(argument)))
-                    || env
-                        .code
-                        .function(function)
-                        .parameters
-                        .get(index)
-                        .and_then(|param| param.ty)
-                        .is_some_and(|declared| {
-                            crate::class_types::fast_class_type_matches(
-                                env.code,
-                                env.classes,
-                                function,
-                                declared,
-                                argument,
-                            )
-                        }))
-        })
+        && arguments
+            .iter()
+            .take(parameters)
+            .enumerate()
+            .all(|(index, argument)| {
+                facts.takes_value(index)
+                    && (!facts.is_typed(index)
+                        || facts
+                            .parameter_masks
+                            .get(index)
+                            .is_some_and(|mask| mask.intersects(crate::types::own_type(argument)))
+                        || env
+                            .code
+                            .function(function)
+                            .parameters
+                            .get(index)
+                            .and_then(|param| param.ty)
+                            .is_some_and(|declared| {
+                                crate::class_types::fast_class_type_matches(
+                                    env.code,
+                                    env.classes,
+                                    function,
+                                    declared,
+                                    argument,
+                                )
+                            }))
+            })
 }
 
 /// Direct frame entry for a PHP function or method callback (e.g.
@@ -92,13 +102,10 @@ pub(super) fn enter_php_callback_direct(
     let count = arguments.len();
     let start = env.registers.len();
     let base = start + target.kind.prefix();
-    let window = (facts.registers.max(facts.parameters) as usize).max(1);
-    env.registers.grow_to(base + window);
+    let window = crate::calls::pending::php_window(env.code, target.function);
+    let surplus = place_arguments(env, target.function, (base, window), arguments);
     if let Some(receiver) = target.receiver {
         env.registers.put(start, Value::Object(receiver));
-    }
-    for (offset, argument) in arguments.iter_mut().enumerate() {
-        env.registers.put(base + offset, std::mem::take(argument));
     }
     let mut frame = Frame::of_kind(target.function, target.kind, base, None);
     if usize::from(facts.parameters) > count {
@@ -112,7 +119,48 @@ pub(super) fn enter_php_callback_direct(
         env.stack.current_extras_mut().called = Some(called);
         frame.mark_extras();
     }
+    record_surplus(env, &mut frame, surplus);
     Some(frame)
+}
+
+/// Writes the arguments of a direct entry into the window at `base`: one
+/// register per parameter, and the surplus ones after the window's
+/// `window` registers, where `ArgumentSlots` puts them for a prepared
+/// call. Answers the facts the frame must keep when there are surplus
+/// arguments, as `Vm::save_window_arguments` makes them (a function with
+/// a fixed layout saves no copy).
+fn place_arguments(
+    env: &mut DirectLoopEnv<'_>,
+    function: FunctionIndex,
+    (base, window): (usize, usize),
+    arguments: &mut [Value],
+) -> Option<ArgumentFacts> {
+    let count = arguments.len();
+    let parameters = usize::from(env.code.facts(function).parameters);
+    let extra = count.saturating_sub(parameters);
+    env.registers.grow_to(base + window + extra);
+    for (index, argument) in arguments.iter_mut().enumerate() {
+        let slot = match index < parameters {
+            true => base + index,
+            false => base + window + index - parameters,
+        };
+        env.registers.put(slot, std::mem::take(argument));
+    }
+    (extra > 0).then_some(ArgumentFacts {
+        supplied: Some(count),
+        count: Some(count),
+        extra,
+        saved: None,
+    })
+}
+
+/// Keeps the argument facts of a frame entered with surplus arguments, for
+/// `func_get_args()` and traces.
+fn record_surplus(env: &mut DirectLoopEnv<'_>, frame: &mut Frame, surplus: Option<ArgumentFacts>) {
+    if let Some(arguments) = surplus {
+        env.stack.current_extras_mut().arguments = arguments;
+        frame.mark_extras();
+    }
 }
 
 /// Direct single-borrow frame entry for a lexical PHP closure callback,
@@ -138,7 +186,7 @@ pub(super) fn enter_closure_callback_direct(
     let start = env.registers.len();
     let base = start + CallKind::Closure.prefix();
     let window = crate::calls::pending::php_window(env.code, function);
-    env.registers.grow_to(base + window);
+    let surplus = place_arguments(env, function, (base, window), arguments);
     env.registers.put(start, Value::Object(closure.clone()));
     if let Some(receiver) = state
         .context
@@ -146,9 +194,6 @@ pub(super) fn enter_closure_callback_direct(
         .and_then(|context| context.receiver.clone())
     {
         env.registers.put(start + 1, Value::Object(receiver));
-    }
-    for (offset, argument) in arguments.iter_mut().enumerate() {
-        env.registers.put(base + offset, std::mem::take(argument));
     }
     let captures = base + env.code.function(function).parameters.len();
     for (index, value) in state.captures.iter().enumerate() {
@@ -162,6 +207,7 @@ pub(super) fn enter_closure_callback_direct(
     }
     frame.mark_native_loop();
     env.stack.push(frame);
+    record_surplus(env, &mut frame, surplus);
     Some(frame)
 }
 

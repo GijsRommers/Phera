@@ -4,6 +4,9 @@
 //! - `return` from inside `foreach` over arrays
 //! - string-key array reads and string comparisons in the loop
 //! - callees that leave the fast tier on every call
+//! - `(bool)`, `(int)` and `(string)` casts of every kind of plain value
+//! - returns of frames called with more arguments than they declare
+//! - concatenation of strings and integers
 
 use phera_runtime::Runtime;
 use tempfile::tempdir;
@@ -437,6 +440,339 @@ echo $t, "\n";
         out,
         r###"7596734
 6000
+"###
+    );
+}
+
+/// Functions, methods and closures called with more arguments than they
+/// declare (`array_filter` with `ARRAY_FILTER_USE_BOTH`, `array_map` over
+/// two arrays, `array_reduce`, direct calls), entered from a native loop and
+/// returning to it or to PHP code, with `func_get_args()` and traces that
+/// show the surplus arguments, before and while objects with destructors
+/// are alive.
+#[test]
+fn surplus_argument_returns_match_php() {
+    let out = run(r###"<?php
+// Closures and functions called with more arguments than they declare,
+// returning to a native loop and to PHP code, with and without objects
+// that have destructors alive (which changes how a return releases).
+function one($a) { return $a * 2; }
+function counted($a) { return func_num_args() . ':' . implode(',', func_get_args()); }
+function looped($a) { $s = 0; foreach ([1, 2, 3] as $v) { if ($v === 2) { return $s + $a; } $s += $v; } return -1; }
+$items = ['a' => 1, 'b' => 2, 'c' => 3, 'd' => 4];
+for ($round = 0; $round < 3; $round++) {
+    echo json_encode(array_filter($items, fn ($v) => $v % 2 === 0, ARRAY_FILTER_USE_BOTH)), "\n";
+    echo json_encode(array_filter($items, function ($v) { return $v > 1; }, ARRAY_FILTER_USE_BOTH)), "\n";
+    echo json_encode(array_map(fn ($x) => $x + 1, [1, 2, 3], [4, 5, 6])), "\n";
+    echo json_encode(array_map('counted', [1, 2], [3, 4])), "\n";
+    echo json_encode(array_filter($items, function ($v) { return func_num_args() === 2 && $v < 3; }, ARRAY_FILTER_USE_BOTH)), "\n";
+    echo one(5, 6, 7), ' ', counted(1, 2, 3), ' ', looped(10, 20), "\n";
+    $f = function ($x) use ($round) { foreach ([$x, $round] as $v) { if ($v > 100) { return 'big'; } } return $x + $round; };
+    echo $f(1, 2), ' ', $f(200, 'extra'), ' ', implode(',', array_map($f, [1, 2], ['k', 'l'])), "\n";
+    $list = [3, 1, 2]; usort($list, fn ($a) => $a <=> 0); echo implode(",", $list), "\n";
+}
+class Keeper {
+    public function keep($v) { return func_num_args() === 2 && $v !== 2; }
+    public static function args($v) { return implode('/', func_get_args()); }
+}
+function traced($v) {
+    if ($v === 3) { echo (new Exception('t'))->getTraceAsString(), "\n"; }
+    return $v > 1;
+}
+for ($round = 0; $round < 2; $round++) {
+    echo json_encode(array_filter($items, [new Keeper, 'keep'], ARRAY_FILTER_USE_BOTH)), "\n";
+    echo json_encode(array_map([Keeper::class, 'args'], [1, 2], ['x', 'y'])), "\n";
+    echo json_encode(array_map('Keeper::args', [1, 2], ['x', 'y'])), "\n";
+    echo json_encode(array_filter($items, function ($v) { return implode(',', func_get_args()) !== '2,b'; }, ARRAY_FILTER_USE_BOTH)), "\n";
+    echo json_encode(array_map(fn () => func_num_args(), [1, 2], [3, 4])), "\n";
+    echo json_encode(array_map(function () { return func_get_args(); }, [1, 2], [3, 4])), "\n";
+    echo json_encode(array_filter(['a' => 1, 'b' => 3], 'traced', ARRAY_FILTER_USE_BOTH)), "\n";
+    echo json_encode(array_filter(['a' => 1, 'b' => 3], function ($v) { if ($v === 3) { echo (new Exception('c'))->getTraceAsString(), "\n"; } return true; }, ARRAY_FILTER_USE_BOTH)), "\n";
+    echo array_reduce([1, 2, 3], fn ($carry) => $carry + 1, 0), "\n";
+}
+class Noisy {
+    public function __construct(public string $name) {}
+    public function __destruct() { echo "destruct {$this->name}\n"; }
+}
+function keepFirst($a) { echo "in keepFirst {$a->name}\n"; return $a->name; }
+$kept = new Noisy('kept'); echo keepFirst($kept, new Noisy('surplus')), "\n"; unset($kept);
+$objects = [new Noisy('x'), new Noisy('y')];
+echo json_encode(array_map(fn ($o) => $o->name, $objects, [new Noisy('m'), new Noisy('n')])), "\n";
+echo json_encode(array_filter(['p' => 1, 'q' => 2], fn ($v) => $v === 2, ARRAY_FILTER_USE_BOTH)), "\n";
+unset($objects);
+echo "end\n";
+"###);
+    assert_eq!(
+        out,
+        r###"{"b":2,"d":4}
+{"b":2,"c":3,"d":4}
+[2,3,4]
+["2:1,3","2:2,4"]
+{"a":1,"b":2}
+10 3:1,2,3 11
+1 big 1,2
+1,2,3
+{"b":2,"d":4}
+{"b":2,"c":3,"d":4}
+[2,3,4]
+["2:1,3","2:2,4"]
+{"a":1,"b":2}
+10 3:1,2,3 11
+2 big 2,3
+1,2,3
+{"b":2,"d":4}
+{"b":2,"c":3,"d":4}
+[2,3,4]
+["2:1,3","2:2,4"]
+{"a":1,"b":2}
+10 3:1,2,3 11
+3 big 3,4
+1,2,3
+{"a":1,"c":3,"d":4}
+["1\/x","2\/y"]
+["1\/x","2\/y"]
+{"a":1,"c":3,"d":4}
+[2,2]
+[[1,3],[2,4]]
+#0 [internal function]: traced(3, 'b')
+#1 %TEST%(35): array_filter(Array, 'traced', 1)
+#2 {main}
+{"b":3}
+#0 [internal function]: {closure:%TEST%:36}(3, 'b')
+#1 %TEST%(36): array_filter(Array, Object(Closure), 1)
+#2 {main}
+{"a":1,"b":3}
+3
+{"a":1,"c":3,"d":4}
+["1\/x","2\/y"]
+["1\/x","2\/y"]
+{"a":1,"c":3,"d":4}
+[2,2]
+[[1,3],[2,4]]
+#0 [internal function]: traced(3, 'b')
+#1 %TEST%(35): array_filter(Array, 'traced', 1)
+#2 {main}
+{"b":3}
+#0 [internal function]: {closure:%TEST%:36}(3, 'b')
+#1 %TEST%(36): array_filter(Array, Object(Closure), 1)
+#2 {main}
+{"a":1,"b":3}
+3
+in keepFirst kept
+destruct surplus
+kept
+destruct kept
+destruct m
+destruct n
+["x","y"]
+{"q":2}
+destruct x
+destruct y
+end
+"###
+    );
+}
+
+/// `.` and `.=` on strings, integers (`PHP_INT_MIN` included) and the
+/// operands that convert in the general handler (floats, booleans, null).
+#[test]
+fn concatenation_matches_php() {
+    let out = run(r###"<?php
+$values = [0, -1, 7, PHP_INT_MAX, PHP_INT_MIN, '', 'ab', '0', '-5', 1.5, true, null, 'x y'];
+$out = [];
+for ($round = 0; $round < 3; $round++) {
+    foreach ($values as $a) {
+        foreach ($values as $b) {
+            $s = $a . $b;
+            $t = $a;
+            $t .= $b;
+            $out[] = var_export($s, true) . '|' . var_export($t, true);
+        }
+    }
+}
+echo md5(implode("\n", $out)), "\n";
+echo 1 . 2, ' ', -3 . 'x', ' ', 'y' . PHP_INT_MIN, ' ', '' . 5, ' ', 5 . '', "\n";
+$i = 10; $s = 'n=' . $i . ',' . ($i * 2) . ';';
+var_dump($s, 'a' . 'b' === 'ab', ('1' . '0') == '10', ('1' . 'e1') == '10');
+"###);
+    assert_eq!(
+        out,
+        r###"cd2082d20815d8ce7d78fde65d0b4fdc
+12 -3x y-9223372036854775808 5 5
+string(8) "n=10,20;"
+bool(true)
+bool(true)
+bool(true)
+"###
+    );
+}
+
+/// `(bool)`, `(int)` and `(string)` of null, booleans, integers, floats
+/// (NaN and infinities warn), numeric and other strings, and arrays.
+#[test]
+fn casts_match_php() {
+    let out = run(r###"<?php
+$values = [null, true, false, 0, 1, -7, 0.0, -0.0, 1.5, NAN, INF, -INF, 1e30, '', '0', '00', '0.0', ' 1', '1 ', '12abc', 'abc', '9223372036854775808', '-9223372036854775809', '1e3', '0x1A', "\n", [], [0], ['a' => 1]];
+function casts(array $values): void {
+for ($round = 0; $round < 3; $round++) {
+    $out = [];
+    foreach ($values as $i => $v) {
+        $b = (bool) $v;
+        $n = (int) $v;
+        $s = is_array($v) ? 'array' : (string) $v;
+        $out[] = $i . ':' . var_export($b, true) . ',' . var_export($n, true) . ',' . var_export($s, true);
+    }
+    echo implode("\n", $out), "\n";
+}
+}
+casts($values);
+function flags(array $o) { return [(bool) ($o['x'] ?? false), (int) ($o['n'] ?? '5'), (string) ($o['b'] ?? true)]; }
+var_dump(flags([]), flags(['x' => 'yes', 'n' => '42abc', 'b' => null]));
+"###);
+    assert_eq!(
+        out,
+        r###"
+Warning: unexpected NAN value was coerced to bool in %TEST% on line 7
+
+Warning: The float NAN is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: unexpected NAN value was coerced to string in %TEST% on line 9
+
+Warning: The float INF is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: The float -INF is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: The float 1.0E+30 is not representable as an int, cast occurred in %TEST% on line 8
+0:false,0,''
+1:true,1,'1'
+2:false,0,''
+3:false,0,'0'
+4:true,1,'1'
+5:true,-7,'-7'
+6:false,0,'0'
+7:false,0,'-0'
+8:true,1,'1.5'
+9:true,0,'NAN'
+10:true,0,'INF'
+11:true,0,'-INF'
+12:true,5076964154930102272,'1.0E+30'
+13:false,0,''
+14:false,0,'0'
+15:true,0,'00'
+16:true,0,'0.0'
+17:true,1,' 1'
+18:true,1,'1 '
+19:true,12,'12abc'
+20:true,0,'abc'
+21:true,9223372036854775807,'9223372036854775808'
+22:true,-9223372036854775807-1,'-9223372036854775809'
+23:true,1000,'1e3'
+24:true,0,'0x1A'
+25:true,0,'
+'
+26:false,0,'array'
+27:true,1,'array'
+28:true,1,'array'
+
+Warning: unexpected NAN value was coerced to bool in %TEST% on line 7
+
+Warning: The float NAN is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: unexpected NAN value was coerced to string in %TEST% on line 9
+
+Warning: The float INF is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: The float -INF is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: The float 1.0E+30 is not representable as an int, cast occurred in %TEST% on line 8
+0:false,0,''
+1:true,1,'1'
+2:false,0,''
+3:false,0,'0'
+4:true,1,'1'
+5:true,-7,'-7'
+6:false,0,'0'
+7:false,0,'-0'
+8:true,1,'1.5'
+9:true,0,'NAN'
+10:true,0,'INF'
+11:true,0,'-INF'
+12:true,5076964154930102272,'1.0E+30'
+13:false,0,''
+14:false,0,'0'
+15:true,0,'00'
+16:true,0,'0.0'
+17:true,1,' 1'
+18:true,1,'1 '
+19:true,12,'12abc'
+20:true,0,'abc'
+21:true,9223372036854775807,'9223372036854775808'
+22:true,-9223372036854775807-1,'-9223372036854775809'
+23:true,1000,'1e3'
+24:true,0,'0x1A'
+25:true,0,'
+'
+26:false,0,'array'
+27:true,1,'array'
+28:true,1,'array'
+
+Warning: unexpected NAN value was coerced to bool in %TEST% on line 7
+
+Warning: The float NAN is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: unexpected NAN value was coerced to string in %TEST% on line 9
+
+Warning: The float INF is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: The float -INF is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: The float 1.0E+30 is not representable as an int, cast occurred in %TEST% on line 8
+0:false,0,''
+1:true,1,'1'
+2:false,0,''
+3:false,0,'0'
+4:true,1,'1'
+5:true,-7,'-7'
+6:false,0,'0'
+7:false,0,'-0'
+8:true,1,'1.5'
+9:true,0,'NAN'
+10:true,0,'INF'
+11:true,0,'-INF'
+12:true,5076964154930102272,'1.0E+30'
+13:false,0,''
+14:false,0,'0'
+15:true,0,'00'
+16:true,0,'0.0'
+17:true,1,' 1'
+18:true,1,'1 '
+19:true,12,'12abc'
+20:true,0,'abc'
+21:true,9223372036854775807,'9223372036854775808'
+22:true,-9223372036854775807-1,'-9223372036854775809'
+23:true,1000,'1e3'
+24:true,0,'0x1A'
+25:true,0,'
+'
+26:false,0,'array'
+27:true,1,'array'
+28:true,1,'array'
+array(3) {
+  [0]=>
+  bool(false)
+  [1]=>
+  int(5)
+  [2]=>
+  string(1) "1"
+}
+array(3) {
+  [0]=>
+  bool(true)
+  [1]=>
+  int(42)
+  [2]=>
+  string(1) "1"
+}
 "###
     );
 }

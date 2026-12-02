@@ -49,23 +49,7 @@ impl Machine<'_> {
                 Step::Slow => self.value_step::<GUARDED>(&instruction, position),
                 done => done,
             },
-            Instruction::Binary { .. }
-            | Instruction::BinaryInt { .. }
-            | Instruction::BinaryBranch { .. }
-            | Instruction::BinaryBranchIf { .. }
-            | Instruction::BinaryIntBranch { .. }
-            | Instruction::BinaryIntBranchIf { .. }
-            | Instruction::AssignOp { .. }
-            | Instruction::AssignOpTake { .. }
-            | Instruction::Unary { .. }
-            | Instruction::Cast { .. }
-            | Instruction::JumpIfNull { .. }
-            | Instruction::JumpIfNotNull { .. }
-            | Instruction::NewArray { .. }
-            | Instruction::ArraySet { .. }
-            | Instruction::ArrayPush { .. }
-            | Instruction::ArrayKeyExists { .. }
-            | Instruction::FetchIndex { .. } => self.value_step::<GUARDED>(&instruction, position),
+            Instruction::FetchIndex { .. } => self.value_step::<GUARDED>(&instruction, position),
             Instruction::InLiteralArray {
                 dst,
                 needle,
@@ -349,8 +333,10 @@ impl Machine<'_> {
     }
 
     /// A simple instruction on values other than integers, on the running
-    /// frame's registers.
-    fn value_step<const GUARDED: bool>(
+    /// frame's registers. `Machine::step` calls it directly for the value
+    /// operators, so that they pass one dispatch, not three.
+    #[inline(never)]
+    pub(super) fn value_step<const GUARDED: bool>(
         &mut self,
         instruction: &Instruction,
         position: Position,

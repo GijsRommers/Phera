@@ -286,7 +286,7 @@ impl Machine<'_> {
             return if frame.discards_result() {
                 self.leave_discarded(frame, source)
             } else if frame.returns_to_native_loop() {
-                self.leave_to_native_loop(frame, source)
+                self.leave_to_native_loop::<GUARDED>(frame, source)
             } else if !GUARDED && self.stack.depth() == self.stop + 1 {
                 self.leave_to_native(frame, source)
             } else {
@@ -514,14 +514,21 @@ impl Machine<'_> {
     /// (`calls::native_loops`). The cases `leave_to_native` leaves to the
     /// VM stay with it here too.
     #[inline(never)]
-    fn leave_to_native_loop(&mut self, frame: Frame, source: Option<Reg>) -> Step {
+    fn leave_to_native_loop<const GUARDED: bool>(
+        &mut self,
+        frame: Frame,
+        source: Option<Reg>,
+    ) -> Step {
         let facts = self.code.facts(frame.function);
         let depth = self.stack.depth();
         let function = self.code.function(frame.function);
         if facts.local.is_none()
             || function.is_generator
             || function.returns_reference
-            || (frame.has_extras() && !self.stack.extras(depth - 1).plain_return_can_release())
+            || (frame.has_extras() && {
+                let extras = self.stack.extras(depth - 1);
+                extras.holds_magic_entry() || !extras.loop_return_can_release(!GUARDED)
+            })
             || self.stack.has_calls_from(frame.start())
         {
             return Step::Slow;
