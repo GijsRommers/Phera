@@ -11,14 +11,25 @@ pub struct ScannerError {
     pub line: usize,
 }
 
+/// Open delimiters by byte offset; line numbers are worked out only for
+/// an error, so a file without one never builds a line table.
 #[derive(Default)]
 pub(super) struct Nesting {
     open: Vec<(char, usize)>,
-    error: Option<ScannerError>,
+    error: Option<Mismatch>,
+}
+
+/// The first mismatched delimiter, with offsets in place of lines.
+struct Mismatch {
+    /// The open delimiter that was not closed, and where it opened.
+    unclosed: Option<(char, usize)>,
+    /// The closing delimiter met instead, if any (none at the end).
+    closing: Option<char>,
+    span: Span,
 }
 
 impl Nesting {
-    pub(super) fn inspect(&mut self, mode: Mode, token: &Token, lines: &LineTable) {
+    pub(super) fn inspect(&mut self, mode: Mode, token: &Token) {
         use TokenKind::*;
 
         if self.error.is_some() || matches!(mode, Mode::VarOffset | Mode::Halted) {
@@ -30,7 +41,7 @@ impl Nesting {
             LeftBrace | CurlyOpen | DollarCurlyOpen => Some('{'),
             _ => None,
         } {
-            self.open.push((delimiter, lines.line(token.span.start)));
+            self.open.push((delimiter, token.span.start));
             return;
         }
 
@@ -41,8 +52,7 @@ impl Nesting {
             Eof if !self.open.is_empty() => None,
             _ => return,
         };
-        let line = lines.line(token.span.start);
-        let message = match self.open.pop() {
+        let unclosed = match self.open.pop() {
             Some((open, _))
                 if matches!(
                     (open, closing),
@@ -51,8 +61,33 @@ impl Nesting {
             {
                 return;
             }
-            Some((delimiter, opened)) => {
+            Some(unclosed) => Some(unclosed),
+            None if closing.is_some() => None,
+            None => return,
+        };
+        self.error = Some(Mismatch {
+            unclosed,
+            closing,
+            span: token.span,
+        });
+    }
+
+    pub(super) fn has_error(&self) -> bool {
+        self.error.is_some()
+    }
+
+    /// The error, with its lines from `lines`.
+    pub(super) fn into_error(self, lines: &LineTable) -> Option<ScannerError> {
+        let Mismatch {
+            unclosed,
+            closing,
+            span,
+        } = self.error?;
+        let line = lines.line(span.start);
+        let message = match (unclosed, closing) {
+            (Some((delimiter, opened)), closing) => {
                 let mut message = format!("Unclosed '{delimiter}'");
+                let opened = lines.line(opened);
                 if opened != line {
                     message.push_str(&format!(" on line {opened}"));
                 }
@@ -61,17 +96,13 @@ impl Nesting {
                 }
                 message
             }
-            None if let Some(closing) = closing => format!("Unmatched '{closing}'"),
-            None => return,
+            (None, Some(closing)) => format!("Unmatched '{closing}'"),
+            (None, None) => return None,
         };
-        self.error = Some(ScannerError {
+        Some(ScannerError {
             message,
-            span: token.span,
+            span,
             line,
-        });
-    }
-
-    pub(super) fn into_error(self) -> Option<ScannerError> {
-        self.error
+        })
     }
 }

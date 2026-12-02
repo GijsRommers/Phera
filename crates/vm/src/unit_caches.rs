@@ -10,6 +10,8 @@ use std::{
 use phera_bytecode::{CompiledUnit, Constant};
 use phera_value::{PhpArray, Value};
 
+use crate::function_facts::{FunctionFacts, FunctionLeaf};
+
 /// Materialized immutable literals share PHP COW values across frame activations.
 /// Keyed by constant/symbol index in a retained unit; populated at first unit use.
 /// Bytecode literals never mutate, and VM-local ownership prevents cross-request reuse.
@@ -380,6 +382,83 @@ pub(crate) enum SiteOutcome {
     Native,
     /// The VM prepares it (`__call`, an error, a closure, a generator).
     Vm,
+    /// A plain PHP 0-arg method that returns a literal (`return true;`,
+    /// `return 'id';`, `return null;`) its declared return type accepts as
+    /// it is: the site stores the literal with no frame at all.
+    LeafLiteral {
+        function: crate::code_table::FunctionIndex,
+        literal: LeafLiteral,
+    },
+}
+
+/// The literal a [`SiteOutcome::LeafLiteral`] method returns: `null`,
+/// `false`, `true` (the three highest numbers) or a constant of the
+/// method's own file (`UnitCache::constants`).
+///
+/// One plain number with no spare values, not an enum: an enum's tag byte
+/// would give `SiteOutcome` a niche to keep its own discriminant in, and
+/// every `match` on a site record in `call_method` would then decode it
+/// (ten more instructions per entered method call, measured).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LeafLiteral(u32);
+
+impl LeafLiteral {
+    const NULL: u32 = u32::MAX;
+    const FALSE: u32 = u32::MAX - 1;
+    const TRUE: u32 = u32::MAX - 2;
+
+    /// The literal a 0-parameter plain method returns, when its declared
+    /// return type (if any) accepts that literal as it is, so a call can
+    /// store it without entering the method: no coercion, no `TypeError`.
+    /// `constants` are the method's own file's constants.
+    ///
+    /// A body that is only `ReturnNull` may be one that ends without a
+    /// `return`, which a declared type other than `void` rejects ("none
+    /// returned"), so that one is a leaf only for an untyped or `void`
+    /// method.
+    #[inline(never)]
+    pub(crate) fn of(facts: &FunctionFacts, constants: &[Value]) -> Option<LeafLiteral> {
+        use phera_bytecode::TypeMask;
+        if facts.shape != phera_bytecode::FunctionShape::Plain || facts.parameters != 0 {
+            return None;
+        }
+        let literal = match facts.leaf {
+            FunctionLeaf::ReturnNull => {
+                return facts
+                    .return_mask
+                    .is_none_or(|mask| mask.intersects(TypeMask::VOID))
+                    .then_some(LeafLiteral(Self::NULL));
+            }
+            FunctionLeaf::ReturnExplicitNull => LeafLiteral(Self::NULL),
+            FunctionLeaf::ReturnBool(false) => LeafLiteral(Self::FALSE),
+            FunctionLeaf::ReturnBool(true) => LeafLiteral(Self::TRUE),
+            FunctionLeaf::ReturnConst(constant) if constant.0 < Self::TRUE => {
+                LeafLiteral(constant.0)
+            }
+            _ => return None,
+        };
+        let value = literal.value(constants)?;
+        // The return type takes the value as it is (`Return` would not
+        // convert it); `void` takes no literal but `null`.
+        facts
+            .return_mask
+            .is_none_or(|mask| {
+                mask.intersects(crate::types::own_type(&value))
+                    || (mask.intersects(TypeMask::VOID) && value.is_null())
+            })
+            .then_some(literal)
+    }
+
+    /// The value, with `constants` the method's own file's constants.
+    #[inline]
+    pub(crate) fn value(self, constants: &[Value]) -> Option<Value> {
+        match self.0 {
+            Self::NULL => Some(Value::Null),
+            Self::FALSE => Some(Value::Bool(false)),
+            Self::TRUE => Some(Value::Bool(true)),
+            constant => constants.get(constant as usize).cloned(),
+        }
+    }
 }
 
 // A record is copied out of its cell at every call of a method site: the

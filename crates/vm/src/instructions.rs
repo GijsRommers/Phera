@@ -593,9 +593,11 @@ impl Vm {
     ) -> Option<Value> {
         let key = self.code.unit_symbol_key(function, class);
         let linked = self.classes.by_key(key)?;
-        let constant = linked
-            .constants
-            .get(&self.code.unit(function).names[name.index()])?;
+        // The flat table, by the name's key: no hashing of the name.
+        let constant = &linked
+            .constant_table()
+            .get(self.code.unit_prop_key(function, name))?
+            .constant;
         if constant.deprecated.is_some() || !self.can_read_class_constant(constant) {
             return None;
         }

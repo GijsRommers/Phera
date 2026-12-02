@@ -344,6 +344,32 @@ async fn each_fork_destroys_its_own_copies_and_the_snapshot_keeps_its_objects() 
     assert_eq!(answers, ["request\nclosed\n", "request\nclosed\n"]);
 }
 
+/// Settings natives read from fixed state slots (mbstring, PCRE, date,
+/// JSON) start each fork as the boot left them, whatever another fork did.
+#[tokio::test(flavor = "current_thread")]
+async fn slotted_extension_state_is_each_forks_own() {
+    let answers = boot_and_answer(
+        "slotted-state",
+        include_str!("snapshots/slotted_state.php"),
+        &[
+            "/index.php?probe=1",
+            "/index.php?probe=1&mutate=1",
+            "/index.php?probe=1",
+        ],
+    )
+    .await
+    .expect("snapshot");
+    let boot = "ISO-8859-1 10 Asia/Tokyo 0 0\n";
+    assert_eq!(
+        answers,
+        [
+            boot.to_string(),
+            format!("{boot}UTF-8 1000000 Europe/Amsterdam 4 0 1\n"),
+            boot.to_string(),
+        ]
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_fork_keeps_independent_images_and_fileinfo_flags() {
     let answers = boot_and_answer(

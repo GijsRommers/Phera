@@ -28,6 +28,7 @@ pub(crate) enum Error {
     Utf16 = 10,
     NonBackedEnum = 11,
 }
+phera_extension_api::state_slot!(Error);
 
 impl Error {
     /// The text of `json_last_error_msg()` and of a `JsonException`.
@@ -69,19 +70,21 @@ pub(crate) fn finish(
             ));
         }
     } else {
-        *context.state().get_or_default::<Error>() = error;
+        *context.state().slot_or_default::<Error>() = error;
     }
     Ok(value)
 }
 
 /// `json_last_error()`. Reading the error does not clear it.
 pub(crate) fn last(context: &mut dyn Context, _: &[Value]) -> NativeResult {
-    Ok(Value::Int(*context.state().get_or_default::<Error>() as i64))
+    Ok(Value::Int(
+        *context.state().slot_or_default::<Error>() as i64
+    ))
 }
 
 /// `json_last_error_msg()`.
 pub(crate) fn message(context: &mut dyn Context, _: &[Value]) -> NativeResult {
     Ok(Value::from(
-        context.state().get_or_default::<Error>().message(),
+        context.state().slot_or_default::<Error>().message(),
     ))
 }

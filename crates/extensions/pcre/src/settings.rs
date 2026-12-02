@@ -14,6 +14,7 @@ pub(crate) struct Settings {
     pub(super) recursion: u32,
     pub(super) jit: bool,
 }
+phera_extension_api::state_slot!(Settings);
 
 impl Default for Settings {
     fn default() -> Self {
@@ -28,17 +29,17 @@ impl Default for Settings {
 pub(super) fn register(registry: &mut Registry) {
     registry.fork_state::<Settings>(copy_state::<Settings>);
     registry.ini_update("pcre.backtrack_limit", |context, _, value, _| {
-        context.state().get_or_default::<Settings>().backtrack =
+        context.state().slot_or_default::<Settings>().backtrack =
             value.map_or(BACKTRACK_LIMIT, |value| integer(value) as u32);
         Ok(true)
     });
     registry.ini_update("pcre.recursion_limit", |context, _, value, _| {
-        context.state().get_or_default::<Settings>().recursion =
+        context.state().slot_or_default::<Settings>().recursion =
             value.map_or(RECURSION_LIMIT, |value| integer(value) as u32);
         Ok(true)
     });
     registry.ini_update("pcre.jit", |context, _, value, _| {
-        context.state().get_or_default::<Settings>().jit = value.is_none_or(boolean);
+        context.state().slot_or_default::<Settings>().jit = value.is_none_or(boolean);
         Ok(true)
     });
 }
@@ -46,7 +47,7 @@ pub(super) fn register(registry: &mut Registry) {
 pub(super) fn read(context: &mut dyn Context) -> Settings {
     context
         .state()
-        .get::<Settings>()
+        .slot::<Settings>()
         .copied()
         .unwrap_or_default()
 }

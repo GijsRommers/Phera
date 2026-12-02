@@ -19,6 +19,7 @@ pub struct Zone {
     modern: Option<TimeZoneRef<'static>>,
     quirk: Quirk,
 }
+phera_extension_api::state_slot!(Zone);
 
 /// The few identifiers whose PHP behaviour differs from a plain rule
 /// lookup, recognised once when the zone is made instead of by comparing
@@ -275,7 +276,7 @@ impl Offset {
 }
 
 pub fn current(context: &mut dyn Context) -> Zone {
-    if let Some(explicit) = context.state().get::<Zone>() {
+    if let Some(explicit) = context.state().slot::<Zone>() {
         return explicit.clone();
     }
     context
@@ -291,7 +292,7 @@ pub fn get(context: &mut dyn Context, _: &[Value]) -> NativeResult {
 pub fn set(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let bytes = args::bytes(arguments, 0);
     if let Some(zone) = Zone::named(bytes) {
-        *context.state().get_or_default::<Zone>() = zone;
+        *context.state().slot_or_default::<Zone>() = zone;
         Ok(Value::Bool(true))
     } else {
         let name =

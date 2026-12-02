@@ -67,7 +67,7 @@ fn mb_convert_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
         "to_encoding",
     )?;
     let from = if args::value(a, 2).is_null() {
-        vec![ctx.state().get_or_default::<Settings>().internal]
+        vec![ctx.state().slot_or_default::<Settings>().internal]
     } else {
         encoding_list(
             ctx,
@@ -256,13 +256,13 @@ const MB_DETECT_ORDER: &[Param] = &[Param::new("encoding", ParamType::ArrayOrStr
 /// candidates `mb_detect_encoding` and `"auto"` mean.
 fn mb_detect_order(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     if args::value(a, 0).is_null() {
-        let order = &ctx.state().get_or_default::<Settings>().detect;
+        let order = &ctx.state().slot_or_default::<Settings>().detect;
         return Ok(crate::names::list(
             order.iter().map(|encoding| Value::from(encoding.name())),
         ));
     }
     let order = encoding_list(ctx, args::value(a, 0), "mb_detect_order", 1, "encoding")?;
-    ctx.state().get_or_default::<Settings>().detect = order;
+    ctx.state().slot_or_default::<Settings>().detect = order;
     Ok(Value::Bool(true))
 }
 
@@ -326,7 +326,7 @@ fn encoding_list(
     number: usize,
     parameter: &str,
 ) -> Result<Vec<Encoding>, NativeError> {
-    let detect_order = ctx.state().get_or_default::<Settings>().detect.clone();
+    let detect_order = ctx.state().slot_or_default::<Settings>().detect.clone();
     let names: Vec<String> = match value {
         Value::Null => return Ok(detect_order),
         Value::Array(array) => array

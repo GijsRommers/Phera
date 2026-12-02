@@ -13,15 +13,16 @@ use crate::{
 
 #[derive(Default)]
 pub(crate) struct LastErrors(Option<Value>);
+phera_extension_api::state_slot!(LastErrors);
 
 pub fn remember(context: &mut dyn Context, parsed: &Parsed) {
     let errors = (!parsed.errors.is_empty() || !parsed.warnings.is_empty())
         .then(|| Value::from(parsed.diagnostics()));
-    context.state().get_or_default::<LastErrors>().0 = errors;
+    context.state().slot_or_default::<LastErrors>().0 = errors;
 }
 
 pub fn last_errors(context: &mut dyn Context, _: This<'_>, _: &[Value]) -> NativeResult {
-    let stored = &context.state().get_or_default::<LastErrors>().0;
+    let stored = &context.state().slot_or_default::<LastErrors>().0;
     Ok(stored.clone().unwrap_or(Value::Bool(false)))
 }
 

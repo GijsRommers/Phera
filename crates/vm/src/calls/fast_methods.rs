@@ -35,7 +35,7 @@ use crate::classes::{Class, ClassIndex, ClassTable, MethodBody};
 use crate::code_table::{FunctionIndex, FunctionShape, NameKey};
 use crate::function_facts::FunctionLeaf;
 use crate::unit_caches::{
-    PropSite, SiteOutcome, SiteRecord, StaticCallCache, StaticCallMode, StaticSite,
+    LeafLiteral, PropSite, SiteOutcome, SiteRecord, StaticCallCache, StaticCallMode, StaticSite,
 };
 
 impl Machine<'_> {
@@ -513,9 +513,45 @@ impl Machine<'_> {
             }
         }
         self.work = *work;
-        let step = self.call_method_slow(position, site_id, destination);
+        let step = self.call_method_slow::<GUARDED>(position, site_id, destination);
         *work = self.work;
         step
+    }
+
+    /// A [`SiteOutcome::LeafLiteral`] site: the method's literal goes where
+    /// the call's result goes, with no frame, when the call passes no
+    /// arguments; otherwise the method is entered as usual.
+    fn call_leaf_literal<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (site_arguments, site): (&[phera_bytecode::SiteArgument], &MethodSite),
+        (receiver, destination): (usize, Reg),
+        (function, literal): (FunctionIndex, LeafLiteral),
+    ) -> Step {
+        if !GUARDED
+            && site.arguments == 0
+            && self.stack.depth() < self.frame_limit
+            && let Some(value) = literal.value(&self.code.cache(function).constants)
+        {
+            if site.receiver_taken {
+                drop(self.registers.take_defined(receiver));
+            }
+            self.registers
+                .put_fast(position.frame.base() + destination.index(), value);
+            if self.spend_work() {
+                self.publish(site.after.index());
+                return Step::Yield;
+            }
+            return Step::Done(site.after.index());
+        }
+        self.call_method_slow_enter(
+            position,
+            site_arguments,
+            site,
+            receiver,
+            function,
+            destination,
+        )
     }
 
     /// Check class-typed parameter 0 and/or return type for a `LeafParam`
@@ -596,9 +632,13 @@ impl Machine<'_> {
         )
     }
 
+    /// A site whose record is for another class or scope (resolved again
+    /// here), or one the loop above does not take: a
+    /// [`SiteOutcome::LeafLiteral`] has no arm there, because one more arm
+    /// made `call_method` save more registers on every call it enters.
     #[cold]
     #[inline(never)]
-    fn call_method_slow(
+    fn call_method_slow<const GUARDED: bool>(
         &mut self,
         position: Position,
         site_id: MethodSiteId,
@@ -644,6 +684,12 @@ impl Machine<'_> {
         };
         match outcome {
             SiteOutcome::Vm => Step::Slow,
+            SiteOutcome::LeafLiteral { function, literal } => self.call_leaf_literal::<GUARDED>(
+                position,
+                (&body.site_arguments, site),
+                (receiver, destination),
+                (function, literal),
+            ),
             SiteOutcome::EnterPlain { function, .. }
             | SiteOutcome::PropGetter { function, .. }
             | SiteOutcome::LeafParam { function, .. }
@@ -823,7 +869,14 @@ impl Machine<'_> {
                                     flags: leaf_ret_flag,
                                 };
                             }
-                            _ => {}
+                            _ => {
+                                if let Some(literal) = LeafLiteral::of(
+                                    callee_facts,
+                                    &self.code.cache(function).constants,
+                                ) {
+                                    return SiteOutcome::LeafLiteral { function, literal };
+                                }
+                            }
                         }
                         let mut flags = 0u8;
                         if callee_facts.typed_parameters() == 0 {
@@ -1768,11 +1821,11 @@ impl Machine<'_> {
                 Value::Int(i64::from(value))
             }
             FunctionLeaf::ReturnNull
-                if facts.return_mask.is_none_or(|mask| {
-                    mask.intersects(TypeMask::NULL) || mask.intersects(TypeMask::VOID)
-                }) =>
-            {
-                Value::Null
+            | FunctionLeaf::ReturnExplicitNull
+            | FunctionLeaf::ReturnBool(_)
+            | FunctionLeaf::ReturnConst(_) => {
+                let constants = &self.code.cache(function).constants;
+                LeafLiteral::of(facts, constants)?.value(constants)?
             }
             _ => return None,
         };

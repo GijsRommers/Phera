@@ -32,6 +32,7 @@ pub(crate) struct Settings {
     output: String,
     internal: String,
 }
+phera_extension_api::state_slot!(Settings);
 
 impl Default for Settings {
     fn default() -> Self {
@@ -80,13 +81,13 @@ impl Setting {
 pub fn encoding_argument(ctx: &mut dyn Context, a: &[Value], index: usize) -> String {
     match args::string(a, index) {
         Some(name) => name.to_string_lossy(),
-        None => ctx.state().get_or_default::<Settings>().internal.clone(),
+        None => ctx.state().slot_or_default::<Settings>().internal.clone(),
     }
 }
 
 /// `iconv_mime_*` take this as their default target.
 pub fn internal_encoding(ctx: &mut dyn Context) -> String {
-    ctx.state().get_or_default::<Settings>().internal.clone()
+    ctx.state().slot_or_default::<Settings>().internal.clone()
 }
 
 const ICONV_GET_ENCODING: &[Param] = &[Param::new("type", ParamType::String).optional()];
@@ -94,7 +95,7 @@ const ICONV_GET_ENCODING: &[Param] = &[Param::new("type", ParamType::String).opt
 /// `iconv_get_encoding(string $type = "all"): array|string|false`
 fn iconv_get_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let kind = args::string(a, 0).map_or_else(|| "all".into(), |kind| kind.to_string_lossy());
-    let settings = ctx.state().get_or_default::<Settings>();
+    let settings = ctx.state().slot_or_default::<Settings>();
     if kind.eq_ignore_ascii_case("all") {
         let mut all = PhpArray::new();
         for setting in Setting::ALL {
@@ -124,6 +125,6 @@ fn iconv_set_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
         setting.name()
     ));
     let encoding = String::from_utf8_lossy(args::bytes(a, 1)).into_owned();
-    *setting.of(ctx.state().get_or_default::<Settings>()) = encoding;
+    *setting.of(ctx.state().slot_or_default::<Settings>()) = encoding;
     Ok(Value::Bool(true))
 }

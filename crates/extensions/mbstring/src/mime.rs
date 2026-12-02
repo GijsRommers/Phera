@@ -125,7 +125,7 @@ const MB_ENCODE_MIMEHEADER: &[Param] = &[
 /// plain ASCII stays as it is; from the word with the first other byte on,
 /// the rest is encoded and folded into lines.
 fn mb_encode_mimeheader(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
-    let settings = ctx.state().get_or_default::<Settings>().clone();
+    let settings = ctx.state().slot_or_default::<Settings>().clone();
     // Without a charset or a scheme, the language's mail defaults decide.
     let mail = settings.language.mail();
     let charset =
@@ -207,7 +207,7 @@ const MB_DECODE_MIMEHEADER: &[Param] = &[Param::new("string", ParamType::String)
 /// encoding, with folded lines joined and the space between two encoded
 /// words dropped.
 fn mb_decode_mimeheader(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
-    let target = ctx.state().get_or_default::<Settings>().internal;
+    let target = ctx.state().slot_or_default::<Settings>().internal;
     let points = decode_header(args::bytes(a, 0));
     Ok(Value::from(encode_result(ctx, &points, target)))
 }

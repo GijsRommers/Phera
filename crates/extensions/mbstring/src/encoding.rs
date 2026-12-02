@@ -376,7 +376,7 @@ pub fn argument(
             index + 1,
             "encoding",
         ),
-        None => Ok(context.state().get_or_default::<Settings>().internal),
+        None => Ok(context.state().slot_or_default::<Settings>().internal),
     }
 }
 
@@ -421,7 +421,7 @@ pub fn deprecate_transfer(
     encoding: Encoding,
     function: &str,
 ) {
-    let previous = &mut context.state().get_or_default::<Settings>().last_encoding;
+    let previous = &mut context.state().slot_or_default::<Settings>().last_encoding;
     if previous
         .as_ref()
         .is_some_and(|previous| previous.eq_ignore_ascii_case(name))

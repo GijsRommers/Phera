@@ -66,6 +66,15 @@ pub(crate) enum FunctionLeaf {
     ReturnNull,
     /// `[LoadInt { dst, value }, Return { src }]` with `dst == src`
     ReturnInt(i32),
+    /// `[LoadBool { dst, value }, Return { src }]` with `dst == src`
+    ReturnBool(bool),
+    /// `[LoadNull { dst }, Return { src }]` with `dst == src`: an explicit
+    /// `return null;`, unlike [`FunctionLeaf::ReturnNull`], which may also be
+    /// a body that ends without a return.
+    ReturnExplicitNull,
+    /// `[LoadConst { dst, constant }, Return { src }]` with `dst == src`: a
+    /// literal string or float of the function's own file.
+    ReturnConst(phera_bytecode::ConstId),
     /// `[Return { src }]` with `src < parameters`
     ReturnParam(u8),
     /// `[FetchProp { dst, path, mode: Read, is_this: true }, Return { src }]` with `dst == src`
@@ -214,6 +223,15 @@ impl FunctionFacts {
                 [I::ReturnNull] => FunctionLeaf::ReturnNull,
                 [I::LoadInt { dst, value }, I::Return { src }] if dst == src => {
                     FunctionLeaf::ReturnInt(*value)
+                }
+                [I::LoadBool { dst, value }, I::Return { src }] if dst == src => {
+                    FunctionLeaf::ReturnBool(*value)
+                }
+                [I::LoadNull { dst }, I::Return { src }] if dst == src => {
+                    FunctionLeaf::ReturnExplicitNull
+                }
+                [I::LoadConst { dst, constant }, I::Return { src }] if dst == src => {
+                    FunctionLeaf::ReturnConst(*constant)
                 }
                 [I::Return { src }]
                     if src.index() < signature.parameters as usize

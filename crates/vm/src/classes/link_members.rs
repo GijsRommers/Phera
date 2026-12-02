@@ -21,9 +21,12 @@ impl Vm {
         interfaces: &[Rc<Class>],
     ) -> Result<HashMap<String, Rc<LinkedConstant>>, NativeError> {
         let name = &declaration.name;
+        // A private constant stays its class's own: `Child::SECRET` is an
+        // undefined constant, as in PHP.
         let mut constants = parent
             .map(|class| class.constants.clone())
             .unwrap_or_default();
+        constants.retain(|_, constant| constant.visibility != Visibility::Private);
         super::declaration_errors::merge_interface_constants(
             declaration,
             unit,

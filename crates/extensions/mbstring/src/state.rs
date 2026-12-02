@@ -25,6 +25,7 @@ pub struct Settings {
     pub detect: Vec<Encoding>,
     pub language: Language,
 }
+phera_extension_api::state_slot!(Settings);
 
 impl Default for Settings {
     fn default() -> Self {

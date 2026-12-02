@@ -194,13 +194,16 @@ impl<'src> Lexer<'src> {
 
     /// Collect PHP scanner warnings and deprecations with source offsets.
     pub fn with_diagnostics(mut self, scan: ScanMode) -> Self {
-        self.diagnostics = Some(diagnostics::ScannerDiagnostics::new(self.source, scan));
+        self.diagnostics = Some(diagnostics::ScannerDiagnostics::new(scan));
         self
     }
 
     pub fn into_diagnostics(self) -> ScanReport {
+        let source = self.source;
         self.diagnostics
-            .map_or_else(ScanReport::default, diagnostics::ScannerDiagnostics::finish)
+            .map_or_else(ScanReport::default, |diagnostics| {
+                diagnostics.finish(source)
+            })
     }
 
     pub fn next_token(&mut self) -> Result<Token, LexError> {

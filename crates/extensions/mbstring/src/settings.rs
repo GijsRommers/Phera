@@ -64,7 +64,7 @@ const ONE_ENCODING: &[Param] = &[Param::new("encoding", ParamType::String)
 /// encoding of strings when a function is not given one.
 fn mb_internal_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let Some(name) = args::string(a, 0) else {
-        let current = ctx.state().get_or_default::<Settings>().internal;
+        let current = ctx.state().slot_or_default::<Settings>().internal;
         return Ok(Value::from(current.name()));
     };
     let encoding = encoding::resolve(
@@ -73,7 +73,7 @@ fn mb_internal_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
         1,
         "encoding",
     )?;
-    ctx.state().get_or_default::<Settings>().internal = encoding;
+    ctx.state().slot_or_default::<Settings>().internal = encoding;
     Ok(Value::Bool(true))
 }
 
@@ -81,7 +81,7 @@ fn mb_internal_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
 /// `mb_output_handler` converts to; `"pass"` leaves output alone.
 fn mb_http_output(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let Some(name) = args::string(a, 0) else {
-        let current = ctx.state().get_or_default::<Settings>().output;
+        let current = ctx.state().slot_or_default::<Settings>().output;
         return Ok(Value::from(current.map_or("pass", Encoding::name)));
     };
     let name = name.to_string_lossy();
@@ -90,7 +90,7 @@ fn mb_http_output(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     } else {
         Some(encoding::resolve(&name, "mb_http_output", 1, "encoding")?)
     };
-    ctx.state().get_or_default::<Settings>().output = output;
+    ctx.state().slot_or_default::<Settings>().output = output;
     Ok(Value::Bool(true))
 }
 
@@ -99,7 +99,7 @@ fn mb_http_output(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
 /// the Microsoft variants of Shift_JIS as Shift_JIS.
 fn mb_regex_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let Some(name) = args::string(a, 0) else {
-        let current = ctx.state().get_or_default::<Settings>().regex;
+        let current = ctx.state().slot_or_default::<Settings>().regex;
         return Ok(Value::from(current.name()));
     };
     let name = name.to_string_lossy();
@@ -112,7 +112,7 @@ fn mb_regex_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
         }
         other => other,
     };
-    ctx.state().get_or_default::<Settings>().regex = encoding;
+    ctx.state().slot_or_default::<Settings>().regex = encoding;
     Ok(Value::Bool(true))
 }
 
@@ -125,7 +125,7 @@ const MB_SUBSTITUTE_CHARACTER: &[Param] =
 /// a code point, `"none"`, `"long"` or `"entity"`. The last code point set
 /// stays in use for invalid bytes under `"long"` and `"entity"`.
 fn mb_substitute_character(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
-    let state = ctx.state().get_or_default::<Settings>();
+    let state = ctx.state().slot_or_default::<Settings>();
     if let Some(point) = args::int(a, 0) {
         let Some(character) = u32::try_from(point).ok().and_then(char::from_u32) else {
             return Err(NativeError::value_error(
@@ -166,7 +166,7 @@ const MB_LANGUAGE: &[Param] = &[Param::new("language", ParamType::String)
 /// `mb_language(?string $language = null): string|bool`
 fn mb_language(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let Some(name) = args::string(a, 0) else {
-        let current = ctx.state().get_or_default::<Settings>().language;
+        let current = ctx.state().slot_or_default::<Settings>().language;
         return Ok(Value::from(current.name()));
     };
     let name = name.to_string_lossy();
@@ -175,7 +175,7 @@ fn mb_language(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
             "mb_language(): Argument #1 ($language) must be a valid language, \"{name}\" given"
         )));
     };
-    ctx.state().get_or_default::<Settings>().language = language;
+    ctx.state().slot_or_default::<Settings>().language = language;
     Ok(Value::Bool(true))
 }
 
@@ -200,7 +200,7 @@ const MB_GET_INFO: &[Param] = &[Param::new("type", ParamType::String).optional()
 
 /// `mb_get_info(string $type = "all"): array|string|int|false`
 fn mb_get_info(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
-    let settings = ctx.state().get_or_default::<Settings>().clone();
+    let settings = ctx.state().slot_or_default::<Settings>().clone();
     let substitute = mb_substitute_character(ctx, &[])?;
     let detect_order = list(
         settings
@@ -254,7 +254,7 @@ const MB_OUTPUT_HANDLER: &[Param] = &[
 /// buffer callback converting from the internal encoding to the HTTP output
 /// encoding.
 fn mb_output_handler(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
-    let settings = ctx.state().get_or_default::<Settings>();
+    let settings = ctx.state().slot_or_default::<Settings>();
     let Some(output) = settings.output else {
         return Ok(args::value(a, 0).clone());
     };
