@@ -61,6 +61,16 @@ impl Entries {
     /// returns the value it replaces, for the caller to drop.
     pub(super) fn set(&mut self, owner: usize, key: &Rc<Object>, value: Value) -> Option<Value> {
         self.owner = owner;
+        // An entry that is there keeps its place: no squeeze, no growth.
+        let mut value = Some(value);
+        if let Some(replaced) = key.with_attachment(owner, |attached| {
+            value
+                .take()
+                .map(|value| std::mem::replace(&mut attached.value, value))
+        }) {
+            return replaced;
+        }
+        let value = value?;
         if self.keys.len() == self.keys.capacity() {
             self.squeeze();
         }

@@ -1,14 +1,18 @@
-//! Single native dimensions can read an offset directly out of a register.
+//! Single native dimensions can read an offset directly out of a register,
+//! or out of a property.
 //!
 //! ```php
 //! $rows[$index] = $row;
 //! echo $rows[$index];
+//! $this->values[$object][$hash] = $value;   // a WeakMap property
 //! ```
 
-use phera_bytecode::{PathBase, PathId, Reg, Step as PathStep};
-use phera_value::Value;
+use phera_bytecode::{NameId, PathBase, PathId, Reg, Step as PathStep};
+use phera_value::{Object, PhpArray, Value};
 
 use super::execution_loop::{Machine, Position, Step};
+use super::fast_element_writes::Keys;
+use crate::element_writes::{writable_creating, write_creating};
 use crate::{classes::operations::NativeDimension, dimensions};
 
 impl Machine<'_> {
@@ -151,12 +155,13 @@ impl Machine<'_> {
         else {
             return Step::Slow;
         };
-        let (PathBase::Register(base), [PathStep::Index(index)]) =
-            (path.base, path.steps.as_slice())
-        else {
-            return Step::Slow;
+        let (base, index) = match (path.base, path.steps.as_slice()) {
+            (PathBase::Register(base), [PathStep::Index(index)]) => (base, *index),
+            (base, [PathStep::Property(name), PathStep::Index(index)]) => {
+                return self.unset_native_element(position, base, *name, *index);
+            }
+            _ => return Step::Slow,
         };
-        let index = *index;
         let slots = self.registers.tail_mut(position.frame.base());
         let (Some(Value::Object(object)), Some(offset)) = (
             slots.get(base.index()).and_then(Option::as_ref),
@@ -236,4 +241,204 @@ impl Machine<'_> {
             Step::Slow
         }
     }
+}
+
+/// A property that holds an object whose native dimensions the loop uses
+/// directly, as Laravel's `Once` keeps its `WeakMap`:
+///
+/// ```php
+/// if (! isset($this->values[$object])) {     // Fetch, isset mode
+///     $this->values[$object] = [];           // AssignPath
+/// }
+/// $this->values[$object][$hash] = $value;    // AssignPath, written in place
+/// return $this->values[$object][$hash];      // Fetch
+/// unset($this->values[$object]);            // UnsetPath
+/// ```
+///
+/// The property is read as `$this->values` would be (declared and visible,
+/// or a dynamic property), then the native handlers do the rest. Anything
+/// they decline (a key that is not an object, a key not in the map for a
+/// read, an element that is not an array below it) is left to the VM.
+impl Machine<'_> {
+    /// The value in `register` of the running frame.
+    fn register_value(&self, position: Position, register: Reg) -> Option<&Value> {
+        match self
+            .registers
+            .window(position.frame.base() + register.index(), 1)
+        {
+            [Some(value)] => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The object in property `name` of `holder`, read plainly.
+    fn native_dimension_property(
+        &self,
+        position: Position,
+        holder: &Object,
+        name: NameId,
+    ) -> Option<std::rc::Rc<Object>> {
+        let scope = self.caller_scope_index(position);
+        match self.read_prop_value(position, holder, name, scope, false)? {
+            Value::Object(object) => Some(object),
+            _ => None,
+        }
+    }
+
+    /// A `Fetch` of `$holder->name[$offset]..` that the plain read
+    /// declined, stored into `destination` when the property holds an
+    /// object with native dimensions.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn fetch_native_elements<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        (path, quiet): (PathId, bool),
+    ) -> Option<Step> {
+        let path = self
+            .code
+            .function(position.frame.function)
+            .paths
+            .get(path.index())?;
+        let [PathStep::Property(name), steps @ ..] = path.steps.as_slice() else {
+            return None;
+        };
+        let holder = self.property_object(position, path.base)?;
+        let object = self.native_dimension_property(position, holder, *name)?;
+        let value = self.read_native_elements(position, &object, steps, quiet)?;
+        let slots = self.registers.tail_mut(position.frame.base());
+        match crate::fast::store::<GUARDED, _>(slots, destination, value) {
+            crate::fast::ScalarStep::Fallback => None,
+            _ => Some(Step::Done(position.ip)),
+        }
+    }
+
+    /// The rest of a read path from `object`, whose first step is an index:
+    /// `[$object]` of `$this->values[$object][$hash]`. A quiet read (`isset`,
+    /// `empty`, `??`) asks whether the element exists first, so that one that
+    /// does not is null; a plain read of one declines, for the VM's error.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn read_native_elements(
+        &self,
+        position: Position,
+        object: &Object,
+        steps: &[PathStep],
+        quiet: bool,
+    ) -> Option<Value> {
+        let (PathStep::Index(register), rest) = steps.split_first()? else {
+            return None;
+        };
+        let offset = self.register_value(position, *register)?;
+        if quiet {
+            let exists = dimensions::native(object, NativeDimension::Exists)?
+                .direct?
+                .exists?;
+            if !exists(object, offset)? {
+                return Some(Value::Null);
+            }
+        }
+        let read = dimensions::native(object, NativeDimension::Get)?
+            .direct?
+            .read;
+        let element = read(object, offset)?;
+        if rest.is_empty() {
+            return Some(element);
+        }
+        self.walk_array_indices(position, &element, rest, quiet)
+    }
+
+    /// `$holder->name[$offset] = $value`, or with more `steps`
+    /// `$holder->name[$offset][$key] = $value`, when the property holds an
+    /// object with native dimensions. `Some` of the replaced value once
+    /// written; `None` with nothing changed.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn write_native_elements(
+        &self,
+        position: Position,
+        holder: &Object,
+        name: NameId,
+        steps: &[PathStep],
+        value: Value,
+    ) -> Option<Option<Value>> {
+        let (PathStep::Index(register), rest) = steps.split_first()? else {
+            return None;
+        };
+        let object = self.native_dimension_property(position, holder, name)?;
+        let offset = self.register_value(position, *register)?;
+        if rest.is_empty() {
+            let write = dimensions::native(&object, NativeDimension::Set)?
+                .direct?
+                .write;
+            return write(&object, offset, &value).then_some(None);
+        }
+        let keys = self.write_keys(position, rest)?;
+        let update = dimensions::native(&object, NativeDimension::Get)?
+            .direct?
+            .update?;
+        let mut value = Some(value);
+        update(&object, offset, &mut |element| {
+            write_into_element(element, &keys, &mut value)
+        })
+        .map(Some)
+    }
+
+    /// `unset($holder->name[$offset])` when the property holds an object with
+    /// native dimensions.
+    #[cold]
+    #[inline(never)]
+    fn unset_native_element(
+        &self,
+        position: Position,
+        base: PathBase,
+        name: NameId,
+        index: Reg,
+    ) -> Step {
+        let unset = || {
+            let holder = self.property_object(position, base)?;
+            let object = self.native_dimension_property(position, holder, name)?;
+            let offset = self.register_value(position, index)?;
+            let unset = dimensions::native(&object, NativeDimension::Unset)?
+                .direct?
+                .unset?;
+            unset(&object, offset).then_some(())
+        };
+        match unset() {
+            Some(()) => Step::Done(position.ip),
+            None => Step::Slow,
+        }
+    }
+}
+
+/// Writes `value` at `keys` below a native element that is an array (or a
+/// PHP reference to one, as an entry becomes once the VM wrote below it):
+/// the replaced value (null for a new element), or `None` with nothing
+/// changed.
+fn write_into_element(
+    element: &mut Value,
+    keys: &Keys,
+    value: &mut Option<Value>,
+) -> Option<Value> {
+    match element {
+        Value::Array(array) => write_into_array(array, keys, value),
+        Value::Reference(cell) => match &mut *cell.try_borrow_mut().ok()? {
+            Value::Array(array) => write_into_array(array, keys, value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn write_into_array(
+    array: &mut std::rc::Rc<PhpArray>,
+    keys: &Keys,
+    value: &mut Option<Value>,
+) -> Option<Value> {
+    if !writable_creating(array, keys.as_slice(), keys.target) {
+        return None;
+    }
+    let replaced = write_creating(array, keys.as_slice(), keys.target, value.take()?)?;
+    Some(replaced.unwrap_or(Value::Null))
 }

@@ -1,6 +1,6 @@
 //! Converting one value for its specifier, and padding it to the width.
 
-use phera_extension_api::value::{float_repr, to_float, to_int};
+use phera_extension_api::value::{float_repr, push_integer, to_float, to_int};
 use phera_extension_api::{Context, NativeError, Value};
 
 use super::super::{decimal, reserve};
@@ -35,34 +35,40 @@ pub(super) struct Specifier {
 }
 
 impl Specifier {
-    /// Characters, percent signs and non-finite floats bypass PHP field padding.
+    /// Writes the text of `value` for this conversion into `text` (empty
+    /// on entry) and says whether it still needs padding to the width.
+    /// Characters, percent signs and non-finite floats bypass PHP field
+    /// padding: those go straight to `result`.
     pub(super) fn convert(
         &self,
         context: &mut dyn Context,
         value: &Value,
         name: &str,
-        result: &mut Vec<u8>,
-    ) -> Result<Option<Vec<u8>>, NativeError> {
+        (result, text): (&mut Vec<u8>, &mut Vec<u8>),
+    ) -> Result<bool, NativeError> {
         let conversion = self.conversion;
-        let text = match conversion {
-            b'd' => self.signed_integer(context, value)?,
-            b'u' => (to_int(value, context.diagnostics())? as u64)
-                .to_string()
-                .into_bytes(),
-            b'b' => format!("{:b}", to_int(value, context.diagnostics())? as u64).into_bytes(),
-            b'o' => format!("{:o}", to_int(value, context.diagnostics())? as u64).into_bytes(),
-            b'x' => format!("{:x}", to_int(value, context.diagnostics())? as u64).into_bytes(),
-            b'X' => format!("{:X}", to_int(value, context.diagnostics())? as u64).into_bytes(),
+        match conversion {
+            b'd' => {
+                let number = to_int(value, context.diagnostics())?;
+                if self.sign == Sign::Always && number >= 0 {
+                    text.push(b'+');
+                }
+                push_integer(text, number);
+            }
+            b'u' | b'b' | b'o' | b'x' | b'X' => {
+                let number = to_int(value, context.diagnostics())? as u64;
+                push_unsigned(text, number, conversion);
+            }
             b'c' => {
                 result.push(to_int(value, context.diagnostics())? as u8);
-                return Ok(None);
+                return Ok(false);
             }
             b'%' => {
                 result.push(b'%');
-                return Ok(None);
+                return Ok(false);
             }
             b'e' | b'E' | b'f' | b'F' | b'g' | b'G' | b'h' | b'H' => {
-                return self.convert_float(context, value, name, result);
+                return self.convert_float(context, value, name, (result, text));
             }
             0 => return Err(NativeError::value_error("Unknown format specifier \"")),
             _ => {
@@ -71,8 +77,8 @@ impl Specifier {
                     char::from(conversion)
                 )));
             }
-        };
-        Ok(Some(text))
+        }
+        Ok(true)
     }
 
     pub(super) fn append_string(
@@ -129,27 +135,26 @@ impl Specifier {
     }
 
     /// PHP preserves negative zero for general formats and caps requested precision.
-    fn format_finite_float(&self, number: f64, precision: i64) -> Vec<u8> {
+    fn format_finite_float(&self, number: f64, precision: i64, text: &mut Vec<u8>) {
         let Self {
             conversion, sign, ..
         } = *self;
-        let mut text = if precision == -1 {
-            float_repr(number.abs()).into_bytes()
-        } else if matches!(conversion, b'f' | b'F') {
-            decimal::fixed(number, precision as usize)
-        } else {
-            decimal::significant(number, precision as usize, conversion)
-        };
         if number < 0.0
             || (number == 0.0
                 && number.is_sign_negative()
                 && matches!(conversion, b'g' | b'G' | b'h' | b'H'))
         {
-            text.insert(0, b'-');
+            text.push(b'-');
         } else if sign == Sign::Always {
-            text.insert(0, b'+');
+            text.push(b'+');
         }
-        text
+        if precision == -1 {
+            text.extend_from_slice(float_repr(number.abs()).as_bytes());
+        } else if matches!(conversion, b'f' | b'F') {
+            decimal::push_fixed(text, number, precision as usize);
+        } else {
+            text.extend(decimal::significant(number, precision as usize, conversion));
+        }
     }
 
     /// Non-finite floats bypass padding, but still emit precision notices first.
@@ -158,8 +163,8 @@ impl Specifier {
         context: &mut dyn Context,
         value: &Value,
         name: &str,
-        result: &mut Vec<u8>,
-    ) -> Result<Option<Vec<u8>>, NativeError> {
+        (result, text): (&mut Vec<u8>, &mut Vec<u8>),
+    ) -> Result<bool, NativeError> {
         let precision = self.precision;
         let number = to_float(value, context.diagnostics())?;
         let mut precision = precision.unwrap_or(6);
@@ -175,22 +180,47 @@ impl Specifier {
             } else {
                 b"INF"
             });
-            return Ok(None);
+            return Ok(false);
         }
-        Ok(Some(self.format_finite_float(number, precision)))
+        self.format_finite_float(number, precision, text);
+        Ok(true)
     }
+}
 
-    /// A plus flag adds a sign to nonnegative decimal integers only.
-    fn signed_integer(
-        &self,
-        context: &mut dyn Context,
-        value: &Value,
-    ) -> Result<Vec<u8>, NativeError> {
-        let number = to_int(value, context.diagnostics())?;
-        Ok(if self.sign == Sign::Always && number >= 0 {
-            format!("+{number}").into_bytes()
-        } else {
-            number.to_string().into_bytes()
-        })
+/// `%u`, `%b`, `%o`, `%x` and `%X` of the integer's 64 bits, unsigned.
+fn push_unsigned(text: &mut Vec<u8>, number: u64, conversion: u8) {
+    if conversion == b'u' {
+        let mut digits = [0u8; 20];
+        let mut at = digits.len();
+        let mut rest = number;
+        loop {
+            at -= 1;
+            digits[at] = b'0' + (rest % 10) as u8;
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
+        }
+        text.extend_from_slice(&digits[at..]);
+        return;
     }
+    let (shift, alphabet): (u32, &[u8; 16]) = match conversion {
+        b'b' => (1, b"0123456789abcdef"),
+        b'o' => (3, b"0123456789abcdef"),
+        b'X' => (4, b"0123456789ABCDEF"),
+        _ => (4, b"0123456789abcdef"),
+    };
+    let mask = (1u64 << shift) - 1;
+    let mut digits = [0u8; 64];
+    let mut at = digits.len();
+    let mut rest = number;
+    loop {
+        at -= 1;
+        digits[at] = alphabet[(rest & mask) as usize];
+        rest >>= shift;
+        if rest == 0 {
+            break;
+        }
+    }
+    text.extend_from_slice(&digits[at..]);
 }

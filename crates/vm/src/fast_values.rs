@@ -64,6 +64,9 @@ pub(crate) fn value_step<const GUARDED: bool>(
 ) -> ScalarStep {
     match *instruction {
         Instruction::Binary { op, dst, lhs, rhs } => {
+            if op == BinaryOp::Concat && dst == lhs && concat_in_place(slots, lhs, rhs) {
+                return ScalarStep::Complete;
+            }
             let (Some(Some(left)), Some(Some(right))) =
                 (slots.get(lhs.index()), slots.get(rhs.index()))
             else {
@@ -333,6 +336,48 @@ fn assign_concat_plain(slots: &mut [Option<Value>], local: Reg, src: Reg) -> Sca
             _ => ScalarStep::Fallback,
         }
     }
+}
+
+/// `Binary Concat` whose result replaces its left operand, as string
+/// interpolation and a literal `sprintf()` build their text:
+///
+/// ```php
+/// $key = "{$class}:{$method}:{$id}";        // r = 'x' . $class; r = r . ':'; ...
+/// $key = sprintf('%s:%s:%d', $a, $b, $n);   // the same chain
+/// ```
+///
+/// A string on the left gets the right operand's bytes (a string's, or an
+/// integer's digits) appended where it is, instead of a new string for
+/// every piece. `false`, with nothing changed, for any other operands.
+fn concat_in_place(slots: &mut [Option<Value>], target: Reg, operand: Reg) -> bool {
+    let Ok([Some(target), Some(operand)]) =
+        slots.get_disjoint_mut([target.index(), operand.index()])
+    else {
+        return false;
+    };
+    let (more, number): (&[u8], Option<i64>) = match operand {
+        Value::String(more) => (more.as_bytes(), None),
+        Value::InternedStr(more) => (more.as_bytes(), None),
+        Value::Int(number) => (&[], Some(*number)),
+        _ => return false,
+    };
+    let extra = if number.is_some() { 20 } else { more.len() };
+    let write = |buffer: &mut Vec<u8>| match number {
+        Some(number) => phera_value::push_integer(buffer, number),
+        None => buffer.extend_from_slice(more),
+    };
+    match target {
+        Value::String(text) => text.append_growing(extra, write),
+        Value::InternedStr(text) => {
+            let text = text.as_bytes();
+            let mut buffer = Vec::with_capacity(text.len().saturating_add(extra).saturating_mul(2));
+            buffer.extend_from_slice(text);
+            write(&mut buffer);
+            *target = Value::String(buffer.into());
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// `ArraySet`: `$array[$key] = $src` during array literal construction when

@@ -23,7 +23,7 @@
 //!   ([`PropSite::PROP_MAGIC_GET`]). A read at the site then enters
 //!   `__get($name)` with the recursion guard PHP keeps per object and name
 //!   (`magic_properties::PropertyGuard`); the frame's side-table entry says
-//!   so (`FrameExtras::magic_guard`), and whichever way the frame ends (the
+//!   so (`FrameExtras::magic_guards`), and whichever way the frame ends (the
 //!   loop's return, the VM's return, an exception) pops the guard.
 //! - `clone` of an object whose copy needs no PHP code but its plain public
 //!   `__clone` copies the properties and the native state here, then enters
@@ -38,16 +38,17 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{ClassKind, NameId, PathId, Reg, Step as PathStep, Visibility};
+use phera_bytecode::{ClassKind, FetchMode, NameId, PathId, Reg, Step as PathStep, Visibility};
 use phera_extension_api::NativeClone;
-use phera_value::{ArrayKey, Object, Value};
+use phera_value::{ArrayKey, Object, PhpString, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
+use crate::calls::frame_extras::IssetEntry;
 use crate::calls::prepared_call::CallKind;
 use crate::classes::class::ClassOrigin;
 use crate::classes::property_facts::PropertyFacts;
-use crate::classes::{Class, MethodBody};
+use crate::classes::{Class, Method, MethodBody};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 use crate::magic_properties::{PropertyGuard, PropertyHook};
 use crate::unit_caches::{PropSite, SiteRecord};
@@ -57,7 +58,18 @@ use crate::unit_caches::{PropSite, SiteRecord};
 /// that accepts a string, which returns by value. Anything else is called
 /// by the VM.
 pub(crate) fn plain_magic_get(code: &CodeTable, class: &Class) -> Option<FunctionIndex> {
-    let method = class.magic.as_deref()?.get.as_ref()?;
+    plain_property_method(code, class.magic.as_deref()?.get.as_ref()?)
+}
+
+/// The `__isset` of `class` when the loop may enter it for `isset()`,
+/// `empty()` or `??` of a property: a method as [`plain_magic_get`] takes.
+fn plain_magic_isset(code: &CodeTable, class: &Class) -> Option<FunctionIndex> {
+    plain_property_method(code, class.magic.as_deref()?.isset.as_ref()?)
+}
+
+/// A magic property method (`__get`, `__isset`) the loop may enter with
+/// the name as its one argument.
+fn plain_property_method(code: &CodeTable, method: &Method) -> Option<FunctionIndex> {
     if method.visibility != Visibility::Public {
         return None;
     }
@@ -161,6 +173,29 @@ impl Machine<'_> {
         Step::Slow
     }
 
+    /// A quiet read (`isset()`, `empty()`, `??`) that no plain read
+    /// answered: enters `__isset` or `__get` as
+    /// [`Machine::enter_magic_isset`] does, filling the site first if it
+    /// does not hold the `__get`; otherwise the VM reads.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn quiet_magic_or_slow<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        (path, mode): (PathId, FetchMode),
+    ) -> Step {
+        if let Some(step) = self.enter_magic_isset::<GUARDED>(position, destination, path, mode) {
+            return step;
+        }
+        if self.fill_magic_get_site(position, path)
+            && let Some(step) = self.enter_magic_isset::<GUARDED>(position, destination, path, mode)
+        {
+            return step;
+        }
+        Step::Slow
+    }
+
     /// Fills the site of read path `path` with the `__get` of the object its
     /// last step reads, when PHP calls that for the read: the class has no
     /// native property handler, and the name is no property the scope may
@@ -225,6 +260,39 @@ impl Machine<'_> {
         true
     }
 
+    /// The receiver and name of a read at a `__get` site, when PHP would
+    /// call a magic method for it now: the site holds that `__get` for
+    /// this receiver and scope, the object has no dynamic property of that
+    /// name (which is read instead) and is not lazy, and the frame limit
+    /// leaves room.
+    fn magic_site_target(
+        &mut self,
+        position: Position,
+        path: PathId,
+    ) -> Option<(Rc<Object>, PhpString, FunctionIndex)> {
+        let function = position.frame.function;
+        let site = self.prop_sites_of(function).get(path.index())?.get();
+        if site.scope_flags & PropSite::PROP_MAGIC_GET == 0 {
+            return None;
+        }
+        let (object, name) = self.magic_get_receiver(position, path)?;
+        if site.class != SiteRecord::address(&object.class)
+            || (site.scope_flags & PropSite::SCOPE_MASK) != self.fast_frame_scope(position.frame)
+            || (self.classes.has_lazy_objects && object.lazy().is_some())
+            || self.stack.depth() >= self.frame_limit
+        {
+            return None;
+        }
+        let name = self.code.cache(function).names.get(name.index())?.clone();
+        let key = ArrayKey::String(name.clone());
+        let dynamic = object.with_properties(|properties| {
+            properties
+                .others()
+                .is_some_and(|others| others.get(&key).is_some())
+        })?;
+        (!dynamic).then_some((object, name, site.magic_function()))
+    }
+
     /// A read at a `__get` site: enters `__get($name)` on the receiver with
     /// the read's register as its result. `None` when the site does not
     /// hold a `__get` for this receiver and scope, or when PHP would not
@@ -239,39 +307,91 @@ impl Machine<'_> {
         destination: Reg,
         path: PathId,
     ) -> Option<Step> {
-        let function = position.frame.function;
-        let site = self.prop_sites_of(function).get(path.index())?.get();
-        if site.scope_flags & PropSite::PROP_MAGIC_GET == 0 {
-            return None;
-        }
-        let (object, name) = self.magic_get_receiver(position, path)?;
-        if site.class != SiteRecord::address(&object.class)
-            || (site.scope_flags & PropSite::SCOPE_MASK) != self.fast_frame_scope(position.frame)
-            || (self.classes.has_lazy_objects && object.lazy().is_some())
-            || self.stack.depth() >= self.frame_limit
-        {
-            return None;
-        }
-        let name = self.code.cache(function).names.get(name.index())?;
+        let (object, name, callee) = self.magic_site_target(position, path)?;
         let key = ArrayKey::String(name.clone());
-        // A dynamic property of that name is read, not `__get`.
-        let dynamic = object.with_properties(|properties| {
-            properties
-                .others()
-                .is_some_and(|others| others.get(&key).is_some())
-        })?;
-        if dynamic
-            || (!self.property_guards.is_empty()
-                && crate::magic_properties::guarded(
-                    self.property_guards,
-                    &object,
-                    &key,
-                    PropertyHook::Get,
-                ))
+        if !self.property_guards.is_empty()
+            && crate::magic_properties::guarded(
+                self.property_guards,
+                &object,
+                &key,
+                PropertyHook::Get,
+            )
         {
             return None;
         }
-        let callee = site.magic_function();
+        Some(self.enter_magic_property(
+            position,
+            (callee, PropertyHook::Get, IssetEntry::None),
+            (object, name),
+            destination,
+        ))
+    }
+
+    /// A quiet read (`isset()`, `empty()`, `??`) of an inaccessible
+    /// property of a class with a plain `__get`, as `Vm::read_property_mode`
+    /// makes it:
+    ///
+    /// ```php
+    /// isset($model->name);      // __isset('name'), as a bool
+    /// empty($model->name);      // __isset('name'), then __get('name') if true
+    /// $model->name ?? 'none';   // the same; just __get('name') without __isset
+    /// ```
+    ///
+    /// Without an `__isset`, `isset()` and `empty()` read null. `None`
+    /// leaves the read to the VM, as [`Machine::enter_magic_get`] does.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn enter_magic_isset<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        path: PathId,
+        mode: FetchMode,
+    ) -> Option<Step> {
+        let (object, name, _) = self.magic_site_target(position, path)?;
+        let class = object.class.as_any().downcast_ref::<Class>()?;
+        let Some(callee) = plain_magic_isset(self.code, class) else {
+            if mode == FetchMode::Quiet {
+                return self.enter_magic_get(position, destination, path);
+            }
+            // No `__isset`: the property is not set, and empty.
+            let slots = self.registers.tail_mut(position.frame.base());
+            return match crate::fast::store::<GUARDED, _>(slots, destination, Value::Null) {
+                crate::fast::ScalarStep::Fallback => None,
+                _ => Some(Step::Done(position.ip)),
+            };
+        };
+        let key = ArrayKey::String(name.clone());
+        if crate::magic_properties::guarded(
+            self.property_guards,
+            &object,
+            &key,
+            PropertyHook::Isset,
+        ) {
+            return None;
+        }
+        let then = match mode {
+            FetchMode::Isset => IssetEntry::Isset,
+            FetchMode::Empty => IssetEntry::Empty,
+            _ => IssetEntry::Coalesce,
+        };
+        Some(self.enter_magic_property(
+            position,
+            (callee, PropertyHook::Isset, then),
+            (object, name),
+            destination,
+        ))
+    }
+
+    /// Enters `__get($name)` or `__isset($name)` on `object`, with the
+    /// recursion guard PHP keeps for that object, name and method.
+    fn enter_magic_property(
+        &mut self,
+        position: Position,
+        (callee, hook, isset): (FunctionIndex, PropertyHook, IssetEntry),
+        (object, name): (Rc<Object>, PhpString),
+        destination: Reg,
+    ) -> Step {
         let registers = (self.code.facts(callee).registers as usize).max(1);
         let start = self.registers.len();
         let first = start + CallKind::Method.prefix();
@@ -279,12 +399,12 @@ impl Machine<'_> {
         self.registers.put(first, Value::String(name.clone()));
         self.property_guards.push(PropertyGuard {
             object: Rc::downgrade(&object),
-            name: key,
-            hook: PropertyHook::Get,
+            name: ArrayKey::String(name),
+            hook,
         });
         self.registers.put(start, Value::Object(object));
         self.publish(position.ip);
-        Some(self.enter_magic_frame(callee, first, destination, true))
+        self.enter_magic_frame(callee, first, destination, MagicFrame::Property(isset))
     }
 
     /// `clone $object` (no properties to set): copies the object as the VM
@@ -375,19 +495,20 @@ impl Machine<'_> {
         self.registers.grow_to(first + registers);
         self.registers.put(start, Value::Object(cloned));
         self.publish(position.ip);
-        self.enter_magic_frame(callee, first, destination, false)
+        self.enter_magic_frame(callee, first, destination, MagicFrame::Clone)
     }
 
     /// Pushes the frame of a magic method whose window (`$this` at
     /// `first - 1`, the arguments from `first`) is ready, and marks its
-    /// side-table entry: a `__get` guard to pop (`guard`), or a `__clone`
-    /// whose result is its `$this`.
+    /// side-table entry: a `__get` or `__isset` guard to pop (and what an
+    /// `__isset`'s result becomes), or a `__clone` whose result is its
+    /// `$this`.
     fn enter_magic_frame(
         &mut self,
         function: FunctionIndex,
         first: usize,
         destination: Reg,
-        guard: bool,
+        kind: MagicFrame,
     ) -> Step {
         self.stack.push(Frame::of_kind(
             function,
@@ -396,10 +517,12 @@ impl Machine<'_> {
             Some(destination),
         ));
         let extras = self.stack.current_extras_mut();
-        if guard {
-            extras.magic_guard = true;
-        } else {
-            extras.returns_this = true;
+        match kind {
+            MagicFrame::Property(isset) => {
+                extras.magic_guards = 1;
+                extras.isset = isset;
+            }
+            MagicFrame::Clone => extras.returns_this = true,
         }
         let Some(&frame) = self.stack.current() else {
             return Step::Slow;
@@ -409,4 +532,13 @@ impl Machine<'_> {
         }
         Step::Switched(Position { frame, ip: 0 })
     }
+}
+
+/// What kind of magic method frame the loop enters.
+#[derive(Clone, Copy)]
+enum MagicFrame {
+    /// `__get` or `__isset`, with its guard.
+    Property(IssetEntry),
+    /// `__clone`, whose result is the copy.
+    Clone,
 }

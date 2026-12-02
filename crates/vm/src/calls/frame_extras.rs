@@ -31,13 +31,36 @@ pub(crate) struct FrameExtras {
     pub(crate) variadic: Option<std::rc::Rc<phera_value::PhpArray>>,
     /// A property operation resumes only when this hook returns normally.
     pub(crate) property_hook: Option<Box<crate::property_hook_continuation::HookContinuation>>,
-    /// This frame pushed a `PropertyGuard` for a synchronous `__get`/`__set`
-    /// entry that must be popped when the frame returns or unwinds.
-    pub(crate) magic_guard: bool,
+    /// How many `PropertyGuard`s this frame's entry pushed, to pop when it
+    /// returns or unwinds: one for a synchronous `__get`, `__set` or
+    /// `__isset` entry, two for the `__get` of `empty()`, which runs while
+    /// its `__isset` guard is still set.
+    pub(crate) magic_guards: u8,
     /// A `__clone` the interpreter loop entered for `clone $object`: the
     /// frame's result is its `$this`, the copy, as `clone` evaluates to it
     /// (`calls::fast_clone`).
     pub(crate) returns_this: bool,
+    /// An `__isset` the interpreter loop entered for `isset()`, `empty()`
+    /// or `??` of a property, and what its result becomes
+    /// (`calls::fast_magic`).
+    pub(crate) isset: IssetEntry,
+}
+
+/// What the result of an `__isset` the loop entered becomes when it returns.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum IssetEntry {
+    /// The frame is no such entry.
+    #[default]
+    None,
+    /// `isset($object->name)`: `true` when the result is truthy, else null.
+    Isset,
+    /// `empty($object->name)`: null when the result is falsy, else what
+    /// `__get($name)` returns, which the VM enters next
+    /// (`Vm::finish_return_value`) with the `__isset` guard still set.
+    Empty,
+    /// `$object->name ?? $default`: as `Empty`, but `__get` runs once the
+    /// `__isset` guard is gone.
+    Coalesce,
 }
 
 /// How many arguments a call passed and where the surplus ones are, for
@@ -63,6 +86,11 @@ impl ArgumentFacts {
 }
 
 impl FrameExtras {
+    /// Takes the count of guards to pop (`magic_guards`).
+    pub(crate) fn take_magic_guards(&mut self) -> usize {
+        usize::from(std::mem::take(&mut self.magic_guards))
+    }
+
     /// An entry that holds nothing.
     pub(crate) fn new() -> Self {
         Self {
@@ -73,8 +101,9 @@ impl FrameExtras {
             arguments: ArgumentFacts::default(),
             variadic: None,
             property_hook: None,
-            magic_guard: false,
+            magic_guards: 0,
             returns_this: false,
+            isset: IssetEntry::None,
         }
     }
 
@@ -86,15 +115,16 @@ impl FrameExtras {
             && self.iterators.is_empty()
             && self.arguments.is_default()
             && self.variadic.is_none()
-            && !self.magic_guard
+            && self.magic_guards == 0
             && !self.returns_this
+            && self.isset == IssetEntry::None
     }
 
     /// Whether the interpreter loop entered this frame for a magic method
-    /// (`__get` with its guard, or `__clone`).
+    /// (`__get` or `__isset` with its guard, or `__clone`).
     #[inline]
     pub(crate) fn holds_magic_entry(&self) -> bool {
-        self.magic_guard || self.returns_this
+        self.magic_guards != 0 || self.returns_this || self.isset != IssetEntry::None
     }
 
     /// Whether the interpreter loop's own return (`Machine::leave_plain`)
@@ -121,14 +151,15 @@ impl FrameExtras {
         self.arguments = ArgumentFacts::default();
         self.variadic = None;
         self.property_hook = None;
-        self.magic_guard = false;
+        self.magic_guards = 0;
         self.returns_this = false;
+        self.isset = IssetEntry::None;
     }
 }
 
 impl crate::snapshot::ForkCopy for FrameExtras {
     fn fork_copy(&self, fork: &mut phera_value::Fork<'_>) -> Self {
-        if self.property_hook.is_some() || self.magic_guard || self.returns_this {
+        if self.property_hook.is_some() || self.holds_magic_entry() {
             fork.refuse_state(
                 "property hook",
                 "Phera\\snapshot() was called inside a property hook",
@@ -142,8 +173,9 @@ impl crate::snapshot::ForkCopy for FrameExtras {
             arguments: self.arguments,
             variadic: self.variadic.fork_copy(fork),
             property_hook: None,
-            magic_guard: false,
+            magic_guards: 0,
             returns_this: false,
+            isset: IssetEntry::None,
         }
     }
 }

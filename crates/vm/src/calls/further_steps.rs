@@ -107,7 +107,7 @@ impl Machine<'_> {
                 mode: mode @ (FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty),
             } => match self.quiet_variable(path, position) {
                 Some(found) => self.store_quiet::<GUARDED>(position, dst, found),
-                None => match self.fetch_property_quietly::<GUARDED>(position, dst, path) {
+                None => match self.fetch_property_quietly::<GUARDED>(position, dst, (path, mode)) {
                     Step::Slow => {
                         match self.fetch_local_element::<GUARDED>(position, dst, (path, mode)) {
                             Step::Slow => self.fetch_static::<GUARDED>(position, dst, (path, mode)),

@@ -4,6 +4,7 @@ use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
 use phera_value::Value;
 
+use crate::calls::frame_extras::IssetEntry;
 use crate::{Vm, dispatch::DispatchResult};
 
 /// Cold return variants keep handler futures out of the ordinary instruction dispatcher.
@@ -206,13 +207,32 @@ impl Vm {
                 .copied()
                 .ok_or_else(|| internal_error!("include return without frame"))?;
         }
+        let mut then_get = None;
         let property_hook = if frame.has_extras() {
             let take_hook = frame.destination().is_none() && self.call_stack.depth() > stop + 1;
             let extras = self.call_stack.current_extras_mut();
-            if extras.magic_guard {
-                extras.magic_guard = false;
-                self.property_guards.pop();
+            let isset = std::mem::take(&mut extras.isset);
+            let mut guards = extras.take_magic_guards();
+            // An `__isset` the interpreter loop entered: a bool for
+            // `isset()`, or the `__get` that follows a truthy result;
+            // `empty()` keeps the `__isset` guard while that runs.
+            match isset {
+                IssetEntry::None => {}
+                IssetEntry::Isset => value = crate::calls::fast_calls::isset_result(value),
+                IssetEntry::Empty | IssetEntry::Coalesce if !phera_value::to_bool(&value) => {
+                    value = Value::Null;
+                }
+                IssetEntry::Empty | IssetEntry::Coalesce => {
+                    let kept = usize::from(isset == IssetEntry::Empty).min(guards);
+                    guards -= kept;
+                    then_get = self
+                        .property_guards
+                        .last()
+                        .map(|guard| (guard.object.clone(), guard.name.clone(), kept));
+                }
             }
+            self.pop_property_guards(guards);
+            let extras = self.call_stack.current_extras_mut();
             // A `__clone` the interpreter loop entered: `clone` evaluates
             // to the copy (`calls::fast_magic`).
             if extras.returns_this {
@@ -232,6 +252,16 @@ impl Vm {
         self.call_stack.pop_for_return();
         self.call_stack.abandon_calls_from(frame.start());
         self.registers.release_frame(frame.start(), frame.base());
+        // The loop gives such an entry a register; should one return any
+        // other way, its kept `__isset` guard goes with it.
+        if let Some((_, _, kept)) = then_get
+            && (frame.destination().is_none()
+                || frame.returns_to_native_loop()
+                || self.call_stack.depth() == stop)
+        {
+            self.pop_property_guards(kept);
+            then_get = None;
+        }
         if frame.returns_to_native_loop() {
             self.resume_native_loop(value)?;
             return Ok(None);
@@ -240,6 +270,15 @@ impl Vm {
             return Ok(Some(value));
         }
         if let Some(destination) = frame.destination() {
+            if let Some((object, name, kept)) = then_get {
+                value = Value::Null;
+                if let Some(object) = object.upgrade()
+                    && self.enter_get_after_isset(object, name, destination, kept)?
+                {
+                    return Ok(None);
+                }
+                self.pop_property_guards(kept);
+            }
             self.set(destination, value);
         } else if let Some(continuation) = property_hook {
             self.returned_hook = Some(crate::property_hook_continuation::ReturnedHook {

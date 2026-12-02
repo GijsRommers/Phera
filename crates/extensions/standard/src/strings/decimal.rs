@@ -1,6 +1,9 @@
 //! The decimal digits of a double for `%f`, `%e`, `%g` and `number_format`,
-//! following php-src Zend/zend_strtod.c (zend_dtoa)
-//! and main/snprintf.c (php_conv_fp and php_gcvt), using decimal integer arithmetic.
+//! as PHP's zend_dtoa gives them to php_conv_fp and php_gcvt: the exact
+//! value of the double, rounded once to the digits asked for, an exact
+//! half to even. Rust's own exact formatting (`{:.N}`, `{:.Ne}`) rounds the
+//! same way, so the digits come from it; the tests check them against
+//! plain decimal arithmetic on the double's bits.
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Notation {
@@ -8,10 +11,11 @@ enum Notation {
     Scientific,
 }
 
-/// Decimal digits and the number of digits preceding the decimal point.
-/// Integer arithmetic avoids introducing another binary rounding before dtoa's
-/// round-to-nearest, ties-to-even step.
-pub(super) fn digits(number: f64) -> (Vec<u8>, i32) {
+/// Decimal digits and the number of digits preceding the decimal point,
+/// exactly, by decimal arithmetic on the double's bits: the reference the
+/// tests hold the formatted digits to.
+#[cfg(test)]
+fn digits(number: f64) -> (Vec<u8>, i32) {
     let bits = number.abs().to_bits();
     let exponent = ((bits >> 52) & 2047) as i32;
     let mantissa = (bits & ((1u64 << 52) - 1)) | if exponent == 0 { 0 } else { 1u64 << 52 };
@@ -44,6 +48,7 @@ pub(super) fn digits(number: f64) -> (Vec<u8>, i32) {
 }
 
 /// Discard decimal digits only once; an exact halfway value rounds to even.
+#[cfg(test)]
 fn rounded(mut digits: Vec<u8>, keep: i32, mut point: i32) -> (Vec<u8>, i32) {
     if keep < 0 {
         return (vec![0], 1);
@@ -86,10 +91,14 @@ pub(super) struct FixedDigits {
 }
 
 impl FixedDigits {
+    /// The digits of `number`'s magnitude with `precision` of them after the point.
     pub(super) fn new(number: f64, precision: usize) -> Self {
-        let (digits, point) = digits(number);
-        let (digits, point) = rounded(digits, point + precision as i32, point);
-        Self { digits, point }
+        let text = format!("{:.*}", precision, number.abs());
+        let point = text.find('.').unwrap_or(text.len());
+        Self {
+            digits: decimal_digits(&text),
+            point: i32::try_from(point).unwrap_or(i32::MAX),
+        }
     }
 
     fn at(&self, index: i32) -> u8 {
@@ -108,17 +117,32 @@ impl FixedDigits {
     }
 }
 
-/// Fixed formatting suppresses the sign of exact negative zero, like php_fcvt.
-pub(super) fn fixed(number: f64, precision: usize) -> Vec<u8> {
-    let digits = FixedDigits::new(number, precision);
-    let whole = digits.whole();
-    let mut result = Vec::with_capacity(whole.len() + precision + usize::from(precision > 0));
-    result.extend(whole);
-    if precision > 0 {
-        result.push(b'.');
-        result.extend(digits.fraction(precision));
+/// The digit values (0 to 9) of formatted text, without its point.
+fn decimal_digits(text: &str) -> Vec<u8> {
+    text.bytes()
+        .filter(u8::is_ascii_digit)
+        .map(|digit| digit - b'0')
+        .collect()
+}
+
+/// The first `count` significant digits of `number`'s magnitude, and how
+/// many digits precede the decimal point; zero is `[0]` and 1.
+fn significant_digits(number: f64, count: usize) -> (Vec<u8>, i32) {
+    let text = format!("{:.*e}", count.saturating_sub(1), number.abs());
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    let digits = decimal_digits(mantissa);
+    if digits.iter().all(|digit| *digit == 0) {
+        return (vec![0], 1);
     }
-    result
+    (digits, exponent.parse::<i32>().unwrap_or(0) + 1)
+}
+
+/// Appends `number`'s magnitude with `precision` digits after the point.
+/// Fixed formatting suppresses the sign of exact negative zero, like php_fcvt.
+pub(super) fn push_fixed(text: &mut Vec<u8>, number: f64, precision: usize) {
+    use std::io::Write;
+    // Writing into a `Vec` cannot fail.
+    let _ = write!(text, "{:.*}", precision, number.abs());
 }
 
 /// General formatting switches notation at the same decimal exponent as gcvt.
@@ -133,8 +157,7 @@ pub(super) fn significant(number: f64, precision: usize, conversion: u8) -> Vec<
     } else {
         precision + 1
     };
-    let (digits, point) = digits(number);
-    let (mut digits, point) = rounded(digits, count as i32, point);
+    let (mut digits, point) = significant_digits(number, count);
     digits.resize(count, 0);
     if notation == Notation::General {
         while digits.len() > 1 && digits.last() == Some(&0) {
@@ -195,4 +218,121 @@ fn append_scientific(
     let exponent = point - 1;
     result.push(if exponent < 0 { b'-' } else { b'+' });
     result.extend(exponent.unsigned_abs().to_string().bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `%.{precision}f` of the magnitude, from the exact digits.
+    fn reference_fixed(number: f64, precision: usize) -> Vec<u8> {
+        let (digits, point) = digits(number);
+        let (digits, point) = rounded(digits, point + precision as i32, point);
+        let at = |index: i32| {
+            b'0' + usize::try_from(index)
+                .ok()
+                .and_then(|index| digits.get(index).copied())
+                .unwrap_or(0)
+        };
+        let mut text: Vec<u8> = (0..point.max(1))
+            .map(|index| if point > 0 { at(index) } else { b'0' })
+            .collect();
+        if precision > 0 {
+            text.push(b'.');
+            text.extend((0..precision).map(|index| at(point + index as i32)));
+        }
+        text
+    }
+
+    fn reference_significant(number: f64, count: usize) -> (Vec<u8>, i32) {
+        let (digits, point) = digits(number);
+        rounded(digits, count as i32, point)
+    }
+
+    /// Doubles across the range, with exact halves and the extremes.
+    fn samples() -> Vec<f64> {
+        let mut samples = vec![
+            0.0,
+            0.5,
+            1.5,
+            2.5,
+            0.125,
+            0.375,
+            1.005,
+            2.675,
+            1e-7,
+            0.1,
+            0.7,
+            1.0 / 3.0,
+            123456.789,
+            9.995,
+            99.5,
+            999.5,
+            0.05,
+            0.15,
+            0.25,
+            0.35,
+            1e15,
+            1e16 + 2.0,
+            4.35,
+            5e-324,
+            2.2250738585072014e-308,
+            1.7976931348623157e308,
+            1e300,
+            1e-300,
+            f64::from(u32::MAX),
+            9007199254740993.0,
+            0.000_123_45,
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..400 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            // Exponents within about 1e-60..1e60, where most numbers live.
+            let exponent = 1023 - 200 + (state >> 52) % 400;
+            let bits = (exponent << 52) | (state & ((1 << 52) - 1));
+            samples.push(f64::from_bits(bits));
+        }
+        samples
+    }
+
+    #[test]
+    fn fixed_digits_match_exact_decimal_rounding() {
+        for number in samples() {
+            for precision in [0, 1, 2, 3, 6, 10, 17, 25, 53] {
+                let mut text = Vec::new();
+                push_fixed(&mut text, number, precision);
+                assert_eq!(
+                    text,
+                    reference_fixed(number, precision),
+                    "{number:e} at {precision}",
+                );
+                let digits = FixedDigits::new(number, precision);
+                let mut text: Vec<u8> = digits.whole().collect();
+                if precision > 0 {
+                    text.push(b'.');
+                    text.extend(digits.fraction(precision));
+                }
+                assert_eq!(text, reference_fixed(number, precision), "{number:e}");
+            }
+        }
+    }
+
+    #[test]
+    fn significant_digits_match_exact_decimal_rounding() {
+        for number in samples() {
+            for count in [1, 2, 3, 6, 7, 14, 15, 17, 20, 40, 54] {
+                let (mut digits, point) = significant_digits(number, count);
+                let (mut expected, expected_point) = reference_significant(number, count);
+                digits.resize(count, 0);
+                expected.resize(count, 0);
+                assert_eq!(
+                    (digits, point),
+                    (expected, expected_point),
+                    "{number:e} to {count}"
+                );
+            }
+        }
+    }
 }

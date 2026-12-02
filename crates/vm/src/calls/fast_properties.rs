@@ -119,7 +119,7 @@ impl Machine<'_> {
 
     /// Read a single declared (or plain dynamic) property directly from `object`.
     #[inline(always)]
-    fn read_prop_value(
+    pub(super) fn read_prop_value(
         &self,
         position: Position,
         object: &Object,
@@ -283,7 +283,7 @@ impl Machine<'_> {
 
     /// Walk one or more `Step::Index` steps starting from a borrowed `&Value`.
     #[inline]
-    fn walk_array_indices(
+    pub(super) fn walk_array_indices(
         &self,
         position: Position,
         root: &Value,
@@ -511,16 +511,19 @@ impl Machine<'_> {
         mode: FetchMode,
     ) -> Step {
         // A site that holds `__get` for this receiver is not filled again.
-        if mode == FetchMode::Read
-            && let Some(step) = self.enter_magic_get(position, destination, path)
-        {
+        let magic = if mode == FetchMode::Read {
+            self.enter_magic_get(position, destination, path)
+        } else {
+            self.enter_magic_isset::<GUARDED>(position, destination, path, mode)
+        };
+        if let Some(step) = magic {
             return step;
         }
         self.try_fill_prop_site(position, path);
         if mode == FetchMode::Read {
             self.fetch_property::<GUARDED>(position, destination, path)
         } else {
-            self.fetch_property_quietly::<GUARDED>(position, destination, path)
+            self.fetch_property_quietly::<GUARDED>(position, destination, (path, mode))
         }
     }
 
@@ -909,6 +912,18 @@ impl Machine<'_> {
                 ScalarStep::Fallback => Step::Slow,
             };
         }
+        // `$this->values[$object]` of a `WeakMap`, which the read above
+        // declines: tried once it has, so that the read stays as it is.
+        if self.classes.has_dimensions
+            && mode != FetchMode::Destructure
+            && let Some(step) = self.fetch_native_elements::<GUARDED>(
+                position,
+                destination,
+                (path, mode != FetchMode::Read),
+            )
+        {
+            return step;
+        }
         self.further_step::<GUARDED>(instruction, position)
     }
 
@@ -992,10 +1007,10 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         destination: Reg,
-        path: PathId,
+        (path, mode): (PathId, FetchMode),
     ) -> Step {
         let Some(value) = self.read_path_fast(position, path, true) else {
-            return Step::Slow;
+            return self.quiet_magic_or_slow::<GUARDED>(position, destination, (path, mode));
         };
         let slots = self.registers.tail_mut(position.frame.base());
         match store::<GUARDED, _>(slots, destination, value) {
@@ -1273,7 +1288,6 @@ impl Machine<'_> {
         if tail.is_empty() {
             return None;
         }
-        let keys = self.write_keys(position, tail)?;
         let scope = self.caller_scope_index(position);
         let prefix = &steps[..prop_pos];
         let owned_target;
@@ -1283,23 +1297,43 @@ impl Machine<'_> {
             owned_target = self.resolve_target_object(position, base, prefix, scope)?;
             &owned_target
         };
-        let (_, packed) = self.resolve_prop(position, target, prop_name, scope)?;
-        if !packed.is_plain_writable() || !packed.allows_array() {
-            return None;
+        let mut value = Some(value);
+        if let Some(keys) = self.write_keys(position, tail)
+            && let Some((_, packed)) = self.resolve_prop(position, target, prop_name, scope)
+            && packed.is_plain_writable()
+            && packed.allows_array()
+        {
+            let slot = packed.slot();
+            let written = target
+                .update(|properties| {
+                    properties.layout()?;
+                    let Some(Value::Array(array)) = properties.slot_mut(slot) else {
+                        return None;
+                    };
+                    if !crate::element_writes::writable_creating(
+                        array,
+                        keys.as_slice(),
+                        keys.target,
+                    ) {
+                        return None;
+                    }
+                    crate::element_writes::write_creating(
+                        array,
+                        keys.as_slice(),
+                        keys.target,
+                        value.take()?,
+                    )
+                })
+                .flatten();
+            if written.is_some() {
+                return written;
+            }
         }
-        let slot = packed.slot();
-        target
-            .update(|properties| {
-                properties.layout()?;
-                let Some(Value::Array(array)) = properties.slot_mut(slot) else {
-                    return None;
-                };
-                if !crate::element_writes::writable_creating(array, keys.as_slice(), keys.target) {
-                    return None;
-                }
-                crate::element_writes::write_creating(array, keys.as_slice(), keys.target, value)
-            })
-            .flatten()
+        // `$this->values[$object] = $value` of a `WeakMap` property.
+        if self.classes.has_dimensions {
+            return self.write_native_elements(position, target, prop_name, tail, value?);
+        }
+        None
     }
 
     /// `IncDecPath` of one declared integer property (single or chained).

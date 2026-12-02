@@ -109,7 +109,8 @@ impl Vm {
         let unit = self.code.unit(entry);
         let cache = self.code.cache(entry);
         let scope = cache.type_scopes[declaration.index()];
-        if types::accepts_as_is(&value, &unit.types[declaration.index()]) {
+        let declared = &unit.types[declaration.index()];
+        if types::accepts_as_is(&value, declared) || types::closure_for_callable(&value, declared) {
             return Ok(value);
         }
         if scope == types::DeclarationScope::Absolute

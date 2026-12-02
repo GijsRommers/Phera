@@ -1,0 +1,460 @@
+isset n=1 r=[true,true,true,false,true,false] out=
+__isset(name)
+__isset(zero)
+__isset(null)
+__isset(missing)
+__isset(numeric)
+__isset(stringy)
+
+isset n=3 r=[true,true,true,false,true,false] out=
+__isset(name)
+__isset(zero)
+__isset(null)
+__isset(missing)
+__isset(numeric)
+__isset(stringy)
+__isset(name)
+__isset(zero)
+__isset(null)
+__isset(missing)
+__isset(numeric)
+__isset(stringy)
+__isset(name)
+__isset(zero)
+__isset(null)
+__isset(missing)
+__isset(numeric)
+__isset(stringy)
+
+isset n=300 r=[true,true,true,false,true,false] out=159f1156b8b2d8dca85a9d262dee69b2 27900
+empty n=1 r=[false,true,true,true,true] out=
+__isset(name)
+__get(name)
+__isset(zero)
+__get(zero)
+__isset(null)
+__get(null)
+__isset(empty)
+__get(empty)
+__isset(missing)
+
+empty n=3 r=[false,true,true,true,true] out=
+__isset(name)
+__get(name)
+__isset(zero)
+__get(zero)
+__isset(null)
+__get(null)
+__isset(empty)
+__get(empty)
+__isset(missing)
+__isset(name)
+__get(name)
+__isset(zero)
+__get(zero)
+__isset(null)
+__get(null)
+__isset(empty)
+__get(empty)
+__isset(missing)
+__isset(name)
+__get(name)
+__isset(zero)
+__get(zero)
+__isset(null)
+__get(null)
+__isset(empty)
+__get(empty)
+__isset(missing)
+
+empty n=300 r=[false,true,true,true,true] out=be6ec2cf3ded796bad5178bfbdddfffe 36900
+coalesce n=1 r=["Ann",0,"d","d",""] out=
+__isset(name)
+__get(name)
+__isset(zero)
+__get(zero)
+__isset(null)
+__get(null)
+__isset(missing)
+__isset(empty)
+__get(empty)
+
+coalesce n=3 r=["Ann",0,"d","d",""] out=
+__isset(name)
+__get(name)
+__isset(zero)
+__get(zero)
+__isset(null)
+__get(null)
+__isset(missing)
+__isset(empty)
+__get(empty)
+__isset(name)
+__get(name)
+__isset(zero)
+__get(zero)
+__isset(null)
+__get(null)
+__isset(missing)
+__isset(empty)
+__get(empty)
+__isset(name)
+__get(name)
+__isset(zero)
+__get(zero)
+__isset(null)
+__get(null)
+__isset(missing)
+__isset(empty)
+__get(empty)
+
+coalesce n=300 r=["Ann",0,"d","d",""] out=2d1ace97de22844428bc57d7b1fffde2 36900
+out of scope and inside n=1 r=[false,"d",true,[true,"hidden",true,true]] out=
+__isset(secret)
+__isset(secret)
+__isset(secret)
+__isset(name)
+__isset(zero)
+__get(zero)
+
+out of scope and inside n=3 r=[false,"d",true,[true,"hidden",true,true]] out=
+__isset(secret)
+__isset(secret)
+__isset(secret)
+__isset(name)
+__isset(zero)
+__get(zero)
+__isset(secret)
+__isset(secret)
+__isset(secret)
+__isset(name)
+__isset(zero)
+__get(zero)
+__isset(secret)
+__isset(secret)
+__isset(secret)
+__isset(name)
+__isset(zero)
+__get(zero)
+
+out of scope and inside n=300 r=[false,"d",true,[true,"hidden",true,true]] out=6c39b6de31e9b171f72e5d9c8eb44ec1 26400
+declared public n=1 r=[true,false,"d",false] out=
+
+declared public n=3 r=[true,false,"d",false] out=
+
+declared public n=300 r=[true,false,"d",false] out=d41d8cd98f00b204e9800998ecf8427e 0
+dynamic property wins n=1 r=[true,true,0,[false,"d"]] out=
+
+Deprecated: Creation of dynamic property GetOnly::$dyn is deprecated in %DIR%/isset.php on line 98
+__get(dyn)
+
+dynamic property wins n=3 r=[true,true,0,[false,"d"]] out=
+
+Deprecated: Creation of dynamic property GetOnly::$dyn is deprecated in %DIR%/isset.php on line 98
+__get(dyn)
+
+Deprecated: Creation of dynamic property GetOnly::$dyn is deprecated in %DIR%/isset.php on line 98
+__get(dyn)
+
+Deprecated: Creation of dynamic property GetOnly::$dyn is deprecated in %DIR%/isset.php on line 98
+__get(dyn)
+
+dynamic property wins n=300 r=[true,true,0,[false,"d"]] out=c05cca32a9d2f2b85001268862420853 33300
+get only n=1 r=[false,true,"value","d"] out=
+__get(there)
+__get(missing)
+
+get only n=3 r=[false,true,"value","d"] out=
+__get(there)
+__get(missing)
+__get(there)
+__get(missing)
+__get(there)
+__get(missing)
+
+get only n=300 r=[false,true,"value","d"] out=d55de4d9c697290d47db42c185a96e83 8400
+isset only n=1 r=[true,true,"d"] out=
+__isset(a)
+__isset(a)
+__isset(a)
+
+isset only n=3 r=[true,true,"d"] out=
+__isset(a)
+__isset(a)
+__isset(a)
+__isset(a)
+__isset(a)
+__isset(a)
+__isset(a)
+__isset(a)
+__isset(a)
+
+isset only n=300 r=[true,true,"d"] out=6c9ecdbeeb46932348a196cf9971066b 9900
+typed and changed parameter n=1 r=[true,false,"ABC"] out=
+__isset(abc)
+__isset(abc)
+__get(abc)
+__isset(abc)
+__get(abc)
+
+typed and changed parameter n=3 r=[true,false,"ABC"] out=
+__isset(abc)
+__isset(abc)
+__get(abc)
+__isset(abc)
+__get(abc)
+__isset(abc)
+__isset(abc)
+__get(abc)
+__isset(abc)
+__get(abc)
+__isset(abc)
+__isset(abc)
+__get(abc)
+__isset(abc)
+__get(abc)
+
+typed and changed parameter n=300 r=[true,false,"ABC"] out=9332d6e0aeced63693738d9cd045e703 18300
+recursion guard n=1 r=[true,"inner set",false] out=
+__isset(self)
+__isset(self)
+__get(self)
+__isset(self)
+__isset(self)
+__get(self)
+
+recursion guard n=3 r=[true,"inner set",false] out=
+__isset(self)
+__isset(self)
+__get(self)
+__isset(self)
+__isset(self)
+__get(self)
+__isset(self)
+__isset(self)
+__get(self)
+__isset(self)
+__isset(self)
+__get(self)
+__isset(self)
+__isset(self)
+__get(self)
+__isset(self)
+__isset(self)
+__get(self)
+
+recursion guard n=300 r=[true,"inner set",false] out=3aaba323124233c5afb82913d043ee2b 24000
+isset throws n=1 r="LogicException:isset boom@43" out=
+__isset(issetboom)
+
+isset throws n=3 r="LogicException:isset boom@43" out=
+__isset(issetboom)
+
+isset throws n=300 r="LogicException:isset boom@43" out=105d24f580a2bf709290b32f5e291836 19
+isset throws then guard is gone n=1 r=["isset boom",true] out=
+__isset(issetboom)
+__isset(name)
+
+isset throws then guard is gone n=3 r=["isset boom",true,"isset boom",true] out=
+__isset(issetboom)
+__isset(name)
+__isset(issetboom)
+__isset(name)
+__isset(issetboom)
+__isset(name)
+
+isset throws then guard is gone n=300 r=["isset boom",true,"isset boom",true] out=bdfc3a777f7df62165d389d87a5a6158 9900
+get after isset throws n=1 r="RuntimeException:get boom@35" out=
+__isset(boom)
+__get(boom)
+
+get after isset throws n=3 r="RuntimeException:get boom@35" out=
+__isset(boom)
+__get(boom)
+
+get after isset throws n=300 r="RuntimeException:get boom@35" out=a6df070ce48961a5c4a1e256bcd6fe92 26
+empty get throws n=1 r="RuntimeException:get boom@35" out=
+__isset(boom)
+__get(boom)
+
+empty get throws n=3 r="RuntimeException:get boom@35" out=
+__isset(boom)
+__get(boom)
+
+empty get throws n=300 r="RuntimeException:get boom@35" out=a6df070ce48961a5c4a1e256bcd6fe92 26
+chained n=1 r=["Ann",true,"d",true,"Ann",true,"d"] out=
+__get(user)
+__get(name)
+__isset(user)
+__get(user)
+__isset(name)
+__isset(user)
+__get(user)
+__isset(missing)
+__isset(user)
+__isset(name)
+__get(name)
+__isset(zero)
+__get(zero)
+__isset(nothing)
+
+chained n=3 r=["Ann",true,"d",true,"Ann",true,"d"] out=
+__get(user)
+__get(name)
+__isset(user)
+__get(user)
+__isset(name)
+__isset(user)
+__get(user)
+__isset(missing)
+__isset(user)
+__isset(name)
+__get(name)
+__isset(zero)
+__get(zero)
+__isset(nothing)
+__get(user)
+__get(name)
+__isset(user)
+__get(user)
+__isset(name)
+__isset(user)
+__get(user)
+__isset(missing)
+__isset(user)
+__isset(name)
+__get(name)
+__isset(zero)
+__get(zero)
+__isset(nothing)
+__get(user)
+__get(name)
+__isset(user)
+__get(user)
+__isset(name)
+__isset(user)
+__get(user)
+__isset(missing)
+__isset(user)
+__isset(name)
+__get(name)
+__isset(zero)
+__get(zero)
+__isset(nothing)
+
+chained n=300 r=["Ann",true,"d",true,"Ann",true,"d"] out=a77c893f9b29664e9bb4750a296b6515 57000
+this inside a method n=1 r=[true,"d",true] out=
+__isset(name)
+__isset(missing)
+__isset(zero)
+__get(zero)
+
+this inside a method n=3 r=[true,"d",true] out=
+__isset(name)
+__isset(missing)
+__isset(zero)
+__get(zero)
+__isset(name)
+__isset(missing)
+__isset(zero)
+__get(zero)
+__isset(name)
+__isset(missing)
+__isset(zero)
+__get(zero)
+
+this inside a method n=300 r=[true,"d",true] out=0ad6ba0d07a8123d49216efdf8310a4f 17100
+different classes at one site n=1 r=[[true,"Ann",false],[false,"d",true],[true,"d",true],[false,"d",true],[true,"NAME",false]] out=
+__isset(name)
+__isset(name)
+__get(name)
+__isset(name)
+__get(name)
+__get(name)
+__isset(name)
+__isset(name)
+__isset(name)
+__isset(name)
+__isset(name)
+__get(name)
+__isset(name)
+__get(name)
+
+different classes at one site n=3 r=[[true,"Ann",false],[false,"d",true],[true,"d",true],[false,"d",true],[true,"NAME",false]] out=
+__isset(name)
+__isset(name)
+__get(name)
+__isset(name)
+__get(name)
+__get(name)
+__isset(name)
+__isset(name)
+__isset(name)
+__isset(name)
+__isset(name)
+__get(name)
+__isset(name)
+__get(name)
+__isset(name)
+__isset(name)
+__get(name)
+__isset(name)
+__get(name)
+__get(name)
+__isset(name)
+__isset(name)
+__isset(name)
+__isset(name)
+__isset(name)
+__get(name)
+__isset(name)
+__get(name)
+__isset(name)
+__isset(name)
+__get(name)
+__isset(name)
+__get(name)
+__get(name)
+__isset(name)
+__isset(name)
+__isset(name)
+__isset(name)
+__isset(name)
+__get(name)
+__isset(name)
+__get(name)
+
+different classes at one site n=300 r=[[true,"Ann",false],[false,"d",true],[true,"d",true],[false,"d",true],[true,"NAME",false]] out=2324734140ae6fe8f1f9343e022f4792 55800
+assigned result n=1 r=[true,false,false,true,false] out=
+__isset(name)
+__isset(missing)
+__isset(name)
+__isset(name)
+__isset(zero)
+__isset(name)
+__isset(missing)
+
+assigned result n=3 r=[true,false,false,true,false] out=
+__isset(name)
+__isset(missing)
+__isset(name)
+__isset(name)
+__isset(zero)
+__isset(name)
+__isset(missing)
+__isset(name)
+__isset(missing)
+__isset(name)
+__isset(name)
+__isset(zero)
+__isset(name)
+__isset(missing)
+__isset(name)
+__isset(missing)
+__isset(name)
+__isset(name)
+__isset(zero)
+__isset(name)
+__isset(missing)
+
+assigned result n=300 r=[true,false,false,true,false] out=f87e3448d781159062210b4b89c27274 31200

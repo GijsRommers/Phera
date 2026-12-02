@@ -58,6 +58,24 @@ pub(crate) fn accepts_as_is(value: &Value, declaration: &Type) -> bool {
     !matches!(value, Value::Reference(_)) && declaration.mask.intersects(own_type(value))
 }
 
+/// Whether `value` is a closure where `callable` is declared: always
+/// callable, so the check needs neither the caller's scope nor a lookup.
+///
+/// ```php
+/// function retry(int $times, callable $callback) {}
+/// retry(3, fn() => fetch());          // accepted here
+/// retry(3, 'fetch');                  // resolved by the general check
+/// ```
+#[inline]
+pub(crate) fn closure_for_callable(value: &Value, declaration: &Type) -> bool {
+    declaration.mask.intersects(TypeMask::CALLABLE)
+        && matches!(value, Value::Object(object) if object
+            .class
+            .as_any()
+            .downcast_ref::<crate::classes::Class>()
+            .is_some_and(|class| class.origin == crate::classes::class::ClassOrigin::Closure))
+}
+
 /// PHP accepts an int wherever `float` is declared and `int` is not, also
 /// under `strict_types`: `function f(float $x)` called as `f(5)` gets `5.0`.
 /// Returns the float, or `None` when this rule does not apply.

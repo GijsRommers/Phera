@@ -133,7 +133,18 @@ pub struct DirectDimensions {
     pub exists: Option<fn(&Object, &Value) -> Option<bool>>,
     /// `unset($object[$offset])`; `false` declines.
     pub unset: Option<fn(&Object, &Value) -> bool>,
+    /// `$object[$offset][$key] = $value` and deeper writes: runs the change
+    /// on the element stored for `$offset`, in place, and returns what it
+    /// returns. `None` declines: no element for `$offset`, or another
+    /// offset the ordinary handlers report.
+    pub update: Option<ElementUpdate>,
 }
+
+/// See [`DirectDimensions::update`]. The change writes into the element and
+/// returns what that write replaced (for the caller to drop once nothing is
+/// borrowed), or `None` when it cannot write and changed nothing.
+pub type ElementUpdate =
+    fn(&Object, &Value, &mut dyn FnMut(&mut Value) -> Option<Value>) -> Option<Value>;
 
 /// ArrayAccess's four methods can be serviced directly by native state.
 #[derive(Clone, Copy)]
