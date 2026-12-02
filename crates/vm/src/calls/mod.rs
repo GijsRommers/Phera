@@ -36,6 +36,8 @@ mod fast_element_writes;
 mod fast_foreach;
 mod fast_instance_of;
 mod fast_local_elements;
+mod fast_magic;
+pub(crate) use fast_magic::plain_magic_get;
 mod fast_methods;
 mod fast_named_calls;
 mod fast_native_methods;

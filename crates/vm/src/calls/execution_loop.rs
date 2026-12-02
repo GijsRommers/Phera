@@ -147,6 +147,14 @@ pub(super) struct Machine<'a> {
     /// Active `finally` continuations for in-loop non-throwing `FinallyCall` /
     /// `FinallyReturn` / `FinallyDiscard` without exiting to `Vm::execute`.
     pub(super) finally_stack: &'a mut Vec<crate::finally::SavedFinally>,
+    /// The request's `__get`/`__set`/`__isset`/`__unset` recursion guards:
+    /// a `__get` the loop enters pushes one, its return pops it (see
+    /// `calls::fast_magic`).
+    pub(super) property_guards: &'a mut Vec<crate::magic_properties::PropertyGuard>,
+    /// Objects whose typed properties were `unset()`, which a clone copies
+    /// (`Vm::copy_unset_properties`); the loop's clone leaves those to the VM.
+    pub(super) unset_typed_properties:
+        &'a foldhash::HashMap<u32, crate::magic_properties::UnsetProperties>,
     /// The property sites of the function the last property op ran in, so
     /// that the next op in the same function does not look them up. `None`
     /// until a property op runs: a loop is entered for every slow
@@ -258,6 +266,8 @@ impl Vm {
                 constant_epoch,
                 property_references: &self.property_references,
                 finally_stack: &mut self.finally_stack,
+                property_guards: &mut self.property_guards,
+                unset_typed_properties: &self.unset_typed_properties,
                 echo: Some(crate::output::EchoGate {
                     reporter: &self.diagnostic_reporter,
                     output: &self.output_writer,
@@ -630,6 +640,11 @@ impl<'a> Machine<'a> {
             } => self.prepare_dynamic_static::<GUARDED>(position, class, method, binding),
             Instruction::CheckType { local, ty } => self.check_type(position, local, ty),
             Instruction::New { class } => self.new_object::<GUARDED>(position, class),
+            Instruction::Clone {
+                dst,
+                src,
+                with: None,
+            } if !GUARDED => self.clone_object(position, dst, src),
             Instruction::InitDynamicCall { callee } => self.prepare_closure(position, callee),
             Instruction::FinallyCall {
                 state,
@@ -782,7 +797,9 @@ impl<'a> Machine<'a> {
                 .checked_sub(1)
                 .map(|depth| self.stack.extras(depth))
                 .is_some_and(|extras| {
-                    extras.called.is_some() || extras.property_hook.is_some() || extras.magic_guard
+                    extras.called.is_some()
+                        || extras.property_hook.is_some()
+                        || extras.holds_magic_entry()
                 });
         if extras_blocked
             || frame.passed().is_some()
@@ -845,6 +862,7 @@ impl<'a> Machine<'a> {
             | Instruction::StaticCall { .. }
             | Instruction::CheckType { .. }
             | Instruction::New { .. }
+            | Instruction::Clone { with: None, .. }
             | Instruction::InitDynamicCall { .. }
             | Instruction::FinallyCall { .. }
             | Instruction::FinallyReturn { .. }

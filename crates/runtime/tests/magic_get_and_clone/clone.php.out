@@ -1,0 +1,144 @@
+plain n=1 r=[1,[1,2],2,[1,2,3],2,["p","q"],true,"Plain"] out=
+
+plain n=3 r=[1,[1,2],2,[1,2,3],2,["p","q"],true,"Plain"] out=
+
+plain n=300 r=[1,[1,2],2,[1,2,3],2,["p","q"],true,"Plain"] out=d41d8cd98f00b204e9800998ecf8427e 0
+with-clone n=1 r=[1,true] out=
+__clone
+
+with-clone n=3 r=[3,true] out=
+__clone
+__clone
+__clone
+
+with-clone n=300 r=[300,true] out=4cc40e312c31e4b601a68fb3c42013bf 2400
+discarded n=1 r=0 out=
+__clone
+
+discarded n=3 r=0 out=
+__clone
+__clone
+__clone
+
+discarded n=300 r=0 out=4cc40e312c31e4b601a68fb3c42013bf 2400
+date-subclass n=1 r=["2024-01-02T03:04:05+00:00","2024-01-03T03:04:05+00:00",true,false,true,true,"Stamped"] out=
+
+date-subclass n=3 r=["2024-01-02T03:04:05+00:00","2024-01-03T03:04:05+00:00",true,false,true,true,"Stamped"] out=
+
+date-subclass n=300 r=["2024-01-02T03:04:05+00:00","2024-01-03T03:04:05+00:00",true,false,true,true,"Stamped"] out=d41d8cd98f00b204e9800998ecf8427e 0
+date n=1 r=["2020","2021","2021","Europe\/Brussels"] out=
+
+date n=3 r=["2020","2021","2021","Europe\/Brussels"] out=
+
+date n=300 r=["2020","2021","2021","Europe\/Brussels"] out=d41d8cd98f00b204e9800998ecf8427e 0
+private-clone n=1 r="Error:Call to private method PrivateClone::__clone() from global scope@22" out=
+
+private-clone n=3 r="Error:Call to private method PrivateClone::__clone() from global scope@22" out=
+
+private-clone n=300 r="Error:Call to private method PrivateClone::__clone() from global scope@22" out=d41d8cd98f00b204e9800998ecf8427e 0
+protected-clone n=1 r="ProtectedChild" out=
+protected clone
+
+protected-clone n=3 r="ProtectedChild" out=
+protected clone
+
+protected-clone n=300 r="ProtectedChild" out=be83d42eaedf70be4faf73f821d9d3f8 16
+throwing-clone n=1 r=["no clone@59",false,"no clone 2@60",false] out=
+destruct
+destruct
+
+throwing-clone n=3 r=["no clone@59",false,"no clone 2@60",false] out=
+destruct
+destruct
+
+throwing-clone n=300 r=["no clone@59",false,"no clone 2@60",false] out=10ed531e137c09cd70088238ec984ad1 18
+references n=1 r=[5,5,5,5,9] out=
+
+references n=3 r=[5,5,5,5,9] out=
+
+references n=300 r=[5,5,5,5,9] out=d41d8cd98f00b204e9800998ecf8427e 0
+clone-with n=1 r={"x":5,"y":2} out=
+
+clone-with n=3 r={"x":5,"y":2} out=
+
+clone-with n=300 r={"x":5,"y":2} out=d41d8cd98f00b204e9800998ecf8427e 0
+readonly-clone n=1 r=["cloned"] out=
+
+readonly-clone n=3 r=["cloned"] out=
+
+readonly-clone n=300 r=["cloned"] out=d41d8cd98f00b204e9800998ecf8427e 0
+uncloneable n=1 r=["Error: Trying to clone an uncloneable object of class Suit","cloned Closure","Error: Trying to clone an uncloneable object of class Generator","Error: Trying to clone an uncloneable object of class Exception","TypeError: clone(): Argument #1 ($object) must be of type object, int given"] out=
+
+uncloneable n=3 r=["Error: Trying to clone an uncloneable object of class Suit","cloned Closure","Error: Trying to clone an uncloneable object of class Generator","Error: Trying to clone an uncloneable object of class Exception","TypeError: clone(): Argument #1 ($object) must be of type object, int given"] out=
+
+uncloneable n=300 r=["Error: Trying to clone an uncloneable object of class Suit","cloned Closure","Error: Trying to clone an uncloneable object of class Generator","Error: Trying to clone an uncloneable object of class Exception","TypeError: clone(): Argument #1 ($object) must be of type object, int given"] out=d41d8cd98f00b204e9800998ecf8427e 0
+destructor n=1 r=1 out=
+cloned
+destruct
+released
+destruct
+
+destructor n=3 r=1 out=
+cloned
+destruct
+released
+destruct
+
+destructor n=300 r=1 out=e7e4bc5b2e590e8a4cca48f2072ce0e3 34
+std-class n=1 r=[[1],[1,2],true] out=
+
+std-class n=3 r=[[1],[1,2],true] out=
+
+std-class n=300 r=[[1],[1,2],true] out=d41d8cd98f00b204e9800998ecf8427e 0
+spl n=1 r=[2,3,1] out=
+
+spl n=3 r=[2,3,1] out=
+
+spl n=300 r=[2,3,1] out=d41d8cd98f00b204e9800998ecf8427e 0
+backtrace n=1 r=1 out=
+Traced->__clone@22
+copy_of@99
+{closure:%DIR%/clone.php:99}@12
+t@99
+
+backtrace n=3 r=1 out=
+Traced->__clone@22
+copy_of@99
+{closure:%DIR%/clone.php:99}@12
+t@99
+
+backtrace n=300 r=1 out=2b7e07130c2cf778b9b2bf00b95ffee2 67
+lazy n=1 r=[7,8,"LazyClone"] out=
+ghost init
+proxy init
+
+lazy n=3 r=[7,8,"LazyClone"] out=
+ghost init
+proxy init
+
+lazy n=300 r=[7,8,"LazyClone"] out=b4e68e023e8838514ca9afe80def7f50 22
+unset-typed n=1 r=7 out=
+
+unset-typed n=3 r=7 out=
+
+unset-typed n=300 r=7 out=d41d8cd98f00b204e9800998ecf8427e 0
+static-in-clone n=1 r="WhoChild" out=
+
+static-in-clone n=3 r="WhoChild" out=
+
+static-in-clone n=300 r="WhoChild" out=d41d8cd98f00b204e9800998ecf8427e 0
+deep-clone n=1 r=false out=
+
+deep-clone n=3 r=false out=
+
+deep-clone n=300 r=false out=d41d8cd98f00b204e9800998ecf8427e 0
+generator-clone n=1 r="GeneratorClone" out=
+
+generator-clone n=3 r="GeneratorClone" out=
+
+generator-clone n=300 r="GeneratorClone" out=d41d8cd98f00b204e9800998ecf8427e 0
+fiber n=1 r=["in clone",42] out=
+
+fiber n=3 r=["in clone",42] out=
+
+fiber n=300 r=["in clone",42] out=d41d8cd98f00b204e9800998ecf8427e 0

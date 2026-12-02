@@ -229,20 +229,29 @@ pub(crate) struct PropSite {
     /// Address of `Rc<dyn ClassHandle>` (`0` = empty). Safe because linked
     /// classes live for the entire VM request.
     pub(crate) class: usize,
-    /// Low 24 bits: caller scope (`ClassIndex::number()` or `NO_SCOPE`).
-    /// Upper 8 bits: property access flags (`PROP_*`).
+    /// Low 23 bits: caller scope (`ClassIndex::number()` or `NO_SCOPE`).
+    /// Bit 23: [`PropSite::PROP_MAGIC_GET`]. Upper 8 bits: property access
+    /// flags (`PROP_*`).
     pub(crate) scope_flags: u32,
-    /// Declared property slot index in `Properties::slots`.
+    /// Declared property slot index in `Properties::slots`; for a
+    /// `PROP_MAGIC_GET` site, the low half of the `__get` function.
     pub(crate) slot: u16,
-    /// Allowed built-in `TypeMask` for typed writes.
+    /// Allowed built-in `TypeMask` for typed writes; for a `PROP_MAGIC_GET`
+    /// site, the high half of the `__get` function.
     pub(crate) type_mask: phera_bytecode::TypeMask,
 }
 
 const _: () = assert!(std::mem::size_of::<PropSite>() == 16);
 
 impl PropSite {
-    pub(crate) const SCOPE_MASK: u32 = 0x00FF_FFFF;
-    pub(crate) const NO_SCOPE: u32 = 0x00FF_FFFF;
+    pub(crate) const SCOPE_MASK: u32 = 0x007F_FFFF;
+    pub(crate) const NO_SCOPE: u32 = 0x007F_FFFF;
+    /// The property is not one the receiver's class lets this scope read
+    /// (undeclared, or private or protected out of scope), and a read calls
+    /// the class's plain PHP `__get`, whose function the site holds
+    /// ([`PropSite::magic_get`]). No `PROP_*` flag is set on such a site, so
+    /// every direct read, write and increment treats it as a miss.
+    pub(crate) const PROP_MAGIC_GET: u32 = 1 << 23;
     pub(crate) const PROP_READABLE: u32 = 1 << 24;
     pub(crate) const PROP_QUIET_NULL: u32 = 1 << 25;
     pub(crate) const PROP_WRITABLE: u32 = 1 << 26;
@@ -258,6 +267,27 @@ impl PropSite {
         slot: 0,
         type_mask: phera_bytecode::TypeMask(0),
     };
+
+    /// A site whose reads call `function` (`__get`) for receivers of the
+    /// class at `class` read from scope `scope_bits`.
+    pub(crate) fn magic_get(
+        class: usize,
+        scope_bits: u32,
+        function: crate::code_table::FunctionIndex,
+    ) -> Self {
+        Self {
+            class,
+            scope_flags: scope_bits | Self::PROP_MAGIC_GET,
+            slot: function.0 as u16,
+            type_mask: phera_bytecode::TypeMask((function.0 >> 16) as u16),
+        }
+    }
+
+    /// The `__get` of a [`PropSite::PROP_MAGIC_GET`] site.
+    #[inline]
+    pub(crate) fn magic_function(self) -> crate::code_table::FunctionIndex {
+        crate::code_table::FunctionIndex(u32::from(self.slot) | (u32::from(self.type_mask.0) << 16))
+    }
 
     #[inline(always)]
     pub(crate) fn scope_bits(scope: Option<crate::classes::ClassIndex>) -> u32 {

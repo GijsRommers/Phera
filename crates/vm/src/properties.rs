@@ -400,71 +400,82 @@ impl Vm {
         object: &phera_value::Object,
         name: &str,
     ) -> Result<(ArrayKey, Option<usize>), NativeError> {
-        if name.starts_with('\0') {
-            return Err(NativeError::error(
-                "Cannot access property starting with \"\\0\"",
-            ));
-        }
-        let class = object
-            .class
-            .as_any()
-            .downcast_ref::<crate::classes::Class>()
-            .ok_or_else(|| internal_error!("property class"))?;
         let scope = self.current().and_then(|frame| frame.scope());
-        let instance = class.instance_property_named(name, scope.map(|scope| scope.name.as_str()));
-        let property = instance.map(|i| &class.defaults[i]).or_else(|| {
-            class
-                .static_properties
-                .iter()
-                .rev()
-                .find(|property| property.name == name)
-        });
-        let property = property.filter(|property| {
-            property.visibility != Visibility::Private
-                || property.declaring == class.name
-                || scope.is_some_and(|scope| scope.name == property.declaring)
-        });
-        let Some(property) = property else {
-            return Ok((ArrayKey::str(name), None));
-        };
-        let allowed = match property.visibility {
-            Visibility::Public => true,
-            Visibility::Private => scope.is_some_and(|scope| scope.name == property.declaring),
-            Visibility::Protected => scope.is_some_and(|scope| {
-                let owner = property
-                    .hooks
-                    .as_ref()
-                    .map_or(property.declaring.as_str(), |hooks| &hooks.prototype);
-                scope.is_a(owner)
-                    || self
-                        .classes
-                        .get(owner)
-                        .is_some_and(|declaring| declaring.is_a(&scope.name))
-            }),
-        };
-        if !allowed {
-            let visibility = if property.visibility == Visibility::Private {
-                "private"
-            } else {
-                "protected"
-            };
-            // PHP names the class of the object the property was reached through,
-            // not the class that declares it: `Cannot access protected property
-            // Child::$prop`.
-            let reported_class = if property.visibility == Visibility::Protected {
-                phera_value::class_display_name(object.class.name())
-            } else {
-                phera_value::class_display_name(&property.declaring)
-            };
-            return Err(NativeError::error(format!(
-                "Cannot access {visibility} property {reported_class}::${name}"
-            )));
-        }
-        if instance.is_some() {
-            Ok((property.key.clone(), instance))
+        resolve_property_key_in(&self.classes, scope.map(|scope| &**scope), object, name)
+    }
+}
+
+/// [`Vm::resolve_property_key`] for code running in class `scope`: the
+/// interpreter loop asks it too, with the scope it knows without a frame
+/// view (`calls::fast_magic`).
+pub(crate) fn resolve_property_key_in(
+    classes: &crate::classes::ClassTable,
+    scope: Option<&crate::classes::Class>,
+    object: &phera_value::Object,
+    name: &str,
+) -> Result<(ArrayKey, Option<usize>), NativeError> {
+    if name.starts_with('\0') {
+        return Err(NativeError::error(
+            "Cannot access property starting with \"\\0\"",
+        ));
+    }
+    let class = object
+        .class
+        .as_any()
+        .downcast_ref::<crate::classes::Class>()
+        .ok_or_else(|| internal_error!("property class"))?;
+    let instance = class.instance_property_named(name, scope.map(|scope| scope.name.as_str()));
+    let property = instance.map(|i| &class.defaults[i]).or_else(|| {
+        class
+            .static_properties
+            .iter()
+            .rev()
+            .find(|property| property.name == name)
+    });
+    let property = property.filter(|property| {
+        property.visibility != Visibility::Private
+            || property.declaring == class.name
+            || scope.is_some_and(|scope| scope.name == property.declaring)
+    });
+    let Some(property) = property else {
+        return Ok((ArrayKey::str(name), None));
+    };
+    let allowed = match property.visibility {
+        Visibility::Public => true,
+        Visibility::Private => scope.is_some_and(|scope| scope.name == property.declaring),
+        Visibility::Protected => scope.is_some_and(|scope| {
+            let owner = property
+                .hooks
+                .as_ref()
+                .map_or(property.declaring.as_str(), |hooks| &hooks.prototype);
+            scope.is_a(owner)
+                || classes
+                    .get_ref(owner)
+                    .is_some_and(|declaring| declaring.is_a(&scope.name))
+        }),
+    };
+    if !allowed {
+        let visibility = if property.visibility == Visibility::Private {
+            "private"
         } else {
-            Ok((ArrayKey::str(name), None))
-        }
+            "protected"
+        };
+        // PHP names the class of the object the property was reached through,
+        // not the class that declares it: `Cannot access protected property
+        // Child::$prop`.
+        let reported_class = if property.visibility == Visibility::Protected {
+            phera_value::class_display_name(object.class.name())
+        } else {
+            phera_value::class_display_name(&property.declaring)
+        };
+        return Err(NativeError::error(format!(
+            "Cannot access {visibility} property {reported_class}::${name}"
+        )));
+    }
+    if instance.is_some() {
+        Ok((property.key.clone(), instance))
+    } else {
+        Ok((ArrayKey::str(name), None))
     }
 }
 

@@ -1,0 +1,244 @@
+undeclared n=1 r=["Ann",3,null] out=
+__get(name)
+__get(age)
+__get(missing)
+
+undeclared n=3 r=["Ann",3,null] out=
+__get(name)
+__get(age)
+__get(missing)
+__get(name)
+__get(age)
+__get(missing)
+__get(name)
+__get(age)
+__get(missing)
+
+undeclared n=300 r=["Ann",3,null] out=360aa12999e6641c3d062e88d3761525 11400
+out-of-scope n=1 r=[null,null,"public"] out=
+__get(secret)
+__get(prot)
+
+out-of-scope n=3 r=[null,null,"public"] out=
+__get(secret)
+__get(prot)
+__get(secret)
+__get(prot)
+__get(secret)
+__get(prot)
+
+out-of-scope n=300 r=[null,null,"public"] out=65eeb49f0c2a46cf2f15909b8b159ad4 7800
+in-scope n=1 r=["hidden","protected","Ann"] out=
+__get(name)
+
+in-scope n=3 r=["hidden","protected","Ann"] out=
+__get(name)
+
+in-scope n=300 r=["hidden","protected","Ann"] out=7a6019ae2dba09a4334156fc397d8a7f 12
+same-name-recursion n=1 r=null out=
+__get(self)
+
+Warning: Undefined property: Model::$self in %DIR%/get.php on line 33
+
+same-name-recursion n=3 r=null out=
+__get(self)
+
+Warning: Undefined property: Model::$self in %DIR%/get.php on line 33
+
+same-name-recursion n=300 r=null out=2fd7fa529290723c90d0c7dcf7a23e22 83
+other-name-recursion n=1 r="Ann+" out=
+__get(via)
+__get(name)
+
+other-name-recursion n=3 r="Ann+" out=
+__get(via)
+__get(name)
+
+other-name-recursion n=300 r="Ann+" out=25299d0971914d38d810290b8b69d074 23
+exception-pops-guard n=1 r=["boom@35","Ann+"] out=
+__get(boom)
+__get(via)
+__get(name)
+
+exception-pops-guard n=3 r=["boom@35","Ann+","boom@35","Ann+","boom@35","Ann+"] out=
+__get(boom)
+__get(via)
+__get(name)
+__get(boom)
+__get(via)
+__get(name)
+__get(boom)
+__get(via)
+__get(name)
+
+exception-pops-guard n=300 r=["boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+","boom@35","Ann+"] out=5a65316059938196dfb230e564fe921a 10500
+backtrace n=1 r=["Model->__get([\"frames\"])@75","{closure:\/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php:75}([1])@12","t([\"backtrace\",{}])@75"] out=
+__get(frames)
+
+backtrace n=3 r=["Model->__get([\"frames\"])@75","{closure:\/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php:75}([3])@12","t([\"backtrace\",{}])@75"] out=
+__get(frames)
+
+backtrace n=300 r=["Model->__get([\"frames\"])@75","{closure:\/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php:75}([300])@12","t([\"backtrace\",{}])@75"] out=848125d27aace2dd299e9f7df392b761 14
+exception-trace n=1 r="#0 \/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php(76): Model->__get('trace')\n#1 \/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php(12): {closure:\/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php:76}(1)\n#2 \/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php(76): t('exception-trace', Object(Closure))\n#3 {main}" out=
+__get(trace)
+
+exception-trace n=3 r="#0 \/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php(76): Model->__get('trace')\n#1 \/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php(12): {closure:\/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php:76}(3)\n#2 \/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php(76): t('exception-trace', Object(Closure))\n#3 {main}" out=
+__get(trace)
+
+exception-trace n=300 r="#0 \/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php(76): Model->__get('trace')\n#1 \/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php(12): {closure:\/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php:76}(300)\n#2 \/Users\/gijsr\/.t3\/worktrees\/phera\/t3-3895d1ce-fa9dde1881429acf\/crates\/runtime\/tests\/magic_get_and_clone\/get.php(76): t('exception-trace', Object(Closure))\n#3 {main}" out=fc7d0633b53c32498b00ef457cf8a8f4 13
+dynamic-property-wins n=1 r=[5,null] out=
+
+Deprecated: Creation of dynamic property Model::$dyn is deprecated in %DIR%/get.php on line 78
+__get(dyn)
+
+dynamic-property-wins n=3 r=[5,null] out=
+
+Deprecated: Creation of dynamic property Model::$dyn is deprecated in %DIR%/get.php on line 78
+__get(dyn)
+
+dynamic-property-wins n=300 r=[5,null] out=13abda192105f5fc3d5107fbadcc0d53 107
+uninitialized-typed n=1 r="Error:Typed property Model::$typed must not be accessed before initialization@81" out=
+
+uninitialized-typed n=3 r="Error:Typed property Model::$typed must not be accessed before initialization@81" out=
+
+uninitialized-typed n=300 r="Error:Typed property Model::$typed must not be accessed before initialization@81" out=d41d8cd98f00b204e9800998ecf8427e 0
+unset-typed n=1 r="TypeError:Value of type null returned from Model::__get() must be compatible with unset property Model::$typed of type int@82" out=
+__get(typed)
+
+unset-typed n=3 r="TypeError:Value of type null returned from Model::__get() must be compatible with unset property Model::$typed of type int@82" out=
+__get(typed)
+
+unset-typed n=300 r="TypeError:Value of type null returned from Model::__get() must be compatible with unset property Model::$typed of type int@82" out=179c0630ed26687386a109ae8923285b 13
+unset-untyped n=1 r=null out=
+__get(pub)
+
+unset-untyped n=3 r=null out=
+__get(pub)
+
+unset-untyped n=300 r=null out=6ee12f93f6ba827b1e8544c93c95c412 11
+quiet-modes n=1 r=[false,"Ann",true,false,"d"] out=
+__get(name)
+__get(nope)
+
+quiet-modes n=3 r=[false,"Ann",true,false,"d"] out=
+__get(name)
+__get(nope)
+
+quiet-modes n=300 r=[false,"Ann",true,false,"d"] out=4e5a4a4bc222d434d8c2e1a0fdd3ce3e 24
+chained n=1 r=["Ann",3,["Ann",3]] out=
+__get(name)
+__get(age)
+__get(name)
+__get(age)
+
+chained n=3 r=["Ann",3,["Ann",3]] out=
+__get(name)
+__get(age)
+__get(name)
+__get(age)
+__get(name)
+__get(age)
+__get(name)
+__get(age)
+__get(name)
+__get(age)
+__get(name)
+__get(age)
+
+chained n=300 r=["Ann",3,["Ann",3]] out=78ce7e1131f34dc9956ba00e266536bb 13800
+typed n=1 r=4 out=
+T(abcd)
+
+typed n=3 r=12 out=
+T(abcd)
+T(abcd)
+T(abcd)
+
+typed n=300 r=1200 out=30709b3c035a36cb471518ec7f882971 2400
+bad-return n=1 r="TypeError:BadReturn::__get(): Return value must be of type int, string returned@104" out=
+
+bad-return n=3 r="TypeError:BadReturn::__get(): Return value must be of type int, string returned@104" out=
+
+bad-return n=300 r="TypeError:BadReturn::__get(): Return value must be of type int, string returned@104" out=d41d8cd98f00b204e9800998ecf8427e 0
+coerced-return n=1 r="42" out=
+
+coerced-return n=3 r="42" out=
+
+coerced-return n=300 r="42" out=d41d8cd98f00b204e9800998ecf8427e 0
+by-reference n=1 r=1 out=
+
+by-reference n=3 r=1 out=
+
+by-reference n=300 r=1 out=d41d8cd98f00b204e9800998ecf8427e 0
+generator n=1 r=["abc",2] out=
+
+generator n=3 r=["abc",2] out=
+
+generator n=300 r=["abc",2] out=d41d8cd98f00b204e9800998ecf8427e 0
+guard-per-object n=1 r="!!" out=
+Pair::__get(x)
+Pair::__get(x)
+
+Warning: Undefined property: Pair::$x in %DIR%/get.php on line 120
+
+guard-per-object n=3 r="!!" out=
+Pair::__get(x)
+Pair::__get(x)
+
+Warning: Undefined property: Pair::$x in %DIR%/get.php on line 120
+
+guard-per-object n=300 r="!!" out=2b8fa8e384ac45de61767951748de64c 98
+static-same-name n=1 r="magic s" out=
+
+static-same-name n=3 r="magic s" out=
+
+static-same-name n=300 r="magic s" out=d41d8cd98f00b204e9800998ecf8427e 0
+parent-private n=1 r=["C::hid","dyn"] out=
+
+Deprecated: Creation of dynamic property ChildMagic::$hid is deprecated in %DIR%/get.php on line 130
+
+parent-private n=3 r=["C::hid","dyn"] out=
+
+Deprecated: Creation of dynamic property ChildMagic::$hid is deprecated in %DIR%/get.php on line 130
+
+parent-private n=300 r=["C::hid","dyn"] out=cc20dc249e736f6540c5fe2d92595878 102
+this n=1 r="Szz" out=
+
+this n=3 r="Szz" out=
+
+this n=300 r="Szz" out=d41d8cd98f00b204e9800998ecf8427e 0
+polymorphic n=1 r=["Ann","declared","Ann","declared"] out=
+__get(name)
+__get(name)
+
+polymorphic n=3 r=["Ann","declared","Ann","declared"] out=
+__get(name)
+__get(name)
+
+polymorphic n=300 r=["Ann","declared","Ann","declared"] out=3f9db8dbfa59423207bfa49ec0a4a5eb 24
+nested n=1 r="a<b<c>>" out=
+
+nested n=3 r="a<b<c>>" out=
+
+nested n=300 r="a<b<c>>" out=d41d8cd98f00b204e9800998ecf8427e 0
+result-destructor n=1 r=1 out=
+got
+destruct
+after
+
+result-destructor n=3 r=1 out=
+got
+destruct
+after
+
+result-destructor n=300 r=1 out=12090b504c89406896a8d0acbe1dcde1 19
+lazy n=1 r=["lazy nope","lazy nope"] out=
+
+lazy n=3 r=["lazy nope","lazy nope"] out=
+
+lazy n=300 r=["lazy nope","lazy nope"] out=d41d8cd98f00b204e9800998ecf8427e 0
+fiber n=1 r=["foo","bar",["got 1","got 2"]] out=
+
+fiber n=3 r=["foo","bar",["got 1","got 2"]] out=
+
+fiber n=300 r=["foo","bar",["got 1","got 2"]] out=d41d8cd98f00b204e9800998ecf8427e 0
