@@ -591,8 +591,9 @@ impl Vm {
         class: phera_bytecode::SymbolId,
         name: phera_bytecode::NameId,
     ) -> Option<Value> {
-        let key = self.code.unit_symbol_key(function, class);
-        let linked = self.classes.by_key(key)?;
+        let linked = self
+            .code
+            .unit_symbol_class(function, class, &self.classes)?;
         // The flat table, by the name's key: no hashing of the name.
         let constant = &linked
             .constant_table()
@@ -625,8 +626,10 @@ impl Vm {
         let unit = self.code.unit(function).clone();
         let name = &unit.names[name.index()];
         let written = &unit.symbols[class.index()].written;
-        let key = self.code.unit_symbol_key(function, class);
-        let linked = self.classes.by_key(key).cloned();
+        let linked = self
+            .code
+            .unit_symbol_class(function, class, &self.classes)
+            .cloned();
         let value = match linked {
             Some(linked) => self.class_constant_resolved(
                 Some(linked),

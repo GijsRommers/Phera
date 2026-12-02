@@ -168,14 +168,12 @@ impl Vm {
             Visibility::Public => true,
             Visibility::Private => scope.is_some_and(|scope| scope.name == method.declaring),
             Visibility::Protected => scope.is_some_and(|scope| {
-                scope.is_a(&method.declaring)
-                    || self
-                        .classes
-                        .get(&method.declaring)
-                        .is_some_and(|declaring| {
-                            declaring.is_a(&scope.name)
-                                || protected_prototype_applies(scope, declaring, method)
-                        })
+                self.classes
+                    .get_ref(&method.declaring)
+                    .is_some_and(|declaring| {
+                        scope.is_related_to(declaring)
+                            || protected_prototype_applies(scope, declaring, method)
+                    })
             }),
         };
         if allowed {
@@ -203,11 +201,11 @@ impl Vm {
 }
 
 /// A protected override keeps the visibility of its ancestor's prototype.
-fn protected_prototype_applies(scope: &Class, declaring: Rc<Class>, method: &Method) -> bool {
+fn protected_prototype_applies(scope: &Class, declaring: &Class, method: &Method) -> bool {
     let name = method.name.to_ascii_lowercase();
     let mut ancestor = declaring.parent.as_ref();
     while let Some(class) = ancestor {
-        if scope.is_a(&class.name)
+        if scope.derives_from_index(class.index)
             && class
                 .methods
                 .get(&name)

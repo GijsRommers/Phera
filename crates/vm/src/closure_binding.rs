@@ -158,7 +158,7 @@ impl Vm {
                 && !self
                     .classes
                     .for_object(receiver)
-                    .is_some_and(|class| class.is_a(&original.name))
+                    .is_some_and(|class| class.derives_from_index(original.index))
             {
                 return Some(format!(
                     "Cannot bind method {}() to object of class {}",

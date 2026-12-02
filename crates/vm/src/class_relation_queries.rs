@@ -98,15 +98,10 @@ impl Vm {
         };
         // The second argument is only looked up in the table; PHP never
         // autoloads it.
-        let target_class = self.classes.get(target);
-        class.zip(target_class).and_then(|(class, target)| {
-            // A walk that outgrew its bounds (`None`) falls back to the
-            // general handler.
-            class.derives_from(&target).map(|derives| {
-                derives
-                    && !(matches!(query, RelationQuery::IsSubclassOf)
-                        && class.index == target.index)
-            })
-        })
+        let target_class = self.classes.get_ref(target);
+        Some(class.zip(target_class).is_some_and(|(class, target)| {
+            class.derives_from_index(target.index)
+                && !(matches!(query, RelationQuery::IsSubclassOf) && class.index == target.index)
+        }))
     }
 }

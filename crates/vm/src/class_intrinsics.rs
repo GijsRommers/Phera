@@ -149,10 +149,10 @@ impl Vm {
                 class.is_some_and(|class| class.kind == ClassKind::Enum),
             )),
             Operation::IsA | Operation::IsSubclassOf => {
-                let target = self.classes.get(&string(&arguments[1]));
+                let target = self.classes.get_ref(&string(&arguments[1]));
                 Ok(Value::Bool(class.zip(target).is_some_and(
                     |(class, target)| {
-                        class.is_a(&target.name)
+                        class.derives_from_index(target.index)
                             && !(matches!(function, Operation::IsSubclassOf)
                                 && class.index == target.index)
                     },

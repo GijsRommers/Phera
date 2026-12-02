@@ -58,8 +58,8 @@ impl Machine<'_> {
         // A relative name is told apart by its key, so that the class
         // table is not asked for it: no class has the name.
         let packed = if !key.is_relative() {
-            self.classes
-                .by_key(key)?
+            self.code
+                .unit_symbol_class(function, class, self.classes)?
                 .static_prop_table()
                 .get(prop_key)?
         } else if key == key_self() {

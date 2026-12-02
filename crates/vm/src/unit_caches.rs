@@ -10,6 +10,7 @@ use std::{
 use phera_bytecode::{CompiledUnit, Constant};
 use phera_value::{PhpArray, Value};
 
+use crate::classes::{ClassIndex, ClassTable};
 use crate::function_facts::{FunctionFacts, FunctionLeaf};
 
 /// Materialized immutable literals share PHP COW values across frame activations.
@@ -43,11 +44,15 @@ pub(crate) struct UnitCache {
     global_bindings: OnceCell<Box<[Cell<Option<GlobalBinding>>]>>,
     pub(crate) constants: Rc<[phera_value::Value]>,
     pub(crate) class_names: Rc<[phera_value::Value]>,
+    /// Absolute class operands, keyed by SymbolId; and class names within
+    /// type declarations, keyed by NameId.
+    pub(crate) class_links: ClassLinks,
+    pub(crate) type_class_links: ClassLinks,
     /// Keyed by immutable unit TypeId and made at first unit use; spelling cannot
     /// change, so scope classification needs no invalidation. Relative types resolve per call.
     pub(crate) type_scopes: Arc<[crate::types::DeclarationScope]>,
-    /// Flat per-TypeId resolved single-class `ClassIndex` cache (`0` = unresolved,
-    /// `u32::MAX` = not a single absolute class, `n` = `ClassIndex(n - 1)`).
+    /// Flat per-TypeId cache of a class index plus one, or a declaration-shape
+    /// tag from `class_types` (0 means unresolved).
     /// Lazily allocated on the first class-type check in this unit.
     pub(crate) resolved_type_classes: OnceCell<Box<[Cell<u32>]>>,
     /// Flat per-SymbolId resolved plain user `ClassIndex` cache for `new Class`
@@ -96,6 +101,53 @@ pub(crate) struct UnitCache {
     /// first needed, never copied before. `None` in the snapshot's own
     /// cache and in a cache that was never forked.
     base: Option<Rc<UnitCache>>,
+}
+
+/// Successful links are stable for the lifetime of the request's bindings:
+/// declarations and aliases only add names, and a declared slot stays leased.
+/// A dirty snapshot rollback clears these cells before those slots can be
+/// reused. Fresh forks start empty. A miss never hides a later declaration.
+#[derive(Default)]
+pub(crate) struct ClassLinks(OnceCell<Box<[Cell<ClassIndex>]>>);
+
+impl ClassLinks {
+    #[inline]
+    pub(crate) fn resolve(
+        &self,
+        offset: usize,
+        keys: &[phera_bytecode::NameKey],
+        classes: &ClassTable,
+    ) -> Option<ClassIndex> {
+        if let Some(cells) = self.0.get() {
+            let index = cells[offset].get();
+            if index.is_valid() {
+                return Some(index);
+            }
+        }
+        self.link(offset, keys, classes)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn link(
+        &self,
+        offset: usize,
+        keys: &[phera_bytecode::NameKey],
+        classes: &ClassTable,
+    ) -> Option<ClassIndex> {
+        let key = keys[offset];
+        if key.is_relative() {
+            return None;
+        }
+        let index = classes.by_key(key)?.index;
+        let cells = self.0.get_or_init(|| {
+            (0..keys.len())
+                .map(|_| Cell::new(ClassIndex::INVALID))
+                .collect()
+        });
+        cells[offset].set(index);
+        Some(index)
+    }
 }
 
 /// A global constant's value as one `FetchConstant` site read it, valid
@@ -997,6 +1049,8 @@ impl UnitCache {
             },
             resolved_type_classes: OnceCell::new(),
             resolved_new_classes: OnceCell::new(),
+            class_links: ClassLinks::default(),
+            type_class_links: ClassLinks::default(),
             static0_sites: OnceCell::new(),
             records: Records::new(),
             record_starts: {
@@ -1105,6 +1159,10 @@ impl UnitCache {
         self.named_calls.take();
         self.static_sites.take();
         self.resolved_type_classes.take();
+        self.resolved_new_classes.take();
+        self.static0_sites.take();
+        self.class_links.0.take();
+        self.type_class_links.0.take();
         self.global_constants.take();
         self.global_bindings.take();
         let closures = self.closure_signatures.get_mut();
@@ -1129,6 +1187,8 @@ impl UnitCache {
             type_scopes: self.type_scopes.clone(),
             resolved_type_classes: OnceCell::new(),
             resolved_new_classes: OnceCell::new(),
+            class_links: ClassLinks::default(),
+            type_class_links: ClassLinks::default(),
             static0_sites: OnceCell::new(),
             records: Records::new(),
             record_starts: self.record_starts.clone(),
