@@ -490,7 +490,7 @@ fn identical_leaf(a: &Value, b: &Value) -> bool {
         (Value::Float(a), Value::Float(b)) => a == b,
         (Value::InternedStr(a), Value::InternedStr(b)) => std::ptr::eq(*a, *b),
         (Value::InternedStr(a), Value::String(b)) | (Value::String(b), Value::InternedStr(a)) => {
-            a.as_bytes() == b.as_bytes()
+            b.eq_interned(a)
         }
         (Value::String(a), Value::String(b)) => a == b,
         (Value::Array(a), Value::Array(b)) => Rc::ptr_eq(a, b),

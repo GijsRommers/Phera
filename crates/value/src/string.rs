@@ -2,6 +2,9 @@ use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
+use crate::array::hash_string_key;
+use crate::intern::InternedStr;
+
 /// A PHP string: an arbitrary byte string (need not be UTF-8), cheap to clone
 /// and copy-on-write, with amortised O(1) append for `.=`.
 ///
@@ -9,7 +12,8 @@ use std::rc::Rc;
 /// making one costs a single `malloc` and dropping it a single `free`;
 /// longer ones keep a `Vec` there. The string also remembers what its bytes
 /// are as text (ASCII, UTF-8 or neither) once someone has asked, so
-/// `mb_substr` and friends do not validate the same bytes again.
+/// `mb_substr` and friends do not validate the same bytes again. Array
+/// lookups share a lazily computed hash of the bytes.
 #[derive(Default, Clone)]
 pub struct PhpString(Rc<StringData>);
 
@@ -52,6 +56,9 @@ pub const INLINE_CAPACITY: usize = 38;
 #[derive(Clone)]
 struct StringData {
     bytes: Bytes,
+    /// The array index's 32-bit hash, or zero before hashing. Fits in the
+    /// padding after `Bytes` without reducing the inline capacity.
+    hash: Cell<u32>,
     /// `None` until someone asks, and again after the bytes change.
     text: Cell<Option<TextKind>>,
 }
@@ -69,6 +76,7 @@ impl Default for StringData {
     fn default() -> Self {
         StringData {
             bytes: Bytes::EMPTY,
+            hash: Cell::new(0),
             text: Cell::new(None),
         }
     }
@@ -178,6 +186,7 @@ impl PhpString {
     fn from_bytes(bytes: Bytes) -> Self {
         PhpString(Rc::new(StringData {
             bytes,
+            hash: Cell::new(0),
             text: Cell::new(None),
         }))
     }
@@ -193,6 +202,7 @@ impl PhpString {
         });
         PhpString(Rc::new(StringData {
             bytes: Bytes::copied(bytes),
+            hash: Cell::new(0),
             text: Cell::new(Some(text)),
         }))
     }
@@ -212,6 +222,7 @@ impl PhpString {
             return;
         };
         data.bytes.extend(extra);
+        data.hash.set(0);
         // ASCII stays ASCII when ASCII is appended; anything else is found
         // again when asked.
         if data.text.get() != Some(TextKind::Ascii) || !extra.is_ascii() {
@@ -227,6 +238,7 @@ impl PhpString {
     pub fn append_growing(&mut self, extra: usize, write: impl FnOnce(&mut Vec<u8>)) {
         if let Some(data) = Rc::get_mut(&mut self.0) {
             data.text.set(None);
+            data.hash.set(0);
             match &mut data.bytes {
                 Bytes::Heap(buffer) => {
                     write(buffer);
@@ -257,6 +269,7 @@ impl PhpString {
     pub fn as_unique_bytes_mut(&mut self) -> Option<&mut [u8]> {
         let data = Rc::get_mut(&mut self.0)?;
         data.text.set(None);
+        data.hash.set(0);
         Some(data.bytes.as_mut_slice())
     }
 
@@ -264,6 +277,7 @@ impl PhpString {
     pub fn make_mut_bytes(&mut self) -> &mut [u8] {
         let data = Rc::make_mut(&mut self.0);
         data.text.set(None);
+        data.hash.set(0);
         data.bytes.as_mut_slice()
     }
 
@@ -279,6 +293,29 @@ impl PhpString {
     #[inline(always)]
     pub fn as_bytes(&self) -> &[u8] {
         self.0.bytes.as_slice()
+    }
+
+    #[inline]
+    pub(crate) fn array_hash(&self) -> u32 {
+        let hash = self.0.hash.get();
+        if hash != 0 {
+            hash
+        } else {
+            self.cache_array_hash()
+        }
+    }
+
+    #[cold]
+    fn cache_array_hash(&self) -> u32 {
+        let hash = hash_string_key(self.as_bytes());
+        self.0.hash.set(hash);
+        hash
+    }
+
+    #[inline]
+    pub(crate) fn eq_interned(&self, other: &InternedStr) -> bool {
+        let hash = self.0.hash.get();
+        (hash == 0 || hash == other.array_hash()) && self.as_bytes() == other.as_bytes()
     }
 
     #[inline(always)]
@@ -432,7 +469,12 @@ impl From<&[u8]> for PhpString {
 impl PartialEq for PhpString {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0) || self.as_bytes() == other.as_bytes()
+        if Rc::ptr_eq(&self.0, &other.0) {
+            return true;
+        }
+        let a = self.0.hash.get();
+        let b = other.0.hash.get();
+        (a == b || a == 0 || b == 0) && self.as_bytes() == other.as_bytes()
     }
 }
 
@@ -554,6 +596,95 @@ mod tests {
                 Hasher::default().hash_one(PhpString::from(bytes.as_slice())),
                 Hasher::default().hash_one(bytes.as_slice())
             );
+        }
+    }
+
+    #[test]
+    fn hash_cache_preserves_the_allocation_and_inline_capacity() {
+        assert_eq!(std::mem::size_of::<StringData>(), 48);
+        assert_eq!(
+            std::mem::size_of::<StringData>() + 2 * size_of::<usize>(),
+            64
+        );
+        assert!(matches!(Bytes::copied(&[0; 38]), Bytes::Inline { .. }));
+        assert!(matches!(Bytes::copied(&[0; 39]), Bytes::Heap(_)));
+    }
+
+    #[test]
+    fn array_hash_is_shared_and_matches_interned_and_borrowed_keys() {
+        for len in [0, 1, 5, 38, 39, 200] {
+            let bytes = pattern(len);
+            let inline_or_heap = PhpString::from(bytes.as_slice());
+            let heap = PhpString::from(bytes.clone());
+            let interned = InternedStr::try_intern(&bytes).unwrap();
+            let shared = inline_or_heap.clone();
+            assert_eq!(shared.0.hash.get(), 0);
+            let hash = inline_or_heap.array_hash();
+            assert_ne!(hash, 0);
+            assert_eq!(shared.0.hash.get(), hash);
+            assert_eq!(hash, heap.array_hash());
+            assert_eq!(hash, interned.array_hash());
+            assert_eq!(hash, hash_string_key(&bytes));
+            assert_eq!(inline_or_heap, heap);
+            assert!(heap.eq_interned(interned));
+        }
+        assert_eq!(crate::array::string_index_hash(0), 1);
+        assert_eq!(crate::array::string_index_hash(u64::from(u32::MAX)), 1);
+    }
+
+    #[test]
+    fn equality_uses_cached_hashes_without_requiring_them() {
+        let a = PhpString::from("first");
+        let b = PhpString::from("first");
+        let other = InternedStr::try_intern(b"other").unwrap();
+        assert_eq!(a, b);
+        assert!(!b.eq_interned(other));
+        assert_eq!(a.0.hash.get(), 0);
+        assert_eq!(b.0.hash.get(), 0);
+
+        let hash = a.array_hash();
+        assert_eq!(a, b);
+        assert_eq!(b.0.hash.get(), 0);
+        let collision = PhpString::from("other");
+        collision.0.hash.set(hash);
+        assert_ne!(a, collision);
+        assert!(!collision.eq_interned(InternedStr::try_intern(b"first").unwrap()));
+    }
+
+    #[test]
+    fn every_byte_mutator_invalidates_only_the_changed_strings_hash() {
+        let mutations: [fn(&mut PhpString); 3] = [
+            |s| s.push_bytes(b"suffix"),
+            |s| s.append_growing(1, |bytes| bytes.push(b'x')),
+            |s| s.make_mut_bytes()[0] = 0xff,
+        ];
+        for len in [1, 38, 39, 200] {
+            let bytes = pattern(len);
+            for mutate in mutations {
+                for shared in [false, true] {
+                    let mut string = PhpString::from(bytes.as_slice());
+                    let before = string.array_hash();
+                    let alias = shared.then(|| string.clone());
+                    mutate(&mut string);
+                    assert_eq!(string.0.hash.get(), 0);
+                    assert_ne!(string.as_bytes(), bytes);
+                    assert_eq!(string.array_hash(), hash_string_key(string.as_bytes()));
+                    if let Some(alias) = alias {
+                        assert_eq!(alias.as_bytes(), bytes);
+                        assert_eq!(alias.0.hash.get(), before);
+                    }
+                }
+            }
+
+            let mut string = PhpString::from(bytes.as_slice());
+            let before = string.array_hash();
+            let shared = string.clone();
+            assert!(string.as_unique_bytes_mut().is_none());
+            assert_eq!(string.0.hash.get(), before);
+            drop(shared);
+            string.as_unique_bytes_mut().unwrap()[0] = 0xff;
+            assert_eq!(string.0.hash.get(), 0);
+            assert_eq!(string.array_hash(), hash_string_key(string.as_bytes()));
         }
     }
 

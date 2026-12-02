@@ -33,7 +33,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use phera_bytecode::{BinaryOp, CastKind, FetchMode, Instruction, Reg, Target, UnaryOp};
-use phera_value::{ArrayKey, Diagnostics, PhpArray, Value, to_bool};
+use phera_value::{ArrayKey, Diagnostics, PhpArray, StrRef, Value, to_bool};
 
 use crate::fast::{ScalarStep, store};
 
@@ -719,17 +719,11 @@ fn string_comparison(op: BinaryOp, left: &Value, right: &Value) -> Option<bool> 
         BinaryOp::NotEqual => (false, true),
         _ => return None,
     };
-    let (left, right) = match (left, right) {
-        (Value::InternedStr(a), Value::InternedStr(b)) if std::ptr::eq(*a, *b) => {
-            return Some(equal);
-        }
-        (Value::InternedStr(a), Value::InternedStr(b)) => (a.as_bytes(), b.as_bytes()),
-        (Value::InternedStr(a), Value::String(b)) => (a.as_bytes(), b.as_bytes()),
-        (Value::String(a), Value::InternedStr(b)) => (a.as_bytes(), b.as_bytes()),
-        (Value::String(a), Value::String(b)) => (a.as_bytes(), b.as_bytes()),
-        _ => return None,
-    };
-    if loose && may_be_numeric(left) && may_be_numeric(right) {
+    let (left, right) = (left.str_ref()?, right.str_ref()?);
+    if matches!((left, right), (StrRef::Interned(a), StrRef::Interned(b)) if std::ptr::eq(a, b)) {
+        return Some(equal);
+    }
+    if loose && may_be_numeric(left.as_bytes()) && may_be_numeric(right.as_bytes()) {
         return None;
     }
     Some((left == right) == equal)

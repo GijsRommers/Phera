@@ -25,7 +25,7 @@ impl PartialEq for ArrayKey {
             (Self::Int(a), Self::Int(b)) => a == b,
             (Self::Interned(a), Self::Interned(b)) => std::ptr::eq(*a, *b),
             (Self::Interned(a), Self::String(b)) | (Self::String(b), Self::Interned(a)) => {
-                a.as_bytes() == b.as_bytes()
+                b.eq_interned(a)
             }
             (Self::String(a), Self::String(b)) => a == b,
             _ => false,
