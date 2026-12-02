@@ -122,7 +122,7 @@ impl Machine<'_> {
         } else {
             for (index, (argument, mask)) in arguments
                 .iter()
-                .zip(facts.parameter_masks.iter())
+                .zip(self.code.parameter_masks(function).iter())
                 .enumerate()
             {
                 let Some(value) = argument else {
@@ -228,7 +228,7 @@ impl Machine<'_> {
             };
             if !frame.is_fast_return() {
                 let facts = self.code.facts(frame.function);
-                if facts.local.is_none() {
+                if facts.local().is_none() {
                     return Step::Slow;
                 }
                 if let Some(mask) = facts.return_mask {
@@ -296,7 +296,7 @@ impl Machine<'_> {
         let start = frame.base() - kind.prefix();
         let facts = self.code.facts(frame.function);
         if depth <= self.stop + 1
-            || facts.local.is_none()
+            || facts.local().is_none()
             || (frame.has_extras() && !self.extras_release_on_return::<GUARDED>(depth))
             || self.stack.has_calls_from(start)
         {
@@ -326,7 +326,7 @@ impl Machine<'_> {
                                 .as_any()
                                 .downcast_ref::<crate::classes::Class>()
                                 .map(|c| c.index),
-                            _ => self.stack.extras(depth - 1).called.or(facts.class),
+                            _ => self.stack.extras(depth - 1).called.or(facts.class()),
                         }
                     } else {
                         None
@@ -467,7 +467,7 @@ impl Machine<'_> {
         let facts = self.code.facts(frame.function);
         let depth = self.stack.depth();
         let function = self.code.function(frame.function);
-        if facts.local.is_none()
+        if facts.local().is_none()
             || frame.returns_to_native_loop()
             || function.is_generator
             || function.returns_reference
@@ -518,7 +518,7 @@ impl Machine<'_> {
         let facts = self.code.facts(frame.function);
         let depth = self.stack.depth();
         let function = self.code.function(frame.function);
-        if facts.local.is_none()
+        if facts.local().is_none()
             || function.is_generator
             || function.returns_reference
             || (frame.has_extras() && {
@@ -729,8 +729,9 @@ impl Machine<'_> {
             return false;
         };
         let widens = facts.takes_value(index)
-            && facts
-                .parameter_masks
+            && self
+                .code
+                .parameter_masks(function)
                 .get(index)
                 .is_some_and(|mask| mask.intersects(phera_bytecode::TypeMask::FLOAT));
         if widens {
@@ -754,7 +755,7 @@ impl Machine<'_> {
             return false;
         }
         !facts.is_typed(index)
-            || facts.parameter_masks[index].intersects(crate::types::own_type(value))
+            || self.code.parameter_masks(function)[index].intersects(crate::types::own_type(value))
     }
 
     /// Whether `value` is an object of a class that the absolute class, union,

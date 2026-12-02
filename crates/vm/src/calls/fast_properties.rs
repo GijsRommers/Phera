@@ -83,7 +83,7 @@ impl Machine<'_> {
         match position.frame.kind() {
             CallKind::Function => None,
             CallKind::Method | CallKind::Constructor => {
-                self.code.facts(position.frame.function).class
+                self.code.facts(position.frame.function).class()
             }
             CallKind::Closure => self.running_scope().map(|scope| scope.index),
         }
@@ -532,7 +532,7 @@ impl Machine<'_> {
         match frame.kind() {
             CallKind::Function => PropSite::NO_SCOPE,
             CallKind::Method | CallKind::Constructor => {
-                PropSite::scope_bits(self.code.facts(frame.function).class)
+                PropSite::scope_bits(self.code.facts(frame.function).class())
             }
             CallKind::Closure => PropSite::scope_bits(self.running_scope().map(|s| s.index)),
         }

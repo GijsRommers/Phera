@@ -610,8 +610,8 @@ fn detect_promoted_ctor(
             return None;
         };
         let key = code.unit_prop_key(function, *prop_name);
-        let packed = table.resolve(key, facts.class)?;
-        if !packed.visible_to(facts.class, classes)
+        let packed = table.resolve(key, facts.class())?;
+        if !packed.visible_to(facts.class(), classes)
             || !packed.is_plain_writable()
             || packed.has_class_type()
             || packed.slot() > u16::MAX as usize
@@ -624,7 +624,11 @@ fn detect_promoted_ctor(
             TypeMask::MIXED
         } else {
             // Skip class-typed constructor parameters so the general path runs.
-            let mask = facts.parameter_masks.get(p).copied().unwrap_or(TypeMask(0));
+            let mask = code
+                .parameter_masks(function)
+                .get(p)
+                .copied()
+                .unwrap_or(TypeMask(0));
             if mask == TypeMask(0) {
                 return None;
             }

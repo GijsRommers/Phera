@@ -723,7 +723,7 @@ impl UnitCache {
         sites: usize,
         site: phera_bytecode::MethodSiteId,
     ) -> Option<&Cell<SiteRecord>> {
-        let start = match facts.local {
+        let start = match facts.local() {
             Some(function) => *self.record_starts.get(function as usize)? as usize,
             None => 0,
         };
@@ -746,7 +746,7 @@ impl UnitCache {
         if sites == 0 {
             return &[];
         }
-        let start = match facts.local {
+        let start = match facts.local() {
             Some(function) => match self.record_starts.get(function as usize) {
                 Some(&start) => start as usize,
                 None => return &[],
@@ -769,7 +769,7 @@ impl UnitCache {
         if paths == 0 {
             return &[];
         }
-        let start = match facts.local {
+        let start = match facts.local() {
             Some(function) => match self.prop_site_starts.get(function as usize) {
                 Some(&start) => start as usize,
                 None => return &[],
@@ -843,7 +843,7 @@ impl UnitCache {
         facts: &crate::function_facts::FunctionFacts,
         ip: usize,
     ) -> Option<usize> {
-        let start = match facts.local {
+        let start = match facts.local() {
             Some(function) => *self.instruction_starts.get(function as usize)? as usize,
             None => 0,
         };

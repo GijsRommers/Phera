@@ -109,7 +109,7 @@ impl Machine<'_> {
         let takes_reference = match call.callee {
             PreparedCallee::Php(function) => {
                 let facts = self.code.facts(function);
-                facts.takes_reference(index) && !facts.is_typed(index)
+                self.code.takes_reference(function, index) && !facts.is_typed(index)
             }
             PreparedCallee::Native(id) => self.native_takes_reference(id, index),
             PreparedCallee::General | PreparedCallee::Constructed => false,

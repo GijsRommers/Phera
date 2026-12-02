@@ -44,7 +44,8 @@ impl Vm {
             || argument.is_some_and(|value| {
                 !facts.takes_value(0)
                     || (facts.is_typed(0)
-                        && !facts.parameter_masks[0].intersects(crate::types::own_type(value)))
+                        && !self.code.parameter_masks(function)[0]
+                            .intersects(crate::types::own_type(value)))
             })
         {
             return Ok(false);

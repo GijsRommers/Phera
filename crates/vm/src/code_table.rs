@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use phera_bytecode::{CompiledUnit, Function, FunctionSignature, Instruction};
 
-pub(crate) use crate::function_facts::{FunctionFacts, FunctionShape};
+pub(crate) use crate::function_facts::{ColdFacts, FunctionFacts, FunctionShape};
 
 use crate::unit_caches::{CachedSite, Sites, UnitCache};
 
@@ -74,6 +74,9 @@ pub(crate) struct CodeTable {
     /// facts dearer than a `Vec`'s, by more than the copy costs a fork (see
     /// the decision file of 2026-11-22).
     functions: Vec<FunctionFacts>,
+    /// What fewer calls read about each function, at the same numbers as
+    /// `functions` and always as long (see `crate::function_facts`).
+    cold: Vec<ColdFacts>,
     worker: std::rc::Rc<crate::worker_code::WorkerCode>,
     /// The numbers this request leased, and those of the snapshot it was
     /// forked from, which it keeps alive.
@@ -127,6 +130,7 @@ impl CodeTable {
         CodeTable {
             units: Vec::new(),
             functions: Vec::new(),
+            cold: Vec::new(),
             worker: worker.clone(),
             leases: vec![crate::worker_code::Leases::new(worker)],
             slots: Vec::new(),
@@ -164,11 +168,8 @@ impl CodeTable {
         (number, source, name): &crate::classes::worker_classes::Import,
         scope: crate::classes::ClassIndex,
     ) {
-        let mut facts = self.facts(FunctionIndex(*source)).clone();
-        facts.class = Some(scope);
         let index = *number as usize;
-        self.cover(index + 1);
-        self.functions[index] = facts;
+        self.copy_facts(FunctionIndex(*source), index, scope);
         self.name_trait_method(*number, name);
     }
 
@@ -255,6 +256,7 @@ impl CodeTable {
         }
         if self.functions.len() > functions_len {
             self.functions.truncate(functions_len);
+            self.cold.truncate(functions_len);
         }
         if self.has_fast_tier.get() {
             let mut fast = self.fast_tier.borrow_mut();
@@ -279,6 +281,7 @@ impl CodeTable {
         CodeTable {
             units: Vec::new(),
             functions: Vec::new(),
+            cold: Vec::new(),
             worker: self.worker.clone(),
             leases: Vec::new(),
             slots: Vec::new(),
@@ -326,7 +329,7 @@ impl CodeTable {
                             .clone(),
                     );
                     if has_fast {
-                        entry.fast_candidate = fast_candidates.get(offset);
+                        entry.0.fast_candidate = fast_candidates.get(offset);
                     }
                     entry
                 },
@@ -346,7 +349,7 @@ impl CodeTable {
                     FunctionSignature::new(body, &unit.types),
                     body.instructions.clone(),
                 );
-                entry.fast_candidate =
+                entry.0.fast_candidate =
                     crate::fast_tier::lower::classify_fast_candidate(body, local);
                 entry
             }));
@@ -369,8 +372,8 @@ impl CodeTable {
         };
         let start = first.index();
         self.cover(start + facts.len());
-        for (slot, facts) in self.functions[start..].iter_mut().zip(facts) {
-            *slot = facts;
+        for (offset, facts) in facts.into_iter().enumerate() {
+            self.put_facts(start + offset, facts);
         }
         self.units.push(LoadedUnit {
             unit: unit.clone(),
@@ -475,7 +478,7 @@ impl CodeTable {
         function: FunctionIndex,
         class: crate::classes::ClassIndex,
     ) {
-        self.functions[function.index()].class = Some(class);
+        self.functions[function.index()].set_class(class);
     }
 
     /// Flattened methods share immutable instructions and own their scope and static cells.
@@ -484,11 +487,8 @@ impl CodeTable {
         source: FunctionIndex,
         scope: crate::classes::ClassIndex,
     ) -> FunctionIndex {
-        let mut facts = self.facts(source).clone();
-        facts.class = Some(scope);
         let function = FunctionIndex(self.worker.lease_one(self.own_leases()));
-        self.cover(function.index() + 1);
-        self.functions[function.index()] = facts;
+        self.copy_facts(source, function.index(), scope);
         function
     }
 
@@ -519,7 +519,7 @@ impl CodeTable {
     /// Composed methods reached through multiple traits can share the original body.
     pub(crate) fn original_function(&self, source: FunctionIndex) -> FunctionIndex {
         let facts = self.facts(source);
-        facts.local.map_or(facts.unit_first, |local| {
+        facts.local().map_or(facts.unit_first, |local| {
             self.declared(facts.unit_first, local as usize)
         })
     }
@@ -529,10 +529,52 @@ impl CodeTable {
         &self.functions[function.index()]
     }
 
+    /// What fewer calls read about `function`: its parameters' type masks
+    /// and by-reference bits.
+    #[inline]
+    pub(crate) fn cold_facts(&self, function: FunctionIndex) -> &ColdFacts {
+        &self.cold[function.index()]
+    }
+
+    /// The declared built-in types of each parameter of `function`.
+    #[inline]
+    pub(crate) fn parameter_masks(&self, function: FunctionIndex) -> &[phera_bytecode::TypeMask] {
+        &self.cold[function.index()].parameter_masks
+    }
+
+    /// Whether parameter `index` of `function` is declared, by reference and
+    /// not variadic.
+    pub(crate) fn takes_reference(&self, function: FunctionIndex, index: usize) -> bool {
+        self.cold_facts(function)
+            .takes_reference(self.facts(function), index)
+    }
+
+    /// Writes both records of a function at `index`.
+    fn put_facts(&mut self, index: usize, (facts, cold): (FunctionFacts, ColdFacts)) {
+        self.functions[index] = facts;
+        self.cold[index] = cold;
+    }
+
+    /// Copies the records of `source` to `index`, as a method of `scope`.
+    fn copy_facts(
+        &mut self,
+        source: FunctionIndex,
+        index: usize,
+        scope: crate::classes::ClassIndex,
+    ) {
+        let mut facts = self.facts(source).clone();
+        facts.set_class(scope);
+        let cold = self.cold_facts(source).clone();
+        self.cover(index + 1);
+        self.put_facts(index, (facts, cold));
+    }
+
     /// Makes room for numbers up to `end`, with placeholders.
     fn cover(&mut self, end: usize) {
         if self.functions.len() < end {
-            self.functions.resize(end, FunctionFacts::placeholder());
+            let (facts, cold) = FunctionFacts::placeholder();
+            self.functions.resize(end, facts);
+            self.cold.resize(end, cold);
         }
     }
 
@@ -641,7 +683,7 @@ impl CodeTable {
 
     /// The function's number within its file; `None` for top-level code.
     pub(crate) fn local(&self, function: FunctionIndex) -> Option<usize> {
-        self.facts(function).local.map(|local| local as usize)
+        self.facts(function).local().map(|local| local as usize)
     }
 
     /// The function's bytecode, its file's request-local cache and its
@@ -653,7 +695,7 @@ impl CodeTable {
     ) -> (&Function, &UnitCache, &FunctionFacts) {
         let facts = self.facts(function);
         let loaded = &self.units[facts.unit.0 as usize];
-        let local = facts.local.map(|local| local as usize);
+        let local = facts.local().map(|local| local as usize);
         (body(&loaded.unit, local), &loaded.cache, facts)
     }
 
@@ -834,7 +876,8 @@ impl CodeTable {
             ("closure signatures", closures),
             (
                 "function facts",
-                self.functions.capacity() * size_of::<FunctionFacts>(),
+                self.functions.capacity() * size_of::<FunctionFacts>()
+                    + self.cold.capacity() * size_of::<ColdFacts>(),
             ),
             (
                 "loaded-file records",
@@ -864,6 +907,7 @@ impl crate::snapshot::ForkCopy for CodeTable {
                 })
                 .collect(),
             functions: self.functions.clone(),
+            cold: self.cold.clone(),
             worker: self.worker.clone(),
             // The snapshot's leases stay given out while this fork lives.
             leases: self

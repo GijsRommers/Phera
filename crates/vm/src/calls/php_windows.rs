@@ -144,7 +144,7 @@ impl Vm {
                     };
                     let this = context.receiver.clone().map(Value::Object);
                     push_php_call(&self.code, parts, function, kind, [this]);
-                    let scope = self.code.facts(function).class;
+                    let scope = self.code.facts(function).class();
                     if let Some(call) = self.call_stack.last_call_mut()
                         && context.receiver.is_none()
                         && scope != Some(context.called.index)

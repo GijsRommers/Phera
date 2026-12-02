@@ -50,7 +50,7 @@ impl Vm {
         let owner = self
             .code
             .facts(hook.function)
-            .class
+            .class()
             .and_then(|class| self.classes.numbered(class.number()))
             .ok_or_else(missing)?;
         let visibility = owner
@@ -98,7 +98,7 @@ impl Vm {
                     };
                     property.name == *name
                         && property.visibility != phera_bytecode::Visibility::Private
-                        && self.code.facts(hook.function).class != Some(declaring.index)
+                        && self.code.facts(hook.function).class() != Some(declaring.index)
                 })?;
                 Some(FunctionTarget::PropertyHook {
                     property: PropertyHandle {

@@ -85,8 +85,8 @@ fn plain_property_method(code: &CodeTable, method: &Method) -> Option<FunctionIn
         return None;
     }
     if facts.is_typed(0)
-        && !facts
-            .parameter_masks
+        && !code
+            .parameter_masks(function)
             .first()
             .is_some_and(|mask| mask.intersects(phera_bytecode::TypeMask::STRING))
     {

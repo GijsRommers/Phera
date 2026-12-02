@@ -192,7 +192,7 @@ impl Machine<'_> {
                 return None;
             }
             if facts.is_typed(0)
-                && !facts.parameter_masks[0].intersects(crate::types::own_type(val))
+                && !self.code.parameter_masks(function)[0].intersects(crate::types::own_type(val))
             {
                 return None;
             }

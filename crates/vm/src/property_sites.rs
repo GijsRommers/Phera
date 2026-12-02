@@ -218,8 +218,9 @@ impl Vm {
                         return None;
                     }
                     if facts.is_typed(0)
-                        && !facts
-                            .parameter_masks
+                        && !self
+                            .code
+                            .parameter_masks(function)
                             .first()
                             .is_some_and(|mask| mask.intersects(TypeMask::STRING))
                     {
@@ -433,8 +434,9 @@ impl Vm {
         let registers = {
             let facts = self.code.facts(function);
             if facts.is_typed(1)
-                && !facts
-                    .parameter_masks
+                && !self
+                    .code
+                    .parameter_masks(function)
                     .get(1)
                     .is_some_and(|mask| mask.intersects(crate::types::own_type(value)))
             {
