@@ -8,7 +8,8 @@
 //! ```
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeResult, Param, ParamType, PhpArray, Value, args,
+    ArrayKey, Context, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value,
+    args,
 };
 
 use crate::password_options::{Algorithm, Options};
@@ -84,13 +85,13 @@ fn stored(hash: &[u8], mut options: Options) -> Options {
 }
 
 /// `password_get_info(string $hash): array`
-const PASSWORD_GET_INFO: FunctionEntry = FunctionEntry::sync(
+const PASSWORD_GET_INFO: FunctionEntry = FunctionEntry::lean(
     "password_get_info",
     &[Param::new("hash", ParamType::String)],
     password_get_info,
 );
 
-fn password_get_info(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn password_get_info(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let hash = args::bytes(arguments, 0);
     let algorithm = identify(hash);
     let options = stored(hash, Options::default());
@@ -155,9 +156,9 @@ fn password_needs_rehash(context: &mut dyn Context, arguments: &[Value]) -> Nati
 }
 
 /// `password_algos(): array`
-const PASSWORD_ALGOS: FunctionEntry = FunctionEntry::sync("password_algos", &[], password_algos);
+const PASSWORD_ALGOS: FunctionEntry = FunctionEntry::lean("password_algos", &[], password_algos);
 
-fn password_algos(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn password_algos(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     let mut algorithms = PhpArray::new();
     for algorithm in [Algorithm::Bcrypt, Algorithm::Argon2i, Algorithm::Argon2id] {
         algorithms.push(Value::from(algorithm.id()))?;

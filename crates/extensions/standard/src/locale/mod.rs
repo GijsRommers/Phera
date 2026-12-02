@@ -12,8 +12,8 @@
 //! is locale independent, including after setting LC_NUMERIC.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, PhpArray,
-    Registry, Value, args,
+    ArrayKey, Context, FunctionEntry, LocalFuture, NativeEnv, NativeResult, Param, ParamType,
+    PhpArray, Registry, Value, args,
 };
 
 mod langinfo;
@@ -41,8 +41,8 @@ pub(crate) fn register(registry: &mut Registry) {
         },
         setlocale,
     ));
-    registry.function(FunctionEntry::sync("localeconv", &[], localeconv));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean("localeconv", &[], localeconv));
+    registry.function(FunctionEntry::lean(
         "strcoll",
         const {
             &[
@@ -82,7 +82,7 @@ fn setlocale(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_
     })
 }
 
-fn localeconv(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn localeconv(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     let mut data = PhpArray::new();
     data.insert(ArrayKey::str("decimal_point"), Value::from("."));
     for key in [
@@ -117,7 +117,7 @@ fn localeconv(_: &mut dyn Context, _: &[Value]) -> NativeResult {
     Ok(Value::from(data))
 }
 
-fn strcoll(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strcoll(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = |index| args::bytes(arguments, index);
     let compare = |left, right| i64::from(left) - i64::from(right);
     let left = c_string(string(0));

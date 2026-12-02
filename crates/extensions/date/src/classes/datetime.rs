@@ -25,6 +25,38 @@ fn format_object(object: &phera_extension_api::Object, format: &[u8]) -> NativeR
     Ok(date.format().render(format).into())
 }
 
+/// `getTimestamp()` run by a method site on its receiver: an object whose
+/// date cannot be read (one its constructor left uninitialized) declines,
+/// for the general call to throw.
+pub(super) fn direct_timestamp(
+    object: &phera_extension_api::Object,
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    let [] = arguments else { return None };
+    Some(Value::Int(Instant::read(object).ok()?.timestamp))
+}
+
+/// `getMicrosecond()` run by a method site (see [`direct_timestamp`]).
+pub(super) fn direct_micros(
+    object: &phera_extension_api::Object,
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    let [] = arguments else { return None };
+    Some(Value::Int(Instant::read(object).ok()?.micros))
+}
+
+/// `getOffset()` run by a method site (see [`direct_timestamp`]).
+pub(super) fn direct_offset(
+    object: &phera_extension_api::Object,
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    let [] = arguments else { return None };
+    let date = Instant::read(object).ok()?;
+    Some(Value::Int(i64::from(
+        date.zone.offset(date.timestamp).seconds,
+    )))
+}
+
 pub fn timestamp(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
     Ok(Value::Int(Instant::read(receiver(this)?)?.timestamp))
 }

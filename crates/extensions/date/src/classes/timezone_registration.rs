@@ -1,6 +1,8 @@
 //! Signatures preserve named arguments such as `getTransitions(timestampEnd: 0)`.
 
-use phera_extension_api::{ClassEntry, ConstantValue, Context, FunctionEntry, MethodEntry};
+use phera_extension_api::{
+    ClassEntry, ConstantValue, Context, FunctionEntry, MethodEntry, NativeEnv,
+};
 use phera_extension_api::{NativeResult, Param, ParamType, Registry, Value, args};
 
 use super::{This, abbreviations, catalog, timezone};
@@ -37,9 +39,9 @@ pub fn register(registry: &mut Registry) {
             &[ZONE_OBJECT, BEGIN, END],
             transitions,
         ),
-        FunctionEntry::sync("timezone_identifiers_list", IDENTIFIERS, identifiers),
-        FunctionEntry::sync("timezone_abbreviations_list", &[], list_abbreviations),
-        FunctionEntry::sync("timezone_name_from_abbr", REVERSE, reverse),
+        FunctionEntry::lean("timezone_identifiers_list", IDENTIFIERS, identifiers),
+        FunctionEntry::lean("timezone_abbreviations_list", &[], list_abbreviations),
+        FunctionEntry::lean("timezone_name_from_abbr", REVERSE, reverse),
     ] {
         registry.function(entry);
     }
@@ -100,7 +102,7 @@ fn transitions(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     timezone::transitions(context, args::object(arguments, 0), &arguments[1..])
 }
 
-fn identifiers(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn identifiers(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     catalog::identifiers(arguments, "timezone_identifiers_list")
 }
 
@@ -108,7 +110,7 @@ fn method_identifiers(_: &mut dyn Context, _: This<'_>, arguments: &[Value]) -> 
     catalog::identifiers(arguments, "DateTimeZone::listIdentifiers")
 }
 
-fn list_abbreviations(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn list_abbreviations(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     abbreviations::abbreviations()
 }
 
@@ -116,6 +118,6 @@ fn method_abbreviations(_: &mut dyn Context, _: This<'_>, _: &[Value]) -> Native
     abbreviations::abbreviations()
 }
 
-fn reverse(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn reverse(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     abbreviations::reverse(arguments)
 }

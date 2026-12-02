@@ -6,7 +6,7 @@
 //! `$max_phonemes`.
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::{alphabetic, buffer};
@@ -21,7 +21,7 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[METAPHONE];
 /// metaphone("Knight", 2); // "NF"
 /// metaphone("Taxi", 2);   // "TKS": the X is not split
 /// ```
-const METAPHONE: FunctionEntry = FunctionEntry::sync(
+const METAPHONE: FunctionEntry = FunctionEntry::lean(
     "metaphone",
     &[
         Param::new("string", ParamType::String),
@@ -38,7 +38,7 @@ fn soft(byte: u8) -> bool {
     b"EIY".contains(&byte)
 }
 
-fn metaphone(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn metaphone(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let limit = args::int(arguments, 1).unwrap_or_default();
     if limit < 0 {
         return Err(NativeError::value_error(

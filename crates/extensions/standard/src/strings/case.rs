@@ -4,7 +4,7 @@
 //! of the ASCII letters only, whatever the locale. A UTF-8 `é` keeps its
 //! case, and `strrev` reverses the two bytes it is made of.
 
-use phera_extension_api::{Context, FunctionEntry, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     STRLEN, STRTOUPPER, STRTOLOWER, UCFIRST, LCFIRST, UCWORDS, STRREV,
@@ -16,9 +16,9 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[
 /// strlen("héllo"); // 6: é takes two bytes in UTF-8
 /// ```
 const STRLEN: FunctionEntry =
-    FunctionEntry::sync("strlen", &[Param::new("string", ParamType::String)], strlen);
+    FunctionEntry::lean("strlen", &[Param::new("string", ParamType::String)], strlen);
 
-fn strlen(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strlen(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Int(args::bytes(arguments, 0).len() as i64))
 }
 
@@ -27,13 +27,13 @@ fn strlen(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// strtoupper("abc é"); // "ABC é"
 /// ```
-const STRTOUPPER: FunctionEntry = FunctionEntry::sync(
+const STRTOUPPER: FunctionEntry = FunctionEntry::lean(
     "strtoupper",
     &[Param::new("string", ParamType::String)],
     strtoupper,
 );
 
-fn strtoupper(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strtoupper(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::from(args::bytes(arguments, 0).to_ascii_uppercase()))
 }
 
@@ -42,13 +42,13 @@ fn strtoupper(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// strtolower("ABC É"); // "abc É"
 /// ```
-const STRTOLOWER: FunctionEntry = FunctionEntry::sync(
+const STRTOLOWER: FunctionEntry = FunctionEntry::lean(
     "strtolower",
     &[Param::new("string", ParamType::String)],
     strtolower,
 );
 
-fn strtolower(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strtolower(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::from(args::bytes(arguments, 0).to_ascii_lowercase()))
 }
 
@@ -57,13 +57,13 @@ fn strtolower(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// ucfirst("hello world"); // "Hello world"
 /// ```
-const UCFIRST: FunctionEntry = FunctionEntry::sync(
+const UCFIRST: FunctionEntry = FunctionEntry::lean(
     "ucfirst",
     &[Param::new("string", ParamType::String)],
     ucfirst,
 );
 
-fn ucfirst(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn ucfirst(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let mut string = args::bytes(arguments, 0).to_vec();
     if let Some(first) = string.first_mut() {
         first.make_ascii_uppercase();
@@ -76,13 +76,13 @@ fn ucfirst(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// lcfirst("Hello World"); // "hello World"
 /// ```
-const LCFIRST: FunctionEntry = FunctionEntry::sync(
+const LCFIRST: FunctionEntry = FunctionEntry::lean(
     "lcfirst",
     &[Param::new("string", ParamType::String)],
     lcfirst,
 );
 
-fn lcfirst(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn lcfirst(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let mut string = args::bytes(arguments, 0).to_vec();
     if let Some(first) = string.first_mut() {
         first.make_ascii_lowercase();
@@ -97,7 +97,7 @@ fn lcfirst(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ucwords("hello big-world");      // "Hello Big-world"
 /// ucwords("hello big-world", "-"); // "Hello big-World"
 /// ```
-const UCWORDS: FunctionEntry = FunctionEntry::sync(
+const UCWORDS: FunctionEntry = FunctionEntry::lean(
     "ucwords",
     &[
         Param::new("string", ParamType::String),
@@ -106,7 +106,7 @@ const UCWORDS: FunctionEntry = FunctionEntry::sync(
     ucwords,
 );
 
-fn ucwords(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn ucwords(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let separators = if args::given(arguments, 1) {
         args::bytes(arguments, 1)
     } else {
@@ -134,9 +134,9 @@ fn ucwords(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// strrev("abc"); // "cba"
 /// ```
 const STRREV: FunctionEntry =
-    FunctionEntry::sync("strrev", &[Param::new("string", ParamType::String)], strrev);
+    FunctionEntry::lean("strrev", &[Param::new("string", ParamType::String)], strrev);
 
-fn strrev(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strrev(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let mut string = args::bytes(arguments, 0).to_vec();
     string.reverse();
     Ok(Value::from(string))

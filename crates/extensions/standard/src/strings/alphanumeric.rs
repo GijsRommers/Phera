@@ -1,18 +1,18 @@
 //! `str_increment('a9')` gives 'b0' and `str_decrement('b0')` gives 'a9'.
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
-    FunctionEntry::sync("str_rot13", PARAMS, rot13),
-    FunctionEntry::sync("str_increment", PARAMS, increment),
-    FunctionEntry::sync("str_decrement", PARAMS, decrement),
+    FunctionEntry::lean("str_rot13", PARAMS, rot13),
+    FunctionEntry::lean("str_increment", PARAMS, increment),
+    FunctionEntry::lean("str_decrement", PARAMS, decrement),
 ];
 
 const PARAMS: &[Param] = &[Param::new("string", ParamType::String)];
 
-fn rot13(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn rot13(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let source = args::bytes(arguments, 0);
     let mut output = super::buffer(source.len())?;
     output.extend(source.iter().map(|byte| match byte {
@@ -23,7 +23,7 @@ fn rot13(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     Ok(Value::from(output))
 }
 
-fn increment(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn increment(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let source = checked("str_increment", arguments)?;
     let mut output = super::buffer(source.len().saturating_add(1))?;
     output.extend_from_slice(source);
@@ -40,7 +40,7 @@ fn increment(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     Ok(Value::from(output))
 }
 
-fn decrement(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn decrement(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let source = checked("str_decrement", arguments)?;
     if source[0] == b'0' {
         return Err(out_of_range(source));

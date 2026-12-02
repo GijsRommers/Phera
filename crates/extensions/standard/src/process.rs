@@ -6,7 +6,8 @@
 //! answer under Phera is fixed. Each one says here what it answers and why.
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
+    Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Registry,
+    Value, args,
 };
 
 /// What `connection_status()` returns while the client is still there.
@@ -38,22 +39,22 @@ pub(crate) fn register(registry: &mut Registry) {
 /// Every request of one `phera serve` shares a process, so this does not
 /// tell requests apart. Code uses it to name lock and temporary files,
 /// which `uniqid()` or `random_bytes()` do better.
-const GETMYPID: FunctionEntry = FunctionEntry::sync("getmypid", &[], getmypid);
+const GETMYPID: FunctionEntry = FunctionEntry::lean("getmypid", &[], getmypid);
 
-fn getmypid(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn getmypid(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::Int(i64::from(std::process::id())))
 }
 
 /// `get_cfg_var(string $option): string|array|false`, a value from the
 /// `php.ini` file. Phera reads no `php.ini`, so there is never one: `false`,
 /// which is also what PHP answers when started with `-n`.
-const GET_CFG_VAR: FunctionEntry = FunctionEntry::sync(
+const GET_CFG_VAR: FunctionEntry = FunctionEntry::lean(
     "get_cfg_var",
     &[Param::new("option", ParamType::String)],
     get_cfg_var,
 );
 
-fn get_cfg_var(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn get_cfg_var(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::Bool(false))
 }
 
@@ -124,13 +125,13 @@ fn ignore_user_abort(context: &mut dyn Context, arguments: &[Value]) -> NativeRe
 /// that are not valid in the current locale, which under the default "C"
 /// locale means every non-ASCII byte; Phera has no locale and keeps them,
 /// as PHP does under a UTF-8 locale.
-const ESCAPESHELLARG: FunctionEntry = FunctionEntry::sync(
+const ESCAPESHELLARG: FunctionEntry = FunctionEntry::lean(
     "escapeshellarg",
     &[Param::new("arg", ParamType::String)],
     escapeshellarg,
 );
 
-fn escapeshellarg(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn escapeshellarg(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let argument = args::bytes(arguments, 0);
     if argument.contains(&0) {
         return Err(NativeError::value_error(

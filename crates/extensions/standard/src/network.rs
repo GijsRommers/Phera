@@ -4,7 +4,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
 };
 
 mod dns;
@@ -16,10 +16,10 @@ pub(crate) fn register(registry: &mut Registry) {
     const TEXT: &[Param] = &[Param::new("ip", ParamType::String)];
     const NUMBER: &[Param] = &[Param::new("ip", ParamType::Int)];
     for entry in [
-        FunctionEntry::sync("ip2long", TEXT, ip2long),
-        FunctionEntry::sync("long2ip", NUMBER, long2ip),
-        FunctionEntry::sync("inet_pton", TEXT, pack),
-        FunctionEntry::sync("inet_ntop", TEXT, unpack),
+        FunctionEntry::lean("ip2long", TEXT, ip2long),
+        FunctionEntry::lean("long2ip", NUMBER, long2ip),
+        FunctionEntry::lean("inet_pton", TEXT, pack),
+        FunctionEntry::lean("inet_ntop", TEXT, unpack),
     ] {
         registry.function(entry);
     }
@@ -99,7 +99,7 @@ fn ipv6(text: &str) -> Option<Ipv6Addr> {
     Some(address)
 }
 
-fn ip2long(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn ip2long(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(checked_text(arguments, "ip2long")?
         .and_then(ipv4)
         .map_or(Value::Bool(false), |ip| {
@@ -107,12 +107,12 @@ fn ip2long(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
         }))
 }
 
-fn long2ip(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn long2ip(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let ip = Ipv4Addr::from(args::int(arguments, 0).unwrap_or(0) as u32);
     Ok(Value::from(ip.to_string()))
 }
 
-fn pack(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn pack(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let Some(text) = checked_text(arguments, "inet_pton")? else {
         return Ok(Value::Bool(false));
     };
@@ -123,7 +123,7 @@ fn pack(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     })
 }
 
-fn unpack(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn unpack(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let bytes = args::bytes(arguments, 0);
     if let Ok(bytes) = <[u8; 4]>::try_from(bytes) {
         return Ok(Value::from(Ipv4Addr::from(bytes).to_string()));

@@ -1,10 +1,10 @@
 //! `hebrev($text, $max_chars_per_line)` converts ISO-8859-8 logical order to visual order.
 
 use phera_extension_api::{
-    ConstantValue, Context, FunctionEntry, NativeResult, Param, ParamType, Value, args,
+    ConstantValue, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args,
 };
 
-pub(super) const ENTRY: FunctionEntry = FunctionEntry::sync(
+pub(super) const ENTRY: FunctionEntry = FunctionEntry::lean(
     "hebrev",
     &[
         Param::new("string", ParamType::String),
@@ -13,7 +13,7 @@ pub(super) const ENTRY: FunctionEntry = FunctionEntry::sync(
     hebrev,
 );
 
-fn hebrev(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn hebrev(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let input = args::bytes(arguments, 0);
     let width = args::int(arguments, 1).unwrap_or_default();
     let mut output = Vec::with_capacity(input.len());

@@ -1,7 +1,7 @@
 //! Procedural decimal math uses the request's `bcmath.scale` unless specified.
 
 use phera_extension_api::{
-    ConstantValue, Context, FunctionEntry, NativeResult, Param, ParamType, Value, args,
+    ConstantValue, Context, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args,
 };
 
 use crate::arithmetic::{self, Argument, Operation, Result};
@@ -37,10 +37,10 @@ pub(crate) const FUNCTIONS: &[(FunctionEntry, &str)] = &[
     ),
     (FunctionEntry::sync("bcsqrt", &[NUM, SCALE], sqrt), "string"),
     (FunctionEntry::sync("bcscale", &[SCALE], bcscale), "int"),
-    (FunctionEntry::sync("bcfloor", &[NUM], floor), "string"),
-    (FunctionEntry::sync("bcceil", &[NUM], ceil), "string"),
+    (FunctionEntry::lean("bcfloor", &[NUM], floor), "string"),
+    (FunctionEntry::lean("bcceil", &[NUM], ceil), "string"),
     (
-        FunctionEntry::sync(
+        FunctionEntry::lean(
             "bcround",
             &[
                 NUM,
@@ -184,17 +184,17 @@ fn bcscale(context: &mut dyn Context, values: &[Value]) -> NativeResult {
     Ok(Value::Int(old))
 }
 
-fn floor(_: &mut dyn Context, values: &[Value]) -> NativeResult {
+fn floor(_: &mut dyn NativeEnv, values: &[Value]) -> NativeResult {
     let number = Argument("bcfloor", 1, "num").parse(args::bytes(values, 0))?;
     Ok(Value::from(number.round(0, Rounding::Floor).render()))
 }
 
-fn ceil(_: &mut dyn Context, values: &[Value]) -> NativeResult {
+fn ceil(_: &mut dyn NativeEnv, values: &[Value]) -> NativeResult {
     let number = Argument("bcceil", 1, "num").parse(args::bytes(values, 0))?;
     Ok(Value::from(number.round(0, Rounding::Ceiling).render()))
 }
 
-fn round(_: &mut dyn Context, values: &[Value]) -> NativeResult {
+fn round(_: &mut dyn NativeEnv, values: &[Value]) -> NativeResult {
     let precision =
         Argument("bcround", 2, "precision").precision(args::int(values, 1).unwrap_or(0))?;
     let mode = arithmetic::rounding(values.get(2), Argument("bcround", 3, "mode"))?;
