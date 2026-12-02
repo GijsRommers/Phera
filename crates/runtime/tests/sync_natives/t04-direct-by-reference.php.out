@@ -1,0 +1,129 @@
+undefined: array (
+  0 => 1,
+  1 => 
+  array (
+    0 => '12-34',
+    1 => '12',
+    2 => '34',
+  ),
+)
+existing no match: array (
+  0 => 0,
+  1 => 
+  array (
+  ),
+)
+alias: array (
+  0 => 'b',
+  1 => 'b',
+)
+count: array (
+  0 => 'bbnbnb',
+  1 => 3,
+)
+count array: array (
+  0 => 'bxxxxx',
+  1 => 5,
+)
+all: array (
+  0 => 3,
+  1 => 
+  array (
+    0 => 
+    array (
+      0 => '1',
+      1 => '2',
+      2 => '3',
+    ),
+  ),
+)
+flags: array (
+  0 => 1,
+  1 => 
+  array (
+    0 => 'a',
+    1 => 'a',
+    2 => NULL,
+  ),
+)
+loop a1: array (
+  0 => '1',
+)
+loop b22: array (
+  0 => '22',
+)
+loop c: array (
+)
+total: 23
+for: array (
+  0 => 'x',
+  1 => 'x',
+)
+element: array (
+  'm' => 
+  array (
+    0 => 'c',
+  ),
+)
+property: (object) array(
+   'm' => 
+  array (
+    0 => 'a',
+    1 => 'a',
+  ),
+)
+subject ref: array (
+  0 => 1,
+  1 => 
+  array (
+    0 => '9',
+  ),
+)
+same: array (
+  0 => 1,
+  1 => 
+  array (
+    0 => 'b',
+  ),
+)
+top: array (
+  0 => 1,
+  1 => 
+  array (
+    0 => 'o',
+    1 => 'o',
+  ),
+)
+top count: array (
+  0 => 'f00',
+  1 => 2,
+)
+global: array (
+  0 => 'o',
+  1 => 'o',
+)
+dynamic: array (
+  0 => 'z',
+  1 => 'z',
+)
+extract: array (
+  0 => 'y',
+  1 => 'y',
+)
+handler: 2 preg_match(): Compilation failed: missing closing parenthesis at offset 9
+frame: preg_match ["\/(unclosed\/","abc",null]
+invalid: array (
+  0 => false,
+  1 => NULL,
+)
+TypeError: preg_match(): Argument #1 ($pattern) must be of type string, array given
+after type error: 'unset'
+closure: array (
+  0 => 'h',
+  1 => 'h',
+)
+method: array (
+  0 => 'ok',
+  1 => 'o',
+  2 => 'k',
+)

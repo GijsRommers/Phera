@@ -4,7 +4,10 @@
 //! `$matches`, `preg_replace`'s `$count`), the synchronous body an
 //! asynchronous function selects for arguments without objects
 //! (`implode`, `in_array`, `array_search`, `array_unique`,
-//! `preg_replace`), and literal patterns that PCRE finds by address.
+//! `preg_replace`), literal patterns that PCRE finds by address, direct
+//! calls that make a by-reference variable's reference first, arguments the
+//! loop sends to intrinsics, variadic built-ins and by-reference
+//! parameters, and the built-ins the loop answers itself.
 //!
 //! `sync_natives/tNN-*.php.out` is what `php -n` prints. When a PHP 8.5
 //! binary is found (`PHERA_PHP`, Homebrew's or `php` on the `PATH`), the
@@ -75,4 +78,29 @@ fn literal_patterns_follow_pcre_settings() {
 #[test]
 fn selected_synchronous_bodies() {
     check("t03-array-selectors");
+}
+
+#[test]
+fn direct_calls_with_a_by_reference_variable() {
+    check("t04-direct-by-reference");
+}
+
+#[test]
+fn namespaced_by_reference_calls() {
+    check("t05-namespaced-by-reference");
+}
+
+#[test]
+fn sends_from_the_loop() {
+    check("t06-sends");
+}
+
+#[test]
+fn pure_built_ins_in_the_loop() {
+    check("t07-pure-natives");
+}
+
+#[test]
+fn pure_built_ins_under_strict_types() {
+    check("t08-strict-types");
 }

@@ -124,13 +124,11 @@ impl Compiler<'_> {
         let Some(enabled) = self.native_functions else {
             return Ok(None);
         };
-        let Some(crate::NativeFunction::Direct {
-            positional_by_value,
-        }) = (enabled.lookup)(&lower)
+        let Some(crate::NativeFunction::Direct { positional, .. }) = (enabled.lookup)(&lower)
         else {
             return Ok(None);
         };
-        if args.len() > positional_by_value {
+        if args.len() > positional {
             return Ok(None);
         }
         let mut budget = 32usize;

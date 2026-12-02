@@ -1021,6 +1021,7 @@ impl<'a> Machine<'a> {
             | Instruction::InstanceOfBranch { .. }
             | Instruction::InstanceOfBranchIf { .. }
             | Instruction::SendPath { .. }
+            | Instruction::MakeReference { .. }
             | Instruction::IterStart { .. }
             | Instruction::IterEnd { .. }
             | Instruction::FetchNamedClassConstant { .. }

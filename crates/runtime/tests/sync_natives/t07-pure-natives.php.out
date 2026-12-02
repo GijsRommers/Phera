@@ -1,0 +1,91 @@
+[true,false,false,false,false,false,false,false,false]
+[false,true,false,false,false,false,false,false,false]
+[false,false,true,true,true,false,false,false,false]
+[false,false,false,false,false,true,true,false,false]
+[false,false,false,false,false,false,false,true,false]
+[false,false,false,false,false,false,false,true,false]
+[false,false,false,false,false,false,false,false,true]
+[false,false,false,false,false,false,false,false,true]
+[false,false,false,false,false,false,false,false,false]
+is_string ref: true
+case ABC dÉf: array (
+  0 => 'abc dÉf',
+  1 => 'ABC dÉf',
+  2 => 'aBC dÉf',
+  3 => '6689c36420434241',
+  4 => 'ABC DÉF',
+)
+case abc: array (
+  0 => 'abc',
+  1 => 'Abc',
+  2 => 'abc',
+  3 => '636261',
+  4 => 'ABC',
+)
+case : array (
+  0 => '',
+  1 => '',
+  2 => '',
+  3 => '',
+  4 => '',
+)
+case MiXeD 123: array (
+  0 => 'mixed 123',
+  1 => 'MiXeD 123',
+  2 => 'miXeD 123',
+  3 => '33323120446558694d',
+  4 => 'MIXED 123',
+)
+repeat ab 3: 'ababab'
+repeat a 5: 'aaaaa'
+repeat  9: ''
+repeat xyz 0: ''
+repeat ab 1: 'ab'
+repeat long: 300000
+strcasecmp Hello hello: 0
+strcasecmp a B: -1
+strcasecmp abc ab: 1
+strcasecmp ab abc: -1
+strcasecmp  : 0
+strcasecmp Z a: 25
+ends: array (
+  0 => NULL,
+  1 => NULL,
+  2 => NULL,
+  3 => NULL,
+)
+ends: array (
+  0 => 1,
+  1 => 3,
+  2 => 0,
+  3 => 2,
+)
+ends: array (
+  0 => 'a',
+  1 => 'b',
+  2 => 'x',
+  3 => 'y',
+)
+ends: array (
+  0 => 'five',
+  1 => 'five',
+  2 => 5,
+  3 => 5,
+)
+first ref: 'inner'
+last ref: 'inner'
+repeat int string: '55'
+repeat numeric: 'xxx'
+ValueError: str_repeat(): Argument #2 ($times) must be greater than or equal to 0
+strtolower int: '123'
+strtolower null: ''
+TypeError: strtolower(): Argument #1 ($string) must be of type string, array given
+TypeError: array_first(): Argument #1 ($array) must be of type array, string given
+strcasecmp float: 0
+p is_null: true
+p is_string: false
+p strtolower: 'abc'
+p str_repeat: '---'
+p ucfirst: 'Word'
+p array_last: 2
+p strcasecmp: 0

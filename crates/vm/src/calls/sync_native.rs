@@ -48,10 +48,77 @@ pub(crate) enum PureNative {
     Dechex,
     Decbin,
     Decoct,
+    IsNull,
+    IsBool,
+    IsInt,
+    IsFloat,
+    IsString,
+    IsArray,
+    IsIterable,
+    Strtolower,
+    Ucfirst,
+    Lcfirst,
+    Strrev,
+    StrRepeat,
+    Strcasecmp,
+    ArrayFirst,
+    ArrayLast,
+    ArrayKeyFirst,
+    ArrayKeyLast,
 }
 
 impl PureNative {
-    fn for_name(name: &str) -> Option<Self> {
+    /// Every pure built-in, in declaration order: `ALL[n] as u8 == n`.
+    const ALL: [Self; 41] = [
+        Self::StrStartsWith,
+        Self::StrEndsWith,
+        Self::StrContains,
+        Self::Strpos,
+        Self::Strrpos,
+        Self::Substr,
+        Self::Trim,
+        Self::Ltrim,
+        Self::Rtrim,
+        Self::InArray,
+        Self::ArrayKeyExists,
+        Self::Implode,
+        Self::Explode,
+        Self::StrReplace,
+        Self::Ord,
+        Self::Chr,
+        Self::Abs,
+        Self::ArrayKeys,
+        Self::ArrayValues,
+        Self::ArrayMerge,
+        Self::Strtoupper,
+        Self::Dechex,
+        Self::Decbin,
+        Self::Decoct,
+        Self::IsNull,
+        Self::IsBool,
+        Self::IsInt,
+        Self::IsFloat,
+        Self::IsString,
+        Self::IsArray,
+        Self::IsIterable,
+        Self::Strtolower,
+        Self::Ucfirst,
+        Self::Lcfirst,
+        Self::Strrev,
+        Self::StrRepeat,
+        Self::Strcasecmp,
+        Self::ArrayFirst,
+        Self::ArrayLast,
+        Self::ArrayKeyFirst,
+        Self::ArrayKeyLast,
+    ];
+
+    /// The pure built-in whose discriminant is `index`.
+    pub(crate) fn from_index(index: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(index)).copied()
+    }
+
+    pub(crate) fn for_name(name: &str) -> Option<Self> {
         Some(match name {
             "str_starts_with" => Self::StrStartsWith,
             "str_ends_with" => Self::StrEndsWith,
@@ -77,6 +144,23 @@ impl PureNative {
             "dechex" => Self::Dechex,
             "decbin" => Self::Decbin,
             "decoct" => Self::Decoct,
+            "is_null" => Self::IsNull,
+            "is_bool" => Self::IsBool,
+            "is_int" | "is_integer" | "is_long" => Self::IsInt,
+            "is_float" | "is_double" => Self::IsFloat,
+            "is_string" => Self::IsString,
+            "is_array" => Self::IsArray,
+            "is_iterable" => Self::IsIterable,
+            "strtolower" => Self::Strtolower,
+            "ucfirst" => Self::Ucfirst,
+            "lcfirst" => Self::Lcfirst,
+            "strrev" => Self::Strrev,
+            "str_repeat" => Self::StrRepeat,
+            "strcasecmp" => Self::Strcasecmp,
+            "array_first" => Self::ArrayFirst,
+            "array_last" => Self::ArrayLast,
+            "array_key_first" => Self::ArrayKeyFirst,
+            "array_key_last" => Self::ArrayKeyLast,
             _ => return None,
         })
     }
@@ -90,6 +174,10 @@ pub(crate) struct NativeLink {
     pub(crate) min: usize,
     pub(crate) max: usize,
     masks: [TypeMask; 4],
+    /// Bit `n`: parameter `n` takes a variable by reference, which the call
+    /// passes as the reference `MakeReference` made (see
+    /// [`accepts_with_references`]).
+    references: u8,
     object_handler: bool,
     pub(crate) pure: Option<PureNative>,
 }
@@ -108,6 +196,7 @@ impl NativeLink {
             NativeFn::Async(_) => Handler::Select(registry.sync_selector(entry.name)?),
         };
         let mut masks = [TypeMask::default(); 4];
+        let mut references = 0u8;
         // A sync handler or selector can validate a positional window containing
         // variadic arguments when none of the parameters are by-reference. The
         // signature still rejects references and coercions.
@@ -125,6 +214,12 @@ impl NativeLink {
             if variadic.is_some() {
                 parameter.variadic = false;
             }
+            if parameter.by_ref
+                && !parameter.variadic
+                && matches!(parameter.ty, ParamType::Mixed | ParamType::Untyped)
+            {
+                references |= 1 << index;
+            }
             *mask = exact_types(&parameter);
         }
         Some(Self {
@@ -137,16 +232,27 @@ impl NativeLink {
                 entry.params.len().min(masks.len())
             },
             masks,
+            references,
             object_handler: registry.object_handler(entry.name).is_some(),
             pure: PureNative::for_name(entry.name),
         })
     }
 
     fn accepts(&self, values: &[Option<Value>]) -> bool {
-        values.iter().zip(self.masks).all(|(slot, mask)| {
-            slot.as_ref()
-                .is_some_and(|value| mask.intersects(native_type(value)))
-        }) && (!self.object_handler || !matches!(values.first(), Some(Some(Value::Object(_)))))
+        values
+            .iter()
+            .zip(self.masks)
+            .enumerate()
+            .all(|(index, (slot, mask))| match slot {
+                // The binder's own check: a variable being modified cannot
+                // be passed.
+                Some(Value::Reference(cell)) => {
+                    self.references & (1 << index) != 0 && cell.try_borrow_mut().is_ok()
+                }
+                Some(value) => mask.intersects(native_type(value)),
+                None => false,
+            })
+            && (!self.object_handler || !matches!(values.first(), Some(Some(Value::Object(_)))))
     }
 
     fn select_handler(&self, values: &[Option<Value>]) -> Option<SyncFn> {
@@ -598,15 +704,33 @@ impl Vm {
 /// variable becomes a reference to null), and a parameter of any type takes
 /// it as it is, since the binder would convert nothing inside it. Every
 /// other argument must be of a type its parameter takes as it is.
+///
+/// The variadic parameter of a function without by-reference parameters
+/// (`array_merge(array ...$arrays)`) takes each argument past the others
+/// by the same rule, read as a plain parameter of its type, as
+/// `CallNativeDirect` passes them (see `NativeLink`).
 fn accepts_with_references(parameters: &[Param], slots: &[Option<Value>]) -> bool {
-    slots.len() <= parameters.len()
-        && parameters[slots.len()..]
-            .iter()
-            .all(|parameter| parameter.optional)
-        && parameters
-            .iter()
-            .zip(slots)
-            .all(|(parameter, slot)| match slot {
+    let variadic = parameters
+        .last()
+        .filter(|last| last.variadic && parameters.iter().all(|parameter| !parameter.by_ref))
+        .map(|last| {
+            let mut parameter = *last;
+            parameter.variadic = false;
+            parameter
+        });
+    let fixed = match variadic {
+        Some(_) => &parameters[..parameters.len() - 1],
+        None => parameters,
+    };
+    (slots.len() <= fixed.len() || variadic.is_some())
+        && fixed
+            .get(slots.len()..)
+            .is_none_or(|rest| rest.iter().all(|parameter| parameter.optional))
+        && slots.iter().enumerate().all(|(index, slot)| {
+            let Some(parameter) = fixed.get(index).or(variadic.as_ref()) else {
+                return false;
+            };
+            match slot {
                 Some(Value::Reference(cell)) => {
                     parameter.by_ref
                     && !parameter.variadic
@@ -621,5 +745,22 @@ fn accepts_with_references(parameters: &[Param], slots: &[Option<Value>]) -> boo
                         && exact_types(parameter).intersects(native_type(value))
                 }
                 None => false,
-            })
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PureNative;
+
+    /// `from_index` inverts the discriminant, which `call_prepared_native`
+    /// keeps in a byte.
+    #[test]
+    fn pure_natives_round_trip_through_their_index() {
+        for (index, pure) in PureNative::ALL.iter().enumerate() {
+            assert_eq!(*pure as usize, index);
+            assert!(PureNative::from_index(index as u8) == Some(*pure));
+        }
+        assert!(PureNative::from_index(PureNative::ALL.len() as u8).is_none());
+    }
 }

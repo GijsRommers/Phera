@@ -97,11 +97,16 @@ fn str_repeat(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
         // An empty string repeated PHP_INT_MAX times is empty at once.
         [] => {}
         [byte] => result.resize(length, *byte),
-        _ => {
-            for _ in 0..times {
-                result.extend_from_slice(string);
+        // Doubling what is there already: a few long copies instead of
+        // `times` short ones.
+        _ if times > 0 => {
+            result.extend_from_slice(string);
+            while result.len() < length {
+                let take = result.len().min(length - result.len());
+                result.extend_from_within(..take);
             }
         }
+        _ => {}
     }
     Ok(Value::from(result))
 }

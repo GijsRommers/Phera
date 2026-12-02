@@ -160,13 +160,16 @@ fn a_namespaced_is_null_condition_is_guarded() {
 fn namespaced_direct_native_calls_are_guarded() {
     let lookup = |name: &str| match name {
         "strpos" => Some(NativeFunction::Direct {
-            positional_by_value: 3,
+            positional: 3,
+            by_reference: 0,
         }),
         "in_array" => Some(NativeFunction::Direct {
-            positional_by_value: 3,
+            positional: 3,
+            by_reference: 0,
         }),
         "array_key_exists" => Some(NativeFunction::Direct {
-            positional_by_value: 2,
+            positional: 2,
+            by_reference: 0,
         }),
         _ => Some(NativeFunction::General),
     };

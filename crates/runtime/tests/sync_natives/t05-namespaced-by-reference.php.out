@@ -1,0 +1,72 @@
+preg: array (
+  0 => 1,
+  1 => 
+  array (
+    0 => '1',
+    1 => '1',
+  ),
+)
+str_replace: array (
+  0 => 'bb',
+  1 => 2,
+)
+preg_match_all: array (
+  0 => 2,
+  1 => 
+  array (
+    0 => 
+    array (
+      0 => 'a',
+      1 => 'a',
+    ),
+  ),
+)
+nested: array (
+  0 => 1,
+  1 => 
+  array (
+    0 => 'x',
+    1 => 'x',
+  ),
+)
+pop: array (
+  0 => 3,
+  1 => 
+  array (
+    0 => 1,
+    1 => 2,
+  ),
+)
+shift: array (
+  0 => 1,
+  1 => 
+  array (
+    0 => 2,
+  ),
+)
+sort: array (
+  0 => 1,
+  1 => 2,
+  2 => 3,
+)
+end: array (
+  0 => 2,
+  1 => 1,
+)
+foreach pop: array (
+)
+foreach preg: array (
+  0 => '1',
+  1 => '1',
+)
+foreach pop: array (
+)
+foreach preg: array (
+  0 => '2',
+  1 => '2',
+)
+42 ["shadowed"]
+shadow(ABC)
+abc
+abab X true
+true 2
