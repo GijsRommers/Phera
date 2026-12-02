@@ -985,8 +985,8 @@ impl<'a> Machine<'a> {
             }
             Instruction::Return { src } => self.leave_plain::<GUARDED>(position.frame, Some(src)),
             Instruction::ReturnNull => self.leave_plain::<GUARDED>(position.frame, None),
-            // Listed, so that the instructions further_step never takes do
-            // not pay for a call to it on their way to the VM.
+            // The value operators (`crate::fast_values`), straight to their
+            // own out-of-line step.
             Instruction::Binary { .. }
             | Instruction::BinaryInt { .. }
             | Instruction::BinaryBranch { .. }
@@ -1002,8 +1002,12 @@ impl<'a> Machine<'a> {
             | Instruction::NewArray { .. }
             | Instruction::ArraySet { .. }
             | Instruction::ArrayPush { .. }
-            | Instruction::ArrayKeyExists { .. }
-            | Instruction::InLiteralArray { .. }
+            | Instruction::ArrayKeyExists { .. } => {
+                self.value_step::<GUARDED>(instruction, position)
+            }
+            // Listed, so that the instructions further_step never takes do
+            // not pay for a call to it on their way to the VM.
+            Instruction::InLiteralArray { .. }
             | Instruction::CallNativeDirect { .. }
             | Instruction::AssignPath { .. }
             | Instruction::AssignPathFromLocal { .. }

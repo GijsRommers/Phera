@@ -55,8 +55,9 @@ fn cast_to_string(operand: Option<&Option<Value>>) -> Option<Value> {
 }
 
 /// Runs `instruction` if it is one of the cases above; `Fallback`, with
-/// nothing changed, for anything else.
-#[inline(never)]
+/// nothing changed, for anything else. Inlined into its one caller,
+/// `Machine::value_step`, which is out of line.
+#[inline(always)]
 pub(crate) fn value_step<const GUARDED: bool>(
     instruction: &Instruction,
     slots: &mut [Option<Value>],
