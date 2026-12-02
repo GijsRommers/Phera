@@ -444,10 +444,12 @@ echo $t, "\n";
     );
 }
 
-/// Functions and closures called with more arguments than they declare
-/// (`array_filter` with `ARRAY_FILTER_USE_BOTH`, `array_map` over two
-/// arrays, direct calls), returning to a native loop and to PHP code,
-/// before and while objects with destructors are alive.
+/// Functions, methods and closures called with more arguments than they
+/// declare (`array_filter` with `ARRAY_FILTER_USE_BOTH`, `array_map` over
+/// two arrays, `array_reduce`, direct calls), entered from a native loop and
+/// returning to it or to PHP code, with `func_get_args()` and traces that
+/// show the surplus arguments, before and while objects with destructors
+/// are alive.
 #[test]
 fn surplus_argument_returns_match_php() {
     let out = run(r###"<?php
@@ -468,6 +470,25 @@ for ($round = 0; $round < 3; $round++) {
     $f = function ($x) use ($round) { foreach ([$x, $round] as $v) { if ($v > 100) { return 'big'; } } return $x + $round; };
     echo $f(1, 2), ' ', $f(200, 'extra'), ' ', implode(',', array_map($f, [1, 2], ['k', 'l'])), "\n";
     $list = [3, 1, 2]; usort($list, fn ($a) => $a <=> 0); echo implode(",", $list), "\n";
+}
+class Keeper {
+    public function keep($v) { return func_num_args() === 2 && $v !== 2; }
+    public static function args($v) { return implode('/', func_get_args()); }
+}
+function traced($v) {
+    if ($v === 3) { echo (new Exception('t'))->getTraceAsString(), "\n"; }
+    return $v > 1;
+}
+for ($round = 0; $round < 2; $round++) {
+    echo json_encode(array_filter($items, [new Keeper, 'keep'], ARRAY_FILTER_USE_BOTH)), "\n";
+    echo json_encode(array_map([Keeper::class, 'args'], [1, 2], ['x', 'y'])), "\n";
+    echo json_encode(array_map('Keeper::args', [1, 2], ['x', 'y'])), "\n";
+    echo json_encode(array_filter($items, function ($v) { return implode(',', func_get_args()) !== '2,b'; }, ARRAY_FILTER_USE_BOTH)), "\n";
+    echo json_encode(array_map(fn () => func_num_args(), [1, 2], [3, 4])), "\n";
+    echo json_encode(array_map(function () { return func_get_args(); }, [1, 2], [3, 4])), "\n";
+    echo json_encode(array_filter(['a' => 1, 'b' => 3], 'traced', ARRAY_FILTER_USE_BOTH)), "\n";
+    echo json_encode(array_filter(['a' => 1, 'b' => 3], function ($v) { if ($v === 3) { echo (new Exception('c'))->getTraceAsString(), "\n"; } return true; }, ARRAY_FILTER_USE_BOTH)), "\n";
+    echo array_reduce([1, 2, 3], fn ($carry) => $carry + 1, 0), "\n";
 }
 class Noisy {
     public function __construct(public string $name) {}
@@ -507,6 +528,36 @@ echo "end\n";
 10 3:1,2,3 11
 3 big 3,4
 1,2,3
+{"a":1,"c":3,"d":4}
+["1\/x","2\/y"]
+["1\/x","2\/y"]
+{"a":1,"c":3,"d":4}
+[2,2]
+[[1,3],[2,4]]
+#0 [internal function]: traced(3, 'b')
+#1 %TEST%(35): array_filter(Array, 'traced', 1)
+#2 {main}
+{"b":3}
+#0 [internal function]: {closure:%TEST%:36}(3, 'b')
+#1 %TEST%(36): array_filter(Array, Object(Closure), 1)
+#2 {main}
+{"a":1,"b":3}
+3
+{"a":1,"c":3,"d":4}
+["1\/x","2\/y"]
+["1\/x","2\/y"]
+{"a":1,"c":3,"d":4}
+[2,2]
+[[1,3],[2,4]]
+#0 [internal function]: traced(3, 'b')
+#1 %TEST%(35): array_filter(Array, 'traced', 1)
+#2 {main}
+{"b":3}
+#0 [internal function]: {closure:%TEST%:36}(3, 'b')
+#1 %TEST%(36): array_filter(Array, Object(Closure), 1)
+#2 {main}
+{"a":1,"b":3}
+3
 in keepFirst kept
 destruct surplus
 kept
