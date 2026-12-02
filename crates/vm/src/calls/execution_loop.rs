@@ -724,7 +724,7 @@ impl<'a> Machine<'a> {
     /// enough to raise the routes (`LOOP-PLAN.md`, the bisect of
     /// 2026-11-22).
     #[inline(never)]
-    fn literal_step<const GUARDED: bool>(
+    pub(super) fn literal_step<const GUARDED: bool>(
         &mut self,
         instruction: Instruction,
         position: Position,
@@ -906,6 +906,12 @@ impl<'a> Machine<'a> {
                 *work = self.work;
                 step
             }
+            Instruction::InitCall { function } => {
+                self.work = *work;
+                let step = self.init_call::<GUARDED>(position, function);
+                *work = self.work;
+                step
+            }
             Instruction::FetchProp {
                 dst,
                 object,
@@ -1038,7 +1044,6 @@ impl<'a> Machine<'a> {
             | Instruction::AssignOpPath { .. }
             | Instruction::IncDecPath { .. }
             | Instruction::UnsetPath { .. }
-            | Instruction::InitCall { .. }
             | Instruction::FetchClassName { .. }
             | Instruction::FetchClassConstant { .. }
             | Instruction::InstanceOf { .. }

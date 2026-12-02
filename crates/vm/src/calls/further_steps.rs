@@ -2,14 +2,13 @@
 //!
 //! ```php
 //! if ($user->name === 'admin') { ... }   // Fetch $user->name, Binary ===
-//! $parts[] = trim($line);                 // InitCall of a linked function
 //! ```
 //!
 //! `Machine::step` takes the instructions that need only the loop's
 //! borrowed state and that are as frequent as calls and returns. The ones
 //! here are frequent in framework code but rarer in tight loops: plain
 //! value operators (`crate::fast_values`), declared property reads and
-//! writes (`fast_properties`), calls by name (`fast_named_calls`), class
+//! writes (`fast_properties`), class
 //! names (`fast_class_names`), `instanceof` (`fast_instance_of`), `foreach` start and end
 //! (`fast_foreach`). They
 //! are reached through this one function, kept out of line, because every
@@ -147,7 +146,6 @@ impl Machine<'_> {
                     done => done,
                 }
             }
-            Instruction::InitCall { function } => self.prepare_named_call(position, function),
             Instruction::FetchNamedClassConstant { dst, class, name } => {
                 self.fetch_named_class_constant::<GUARDED>(position, dst, (class, name))
             }
