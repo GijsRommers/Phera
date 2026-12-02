@@ -51,6 +51,7 @@ pub(crate) mod frame;
 pub(crate) mod frame_extras;
 pub(crate) mod frame_view;
 mod further_steps;
+mod lean_natives;
 pub(crate) mod magic_dispatch;
 mod native;
 mod native_calls;

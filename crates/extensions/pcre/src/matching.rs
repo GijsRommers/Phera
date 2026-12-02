@@ -10,13 +10,13 @@ use crate::errors::Error;
 use crate::flags::{self, CaptureFlags, Order};
 use crate::scan::Scanner;
 use crate::{cache, errors, matches};
-use phera_extension_api::{Context, NativeError, NativeResult, PhpArray, Value, args};
+use phera_extension_api::{NativeEnv, NativeError, NativeResult, PhpArray, Value, args};
 
-pub(crate) fn single(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub(crate) fn single(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     run(context, arguments, Function::Match)
 }
 
-pub(crate) fn all(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub(crate) fn all(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     run(context, arguments, Function::MatchAll)
 }
 
@@ -56,7 +56,7 @@ impl Function {
     }
 }
 
-fn run(context: &mut dyn Context, arguments: &[Value], function: Function) -> NativeResult {
+fn run(context: &mut dyn NativeEnv, arguments: &[Value], function: Function) -> NativeResult {
     let name = function.name();
     let Some(compiled) = cache::get_value(context, name, args::value(arguments, 0)) else {
         return Ok(Value::Bool(false));

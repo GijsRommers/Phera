@@ -45,7 +45,9 @@ impl LinkedFunction {
                 argument_binding: crate::calls::callback_binding::ArgumentBinding::Caller,
                 target: CallTarget::Native(entry),
                 ..
-            }) if matches!(entry.handler, NativeFn::Sync(_)) && entry.id != NativeId::NONE => {
+            }) if matches!(entry.handler, NativeFn::Sync(_) | NativeFn::Lean(_))
+                && entry.id != NativeId::NONE =>
+            {
                 NamedTarget::Native(entry.id, entry.params.len().max(1) as u32)
             }
             LinkedFunction::Other(_) => NamedTarget::Other,

@@ -91,15 +91,6 @@ impl Context for DateContext<'_> {
     fn write(&mut self, bytes: &[u8]) {
         self.base.write(bytes);
     }
-    fn diagnostics(&mut self) -> &mut dyn Diagnostics {
-        self.base.diagnostics()
-    }
-    fn state(&mut self) -> &mut RequestState {
-        self.base.state()
-    }
-    fn strict_types(&self) -> bool {
-        self.base.strict_types()
-    }
     fn call<'a>(
         &'a mut self,
         callable: &'a Value,
@@ -110,6 +101,22 @@ impl Context for DateContext<'_> {
     fn create_object(&mut self, class: &str, properties: PhpArray) -> NativeResult {
         Ok(Value::Object(object(class, properties)))
     }
+}
+
+impl phera_extension_api::NativeEnv for DateContext<'_> {
+    fn diagnostics(&mut self) -> &mut dyn Diagnostics {
+        self.base.diagnostics()
+    }
+
+    fn state(&mut self) -> &mut RequestState {
+        self.base.state()
+    }
+
+    fn strict_types(&self) -> bool {
+        self.base.strict_types()
+    }
+
+    phera_extension_api::native_env_without_ini!();
 }
 
 struct DateClass(String);

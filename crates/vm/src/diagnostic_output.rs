@@ -56,13 +56,12 @@ impl Vm {
         self.output_writer.web_diagnostics = Some(WebDiagnostics { dev, request_line });
     }
 
-    pub(super) fn web_diagnostic_default(&self, name: &str) -> Option<&'static [u8]> {
-        let web = self.output_writer.web_diagnostics.as_ref()?;
-        match name {
-            "display_errors" => Some(if web.dev { b"1" } else { b"" }),
-            "log_errors" | "html_errors" => Some(b"1"),
-            _ => None,
-        }
+    /// `Some(dev)` while a web request is served, for [`web_default`].
+    pub(super) fn web_diagnostics_dev(&self) -> Option<bool> {
+        self.output_writer
+            .web_diagnostics
+            .as_ref()
+            .map(|web| web.dev)
     }
 
     pub(super) fn ini_enabled(&self, name: &[u8]) -> bool {
@@ -253,5 +252,17 @@ fn escape_html(output: &mut Vec<u8>, message: &[u8]) {
             }
         };
         output.extend_from_slice(entity);
+    }
+}
+
+/// The web server's own defaults for the diagnostics settings, while a web
+/// request is served (`web_dev` is `Some`, with whether it is a development
+/// server).
+pub(crate) fn web_default(web_dev: Option<bool>, name: &str) -> Option<&'static [u8]> {
+    let dev = web_dev?;
+    match name {
+        "display_errors" => Some(if dev { b"1" } else { b"" }),
+        "log_errors" | "html_errors" => Some(b"1"),
+        _ => None,
     }
 }

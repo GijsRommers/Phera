@@ -338,11 +338,10 @@ impl Vm {
         destination: Reg,
         call: crate::calls::prepared_call::PreparedCall,
     ) -> Result<Option<Option<BatchExit>>, NativeError> {
-        use phera_extension_api::NativeFn;
         let crate::calls::call_state::CallTarget::Native(entry) = callee.target else {
             return Ok(None);
         };
-        let NativeFn::Sync(handler) = entry.handler else {
+        let Some(handler) = entry.handler.sync_body() else {
             return Ok(None);
         };
         if (self.error_handlers.error.is_some() && !is_infallible_sync_callback(entry.name))
@@ -415,7 +414,7 @@ impl Vm {
                     let arg = [value.clone()];
                     let previous_class = self.native_called_class.take();
                     let previous_view = self.native_view_depth.replace(self.call_stack.depth());
-                    let mapped = handler(self, &arg);
+                    let mapped = handler.call(self, &arg);
                     self.native_view_depth = previous_view;
                     self.native_called_class = previous_class;
                     match mapped {
@@ -445,7 +444,7 @@ impl Vm {
                     let args = [a, b];
                     let previous_class = self.native_called_class.take();
                     let previous_view = self.native_view_depth.replace(self.call_stack.depth());
-                    let mapped = handler(self, &args);
+                    let mapped = handler.call(self, &args);
                     self.native_view_depth = previous_view;
                     self.native_called_class = previous_class;
                     match mapped {

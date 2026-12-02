@@ -14,7 +14,7 @@ use crate::errors::Error;
 use crate::scan::{Captures, Scanner};
 use crate::{cache, errors, matches, replacement};
 use phera_extension_api::{
-    Context, LocalFuture, NativeError, NativeResult, PhpArray, SyncFn, Value, args,
+    Context, LeanFn, LocalFuture, NativeEnv, NativeError, NativeResult, PhpArray, Value, args,
 };
 use std::rc::Rc;
 
@@ -127,12 +127,12 @@ fn replacing(
 /// preg_replace('/\s+/', ' ', $text, -1, $count);   // synchronous
 /// preg_replace('/x/', 'y', $stringable);           // the general body
 /// ```
-pub(crate) fn select_replace(slots: &[Option<Value>]) -> Option<SyncFn> {
+pub(crate) fn select_replace(slots: &[Option<Value>]) -> Option<LeanFn> {
     texts_window(slots).then_some(replace_texts)
 }
 
 /// [`select_replace`] for `preg_filter`.
-pub(crate) fn select_filter(slots: &[Option<Value>]) -> Option<SyncFn> {
+pub(crate) fn select_filter(slots: &[Option<Value>]) -> Option<LeanFn> {
     texts_window(slots).then_some(filter_texts)
 }
 
@@ -162,16 +162,16 @@ fn is_texts(value: &Value) -> bool {
     }
 }
 
-fn replace_texts(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn replace_texts(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     replace_texts_as(context, arguments, Function::Replace)
 }
 
-fn filter_texts(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn filter_texts(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     replace_texts_as(context, arguments, Function::Filter)
 }
 
 fn replace_texts_as(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     arguments: &[Value],
     function: Function,
 ) -> NativeResult {
@@ -179,7 +179,7 @@ fn replace_texts_as(
         .map_err(|error| context.native_call_error(function.name(), arguments, error))
 }
 
-fn run_texts(context: &mut dyn Context, arguments: &[Value], function: Function) -> NativeResult {
+fn run_texts(context: &mut dyn NativeEnv, arguments: &[Value], function: Function) -> NativeResult {
     let mut operation = Operation::new(arguments, function)?;
     let result = if let Some(subjects) = args::array(arguments, 2) {
         let mut output = PhpArray::new();
@@ -259,7 +259,7 @@ impl Operation {
 
     /// [`Operation::subject`] when the subject, the patterns and the
     /// replacements are strings; a literal pattern is found by address.
-    fn text_subject(&mut self, context: &mut dyn Context, value: &Value) -> Value {
+    fn text_subject(&mut self, context: &mut dyn NativeEnv, value: &Value) -> Value {
         let mut subject = value.as_str_bytes().unwrap_or_default().to_vec();
         let count_before = self.count;
         for index in 0..self.patterns.len() {
@@ -277,7 +277,7 @@ impl Operation {
     /// pattern does not compile or a match fails.
     fn substitute(
         &mut self,
-        context: &mut dyn Context,
+        context: &mut dyn NativeEnv,
         compiled: Option<Rc<Compiled>>,
         subject: &mut Vec<u8>,
         template: &[u8],

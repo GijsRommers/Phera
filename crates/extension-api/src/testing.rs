@@ -22,7 +22,7 @@ use phera_value::{CollectDiagnostics, Diagnostics, Object, PhpArray, Value};
 
 use crate::{
     CompileDiagnostic, CompileDiagnosticKind, CompileDiagnosticSite, Context, FunctionEntry,
-    LocalFuture, NativeError, NativeFn, NativeResult, Registry, RequestState,
+    LocalFuture, NativeEnv, NativeError, NativeFn, NativeResult, Registry, RequestState,
 };
 
 /// Records output and diagnostics. Calling back into PHP is not possible
@@ -39,10 +39,6 @@ pub struct TestContext {
 impl Context for TestContext {
     fn write(&mut self, bytes: &[u8]) {
         self.output.extend_from_slice(bytes);
-    }
-
-    fn diagnostics(&mut self) -> &mut dyn Diagnostics {
-        &mut self.diagnostics
     }
 
     fn compile_diagnostic(
@@ -67,14 +63,6 @@ impl Context for TestContext {
         }
     }
 
-    fn state(&mut self) -> &mut RequestState {
-        &mut self.state
-    }
-
-    fn strict_types(&self) -> bool {
-        self.strict_types
-    }
-
     fn create_object(&mut self, class: &str, properties: PhpArray) -> NativeResult {
         let object = Object::new(1, Rc::new(classes::NamedClass(class.to_string())));
         object.update(|table| table.replace_all(properties));
@@ -88,6 +76,22 @@ impl Context for TestContext {
     ) -> LocalFuture<'a, NativeResult> {
         Box::pin(async { Err(NativeError::error("TestContext cannot call PHP callables")) })
     }
+}
+
+impl crate::NativeEnv for TestContext {
+    fn diagnostics(&mut self) -> &mut dyn Diagnostics {
+        &mut self.diagnostics
+    }
+
+    fn state(&mut self) -> &mut RequestState {
+        &mut self.state
+    }
+
+    fn strict_types(&self) -> bool {
+        self.strict_types
+    }
+
+    crate::native_env_without_ini!();
 }
 
 /// Prepares native arguments and runs a handler that can complete immediately.
@@ -108,7 +112,7 @@ pub fn call(
         phera_source::deprecations::ItemKind::Function,
         entry.name,
     ) {
-        crate::Context::deprecated(context, message.into());
+        crate::NativeEnv::deprecated(context, message.into());
     }
     crate::prepare_arguments(entry, &mut arguments, context)?;
     let handler = if matches!(arguments.first(), Some(Value::Object(_))) {
@@ -122,6 +126,7 @@ pub fn call(
         NativeFn::Sync(function) | NativeFn::DeprecatedSync(function) => {
             function(context, &arguments)
         }
+        NativeFn::Lean(function) => function(context, &arguments),
         NativeFn::Async(function) | NativeFn::DeprecatedAsync(function) => {
             match function(context, arguments)
                 .as_mut()

@@ -423,6 +423,7 @@ fn compile_unit_on_stack(
                 }
                 phera_extension_api::NativeFn::Async(_)
                 | phera_extension_api::NativeFn::Sync(_)
+                | phera_extension_api::NativeFn::Lean(_)
                     if entry
                         .params
                         .last()

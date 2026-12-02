@@ -44,11 +44,64 @@ pub enum PropertyView {
     Recursive,
 }
 
+/// The part of a [`Context`] that a native function needs when it only
+/// computes a value: its request's extension state, its diagnostics, the
+/// INI settings it reads, and the calling file's `strict_types`.
+///
+/// ```php
+/// preg_match('/(\d+)/', $line, $matches); // state, warnings, a by-ref write
+/// mb_substr($title, 0, 40);               // state (the internal encoding)
+/// ```
+///
+/// A native function written against this trait ([`crate::LeanFn`]) runs
+/// unchanged in both places: the VM passes itself, and the interpreter loop
+/// passes a small environment of its own, without leaving the loop. Every
+/// method is required, so that no environment answers with a default that
+/// is silently wrong for it.
+pub trait NativeEnv {
+    /// Where warnings, notices and deprecations go.
+    fn diagnostics(&mut self) -> &mut dyn Diagnostics;
+
+    /// Per-request storage for extensions; see [`RequestState`].
+    fn state(&mut self) -> &mut RequestState;
+
+    /// The current string value of a registered INI directive.
+    fn ini_get(&self, name: &[u8]) -> Option<PhpString>;
+
+    /// A registered INI string before PHP's public ini_get() maps null to empty.
+    fn ini_value(&self, name: &[u8]) -> Option<PhpString>;
+
+    /// Decimal precision for serialization and PHP variable dumps.
+    fn serialization_precision(&self) -> i32;
+
+    /// Whether the PHP file making this call declared `strict_types=1`, which
+    /// turns off scalar coercion of arguments.
+    fn strict_types(&self) -> bool;
+
+    /// Attach the caller-visible function frame to an error raised by a
+    /// native handler itself. A PHP callback already owns its trace.
+    fn native_call_error(
+        &mut self,
+        name: &str,
+        arguments: &[Value],
+        error: NativeError,
+    ) -> NativeError;
+
+    fn warning(&mut self, message: String);
+
+    /// Warnings containing PHP strings may need to preserve non-UTF-8 bytes.
+    fn warning_bytes(&mut self, message: &[u8]);
+
+    fn notice(&mut self, message: String);
+
+    fn deprecated(&mut self, message: String);
+}
+
 /// What a native function may ask of the runtime that called it.
 ///
 /// One context belongs to one running request. The VM implements it; tests use
 /// [`crate::testing::TestContext`].
-pub trait Context {
+pub trait Context: NativeEnv {
     /// Appends to the request's output, as `echo` does.
     fn write(&mut self, bytes: &[u8]);
 
@@ -114,9 +167,6 @@ pub trait Context {
         Ok(None)
     }
 
-    /// Where warnings, notices and deprecations go.
-    fn diagnostics(&mut self) -> &mut dyn Diagnostics;
-
     /// Time available to wait on a child process or its pipes.
     fn process_wait_budget(&self) -> Option<std::time::Duration> {
         None
@@ -134,9 +184,6 @@ pub trait Context {
     fn diagnostic_function(&self) -> Option<&str> {
         None
     }
-
-    /// Per-request storage for extensions; see [`RequestState`].
-    fn state(&mut self) -> &mut RequestState;
 
     /// Whether this execution can still create an application snapshot.
     fn is_snapshot_boot(&self) -> bool {
@@ -211,22 +258,6 @@ pub trait Context {
         None
     }
 
-    /// Return the current string value of a registered INI directive.
-    fn ini_get(&self, _name: &[u8]) -> Option<PhpString> {
-        None
-    }
-
-    /// A registered INI string before PHP's public ini_get() maps null to empty.
-    fn ini_value(&self, name: &[u8]) -> Option<PhpString> {
-        self.ini_get(name)
-    }
-
-    /// Decimal precision for serialization and PHP variable dumps.
-    fn serialization_precision(&self) -> i32 {
-        self.ini_get(b"serialize_precision")
-            .map_or(-1, |setting| crate::ini::integer(setting.as_bytes()) as i32)
-    }
-
     /// Change a user-modifiable setting, returning its previous value.
     fn ini_set(
         &mut self,
@@ -245,21 +276,6 @@ pub trait Context {
     /// List the INI settings for a module, or every loaded module.
     fn ini_list(&mut self, _module: Option<&PhpString>, _details: bool) -> NativeResult {
         Ok(Value::Bool(false))
-    }
-
-    /// Whether the PHP file making this call declared `strict_types=1`, which
-    /// turns off scalar coercion of arguments.
-    fn strict_types(&self) -> bool;
-
-    /// Attach the caller-visible function frame to an error raised by an
-    /// async native handler itself. A PHP callback already owns its trace.
-    fn native_call_error(
-        &mut self,
-        _name: &str,
-        _arguments: &[Value],
-        error: NativeError,
-    ) -> NativeError {
-        error
     }
 
     /// Calls a PHP callable (a closure, a function name, `[$object, 'method']`)
@@ -771,23 +787,6 @@ pub trait Context {
         }
     }
 
-    fn warning(&mut self, message: String) {
-        self.diagnostics().warning(message);
-    }
-
-    /// Warnings containing PHP strings may need to preserve non-UTF-8 bytes.
-    fn warning_bytes(&mut self, message: &[u8]) {
-        self.warning(String::from_utf8_lossy(message).into_owned());
-    }
-
-    fn notice(&mut self, message: String) {
-        self.diagnostics().notice(message);
-    }
-
-    fn deprecated(&mut self, message: String) {
-        self.diagnostics().deprecated(message);
-    }
-
     /// Host WebSocket hub when running inside `phera serve`.
     fn websocket_sink(&self) -> Option<&std::sync::Arc<dyn crate::websocket::WebSocketSink>> {
         None
@@ -841,4 +840,60 @@ pub async fn write_after_diagnostics(
     let unwind = before_output(context).await?;
     context.write(bytes);
     unwind.map_or(Ok(()), Err)
+}
+
+/// The [`NativeEnv`] methods of an environment that has no INI settings of
+/// its own and sends every diagnostic to its [`NativeEnv::diagnostics`]:
+/// stand-in contexts of tests, and wrappers that only redirect diagnostics.
+/// The environment still writes `diagnostics`, `state` and `strict_types`
+/// itself.
+///
+/// ```ignore
+/// impl NativeEnv for TestContext {
+///     fn diagnostics(&mut self) -> &mut dyn Diagnostics { &mut self.diagnostics }
+///     fn state(&mut self) -> &mut RequestState { &mut self.state }
+///     fn strict_types(&self) -> bool { self.strict_types }
+///     phera_extension_api::native_env_without_ini!();
+/// }
+/// ```
+#[macro_export]
+macro_rules! native_env_without_ini {
+    () => {
+        fn ini_get(&self, _name: &[u8]) -> Option<$crate::PhpString> {
+            None
+        }
+
+        fn ini_value(&self, _name: &[u8]) -> Option<$crate::PhpString> {
+            None
+        }
+
+        fn serialization_precision(&self) -> i32 {
+            -1
+        }
+
+        fn native_call_error(
+            &mut self,
+            _name: &str,
+            _arguments: &[$crate::Value],
+            error: $crate::NativeError,
+        ) -> $crate::NativeError {
+            error
+        }
+
+        fn warning(&mut self, message: String) {
+            $crate::Diagnostics::warning($crate::NativeEnv::diagnostics(self), message);
+        }
+
+        fn warning_bytes(&mut self, message: &[u8]) {
+            $crate::NativeEnv::warning(self, String::from_utf8_lossy(message).into_owned());
+        }
+
+        fn notice(&mut self, message: String) {
+            $crate::Diagnostics::notice($crate::NativeEnv::diagnostics(self), message);
+        }
+
+        fn deprecated(&mut self, message: String) {
+            $crate::Diagnostics::deprecated($crate::NativeEnv::diagnostics(self), message);
+        }
+    };
 }

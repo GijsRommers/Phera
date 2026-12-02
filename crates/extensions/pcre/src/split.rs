@@ -11,9 +11,9 @@ use crate::errors::Error;
 use crate::flags::{CaptureFlags, SplitFlags};
 use crate::scan::Scanner;
 use crate::{cache, errors, matches};
-use phera_extension_api::{Context, NativeResult, Value, args};
+use phera_extension_api::{NativeEnv, NativeResult, Value, args};
 
-pub(crate) fn split(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub(crate) fn split(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let Some(compiled) = cache::get_value(context, "preg_split", args::value(arguments, 0)) else {
         return Ok(Value::Bool(false));
     };
