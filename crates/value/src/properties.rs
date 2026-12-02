@@ -28,25 +28,33 @@
 use std::rc::Rc;
 
 use crate::array::{ArrayKey, PhpArray, push_owners};
+use crate::key_hashes::KeyHashes;
 use crate::value::Value;
 
-/// A class's declared instance properties, in the order PHP lists them.
+/// A class's declared instance properties, in the order PHP lists them,
+/// with the hash of each key beside them (see [`KeyHashes`]).
 #[derive(Debug, PartialEq)]
 pub struct PropertyLayout {
     keys: Box<[ArrayKey]>,
+    hashes: KeyHashes,
 }
 
 impl PropertyLayout {
     pub fn new(keys: impl IntoIterator<Item = ArrayKey>) -> Self {
-        Self {
-            keys: keys.into_iter().collect(),
-        }
+        let keys: Box<[ArrayKey]> = keys.into_iter().collect();
+        let hashes = KeyHashes::new(keys.iter());
+        Self { keys, hashes }
     }
 
-    /// The slot of the property stored under `key`, if the class declares it.
-    #[inline]
+    /// The slot of the property stored under `key`, if the class declares
+    /// it. Out of line: the interpreter loop inlines [`Properties::slot_for`],
+    /// whose remembered slot is right nearly always, and the search would
+    /// only make the loop's code bigger.
+    #[inline(never)]
     pub fn slot(&self, key: &ArrayKey) -> Option<usize> {
-        self.keys.iter().position(|declared| declared == key)
+        self.hashes
+            .candidates(key)
+            .find(|&slot| self.keys[slot] == *key)
     }
 
     pub fn keys(&self) -> &[ArrayKey] {

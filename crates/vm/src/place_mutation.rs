@@ -227,7 +227,7 @@ impl Vm {
                             .class
                             .as_any()
                             .downcast_ref::<crate::classes::Class>()
-                        && let Some(property) = class.defaults.iter().find(|item| item.key == key)
+                        && let Some(property) = class.default_keyed(&key, |_| true)
                     {
                         if property.is_readonly || property.set_visibility.is_some() {
                             let access =

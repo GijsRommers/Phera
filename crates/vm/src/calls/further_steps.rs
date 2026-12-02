@@ -276,7 +276,10 @@ impl Machine<'_> {
                 let Some(name) = names.get(name.index()) else {
                     return Step::Slow;
                 };
-                match self.globals.reference_at(index as usize, name.as_bytes()) {
+                match self
+                    .globals
+                    .reference_at(index as usize, name.text.as_bytes())
+                {
                     Some(cell) => cell,
                     None => return Step::Slow,
                 }

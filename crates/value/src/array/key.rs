@@ -85,6 +85,29 @@ impl ArrayKey {
         }
     }
 
+    /// The key as a PHP value, a string kept as it is (no copy for an
+    /// interned one): the `$name` that `__get($name)` receives.
+    #[inline]
+    pub fn to_name_value(&self) -> Value {
+        match self {
+            Self::Int(index) => Value::from(index.to_string()),
+            Self::Interned(name) => Value::InternedStr(name),
+            Self::String(name) => Value::String(name.clone()),
+        }
+    }
+
+    /// The key of a property named `bytes` that the class does not
+    /// declare: interned when the name is interned already (a name the
+    /// code spells out), else an owned string. Never interns, as the name
+    /// may come from a request.
+    #[inline(never)]
+    pub fn property_name(bytes: &[u8]) -> Self {
+        match InternedStr::find(bytes) {
+            Some(name) => ArrayKey::Interned(name),
+            None => ArrayKey::String(PhpString::from(bytes)),
+        }
+    }
+
     /// Borrows the string bytes if this key is a string key.
     #[inline(always)]
     pub fn as_str_bytes(&self) -> Option<&[u8]> {

@@ -49,10 +49,7 @@ struct PlainProperty {
 impl PlainProperty {
     /// The class's declaration of the property, if it declares it.
     fn declared(&self) -> Option<&PropertyDefault> {
-        self.class
-            .defaults
-            .iter()
-            .find(|declared| declared.key == self.key)
+        self.class.default_keyed(&self.key, |_| true)
     }
 }
 

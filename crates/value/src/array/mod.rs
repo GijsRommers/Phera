@@ -42,7 +42,7 @@ pub(crate) use key::numeric_string_key;
 pub use mutation::{DistinctEntries, MapAddOutcome};
 use std::fmt;
 use storage::Storage;
-pub(crate) use storage::hash_str_bytes;
+pub(crate) use storage::{hash_int_key, hash_str_bytes};
 
 #[derive(Default)]
 pub struct PhpArray {

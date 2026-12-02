@@ -15,13 +15,31 @@ use crate::function_facts::{FunctionFacts, FunctionLeaf};
 /// Materialized immutable literals share PHP COW values across frame activations.
 /// Keyed by constant/symbol index in a retained unit; populated at first unit use.
 /// Bytecode literals never mutate, and VM-local ownership prevents cross-request reuse.
+/// A name of a file, as text and as a property key.
+pub(crate) struct UnitName {
+    pub(crate) text: phera_value::PhpString,
+    /// The name interned: the key of an undeclared property, and the
+    /// `$name` given to `__get`, so that `$this->attributes[$name]` in that
+    /// method finds its entry by its stored hash and by pointer.
+    pub(crate) key: phera_value::ArrayKey,
+}
+
+impl UnitName {
+    fn new(name: &str) -> Self {
+        Self {
+            text: name.into(),
+            key: phera_value::ArrayKey::interned_str(name.as_bytes()),
+        }
+    }
+}
+
 pub(crate) struct UnitCache {
     /// Throwable properties and trace entries share the unit's immutable filename.
     trace_file: OnceCell<phera_value::Value>,
     /// The file's names, literals and class names as PHP values: made once
     /// when the file is loaded, never changed, and shared by every fork of
     /// a snapshot that holds the file.
-    pub(crate) names: Rc<[phera_value::PhpString]>,
+    pub(crate) names: Rc<[UnitName]>,
     /// What each function symbol of the file was linked to, once its first call
     /// resolved it.
     ///
@@ -976,7 +994,7 @@ impl UnitCache {
     pub(crate) fn new(unit: &CompiledUnit) -> Self {
         Self {
             trace_file: OnceCell::new(),
-            names: unit.names.iter().map(|name| name.as_str().into()).collect(),
+            names: unit.names.iter().map(|name| UnitName::new(name)).collect(),
             symbols: RefCell::new(Vec::new()),
             symbol_count: unit.symbols.len(),
             direct_natives: OnceCell::new(),

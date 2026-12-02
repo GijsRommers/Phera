@@ -35,7 +35,7 @@ pub(crate) fn hash_str_bytes(bytes: &[u8]) -> u64 {
 }
 
 #[inline]
-pub(super) fn hash_int_key(key: i64) -> u64 {
+pub(crate) fn hash_int_key(key: i64) -> u64 {
     array_hasher().hash_one(key)
 }
 

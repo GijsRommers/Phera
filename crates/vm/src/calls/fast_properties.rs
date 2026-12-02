@@ -180,14 +180,12 @@ impl Machine<'_> {
         if name_str.starts_with('\0') {
             return None;
         }
-        let array_key = ArrayKey::String(
-            self.code
-                .cache(position.frame.function)
-                .names
-                .get(name.index())?
-                .clone(),
-        );
-        read_dynamic_key(object, &array_key, quiet)
+        let array_key = self
+            .code
+            .cache(position.frame.function)
+            .names
+            .get(name.index())?;
+        read_dynamic_key(object, &array_key.key, quiet)
     }
 
     /// Read a dynamic-name property `$obj->$name` directly in the loop.
@@ -1217,7 +1215,7 @@ impl Machine<'_> {
         if name_str.starts_with('\0') {
             return false;
         }
-        let Some(php_name) = self
+        let Some(key) = self
             .code
             .cache(position.frame.function)
             .names
@@ -1225,7 +1223,7 @@ impl Machine<'_> {
         else {
             return false;
         };
-        write_dynamic_key(object, ArrayKey::String(php_name.clone()), value)
+        write_dynamic_key(object, key.key.clone(), value)
     }
 
     /// Cold handler for `$obj->$name = $value` (`PathStep::DynamicProperty`).

@@ -129,13 +129,7 @@ impl Vm {
             Err(_) if has_magic_properties(object) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let property = class.and_then(|class| {
-            class
-                .defaults
-                .iter()
-                .enumerate()
-                .find(|(_, property)| property.key == key)
-        });
+        let property = class.and_then(|class| class.defaults_keyed(&key).next());
         let slot = property.and_then(|(slot, _)| u32::try_from(slot).ok());
         let dispatched =
             property.and_then(|(_, property)| {

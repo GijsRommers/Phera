@@ -192,7 +192,7 @@ impl Vm {
                         .as_any()
                         .downcast_ref::<crate::classes::Class>()
                         .ok_or_else(|| internal_error!("property class"))?;
-                    let property = class.defaults.iter().find(|property| property.key == *key);
+                    let property = class.default_keyed(key, |_| true);
                     let name = crate::path_update::property_name(key);
                     if let Some(access) = class.property_access {
                         let change = if steps.peek().is_some() {
