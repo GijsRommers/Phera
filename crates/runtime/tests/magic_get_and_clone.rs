@@ -11,6 +11,11 @@
 //! clones itself (private `__clone`, a throwing one, references, `clone`
 //! with properties, readonly properties, lazy objects, enums, closures,
 //! generators, destructors).
+//! `magic_get_and_clone/chains.php` reads chains with `__get` in the middle
+//! (`$m->author->name`), which the compiler splits into one read per
+//! property: warnings on null and scalars, `isset`, `empty`, `??`, `?->`,
+//! exceptions, the recursion guard, writes, `unset` and references through
+//! a chain, and when the intermediate object is destroyed.
 //!
 //! Each case runs at counts 1, 3 and 300, so that it is seen cold and hot.
 //! `*.php.out` is what `php -n` (PHP 8.5) prints; when a PHP 8.5 binary is
@@ -76,4 +81,9 @@ fn magic_get() {
 #[test]
 fn clone() {
     check("clone");
+}
+
+#[test]
+fn magic_get_in_chains() {
+    check("chains");
 }

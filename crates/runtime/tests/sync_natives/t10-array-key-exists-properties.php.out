@@ -1,0 +1,216 @@
+'id': array (
+  0 => true,
+  1 => true,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+'name': array (
+  0 => true,
+  1 => true,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+'nothing': array (
+  0 => true,
+  1 => true,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+'missing': array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+7: array (
+  0 => true,
+  1 => true,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+'7': array (
+  0 => true,
+  1 => true,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+'x': array (
+  0 => false,
+  1 => false,
+  2 => true,
+  3 => false,
+  4 => false,
+  5 => true,
+)
+'d': array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => true,
+  4 => false,
+  5 => false,
+)
+'m': array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+'r': array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => false,
+  4 => true,
+  5 => false,
+)
+true: array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+NULL: array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+1.0: array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+__get(magic)
+magic: true
+hasTyped: 'Error: Typed property Illuminate\\Model\\Model::$typed must not be accessed before initialization'
+hasNotArray: 'TypeError: array_key_exists(): Argument #2 ($array) must be of type array, string given'
+'id': array (
+  0 => true,
+  1 => true,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+'name': array (
+  0 => true,
+  1 => true,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+'nothing': array (
+  0 => true,
+  1 => true,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+'missing': array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+7: array (
+  0 => true,
+  1 => true,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+'7': array (
+  0 => true,
+  1 => true,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+'x': array (
+  0 => false,
+  1 => false,
+  2 => true,
+  3 => false,
+  4 => false,
+  5 => true,
+)
+'d': array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => true,
+  4 => false,
+  5 => false,
+)
+'m': array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+'r': array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => false,
+  4 => true,
+  5 => false,
+)
+true: array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+NULL: array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+1.0: array (
+  0 => false,
+  1 => false,
+  2 => false,
+  3 => false,
+  4 => false,
+  5 => false,
+)
+__get(magic)
+magic: true
+hasTyped: 'Error: Typed property Illuminate\\Model\\Model::$typed must not be accessed before initialization'
+hasNotArray: 'TypeError: array_key_exists(): Argument #2 ($array) must be of type array, string given'

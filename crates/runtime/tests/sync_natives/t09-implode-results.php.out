@@ -1,0 +1,226 @@
+empty: array (
+  0 => '',
+  1 => 0,
+  2 => true,
+)
+one-empty: array (
+  0 => '',
+  1 => 0,
+  2 => true,
+)
+one-byte: array (
+  0 => 'x',
+  1 => 1,
+  2 => true,
+)
+two-bytes: array (
+  0 => 'xy',
+  1 => 2,
+  2 => true,
+)
+single: array (
+  0 => 'single piece',
+  1 => 12,
+  2 => true,
+)
+single-int: array (
+  0 => '-42',
+  1 => 3,
+  2 => true,
+)
+short: array (
+  0 => 'a, bb, ccc',
+  1 => 10,
+  2 => true,
+)
+empty-glue: array (
+  0 => 'abcdef',
+  1 => 6,
+  2 => true,
+)
+ints: array (
+  0 => '0--1-1234567890-9223372036854775807--9223372036854775808',
+  1 => 56,
+  2 => true,
+)
+scalars: array (
+  0 => '1|||7|x',
+  1 => 7,
+  2 => true,
+)
+exactly-38: array (
+  0 => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa12345678',
+  1 => 38,
+  2 => true,
+)
+exactly-39: array (
+  0 => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa123456789',
+  1 => 39,
+  2 => true,
+)
+glue-crosses: array (
+  0 => 'abcdefghij--------------------klmnopqrst--------------------uvwxyz',
+  1 => 66,
+  2 => true,
+)
+long: array (
+  0 => 'item number 1, item number 2, item number 3, item number 4, item number 5, item number 6, item number 7, item number 8, item number 9, item number 10, item number 11, item number 12, item number 13, item number 14, item number 15, item number 16, item number 17, item number 18, item number 19, item number 20, item number 21, item number 22, item number 23, item number 24, item number 25, item number 26, item number 27, item number 28, item number 29, item number 30, item number 31, item number 32, item number 33, item number 34, item number 35, item number 36, item number 37, item number 38, item number 39, item number 40',
+  1 => 629,
+  2 => true,
+)
+reference: array (
+  0 => 'a+ref+b',
+  1 => 7,
+  2 => true,
+)
+floats: array (
+  0 => '1.5,0.3,-0,1.0E+100',
+  1 => 19,
+  2 => true,
+)
+objects: array (
+  0 => 'Ann & Bob',
+  1 => 9,
+  2 => true,
+)
+mixed-object: array (
+  0 => 'x/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy/3',
+  1 => 44,
+  2 => true,
+)
+utf8: array (
+  0 => 'é·ü·日本',
+  1 => 14,
+  2 => true,
+)
+one-argument: 'ab3'
+nested-array: 'a,Array'
+type-error: 'implode(): Argument #2 ($array) must be of type ?array, string given'
+grow 0: '0!'
+grow 1: '0.1!'
+grow 2: '0.1.2!'
+grow 3: '0.1.2.3!'
+grow 4: '0.1.2.3.4!'
+empty: array (
+  0 => '',
+  1 => 0,
+  2 => true,
+)
+one-empty: array (
+  0 => '',
+  1 => 0,
+  2 => true,
+)
+one-byte: array (
+  0 => 'x',
+  1 => 1,
+  2 => true,
+)
+two-bytes: array (
+  0 => 'xy',
+  1 => 2,
+  2 => true,
+)
+single: array (
+  0 => 'single piece',
+  1 => 12,
+  2 => true,
+)
+single-int: array (
+  0 => '-42',
+  1 => 3,
+  2 => true,
+)
+short: array (
+  0 => 'a, bb, ccc',
+  1 => 10,
+  2 => true,
+)
+empty-glue: array (
+  0 => 'abcdef',
+  1 => 6,
+  2 => true,
+)
+ints: array (
+  0 => '0--1-1234567890-9223372036854775807--9223372036854775808',
+  1 => 56,
+  2 => true,
+)
+scalars: array (
+  0 => '1|||7|x',
+  1 => 7,
+  2 => true,
+)
+exactly-38: array (
+  0 => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa12345678',
+  1 => 38,
+  2 => true,
+)
+exactly-39: array (
+  0 => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa123456789',
+  1 => 39,
+  2 => true,
+)
+glue-crosses: array (
+  0 => 'abcdefghij--------------------klmnopqrst--------------------uvwxyz',
+  1 => 66,
+  2 => true,
+)
+long: array (
+  0 => 'item number 1, item number 2, item number 3, item number 4, item number 5, item number 6, item number 7, item number 8, item number 9, item number 10, item number 11, item number 12, item number 13, item number 14, item number 15, item number 16, item number 17, item number 18, item number 19, item number 20, item number 21, item number 22, item number 23, item number 24, item number 25, item number 26, item number 27, item number 28, item number 29, item number 30, item number 31, item number 32, item number 33, item number 34, item number 35, item number 36, item number 37, item number 38, item number 39, item number 40',
+  1 => 629,
+  2 => true,
+)
+reference: array (
+  0 => 'a+ref+b',
+  1 => 7,
+  2 => true,
+)
+floats: array (
+  0 => '1.5,0.3,-0,1.0E+100',
+  1 => 19,
+  2 => true,
+)
+objects: array (
+  0 => 'Ann & Bob',
+  1 => 9,
+  2 => true,
+)
+mixed-object: array (
+  0 => 'x/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy/3',
+  1 => 44,
+  2 => true,
+)
+utf8: array (
+  0 => 'é·ü·日本',
+  1 => 14,
+  2 => true,
+)
+one-argument: 'ab3'
+nested-array: 'a,Array'
+type-error: 'implode(): Argument #2 ($array) must be of type ?array, string given'
+grow 0: '0!'
+grow 1: '0.1!'
+grow 2: '0.1.2!'
+grow 3: '0.1.2.3!'
+grow 4: '0.1.2.3.4!'
+top-level: 'top,level'
+ns empty: ''
+ns one-empty: ''
+ns one-byte: 'x'
+ns two-bytes: 'xy'
+ns single: 'single piece'
+ns single-int: '-42'
+ns short: 'a, bb, ccc'
+ns empty-glue: 'abcdef'
+ns ints: '0--1-1234567890-9223372036854775807--9223372036854775808'
+ns scalars: '1|||7|x'
+ns exactly-38: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa12345678'
+ns exactly-39: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa123456789'
+ns glue-crosses: 'abcdefghij--------------------klmnopqrst--------------------uvwxyz'
+ns long: 'item number 1, item number 2, item number 3, item number 4, item number 5, item number 6, item number 7, item number 8, item number 9, item number 10, item number 11, item number 12, item number 13, item number 14, item number 15, item number 16, item number 17, item number 18, item number 19, item number 20, item number 21, item number 22, item number 23, item number 24, item number 25, item number 26, item number 27, item number 28, item number 29, item number 30, item number 31, item number 32, item number 33, item number 34, item number 35, item number 36, item number 37, item number 38, item number 39, item number 40'
+ns reference: 'a+ref+b'
+ns floats: '1.5,0.3,-0,1.0E+100'
+ns objects: 'Ann & Bob'
+ns mixed-object: 'x/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy/3'
+ns utf8: 'é·ü·日本'

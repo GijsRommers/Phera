@@ -136,6 +136,10 @@ impl Bytes {
         }
     }
 
+    // Inlined into every caller: `.=` appends through it on each round of a
+    // loop, and as an out-of-line call it cost `Zend/bench.php`'s `strcat`
+    // 4% more instructions.
+    #[inline(always)]
     fn extend(&mut self, extra: &[u8]) {
         match self {
             Bytes::Inline { len, buffer } => {
@@ -317,6 +321,83 @@ impl PhpString {
 
     pub fn to_string_lossy(&self) -> String {
         String::from_utf8_lossy(self.as_bytes()).into_owned()
+    }
+}
+
+/// A string written piece by piece, such as the result of `implode()`.
+///
+/// The bytes go into the inline buffer of the string it becomes while they
+/// fit, and move to a `Vec` when they no longer do, so a short result costs
+/// the one allocation of its string and no buffer besides.
+///
+/// ```
+/// use phera_value::StringBuilder;
+///
+/// let mut text = StringBuilder::new();
+/// text.push(b"id-");
+/// text.push_integer(42);
+/// assert_eq!(text.finish().as_bytes(), b"id-42");
+/// ```
+pub struct StringBuilder {
+    bytes: Bytes,
+}
+
+impl Default for StringBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StringBuilder {
+    pub const fn new() -> Self {
+        StringBuilder {
+            bytes: Bytes::EMPTY,
+        }
+    }
+
+    /// A builder for a result of `length` bytes, known in advance: inline
+    /// when it fits, otherwise a `Vec` of that size made at once. `None`
+    /// when the memory for it cannot be had.
+    pub fn for_length(length: usize) -> Option<Self> {
+        if length <= INLINE_CAPACITY {
+            return Some(Self::new());
+        }
+        let mut vec = Vec::new();
+        vec.try_reserve_exact(length).ok()?;
+        Some(StringBuilder {
+            bytes: Bytes::Heap(vec),
+        })
+    }
+
+    #[inline]
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.bytes.extend(bytes);
+    }
+
+    /// Appends `number` in decimal, as `(string) $number` writes it.
+    #[inline]
+    pub fn push_integer(&mut self, number: i64) {
+        let (digits, at) = crate::integer_text::integer_digits(number);
+        self.push(&digits[at..]);
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.bytes.as_slice().len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+
+    pub fn finish(self) -> PhpString {
+        PhpString::from_bytes(self.bytes)
     }
 }
 

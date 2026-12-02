@@ -166,6 +166,12 @@ impl CallStack {
         }
     }
 
+    /// The side-table entry of the innermost frame (an empty one when it
+    /// has none).
+    pub(crate) fn current_extras(&self) -> &FrameExtras {
+        self.extras(self.frames.len().saturating_sub(1))
+    }
+
     /// The side-table entry of the frame at `depth`, for writing. The frame
     /// is marked so that the entry is emptied when it leaves.
     pub(crate) fn extras_mut(&mut self, depth: usize) -> &mut FrameExtras {

@@ -128,15 +128,14 @@ impl Compiler<'_> {
             }
             let line = self.access_line(access);
             let step = match &access.kind {
-                ast::ExpressionKind::Property { name, .. } => {
-                    let name = match name {
-                        ast::MemberName::Identifier(name) => {
-                            self.literal(Constant::Bytes(name.name.as_bytes().to_vec()), line)?
-                        }
-                        ast::MemberName::Expression(name) => self.compile_expression(name)?,
-                    };
-                    Step::DynamicProperty(name)
-                }
+                // A written-out name is a named step, so that the loop reads
+                // it, and enters a `__get` for it, as it does `$a->name`.
+                ast::ExpressionKind::Property { name, .. } => match name {
+                    ast::MemberName::Identifier(name) => Step::Property(name.name.clone()),
+                    ast::MemberName::Expression(name) => {
+                        Step::DynamicProperty(self.compile_expression(name)?)
+                    }
+                },
                 ast::ExpressionKind::Index {
                     index: Some(index), ..
                 } => Step::Index(self.compile_expression(index)?),
