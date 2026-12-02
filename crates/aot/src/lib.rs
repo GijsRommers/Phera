@@ -442,9 +442,14 @@ function gen(array $items): \Generator {
         };
         let encoded = opcodes::encode_instruction(inst);
         assert_eq!(opcodes::decode_instruction(&encoded).unwrap(), inst);
+        let mut registers = phera_bytecode::RegisterSet::new(Reg(3));
+        assert!(registers.push(Reg(4)) && registers.push(Reg(35)));
+        let inst = Instruction::ClearSet { registers };
+        let encoded = opcodes::encode_instruction(inst);
+        assert_eq!(opcodes::decode_instruction(&encoded).unwrap(), inst);
         const EXPECTED_SCHEMA_DIGEST: [u8; 16] = [
-            0x60, 0x90, 0x78, 0x88, 0x7b, 0x78, 0x52, 0x8e, 0xa1, 0x3c, 0xa8, 0x1c, 0x10, 0x0e,
-            0x42, 0xb3,
+            0x1a, 0xb3, 0xe9, 0x36, 0xd0, 0xa2, 0x28, 0x12, 0x1a, 0x87, 0x01, 0xa1, 0x5e, 0x2d,
+            0x2a, 0x0e,
         ];
         assert_eq!(digest, EXPECTED_SCHEMA_DIGEST);
     }

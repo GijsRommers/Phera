@@ -159,6 +159,7 @@ impl Vm {
             I::LoadConst { dst, constant } => self.load_constant(dst, constant)?,
             I::Move { dst, src } => self.move_local(dst, src)?,
             I::Clear { reg } | I::UnsetLocal { local: reg } => self.clear_local(reg)?,
+            I::ClearSet { registers } => self.clear_set(registers)?,
             I::Assign { local, src } => return self.execute_assign(local, src),
             // A temporary read once: assigned, then empty.
             I::AssignTake { local, src } => {

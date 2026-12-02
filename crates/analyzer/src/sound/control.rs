@@ -57,6 +57,7 @@ pub(crate) fn branch_target(instruction: &Instruction) -> Option<Target> {
         | Instruction::LoadInt { .. }
         | Instruction::Move { .. }
         | Instruction::Clear { .. }
+        | Instruction::ClearSet { .. }
         | Instruction::Assign { .. }
         | Instruction::AssignOp { .. }
         | Instruction::IncDecLocal { .. }

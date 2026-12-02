@@ -1,6 +1,6 @@
 //! PHP locals instruction handlers, separate from dispatch.
 
-use phera_bytecode::{Instruction, Reg, TypeId};
+use phera_bytecode::{Instruction, Reg, RegisterSet, TypeId};
 use phera_extension_api::NativeError;
 use phera_value::Value;
 
@@ -21,6 +21,28 @@ impl Vm {
             let previous = slot.take();
             if let Some(phera_value::Value::Reference(reference)) = previous {
                 self.release_property_reference(reference);
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs a `ClearSet` outside the dispatch loop, as its `Clear`s one after
+    /// another. A release that leaves a destructor due stops it there, with
+    /// the frame back on this instruction: the destructor runs first, as it
+    /// would between two `Clear`s, and the instruction then starts again,
+    /// finding the registers it has cleared already empty.
+    pub(crate) fn clear_set(&mut self, registers: RegisterSet) -> Result<(), NativeError> {
+        let last = registers.last();
+        for register in registers.iter() {
+            let held = self
+                .current_slot_mut(register)
+                .is_some_and(|slot| slot.is_some());
+            self.clear_local(register)?;
+            if held && register != last && self.destructors_due() {
+                if let Some(frame) = self.call_stack.current_mut() {
+                    frame.set_ip(frame.ip() - 1);
+                }
+                return Ok(());
             }
         }
         Ok(())

@@ -10,8 +10,8 @@
 use phera_bytecode::{
     BinaryOp, BuiltinFrame, BuiltinUnary, CallResult, CallbackArguments, CaptureKind, CastKind,
     ClassBinding, ClassId, ClosureBinding, ConstId, FetchMode, FinallyEntry, FunctionId, IncDec,
-    IncludeKind, Instruction, IterId, MethodSiteId, NameId, PathId, Reg, RuntimeError, StaticId,
-    SymbolId, Target, TypeId, TypeMask, UnaryOp,
+    IncludeKind, Instruction, IterId, MethodSiteId, NameId, PathId, Reg, RegisterSet, RuntimeError,
+    StaticId, SymbolId, Target, TypeId, TypeMask, UnaryOp,
 };
 
 use crate::error::ImageError;
@@ -770,6 +770,10 @@ opcode_table! {
                 is_this: (w.x & 0x10) != 0,
             })
         },
+    },
+    129 => ClearSet { registers } : "registers:RS" {
+        encode => |w| { w.a = registers.first.0; w.d = registers.others; },
+        decode(w) => Ok(Instruction::ClearSet { registers: RegisterSet { first: Reg(w.a), others: w.d } }),
     },
 }
 

@@ -15,7 +15,7 @@ use phera_value::{Object, Value};
 use crate::{
     Vm,
     calls::execution_loop::YIELD_AFTER_STEPS,
-    fast::{ScalarStep, scalar_step},
+    fast::{ScalarStep, clear_set, scalar_step},
 };
 
 use super::{Generator, State, state};
@@ -127,6 +127,14 @@ impl Vm {
                     continue;
                 }
                 break None;
+            }
+            if let &Instruction::ClearSet { registers: cleared } = instruction {
+                if clear_set::<false, _>(cleared, registers, &mut next) != ScalarStep::Complete {
+                    break None;
+                }
+                executed += 1;
+                ip = next;
+                continue;
             }
             let &Instruction::Yield { dst, key, value } = instruction else {
                 break None;

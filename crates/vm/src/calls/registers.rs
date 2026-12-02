@@ -391,6 +391,12 @@ pub(crate) fn slot(register: phera_bytecode::Reg) -> usize {
 /// window (no bounds check), or the tail of the register file (checked),
 /// for the callers that have only that.
 pub(crate) trait Slots {
+    /// Whether `fast::scalar_step` runs `ClearSet` on these slots. Only the
+    /// interpreter loop's window does: the other loops that run
+    /// `scalar_step` (generators resumed in place, constant initializers)
+    /// compile as if the instruction did not exist, and handle it where
+    /// `scalar_step` falls back.
+    const RUNS_CLEAR_SETS: bool = false;
     fn slot(&self, register: phera_bytecode::Reg) -> Option<&Option<Value>>;
     fn slot_mut(&mut self, register: phera_bytecode::Reg) -> Option<&mut Option<Value>>;
 }
@@ -407,6 +413,7 @@ impl Slots for [Option<Value>] {
 }
 
 impl Slots for Window {
+    const RUNS_CLEAR_SETS: bool = true;
     #[inline(always)]
     fn slot(&self, register: phera_bytecode::Reg) -> Option<&Option<Value>> {
         Some(&self[slot(register)])

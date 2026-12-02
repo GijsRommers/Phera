@@ -18,7 +18,7 @@ mod debug_step;
 
 use std::cell::Cell;
 
-use phera_bytecode::{BinaryOp, Instruction, MethodSite, Reg, SiteArgument, Target};
+use phera_bytecode::{BinaryOp, Instruction, MethodSite, Reg, RegisterSet, SiteArgument, Target};
 use phera_extension_api::NativeError;
 use phera_value::Value;
 
@@ -1136,7 +1136,7 @@ pub(super) enum Step {
 
 /// Match `IterNextKeyed(iter, k, v, end)` at `iter_ip` followed by optional
 /// `Move(temp, reg)` copies, `AssignOpPath(Add, dst, dst_arr[k], v)`, optional
-/// `Clear(temp)*`, and `Jump(iter_ip)`.
+/// `Clear(temp)*` or `ClearSet`s of temporaries, and `Jump(iter_ip)`.
 pub(crate) fn match_keyed_add_loop_fn(
     func: &phera_bytecode::Function,
     iter_ip: usize,
@@ -1178,11 +1178,16 @@ pub(crate) fn match_keyed_add_loop_fn(
     }
     p += 1;
     let mut clear_dst = false;
-    while let Some(&Instruction::Clear { reg }) = insts.get(p) {
-        if reg.index() < locals {
+    loop {
+        let registers = match insts.get(p) {
+            Some(&Instruction::Clear { reg }) => RegisterSet::new(reg),
+            Some(&Instruction::ClearSet { registers }) => registers,
+            _ => break,
+        };
+        if registers.first.index() < locals {
             return None;
         }
-        if reg == dst {
+        if registers.contains(dst) {
             clear_dst = true;
         }
         p += 1;

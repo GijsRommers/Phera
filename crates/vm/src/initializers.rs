@@ -253,6 +253,12 @@ impl Vm {
                     slots[reg.index()] = None;
                     continue;
                 }
+                Instruction::ClearSet { registers } => {
+                    for register in registers.iter() {
+                        slots[register.index()] = None;
+                    }
+                    continue;
+                }
                 Instruction::Return { src } => return Ok(InitializerStep::Done(slot(slots, src))),
                 Instruction::ReturnNull => return Ok(InitializerStep::Done(Value::Null)),
                 _ => {
