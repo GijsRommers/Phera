@@ -669,6 +669,30 @@ impl Machine<'_> {
         self.send_owned(position, value).unwrap_or(Step::Slow)
     }
 
+    /// `SendTake`: a temporary read once, moved into the callee's window.
+    /// A reference, or a call on the general path, gets it back.
+    #[inline(always)]
+    pub(super) fn send_take(&mut self, position: Position, source: Reg) -> Step {
+        let slot = position.frame.base() + source.index();
+        match self.registers.take_defined(slot) {
+            Some(value) if !matches!(value, Value::Reference(_)) => {
+                match self.send_owned(position, value) {
+                    Ok(step) => step,
+                    Err(value) => {
+                        self.registers.put(slot, value);
+                        Step::Slow
+                    }
+                }
+            }
+            other => {
+                if let Some(value) = other {
+                    self.registers.put(slot, value);
+                }
+                Step::Slow
+            }
+        }
+    }
+
     /// Sends `value` as [`Self::send`] does, or gives it back untouched
     /// when the call takes the general path.
     #[inline(always)]

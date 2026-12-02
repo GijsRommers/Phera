@@ -27,6 +27,7 @@ mod discarded_results;
 pub(crate) mod execution_loop;
 mod fast_arguments;
 mod fast_builtin_guards;
+mod fast_call_sites;
 mod fast_calls;
 mod fast_class_constants;
 mod fast_class_names;

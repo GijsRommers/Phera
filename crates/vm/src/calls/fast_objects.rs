@@ -117,7 +117,8 @@ impl Machine<'_> {
             }
             None => push_constructed(parts, object),
         }
-        Step::Done(position.ip)
+        // The constructor's arguments, and its `Call`, run here too.
+        self.continue_call::<GUARDED>(position, true)
     }
 
     /// `InitDynamicCall` of a closure written in PHP: when immediately followed

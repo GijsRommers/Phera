@@ -1897,11 +1897,13 @@ impl Machine<'_> {
             }
             return Step::Switched(Position { frame, ip: 0 });
         }
-        self.push_prepared_php_method(position, function, this, has_this, called)
+        self.push_prepared_php_method::<GUARDED>(position, function, this, has_this, called)
     }
 
+    /// Record the call, then run the sends and `Call` that follow it
+    /// ([`Machine::continue_call`]).
     #[inline(never)]
-    fn push_prepared_php_method(
+    fn push_prepared_php_method<const GUARDED: bool>(
         &mut self,
         position: Position,
         function: FunctionIndex,
@@ -1918,7 +1920,7 @@ impl Machine<'_> {
         {
             call.called = called;
         }
-        Step::Done(position.ip)
+        self.continue_call::<GUARDED>(position, true)
     }
 
     /// The class scope of the running frame (`self::`), if it has one.
