@@ -5,6 +5,10 @@ authors.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "phera_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "phera"
 path = "src/main.rs"
@@ -15,6 +19,7 @@ phera-dotenv.workspace = true
 phera-aot.workspace = true
 phera-bytecode.workspace = true
 phera-analyzer.workspace = true
+phera-vm.workspace = true
 phera-runtime.workspace = true
 phera-server.workspace = true
 tokio.workspace = true

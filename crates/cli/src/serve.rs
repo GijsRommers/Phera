@@ -38,7 +38,10 @@ use forwarded::TrustedProxies;
 use site::{Resolved, Site};
 use static_file::Conditions;
 
-pub(crate) fn serve(options: ServeOptions) -> ExitCode {
+pub(crate) fn serve(
+    options: ServeOptions,
+    native_registry: Option<Arc<phera_vm::native_aot::NativeAotRegistry>>,
+) -> ExitCode {
     let image = if let Some(image_path) = &options.image {
         if options.dev {
             eprintln!(
@@ -278,6 +281,9 @@ pub(crate) fn serve(options: ServeOptions) -> ExitCode {
         .with_websocket_sink(Arc::new(HubSink(ws_hub.clone())));
     if let Some(image) = &image {
         runtime = runtime.with_image(image.clone());
+    }
+    if let Some(registry) = native_registry {
+        runtime = runtime.with_native_registry(registry);
     }
     if let Some(limit) = options.max_active_requests.or(settings.max_active_requests) {
         runtime = runtime.with_max_concurrent_requests_per_worker(Some(limit));

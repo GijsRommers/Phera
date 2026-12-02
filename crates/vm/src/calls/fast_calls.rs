@@ -29,7 +29,7 @@ impl Machine<'_> {
     /// an argument that fails its type's bit test, the frame limit) takes the
     /// general path.
     #[inline(always)]
-    pub(super) fn enter_direct<const GUARDED: bool>(
+    pub(crate) fn enter_direct<const GUARDED: bool>(
         &mut self,
         caller: Position,
         unit_first: FunctionIndex,

@@ -46,6 +46,9 @@ pub struct CompiledUnit {
     pub metadata: Option<std::sync::Arc<crate::UnitMetadata>>,
     /// Closed-world whole-program facts attached by `phera build`.
     pub facts: Option<std::sync::Arc<crate::facts::UnitBuildFacts>>,
+    /// BLAKE2b-128 hash of the original PHP source bytes (`None` for `eval()`
+    /// or synthetically constructed units), used to bind native AOT bodies.
+    pub source_hash: Option<[u8; 16]>,
 }
 
 /// A literal value. Converted to a PHP value by the VM when loaded.

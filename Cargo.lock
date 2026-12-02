@@ -2974,6 +2974,7 @@ dependencies = [
  "phera-phpt",
  "phera-runtime",
  "phera-server",
+ "phera-vm",
  "quick-xml",
  "rcgen",
  "rustix",
@@ -2993,6 +2994,7 @@ dependencies = [
 name = "phera-compiler"
 version = "0.1.0"
 dependencies = [
+ "blake2b_simd",
  "phera-ast",
  "phera-bytecode",
  "phera-lexer",

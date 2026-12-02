@@ -81,6 +81,9 @@ impl crate::Vm {
             linked: self.classes.worker(),
         });
         child.execution_time = self.execution_time.clone();
+        if let Some(native_registry) = self.code.native_registry() {
+            child.set_native_registry(native_registry.clone());
+        }
         child
     }
 }
