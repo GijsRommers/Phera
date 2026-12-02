@@ -11,9 +11,10 @@
 
 use std::borrow::Cow;
 
+use phera_extension_api::value::TextKind;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray, Registry, Value,
-    args,
+    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray, PhpString,
+    Registry, StrRef, Value, args,
 };
 
 use crate::codec::{BAD, Substitute, boundaries, decode, encode};
@@ -57,24 +58,50 @@ const MB_STRLEN: &[Param] = &[STRING, ENCODING];
 /// `mb_strlen(string $string, ?string $encoding = null): int`
 fn mb_strlen(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 1, "mb_strlen")?;
+    // Counting reads the whole string anyway, so its kind is worth keeping.
+    let text = args::string(a, 0).map(StrRef::text);
     Ok(Value::Int(
-        character_count(args::bytes(a, 0), encoding) as i64
+        count_characters(args::bytes(a, 0), text, encoding) as i64,
     ))
 }
 
 /// `mb_strlen` for an encoding already resolved.
 pub fn character_count(bytes: &[u8], encoding: Encoding) -> usize {
+    count_characters(bytes, None, encoding)
+}
+
+/// [`character_count`] for bytes whose kind may be known: ASCII has one
+/// character per byte, and valid UTF-8 needs no validation before counting.
+fn count_characters(bytes: &[u8], text: Option<TextKind>, encoding: Encoding) -> usize {
     if encoding == Encoding::Uuencode {
         // PHP counts uuencoded bytes as they are.
-        bytes.len()
-    } else if let Some(width) = encoding.fixed_width() {
-        bytes.len() / width
-    } else if encoding == Encoding::Utf8
-        && let Ok(text) = std::str::from_utf8(bytes)
-    {
-        text.chars().count()
-    } else {
-        decode(bytes, encoding).len()
+        return bytes.len();
+    }
+    if let Some(width) = encoding.fixed_width() {
+        return bytes.len() / width;
+    }
+    if encoding != Encoding::Utf8 {
+        return decode(bytes, encoding).len();
+    }
+    match text.unwrap_or_else(|| TextKind::of(bytes)) {
+        TextKind::Ascii => bytes.len(),
+        TextKind::Utf8 => utf8_characters(bytes),
+        TextKind::Binary => decode(bytes, encoding).len(),
+    }
+}
+
+/// The number of characters in valid UTF-8: the bytes that do not continue
+/// a character.
+fn utf8_characters(utf8: &[u8]) -> usize {
+    utf8.iter().filter(|&&byte| !is_continuation(byte)).count()
+}
+
+/// A string value of `bytes`, which the caller knows to be `text`, so the
+/// next `mb_*` call on it does not scan it again.
+pub fn text_value(bytes: &[u8], text: TextKind) -> Value {
+    match bytes {
+        [] | [_] => Value::from(bytes),
+        _ => Value::String(PhpString::with_text(bytes, text)),
     }
 }
 
@@ -100,19 +127,49 @@ fn mb_substr(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     }
     let encoding = encoding::argument(ctx, a, 3, "mb_substr")?;
     let start = args::int(a, 1).unwrap_or(0);
+    let length = args::int(a, 2);
     let string = args::value(a, 0);
     let bytes = args::bytes(a, 0);
-    let substring = substring(ctx, bytes, start, args::int(a, 2), encoding);
+    let text = args::string(a, 0).and_then(|string| {
+        string
+            .known_text()
+            .or_else(|| whole_scan_pays(bytes.len(), start, length).then(|| string.text()))
+    });
+    let substring = substring_of(ctx, bytes, text, start, length, encoding);
     if matches!(substring, Cow::Borrowed(slice) if slice.len() == bytes.len())
         && matches!(string, Value::String(_) | Value::InternedStr(_))
     {
         // The whole string: the argument itself, without a copy.
         return Ok(string.clone());
     }
-    Ok(match substring {
-        Cow::Borrowed(slice) => Value::from(slice),
-        Cow::Owned(owned) => Value::from(owned),
+    Ok(match (substring, text) {
+        // A slice of ASCII is ASCII, and valid UTF-8 is cut at characters.
+        (Cow::Borrowed(slice), Some(text)) if encoding == Encoding::Utf8 && text.is_utf8() => {
+            text_value(slice, text)
+        }
+        (Cow::Borrowed(slice), _) => Value::from(slice),
+        (Cow::Owned(owned), _) => Value::from(owned),
     })
+}
+
+/// Whether finding the kind of the whole string costs about what slicing
+/// it does anyway. A slice from the end, or up to the end, reads all of it;
+/// a short slice near the start of a long text reads only the start, which
+/// a scan of the whole text would make slower.
+fn whole_scan_pays(size: usize, start: i64, length: Option<i64>) -> bool {
+    if start < 0 {
+        return true;
+    }
+    match length {
+        None => true,
+        Some(length) if length < 0 => true,
+        Some(length) => {
+            (start as u64)
+                .saturating_add(length as u64)
+                .saturating_mul(4)
+                >= size as u64
+        }
+    }
 }
 
 /// `mb_substr` for an encoding already resolved. Valid UTF-8 and the
@@ -125,10 +182,33 @@ pub fn substring<'a>(
     length: Option<i64>,
     encoding: Encoding,
 ) -> Cow<'a, [u8]> {
-    if encoding == Encoding::Utf8
-        && let Some(slice) = utf8_substring(bytes, start, length)
-    {
-        return Cow::Borrowed(slice);
+    substring_of(ctx, bytes, None, start, length, encoding)
+}
+
+/// [`substring`] for bytes whose kind may be known: ASCII is sliced by
+/// byte offsets, valid UTF-8 without validating it again, and invalid
+/// UTF-8 goes to the decoder at once.
+pub fn substring_of<'a>(
+    ctx: &mut dyn Context,
+    bytes: &'a [u8],
+    text: Option<TextKind>,
+    start: i64,
+    length: Option<i64>,
+    encoding: Encoding,
+) -> Cow<'a, [u8]> {
+    if encoding == Encoding::Utf8 {
+        let slice = match text {
+            Some(TextKind::Ascii) => {
+                let (first, last) = bounds(bytes.len(), start, length);
+                Some(&bytes[first..last])
+            }
+            Some(TextKind::Utf8) => utf8_substring(bytes, start, length, true),
+            Some(TextKind::Binary) => None,
+            None => utf8_substring(bytes, start, length, false),
+        };
+        if let Some(slice) = slice {
+            return Cow::Borrowed(slice);
+        }
     }
     if let Some(width) = encoding.fixed_width() {
         return Cow::Borrowed(fixed_width_substring(bytes, width, start, length));
@@ -140,23 +220,34 @@ pub fn substring<'a>(
 
 /// Slices valid UTF-8 at character boundaries; `None` when the bytes that
 /// decide the slice are not valid UTF-8, which the decoder then handles.
+/// `known_valid` skips the validation for bytes already known to be valid.
 ///
 /// Counting from the start, only the bytes up to the end of the slice
 /// decide it: what comes after cannot move it. So a short slice at the
 /// start of a long text validates and walks only that much. Counting from
 /// the end needs the number of characters, and so the whole text.
-fn utf8_substring(bytes: &[u8], start: i64, length: Option<i64>) -> Option<&[u8]> {
+fn utf8_substring(
+    bytes: &[u8],
+    start: i64,
+    length: Option<i64>,
+    known_valid: bool,
+) -> Option<&[u8]> {
+    let valid = |checked: &[u8]| known_valid || std::str::from_utf8(checked).is_ok();
     let (first, last) = if start >= 0 && length.is_none_or(|length| length >= 0) {
         let first = char_offset(bytes, 0, start as usize);
         let last = match length {
             None => bytes.len(),
             Some(length) => char_offset(bytes, first, length as usize),
         };
-        std::str::from_utf8(&bytes[..last]).ok()?;
+        if !valid(&bytes[..last]) {
+            return None;
+        }
         (first, last)
     } else {
-        let text = std::str::from_utf8(bytes).ok()?;
-        let (start, end) = bounds(text.chars().count(), start, length);
+        if !valid(bytes) {
+            return None;
+        }
+        let (start, end) = bounds(utf8_characters(bytes), start, length);
         let first = char_offset(bytes, 0, start);
         (first, char_offset(bytes, first, end - start))
     };
@@ -244,6 +335,13 @@ fn mb_str_split(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 2, "mb_str_split")?;
     let bytes = args::bytes(a, 0);
     let mut pieces = PhpArray::new();
+    if encoding == Encoding::Utf8 && args::string(a, 0).map(StrRef::text) == Some(TextKind::Ascii) {
+        // One byte is one character.
+        for chunk in bytes.chunks(length) {
+            pieces.push(text_value(chunk, TextKind::Ascii))?;
+        }
+        return Ok(Value::from(pieces));
+    }
     match encoding.family() {
         // PHP decodes these and encodes each piece again.
         Family::Utf16(_) | Family::Iso2022Jp | Family::Gb18030 => {

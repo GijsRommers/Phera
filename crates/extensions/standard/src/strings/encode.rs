@@ -1,7 +1,9 @@
 //! Bytes as numbers: `bin2hex("ab")` is `"6162"`, `ord("a")` is 97,
 //! `crc32("hello")` is 907060870.
 
-use phera_extension_api::{Context, FunctionEntry, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{
+    Context, FunctionEntry, InternedStr, NativeResult, Param, ParamType, Value, args,
+};
 
 use super::buffer;
 use super::url::hex_digit;
@@ -134,7 +136,7 @@ fn chr(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     }
     // Truncating to the low byte is the same as modulo 256, also for
     // negative numbers in two's complement.
-    Ok(Value::from(vec![codepoint as u8]))
+    Ok(Value::InternedStr(InternedStr::byte(codepoint as u8)))
 }
 
 /// `utf8_encode("caf\xE9")` interprets the input as ISO-8859-1 regardless of locale.

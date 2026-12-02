@@ -1,0 +1,3 @@
+# A PHP string remembers whether its bytes are ASCII or UTF-8 in a `Cell`.
+# Hashing and equality read only the bytes, so it is a sound map key.
+ignore-interior-mutability = ["bytes::Bytes", "phera_value::string::PhpString"]

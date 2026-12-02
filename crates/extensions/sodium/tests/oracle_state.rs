@@ -35,10 +35,11 @@ fn as_ref(value: Value) -> Value {
 }
 
 fn bytes(value: &Value) -> Vec<u8> {
-    let Value::String(bytes) = &*value.deref() else {
-        panic!("expected a string, got {value:?}");
+    let value = value.deref();
+    let Some(bytes) = value.as_str_bytes() else {
+        panic!("expected a string, got {:?}", *value);
     };
-    bytes.as_bytes().to_vec()
+    bytes.to_vec()
 }
 
 fn list<const N: usize>(items: [Value; N]) -> Value {

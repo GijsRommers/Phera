@@ -8,13 +8,15 @@
 //!
 //! The mappings themselves are in [`crate::unicode`].
 
+use phera_extension_api::value::TextKind;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
+    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Registry, StrRef, Value,
+    args,
 };
 
 use crate::codec::decode;
-use crate::encoding::Encoding;
-use crate::text::{decode_argument, encode_result, substring};
+use crate::encoding::{self, Encoding};
+use crate::text::{decode_argument, encode_result, substring, text_value};
 use crate::unicode::{self, Case};
 use crate::{ENCODING, STRING};
 
@@ -78,7 +80,11 @@ fn mb_convert_case(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
 }
 
 fn change_case(ctx: &mut dyn Context, a: &[Value], function: &str, case: Case) -> NativeResult {
-    let (points, encoding) = decode_argument(ctx, a, 1, function)?;
+    let encoding = encoding::argument(ctx, a, 1, function)?;
+    if encoding == Encoding::Utf8 && args::string(a, 0).map(StrRef::text) == Some(TextKind::Ascii) {
+        return Ok(ascii_case(a, case == Case::Upper));
+    }
+    let points = decode(args::bytes(a, 0), encoding);
     if let Some(quirk) = uuencode_quirk(&points, encoding, args::bytes(a, 0)) {
         return Ok(quirk);
     }
@@ -87,6 +93,29 @@ fn change_case(ctx: &mut dyn Context, a: &[Value], function: &str, case: Case) -
         &unicode::convert(&points, case),
         encoding,
     )))
+}
+
+/// Upper or lower case of an ASCII string: Unicode maps only the ASCII
+/// letters among these characters, each to the other ASCII case. A string
+/// without letters to change is returned as it is.
+fn ascii_case(a: &[Value], upper: bool) -> Value {
+    let bytes = args::bytes(a, 0);
+    let changes = |byte: &u8| {
+        if upper {
+            byte.is_ascii_lowercase()
+        } else {
+            byte.is_ascii_uppercase()
+        }
+    };
+    if !bytes.iter().any(changes) {
+        return args::value(a, 0).clone();
+    }
+    let changed = if upper {
+        bytes.to_ascii_uppercase()
+    } else {
+        bytes.to_ascii_lowercase()
+    };
+    text_value(&changed, TextKind::Ascii)
 }
 
 /// Changes the first character and copies the rest as it is, so invalid

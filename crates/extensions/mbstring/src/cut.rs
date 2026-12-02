@@ -36,7 +36,7 @@ const MB_STRCUT: &[Param] = &[
 /// `$start` and `$length` count bytes; the cut moves back to the start of
 /// the character it falls in.
 fn mb_strcut(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
-    let (points, encoding) = decode_argument(ctx, a, 3, "mb_strcut")?;
+    let encoding = crate::encoding::argument(ctx, a, 3, "mb_strcut")?;
     let bytes = args::bytes(a, 0);
     let (start, end) = bounds(bytes.len(), args::int(a, 1).unwrap_or(0), args::int(a, 2));
     if args::int(a, 1).is_some_and(|start| start > bytes.len() as i64) {
@@ -50,7 +50,10 @@ fn mb_strcut(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let cut = match encoding.family() {
         Family::Utf8 => cut_utf8(bytes, start, length),
         Family::Utf16(order) => cut_utf16(bytes, start, length, order),
-        Family::Iso2022Jp => return Ok(Value::from(cut_iso2022jp(ctx, &points, start, end))),
+        Family::Iso2022Jp => {
+            let points = decode(bytes, encoding);
+            return Ok(Value::from(cut_iso2022jp(ctx, &points, start, end)));
+        }
         family => cut_at_boundaries(bytes, start, length, encoding, family),
     };
     Ok(Value::from(cut))
