@@ -1204,7 +1204,7 @@ impl Machine<'_> {
             .cache(position.frame.function)
             .names
             .get(site.method.index())
-            .cloned()
+            .map(|name| name.text.clone())
         else {
             return Step::Done(position.ip);
         };

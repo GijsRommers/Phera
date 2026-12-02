@@ -2,9 +2,36 @@
 
 use crate::calls::frame::IteratorState;
 
-/// Each function allocates precisely the iterator count declared in bytecode.
+/// The `foreach` loops a frame has running, by the slot the compiler gave
+/// each loop.
+///
+/// The slots stay allocated for the next frame at the same depth, so after
+/// a function with many loops they outnumber the loops most frames run.
+/// `occupied` says which hold a loop, one bit per slot, so that a return
+/// asks "any loop running?" with one comparison and clears only the slots
+/// that hold one, instead of walking every slot (96 bytes each).
 pub(crate) struct Iterators {
-    slots: Vec<Option<IteratorState>>,
+    /// A boxed slice, not a `Vec`, so that with `occupied` the table is as
+    /// small as a `Vec` alone: a generator moves its frame's side table on
+    /// every `yield` and resume. It grows only when a loop needs a slot
+    /// past the end.
+    slots: Box<[Option<IteratorState>]>,
+    /// Bit `i` is set while slot `i` holds a loop, for `i` below
+    /// [`OVERFLOW`]; that bit stands for every slot from there up, and
+    /// stays set until [`Iterators::clear`].
+    occupied: u64,
+}
+
+// As small as the `Vec` it replaced (see `slots`).
+const _: () = assert!(std::mem::size_of::<Iterators>() == 24);
+
+/// The bit of `occupied` shared by every slot at or past this index.
+const OVERFLOW: usize = 63;
+
+/// The bit of `occupied` for slot `index`.
+#[inline]
+fn bit(index: usize) -> u64 {
+    1 << index.min(OVERFLOW)
 }
 
 impl Iterators {
@@ -14,12 +41,19 @@ impl Iterators {
             slots: std::iter::repeat_with(|| None)
                 .take(count as usize)
                 .collect(),
+            occupied: 0,
         }
     }
 
     /// Whether no `foreach` is active.
+    #[inline]
     pub(crate) fn is_empty(&self) -> bool {
-        self.slots.iter().all(Option::is_none)
+        debug_assert_eq!(
+            self.occupied == 0,
+            self.slots.iter().all(Option::is_none),
+            "the occupied bits disagree with the slots"
+        );
+        self.occupied == 0
     }
 
     /// Whether every active `foreach` walks an array, so that ending them
@@ -34,7 +68,18 @@ impl Iterators {
 
     /// Return releases every iterator owner without freeing its backing storage.
     pub(crate) fn clear(&mut self) {
-        self.slots.fill_with(|| None);
+        let mut occupied = std::mem::take(&mut self.occupied);
+        while occupied != 0 {
+            let index = occupied.trailing_zeros() as usize;
+            occupied &= occupied - 1;
+            if index == OVERFLOW {
+                if let Some(rest) = self.slots.get_mut(OVERFLOW..) {
+                    rest.fill_with(|| None);
+                }
+            } else if let Some(slot) = self.slots.get_mut(index) {
+                *slot = None;
+            }
+        }
     }
 
     /// A whole-subject assignment restarts live iterators sharing that reference cell.
@@ -67,9 +112,10 @@ impl Iterators {
     pub(crate) fn insert(&mut self, index: u16, state: IteratorState) {
         let index = index as usize;
         if self.slots.len() <= index {
-            self.slots.resize_with(index + 1, || None);
+            self.grow(index + 1);
         }
         self.slots[index] = Some(state);
+        self.occupied |= bit(index);
     }
 
     /// Whether the slot holds no loop's state.
@@ -93,13 +139,52 @@ impl Iterators {
             {
                 None
             }
-            _ => Some(slot.take()),
+            _ => {
+                let taken = slot.take();
+                self.vacate(index as usize);
+                Some(taken)
+            }
         }
     }
 
     /// Ending foreach transfers its remaining owners out of the activation.
     pub(crate) fn remove(&mut self, index: &u16) -> Option<IteratorState> {
-        self.slots.get_mut(*index as usize)?.take()
+        let taken = self.slots.get_mut(*index as usize)?.take();
+        self.vacate(*index as usize);
+        taken
+    }
+
+    /// Makes room for `len` slots, keeping the loops already there.
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, len: usize) {
+        let mut slots = std::mem::take(&mut self.slots).into_vec();
+        slots.resize_with(len, || None);
+        self.slots = slots.into_boxed_slice();
+    }
+
+    /// Clears the bit of slot `index`, now empty. The bit past the last
+    /// own one stays while another slot it stands for may hold a loop.
+    #[inline]
+    fn vacate(&mut self, index: usize) {
+        if index < OVERFLOW {
+            self.occupied &= !bit(index);
+        } else {
+            self.vacate_overflow();
+        }
+    }
+
+    /// [`Iterators::vacate`] for a slot past the bits of its own.
+    #[cold]
+    #[inline(never)]
+    fn vacate_overflow(&mut self) {
+        if self
+            .slots
+            .get(OVERFLOW..)
+            .is_none_or(|rest| rest.iter().all(Option::is_none))
+        {
+            self.occupied &= !bit(OVERFLOW);
+        }
     }
 
     /// Borrow a snapshot cursor in place instead of moving the whole state per element.
@@ -135,6 +220,9 @@ impl crate::snapshot::ForkCopy for Iterators {
                 })
             })
             .collect();
-        Iterators { slots }
+        Iterators {
+            occupied: self.occupied,
+            slots,
+        }
     }
 }

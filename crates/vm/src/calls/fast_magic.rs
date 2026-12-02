@@ -40,7 +40,7 @@ use std::rc::Rc;
 
 use phera_bytecode::{ClassKind, FetchMode, NameId, PathId, Reg, Step as PathStep, Visibility};
 use phera_extension_api::NativeClone;
-use phera_value::{ArrayKey, Object, PhpString, Value};
+use phera_value::{ArrayKey, Object, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
@@ -269,7 +269,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         path: PathId,
-    ) -> Option<(Rc<Object>, PhpString, FunctionIndex)> {
+    ) -> Option<(Rc<Object>, ArrayKey, FunctionIndex)> {
         let function = position.frame.function;
         let site = self.prop_sites_of(function).get(path.index())?.get();
         if site.scope_flags & PropSite::PROP_MAGIC_GET == 0 {
@@ -283,14 +283,19 @@ impl Machine<'_> {
         {
             return None;
         }
-        let name = self.code.cache(function).names.get(name.index())?.clone();
-        let key = ArrayKey::String(name.clone());
+        let key = self
+            .code
+            .cache(function)
+            .names
+            .get(name.index())?
+            .key
+            .clone();
         let dynamic = object.with_properties(|properties| {
             properties
                 .others()
                 .is_some_and(|others| others.get(&key).is_some())
         })?;
-        (!dynamic).then_some((object, name, site.magic_function()))
+        (!dynamic).then_some((object, key, site.magic_function()))
     }
 
     /// A read at a `__get` site: enters `__get($name)` on the receiver with
@@ -307,8 +312,7 @@ impl Machine<'_> {
         destination: Reg,
         path: PathId,
     ) -> Option<Step> {
-        let (object, name, callee) = self.magic_site_target(position, path)?;
-        let key = ArrayKey::String(name.clone());
+        let (object, key, callee) = self.magic_site_target(position, path)?;
         if !self.property_guards.is_empty()
             && crate::magic_properties::guarded(
                 self.property_guards,
@@ -322,7 +326,7 @@ impl Machine<'_> {
         Some(self.enter_magic_property(
             position,
             (callee, PropertyHook::Get, IssetEntry::None),
-            (object, name),
+            (object, key),
             destination,
         ))
     }
@@ -348,7 +352,7 @@ impl Machine<'_> {
         path: PathId,
         mode: FetchMode,
     ) -> Option<Step> {
-        let (object, name, _) = self.magic_site_target(position, path)?;
+        let (object, key, _) = self.magic_site_target(position, path)?;
         let class = object.class.as_any().downcast_ref::<Class>()?;
         let Some(callee) = plain_magic_isset(self.code, class) else {
             if mode == FetchMode::Quiet {
@@ -361,7 +365,6 @@ impl Machine<'_> {
                 _ => Some(Step::Done(position.ip)),
             };
         };
-        let key = ArrayKey::String(name.clone());
         if crate::magic_properties::guarded(
             self.property_guards,
             &object,
@@ -378,7 +381,7 @@ impl Machine<'_> {
         Some(self.enter_magic_property(
             position,
             (callee, PropertyHook::Isset, then),
-            (object, name),
+            (object, key),
             destination,
         ))
     }
@@ -389,17 +392,17 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         (callee, hook, isset): (FunctionIndex, PropertyHook, IssetEntry),
-        (object, name): (Rc<Object>, PhpString),
+        (object, name): (Rc<Object>, ArrayKey),
         destination: Reg,
     ) -> Step {
         let registers = (self.code.facts(callee).registers as usize).max(1);
         let start = self.registers.len();
         let first = start + CallKind::Method.prefix();
         self.registers.grow_to(first + registers);
-        self.registers.put(first, Value::String(name.clone()));
+        self.registers.put(first, name.to_name_value());
         self.property_guards.push(PropertyGuard {
             object: Rc::downgrade(&object),
-            name: ArrayKey::String(name),
+            name,
             hook,
         });
         self.registers.put(start, Value::Object(object));

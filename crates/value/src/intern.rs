@@ -56,6 +56,33 @@ impl InternedStr {
         intern_non_empty(bytes)
     }
 
+    /// The interned string with these bytes if there is one, never adding
+    /// one: for bytes that may come from a request (a dynamic property
+    /// name), which must not fill the process table. Looks in this
+    /// thread's table, then in the process table if its lock is free at
+    /// once (a busy lock answers `None`, which costs only a missed
+    /// shortcut).
+    #[inline]
+    pub fn find(bytes: &[u8]) -> Option<&'static InternedStr> {
+        match bytes {
+            [] => return Some(Self::empty()),
+            [byte] => return Some(Self::byte(*byte)),
+            _ => {}
+        }
+        if bytes.len() > MAX_SINGLE_INTERN_LEN {
+            return None;
+        }
+        let hash = hash_str_bytes(bytes);
+        SEEN.with_borrow_mut(|seen| {
+            if let Some(&existing) = seen.find(hash, |entry| entry.bytes == bytes) {
+                return Some(existing);
+            }
+            let found = find_shared(hash, bytes)?;
+            seen.insert_unique(hash, found, |entry| entry.hash);
+            Some(found)
+        })
+    }
+
     /// The canonical empty interned string, available without locking.
     #[inline]
     pub fn empty() -> &'static InternedStr {
@@ -437,9 +464,30 @@ fn intern_shared(hash: u64, bytes: &[u8]) -> Option<&'static InternedStr> {
     Some(table.intern_unchecked(hash, bytes))
 }
 
+/// Finds `bytes` in the process table without adding them, if its lock
+/// is free.
+#[cold]
+#[inline(never)]
+fn find_shared(hash: u64, bytes: &[u8]) -> Option<&'static InternedStr> {
+    let table = interner().try_lock().ok()?;
+    table
+        .entries
+        .find(hash, |entry| entry.bytes == bytes)
+        .copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finding_never_interns() {
+        let made = InternedStr::try_intern(b"finding_never_interns_present").unwrap();
+        let found = InternedStr::find(b"finding_never_interns_present").unwrap();
+        assert!(std::ptr::eq(made, found));
+        assert!(InternedStr::find(b"finding_never_interns_absent").is_none());
+        assert!(InternedStr::find(b"finding_never_interns_absent").is_none());
+    }
 
     #[test]
     fn interning_deduplicates_and_classifies_numeric_keys() {

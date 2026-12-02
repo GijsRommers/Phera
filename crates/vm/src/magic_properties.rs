@@ -145,9 +145,8 @@ impl Vm {
         key: &ArrayKey,
     ) -> bool {
         class
-            .defaults
-            .iter()
-            .any(|property| property.key == *key && property.ty.is_some())
+            .default_keyed(key, |property| property.ty.is_some())
+            .is_some()
             && !self
                 .unset_typed_properties
                 .get(&object.id)

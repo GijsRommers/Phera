@@ -11,6 +11,7 @@ mod float_format;
 mod fork;
 mod integer_text;
 mod intern;
+mod key_hashes;
 mod lazy_object;
 mod object;
 mod ops;
@@ -36,6 +37,7 @@ pub use float_format::{
 pub use fork::{Fork, NativeFork, Refusal};
 pub use integer_text::{integer_string, power_of_two_digits, push_integer};
 pub use intern::{InternedStr, StrRef};
+pub use key_hashes::{Candidates, KeyHashes, key_hash};
 pub use lazy_object::{LazyObject, LazyStrategy};
 pub use object::{
     ClassHandle, Object, ObjectCast, ObjectIds, PropertyScope, Resource, SlotRead,

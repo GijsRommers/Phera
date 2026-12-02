@@ -893,9 +893,8 @@ impl Context for Vm {
     ) -> bool {
         self.classes.for_object(object).is_some_and(|class| {
             class
-                .defaults
-                .iter()
-                .any(|prop| prop.key == *key && prop.ty.is_some())
+                .default_keyed(key, |property| property.ty.is_some())
+                .is_some()
         })
     }
 

@@ -203,11 +203,7 @@ impl ReferenceHolders {
         if !occupied && !native_backed {
             return Ok(true);
         }
-        if let Some(property) = class
-            .defaults
-            .iter()
-            .find(|property| property.key == *key && property.ty.is_some())
-        {
+        if let Some(property) = class.default_keyed(key, |property| property.ty.is_some()) {
             return Err(NativeError::error(format!(
                 "Typed property references on native-backed objects are unsupported: {}::${}",
                 property.declaring, property.name
@@ -233,7 +229,7 @@ impl ReferenceHolders {
         else {
             return Ok(());
         };
-        let property = class.defaults.iter().find(|property| property.key == *key);
+        let property = class.default_keyed(key, |_| true);
         Self::bind_object_property(table, object, key, reference, property)
     }
 

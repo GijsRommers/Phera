@@ -338,7 +338,7 @@ impl Vm {
             .cache()
             .names
             .get(name.index())
-            .cloned()
+            .map(|name| name.text.clone())
             .ok_or_else(|| internal_error!("argument name"))?;
         self.call_stack.top_details_mut()?.named = Some(name);
         Ok(())

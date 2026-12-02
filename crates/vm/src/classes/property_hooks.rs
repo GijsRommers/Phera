@@ -53,10 +53,7 @@ impl LinkedPropertyHooks {
 
 /// Resolve the effective declaration by its visibility-checked storage key.
 pub(crate) fn for_key<'a>(class: &'a Class, key: &ArrayKey) -> Option<&'a PropertyDefault> {
-    class
-        .defaults
-        .iter()
-        .find(|property| property.key == *key && property.hooks.is_some())
+    class.default_keyed(key, |property| property.hooks.is_some())
 }
 
 impl Vm {

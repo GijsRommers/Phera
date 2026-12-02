@@ -172,7 +172,7 @@ impl Vm {
             .for_object(object)
             .ok_or_else(|| internal_error!("property class"))?;
         let stored = crate::property_storage::read(object, key);
-        let property = class.defaults.iter().find(|property| property.key == *key);
+        let property = class.default_keyed(key, |_| true);
         if let Some(property) = property.filter(|property| property.is_readonly)
             && !stored.as_ref().is_some_and(Value::is_object)
         {

@@ -86,10 +86,7 @@ impl Vm {
         key: &phera_value::ArrayKey,
     ) -> Result<(), NativeError> {
         if let Some(class) = self.classes.get(object.class.name())
-            && let Some(property) = class
-                .defaults
-                .iter()
-                .find(|property| property.key == *key && property.is_readonly)
+            && let Some(property) = class.default_keyed(key, |property| property.is_readonly)
         {
             return Err(NativeError::error(format!(
                 "Cannot acquire reference to readonly property {}::${}",
