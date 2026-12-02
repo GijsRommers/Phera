@@ -7,15 +7,17 @@
 
 use phera_bytecode::{Instruction, Reg, SymbolId, TypeMask};
 use phera_extension_api::{
-    FunctionEntry, NativeError, NativeFn, PropertyViewRequest, SyncFn, SyncSelector,
+    FunctionEntry, NativeError, NativeFn, Param, ParamType, PropertyViewRequest, SyncFn,
+    SyncSelector,
 };
 use phera_value::Value;
 
 use super::call_state::CallTarget;
 use super::callback_binding::ArgumentBinding;
 use super::execution_loop::BatchExit;
-use super::native_signature::{accepts, exact_types, native_type};
+use super::native_signature::{exact_types, native_type};
 use super::pending::LinkedFunction;
+use super::prepared_call::PreparedCall;
 use crate::Vm;
 
 /// Pure, side-effect-free built-ins that the interpreter loop can answer
@@ -412,30 +414,12 @@ impl Vm {
                 _ => Ok(Some(BatchExit::NativeCall(destination))),
             };
         };
-        let NativeFn::Sync(handler) = entry.handler else {
-            // Their callbacks run on the frame stack (`calls::native_loops`).
-            if matches!(
-                entry.name,
-                "array_filter" | "array_reduce" | "usort" | "uasort" | "uksort"
-            ) && let Some(exit) = self.start_native_function_loop(destination, entry)?
-            {
-                return Ok(exit);
-            }
-            // So do an extension's that come as a `CallbackLoop`
-            // (`calls::native_extension_loops`).
-            if let Some(exit) = self.start_extension_loop(destination, entry)? {
-                return Ok(exit);
-            }
-            return Ok(Some(BatchExit::NativeCall(destination)));
-        };
         let binding = callee.argument_binding;
         let count = call.sent as usize;
-        if !call.is_plain()
-            || details.named.is_some()
-            || !self.accepts_sync_call(entry, call.base(), count)
-        {
-            return Ok(Some(BatchExit::NativeCall(destination)));
-        }
+        let handler = match self.sync_window_handler(entry, &call) {
+            Some(handler) if details.named.is_none() => handler,
+            _ => return self.call_waiting_native(entry, destination),
+        };
 
         // Option<Value> also represents an undefined register. Move the values
         // to the reusable native buffer so the handler can borrow the whole VM.
@@ -463,15 +447,71 @@ impl Vm {
         result
     }
 
-    pub(crate) fn accepts_sync_call(
+    /// A native function's call that cannot run in the batch: one whose
+    /// callbacks run on the frame stack starts here, any other leaves the
+    /// batch for the general native call.
+    #[inline(never)]
+    fn call_waiting_native(
+        &mut self,
+        entry: FunctionEntry,
+        destination: Reg,
+    ) -> Result<Option<BatchExit>, NativeError> {
+        if matches!(entry.handler, NativeFn::Sync(_)) {
+            return Ok(Some(BatchExit::NativeCall(destination)));
+        }
+        // Their callbacks run on the frame stack (`calls::native_loops`).
+        if matches!(
+            entry.name,
+            "array_filter" | "array_reduce" | "usort" | "uasort" | "uksort"
+        ) && let Some(exit) = self.start_native_function_loop(destination, entry)?
+        {
+            return Ok(exit);
+        }
+        // So do an extension's that come as a `CallbackLoop`
+        // (`calls::native_extension_loops`).
+        if let Some(exit) = self.start_extension_loop(destination, entry)? {
+            return Ok(exit);
+        }
+        Ok(Some(BatchExit::NativeCall(destination)))
+    }
+
+    /// The synchronous body that runs a positional native call as its
+    /// arguments are, without the general binder: the function's own
+    /// handler, or the one an asynchronous function selects for the shape
+    /// of these arguments (`implode(',', $strings)` joins no objects, so it
+    /// needs no `__toString`). `None` when an argument needs binding.
+    #[inline]
+    pub(crate) fn sync_window_handler(
         &self,
         entry: FunctionEntry,
-        base: usize,
-        count: usize,
-    ) -> bool {
+        call: &PreparedCall,
+    ) -> Option<SyncFn> {
+        // An asynchronous function without a selector is decided before its
+        // arguments are looked at.
+        let select = match entry.handler {
+            NativeFn::Sync(_) => None,
+            NativeFn::Async(_) => Some(self.registry.sync_selector_at(entry.id)?),
+            NativeFn::DeprecatedSync(_) | NativeFn::DeprecatedAsync(_) => return None,
+        };
+        let count = call.sent as usize;
+        if !call.is_plain() || !self.accepts_native_window(entry, call.base(), count) {
+            return None;
+        }
+        match (entry.handler, select) {
+            (NativeFn::Sync(handler), _) => Some(handler),
+            (_, Some(select)) => select(self.registers.window(call.base(), count)),
+            _ => None,
+        }
+    }
+
+    /// Whether the arguments in the window are what the parameters take as
+    /// they are, so that binding them would change nothing and raise
+    /// nothing.
+    #[inline]
+    fn accepts_native_window(&self, entry: FunctionEntry, base: usize, count: usize) -> bool {
         let slots = self.registers.window(base, count);
         slots.len() == count
-            && accepts(entry.params, slots)
+            && accepts_with_references(entry.params, slots)
             && (!matches!(slots.first(), Some(Some(Value::Object(_))))
                 || self.registry.object_handler(entry.name).is_none())
     }
@@ -550,4 +590,36 @@ impl Vm {
             Err(error)
         }
     }
+}
+
+/// What [`accepts`](super::native_signature::accepts) takes, and also a
+/// variable passed to a by-reference parameter, as in
+/// `preg_match($pattern, $subject, $matches)`: the send has made `$matches` a reference already (an undefined
+/// variable becomes a reference to null), and a parameter of any type takes
+/// it as it is, since the binder would convert nothing inside it. Every
+/// other argument must be of a type its parameter takes as it is.
+fn accepts_with_references(parameters: &[Param], slots: &[Option<Value>]) -> bool {
+    slots.len() <= parameters.len()
+        && parameters[slots.len()..]
+            .iter()
+            .all(|parameter| parameter.optional)
+        && parameters
+            .iter()
+            .zip(slots)
+            .all(|(parameter, slot)| match slot {
+                Some(Value::Reference(cell)) => {
+                    parameter.by_ref
+                    && !parameter.variadic
+                    && matches!(parameter.ty, ParamType::Mixed | ParamType::Untyped)
+                    // The binder's own check: a variable being modified
+                    // cannot be passed.
+                    && cell.try_borrow_mut().is_ok()
+                }
+                Some(value) => {
+                    !parameter.by_ref
+                        && !parameter.variadic
+                        && exact_types(parameter).intersects(native_type(value))
+                }
+                None => false,
+            })
 }

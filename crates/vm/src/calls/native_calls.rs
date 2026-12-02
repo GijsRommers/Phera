@@ -9,14 +9,16 @@
 //! `PreparedCallee::Native(id)`: the function's number in the registry's
 //! flat list, and nothing else. Its sends check the registry entry's
 //! parameters, and its `Call` runs the function from the batch loop when
-//! every argument already has a type the function takes. Anything else
-//! (a named argument, a by-reference parameter, an argument to convert, a
+//! every argument already has a type the function takes (a variable sent
+//! to a by-reference parameter that takes any type included, and an
+//! asynchronous function's synchronous body for arguments it selects one
+//! for). Anything else (a named argument, an argument to convert, a
 //! spread) is the general path's: before that path touches the call, the
 //! record is given the full description the general path reads
 //! ([`Vm::describe_native_call`]), and the call goes on as before.
 
 use phera_bytecode::{Instruction, Reg};
-use phera_extension_api::{FunctionEntry, NativeError, NativeFn, NativeId};
+use phera_extension_api::{FunctionEntry, NativeError, NativeId};
 use phera_value::Value;
 
 use crate::Vm;
@@ -105,19 +107,12 @@ impl Vm {
             .copied()
             .ok_or_else(|| internal_error!("native function number"))?;
         let count = call.sent as usize;
-        let handler = match entry.handler {
-            NativeFn::Sync(handler)
-                if call.is_plain() && self.accepts_sync_call(entry, call.base(), count) =>
-            {
-                handler
-            }
-            _ => {
-                self.describe_native_call(&Instruction::Call {
-                    dst: destination,
-                    result: phera_bytecode::CallResult::Used,
-                });
-                return self.call_native(destination);
-            }
+        let Some(handler) = self.sync_window_handler(entry, &call) else {
+            self.describe_native_call(&Instruction::Call {
+                dst: destination,
+                result: phera_bytecode::CallResult::Used,
+            });
+            return self.call_native(destination);
         };
         // The values move out of the registers, so that the handler can
         // borrow the whole VM: up to four into an array here, more into the

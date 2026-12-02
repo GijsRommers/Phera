@@ -2,12 +2,23 @@
 
 use super::native_frames::NativeFrame;
 use crate::Vm;
-use crate::calls::call_state::CallTarget;
-use crate::calls::call_view::CallView;
-use crate::calls::prepared_call::PreparedCallee;
+use crate::calls::call_state::{CallTarget, Callee};
+use crate::calls::call_view::{ArgumentSlots, CallView};
+use crate::calls::callback_binding::ArgumentBinding;
+use crate::calls::prepared_call::{PreparedCall, PreparedCallee};
 use phera_bytecode::Reg;
-use phera_extension_api::{NativeError, NativeFn};
+use phera_extension_api::{FunctionEntry, NativeError, NativeFn};
 use phera_value::Value;
+
+/// What [`Vm::open_native_window`] took off the call stack.
+enum NativeWindow {
+    /// `new` of a class whose constructor is native: the object.
+    Constructed(Value),
+    /// A native function, with its arguments.
+    Function(FunctionEntry, Vec<Value>, ArgumentBinding),
+    /// Any other native target, still on the call stack.
+    Other,
+}
 
 impl Vm {
     /// The extension API owns Vec arguments; only this boundary materializes one.
@@ -18,23 +29,152 @@ impl Vm {
     }
 
     /// An intrinsic with a PHP caller can retain its destination on a suspended hook.
+    ///
+    /// Every exit of the interpreter loop to a native call awaits this
+    /// future, so it holds only the native function's call: its arguments
+    /// come out of the window synchronously ([`Vm::open_native_window`]),
+    /// and the rarer targets (a native method, an intrinsic, extra named
+    /// arguments) run in a boxed future of their own.
     pub(crate) async fn finish_native_window_at(
+        &mut self,
+        destination: Option<Reg>,
+    ) -> Result<Option<Value>, NativeError> {
+        match self.open_native_window()? {
+            NativeWindow::Constructed(object) => Ok(Some(object)),
+            NativeWindow::Function(entry, arguments, binding) => {
+                self.finish_native_function(entry, arguments, binding, destination)
+                    .await
+            }
+            NativeWindow::Other => Box::pin(self.finish_other_native_window(destination)).await,
+        }
+    }
+
+    /// Takes the innermost prepared call off the call stack when it is a
+    /// native function's, with its arguments out of its window. Any other
+    /// call stays where it is, for [`Vm::finish_other_native_window`].
+    #[inline]
+    fn open_native_window(&mut self) -> Result<NativeWindow, NativeError> {
+        let call = *self.call_stack.top_call()?;
+        if call.callee == PreparedCallee::Constructed {
+            self.call_stack.pop_call()?;
+            let object = self.registers.take(call.base() - 1);
+            self.registers.truncate(call.start());
+            return Ok(NativeWindow::Constructed(object));
+        }
+        let function = self.call_stack.top_details().and_then(|details| {
+            let callee = details.callee.as_ref()?;
+            let CallTarget::Native(entry) = callee.target else {
+                return None;
+            };
+            let extra_named = !details.extra_named.is_empty()
+                && self.registry.extra_named_handler(entry.name).is_some();
+            (!extra_named).then_some((entry, callee.argument_binding))
+        });
+        let Some((entry, binding)) = function else {
+            return Ok(NativeWindow::Other);
+        };
+        let slots = CallView::top(&self.code, &self.call_stack)?.slots();
+        let (call, details) = self.call_stack.pop_call()?;
+        let details = details.unwrap_or_default();
+        let callee = details
+            .callee
+            .as_ref()
+            .ok_or_else(|| internal_error!("native target"))?;
+        let arguments = self.take_native_arguments(call, slots, callee)?;
+        Ok(NativeWindow::Function(entry, arguments, binding))
+    }
+
+    /// The arguments of a native call out of its window, with the defaults
+    /// of the parameters that named arguments skipped.
+    #[inline]
+    fn take_native_arguments(
+        &mut self,
+        call: PreparedCall,
+        slots: ArgumentSlots,
+        callee: &Callee,
+    ) -> Result<Vec<Value>, NativeError> {
+        let mut arguments = self.call_stack.native_arguments();
+        arguments.reserve(call.sent as usize);
+        let mut missing = None;
+        for index in 0..call.sent as usize {
+            let value = self.registers.window_mut(slots.slot(index), 1)[0].take();
+            let value = value.unwrap_or_else(|| match self.fill_native_gap(callee, index) {
+                Ok(value) => value,
+                Err(error) => {
+                    missing.get_or_insert(error);
+                    Value::Null
+                }
+            });
+            arguments.push(value);
+        }
+        self.registers.truncate(slots.base);
+        if let Some(error) = missing {
+            self.record_native_gap_error(callee, &error, &arguments);
+            self.call_stack.recycle_native_arguments(arguments);
+            return Err(error);
+        }
+        Ok(arguments)
+    }
+
+    /// A native function's call, with the caller waiting for its result in
+    /// `destination` when there is one.
+    async fn finish_native_function(
+        &mut self,
+        entry: FunctionEntry,
+        arguments: Vec<Value>,
+        binding: ArgumentBinding,
+        destination: Option<Reg>,
+    ) -> Result<Option<Value>, NativeError> {
+        let origin = binding.origin(self.argument_origin);
+        let previous = self.native_called_class.take();
+        let previous_view = std::mem::replace(
+            &mut self.native_view_depth,
+            destination.map(|_| self.call_stack.depth()),
+        );
+        let mut result = self
+            .native_entry_origin(entry, arguments, origin, binding)
+            .await;
+        // A class miss loads the class and calls the native again
+        // (see `calls::native_retries`).
+        if let Err(error) = &result
+            && crate::autoload::ClassMiss::is(error)
+            && let Err(error) = result
+        {
+            result = self
+                .retry_missed_function(entry, (origin, binding), error)
+                .await;
+        }
+        self.native_view_depth = previous_view;
+        self.native_called_class = previous;
+        if self.output_writer.buffers.pending.is_some() && result.is_ok() {
+            self.output_writer.chunk_caller = Some(entry.name);
+        }
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if let Some(destination) = destination => {
+                Box::pin(self.complete_native_view_result(destination, Err(error))).await
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A call of a native method or an intrinsic, or a native function's
+    /// with extra named arguments.
+    #[cold]
+    async fn finish_other_native_window(
         &mut self,
         destination: Option<Reg>,
     ) -> Result<Option<Value>, NativeError> {
         let slots = CallView::top(&self.code, &self.call_stack)?.slots();
         let (call, details) = self.call_stack.pop_call()?;
-        if call.callee == PreparedCallee::Constructed {
-            let object = self.registers.take(call.base() - 1);
-            self.registers.truncate(call.start());
-            return Ok(Some(object));
-        }
         let details = details.unwrap_or_default();
         let callee = details
             .callee
+            .as_ref()
             .ok_or_else(|| internal_error!("native target"))?;
+        let origin = callee.argument_binding.origin(self.argument_origin);
         if !details.extra_named.is_empty()
-            && let CallTarget::Native(mut entry) = callee.target
+            && let CallTarget::Native(entry) = callee.target
             && let Some(handler) = self.registry.extra_named_handler(entry.name)
         {
             let mut arguments = self.call_stack.native_arguments();
@@ -49,68 +189,18 @@ impl Vm {
                 }
             }
             self.registers.truncate(slots.base);
-            entry.handler = NativeFn::Sync(handler);
-            let origin = callee.argument_binding.origin(self.argument_origin);
+            let entry = FunctionEntry {
+                handler: NativeFn::Sync(handler),
+                ..entry
+            };
             return self
                 .native_entry_origin(entry, arguments, origin, callee.argument_binding)
                 .await
                 .map(Some);
         }
-        let mut arguments = self.call_stack.native_arguments();
-        arguments.reserve(call.sent as usize);
-        let mut missing = None;
-        for index in 0..call.sent as usize {
-            let value = self.registers.window_mut(slots.slot(index), 1)[0].take();
-            let value = value.unwrap_or_else(|| match self.fill_native_gap(&callee, index) {
-                Ok(value) => value,
-                Err(error) => {
-                    missing.get_or_insert(error);
-                    Value::Null
-                }
-            });
-            arguments.push(value);
-        }
-        self.registers.truncate(slots.base);
-        if let Some(error) = missing {
-            self.record_native_gap_error(&callee, &error, &arguments);
-            self.call_stack.recycle_native_arguments(arguments);
-            return Err(error);
-        }
-        let origin = callee.argument_binding.origin(self.argument_origin);
+        let arguments = self.take_native_arguments(call, slots, callee)?;
         let named = &details.extra_named;
         match &callee.target {
-            CallTarget::Native(entry) => {
-                let previous = self.native_called_class.take();
-                let previous_view = std::mem::replace(
-                    &mut self.native_view_depth,
-                    destination.map(|_| self.call_stack.depth()),
-                );
-                let mut result = self
-                    .native_entry_origin(*entry, arguments, origin, callee.argument_binding)
-                    .await;
-                // A class miss loads the class and calls the native again
-                // (see `calls::native_retries`).
-                if let Err(error) = &result
-                    && crate::autoload::ClassMiss::is(error)
-                    && let Err(error) = result
-                {
-                    result = self
-                        .retry_missed_function(*entry, (origin, callee.argument_binding), error)
-                        .await;
-                }
-                self.native_view_depth = previous_view;
-                self.native_called_class = previous;
-                if self.output_writer.buffers.pending.is_some() && result.is_ok() {
-                    self.output_writer.chunk_caller = Some(entry.name);
-                }
-                match result {
-                    Ok(value) => Ok(Some(value)),
-                    Err(error) if let Some(destination) = destination => {
-                        Box::pin(self.complete_native_view_result(destination, Err(error))).await
-                    }
-                    Err(error) => Err(error),
-                }
-            }
             CallTarget::Intrinsic(crate::intrinsics::Intrinsic::Snapshot) => self
                 .snapshot_intrinsic(destination, arguments)
                 .await

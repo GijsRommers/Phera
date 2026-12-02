@@ -426,10 +426,14 @@ impl Replacement {
 
     /// Compiles `pattern` (a string) and starts matching it.
     fn compile(&mut self, context: &mut dyn Context, pattern: &Value) {
-        let bytes = text_bytes(pattern);
         let compiled = if self.abandoned {
             // While an exception is pending PHP gives no new warnings.
-            match cache::lookup(bytes, crate::settings::read(context)) {
+            let settings = crate::settings::read(context);
+            let found = match pattern {
+                Value::InternedStr(literal) => cache::lookup_literal(literal, settings),
+                pattern => cache::lookup(text_bytes(pattern), settings),
+            };
+            match found {
                 Ok(compiled) => Some(compiled),
                 Err(_) => {
                     errors::set(context, Error::Internal);
@@ -437,7 +441,7 @@ impl Replacement {
                 }
             }
         } else {
-            cache::get(context, self.function.name(), bytes)
+            cache::get_value(context, self.function.name(), pattern)
         };
         let Some(compiled) = compiled else {
             self.finish_subject(Value::Null);

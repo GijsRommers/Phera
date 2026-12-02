@@ -14,7 +14,7 @@ use crate::{cache, errors, matches};
 use phera_extension_api::{Context, NativeResult, Value, args};
 
 pub(crate) fn split(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    let Some(compiled) = cache::get(context, "preg_split", args::bytes(arguments, 0)) else {
+    let Some(compiled) = cache::get_value(context, "preg_split", args::value(arguments, 0)) else {
         return Ok(Value::Bool(false));
     };
     let subject = args::bytes(arguments, 1);

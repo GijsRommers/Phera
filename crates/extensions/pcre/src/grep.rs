@@ -22,7 +22,7 @@ pub(crate) fn grep(
 }
 
 async fn matching_entries(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    let Some(compiled) = cache::get(context, "preg_grep", args::bytes(arguments, 0)) else {
+    let Some(compiled) = cache::get_value(context, "preg_grep", args::value(arguments, 0)) else {
         return Ok(Value::Bool(false));
     };
     errors::set(context, Error::None);

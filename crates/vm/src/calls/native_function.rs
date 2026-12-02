@@ -3,8 +3,27 @@
 use super::callback_binding::{ArgumentBinding, ArgumentOrigin};
 use super::native_frames::NativeFrame;
 use crate::Vm;
-use phera_extension_api::{NativeError, NativeFn, NativeResult};
+use phera_extension_api::{FunctionEntry, NativeError, NativeFn, NativeResult};
 use phera_value::Value;
+
+/// How far [`Vm::native_entry_sync`] took a native call.
+enum NativeEntry {
+    /// The synchronous body ran.
+    Finished(NativeResult),
+    /// The arguments are bound; this asynchronous body runs them.
+    Asynchronous(phera_extension_api::AsyncFn, Vec<Value>),
+    /// The call has to wait before its body, from this stage on.
+    Waiting(Vec<Value>, Stage),
+}
+
+/// Where a native call that has to wait goes on.
+enum Stage {
+    /// A deprecation notice or an autoloader may run PHP first.
+    Start,
+    /// The arguments did not bind as they are; a string conversion may
+    /// run `__toString` before they bind.
+    Unbound(NativeError),
+}
 
 impl Vm {
     /// Validate native arguments using the calling syntax or internal callback rules.
@@ -12,98 +31,230 @@ impl Vm {
     /// With a PHP error handler installed, a synchronous native call builds
     /// the frame of a warning only once it raises one (see
     /// `native_diagnostics`): the successful call copies no argument.
+    ///
+    /// The common call (a synchronous body whose arguments bind without
+    /// running PHP) finishes in [`Vm::native_entry_sync`] and builds no
+    /// future. The rest is boxed, so that this future, which every native
+    /// call of the interpreter embeds, stays small: a deprecation notice or
+    /// an autoloader can run PHP before the body, a string conversion can
+    /// run `__toString`, and an asynchronous body runs its own future.
     pub(crate) async fn native_entry_origin(
         &mut self,
-        entry: phera_extension_api::FunctionEntry,
-        mut arguments: Vec<Value>,
+        entry: FunctionEntry,
+        arguments: Vec<Value>,
         origin: ArgumentOrigin,
         binding: ArgumentBinding,
     ) -> NativeResult {
-        let traced = binding.has_native_frame()
+        match self.native_entry_sync(entry, arguments, origin, binding) {
+            NativeEntry::Finished(result) => result,
+            NativeEntry::Asynchronous(handler, arguments) => {
+                let traced = self.traced_native(binding);
+                self.run_async_native_function(entry, handler, arguments, binding, traced)
+                    .await
+            }
+            NativeEntry::Waiting(arguments, stage) => {
+                Box::pin(self.native_entry_waiting(entry, arguments, (origin, binding), stage))
+                    .await
+            }
+        }
+    }
+
+    /// Whether a warning raised by the call gets the call's frame: only
+    /// with a PHP error handler installed and not already running.
+    fn traced_native(&self, binding: ArgumentBinding) -> bool {
+        binding.has_native_frame()
             && self.error_handlers.error.is_some()
-            && !self.error_handlers.active;
-        if matches!(
+            && !self.error_handlers.active
+    }
+
+    /// The part of a native call that runs no PHP: binding the arguments
+    /// and, for a synchronous body, the body itself. Stops where the call
+    /// would have to wait. Not inlined, so that the future of every native
+    /// call holds none of this code.
+    #[inline(never)]
+    fn native_entry_sync(
+        &mut self,
+        entry: FunctionEntry,
+        mut arguments: Vec<Value>,
+        origin: ArgumentOrigin,
+        binding: ArgumentBinding,
+    ) -> NativeEntry {
+        let deprecated = matches!(
             entry.handler,
             NativeFn::DeprecatedSync(_) | NativeFn::DeprecatedAsync(_)
-        ) && let Some(message) = phera_source::deprecations::kept_notice(
-            phera_source::deprecations::ItemKind::Function,
-            entry.name,
-        ) {
-            let start = self.error_handlers.pending.len();
-            self.diagnostic("Deprecated", message.into());
-            if traced && self.error_handlers.pending.len() > start {
-                let trace = self.native_parameter_trace(entry.name, entry.params, &arguments);
-                self.attach_native_trace(start, trace);
-            }
-            self.drain_error_handlers().await?;
-        }
+        );
         // Asked here, not inside the call: without a registered loader a
         // native call must not even build the future that would look.
-        if !self.autoload.callbacks.is_empty()
-            && let Err(error) = self
-                .autoload_native_callables(entry, &arguments, traced)
-                .await
-        {
-            if binding.has_native_frame() {
-                self.record_native_failure(&error, NativeFrame::Function(entry.name), &arguments);
-            }
-            self.call_stack.recycle_native_arguments(arguments);
-            return Err(error);
+        let autoloads = !self.autoload.callbacks.is_empty()
+            && entry
+                .params
+                .iter()
+                .any(|parameter| parameter.ty == phera_extension_api::ParamType::Callable);
+        if deprecated || autoloads {
+            return NativeEntry::Waiting(arguments, Stage::Start);
         }
+        let traced = self.traced_native(binding);
+        if let Err(error) = self.prepare_native(entry, &mut arguments, origin, binding) {
+            return NativeEntry::Waiting(arguments, Stage::Unbound(error));
+        }
+        self.run_bound_native(entry, arguments, binding, traced)
+    }
+
+    /// Binds the arguments to the parameters, with the calling file's
+    /// coercion rules.
+    fn prepare_native(
+        &mut self,
+        entry: FunctionEntry,
+        arguments: &mut [Value],
+        origin: ArgumentOrigin,
+        binding: ArgumentBinding,
+    ) -> Result<(), NativeError> {
         let previous = std::mem::replace(&mut self.argument_origin, origin);
-        let prepared =
-            self.prepare_call_recording(entry.name, entry.params, &mut arguments, binding);
+        let prepared = self.prepare_call_recording(entry.name, entry.params, arguments, binding);
         self.argument_origin = previous;
-        if let Err(error) = prepared
+        prepared
+    }
+
+    /// Runs a synchronous body on bound arguments, or says which
+    /// asynchronous body to run.
+    fn run_bound_native(
+        &mut self,
+        entry: FunctionEntry,
+        arguments: Vec<Value>,
+        binding: ArgumentBinding,
+        traced: bool,
+    ) -> NativeEntry {
+        if matches!(arguments.first(), Some(Value::Object(_)))
+            && let Some(handler) = self.registry.object_handler(entry.name)
+        {
+            return NativeEntry::Asynchronous(handler, arguments);
+        }
+        match entry.handler {
+            NativeFn::Sync(handler) | NativeFn::DeprecatedSync(handler) => NativeEntry::Finished(
+                self.run_sync_native(entry, handler, arguments, binding, traced),
+            ),
+            NativeFn::Async(handler) | NativeFn::DeprecatedAsync(handler) => {
+                NativeEntry::Asynchronous(handler, arguments)
+            }
+        }
+    }
+
+    /// A synchronous body on bound arguments.
+    fn run_sync_native(
+        &mut self,
+        entry: FunctionEntry,
+        handler: phera_extension_api::SyncFn,
+        arguments: Vec<Value>,
+        binding: ArgumentBinding,
+        traced: bool,
+    ) -> NativeResult {
+        let start = self.error_handlers.pending.len();
+        let result = handler(self, &arguments);
+        // A synchronous body runs no PHP, so everything queued since
+        // `start` is its own.
+        if traced && self.error_handlers.pending.len() > start {
+            let trace = self.native_parameter_trace(entry.name, entry.params, &arguments);
+            self.attach_native_trace(start, trace);
+        }
+        if let Err(error) = &result {
+            self.native_body_failed(entry, error, &arguments, binding);
+        }
+        self.call_stack.recycle_native_arguments(arguments);
+        result
+    }
+
+    /// What a failed synchronous body leaves: the arguments for a second
+    /// call after a class miss (see `calls::native_retries`), and the
+    /// frame of the exception.
+    #[cold]
+    #[inline(never)]
+    fn native_body_failed(
+        &mut self,
+        entry: FunctionEntry,
+        error: &NativeError,
+        arguments: &[Value],
+        binding: ArgumentBinding,
+    ) {
+        if crate::autoload::ClassMiss::is(error) {
+            self.keep_missed_arguments(arguments);
+        }
+        if binding.has_native_frame() {
+            self.record_native_failure(error, NativeFrame::Function(entry.name), arguments);
+        }
+    }
+
+    /// The arguments failed to bind: the call ends with the error.
+    #[cold]
+    #[inline(never)]
+    fn native_binding_failed(
+        &mut self,
+        entry: FunctionEntry,
+        error: NativeError,
+        arguments: Vec<Value>,
+        binding: ArgumentBinding,
+    ) -> NativeResult {
+        if binding.has_native_frame() {
+            self.record_native_failure(&error, NativeFrame::Function(entry.name), &arguments);
+        }
+        self.call_stack.recycle_native_arguments(arguments);
+        Err(error)
+    }
+
+    /// The rest of a native call that has to wait, from where
+    /// [`Vm::native_entry_sync`] stopped.
+    #[cold]
+    async fn native_entry_waiting(
+        &mut self,
+        entry: FunctionEntry,
+        mut arguments: Vec<Value>,
+        (origin, binding): (ArgumentOrigin, ArgumentBinding),
+        stage: Stage,
+    ) -> NativeResult {
+        let traced = self.traced_native(binding);
+        let unbound = match stage {
+            Stage::Start => {
+                if matches!(
+                    entry.handler,
+                    NativeFn::DeprecatedSync(_) | NativeFn::DeprecatedAsync(_)
+                ) && let Some(message) = phera_source::deprecations::kept_notice(
+                    phera_source::deprecations::ItemKind::Function,
+                    entry.name,
+                ) {
+                    let start = self.error_handlers.pending.len();
+                    self.diagnostic("Deprecated", message.into());
+                    if traced && self.error_handlers.pending.len() > start {
+                        let trace =
+                            self.native_parameter_trace(entry.name, entry.params, &arguments);
+                        self.attach_native_trace(start, trace);
+                    }
+                    self.drain_error_handlers().await?;
+                }
+                if !self.autoload.callbacks.is_empty()
+                    && let Err(error) = self
+                        .autoload_native_callables(entry, &arguments, traced)
+                        .await
+                {
+                    return self.native_binding_failed(entry, error, arguments, binding);
+                }
+                self.prepare_native(entry, &mut arguments, origin, binding)
+                    .err()
+            }
+            Stage::Unbound(error) => Some(error),
+        };
+        if let Some(error) = unbound
             && let Err(error) = self
                 .retry_native_strings(entry, &mut arguments, origin, binding, error)
                 .await
         {
-            if binding.has_native_frame() {
-                self.record_native_failure(&error, NativeFrame::Function(entry.name), &arguments);
-            }
-            self.call_stack.recycle_native_arguments(arguments);
-            return Err(error);
+            return self.native_binding_failed(entry, error, arguments, binding);
         }
-        if matches!(arguments.first(), Some(Value::Object(_)))
-            && let Some(handler) = self.registry.object_handler(entry.name)
-        {
-            return self
-                .run_async_native_function(entry, handler, arguments, binding, traced)
-                .await;
-        }
-        match entry.handler {
-            NativeFn::Sync(handler) | NativeFn::DeprecatedSync(handler) => {
-                let start = self.error_handlers.pending.len();
-                let result = handler(self, &arguments);
-                // A synchronous body runs no PHP, so everything queued since
-                // `start` is its own.
-                if traced && self.error_handlers.pending.len() > start {
-                    let trace = self.native_parameter_trace(entry.name, entry.params, &arguments);
-                    self.attach_native_trace(start, trace);
-                }
-                // Kept for a second call (see `calls::native_retries`).
-                if let Err(error) = &result
-                    && crate::autoload::ClassMiss::is(error)
-                {
-                    self.keep_missed_arguments(&arguments);
-                }
-                if let Err(error) = &result
-                    && binding.has_native_frame()
-                {
-                    self.record_native_failure(
-                        error,
-                        NativeFrame::Function(entry.name),
-                        &arguments,
-                    );
-                }
-                self.call_stack.recycle_native_arguments(arguments);
-                result
-            }
-            NativeFn::Async(handler) | NativeFn::DeprecatedAsync(handler) => {
+        match self.run_bound_native(entry, arguments, binding, traced) {
+            NativeEntry::Finished(result) => result,
+            NativeEntry::Asynchronous(handler, arguments) => {
                 self.run_async_native_function(entry, handler, arguments, binding, traced)
                     .await
             }
+            NativeEntry::Waiting(..) => Err(internal_error!("bound native call waits")),
         }
     }
 
@@ -112,7 +263,7 @@ impl Vm {
     /// native call's, so the call's frame is published while it runs.
     async fn autoload_native_callables(
         &mut self,
-        entry: phera_extension_api::FunctionEntry,
+        entry: FunctionEntry,
         arguments: &[Value],
         traced: bool,
     ) -> Result<(), NativeError> {
@@ -133,7 +284,7 @@ impl Vm {
     #[cold]
     fn retry_native_strings<'a>(
         &'a mut self,
-        entry: phera_extension_api::FunctionEntry,
+        entry: FunctionEntry,
         arguments: &'a mut [Value],
         origin: ArgumentOrigin,
         binding: ArgumentBinding,
@@ -173,7 +324,7 @@ impl Vm {
     /// one is queued (see `error_traces::LazyNativeSite`).
     async fn run_async_native_function(
         &mut self,
-        entry: phera_extension_api::FunctionEntry,
+        entry: FunctionEntry,
         handler: phera_extension_api::AsyncFn,
         arguments: Vec<Value>,
         binding: ArgumentBinding,

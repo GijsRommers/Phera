@@ -94,6 +94,9 @@ struct Registration {
     /// Only calls already holding a first-argument object need to check this table.
     object_handlers: HashMap<&'static str, crate::AsyncFn>,
     sync_selectors: HashMap<&'static str, crate::SyncSelector>,
+    /// The same selectors by function number, next to `functions`, so that
+    /// a call finds its function's selector without hashing the name.
+    function_sync_selectors: Vec<Option<crate::SyncSelector>>,
     /// The few functions whose callbacks can run on the VM's frame stack
     /// (`callback_loop`), by function number: a short list, scanned.
     callback_loops: Vec<(crate::NativeId, crate::CallbackLoopFn)>,
@@ -341,6 +344,8 @@ impl Registry {
         let id = crate::NativeId(entries.functions.len() as u32);
         entries.function_ids.insert(key, id);
         entries.functions.push(FunctionEntry { id, ..entry });
+        let selector = entries.sync_selectors.get(entry.name).copied();
+        entries.function_sync_selectors.push(selector);
     }
 
     /// Panics on a duplicate name, like [`Registry::function`].
@@ -536,11 +541,27 @@ impl Registry {
     pub fn register_sync_selector(&mut self, name: &'static str, selector: crate::SyncSelector) {
         let entries = self.entries_mut();
         entries.sync_selectors.insert(name, selector);
+        if let Some(id) = entries.function_ids.get(&name.to_ascii_lowercase())
+            && let Some(slot) = entries.function_sync_selectors.get_mut(id.0 as usize)
+        {
+            *slot = Some(selector);
+        }
     }
 
     pub fn sync_selector(&self, name: &str) -> Option<crate::SyncSelector> {
         let entries = self.entries();
         entries.sync_selectors.get(name).copied()
+    }
+
+    /// [`Registry::sync_selector`] of the function numbered `id`.
+    #[inline]
+    pub fn sync_selector_at(&self, id: crate::NativeId) -> Option<crate::SyncSelector> {
+        let entries = self.entries();
+        entries
+            .function_sync_selectors
+            .get(id.0 as usize)
+            .copied()
+            .flatten()
     }
 
     /// Provide an alternate body when a native variadic call supplies extra names.
