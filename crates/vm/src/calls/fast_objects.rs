@@ -38,21 +38,25 @@ impl Machine<'_> {
         symbol: SymbolId,
     ) -> Step {
         use phera_bytecode::name_keys::{key_self, key_static};
-        let key = self.code.unit_symbol_key(position.frame.function, symbol);
-        let class = if let Some(named) = self.classes.by_key(key) {
+        let function = position.frame.function;
+        let class = if let Some(named) = self.code.unit_symbol_class(function, symbol, self.classes)
+        {
             named.clone()
-        } else if key == key_static() {
-            let Some(called) = self.current_context().and_then(|ctx| ctx.called()) else {
-                return Step::Slow;
-            };
-            called
-        } else if key == key_self() {
-            let Some(scope) = self.caller_scope(position) else {
-                return Step::Slow;
-            };
-            scope.clone()
         } else {
-            return Step::Slow;
+            let key = self.code.unit_symbol_key(function, symbol);
+            if key == key_static() {
+                let Some(called) = self.current_context().and_then(|ctx| ctx.called()) else {
+                    return Step::Slow;
+                };
+                called
+            } else if key == key_self() {
+                let Some(scope) = self.caller_scope(position) else {
+                    return Step::Slow;
+                };
+                scope.clone()
+            } else {
+                return Step::Slow;
+            }
         };
         let Some(template) = class.property_template.as_ref() else {
             return Step::Slow;

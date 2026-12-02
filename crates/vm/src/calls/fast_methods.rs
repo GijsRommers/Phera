@@ -1528,7 +1528,10 @@ impl Machine<'_> {
                 Some(parent) => (parent.as_ref(), true),
                 None => return Step::Slow,
             }
-        } else if let Some(named) = self.classes.by_key(class_key) {
+        } else if let Some(named) =
+            self.code
+                .unit_symbol_class(function, class_symbol, self.classes)
+        {
             (named.as_ref(), false)
         } else {
             return Step::Slow;
@@ -1977,25 +1980,9 @@ fn may_call(packed: PackedMethod, scope: Option<&Rc<Class>>, classes: &ClassTabl
         }
         Visibility::Protected => {
             packed.declaring.is_valid()
-                && scope.is_some_and(|scope| {
-                    let declaring = classes.class(packed.declaring);
-                    descends_from(scope, declaring) || descends_from(declaring, scope)
-                })
+                && scope.is_some_and(|scope| scope.is_related_to(classes.class(packed.declaring)))
         }
     }
-}
-
-/// Whether `class` is `ancestor` or extends it, following parent classes.
-#[inline]
-fn descends_from(class: &Rc<Class>, ancestor: &Class) -> bool {
-    let mut current = Some(class);
-    while let Some(candidate) = current {
-        if candidate.index == ancestor.index {
-            return true;
-        }
-        current = candidate.parent.as_ref();
-    }
-    false
 }
 
 /// A found non-PHP method held by value: its packed descriptor and side metadata.

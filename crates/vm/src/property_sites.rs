@@ -524,7 +524,7 @@ enum WriteRule {
 
 /// The classes a property type names, as the request has them.
 pub(crate) struct ClassTargets {
-    classes: Box<[Rc<crate::classes::Class>]>,
+    classes: Box<[crate::classes::ClassIndex]>,
     /// `A&B`: the object's class must derive from every one.
     intersection: bool,
 }
@@ -557,7 +557,7 @@ impl WriteRule {
         else {
             return false;
         };
-        let derives = |target: &Rc<crate::classes::Class>| class.derives_from(target) == Some(true);
+        let derives = |&target| class.derives_from_index(target);
         if targets.intersection {
             targets.classes.iter().all(derives)
         } else {
@@ -605,18 +605,18 @@ impl Vm {
         }
         let intersection = declared.intersection;
         let separator = if intersection { '&' } else { '|' };
-        let declaring = self.classes.get(&property.declaring);
+        let declaring = self.classes.get_ref(&property.declaring);
         let mut classes = Vec::new();
         for name in display.split(separator) {
             let class = match name.to_ascii_lowercase().as_str() {
                 "null" | "false" | "true" | "bool" | "int" | "float" | "string" | "array"
                 | "object" | "iterable" | "callable" | "mixed" => continue,
                 "static" => return None,
-                "self" => declaring.clone()?,
-                "parent" => declaring.as_ref()?.parent.clone()?,
-                _ => self.classes.get(name.trim_start_matches('\\'))?,
+                "self" => declaring?,
+                "parent" => declaring?.parent.as_ref()?,
+                _ => self.classes.get_ref(name)?,
             };
-            classes.push(class);
+            classes.push(class.index);
         }
         (!classes.is_empty()).then(|| {
             Rc::new(ClassTargets {

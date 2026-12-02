@@ -638,13 +638,14 @@ impl Context for Vm {
             let mut callee = self.resolve_callable(callable)?;
             match &mut callee.target {
                 CallTarget::Method { context, .. }
-                    if context.receiver.is_none() && called.is_a(&context.called.name) =>
+                    if context.receiver.is_none()
+                        && called.derives_from_index(context.called.index) =>
                 {
                     context.called = called;
                 }
                 CallTarget::Magic(magic)
                     if magic.context.receiver.is_none()
-                        && called.is_a(&magic.context.called.name) =>
+                        && called.derives_from_index(magic.context.called.index) =>
                 {
                     std::rc::Rc::make_mut(magic).context.called = called;
                 }

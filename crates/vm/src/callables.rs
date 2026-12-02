@@ -201,7 +201,7 @@ impl Vm {
             _ => self
                 .classes
                 .get(qualifier)
-                .filter(|parent| class.is_a(&parent.name)),
+                .filter(|parent| class.derives_from_index(parent.index)),
         };
         let Some(target) = target else {
             return self.prepare_array_callback(class, receiver, name, usage);

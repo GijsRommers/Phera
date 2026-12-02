@@ -130,8 +130,7 @@ impl Machine<'_> {
     ) -> Option<Value> {
         let function = position.frame.function;
         let prop_key = self.code.unit_prop_key(function, name);
-        let key = self.code.unit_symbol_key(function, class);
-        if let Some(linked) = self.classes.by_key(key) {
+        if let Some(linked) = self.code.unit_symbol_class(function, class, self.classes) {
             return self.read_linked_constant(position, linked, prop_key);
         }
         let written = &self.code.unit(function).symbols.get(class.index())?.written;

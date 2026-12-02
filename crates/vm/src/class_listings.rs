@@ -58,11 +58,9 @@ impl Vm {
                         scope.is_some_and(|scope| scope.name == property.declaring)
                     }
                     Visibility::Protected => scope.is_some_and(|scope| {
-                        scope.is_a(&property.declaring)
-                            || self
-                                .classes
-                                .get(&property.declaring)
-                                .is_some_and(|owner| owner.is_a(&scope.name))
+                        self.classes
+                            .get_ref(&property.declaring)
+                            .is_some_and(|owner| scope.is_related_to(owner))
                     }),
                 };
                 let key = ArrayKey::str(property.name.as_str());

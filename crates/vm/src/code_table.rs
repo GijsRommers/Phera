@@ -394,6 +394,47 @@ impl CodeTable {
         self.loaded(function).symbol_keys[symbol.index()]
     }
 
+    /// The request's class identity for an absolute bytecode operand.
+    #[inline]
+    pub(crate) fn unit_symbol_class_index(
+        &self,
+        function: FunctionIndex,
+        symbol: phera_bytecode::SymbolId,
+        classes: &crate::classes::ClassTable,
+    ) -> Option<crate::classes::ClassIndex> {
+        let loaded = self.loaded(function);
+        loaded
+            .cache
+            .class_links
+            .resolve(symbol.index(), &loaded.symbol_keys, classes)
+    }
+
+    #[inline]
+    pub(crate) fn unit_symbol_class<'c>(
+        &self,
+        function: FunctionIndex,
+        symbol: phera_bytecode::SymbolId,
+        classes: &'c crate::classes::ClassTable,
+    ) -> Option<&'c std::rc::Rc<crate::classes::Class>> {
+        self.unit_symbol_class_index(function, symbol, classes)
+            .map(|index| classes.class(index))
+    }
+
+    /// A named member of a compiled class-type declaration.
+    #[inline]
+    pub(crate) fn unit_type_class_index(
+        &self,
+        function: FunctionIndex,
+        name: phera_bytecode::NameId,
+        classes: &crate::classes::ClassTable,
+    ) -> Option<crate::classes::ClassIndex> {
+        let loaded = self.loaded(function);
+        loaded
+            .cache
+            .type_class_links
+            .resolve(name.index(), &loaded.name_keys, classes)
+    }
+
     /// The key of the name of class `class` of the file `function` belongs to.
     #[inline]
     pub(crate) fn unit_class_key(

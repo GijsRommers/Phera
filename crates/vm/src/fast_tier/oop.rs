@@ -845,11 +845,7 @@ fn may_call_fast(packed: PackedMethod, scope: Option<&Rc<Class>>, classes: &Clas
         }
         Visibility::Protected => {
             packed.declaring.is_valid()
-                && scope.is_some_and(|scope| {
-                    let declaring = classes.class(packed.declaring);
-                    scope.derives_from_index(declaring.index)
-                        || declaring.derives_from_index(scope.index)
-                })
+                && scope.is_some_and(|scope| scope.is_related_to(classes.class(packed.declaring)))
         }
     }
 }
@@ -1406,7 +1402,11 @@ fn resolve_static0_cold(
     } else if class_key == key_parent() {
         (scope?.parent.as_ref()?.as_ref(), true)
     } else {
-        (classes.by_key(class_key)?.as_ref(), false)
+        (
+            code.unit_symbol_class(function, class_sym, classes)?
+                .as_ref(),
+            false,
+        )
     };
     let key = code.unit_symbol_key(function, method_sym);
     let table = classes.method_table(class_ref);
@@ -1543,7 +1543,7 @@ fn resolve_plain_new_class_index_cold(
         let class = classes.class(idx);
         return is_plain_new_class(class).then_some(idx);
     }
-    let named = classes.by_key(key)?;
+    let named = code.unit_symbol_class(scope.function, symbol, classes)?;
     if !is_plain_new_class(named) {
         return None;
     }

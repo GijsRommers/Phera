@@ -33,11 +33,9 @@ impl Vm {
                     .map_or(property.declaring.as_str(), |hooks| {
                         hooks.prototype.as_ref()
                     });
-                scope.is_a(prototype)
-                    || self
-                        .classes
-                        .get(prototype)
-                        .is_some_and(|owner| owner.is_a(&scope.name))
+                self.classes
+                    .get_ref(prototype)
+                    .is_some_and(|owner| scope.is_related_to(owner))
             }),
         };
         if allowed {

@@ -42,7 +42,7 @@ impl Vm {
             .filter(|object| {
                 self.classes
                     .for_object(object)
-                    .is_some_and(|called| called.is_a(&class.name))
+                    .is_some_and(|called| called.derives_from_index(class.index))
             })
             .cloned();
             if usage.allows_callback_syntax() && method.contains("::") {

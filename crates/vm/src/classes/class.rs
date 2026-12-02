@@ -26,9 +26,7 @@ pub(crate) struct Class {
     pub(crate) name_value: Value,
     /// Complete lowercase ancestry is built at linking and stays immutable.
     pub(crate) ancestors: HashSet<String>,
-    /// Dense transitive parent and interface `ClassIndex`es built once at
-    /// linking for single-cache-line `derives_from` checks without pointer chasing.
-    pub(crate) ancestor_indices: Box<[super::ClassIndex]>,
+    pub(super) ancestry: ClassAncestry,
     pub(crate) parent: Option<Rc<Class>>,
     pub(crate) interfaces: Vec<Rc<Class>>,
     pub(crate) traits: Vec<String>,
@@ -220,25 +218,10 @@ impl ClassHandle for Class {
 }
 
 impl Class {
-    /// Traverse ancestry iteratively so user inheritance never grows the Rust stack.
+    /// Name-based fallback for class handles that have no request class table.
     pub(crate) fn is_a(&self, name: &str) -> bool {
         if self.name.eq_ignore_ascii_case(name) {
             return true;
-        }
-        // Most hits are a parent class (a visibility check from a subclass):
-        // walk the chain of linked parents, comparing names in place.
-        let mut parents = 0;
-        let mut parent = self.parent.as_deref();
-        while let Some(class) = parent {
-            if class.name.eq_ignore_ascii_case(name) {
-                return true;
-            }
-            parents += 1;
-            parent = class.parent.as_deref();
-        }
-        // Only parents in the ancestry: nothing left to look at.
-        if self.ancestors.len() == parents {
-            return false;
         }
         if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
             // Compare case-insensitively against the lowercase set instead of
@@ -399,28 +382,54 @@ pub(crate) fn ancestor_names(
     names
 }
 
-/// Dense transitive ancestor and interface indices built once at linking.
-pub(crate) fn ancestor_indices(
-    parent: &Option<Rc<Class>>,
-    interfaces: &[Rc<Class>],
-) -> Box<[super::ClassIndex]> {
-    let mut indices: Vec<super::ClassIndex> = Vec::new();
-    for class in parent.iter().chain(interfaces) {
-        if !indices.contains(&class.index) {
-            indices.push(class.index);
-        }
-        for &anc in &class.ancestor_indices {
-            if !indices.contains(&anc) {
-                indices.push(anc);
-            }
-        }
-    }
-    indices.into_boxed_slice()
+/// One inline bitset for nearby transitive parents and interfaces, with a
+/// sorted overflow slice for sparse and reused worker slots. Bit n represents
+/// the slot n before this class's own slot.
+#[derive(Default)]
+pub(super) struct ClassAncestry {
+    nearby: u64,
+    overflow: Box<[super::ClassIndex]>,
 }
 
-impl Class {
-    pub(crate) fn matches_declaration(&self, name: &str) -> bool {
-        self.is_a(name)
+impl ClassAncestry {
+    pub(super) fn linked(
+        index: super::ClassIndex,
+        parent: Option<&Class>,
+        interfaces: &[Rc<Class>],
+    ) -> Self {
+        let mut nearby = 0;
+        let mut overflow = Vec::new();
+        let mut include = |ancestor: super::ClassIndex| {
+            let distance = index.number().wrapping_sub(ancestor.number());
+            if distance < u64::BITS {
+                nearby |= 1 << distance;
+            } else {
+                overflow.push(ancestor);
+            }
+        };
+        for class in parent.into_iter().chain(interfaces.iter().map(Rc::as_ref)) {
+            include(class.index);
+            for &ancestor in &class.ancestry.overflow {
+                include(ancestor);
+            }
+            let mut bits = class.ancestry.nearby;
+            while bits != 0 {
+                let number = class.index.number().wrapping_sub(bits.trailing_zeros());
+                include(super::ClassIndex::from_number(number));
+                bits &= bits - 1;
+            }
+        }
+        overflow.sort_unstable();
+        overflow.dedup();
+        Self {
+            nearby,
+            overflow: overflow.into_boxed_slice(),
+        }
+    }
+
+    #[inline(never)]
+    fn contains_overflow(&self, target: super::ClassIndex) -> bool {
+        self.overflow.binary_search(&target).is_ok()
     }
 }
 
@@ -535,18 +544,22 @@ impl Class {
             .get_or_init(|| super::property_table::StaticPropTable::build(self))
     }
 
-    /// Whether this class is `target`, extends it or implements it, via its
-    /// precomputed flat `ClassIndex` slice (zero pointer chasing, exact at any depth).
-    #[inline(always)]
+    /// Whether this class is `target`, extends it or implements it.
+    #[inline]
     pub(crate) fn derives_from_index(&self, target: super::ClassIndex) -> bool {
-        self.index == target || self.ancestor_indices.contains(&target)
+        let distance = self.index.number().wrapping_sub(target.number());
+        if distance == 0 {
+            true
+        } else if distance < u64::BITS {
+            self.ancestry.nearby & (1 << distance) != 0
+        } else {
+            !self.ancestry.overflow.is_empty() && self.ancestry.contains_overflow(target)
+        }
     }
 
-    /// Whether this class is `target`, extends it or implements it: the same
-    /// ancestry as `Class::ancestors`, its parent and interfaces and theirs.
-    #[inline(always)]
-    pub(crate) fn derives_from(&self, target: &Class) -> Option<bool> {
-        Some(self.derives_from_index(target.index))
+    /// The two directions needed for protected member visibility.
+    pub(crate) fn is_related_to(&self, other: &Self) -> bool {
+        self.derives_from_index(other.index) || other.derives_from_index(self.index)
     }
 }
 

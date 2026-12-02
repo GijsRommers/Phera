@@ -53,7 +53,9 @@ impl Vm {
         if !matches!(entry.handler, NativeMethod::Window(_))
             || packed.visibility() != Visibility::Public
             || packed.is_static()
-            || frame.scope().is_some_and(|scope| class.is_a(&scope.name))
+            || frame
+                .scope()
+                .is_some_and(|scope| class.derives_from_index(scope.index))
         {
             return false;
         }
