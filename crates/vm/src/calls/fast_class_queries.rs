@@ -2,6 +2,7 @@
 //!
 //! ```php
 //! get_class($this);                     // "App\Models\User"
+//! class_uses($model);                   // ["App\Concerns\HasUuids" => ...]
 //! method_exists($model, 'getKey');      // true
 //! $node instanceof Node || is_a($node, Node::class);
 //! ```
@@ -21,12 +22,14 @@ use super::call_state::CallTarget;
 use super::execution_loop::{Machine, Position, Step};
 use super::prepared_call::PreparedCall;
 use crate::class_function::ClassFunction;
+use crate::class_listings::class_relations;
 use crate::class_relation_queries::{RelationQuery, relation_holds};
 use crate::fast::store;
 use crate::intrinsics::Intrinsic;
 
 impl Machine<'_> {
-    /// `Call` of `get_class`, `get_parent_class`, `method_exists`, `is_a` or
+    /// `Call` of `get_class`, `get_parent_class`, `class_parents`,
+    /// `class_implements`, `class_uses`, `method_exists`, `is_a` or
     /// `is_subclass_of` on an object; `None` for the VM to answer.
     #[inline(never)]
     pub(super) fn class_query_in_loop(
@@ -61,6 +64,16 @@ impl Machine<'_> {
                 .parent
                 .as_ref()
                 .map_or(Value::Bool(false), |parent| parent.name_value.clone()),
+            (
+                ClassFunction::ClassParents
+                | ClassFunction::ClassImplements
+                | ClassFunction::ClassUses,
+                [Some(Value::Object(object))] | [Some(Value::Object(object)), Some(Value::Bool(_))],
+            ) => {
+                // `autoload` matters only for a class name.
+                let class = self.classes.for_object(object)?;
+                class_relations(function, &class)
+            }
             (ClassFunction::MethodExists, [Some(Value::Object(object)), Some(name)]) => {
                 // Only a valid UTF-8 name, as in `Vm::member_answer`.
                 let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;

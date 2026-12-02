@@ -28,7 +28,6 @@ impl Vm {
         work: &mut usize,
     ) -> Result<Option<BatchExit>, NativeError> {
         let constant_epoch = self.constants.epoch();
-        let web_dev = self.web_diagnostics_dev();
         let mut machine = Machine {
             code: &self.code,
             classes: &mut self.classes,
@@ -53,8 +52,9 @@ impl Vm {
             prop_sites: None,
             method_sites: None,
             state: &mut self.state,
-            ini: crate::ini::IniView::new(&self.registry, &self.ini_overrides, web_dev),
-            argument_origin: self.argument_origin,
+            ini_overrides: &self.ini_overrides,
+            // The debugger's step leaves native calls to the VM.
+            lean: false,
         };
         let progress = machine.debug_step(instruction)?;
         *work = machine.work;
@@ -73,7 +73,7 @@ impl Vm {
                 else {
                     return Err(internal_error!("lean replay"));
                 };
-                self.replay_lean(replay)
+                self.replay_lean(*replay)
             }
             Progress::Yield => {
                 self.check_execution_time()?;

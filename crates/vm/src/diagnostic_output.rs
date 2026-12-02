@@ -22,6 +22,13 @@ pub(crate) struct WebDiagnostics {
     request_line: RequestLine,
 }
 
+impl crate::output::Output {
+    /// `Some(dev)` while a web request is served, for [`web_default`].
+    pub(crate) fn web_diagnostics_dev(&self) -> Option<bool> {
+        self.web_diagnostics.as_ref().map(|web| web.dev)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Display {
     Off,
@@ -58,10 +65,7 @@ impl Vm {
 
     /// `Some(dev)` while a web request is served, for [`web_default`].
     pub(super) fn web_diagnostics_dev(&self) -> Option<bool> {
-        self.output_writer
-            .web_diagnostics
-            .as_ref()
-            .map(|web| web.dev)
+        self.output_writer.web_diagnostics_dev()
     }
 
     pub(super) fn ini_enabled(&self, name: &[u8]) -> bool {

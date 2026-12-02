@@ -862,13 +862,6 @@ impl Machine<'_> {
             PreparedCallee::Php(function) => function,
             PreparedCallee::Constructed => return self.finish_construction(position, destination),
             PreparedCallee::General => {
-                if !call
-                    .flags
-                    .contains(crate::calls::prepared_call::CallFlags::DIRECT_NATIVE)
-                    && let Some(step) = self.class_query_in_loop(position, destination, call)
-                {
-                    return step;
-                }
                 return self.finish_direct_method(position, destination, call);
             }
             // A pure built-in answers in the loop (`call_prepared_native`;

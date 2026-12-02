@@ -413,12 +413,16 @@ pub(crate) fn prepare_general(
     let base = registers.len();
     registers.grow_to(base + size);
     let mut call = PreparedCall::new(PreparedCallee::General, base);
-    if matches!(
-        callee.target,
-        crate::calls::call_state::CallTarget::Magic(_)
-    ) {
-        call.flags
-            .insert(crate::calls::prepared_call::CallFlags::MAGIC);
+    match callee.target {
+        crate::calls::call_state::CallTarget::Magic(_) => {
+            call.flags
+                .insert(crate::calls::prepared_call::CallFlags::MAGIC);
+        }
+        crate::calls::call_state::CallTarget::Intrinsic(crate::intrinsics::Intrinsic::Class(_)) => {
+            call.flags
+                .insert(crate::calls::prepared_call::CallFlags::CLASS_QUERY);
+        }
+        _ => {}
     }
     let details = CallDetails {
         callee: Some(callee),

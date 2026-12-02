@@ -191,7 +191,7 @@ impl Vm {
                     ));
                     return Ok(Value::Bool(false));
                 };
-                self.class_relations(function, &class)
+                Ok(crate::class_listings::class_relations(function, &class))
             }
             Operation::MethodExists | Operation::PropertyExists => {
                 check_object_or_class(function, &value)?;

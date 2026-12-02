@@ -207,6 +207,7 @@ pub(crate) fn builtin_value(operation: BuiltinUnary, value: &Value) -> Option<Va
         ))),
         (B::GetType, value) => Some(Value::from(value.gettype_name())),
         (B::ObjectId, Value::Object(object)) => Some(Value::Int(object.id.into())),
+        (B::GetClass, Value::Object(object)) => Some(Value::from(object.class.name())),
         // A string with no capital letter is its own lower case, as in PHP.
         (B::StrToLower, Value::String(string)) => Some(Value::String(
             if string.as_bytes().iter().any(u8::is_ascii_uppercase) {

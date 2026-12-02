@@ -174,11 +174,10 @@ pub(super) struct Machine<'a> {
     /// The request's extension state, for a lean native call
     /// (`calls::lean_natives`).
     pub(super) state: &'a mut phera_extension_api::RequestState,
-    /// The request's INI settings, for a lean native call.
-    pub(super) ini: crate::ini::IniView<'a>,
-    /// Whose arguments the calls here pass: PHP's, unless the VM runs the
-    /// loop for a callback or an attribute (see `Vm::strict_types`).
-    pub(super) argument_origin: crate::calls::callback_binding::ArgumentOrigin,
+    /// The request's INI overrides, for a lean native call.
+    pub(super) ini_overrides: &'a crate::ini::IniOverrides,
+    /// Whether lean native calls run here (see [`Machine::runs_lean`]).
+    pub(super) lean: bool,
 }
 
 /// A function's method call sites, their arguments and their records.
@@ -259,7 +258,9 @@ impl Vm {
         work: &mut usize,
     ) -> Result<BatchExit, NativeError> {
         let count_instructions = self.count_instructions;
-        let web_dev = self.web_diagnostics_dev();
+        // The calls here pass PHP's own arguments, unless the VM runs the
+        // loop for a callback or an attribute (see `Vm::strict_types`).
+        let lean = self.argument_origin == crate::calls::callback_binding::ArgumentOrigin::Php;
         loop {
             let constant_epoch = self.constants.epoch();
             let mut machine = Machine {
@@ -289,8 +290,8 @@ impl Vm {
                 prop_sites: None,
                 method_sites: None,
                 state: &mut self.state,
-                ini: crate::ini::IniView::new(&self.registry, &self.ini_overrides, web_dev),
-                argument_origin: self.argument_origin,
+                ini_overrides: &self.ini_overrides,
+                lean,
             };
             // While no live object has a destructor due, no release can
             // make one due, and the loop is the plain one (see
@@ -331,23 +332,10 @@ impl Vm {
                         }
                         Some(HandedBack::Native(value)) => return Ok(BatchExit::Returned(value)),
                         Some(HandedBack::Lean(replay)) => {
-                            *work += 1;
-                            if let Some(exit) = self.replay_lean(replay)? {
-                                return Ok(exit);
+                            match self.after_lean::<TRACK_GENERATORS>(*replay, work)? {
+                                Some(exit) => return Ok(exit),
+                                None => continue,
                             }
-                            if self.destructors_due() {
-                                return Ok(BatchExit::Destructors);
-                            }
-                            if self.pending_callbacks
-                                || (TRACK_GENERATORS && self.generator_releases_pending())
-                            {
-                                return Ok(BatchExit::Handlers);
-                            }
-                            if *work >= YIELD_AFTER_STEPS {
-                                *work = 0;
-                                return Ok(BatchExit::Yield);
-                            }
-                            continue;
                         }
                         None => return Ok(BatchExit::Yield),
                     }

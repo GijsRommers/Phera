@@ -25,8 +25,8 @@ use phera_bytecode::Reg;
 use phera_extension_api::{LeanFn, NativeEnv, NativeError, NativeResult, RequestState};
 use phera_value::{Diagnostics, PhpString, Value};
 
-use super::callback_binding::{ArgumentBinding, ArgumentOrigin};
-use super::execution_loop::{BatchExit, HandedBack, Machine, Position, Step};
+use super::callback_binding::ArgumentBinding;
+use super::execution_loop::{BatchExit, HandedBack, Machine, Position, Step, YIELD_AFTER_STEPS};
 use crate::Vm;
 use crate::fast::store;
 use crate::ini::IniView;
@@ -162,7 +162,10 @@ impl Machine<'_> {
         destination: Reg,
     ) -> Step {
         let strict_types = self.code.function(position.frame.function).strict_types;
-        let mut env = LoopEnv::new(self.state, self.ini, strict_types);
+        // `runs_lean` holds only where the loop writes output (`echo`).
+        let web_dev = self.echo.and_then(|echo| echo.output.web_diagnostics_dev());
+        let ini = IniView::new(self.registry, self.ini_overrides, web_dev);
+        let mut env = LoopEnv::new(self.state, ini, strict_types);
         let result = body(&mut env, &arguments[..count]);
         if env.is_quiet()
             && let Ok(value) = result
@@ -189,14 +192,47 @@ impl Machine<'_> {
     }
 
     /// Whether a lean function may run here: the loop runs PHP's own calls,
-    /// whose `strict_types` is the calling file's.
+    /// whose `strict_types` is the calling file's, and is not the
+    /// debugger's single step. Decided once per batch, in
+    /// `Vm::run_batch_loop`: a `Machine` is built for every generator step,
+    /// so it carries no more than this flag and two references for the
+    /// lean calls.
     #[inline(always)]
     pub(super) fn runs_lean(&self) -> bool {
-        self.argument_origin == ArgumentOrigin::Php
+        self.lean
     }
 }
 
 impl Vm {
+    /// The batch loop's step after a lean call that raised something:
+    /// publish it (see [`Vm::replay_lean`]), then leave the batch for what
+    /// that made due, or `None` to build the loop again. Out of line, so
+    /// that `Vm::run_batch_loop`, entered for every generator step, stays
+    /// the size it was.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn after_lean<const TRACK_GENERATORS: bool>(
+        &mut self,
+        replay: LeanReplay,
+        work: &mut usize,
+    ) -> Result<Option<BatchExit>, NativeError> {
+        *work += 1;
+        if let Some(exit) = self.replay_lean(replay)? {
+            return Ok(Some(exit));
+        }
+        if self.destructors_due() {
+            return Ok(Some(BatchExit::Destructors));
+        }
+        if self.pending_callbacks || (TRACK_GENERATORS && self.generator_releases_pending()) {
+            return Ok(Some(BatchExit::Handlers));
+        }
+        if *work >= YIELD_AFTER_STEPS {
+            *work = 0;
+            return Ok(Some(BatchExit::Yield));
+        }
+        Ok(None)
+    }
+
     /// Publish what a lean call the loop ran raised, and store its result
     /// or finish its error, as `Vm::invoke_sync_function` does when the VM
     /// runs the function itself.
@@ -204,7 +240,7 @@ impl Vm {
     #[inline(never)]
     pub(crate) fn replay_lean(
         &mut self,
-        replay: Box<LeanReplay>,
+        replay: LeanReplay,
     ) -> Result<Option<BatchExit>, NativeError> {
         let LeanReplay {
             name,
@@ -214,7 +250,7 @@ impl Vm {
             raised,
             failed,
             destination,
-        } = *replay;
+        } = replay;
         self.invoke_sync_with(
             name,
             &arguments[..count],
