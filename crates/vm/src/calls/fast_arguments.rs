@@ -77,7 +77,7 @@ impl Machine<'_> {
     /// or to a by-reference parameter of a lean native call, from a
     /// function's own local: the local becomes a reference if it is not
     /// one, and the parameter shares it. Top-level code (whose variables
-    /// may be globals), frames with `foreach` state and typed PHP
+    /// may be globals), frames with variables made by name and typed PHP
     /// parameters take the general path.
     #[inline(always)]
     pub(super) fn send_reference(&mut self, position: Position, local: Reg) -> Step {
@@ -99,7 +99,7 @@ impl Machine<'_> {
         let frame = position.frame;
         if !takes_reference
             || call.flags != Default::default()
-            || frame.has_extras()
+            || (frame.has_extras() && !self.variables_are_registers())
             || self.code.local(frame.function).is_none()
         {
             return Step::Slow;
@@ -120,6 +120,16 @@ impl Machine<'_> {
             call.mark_sent(index, true);
         }
         Step::Done(position.ip)
+    }
+
+    /// For a running frame with a side table (one inside `foreach`, say):
+    /// whether its variables are all registers, so that a local may become
+    /// a reference here. Out of line and cold, as its callers are inlined
+    /// into the loop.
+    #[cold]
+    #[inline(never)]
+    fn variables_are_registers(&self) -> bool {
+        self.stack.current_extras().variables_are_registers()
     }
 
     /// Whether parameter `index` of a lean native call takes a reference
@@ -152,7 +162,9 @@ impl Machine<'_> {
     ) -> Step {
         let frame = position.frame;
         let function = self.code.function(frame.function);
-        if frame.has_extras() || function.dynamic_scope || self.code.local(frame.function).is_none()
+        if (frame.has_extras() && !self.variables_are_registers())
+            || function.dynamic_scope
+            || self.code.local(frame.function).is_none()
         {
             return Step::Slow;
         }

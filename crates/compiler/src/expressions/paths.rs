@@ -126,15 +126,69 @@ impl Compiler<'_> {
         if place.path.iter().any(|step| matches!(step, Step::Append)) {
             return Err(self.error("Cannot use [] for reading", line));
         }
+        self.emit_property_reads(place, FetchMode::Read, line)
+    }
+
+    /// Reads `place` with one read per property of a property chain, as
+    /// PHP fetches them: `$m->author->name` reads `$m->author` into a
+    /// temporary and then `->name` of that. A `__get` that answers
+    /// `author` is then entered like that of any one-property read (see
+    /// the VM's `fast_magic`), and the next read starts from its result.
+    ///
+    /// Each read before the last is an ordinary read for an ordinary read,
+    /// and a quiet one for `isset()`, `empty()` and `??` (PHP's
+    /// `FETCH_OBJ_IS`, which asks `__isset` before `__get`). Every key of
+    /// the path was evaluated before (PHP delays the fetches the same way).
+    /// The temporaries are cleared right after the read that used them, as
+    /// PHP frees them, so that an object only they held is destroyed before
+    /// the result is used. Steps other than two named properties in a row
+    /// stay in one path (`$this->items[$key]`, `$rows[$i]->name`).
+    pub(super) fn emit_property_reads(
+        &mut self,
+        mut place: Place,
+        mode: FetchMode,
+        line: usize,
+    ) -> Result<Reg, CompileError> {
+        let mut temporaries = Vec::new();
+        while let Some(split) = place
+            .path
+            .windows(2)
+            .position(|pair| matches!(pair, [Step::Property(_), Step::Property(_)]))
+        {
+            let rest = place.path.split_off(split + 1);
+            let destination = self.allocate_register()?;
+            let mode = match mode {
+                FetchMode::Read => FetchMode::Read,
+                _ => FetchMode::Quiet,
+            };
+            self.emit(
+                Instruction::Read {
+                    destination,
+                    place,
+                    mode,
+                },
+                line,
+            );
+            temporaries.push(destination);
+            place = Place {
+                base: destination,
+                scope: PlaceScope::Local,
+                path: rest,
+            };
+        }
         let destination = self.allocate_register()?;
         self.emit(
             Instruction::Read {
                 destination,
                 place,
-                mode: FetchMode::Read,
+                mode,
             },
             line,
         );
+        for register in temporaries {
+            self.emit(Instruction::Clear { register }, line);
+            self.released.insert(register.0);
+        }
         Ok(destination)
     }
 

@@ -120,6 +120,16 @@ impl FrameExtras {
             && self.isset == IssetEntry::None
     }
 
+    /// Whether the frame's variables are its registers alone: none was
+    /// made by name (`$$name`, `extract()`). Then a local can become a
+    /// reference in its register, as a by-reference send makes it, whatever
+    /// else the side table holds (`foreach` loops keep their own handle on
+    /// the array they walk, and a by-reference loop's variable is a
+    /// reference already).
+    pub(crate) fn variables_are_registers(&self) -> bool {
+        self.dynamic_count.is_none() && self.dynamic.is_empty()
+    }
+
     /// Whether the interpreter loop entered this frame for a magic method
     /// (`__get` or `__isset` with its guard, or `__clone`).
     #[inline]

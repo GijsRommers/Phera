@@ -2,10 +2,11 @@
 
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
-    Registry, Value, args, value::to_php_string,
+    Registry, Value, args,
+    value::{StringBuilder, to_php_string},
 };
 
-use super::{buffer, reserve};
+use super::{buffer, check_size, reserve};
 use crate::arguments::stringify;
 
 pub(super) fn register_sync_selectors(registry: &mut Registry) {
@@ -102,19 +103,20 @@ fn join_sync(context: &mut dyn Context, arguments: &[Value], function: &str) -> 
     }
     // Strings, integers, booleans and null have a length that is known
     // before any is written: the result is made at its size, once.
+    // A short result is written straight into its string's inline buffer.
     if let Some(length) = joined_length(separator, array) {
-        let mut result = buffer(length)?;
+        check_size(length)?;
+        let mut result = StringBuilder::for_length(length)
+            .ok_or_else(|| NativeError::error("Could not allocate string"))?;
         for (index, value) in array.values().enumerate() {
             if index > 0 {
-                result.extend_from_slice(separator);
+                result.push(separator);
             }
             match value {
-                Value::InternedStr(string) => result.extend_from_slice(string.as_bytes()),
-                Value::String(string) => result.extend_from_slice(string.as_bytes()),
-                Value::Int(number) => {
-                    phera_extension_api::value::push_integer(&mut result, *number)
-                }
-                Value::Bool(true) => result.push(b'1'),
+                Value::InternedStr(string) => result.push(string.as_bytes()),
+                Value::String(string) => result.push(string.as_bytes()),
+                Value::Int(number) => result.push_integer(*number),
+                Value::Bool(true) => result.push(b"1"),
                 _ => {}
             }
         }

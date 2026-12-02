@@ -1,0 +1,546 @@
+magic-declared n=1 r="Ann" out=
+Model::__get(author)
+
+magic-declared n=3 r="Ann" out=
+Model::__get(author)
+Model::__get(author)
+Model::__get(author)
+
+magic-declared n=300 r="Ann" out=d4e54eacd73e2ba30871fc218b385294 6300
+magic-magic n=1 r="ann@example.com" out=
+Model::__get(author)
+Author::__get(email)
+
+magic-magic n=3 r="ann@example.com" out=
+Model::__get(author)
+Author::__get(email)
+Model::__get(author)
+Author::__get(email)
+Model::__get(author)
+Author::__get(email)
+
+magic-magic n=300 r="ann@example.com" out=ca6443d436bad6b55d13b7a272fd620d 12600
+three-steps n=1 r="ann@example.com" out=
+Model::__get(self)
+Model::__get(author)
+Author::__get(email)
+
+three-steps n=3 r="ann@example.com" out=
+Model::__get(self)
+Model::__get(author)
+Author::__get(email)
+Model::__get(self)
+Model::__get(author)
+Author::__get(email)
+Model::__get(self)
+Model::__get(author)
+Author::__get(email)
+
+three-steps n=300 r="ann@example.com" out=672b30f4c26e34294eb7f9a87fc71080 18300
+four-steps n=1 r="Ann" out=
+Model::__get(self)
+Model::__get(self)
+Model::__get(author)
+
+four-steps n=3 r="Ann" out=
+Model::__get(self)
+Model::__get(self)
+Model::__get(author)
+Model::__get(self)
+Model::__get(self)
+Model::__get(author)
+Model::__get(self)
+Model::__get(self)
+Model::__get(author)
+
+four-steps n=300 r="Ann" out=ebbb14f2bfc305ba6925258236bfa1c7 17700
+declared-magic n=1 r="ann@example.com" out=
+Author::__get(email)
+
+declared-magic n=3 r="ann@example.com" out=
+Author::__get(email)
+Author::__get(email)
+Author::__get(email)
+
+declared-magic n=300 r="ann@example.com" out=8eec429a2be463b72f114e74576a8c21 6300
+declared-declared n=1 r="plain" out=
+
+declared-declared n=3 r="plain" out=
+
+declared-declared n=300 r="plain" out=d41d8cd98f00b204e9800998ecf8427e 0
+private-in-scope n=1 r="Ann" out=
+
+private-in-scope n=3 r="Ann" out=
+
+private-in-scope n=300 r="Ann" out=d41d8cd98f00b204e9800998ecf8427e 0
+private-out-of-scope n=1 r=null out=
+Model::__get(secret)
+
+Warning: Attempt to read property "name" on null in %DIR%/chains.php on line 104
+
+private-out-of-scope n=3 r=null out=
+Model::__get(secret)
+
+Warning: Attempt to read property "name" on null in %DIR%/chains.php on line 104
+
+private-out-of-scope n=300 r=null out=c5ae9f252fcbe5d4c3567728cd6be920 103
+magic-null n=1 r=null out=
+Model::__get(null)
+
+Warning: Attempt to read property "name" on null in %DIR%/chains.php on line 105
+
+magic-null n=3 r=null out=
+Model::__get(null)
+
+Warning: Attempt to read property "name" on null in %DIR%/chains.php on line 105
+
+magic-null n=300 r=null out=7856bef681efcdf7fae8b778dec2bfda 101
+magic-scalar n=1 r=null out=
+Model::__get(scalar)
+
+Warning: Attempt to read property "name" on int in %DIR%/chains.php on line 106
+
+magic-scalar n=3 r=null out=
+Model::__get(scalar)
+
+Warning: Attempt to read property "name" on int in %DIR%/chains.php on line 106
+
+magic-scalar n=300 r=null out=929edfe930b4152eed55f53dfc3428a9 102
+magic-string n=1 r=null out=
+Model::__get(text)
+
+Warning: Attempt to read property "name" on string in %DIR%/chains.php on line 107
+
+magic-string n=3 r=null out=
+Model::__get(text)
+
+Warning: Attempt to read property "name" on string in %DIR%/chains.php on line 107
+
+magic-string n=300 r=null out=0bb3252141b0f38e324aa2e0e95b39cb 103
+declared-null n=1 r=null out=
+
+Warning: Attempt to read property "name" on null in %DIR%/chains.php on line 108
+
+declared-null n=3 r=null out=
+
+Warning: Attempt to read property "name" on null in %DIR%/chains.php on line 108
+
+declared-null n=300 r=null out=f8ee1de911382dd65c9c095858bfb8e8 82
+declared-scalar n=1 r=null out=
+
+Warning: Attempt to read property "name" on int in %DIR%/chains.php on line 109
+
+declared-scalar n=3 r=null out=
+
+Warning: Attempt to read property "name" on int in %DIR%/chains.php on line 109
+
+declared-scalar n=300 r=null out=3001bcec84bcdc91334ec8e6616ebb60 81
+undefined-middle n=1 r=null out=
+
+Warning: Undefined property: Plain::$undefined in %DIR%/chains.php on line 110
+
+Warning: Attempt to read property "c" on null in %DIR%/chains.php on line 110
+
+undefined-middle n=3 r=null out=
+
+Warning: Undefined property: Plain::$undefined in %DIR%/chains.php on line 110
+
+Warning: Attempt to read property "c" on null in %DIR%/chains.php on line 110
+
+undefined-middle n=300 r=null out=a3a1997e28b7bdf8d7dff0cf5ab92ff0 159
+magic-then-index n=1 r="Ann" out=
+Model::__get(list)
+
+magic-then-index n=3 r="Ann" out=
+Model::__get(list)
+
+magic-then-index n=300 r="Ann" out=a1808a617894ed9cdecbf7662b18be48 19
+magic-index-magic n=1 r="ann@example.com" out=
+Model::__get(list)
+Author::__get(email)
+
+magic-index-magic n=3 r="ann@example.com" out=
+Model::__get(list)
+Author::__get(email)
+
+magic-index-magic n=300 r="ann@example.com" out=2ef39107bb1f5e524aa2840f16d27169 40
+author-then-method n=1 r="ANN" out=
+Model::__get(author)
+
+author-then-method n=3 r="ANN" out=
+Model::__get(author)
+
+author-then-method n=300 r="ANN" out=3e9542644f3935d766e4375511ae79f8 21
+in-expression n=1 r="Ann\/ann@example.com" out=
+Model::__get(author)
+Model::__get(author)
+Author::__get(email)
+
+in-expression n=3 r="Ann\/ann@example.com" out=
+Model::__get(author)
+Model::__get(author)
+Author::__get(email)
+
+in-expression n=300 r="Ann\/ann@example.com" out=c8b2fe1dbfbc92d512edce768b4d6a8e 63
+echo n=1 r=null out=
+Model::__get(author)
+Ann
+
+echo n=3 r=null out=
+Model::__get(author)
+Ann
+
+echo n=300 r=null out=fec275fe3a85b75fff08402ccf073306 25
+exception-middle n=1 r="RuntimeException:boom boom@72" out=
+Model::__get(boom)
+
+exception-middle n=3 r="RuntimeException:boom boom@72" out=
+Model::__get(boom)
+
+exception-middle n=300 r="RuntimeException:boom boom@72" out=439be639aeea0fbb772451fab8e6fc55 19
+exception-caught n=1 r=["boom boom","Ann"] out=
+Model::__get(boom)
+Model::__get(author)
+
+exception-caught n=3 r=["boom boom","Ann"] out=
+Model::__get(boom)
+Model::__get(boom)
+Model::__get(boom)
+Model::__get(author)
+
+exception-caught n=300 r=["boom boom","Ann"] out=01571688fc881ac2840cca576716e0c6 5721
+recursion-guard n=1 r=null out=
+Model::__get(again)
+
+Warning: Undefined property: Model::$again in %DIR%/chains.php on line 73
+
+Warning: Attempt to read property "name" on null in %DIR%/chains.php on line 124
+
+recursion-guard n=3 r=null out=
+Model::__get(again)
+
+Warning: Undefined property: Model::$again in %DIR%/chains.php on line 73
+
+Warning: Attempt to read property "name" on null in %DIR%/chains.php on line 124
+
+recursion-guard n=300 r=null out=f7f2042f2e7000f3e6d019c173931724 177
+recursion-other-name n=1 r="Ann" out=
+Model::__get(other)
+Model::__get(author)
+
+recursion-other-name n=3 r="Ann" out=
+Model::__get(other)
+Model::__get(author)
+
+recursion-other-name n=300 r="Ann" out=9d1191188e1082b74f8ca29253a45aa3 41
+temp-destructor-echo n=1 r=null out=
+before
+Model::__get(temp)
+destruct temp
+temp
+after
+
+temp-destructor-echo n=3 r=null out=
+before
+Model::__get(temp)
+destruct temp
+temp
+after
+
+temp-destructor-echo n=300 r=null out=45a675588d5e6048988fce43aec586ab 51
+temp-destructor-assign n=1 r="temp" out=
+before
+Model::__get(temp)
+destruct temp
+after temp
+
+temp-destructor-assign n=3 r="temp" out=
+before
+Model::__get(temp)
+destruct temp
+after temp
+
+temp-destructor-assign n=300 r="temp" out=af099e08482dcd4bf5fcf97aca86bb30 51
+temp-destructor-return n=1 r="temp" out=
+Model::__get(temp)
+destruct temp
+
+temp-destructor-return n=3 r="temp" out=
+Model::__get(temp)
+destruct temp
+
+temp-destructor-return n=300 r="temp" out=0edbcbc2fc4ec7f6fe517669ef0eea1d 33
+isset n=1 r=[true,true,false,false,false,true,false] out=
+Model::__isset(author)
+Model::__get(author)
+Model::__isset(author)
+Model::__get(author)
+Author::__isset(email)
+Model::__isset(author)
+Model::__get(author)
+Author::__isset(nope)
+Model::__isset(missing)
+Model::__isset(null)
+
+isset n=3 r=[true,true,false,false,false,true,false] out=
+Model::__isset(author)
+Model::__get(author)
+Model::__isset(author)
+Model::__get(author)
+Author::__isset(email)
+Model::__isset(author)
+Model::__get(author)
+Author::__isset(nope)
+Model::__isset(missing)
+Model::__isset(null)
+
+isset n=300 r=[true,true,false,false,false,true,false] out=92740f844ef2b4f793a1cdd4f8a57f60 222
+empty n=1 r=[false,false,true,true,true] out=
+Model::__isset(author)
+Model::__get(author)
+Model::__isset(author)
+Model::__get(author)
+Author::__isset(email)
+Author::__get(email)
+Model::__isset(author)
+Model::__get(author)
+Author::__isset(nothing)
+Model::__isset(missing)
+Model::__isset(null)
+
+empty n=3 r=[false,false,true,true,true] out=
+Model::__isset(author)
+Model::__get(author)
+Model::__isset(author)
+Model::__get(author)
+Author::__isset(email)
+Author::__get(email)
+Model::__isset(author)
+Model::__get(author)
+Author::__isset(nothing)
+Model::__isset(missing)
+Model::__isset(null)
+
+empty n=300 r=[false,false,true,true,true] out=759d0910a89e7f2f3e81a78ccb26a579 246
+coalesce n=1 r=["Ann","d","d","d","d"] out=
+Model::__isset(author)
+Model::__get(author)
+Model::__isset(author)
+Model::__get(author)
+Author::__isset(nope)
+Model::__isset(missing)
+Model::__isset(null)
+
+coalesce n=3 r=["Ann","d","d","d","d"] out=
+Model::__isset(author)
+Model::__get(author)
+Model::__isset(author)
+Model::__get(author)
+Author::__isset(nope)
+Model::__isset(missing)
+Model::__isset(null)
+
+coalesce n=300 r=["Ann","d","d","d","d"] out=cd6de78e836d4d9b083ce35c869ada93 155
+nullsafe n=1 r=["Ann","ann@example.com",null,null,"Ann",null] out=
+Model::__get(author)
+Model::__get(author)
+Author::__get(email)
+Model::__get(null)
+Model::__get(self)
+Model::__get(author)
+Model::__get(null)
+
+nullsafe n=3 r=["Ann","ann@example.com",null,null,"Ann",null] out=
+Model::__get(author)
+Model::__get(author)
+Author::__get(email)
+Model::__get(null)
+Model::__get(self)
+Model::__get(author)
+Model::__get(null)
+
+nullsafe n=300 r=["Ann","ann@example.com",null,null,"Ann",null] out=cc22fd01dc5f8197c8328f95da4a2671 141
+nullsafe-warning n=1 r=null out=
+Model::__get(null)
+
+Warning: Attempt to read property "name" on null in %DIR%/chains.php on line 146
+
+nullsafe-warning n=3 r=null out=
+Model::__get(null)
+
+Warning: Attempt to read property "name" on null in %DIR%/chains.php on line 146
+
+nullsafe-warning n=300 r=null out=2f86b32af8a291a0aa11cd2aaefa6af0 101
+write-through n=1 r=["Bob!","Ann"] out=
+Model::__get(author)
+Model::__get(author)
+
+write-through n=3 r=["Bob!","Ann"] out=
+Model::__get(author)
+Model::__get(author)
+
+write-through n=300 r=["Bob!","Ann"] out=2dfe1a1889277384aa5d2eca09b7c5ca 42
+unset-through n=1 r=false out=
+Author::__isset(name)
+
+unset-through n=3 r=false out=
+Author::__isset(name)
+
+unset-through n=300 r=false out=b5262b827c1946e61269eea1ce1004dc 22
+reference-through n=1 r="ref" out=
+
+reference-through n=3 r="ref" out=
+
+reference-through n=300 r="ref" out=d41d8cd98f00b204e9800998ecf8427e 0
+reference-through-magic n=1 r="ref" out=
+Model::__get(author)
+
+reference-through-magic n=3 r="ref" out=
+Model::__get(author)
+
+reference-through-magic n=300 r="ref" out=3e9542644f3935d766e4375511ae79f8 21
+multiline n=1 r="Ann" out=
+Model::__get(author)
+
+multiline n=3 r="Ann" out=
+Model::__get(author)
+
+multiline n=300 r="Ann" out=3e9542644f3935d766e4375511ae79f8 21
+this-chain n=1 r="Ann" out=
+Model::__get(author)
+
+this-chain n=3 r="Ann" out=
+Model::__get(author)
+Model::__get(author)
+Model::__get(author)
+
+this-chain n=300 r="Ann" out=d4e54eacd73e2ba30871fc218b385294 6300
+class-change n=1 r=["Ann","plain","Ann","plain"] out=
+Model::__isset(b)
+Model::__get(b)
+Model::__get(author)
+Model::__isset(b)
+Model::__get(b)
+Model::__get(author)
+
+class-change n=3 r=["Ann","plain","Ann","plain"] out=
+Model::__isset(b)
+Model::__get(b)
+Model::__get(author)
+Model::__isset(b)
+Model::__get(b)
+Model::__get(author)
+
+class-change n=300 r=["Ann","plain","Ann","plain"] out=4387e909585a7d3ad6810579aafc9817 110
+undefined-base n=1 r=null out=
+
+Warning: Undefined variable $undefined in %DIR%/chains.php on line 182
+
+Warning: Attempt to read property "a" on null in %DIR%/chains.php on line 182
+
+Warning: Attempt to read property "b" on null in %DIR%/chains.php on line 182
+
+undefined-base n=3 r=null out=
+
+Warning: Undefined variable $undefined in %DIR%/chains.php on line 182
+
+Warning: Attempt to read property "a" on null in %DIR%/chains.php on line 182
+
+Warning: Attempt to read property "b" on null in %DIR%/chains.php on line 182
+
+undefined-base n=300 r=null out=11a4fdff2cf04b95c893e253884ed9be 230
+undefined-base-quiet n=1 r=[false,"d",true] out=
+
+undefined-base-quiet n=3 r=[false,"d",true] out=
+
+undefined-base-quiet n=300 r=[false,"d",true] out=d41d8cd98f00b204e9800998ecf8427e 0
+static-base n=1 r=["Ann","ann@example.com",true,"d"] out=
+Model::__get(author)
+Author::__get(email)
+Model::__isset(author)
+Model::__get(author)
+
+static-base n=3 r=["Ann","ann@example.com",true,"d"] out=
+Model::__get(author)
+Author::__get(email)
+Model::__isset(author)
+Model::__get(author)
+
+static-base n=300 r=["Ann","ann@example.com",true,"d"] out=ba6c8b28463cc27f143c9404f7a1628b 86
+new-base n=1 r="ann@example.com" out=
+Model::__get(author)
+Author::__get(email)
+
+new-base n=3 r="ann@example.com" out=
+Model::__get(author)
+Author::__get(email)
+
+new-base n=300 r="ann@example.com" out=b7e4d3e88d50e81c836eb2f1dbe72c33 42
+new-base-destructor n=1 r="temp" out=
+start
+Model::__get(temp)
+destruct temp
+end
+
+new-base-destructor n=3 r="temp" out=
+start
+Model::__get(temp)
+destruct temp
+end
+
+new-base-destructor n=300 r="temp" out=0004917fbfccda8dbb27212aa0e44aac 43
+dynamic-names n=1 r=["Ann","ann@example.com","Ann"] out=
+Model::__get(author)
+Model::__get(author)
+Author::__get(email)
+Model::__get(self)
+Model::__get(author)
+
+dynamic-names n=3 r=["Ann","ann@example.com","Ann"] out=
+Model::__get(author)
+Model::__get(author)
+Author::__get(email)
+Model::__get(self)
+Model::__get(author)
+
+dynamic-names n=300 r=["Ann","ann@example.com","Ann"] out=8768e8d979c42e24c1aac208a311289f 103
+array-middle n=1 r=[false,"d",true] out=
+
+array-middle n=3 r=[false,"d",true] out=
+
+array-middle n=300 r=[false,"d",true] out=d41d8cd98f00b204e9800998ecf8427e 0
+isset-destructor n=1 r=true out=
+before
+Model::__isset(temp)
+Model::__get(temp)
+destruct temp
+after
+
+isset-destructor n=3 r=true out=
+before
+Model::__isset(temp)
+Model::__get(temp)
+destruct temp
+after
+
+isset-destructor n=300 r=true out=152b4fb0b4c62ed70f6f0d991a9ea857 67
+coalesce-destructor n=1 r="temp" out=
+before
+Model::__isset(temp)
+Model::__get(temp)
+destruct temp
+after
+
+coalesce-destructor n=3 r="temp" out=
+before
+Model::__isset(temp)
+Model::__get(temp)
+destruct temp
+after
+
+coalesce-destructor n=300 r="temp" out=152b4fb0b4c62ed70f6f0d991a9ea857 67
+index-key-order n=1 r=["x","y",true,3] out=
+
+index-key-order n=3 r=["x","y",true,3] out=
+
+index-key-order n=300 r=["x","y",true,3] out=d41d8cd98f00b204e9800998ecf8427e 0

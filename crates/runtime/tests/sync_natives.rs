@@ -7,7 +7,10 @@
 //! `preg_replace`), literal patterns that PCRE finds by address, direct
 //! calls that make a by-reference variable's reference first, arguments the
 //! loop sends to intrinsics, variadic built-ins and by-reference
-//! parameters, and the built-ins the loop answers itself.
+//! parameters, and the built-ins the loop answers itself; `implode()`
+//! results of every length (inline and not), and `array_key_exists()` on a
+//! property as Eloquent writes it, and by-reference sends from a frame
+//! inside `foreach`.
 //!
 //! `sync_natives/tNN-*.php.out` is what `php -n` prints. When a PHP 8.5
 //! binary is found (`PHERA_PHP`, Homebrew's or `php` on the `PATH`), the
@@ -103,4 +106,19 @@ fn pure_built_ins_in_the_loop() {
 #[test]
 fn pure_built_ins_under_strict_types() {
     check("t08-strict-types");
+}
+
+#[test]
+fn implode_results_of_every_length() {
+    check("t09-implode-results");
+}
+
+#[test]
+fn array_key_exists_on_properties() {
+    check("t10-array-key-exists-properties");
+}
+
+#[test]
+fn by_reference_sends_inside_foreach() {
+    check("t11-by-reference-in-foreach");
 }

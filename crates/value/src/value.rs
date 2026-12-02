@@ -271,6 +271,17 @@ impl From<Vec<u8>> for Value {
         Value::from_vec(b)
     }
 }
+impl From<crate::StringBuilder> for Value {
+    /// The built string; an empty or one-byte one is the shared interned
+    /// string, as [`Value::from_bytes`] gives.
+    fn from(builder: crate::StringBuilder) -> Self {
+        match builder.as_bytes() {
+            [] => Self::InternedStr(InternedStr::empty()),
+            [byte] => Self::InternedStr(InternedStr::byte(*byte)),
+            _ => Self::String(builder.finish()),
+        }
+    }
+}
 impl From<&[u8]> for Value {
     fn from(b: &[u8]) -> Self {
         Value::from_bytes(b)

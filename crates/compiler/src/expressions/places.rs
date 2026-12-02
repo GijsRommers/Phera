@@ -111,16 +111,7 @@ impl Compiler<'_> {
                     self.lines.line(expression.span.start),
                 ));
             }
-            let dst = self.allocate_register()?;
-            self.emit(
-                Instruction::Read {
-                    destination: dst,
-                    place,
-                    mode,
-                },
-                self.lines.line(expression.span.start),
-            );
-            Ok(dst)
+            self.emit_property_reads(place, mode, self.lines.line(expression.span.start))
         } else {
             self.compile_expression(expression)
         }

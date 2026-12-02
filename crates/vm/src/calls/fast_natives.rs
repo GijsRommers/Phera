@@ -368,22 +368,18 @@ fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value>
                 return None;
             };
             let glue = as_str_bytes(glue)?;
-            if array.is_empty() {
-                return Some(Value::from(""));
-            }
-            let mut out = Vec::new();
+            // Each piece is read once, into the result's own inline buffer
+            // while it fits (see `StringBuilder`).
+            let mut out = phera_value::StringBuilder::new();
             for (idx, value) in array.values().enumerate() {
                 if idx > 0 {
-                    out.extend_from_slice(glue);
+                    out.push(glue);
                 }
                 match &*value.deref() {
-                    Value::InternedStr(s) => out.extend_from_slice(s.as_bytes()),
-                    Value::String(s) => out.extend_from_slice(s.as_bytes()),
-                    Value::Int(n) => {
-                        use std::io::Write;
-                        let _ = write!(out, "{n}");
-                    }
-                    Value::Bool(true) => out.push(b'1'),
+                    Value::InternedStr(s) => out.push(s.as_bytes()),
+                    Value::String(s) => out.push(s.as_bytes()),
+                    Value::Int(n) => out.push_integer(*n),
+                    Value::Bool(true) => out.push(b"1"),
                     Value::Bool(false) | Value::Null => {}
                     _ => return None,
                 }
