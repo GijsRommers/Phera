@@ -71,10 +71,7 @@ pub(crate) fn value_step<const GUARDED: bool>(
             };
             let left = left.deref();
             let right = right.deref();
-            let result = string_comparison(op, &left, &right)
-                .map(Value::Bool)
-                .or_else(|| crate::operators::fast_numeric_binary(op, &left, &right))
-                .or_else(|| quiet_binary(op, &left, &right));
+            let result = plain_binary(op, &left, &right);
             drop(left);
             drop(right);
             match result {
@@ -88,8 +85,7 @@ pub(crate) fn value_step<const GUARDED: bool>(
             };
             let left = left.deref();
             let right = Value::Int(i64::from(rhs));
-            let result = crate::operators::fast_numeric_binary(op, &left, &right)
-                .or_else(|| quiet_binary(op, &left, &right));
+            let result = plain_binary(op, &left, &right);
             drop(left);
             match result {
                 Some(value) => store::<GUARDED, _>(slots, dst, value),
@@ -142,8 +138,7 @@ pub(crate) fn value_step<const GUARDED: bool>(
                 return ScalarStep::Fallback;
             }
             let right = right.deref();
-            let result = crate::operators::fast_numeric_binary(op, left, &right)
-                .or_else(|| quiet_binary(op, left, &right));
+            let result = plain_binary(op, left, &right);
             drop(right);
             match result {
                 Some(value) => {
@@ -519,6 +514,46 @@ fn is_plain(value: &Value) -> bool {
     )
 }
 
+/// A binary operator, if it needs nothing but the value layer and raises
+/// nothing: a string comparison by bytes, an integer or float operator, a
+/// concatenation of strings and integers, or else the general operator
+/// with a silent sink. One dispatch on the operator, then on the operands.
+#[inline(always)]
+fn plain_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
+    match op {
+        BinaryOp::Identical | BinaryOp::NotIdentical | BinaryOp::Equal | BinaryOp::NotEqual => {
+            if let Some(equal) = string_comparison(op, left, right) {
+                return Some(Value::Bool(equal));
+            }
+        }
+        // Strings and integers convert without a diagnostic or the
+        // `precision` setting; anything else goes through `quiet_binary`.
+        BinaryOp::Concat
+            if matches!(
+                left,
+                Value::String(_) | Value::InternedStr(_) | Value::Int(_)
+            ) && matches!(
+                right,
+                Value::String(_) | Value::InternedStr(_) | Value::Int(_)
+            ) =>
+        {
+            return phera_value::concat(left, right, &mut phera_value::NoDiagnostics).ok();
+        }
+        _ => {}
+    }
+    numeric_or_quiet_binary(op, left, right)
+}
+
+/// An integer or float operator, or else the general operator with a
+/// silent sink.
+#[inline(always)]
+fn numeric_or_quiet_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
+    if let Some(value) = crate::operators::fast_numeric_binary(op, left, right) {
+        return Some(value);
+    }
+    quiet_binary(op, left, right)
+}
+
 /// A binary operator on two plain values, if it raises nothing.
 pub(crate) fn quiet_binary(operator: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
     // Identity runs no PHP code on any operands: objects are compared by
@@ -634,9 +669,7 @@ fn branch_on_binary<const WHEN: bool>(
         }
         return ScalarStep::Complete;
     }
-    match crate::operators::fast_numeric_binary(op, left, right)
-        .or_else(|| quiet_binary(op, left, right))
-    {
+    match numeric_or_quiet_binary(op, left, right) {
         Some(value) => {
             if to_bool(&value) == WHEN {
                 *ip = target.index();
