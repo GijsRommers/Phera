@@ -37,19 +37,53 @@ use phera_value::{ArrayKey, Diagnostics, PhpArray, Value, to_bool};
 
 use crate::fast::{ScalarStep, store};
 
-/// `(string) $value` for an integer or a string: the digits as PHP writes
-/// them, or the string itself. Any other operand (a float follows the
-/// precision setting, an array warns, an object may run `__toString`)
-/// converts in the general handler.
+/// `(string) $value` for an integer, a string, a boolean or null: the
+/// digits as PHP writes them, the string itself, `"1"` or `""`. Any other
+/// operand (a float follows the precision setting, an array warns, an
+/// object may run `__toString`) converts in the general handler.
 fn cast_to_string(operand: Option<&Option<Value>>) -> Option<Value> {
     match operand? {
-        Some(Value::Int(integer)) => {
-            phera_value::to_php_string(&Value::Int(*integer), &mut phera_value::NoDiagnostics)
-                .ok()
-                .map(Value::String)
+        Some(value @ (Value::Int(_) | Value::Bool(_) | Value::Null)) => {
+            phera_value::to_string_value(value, &mut phera_value::NoDiagnostics).ok()
         }
         Some(Value::String(text)) => Some(Value::String(text.clone())),
         Some(Value::InternedStr(text)) => Some(Value::InternedStr(text)),
+        _ => None,
+    }
+}
+
+/// `(bool) $value` for anything but an object (which may convert itself),
+/// a resource and a NaN (which warns).
+fn cast_to_bool(operand: Option<&Option<Value>>) -> Option<Value> {
+    match operand? {
+        Some(Value::Float(float)) if float.is_nan() => None,
+        Some(
+            value @ (Value::Null
+            | Value::Bool(_)
+            | Value::Int(_)
+            | Value::Float(_)
+            | Value::InternedStr(_)
+            | Value::String(_)
+            | Value::Array(_)),
+        ) => Some(Value::Bool(to_bool(value))),
+        _ => None,
+    }
+}
+
+/// `(int) $value` for null, a boolean, a string or an array, which convert
+/// without a diagnostic (a string clamps silently). A float, an object or a
+/// resource converts elsewhere.
+fn cast_to_int(operand: Option<&Option<Value>>) -> Option<Value> {
+    match operand? {
+        Some(
+            value @ (Value::Null
+            | Value::Bool(_)
+            | Value::InternedStr(_)
+            | Value::String(_)
+            | Value::Array(_)),
+        ) => phera_value::to_int(value, &mut phera_value::NoDiagnostics)
+            .ok()
+            .map(Value::Int),
         _ => None,
     }
 }
@@ -234,7 +268,18 @@ pub(crate) fn value_step<const GUARDED: bool>(
                 let value = *value as i64;
                 store::<GUARDED, _>(slots, dst, Value::Int(value))
             }
-            _ => ScalarStep::Fallback,
+            other => match cast_to_int(other) {
+                Some(value) => store::<GUARDED, _>(slots, dst, value),
+                None => ScalarStep::Fallback,
+            },
+        },
+        Instruction::Cast {
+            to: CastKind::Bool,
+            dst,
+            src,
+        } => match cast_to_bool(slots.get(src.index())) {
+            Some(value) => store::<GUARDED, _>(slots, dst, value),
+            None => ScalarStep::Fallback,
         },
         Instruction::Cast {
             to: CastKind::Float,

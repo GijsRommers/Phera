@@ -4,6 +4,7 @@
 //! - `return` from inside `foreach` over arrays
 //! - string-key array reads and string comparisons in the loop
 //! - callees that leave the fast tier on every call
+//! - `(bool)`, `(int)` and `(string)` casts of every kind of plain value
 //! - returns of frames called with more arguments than they declare
 //! - concatenation of strings and integers
 
@@ -551,6 +552,176 @@ string(8) "n=10,20;"
 bool(true)
 bool(true)
 bool(true)
+"###
+    );
+}
+
+/// `(bool)`, `(int)` and `(string)` of null, booleans, integers, floats
+/// (NaN and infinities warn), numeric and other strings, and arrays.
+#[test]
+fn casts_match_php() {
+    let out = run(r###"<?php
+$values = [null, true, false, 0, 1, -7, 0.0, -0.0, 1.5, NAN, INF, -INF, 1e30, '', '0', '00', '0.0', ' 1', '1 ', '12abc', 'abc', '9223372036854775808', '-9223372036854775809', '1e3', '0x1A', "\n", [], [0], ['a' => 1]];
+function casts(array $values): void {
+for ($round = 0; $round < 3; $round++) {
+    $out = [];
+    foreach ($values as $i => $v) {
+        $b = (bool) $v;
+        $n = (int) $v;
+        $s = is_array($v) ? 'array' : (string) $v;
+        $out[] = $i . ':' . var_export($b, true) . ',' . var_export($n, true) . ',' . var_export($s, true);
+    }
+    echo implode("\n", $out), "\n";
+}
+}
+casts($values);
+function flags(array $o) { return [(bool) ($o['x'] ?? false), (int) ($o['n'] ?? '5'), (string) ($o['b'] ?? true)]; }
+var_dump(flags([]), flags(['x' => 'yes', 'n' => '42abc', 'b' => null]));
+"###);
+    assert_eq!(
+        out,
+        r###"
+Warning: unexpected NAN value was coerced to bool in %TEST% on line 7
+
+Warning: The float NAN is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: unexpected NAN value was coerced to string in %TEST% on line 9
+
+Warning: The float INF is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: The float -INF is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: The float 1.0E+30 is not representable as an int, cast occurred in %TEST% on line 8
+0:false,0,''
+1:true,1,'1'
+2:false,0,''
+3:false,0,'0'
+4:true,1,'1'
+5:true,-7,'-7'
+6:false,0,'0'
+7:false,0,'-0'
+8:true,1,'1.5'
+9:true,0,'NAN'
+10:true,0,'INF'
+11:true,0,'-INF'
+12:true,5076964154930102272,'1.0E+30'
+13:false,0,''
+14:false,0,'0'
+15:true,0,'00'
+16:true,0,'0.0'
+17:true,1,' 1'
+18:true,1,'1 '
+19:true,12,'12abc'
+20:true,0,'abc'
+21:true,9223372036854775807,'9223372036854775808'
+22:true,-9223372036854775807-1,'-9223372036854775809'
+23:true,1000,'1e3'
+24:true,0,'0x1A'
+25:true,0,'
+'
+26:false,0,'array'
+27:true,1,'array'
+28:true,1,'array'
+
+Warning: unexpected NAN value was coerced to bool in %TEST% on line 7
+
+Warning: The float NAN is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: unexpected NAN value was coerced to string in %TEST% on line 9
+
+Warning: The float INF is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: The float -INF is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: The float 1.0E+30 is not representable as an int, cast occurred in %TEST% on line 8
+0:false,0,''
+1:true,1,'1'
+2:false,0,''
+3:false,0,'0'
+4:true,1,'1'
+5:true,-7,'-7'
+6:false,0,'0'
+7:false,0,'-0'
+8:true,1,'1.5'
+9:true,0,'NAN'
+10:true,0,'INF'
+11:true,0,'-INF'
+12:true,5076964154930102272,'1.0E+30'
+13:false,0,''
+14:false,0,'0'
+15:true,0,'00'
+16:true,0,'0.0'
+17:true,1,' 1'
+18:true,1,'1 '
+19:true,12,'12abc'
+20:true,0,'abc'
+21:true,9223372036854775807,'9223372036854775808'
+22:true,-9223372036854775807-1,'-9223372036854775809'
+23:true,1000,'1e3'
+24:true,0,'0x1A'
+25:true,0,'
+'
+26:false,0,'array'
+27:true,1,'array'
+28:true,1,'array'
+
+Warning: unexpected NAN value was coerced to bool in %TEST% on line 7
+
+Warning: The float NAN is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: unexpected NAN value was coerced to string in %TEST% on line 9
+
+Warning: The float INF is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: The float -INF is not representable as an int, cast occurred in %TEST% on line 8
+
+Warning: The float 1.0E+30 is not representable as an int, cast occurred in %TEST% on line 8
+0:false,0,''
+1:true,1,'1'
+2:false,0,''
+3:false,0,'0'
+4:true,1,'1'
+5:true,-7,'-7'
+6:false,0,'0'
+7:false,0,'-0'
+8:true,1,'1.5'
+9:true,0,'NAN'
+10:true,0,'INF'
+11:true,0,'-INF'
+12:true,5076964154930102272,'1.0E+30'
+13:false,0,''
+14:false,0,'0'
+15:true,0,'00'
+16:true,0,'0.0'
+17:true,1,' 1'
+18:true,1,'1 '
+19:true,12,'12abc'
+20:true,0,'abc'
+21:true,9223372036854775807,'9223372036854775808'
+22:true,-9223372036854775807-1,'-9223372036854775809'
+23:true,1000,'1e3'
+24:true,0,'0x1A'
+25:true,0,'
+'
+26:false,0,'array'
+27:true,1,'array'
+28:true,1,'array'
+array(3) {
+  [0]=>
+  bool(false)
+  [1]=>
+  int(5)
+  [2]=>
+  string(1) "1"
+}
+array(3) {
+  [0]=>
+  bool(true)
+  [1]=>
+  int(42)
+  [2]=>
+  string(1) "1"
+}
 "###
     );
 }
