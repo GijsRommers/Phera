@@ -42,7 +42,7 @@ impl Machine<'_> {
         let index = call.sent as usize;
         let takes_value = match call.callee {
             PreparedCallee::Php(function) => {
-                !call.flags.contains(CallFlags::DETAILS)
+                !call.flags.contains(CallFlags::SIDE_ENTRIES)
                     && self.code.facts(function).takes_value(index)
             }
             PreparedCallee::General | PreparedCallee::Native(_) => true,

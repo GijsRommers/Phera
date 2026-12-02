@@ -169,8 +169,8 @@ impl Vm {
         let plain = call.is_plain()
             && self
                 .call_stack
-                .top_details()
-                .is_none_or(|details| details.named.is_none() && details.extra_named.is_empty())
+                .top_named()
+                .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty)
             && self.error_handlers.pending.is_empty();
         if !plain {
             return Ok(None);
@@ -339,9 +339,10 @@ impl Vm {
         call: crate::calls::prepared_call::PreparedCall,
     ) -> Result<Option<Option<BatchExit>>, NativeError> {
         use phera_extension_api::NativeFn;
-        let crate::calls::call_state::CallTarget::Native(entry) = callee.target else {
+        let crate::calls::call_state::CallTarget::Native(id) = callee.target else {
             return Ok(None);
         };
+        let entry = self.native_entry(id)?;
         let NativeFn::Sync(handler) = entry.handler else {
             return Ok(None);
         };

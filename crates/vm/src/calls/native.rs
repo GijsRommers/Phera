@@ -7,7 +7,7 @@ use crate::calls::call_view::{ArgumentSlots, CallView};
 use crate::calls::callback_binding::ArgumentBinding;
 use crate::calls::prepared_call::{PreparedCall, PreparedCallee};
 use phera_bytecode::Reg;
-use phera_extension_api::{FunctionEntry, NativeError, NativeFn};
+use phera_extension_api::{FunctionEntry, NativeError, NativeFn, NativeResult};
 use phera_value::Value;
 
 /// What [`Vm::open_native_window`] took off the call stack.
@@ -61,44 +61,46 @@ impl Vm {
             self.registers.truncate(call.start());
             return Ok(NativeWindow::Constructed(object));
         }
-        let function = self.call_stack.top_details().and_then(|details| {
-            let callee = details.callee.as_ref()?;
-            let CallTarget::Native(entry) = callee.target else {
+        let function = self.call_stack.top_callee().and_then(|callee| {
+            let CallTarget::Native(id) = callee.target else {
                 return None;
             };
-            let extra_named = !details.extra_named.is_empty()
+            let entry = self.registry.function_at(id).copied()?;
+            let extra_named = self
+                .call_stack
+                .top_named()
+                .is_some_and(|named| !named.extra.is_empty())
                 && self.registry.extra_named_handler(entry.name).is_some();
             (!extra_named).then_some((entry, callee.argument_binding))
         });
         let Some((entry, binding)) = function else {
             return Ok(NativeWindow::Other);
         };
+        // The arguments come out while the call is still prepared, so that
+        // its callee's description stays where it is: only a skipped
+        // parameter needs it. Then the call goes, error or not.
         let slots = CallView::top(&self.code, &self.call_stack)?.slots();
-        let (call, details) = self.call_stack.pop_call()?;
-        let details = details.unwrap_or_default();
-        let callee = details
-            .callee
-            .as_ref()
-            .ok_or_else(|| internal_error!("native target"))?;
-        let arguments = self.take_native_arguments(call, slots, callee)?;
-        Ok(NativeWindow::Function(entry, arguments, binding))
+        let arguments = self.take_native_arguments(call, slots, None);
+        self.call_stack.pop_plain();
+        Ok(NativeWindow::Function(entry, arguments?, binding))
     }
 
     /// The arguments of a native call out of its window, with the defaults
-    /// of the parameters that named arguments skipped.
+    /// of the parameters that named arguments skipped. Without `callee`,
+    /// the call is the innermost prepared one, still on the call stack.
     #[inline]
     fn take_native_arguments(
         &mut self,
         call: PreparedCall,
         slots: ArgumentSlots,
-        callee: &Callee,
+        callee: Option<&Callee>,
     ) -> Result<Vec<Value>, NativeError> {
         let mut arguments = self.call_stack.native_arguments();
         arguments.reserve(call.sent as usize);
         let mut missing = None;
         for index in 0..call.sent as usize {
             let value = self.registers.window_mut(slots.slot(index), 1)[0].take();
-            let value = value.unwrap_or_else(|| match self.fill_native_gap(callee, index) {
+            let value = value.unwrap_or_else(|| match self.fill_gap_of(callee, index) {
                 Ok(value) => value,
                 Err(error) => {
                     missing.get_or_insert(error);
@@ -109,11 +111,52 @@ impl Vm {
         }
         self.registers.truncate(slots.base);
         if let Some(error) = missing {
-            self.record_native_gap_error(callee, &error, &arguments);
+            self.record_gap_error_of(callee, &error, &arguments);
             self.call_stack.recycle_native_arguments(arguments);
             return Err(error);
         }
         Ok(arguments)
+    }
+
+    /// The default of the skipped parameter `index` of `callee`, or of the
+    /// innermost prepared call's callee.
+    #[cold]
+    fn fill_gap_of(&mut self, callee: Option<&Callee>, index: usize) -> NativeResult {
+        match callee {
+            Some(callee) => self.fill_native_gap(callee, index),
+            None => {
+                let callee = self.top_native_callee()?;
+                self.fill_native_gap(&callee, index)
+            }
+        }
+    }
+
+    /// Records the error of a skipped parameter without a default, for
+    /// `callee` or the innermost prepared call's callee.
+    #[cold]
+    fn record_gap_error_of(
+        &mut self,
+        callee: Option<&Callee>,
+        error: &NativeError,
+        arguments: &[Value],
+    ) {
+        match callee {
+            Some(callee) => self.record_native_gap_error(callee, error, arguments),
+            None => {
+                if let Ok(callee) = self.top_native_callee() {
+                    self.record_native_gap_error(&callee, error, arguments);
+                }
+            }
+        }
+    }
+
+    /// A copy of the innermost prepared call's callee description, for the
+    /// rare paths that need it while the VM is borrowed mutably.
+    fn top_native_callee(&self) -> Result<Callee, NativeError> {
+        self.call_stack
+            .top_callee()
+            .cloned()
+            .ok_or_else(|| internal_error!("native target"))
     }
 
     /// A native function's call, with the caller waiting for its result in
@@ -173,12 +216,13 @@ impl Vm {
             .as_ref()
             .ok_or_else(|| internal_error!("native target"))?;
         let origin = callee.argument_binding.origin(self.argument_origin);
-        if !details.extra_named.is_empty()
-            && let CallTarget::Native(entry) = callee.target
+        if !details.named.extra.is_empty()
+            && let CallTarget::Native(id) = callee.target
+            && let Some(entry) = self.registry.function_at(id).copied()
             && let Some(handler) = self.registry.extra_named_handler(entry.name)
         {
             let mut arguments = self.call_stack.native_arguments();
-            let mut extra = details.extra_named.iter().map(|(slot, _)| *slot).peekable();
+            let mut extra = details.named.extra.iter().map(|(slot, _)| *slot).peekable();
             for index in 0..call.sent as usize {
                 if extra.peek() == Some(&index) {
                     extra.next();
@@ -198,8 +242,8 @@ impl Vm {
                 .await
                 .map(Some);
         }
-        let arguments = self.take_native_arguments(call, slots, callee)?;
-        let named = &details.extra_named;
+        let arguments = self.take_native_arguments(call, slots, Some(callee))?;
+        let named = &details.named.extra;
         match &callee.target {
             CallTarget::Intrinsic(crate::intrinsics::Intrinsic::Snapshot) => self
                 .snapshot_intrinsic(destination, arguments)

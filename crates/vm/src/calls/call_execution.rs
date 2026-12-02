@@ -146,10 +146,15 @@ impl Vm {
         let PreparedCallee::Php(function) = call.callee else {
             return Err(internal_error!("native target in PHP entry"));
         };
-        let slots = CallView::new(&self.code, call, details.as_ref()).slots();
-        let extra_named = details
-            .map(|details| details.extra_named)
-            .unwrap_or_default();
+        let details = details.unwrap_or_default();
+        let slots = CallView::new(
+            &self.code,
+            call,
+            details.callee.as_ref(),
+            Some(&details.named),
+        )
+        .slots();
+        let extra_named = details.named.extra;
         let origin = match call.flags.contains(CallFlags::INVOKE) {
             true => ArgumentOrigin::Callback,
             false => self.argument_origin,

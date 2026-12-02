@@ -26,10 +26,7 @@ impl Vm {
         let Some(Callee {
             target: CallTarget::Magic(_),
             ..
-        }) = self
-            .call_stack
-            .top_details()
-            .and_then(|details| details.callee.as_ref())
+        }) = self.call_stack.top_callee()
         else {
             return Ok(());
         };
@@ -44,7 +41,7 @@ impl Vm {
         else {
             return Err(internal_error!("magic call target"));
         };
-        let mut named = details.extra_named.into_iter().peekable();
+        let mut named = details.named.extra.into_iter().peekable();
         let mut arguments = PhpArray::new();
         for index in 0..call.sent as usize {
             let value = self.registers.take(slots.slot(index));

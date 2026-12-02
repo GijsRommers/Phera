@@ -338,7 +338,8 @@ impl Vm {
         let LinkedFunction::Other(callee) = self.linked_function(symbol)? else {
             return Err(internal_error!("direct native target"));
         };
-        if let CallTarget::Native(entry) = callee.target
+        if let CallTarget::Native(id) = callee.target
+            && let Some(entry) = self.registry.function_at(id).copied()
             && let Some(frame) = self.call_stack.current()
         {
             let cache = self.code.cache(frame.function);
@@ -409,10 +410,11 @@ impl Vm {
     ) -> Option<BatchExit> {
         let plain = call.is_plain()
             && call.sent == 1
+            && self.call_stack.top_callee().is_some()
             && self
                 .call_stack
-                .top_details()
-                .is_some_and(|details| details.named.is_none() && details.extra_named.is_empty());
+                .top_named()
+                .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty);
         let id = match self.registers.window(call.base(), 1) {
             [Some(Value::Object(object))] if plain => object.id,
             _ => return Some(BatchExit::NativeCall(destination)),
@@ -432,13 +434,10 @@ impl Vm {
         destination: Reg,
     ) -> Result<Option<BatchExit>, NativeError> {
         let call = *self.call_stack.top_call()?;
-        let Some(details) = self.call_stack.top_details() else {
+        let Some(callee) = self.call_stack.top_callee() else {
             return Ok(Some(BatchExit::NativeCall(destination)));
         };
-        let Some(callee) = &details.callee else {
-            return Ok(Some(BatchExit::NativeCall(destination)));
-        };
-        let CallTarget::Native(entry) = callee.target else {
+        let CallTarget::Native(id) = callee.target else {
             return match callee.target {
                 CallTarget::Method { .. } => self.call_sync_native_method(call, destination),
                 // Its callbacks run on the frame stack (`calls::native_loops`).
@@ -520,10 +519,18 @@ impl Vm {
                 _ => Ok(Some(BatchExit::NativeCall(destination))),
             };
         };
+        let entry = self.native_entry(id)?;
         let binding = callee.argument_binding;
         let count = call.sent as usize;
         let handler = match self.sync_window_handler(entry, &call) {
-            Some(handler) if details.named.is_none() => handler,
+            Some(handler)
+                if self
+                    .call_stack
+                    .top_named()
+                    .is_none_or(|named| named.next.is_none()) =>
+            {
+                handler
+            }
             _ => return self.call_waiting_native(entry, destination),
         };
 

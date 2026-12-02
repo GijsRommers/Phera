@@ -683,7 +683,7 @@ impl Machine<'_> {
         let index = call.sent as usize;
         let accepted = match call.callee {
             PreparedCallee::Php(function) => {
-                !call.flags.contains(CallFlags::DETAILS)
+                !call.flags.contains(CallFlags::SIDE_ENTRIES)
                     && (self.accepts_argument(function, index, &value)
                         || self.accepts_on_second_look(function, index, &mut value))
             }
@@ -785,10 +785,14 @@ impl Machine<'_> {
     /// general path.
     #[inline(always)]
     fn general_accepts(&self, index: usize, value: &Value) -> bool {
-        let Some(details) = self.stack.top_details() else {
+        if self
+            .stack
+            .top_named()
+            .is_some_and(|named| named.next.is_some())
+        {
             return false;
-        };
-        let Some(callee) = details.callee.as_ref().filter(|_| details.named.is_none()) else {
+        }
+        let Some(callee) = self.stack.top_callee() else {
             return false;
         };
         // `spl_object_id($object)`: an object needs no coercion, and the

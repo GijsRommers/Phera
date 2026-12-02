@@ -132,7 +132,10 @@ impl Vm {
             CallTarget::User(function) => {
                 self.reflect_user_signature(reflected, *function, scope, AttributeTarget::Function);
             }
-            CallTarget::Native(entry) => {
+            CallTarget::Native(id) => {
+                let Some(entry) = self.registry.function_at(*id) else {
+                    return;
+                };
                 use phera_source::deprecations::{ItemKind, kept_notice};
                 reflected.deprecated = kept_notice(ItemKind::Function, entry.name).is_some();
                 reflected.parameters = native_parameters(entry.name, entry.params);
