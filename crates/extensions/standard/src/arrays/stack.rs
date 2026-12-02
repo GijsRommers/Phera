@@ -3,7 +3,7 @@
 
 use phera_extension_api::value::to_array;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeResult, Param, ParamType, PhpArray, Value, args,
+    Context, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value, args,
 };
 
 use super::{IntegerKeys, append_entry, change_array_argument};
@@ -23,7 +23,7 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[
 /// $a = [1];
 /// array_push($a, 2, 3); // 3, and $a is [1, 2, 3]
 /// ```
-const ARRAY_PUSH: FunctionEntry = FunctionEntry::sync(
+const ARRAY_PUSH: FunctionEntry = FunctionEntry::lean(
     "array_push",
     &[
         Param::new("array", ParamType::Array).by_ref(),
@@ -32,7 +32,7 @@ const ARRAY_PUSH: FunctionEntry = FunctionEntry::sync(
     array_push,
 );
 
-fn array_push(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_push(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     change_array_argument(arguments, |array| {
         for value in &arguments[1..] {
             array.push(value.clone())?;
@@ -48,13 +48,13 @@ fn array_push(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// $a = [1, 2];
 /// array_pop($a); // 2, and $a is [1]
 /// ```
-const ARRAY_POP: FunctionEntry = FunctionEntry::sync(
+const ARRAY_POP: FunctionEntry = FunctionEntry::lean(
     "array_pop",
     &[Param::new("array", ParamType::Array).by_ref()],
     array_pop,
 );
 
-fn array_pop(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_pop(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let last = change_array_argument(arguments, |array| {
         let last = array.pop().unwrap_or(Value::Null);
         array.reset();
@@ -71,13 +71,13 @@ fn array_pop(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// $a = [5 => "a", 9 => "b"];
 /// array_shift($a); // "a", and $a is [0 => "b"]
 /// ```
-const ARRAY_SHIFT: FunctionEntry = FunctionEntry::sync(
+const ARRAY_SHIFT: FunctionEntry = FunctionEntry::lean(
     "array_shift",
     &[Param::new("array", ParamType::Array).by_ref()],
     array_shift,
 );
 
-fn array_shift(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_shift(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let first = change_array_argument(arguments, |array| Ok(array.shift().unwrap_or(Value::Null)))?;
     Ok(first.try_deref()?.clone())
 }
@@ -89,7 +89,7 @@ fn array_shift(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// $a = ["x" => 1, 5 => 2];
 /// array_unshift($a, 0); // 3, and $a is [0 => 0, "x" => 1, 1 => 2]
 /// ```
-const ARRAY_UNSHIFT: FunctionEntry = FunctionEntry::sync(
+const ARRAY_UNSHIFT: FunctionEntry = FunctionEntry::lean(
     "array_unshift",
     &[
         Param::new("array", ParamType::Array).by_ref(),
@@ -98,7 +98,7 @@ const ARRAY_UNSHIFT: FunctionEntry = FunctionEntry::sync(
     array_unshift,
 );
 
-fn array_unshift(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_unshift(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     change_array_argument(arguments, |array| {
         let mut result = PhpArray::new();
         for value in &arguments[1..] {

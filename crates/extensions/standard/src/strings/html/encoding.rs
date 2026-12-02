@@ -2,7 +2,7 @@
 //! a string in each: one character at a time, and over invalid bytes in
 //! exactly the steps PHP takes (ext/standard/html.c, `get_next_char`).
 
-use phera_extension_api::Context;
+use phera_extension_api::NativeEnv;
 
 use super::{legacy::Legacy, options::Document};
 
@@ -26,7 +26,7 @@ pub(super) enum Encoding {
 impl Encoding {
     /// The encoding `$encoding` names, ignoring case and anything after a
     /// NUL. An unknown name warns and means UTF-8, as an empty one does.
-    pub(super) fn resolve(context: &mut dyn Context, function: &str, name: &[u8]) -> Self {
+    pub(super) fn resolve(context: &mut dyn NativeEnv, function: &str, name: &[u8]) -> Self {
         let end = name
             .iter()
             .position(|&byte| byte == 0)

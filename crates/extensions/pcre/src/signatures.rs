@@ -57,10 +57,10 @@ pub(crate) fn register(registry: &mut Registry) {
         Param::new("array", ParamType::Array),
         Param::new("flags", ParamType::Int).optional(),
     ];
-    registry.function(FunctionEntry::sync("preg_match", MATCH, matching::single));
-    registry.register_sync_selector("preg_replace", replace::select_replace);
-    registry.register_sync_selector("preg_filter", replace::select_filter);
-    registry.function(FunctionEntry::sync("preg_match_all", MATCH, matching::all));
+    registry.function(FunctionEntry::lean("preg_match", MATCH, matching::single));
+    registry.register_lean_selector("preg_replace", replace::select_replace);
+    registry.register_lean_selector("preg_filter", replace::select_filter);
+    registry.function(FunctionEntry::lean("preg_match_all", MATCH, matching::all));
     registry.function(FunctionEntry::asynchronous(
         "preg_replace",
         REPLACE,
@@ -84,11 +84,11 @@ pub(crate) fn register(registry: &mut Registry) {
         ),
         callbacks::replace_array_loop,
     );
-    registry.function(FunctionEntry::sync("preg_split", SPLIT, split::split));
-    registry.function(FunctionEntry::sync("preg_quote", QUOTE, quote::quote));
+    registry.function(FunctionEntry::lean("preg_split", SPLIT, split::split));
+    registry.function(FunctionEntry::lean("preg_quote", QUOTE, quote::quote));
     registry.function(FunctionEntry::asynchronous("preg_grep", GREP, grep::grep));
-    registry.function(FunctionEntry::sync("preg_last_error", &[], errors::last));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean("preg_last_error", &[], errors::last));
+    registry.function(FunctionEntry::lean(
         "preg_last_error_msg",
         &[],
         errors::message,

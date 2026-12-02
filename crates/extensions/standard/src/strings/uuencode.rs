@@ -1,15 +1,17 @@
 //! `convert_uuencode("A")` packages binary data into lines of printable bytes.
 
-use phera_extension_api::{Context, FunctionEntry, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{
+    Context, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args,
+};
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
-    FunctionEntry::sync("convert_uuencode", PARAMS, encode),
+    FunctionEntry::lean("convert_uuencode", PARAMS, encode),
     FunctionEntry::sync("convert_uudecode", PARAMS, decode),
 ];
 
 const PARAMS: &[Param] = &[Param::new("string", ParamType::String)];
 
-fn encode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn encode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let input = args::bytes(arguments, 0);
     let mut output = super::buffer(
         input

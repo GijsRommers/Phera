@@ -2,7 +2,7 @@
 //! `crc32("hello")` is 907060870.
 
 use phera_extension_api::{
-    Context, FunctionEntry, InternedStr, NativeResult, Param, ParamType, Value, args,
+    Context, FunctionEntry, InternedStr, NativeEnv, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::buffer;
@@ -16,13 +16,13 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[BIN2HEX, HEX2BIN, CRC32, ORD, C
 /// ```php
 /// bin2hex("ab\0"); // "616200"
 /// ```
-const BIN2HEX: FunctionEntry = FunctionEntry::sync(
+const BIN2HEX: FunctionEntry = FunctionEntry::lean(
     "bin2hex",
     &[Param::new("string", ParamType::String)],
     bin2hex,
 );
 
-fn bin2hex(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn bin2hex(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let string = args::bytes(arguments, 0);
     let mut result = buffer(string.len().saturating_mul(2))?;
@@ -71,9 +71,9 @@ fn hex2bin(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// crc32("hello"); // 907060870
 /// ```
 const CRC32: FunctionEntry =
-    FunctionEntry::sync("crc32", &[Param::new("string", ParamType::String)], crc32);
+    FunctionEntry::lean("crc32", &[Param::new("string", ParamType::String)], crc32);
 
-fn crc32(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn crc32(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     /// The CRC-32 polynomial, with its bits in reverse order.
     const POLYNOMIAL: u32 = 0xedb8_8320;
     let mut checksum = u32::MAX;

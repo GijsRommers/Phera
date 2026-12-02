@@ -131,7 +131,9 @@ fn named_call(linked: &LinkedFunction) -> Option<NamedCall> {
             argument_binding: ArgumentBinding::Caller,
             target: CallTarget::Native(entry),
             ..
-        }) if matches!(entry.handler, NativeFn::Sync(_)) && entry.id != NativeId::NONE => {
+        }) if matches!(entry.handler, NativeFn::Sync(_) | NativeFn::Lean(_))
+            && entry.id != NativeId::NONE =>
+        {
             Some(NamedCall::Native(entry.id, entry.params.len().max(1)))
         }
         LinkedFunction::Other(callee)

@@ -2,8 +2,8 @@
 //! and `count_chars`.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray, Value,
-    args,
+    ArrayKey, Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    PhpArray, Value, args,
 };
 
 use super::trim::character_mask;
@@ -24,7 +24,7 @@ pub(super) const FUNCTIONS: &[FunctionEntry] =
 /// wordwrap("The quick brown fox", 10);          // "The quick\nbrown fox"
 /// wordwrap("A veryveryverylongword", 8, "\n", true); // "A\nveryvery\nverylong\nword"
 /// ```
-const WORDWRAP: FunctionEntry = FunctionEntry::sync(
+const WORDWRAP: FunctionEntry = FunctionEntry::lean(
     "wordwrap",
     &[
         Param::new("string", ParamType::String),
@@ -35,7 +35,7 @@ const WORDWRAP: FunctionEntry = FunctionEntry::sync(
     wordwrap,
 );
 
-fn wordwrap(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn wordwrap(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     // An empty string is returned before the other arguments are checked.
     if string.is_empty() {
@@ -107,7 +107,7 @@ fn wordwrap(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// chunk_split("abcde", 2, "|"); // "ab|cd|e|"
 /// chunk_split("", 2, "|");      // "|"
 /// ```
-const CHUNK_SPLIT: FunctionEntry = FunctionEntry::sync(
+const CHUNK_SPLIT: FunctionEntry = FunctionEntry::lean(
     "chunk_split",
     &[
         Param::new("string", ParamType::String),
@@ -117,7 +117,7 @@ const CHUNK_SPLIT: FunctionEntry = FunctionEntry::sync(
     chunk_split,
 );
 
-fn chunk_split(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn chunk_split(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let length = args::int(arguments, 1).unwrap_or(76);
     if length <= 0 {
@@ -249,7 +249,7 @@ fn words<'a>(string: &'a [u8], extra: &[bool; 256]) -> Vec<(usize, &'a [u8])> {
 /// count_chars("abba", 1); // [97 => 2, 98 => 2]
 /// count_chars("abba", 3); // "ab"
 /// ```
-const COUNT_CHARS: FunctionEntry = FunctionEntry::sync(
+const COUNT_CHARS: FunctionEntry = FunctionEntry::lean(
     "count_chars",
     &[
         Param::new("string", ParamType::String),
@@ -266,7 +266,7 @@ enum Bytes {
     Absent,
 }
 
-fn count_chars(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn count_chars(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let (bytes, as_counts) = match args::int(arguments, 1).unwrap_or_default() {
         0 => (Bytes::All, true),
         1 => (Bytes::Present, true),

@@ -181,7 +181,7 @@ impl Matrix {
             }
         }
         match entry.handler {
-            NativeFn::Sync(_) | NativeFn::DeprecatedSync(_) => {
+            NativeFn::Sync(_) | NativeFn::Lean(_) | NativeFn::DeprecatedSync(_) => {
                 call(&self.registry, &mut self.context, function, arguments)
             }
             // `testing::call` runs only sync functions; this does the same

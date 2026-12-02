@@ -18,8 +18,11 @@ use std::rc::Rc;
 use phera_bytecode::{ConstId, Reg, SymbolId};
 use phera_value::{NoDiagnostics, PhpArray, Value, power_of_two_digits};
 
+use phera_extension_api::{NativeFn, SyncBody};
+
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::calls::sync_native::PureNative;
+use crate::calls::lean_natives::LEAN_ARGUMENTS;
+use crate::calls::sync_native::{LinkBody, NativeLink, PureNative, accepts_lean_window};
 use crate::fast::{ScalarStep, store};
 
 const DEFAULT_TRIM_BYTES: &[u8] = b" \n\r\t\x0b\0";
@@ -43,15 +46,15 @@ impl Machine<'_> {
         else {
             return Step::Slow;
         };
-        let Some(pure) = link.pure else {
-            return Step::Slow;
-        };
         let count = usize::from(count);
-        if count < link.min || count > link.max {
+        if !link.takes(count) {
             return Step::Slow;
         }
         let base = position.frame.base();
         let arg_base = base + args.index();
+        let Some(pure) = link.pure else {
+            return self.lean_direct::<GUARDED>(position, link, (arg_base, count), destination);
+        };
         let values = self.registers.window(arg_base, count);
         if values.len() != count {
             return Step::Slow;
@@ -75,6 +78,100 @@ impl Machine<'_> {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
+    }
+
+    /// `CallNativeDirect` of a lean native function (see
+    /// `calls::lean_natives`) on arguments its parameters take as they are.
+    #[inline(never)]
+    fn lean_direct<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        link: NativeLink,
+        (arg_base, count): (usize, usize),
+        destination: Reg,
+    ) -> Step {
+        if link.body == LinkBody::Full || !self.runs_lean() {
+            return Step::Slow;
+        }
+        let values = self.registers.window(arg_base, count);
+        if values.len() != count || !link.accepts(values) {
+            return Step::Slow;
+        }
+        let Some((SyncBody::Lean(body), name)) = link.select_body(self.registry, values) else {
+            return Step::Slow;
+        };
+        if self
+            .registers
+            .window(position.frame.base() + destination.index(), 1)
+            .is_empty()
+        {
+            return Step::Slow;
+        }
+        // `CallNativeDirect` owns its argument registers: the values move
+        // to the call, as in `Vm::call_native_direct`.
+        let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
+        for (offset, argument) in arguments[..count].iter_mut().enumerate() {
+            *argument = self.registers.take(arg_base + offset);
+        }
+        self.run_lean::<GUARDED>(position, (body, name), (arguments, count), destination)
+    }
+
+    /// `Call` of a lean native function prepared by `InitCall` on arguments
+    /// its parameters take as they are (see `Vm::call_lean_native`).
+    #[inline(never)]
+    fn lean_prepared<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        call: crate::calls::prepared_call::PreparedCall,
+        id: phera_extension_api::NativeId,
+    ) -> Option<Step> {
+        if !self.runs_lean() || !call.is_plain() {
+            return None;
+        }
+        let entry = self.registry.function_at(id)?;
+        let count = call.sent as usize;
+        if count > LEAN_ARGUMENTS
+            || count < entry.min_args()
+            || entry.max_args().is_some_and(|max| count > max)
+        {
+            return None;
+        }
+        let values = self.registers.window(call.base(), count);
+        if values.len() != count
+            || !accepts_lean_window(self.registry, *entry, values)
+            || self
+                .registers
+                .window(position.frame.base() + destination.index(), 1)
+                .is_empty()
+        {
+            return None;
+        }
+        let body = match entry.handler {
+            NativeFn::Lean(body) => body,
+            NativeFn::Async(_) => match self.registry.sync_selector_at(id)?.select(values)? {
+                SyncBody::Lean(body) => body,
+                SyncBody::Full(_) => return None,
+            },
+            _ => return None,
+        };
+        let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
+        for (argument, slot) in arguments
+            .iter_mut()
+            .zip(self.registers.window_mut(call.base(), count))
+        {
+            if let Some(value) = slot.take() {
+                *argument = value;
+            }
+        }
+        self.stack.pop_plain();
+        self.registers.truncate(call.start());
+        Some(self.run_lean::<GUARDED>(
+            position,
+            (body, entry.name),
+            (arguments, count),
+            destination,
+        ))
     }
 
     /// `Call` of a native function prepared by `InitCall` (an unqualified
@@ -101,6 +198,11 @@ impl Machine<'_> {
             }
             answer => answer,
         };
+        if answer == 1
+            && let Some(step) = self.lean_prepared::<GUARDED>(position, destination, call, id)
+        {
+            return step;
+        }
         if call.is_plain()
             && let Some(pure) = prepared_pure(answer)
             && let Some(entry) = self.registry.function_at(id)

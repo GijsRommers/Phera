@@ -45,7 +45,9 @@ impl LinkedFunction {
                 argument_binding: crate::calls::callback_binding::ArgumentBinding::Caller,
                 target: CallTarget::Native(entry),
                 ..
-            }) if matches!(entry.handler, NativeFn::Sync(_)) && entry.id != NativeId::NONE => {
+            }) if matches!(entry.handler, NativeFn::Sync(_) | NativeFn::Lean(_))
+                && entry.id != NativeId::NONE =>
+            {
                 NamedTarget::Native(entry.id, entry.params.len().max(1) as u32)
             }
             LinkedFunction::Other(_) => NamedTarget::Other,
@@ -411,12 +413,16 @@ pub(crate) fn prepare_general(
     let base = registers.len();
     registers.grow_to(base + size);
     let mut call = PreparedCall::new(PreparedCallee::General, base);
-    if matches!(
-        callee.target,
-        crate::calls::call_state::CallTarget::Magic(_)
-    ) {
-        call.flags
-            .insert(crate::calls::prepared_call::CallFlags::MAGIC);
+    match callee.target {
+        crate::calls::call_state::CallTarget::Magic(_) => {
+            call.flags
+                .insert(crate::calls::prepared_call::CallFlags::MAGIC);
+        }
+        crate::calls::call_state::CallTarget::Intrinsic(crate::intrinsics::Intrinsic::Class(_)) => {
+            call.flags
+                .insert(crate::calls::prepared_call::CallFlags::CLASS_QUERY);
+        }
+        _ => {}
     }
     let details = CallDetails {
         callee: Some(callee),

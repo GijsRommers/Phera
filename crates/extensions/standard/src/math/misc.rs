@@ -6,7 +6,7 @@ use std::f64::consts::{E, PI};
 
 use phera_extension_api::value;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Value, args,
+    Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::of_float;
@@ -38,35 +38,35 @@ fn two_floats(arguments: &[Value]) -> (f64, f64) {
 
 /// `is_nan(float $num): bool`
 const IS_NAN: FunctionEntry =
-    FunctionEntry::sync("is_nan", &[Param::new("num", ParamType::Float)], is_nan);
+    FunctionEntry::lean("is_nan", &[Param::new("num", ParamType::Float)], is_nan);
 
-fn is_nan(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn is_nan(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(
         args::float(arguments, 0).unwrap_or_default().is_nan(),
     ))
 }
 
 /// `is_finite(float $num): bool`, false for INF, -INF and NAN.
-const IS_FINITE: FunctionEntry = FunctionEntry::sync(
+const IS_FINITE: FunctionEntry = FunctionEntry::lean(
     "is_finite",
     &[Param::new("num", ParamType::Float)],
     is_finite,
 );
 
-fn is_finite(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn is_finite(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(
         args::float(arguments, 0).unwrap_or_default().is_finite(),
     ))
 }
 
 /// `is_infinite(float $num): bool`, true for INF and -INF.
-const IS_INFINITE: FunctionEntry = FunctionEntry::sync(
+const IS_INFINITE: FunctionEntry = FunctionEntry::lean(
     "is_infinite",
     &[Param::new("num", ParamType::Float)],
     is_infinite,
 );
 
-fn is_infinite(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn is_infinite(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(
         args::float(arguments, 0).unwrap_or_default().is_infinite(),
     ))
@@ -78,18 +78,18 @@ fn is_infinite(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// deg2rad(180); // M_PI
 /// ```
 const DEG2RAD: FunctionEntry =
-    FunctionEntry::sync("deg2rad", &[Param::new("num", ParamType::Float)], deg2rad);
+    FunctionEntry::lean("deg2rad", &[Param::new("num", ParamType::Float)], deg2rad);
 
-fn deg2rad(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn deg2rad(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     // PHP multiplies by the rounded constant, which `to_radians` does not.
     Ok(of_float(arguments, |degrees| degrees * (PI / 180.0)))
 }
 
 /// `rad2deg(float $num): float`
 const RAD2DEG: FunctionEntry =
-    FunctionEntry::sync("rad2deg", &[Param::new("num", ParamType::Float)], rad2deg);
+    FunctionEntry::lean("rad2deg", &[Param::new("num", ParamType::Float)], rad2deg);
 
-fn rad2deg(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn rad2deg(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(of_float(arguments, |radians| radians * (180.0 / PI)))
 }
 
@@ -99,7 +99,7 @@ fn rad2deg(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// fdiv(1, 0); // INF
 /// ```
-const FDIV: FunctionEntry = FunctionEntry::sync(
+const FDIV: FunctionEntry = FunctionEntry::lean(
     "fdiv",
     &[
         Param::new("num1", ParamType::Float),
@@ -108,7 +108,7 @@ const FDIV: FunctionEntry = FunctionEntry::sync(
     fdiv,
 );
 
-fn fdiv(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn fdiv(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let (dividend, divisor) = two_floats(arguments);
     Ok(Value::Float(dividend / divisor))
 }
@@ -119,7 +119,7 @@ fn fdiv(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// fmod(-7.5, 2); // -1.5
 /// ```
-const FMOD: FunctionEntry = FunctionEntry::sync(
+const FMOD: FunctionEntry = FunctionEntry::lean(
     "fmod",
     &[
         Param::new("num1", ParamType::Float),
@@ -128,14 +128,14 @@ const FMOD: FunctionEntry = FunctionEntry::sync(
     fmod,
 );
 
-fn fmod(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn fmod(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let (dividend, divisor) = two_floats(arguments);
     Ok(Value::Float(dividend % divisor))
 }
 
 /// `hypot(float $x, float $y): float`, the length of the hypotenuse,
 /// without overflow on the way.
-const HYPOT: FunctionEntry = FunctionEntry::sync(
+const HYPOT: FunctionEntry = FunctionEntry::lean(
     "hypot",
     &[
         Param::new("x", ParamType::Float),
@@ -144,13 +144,13 @@ const HYPOT: FunctionEntry = FunctionEntry::sync(
     hypot,
 );
 
-fn hypot(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn hypot(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let (x, y) = two_floats(arguments);
     Ok(Value::Float(x.hypot(y)))
 }
 
 /// `atan2(float $y, float $x): float`, the angle of the point (x, y).
-const ATAN2: FunctionEntry = FunctionEntry::sync(
+const ATAN2: FunctionEntry = FunctionEntry::lean(
     "atan2",
     &[
         Param::new("y", ParamType::Float),
@@ -159,15 +159,15 @@ const ATAN2: FunctionEntry = FunctionEntry::sync(
     atan2,
 );
 
-fn atan2(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn atan2(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let (y, x) = two_floats(arguments);
     Ok(Value::Float(y.atan2(x)))
 }
 
 /// `pi(): float`, the same as `M_PI`.
-const PI_FUNCTION: FunctionEntry = FunctionEntry::sync("pi", &[], pi);
+const PI_FUNCTION: FunctionEntry = FunctionEntry::lean("pi", &[], pi);
 
-fn pi(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn pi(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::Float(PI))
 }
 
@@ -179,9 +179,9 @@ fn pi(_: &mut dyn Context, _: &[Value]) -> NativeResult {
 /// abs(-5);          // 5
 /// abs(PHP_INT_MIN); // 9.2233720368547758E+18
 /// ```
-const ABS: FunctionEntry = FunctionEntry::sync("abs", &[Param::new("num", ParamType::Number)], abs);
+const ABS: FunctionEntry = FunctionEntry::lean("abs", &[Param::new("num", ParamType::Number)], abs);
 
-fn abs(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn abs(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(match args::int(arguments, 0) {
         Some(number) if number != i64::MIN => Value::Int(number.abs()),
         _ => Value::Float(args::float(arguments, 0).unwrap_or_default().abs()),
@@ -195,7 +195,7 @@ fn abs(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// intdiv(1, 0);            // DivisionByZeroError
 /// intdiv(PHP_INT_MIN, -1); // ArithmeticError
 /// ```
-const INTDIV: FunctionEntry = FunctionEntry::sync(
+const INTDIV: FunctionEntry = FunctionEntry::lean(
     "intdiv",
     &[
         Param::new("num1", ParamType::Int),
@@ -204,7 +204,7 @@ const INTDIV: FunctionEntry = FunctionEntry::sync(
     intdiv,
 );
 
-fn intdiv(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn intdiv(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let number = args::int(arguments, 0).unwrap_or_default();
     let divisor = args::int(arguments, 1).unwrap_or_default();
     if divisor == 0 {
@@ -263,7 +263,7 @@ fn pow(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// log(M_E);     // 1.0
 /// log(1000, 10); // 3.0
 /// ```
-const LOG: FunctionEntry = FunctionEntry::sync(
+const LOG: FunctionEntry = FunctionEntry::lean(
     "log",
     &[
         Param::new("num", ParamType::Float),
@@ -272,7 +272,7 @@ const LOG: FunctionEntry = FunctionEntry::sync(
     log,
 );
 
-fn log(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn log(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let number = args::float(arguments, 0).unwrap_or_default();
     let base = args::float(arguments, 1).unwrap_or(E);
     if base <= 0.0 {

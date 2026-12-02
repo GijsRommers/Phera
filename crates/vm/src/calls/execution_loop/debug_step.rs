@@ -51,12 +51,30 @@ impl Vm {
             echo: None,
             prop_sites: None,
             method_sites: None,
+            state: &mut self.state,
+            ini_overrides: &self.ini_overrides,
+            // The debugger's step leaves native calls to the VM.
+            lean: false,
         };
         let progress = machine.debug_step(instruction)?;
         *work = machine.work;
         self.executed_instructions += 1;
         match progress {
             Progress::Advanced => Ok(None),
+            // A lean native call ran and raised something
+            // (`calls::lean_natives`).
+            Progress::Yield
+                if matches!(
+                    self.call_stack.handed_back,
+                    Some(super::HandedBack::Lean(_))
+                ) =>
+            {
+                let Some(super::HandedBack::Lean(replay)) = self.call_stack.handed_back.take()
+                else {
+                    return Err(internal_error!("lean replay"));
+                };
+                self.replay_lean(*replay)
+            }
             Progress::Yield => {
                 self.check_execution_time()?;
                 Ok(Some(BatchExit::Yield))

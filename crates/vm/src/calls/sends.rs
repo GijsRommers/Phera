@@ -82,7 +82,7 @@ impl Vm {
                 match held {
                     reference @ Value::Reference(_) => reference,
                     value => {
-                        phera_extension_api::Context::notice(
+                        phera_extension_api::NativeEnv::notice(
                             self,
                             "Only variables should be passed by reference".into(),
                         );

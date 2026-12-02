@@ -92,7 +92,7 @@ impl CallKind {
 
 /// Small facts about a prepared call, one bit each.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct CallFlags(u8);
+pub(crate) struct CallFlags(u16);
 
 impl CallFlags {
     /// An argument did not pass its type's quick test; it is checked (and
@@ -114,6 +114,10 @@ impl CallFlags {
     pub(crate) const WINDOW_ARGUMENT: Self = Self(1 << 6);
     /// A legal simple native call may return straight from its argument window.
     pub(crate) const DIRECT_NATIVE: Self = Self(1 << 7);
+    /// The general callee is a class query such as `get_class` or
+    /// `method_exists`, which the loop may answer on an object
+    /// (`calls::fast_class_queries`).
+    pub(crate) const CLASS_QUERY: Self = Self(1 << 8);
 
     pub(crate) fn contains(self, flag: Self) -> bool {
         self.0 & flag.0 != 0

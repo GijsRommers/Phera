@@ -1,7 +1,7 @@
 //! PHP parameter coercion after argument evaluation.
 
 use crate::{Vm, types};
-use phera_extension_api::{Context, NativeError, NativeResult};
+use phera_extension_api::{NativeEnv, NativeError, NativeResult};
 use phera_value::Value;
 
 impl Vm {

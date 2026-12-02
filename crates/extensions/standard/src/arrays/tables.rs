@@ -2,8 +2,8 @@
 //! `array_chunk`.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray, Value,
-    args,
+    ArrayKey, Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    PhpArray, Value, args,
 };
 
 use crate::arguments::required_array;
@@ -115,7 +115,7 @@ fn array_column(context: &mut dyn Context, arguments: &[Value]) -> NativeResult 
 /// array_chunk([1, 2, 3], 2);                 // [[1, 2], [3]]
 /// array_chunk(["a" => 1, "b" => 2], 1, true); // [["a" => 1], ["b" => 2]]
 /// ```
-const ARRAY_CHUNK: FunctionEntry = FunctionEntry::sync(
+const ARRAY_CHUNK: FunctionEntry = FunctionEntry::lean(
     "array_chunk",
     &[
         Param::new("array", ParamType::Array),
@@ -125,7 +125,7 @@ const ARRAY_CHUNK: FunctionEntry = FunctionEntry::sync(
     array_chunk,
 );
 
-fn array_chunk(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_chunk(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let length = args::int(arguments, 1).unwrap_or_default();
     if length <= 0 {
         return Err(NativeError::value_error(

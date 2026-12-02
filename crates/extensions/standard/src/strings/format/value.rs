@@ -1,7 +1,7 @@
 //! Converting one value for its specifier, and padding it to the width.
 
 use phera_extension_api::value::{float_repr, push_integer, to_float, to_int};
-use phera_extension_api::{Context, NativeError, Value};
+use phera_extension_api::{NativeEnv, NativeError, Value};
 
 use super::super::{decimal, reserve};
 
@@ -41,7 +41,7 @@ impl Specifier {
     /// padding: those go straight to `result`.
     pub(super) fn convert(
         &self,
-        context: &mut dyn Context,
+        context: &mut dyn NativeEnv,
         value: &Value,
         name: &str,
         (result, text): (&mut Vec<u8>, &mut Vec<u8>),
@@ -160,7 +160,7 @@ impl Specifier {
     /// Non-finite floats bypass padding, but still emit precision notices first.
     fn convert_float(
         &self,
-        context: &mut dyn Context,
+        context: &mut dyn NativeEnv,
         value: &Value,
         name: &str,
         (result, text): (&mut Vec<u8>, &mut Vec<u8>),

@@ -98,15 +98,24 @@ impl Vm {
         };
         // The second argument is only looked up in the table; PHP never
         // autoloads it.
-        let target_class = self.classes.get(target);
-        class.zip(target_class).and_then(|(class, target)| {
-            // A walk that outgrew its bounds (`None`) falls back to the
-            // general handler.
-            class.derives_from(&target).map(|derives| {
-                derives
-                    && !(matches!(query, RelationQuery::IsSubclassOf)
-                        && class.index == target.index)
-            })
-        })
+        relation_holds(&self.classes, query, class, target)
     }
+}
+
+/// Whether `class` is a `target` (`is_a`) or derives from it
+/// (`is_subclass_of`), looking `target` up only in the table, as PHP does;
+/// `None` when the walk outgrew its bounds, for the general handler.
+pub(crate) fn relation_holds(
+    classes: &crate::classes::ClassTable,
+    query: RelationQuery,
+    class: Option<std::rc::Rc<crate::classes::Class>>,
+    target: &str,
+) -> Option<bool> {
+    let target_class = classes.get(target);
+    class.zip(target_class).and_then(|(class, target)| {
+        class.derives_from(&target).map(|derives| {
+            derives
+                && !(matches!(query, RelationQuery::IsSubclassOf) && class.index == target.index)
+        })
+    })
 }

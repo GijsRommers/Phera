@@ -110,6 +110,9 @@ pub(crate) enum HandedBack {
     Native(Value),
     /// A callback of a native loop returned it (`Machine::leave_to_native_loop`).
     NativeLoop(Value),
+    /// A lean native call ran in the loop and raised something for the VM
+    /// to publish (`calls::lean_natives`).
+    Lean(Box<crate::calls::lean_natives::LeanReplay>),
 }
 
 pub(super) struct Machine<'a> {
@@ -168,6 +171,13 @@ pub(super) struct Machine<'a> {
     /// The method sites of the function the last method call ran in, kept
     /// as [`Machine::prop_sites`] is.
     pub(super) method_sites: Option<MethodSiteTables<'a>>,
+    /// The request's extension state, for a lean native call
+    /// (`calls::lean_natives`).
+    pub(super) state: &'a mut phera_extension_api::RequestState,
+    /// The request's INI overrides, for a lean native call.
+    pub(super) ini_overrides: &'a crate::ini::IniOverrides,
+    /// Whether lean native calls run here (see [`Machine::runs_lean`]).
+    pub(super) lean: bool,
 }
 
 /// A function's method call sites, their arguments and their records.
@@ -248,6 +258,9 @@ impl Vm {
         work: &mut usize,
     ) -> Result<BatchExit, NativeError> {
         let count_instructions = self.count_instructions;
+        // The calls here pass PHP's own arguments, unless the VM runs the
+        // loop for a callback or an attribute (see `Vm::strict_types`).
+        let lean = self.argument_origin == crate::calls::callback_binding::ArgumentOrigin::Php;
         loop {
             let constant_epoch = self.constants.epoch();
             let mut machine = Machine {
@@ -276,6 +289,9 @@ impl Vm {
                 }),
                 prop_sites: None,
                 method_sites: None,
+                state: &mut self.state,
+                ini_overrides: &self.ini_overrides,
+                lean,
             };
             // While no live object has a destructor due, no release can
             // make one due, and the loop is the plain one (see
@@ -315,6 +331,12 @@ impl Vm {
                             continue;
                         }
                         Some(HandedBack::Native(value)) => return Ok(BatchExit::Returned(value)),
+                        Some(HandedBack::Lean(replay)) => {
+                            match self.after_lean::<TRACK_GENERATORS>(*replay, work)? {
+                                Some(exit) => return Ok(exit),
+                                None => continue,
+                            }
+                        }
                         None => return Ok(BatchExit::Yield),
                     }
                 }

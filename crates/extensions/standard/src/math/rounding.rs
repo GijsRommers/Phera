@@ -6,7 +6,7 @@
 //! below 0.285 times 100.
 
 use phera_extension_api::{
-    ArrayKey, ClassEntry, ClassKind, ConstantValue, Context, FunctionEntry, NativeError,
+    ArrayKey, ClassEntry, ClassKind, ConstantValue, FunctionEntry, NativeEnv, NativeError,
     NativeResult, Param, ParamType, Registry, Value, args,
 };
 
@@ -91,7 +91,7 @@ impl RoundingMode {
 /// round(2.5, 0, PHP_ROUND_HALF_EVEN); // 2.0
 /// round(1234.5678, -2);               // 1200.0
 /// ```
-const ROUND: FunctionEntry = FunctionEntry::sync(
+const ROUND: FunctionEntry = FunctionEntry::lean(
     "round",
     &[
         Param::new("num", ParamType::Number),
@@ -101,7 +101,7 @@ const ROUND: FunctionEntry = FunctionEntry::sync(
     round,
 );
 
-fn round(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn round(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let mode = match arguments.get(2) {
         Some(value) => RoundingMode::from_case(value),
         None => Some(RoundingMode::HalfUp),

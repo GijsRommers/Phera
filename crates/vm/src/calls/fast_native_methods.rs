@@ -157,13 +157,27 @@ impl Machine<'_> {
         value
     }
 
+    #[inline(never)]
     pub(super) fn finish_direct_method(
         &mut self,
         position: Position,
         destination: Reg,
         call: PreparedCall,
     ) -> Step {
-        if !call.flags.contains(CallFlags::DIRECT_NATIVE) || !call.is_plain() {
+        if !call.flags.contains(CallFlags::DIRECT_NATIVE) {
+            // `get_class($object)` and the other class queries
+            // (`calls::fast_class_queries`). Tested here, out of line, and
+            // by a flag of the call: a test in `enter_prepared` changed how
+            // `Machine::run` compiled, and looking at the callee cost every
+            // native method call about 50 instructions.
+            if call.flags.contains(CallFlags::CLASS_QUERY) {
+                return self
+                    .class_query_in_loop(position, destination, call)
+                    .unwrap_or(Step::Slow);
+            }
+            return Step::Slow;
+        }
+        if !call.is_plain() {
             return Step::Slow;
         }
         let Some(callee) = self

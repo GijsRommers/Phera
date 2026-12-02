@@ -187,18 +187,6 @@ impl Context for Vm {
         self.registry.iconv_converter()
     }
 
-    fn ini_get(&self, name: &[u8]) -> Option<phera_value::PhpString> {
-        Vm::ini_get(self, name)
-    }
-
-    fn serialization_precision(&self) -> i32 {
-        Vm::serialization_precision(self)
-    }
-
-    fn ini_value(&self, name: &[u8]) -> Option<phera_value::PhpString> {
-        Vm::ini_value(self, name)
-    }
-
     fn ini_set(
         &mut self,
         function: &str,
@@ -316,10 +304,6 @@ impl Context for Vm {
         Vm::process_wait_expired(self)
     }
 
-    fn diagnostics(&mut self) -> &mut dyn Diagnostics {
-        self
-    }
-
     fn named_shutdown(
         &mut self,
         key: &'static str,
@@ -332,22 +316,6 @@ impl Context for Vm {
         self.classes
             .for_object(object)
             .is_some_and(|class| class.methods.contains_key(&name.to_ascii_lowercase()))
-    }
-
-    fn warning_bytes(&mut self, message: &[u8]) {
-        self.diagnostic_bytes("Warning", message);
-    }
-
-    fn native_call_error(
-        &mut self,
-        name: &str,
-        arguments: &[Value],
-        error: NativeError,
-    ) -> NativeError {
-        if matches!(error, NativeError::Throw { .. }) {
-            self.failed_native = Some(self.native_function_trace(name, arguments));
-        }
-        error
     }
 
     fn stringify<'a>(
@@ -1042,21 +1010,6 @@ impl Context for Vm {
             })
     }
 
-    fn state(&mut self) -> &mut RequestState {
-        &mut self.state
-    }
-
-    fn strict_types(&self) -> bool {
-        use crate::calls::callback_binding::ArgumentOrigin;
-        match self.argument_origin {
-            ArgumentOrigin::Php => self.current().is_some_and(|f| f.function().strict_types),
-            ArgumentOrigin::Attribute => self
-                .attribute_call_site()
-                .is_some_and(|site| site.strict_types),
-            ArgumentOrigin::Callback => false,
-        }
-    }
-
     /// Native callbacks await the heap interpreter with a separate bound on Rust nesting.
     fn call<'a>(
         &'a mut self,
@@ -1119,6 +1072,67 @@ impl Context for Vm {
         handler: &'a str,
     ) -> LocalFuture<'a, Result<String, NativeError>> {
         Box::pin(self.verify_websocket_handler_class(handler))
+    }
+}
+
+impl phera_extension_api::NativeEnv for Vm {
+    fn diagnostics(&mut self) -> &mut dyn Diagnostics {
+        self
+    }
+
+    fn state(&mut self) -> &mut RequestState {
+        &mut self.state
+    }
+
+    fn strict_types(&self) -> bool {
+        use crate::calls::callback_binding::ArgumentOrigin;
+        match self.argument_origin {
+            ArgumentOrigin::Php => self.current().is_some_and(|f| f.function().strict_types),
+            ArgumentOrigin::Attribute => self
+                .attribute_call_site()
+                .is_some_and(|site| site.strict_types),
+            ArgumentOrigin::Callback => false,
+        }
+    }
+
+    fn ini_get(&self, name: &[u8]) -> Option<phera_value::PhpString> {
+        Vm::ini_get(self, name)
+    }
+
+    fn ini_value(&self, name: &[u8]) -> Option<phera_value::PhpString> {
+        Vm::ini_value(self, name)
+    }
+
+    fn serialization_precision(&self) -> i32 {
+        Vm::serialization_precision(self)
+    }
+
+    fn native_call_error(
+        &mut self,
+        name: &str,
+        arguments: &[Value],
+        error: NativeError,
+    ) -> NativeError {
+        if matches!(error, NativeError::Throw { .. }) {
+            self.remember_failed_native(name, arguments);
+        }
+        error
+    }
+
+    fn warning_bytes(&mut self, message: &[u8]) {
+        self.diagnostic_bytes("Warning", message);
+    }
+
+    fn warning(&mut self, message: String) {
+        self.diagnostic("Warning", message)
+    }
+
+    fn notice(&mut self, message: String) {
+        self.diagnostic("Notice", message)
+    }
+
+    fn deprecated(&mut self, message: String) {
+        self.diagnostic("Deprecated", message)
     }
 }
 
@@ -1239,4 +1253,12 @@ fn lazy_serialization_view(object: &phera_value::Object) -> bool {
             } | phera_value::LazyObject::Proxy(_)
         )
     )
+}
+
+impl Vm {
+    /// The frame of a native function whose own error is about to be
+    /// thrown (see [`phera_extension_api::NativeEnv::native_call_error`]).
+    pub(crate) fn remember_failed_native(&mut self, name: &str, arguments: &[Value]) {
+        self.failed_native = Some(self.native_function_trace(name, arguments));
+    }
 }

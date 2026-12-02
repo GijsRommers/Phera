@@ -1,7 +1,7 @@
 //! `ob_get_status(true)` reports active buffers from outermost to innermost.
 
 use phera_extension_api::{
-    Context, NativeError, NativeResult, Param, ParamType, args, prepare_call,
+    NativeEnv, NativeError, NativeResult, Param, ParamType, args, prepare_call,
 };
 use phera_value::{PhpArray, Value};
 

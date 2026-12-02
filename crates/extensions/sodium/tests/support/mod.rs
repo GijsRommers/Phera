@@ -134,6 +134,7 @@ async fn invoke(
     prepare_arguments(entry, &mut arguments, context)?;
     match entry.handler {
         NativeFn::Sync(call) | NativeFn::DeprecatedSync(call) => call(context, &arguments),
+        NativeFn::Lean(call) => call(context, &arguments),
         NativeFn::Async(call) | NativeFn::DeprecatedAsync(call) => call(context, arguments).await,
     }
 }

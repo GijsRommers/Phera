@@ -86,19 +86,28 @@ impl Vm {
                 class.name != phera_extension_api::serialization::INCOMPLETE_CLASS
                     && self.class_property_exists(first, &class, name)
             }
-            MemberQuery::Method => {
-                // The method table is keyed by lowercase names; a name that
-                // does not fit the buffer falls back to the general handler.
-                let mut buffer = [0u8; 64];
-                let lower = lowercase64(name, &mut buffer)?;
-                class.methods.get(lower).is_some_and(|method| {
-                    method.visibility != Visibility::Private
-                        || method.declaring == class.name
-                        || first.is_object()
-                }) || (class.name == "Closure" && name.eq_ignore_ascii_case("__invoke"))
-            }
+            MemberQuery::Method => method_exists_in(&class, name, first.is_object())?,
         })
     }
+}
+
+/// `method_exists` for a class found from an object (`on_object`) or a
+/// name; `None` for a name too long for the lowercase buffer, which the
+/// general handler takes.
+pub(crate) fn method_exists_in(
+    class: &crate::classes::Class,
+    name: &str,
+    on_object: bool,
+) -> Option<bool> {
+    // The method table is keyed by lowercase names; a name that does not
+    // fit the buffer falls back to the general handler.
+    let mut buffer = [0u8; 64];
+    let lower = lowercase64(name, &mut buffer)?;
+    Some(
+        class.methods.get(lower).is_some_and(|method| {
+            method.visibility != Visibility::Private || method.declaring == class.name || on_object
+        }) || (class.name == "Closure" && name.eq_ignore_ascii_case("__invoke")),
+    )
 }
 
 /// The lowercased form of `name` in `buffer`, when it fits: method and

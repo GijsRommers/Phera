@@ -50,6 +50,7 @@ pub fn registry_fingerprint(registry: &Registry) -> [u8; 16] {
             NativeFn::Async(_) => 1,
             NativeFn::DeprecatedSync(_) => 2,
             NativeFn::DeprecatedAsync(_) => 3,
+            NativeFn::Lean(_) => 4,
         };
         state.update(&[
             handler_tag,

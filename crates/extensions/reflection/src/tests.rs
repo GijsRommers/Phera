@@ -539,24 +539,12 @@ impl Context for RecordingContext {
         self.inner.write(bytes);
     }
 
-    fn diagnostics(&mut self) -> &mut dyn Diagnostics {
-        self.inner.diagnostics()
-    }
-
     fn compile_diagnostic(
         &mut self,
         diagnostic: &CompileDiagnostic,
         site: CompileDiagnosticSite<'_>,
     ) {
         self.inner.compile_diagnostic(diagnostic, site);
-    }
-
-    fn state(&mut self) -> &mut RequestState {
-        self.inner.state()
-    }
-
-    fn strict_types(&self) -> bool {
-        self.inner.strict_types()
     }
 
     fn create_object(&mut self, class: &str, properties: PhpArray) -> NativeResult {
@@ -574,6 +562,22 @@ impl Context for RecordingContext {
     fn reflection(&mut self) -> Option<&mut dyn ReflectionContext> {
         Some(self)
     }
+}
+
+impl phera_extension_api::NativeEnv for RecordingContext {
+    fn diagnostics(&mut self) -> &mut dyn Diagnostics {
+        self.inner.diagnostics()
+    }
+
+    fn state(&mut self) -> &mut RequestState {
+        self.inner.state()
+    }
+
+    fn strict_types(&self) -> bool {
+        self.inner.strict_types()
+    }
+
+    phera_extension_api::native_env_without_ini!();
 }
 
 impl ReflectionContext for RecordingContext {

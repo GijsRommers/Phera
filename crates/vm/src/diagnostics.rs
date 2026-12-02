@@ -64,7 +64,7 @@ impl Vm {
         self.publish_diagnostic(kind, message.into());
     }
 
-    fn publish_diagnostic(&mut self, kind: &str, message: PhpString) {
+    pub(crate) fn publish_diagnostic(&mut self, kind: &str, message: PhpString) {
         self.diagnostic_reporter.raised += 1;
         if self.queue_diagnostic(kind, &message) {
             return;

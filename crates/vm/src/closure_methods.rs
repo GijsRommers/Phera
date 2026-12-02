@@ -166,7 +166,7 @@ impl Vm {
         ) {
             return Ok(scope);
         }
-        if !phera_extension_api::Context::strict_types(self)
+        if !phera_extension_api::NativeEnv::strict_types(self)
             && matches!(scope, Value::Bool(_) | Value::Int(_) | Value::Float(_))
         {
             let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);

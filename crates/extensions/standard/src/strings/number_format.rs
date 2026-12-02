@@ -1,7 +1,7 @@
 //! `number_format(1234567.891, 2)` is `"1,234,567.89"`.
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::{buffer, check_size, decimal::FixedDigits};
@@ -26,7 +26,7 @@ const WHOLE_FLOATS_FROM: f64 = 4_503_599_627_370_496.0;
 /// number_format(-0.4);                       // "0"
 /// number_format(PHP_INT_MAX);                // "9,223,372,036,854,775,807", exact
 /// ```
-const NUMBER_FORMAT: FunctionEntry = FunctionEntry::sync(
+const NUMBER_FORMAT: FunctionEntry = FunctionEntry::lean(
     "number_format",
     &[
         Param::new("num", ParamType::Number),
@@ -41,7 +41,7 @@ const NUMBER_FORMAT: FunctionEntry = FunctionEntry::sync(
     number_format,
 );
 
-fn number_format(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn number_format(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let places = args::int(arguments, 1).unwrap_or(0);
     if i32::try_from(places).is_err() {
         return Err(NativeError::value_error(

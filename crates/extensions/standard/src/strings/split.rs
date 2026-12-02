@@ -1,7 +1,7 @@
 //! Splitting strings: `explode(",", "a,b")` is `["a", "b"]`.
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::{buffer, find, join};
@@ -21,7 +21,7 @@ pub(super) const FUNCTIONS: &[FunctionEntry] =
 /// explode(",", "a,b,c", 2);  // ["a", "b,c"]
 /// explode(",", "a,b,c", -1); // ["a", "b"]
 /// ```
-const EXPLODE: FunctionEntry = FunctionEntry::sync(
+const EXPLODE: FunctionEntry = FunctionEntry::lean(
     "explode",
     &[
         Param::new("separator", ParamType::String),
@@ -31,7 +31,7 @@ const EXPLODE: FunctionEntry = FunctionEntry::sync(
     explode,
 );
 
-fn explode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn explode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let separator = args::bytes(arguments, 0);
     let string = args::bytes(arguments, 1);
     let limit = args::int(arguments, 2).unwrap_or(i64::MAX);
@@ -72,7 +72,7 @@ fn explode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// str_repeat("ab", 3); // "ababab"
 /// ```
-const STR_REPEAT: FunctionEntry = FunctionEntry::sync(
+const STR_REPEAT: FunctionEntry = FunctionEntry::lean(
     "str_repeat",
     &[
         Param::new("string", ParamType::String),
@@ -81,7 +81,7 @@ const STR_REPEAT: FunctionEntry = FunctionEntry::sync(
     str_repeat,
 );
 
-fn str_repeat(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn str_repeat(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let Ok(times) = usize::try_from(args::int(arguments, 1).unwrap_or_default()) else {
         return Err(NativeError::value_error(
@@ -118,7 +118,7 @@ fn str_repeat(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// str_split("abcde", 2); // ["ab", "cd", "e"]
 /// str_split("");         // [] since PHP 8.2
 /// ```
-const STR_SPLIT: FunctionEntry = FunctionEntry::sync(
+const STR_SPLIT: FunctionEntry = FunctionEntry::lean(
     "str_split",
     &[
         Param::new("string", ParamType::String),
@@ -127,7 +127,7 @@ const STR_SPLIT: FunctionEntry = FunctionEntry::sync(
     str_split,
 );
 
-fn str_split(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn str_split(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let length = args::int(arguments, 1).unwrap_or(1);
     if length < 1 {
         return Err(NativeError::value_error(
