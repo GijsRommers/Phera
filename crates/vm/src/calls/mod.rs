@@ -30,6 +30,7 @@ mod fast_builtin_guards;
 mod fast_calls;
 mod fast_class_constants;
 mod fast_class_names;
+mod fast_class_queries;
 mod fast_compound_assignments;
 mod fast_dimensions;
 mod fast_element_writes;

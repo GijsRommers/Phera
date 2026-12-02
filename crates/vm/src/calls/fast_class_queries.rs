@@ -1,0 +1,112 @@
+//! Class queries on an object, answered by the interpreter loop.
+//!
+//! ```php
+//! get_class($this);                     // "App\Models\User"
+//! method_exists($model, 'getKey');      // true
+//! $node instanceof Node || is_a($node, Node::class);
+//! ```
+//!
+//! The VM answers these intrinsics from its class table once the call
+//! leaves the loop (`Vm::class_name_call`, `Vm::member_query_call`,
+//! `Vm::relation_query_call`). When the first argument is an object, the
+//! answer needs nothing but the class table, which the loop borrows: no
+//! class name to resolve, so no autoloader can run. The loop answers those
+//! calls itself, and leaves every other shape (a class name, a named
+//! argument, a name it would have to convert) to the VM as before.
+
+use phera_bytecode::Reg;
+use phera_value::Value;
+
+use super::call_state::CallTarget;
+use super::execution_loop::{Machine, Position, Step};
+use super::prepared_call::PreparedCall;
+use crate::class_function::ClassFunction;
+use crate::class_relation_queries::{RelationQuery, relation_holds};
+use crate::fast::store;
+use crate::intrinsics::Intrinsic;
+
+impl Machine<'_> {
+    /// `Call` of `get_class`, `get_parent_class`, `method_exists`, `is_a` or
+    /// `is_subclass_of` on an object; `None` for the VM to answer.
+    #[inline(never)]
+    pub(super) fn class_query_in_loop(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        call: PreparedCall,
+    ) -> Option<Step> {
+        if !call.is_plain() {
+            return None;
+        }
+        let details = self.stack.top_details()?;
+        if details.named.is_some() || !details.extra_named.is_empty() {
+            return None;
+        }
+        let CallTarget::Intrinsic(Intrinsic::Class(function)) = details.callee.as_ref()?.target
+        else {
+            return None;
+        };
+        let count = call.sent as usize;
+        let window = self.registers.window(call.base(), count);
+        if window.len() != count {
+            return None;
+        }
+        let answer = match (function, window) {
+            (ClassFunction::GetClass, [Some(Value::Object(object))]) => {
+                self.classes.for_object(object)?.name_value.clone()
+            }
+            (ClassFunction::GetParentClass, [Some(Value::Object(object))]) => self
+                .classes
+                .for_object(object)?
+                .parent
+                .as_ref()
+                .map_or(Value::Bool(false), |parent| parent.name_value.clone()),
+            (ClassFunction::MethodExists, [Some(Value::Object(object)), Some(name)]) => {
+                // Only a valid UTF-8 name, as in `Vm::member_answer`.
+                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+                let class = self.classes.for_object(object)?;
+                Value::Bool(crate::class_member_queries::method_exists_in(
+                    &class, name, true,
+                )?)
+            }
+            (
+                ClassFunction::IsA | ClassFunction::IsSubclassOf,
+                [Some(Value::Object(object)), Some(target)],
+            )
+            | (
+                ClassFunction::IsA | ClassFunction::IsSubclassOf,
+                [
+                    Some(Value::Object(object)),
+                    Some(target),
+                    Some(Value::Bool(_)),
+                ],
+            ) => {
+                let query = match function {
+                    ClassFunction::IsA => RelationQuery::IsA,
+                    _ => RelationQuery::IsSubclassOf,
+                };
+                // `allow_string` matters only for a class name.
+                let target = std::str::from_utf8(target.as_str_bytes()?).ok()?;
+                let class = self.classes.for_object(object);
+                Value::Bool(relation_holds(self.classes, query, class, target)?)
+            }
+            _ => return None,
+        };
+        if self
+            .registers
+            .window(position.frame.base() + destination.index(), 1)
+            .is_empty()
+        {
+            return None;
+        }
+        self.stack.pop_plain();
+        self.registers.truncate(call.start());
+        let slots = self.registers.tail_mut(position.frame.base());
+        let _ = store::<true, _>(slots, destination, answer);
+        if self.spend_work() {
+            self.publish(position.ip);
+            return Some(Step::Yield);
+        }
+        Some(Step::Done(position.ip))
+    }
+}
