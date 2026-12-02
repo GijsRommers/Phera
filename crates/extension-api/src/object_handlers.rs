@@ -128,6 +128,11 @@ pub type BindDimension = fn(&mut dyn Context, &Object, Value, Value) -> Result<(
 pub struct DirectDimensions {
     pub read: fn(&Object, &Value) -> Option<Value>,
     pub write: fn(&Object, &Value, &Value) -> bool,
+    /// `isset($object[$offset])`: whether the element exists and is not
+    /// null; `None` declines.
+    pub exists: Option<fn(&Object, &Value) -> Option<bool>>,
+    /// `unset($object[$offset])`; `false` declines.
+    pub unset: Option<fn(&Object, &Value) -> bool>,
 }
 
 /// ArrayAccess's four methods can be serviced directly by native state.

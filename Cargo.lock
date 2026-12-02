@@ -3785,6 +3785,7 @@ dependencies = [
  "foldhash",
  "hashbrown",
  "phera-extension-api",
+ "smallvec",
 ]
 
 [[package]]

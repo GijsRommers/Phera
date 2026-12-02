@@ -1,8 +1,9 @@
 //! `debug_backtrace()` and `$exception->getTrace()` read the same heap frames.
 
 use std::rc::Rc;
+use std::sync::LazyLock;
 
-use phera_value::{ArrayKey, PhpArray, Value};
+use phera_value::{ArrayKey, InternedStr, PhpArray, Value};
 
 use crate::{Vm, calls::frame::FrameView};
 
@@ -66,17 +67,17 @@ impl Vm {
         {
             let (file, line) = self.exception_location();
             let mut entry = PhpArray::new();
-            entry.insert(ArrayKey::str("file"), file);
-            entry.insert(ArrayKey::str("line"), Value::Int(line as i64));
+            entry.insert(Field::File.key(), file);
+            entry.insert(Field::Line.key(), Value::Int(line as i64));
             if let Some((class, method, operator)) = native_method(&native.name) {
-                entry.insert(ArrayKey::str("function"), Value::from(method));
-                entry.insert(ArrayKey::str("class"), Value::from(class));
-                entry.insert(ArrayKey::str("type"), Value::from(operator));
+                entry.insert(Field::Function.key(), name_value(method));
+                entry.insert(Field::Class.key(), name_value(class));
+                entry.insert(Field::Type.key(), name_value(operator));
             } else {
-                entry.insert(ArrayKey::str("function"), Value::from(native.name));
+                entry.insert(Field::Function.key(), Value::from(native.name));
             }
             if arguments && !redact {
-                entry.insert(ArrayKey::str("args"), native.arguments);
+                entry.insert(Field::Args.key(), native.arguments);
             }
             let _ = trace.push(Value::Array(Rc::new(entry)));
         }
@@ -85,7 +86,7 @@ impl Vm {
             let empty = Value::from(PhpArray::new());
             for (_, frame) in trace.iter_mut() {
                 if let Value::Array(frame) = frame {
-                    Rc::make_mut(frame).insert(ArrayKey::str("args"), empty.clone());
+                    Rc::make_mut(frame).insert(Field::Args.key(), empty.clone());
                 }
             }
         }
@@ -184,7 +185,7 @@ impl Vm {
             let internal = warning || callback.is_some() || suspended_native || from_shutdown;
             let include_parent =
                 depth > 1 && caller.is_some_and(|caller| caller.function_id().is_none());
-            let mut entry = PhpArray::new();
+            let mut entry = Fields::default();
             if let Some((file, line)) = callback.and_then(|site| site.native.child_location()) {
                 add_source_location(&mut entry, file, line);
             } else if let Some(caller) = caller.filter(|_| !internal) {
@@ -193,7 +194,7 @@ impl Vm {
             if function {
                 add_function(&mut entry, callee, objects);
                 if arguments {
-                    entry.insert(ArrayKey::str("args"), self.trace_arguments(depth));
+                    entry.put(Field::Args, self.trace_arguments(depth));
                 }
             } else if let Some(kind) = caller.and_then(scoped_unit_name) {
                 // The include path comes from its child frame's call site. PHP omits it
@@ -203,14 +204,14 @@ impl Vm {
                 {
                     let mut paths = PhpArray::new();
                     let _ = paths.push(file);
-                    entry.insert(ArrayKey::str("args"), Value::from(paths));
+                    entry.put(Field::Args, Value::from(paths));
                 }
-                entry.insert(ArrayKey::str("function"), Value::from(kind));
+                entry.put(Field::Function, name_value(kind));
             } else {
                 break;
             }
             child_file = if include_parent {
-                entry.get(&ArrayKey::str("file")).cloned()
+                entry.get(Field::File).cloned()
             } else {
                 None
             };
@@ -233,12 +234,12 @@ impl Vm {
                     &self.code,
                     &mut self.classes,
                     &mut trace,
-                    entry,
+                    entry.into_array(),
                     caller,
                     options,
                 );
             } else {
-                let _ = trace.push(Value::from(entry));
+                let _ = trace.push(Value::from(entry.into_array()));
             }
             if !internal {
                 continue;
@@ -362,15 +363,12 @@ pub(crate) fn scoped_unit_name(frame: FrameView<'_>) -> Option<&'static str> {
     )
 }
 
-fn add_location(entry: &mut PhpArray, caller: FrameView<'_>) {
-    entry.insert(
-        ArrayKey::str("file"),
-        caller.cache().trace_file(caller.unit()),
-    );
-    entry.insert(ArrayKey::str("line"), Value::Int(caller.line() as i64));
+fn add_location(entry: &mut impl FrameFields, caller: FrameView<'_>) {
+    entry.put(Field::File, caller.cache().trace_file(caller.unit()));
+    entry.put(Field::Line, Value::Int(caller.line() as i64));
 }
 
-fn add_function(entry: &mut PhpArray, callee: FrameView<'_>, objects: bool) {
+fn add_function(entry: &mut impl FrameFields, callee: FrameView<'_>, objects: bool) {
     let function = callee.code.function_name(callee.frame.function);
     let scope = if function.starts_with("{closure:") {
         callee.scope().map(|scope| scope.name.as_str())
@@ -382,7 +380,7 @@ fn add_function(entry: &mut PhpArray, callee: FrameView<'_>, objects: bool) {
 
 /// Receiver and declaring scope are independent when a closure is bound.
 pub(crate) fn add_trace_function(
-    entry: &mut PhpArray,
+    entry: &mut impl FrameFields,
     function: &str,
     scope: Option<&str>,
     object: Option<&Rc<phera_value::Object>>,
@@ -393,19 +391,19 @@ pub(crate) fn add_trace_function(
             function,
             scope.or_else(|| object.map(|object| object.class.name())),
         )
-    } else if let Some((class, name)) = function.split_once("::") {
+    } else if let Some((class, name)) = split_name(function, "::") {
         (name, Some(class))
     } else {
         (function, None)
     };
-    entry.insert(ArrayKey::str("function"), Value::from(name));
+    entry.put(Field::Function, name_value(name));
     if let Some(class) = class {
-        entry.insert(ArrayKey::str("class"), Value::from(class));
+        entry.put(Field::Class, name_value(class));
         if objects && let Some(object) = object {
-            entry.insert(ArrayKey::str("object"), Value::Object(Rc::clone(object)));
+            entry.put(Field::Object, Value::Object(Rc::clone(object)));
         }
         let kind = if object.is_some() { "->" } else { "::" };
-        entry.insert(ArrayKey::str("type"), Value::from(kind));
+        entry.put(Field::Type, name_value(kind));
     }
 }
 
@@ -416,36 +414,128 @@ fn append_native(
     arguments: Option<Value>,
     object: Option<&Rc<phera_value::Object>>,
 ) {
-    let mut entry = PhpArray::new();
+    let mut entry = Fields::default();
     if let Some((file, line)) = location {
         add_source_location(&mut entry, file, line);
     }
     if let Some((class, method, operator)) = native_method(name) {
-        entry.insert(ArrayKey::str("function"), Value::from(method));
-        entry.insert(ArrayKey::str("class"), Value::from(class));
+        entry.put(Field::Function, name_value(method));
+        entry.put(Field::Class, name_value(class));
         if let Some(object) = object {
-            entry.insert(ArrayKey::str("object"), Value::Object(object.clone()));
+            entry.put(Field::Object, Value::Object(object.clone()));
         }
-        entry.insert(ArrayKey::str("type"), Value::from(operator));
+        entry.put(Field::Type, name_value(operator));
     } else {
-        entry.insert(ArrayKey::str("function"), Value::from(name));
+        entry.put(Field::Function, name_value(name));
     }
     if let Some(arguments) = arguments {
-        entry.insert(ArrayKey::str("args"), arguments);
+        entry.put(Field::Args, arguments);
     }
-    let _ = trace.push(Value::from(entry));
+    let _ = trace.push(Value::from(entry.into_array()));
 }
 
 fn native_method(name: &str) -> Option<(&str, &str, &str)> {
-    if let Some((class, method)) = name.split_once("->") {
+    if let Some((class, method)) = split_name(name, "->") {
         Some((class, method, "->"))
     } else {
-        name.split_once("::")
-            .map(|(class, method)| (class, method, "::"))
+        split_name(name, "::").map(|(class, method)| (class, method, "::"))
     }
 }
 
-fn add_source_location(entry: &mut PhpArray, file: &str, line: usize) {
-    entry.insert(ArrayKey::str("file"), Value::from(file));
-    entry.insert(ArrayKey::str("line"), Value::Int(line as i64));
+/// `Class::method` (or `Class->method`, with `separator` "->") as its two
+/// names. A class or function name has no `:` or `-`, so the first byte of
+/// the separator finds it; `str::split_once` would set up a substring
+/// search for every frame.
+fn split_name<'a>(name: &'a str, separator: &str) -> Option<(&'a str, &'a str)> {
+    let at = name.find(separator.as_bytes()[0] as char)?;
+    name[at..]
+        .starts_with(separator)
+        .then(|| (&name[..at], &name[at + separator.len()..]))
+}
+
+/// A function, class or operator name in a trace. Interned: a program has
+/// few of them and asks for them again and again.
+fn name_value(name: &str) -> Value {
+    Value::interned(name.as_bytes())
+}
+
+/// The keys of a trace frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Field {
+    File,
+    Line,
+    Function,
+    Class,
+    Object,
+    Type,
+    Args,
+}
+
+impl Field {
+    const NAMES: [&str; 7] = [
+        "file", "line", "function", "class", "object", "type", "args",
+    ];
+
+    /// The key, interned once for the process.
+    fn key(self) -> ArrayKey {
+        static KEYS: LazyLock<[Option<&'static InternedStr>; 7]> =
+            LazyLock::new(|| Field::NAMES.map(|name| InternedStr::try_intern(name.as_bytes())));
+        match KEYS[self as usize] {
+            Some(key) => key.to_array_key(),
+            None => ArrayKey::str(Field::NAMES[self as usize]),
+        }
+    }
+}
+
+fn add_source_location(entry: &mut impl FrameFields, file: &str, line: usize) {
+    entry.put(Field::File, Value::from(file));
+    entry.put(Field::Line, Value::Int(line as i64));
+}
+
+/// Where a trace frame's fields go: an array, or [`Fields`].
+pub(crate) trait FrameFields {
+    fn put(&mut self, field: Field, value: Value);
+}
+
+impl FrameFields for PhpArray {
+    fn put(&mut self, field: Field, value: Value) {
+        self.insert(field.key(), value);
+    }
+}
+
+/// A trace frame's fields, gathered on the stack in PHP's order and made an
+/// array in one go: each key comes at most once, so building the array
+/// needs no lookups.
+#[derive(Default)]
+struct Fields {
+    list: [Option<(Field, Value)>; 7],
+    len: usize,
+}
+
+impl FrameFields for Fields {
+    fn put(&mut self, field: Field, value: Value) {
+        debug_assert!(self.get(field).is_none(), "a trace field set twice");
+        if let Some(slot) = self.list.get_mut(self.len) {
+            *slot = Some((field, value));
+            self.len += 1;
+        }
+    }
+}
+
+impl Fields {
+    fn get(&self, wanted: Field) -> Option<&Value> {
+        self.list
+            .iter()
+            .flatten()
+            .find(|(field, _)| *field == wanted)
+            .map(|(_, value)| value)
+    }
+
+    fn into_array(self) -> PhpArray {
+        PhpArray::build_distinct(self.len, |entries| {
+            for (field, value) in self.list.into_iter().flatten() {
+                entries.push(field.key(), value);
+            }
+        })
+    }
 }

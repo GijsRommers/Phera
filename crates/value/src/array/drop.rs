@@ -105,7 +105,7 @@ impl PhpArray {
 /// Pushes the values that can own others or run code when freed (arrays,
 /// objects, references and resources) and frees the rest on the spot.
 #[inline]
-fn push_owners(work: &mut Vec<Value>, values: impl Iterator<Item = Value>) {
+pub(crate) fn push_owners(work: &mut Vec<Value>, values: impl Iterator<Item = Value>) {
     for value in values {
         if !is_inert(&value) {
             work.push(value);

@@ -71,37 +71,92 @@ pub fn fnv1a_64(data: &[u8]) -> [u8; 8] {
 /// PHP's `crc32`: the bzip2 CRC, most significant bit first. PHP writes the
 /// result in little-endian order, unlike every other algorithm here.
 pub fn crc32_bzip2(data: &[u8]) -> [u8; 4] {
-    const POLYNOMIAL: u32 = 0x04c11db7;
-    let mut h = u32::MAX;
-    for &byte in data {
-        h ^= u32::from(byte) << 24;
-        for _ in 0..8 {
-            // Subtract the polynomial when the top bit is set, without a branch.
-            h = (h << 1) ^ (POLYNOMIAL & 0u32.wrapping_sub(h >> 31));
-        }
-    }
+    static TABLE: [u32; 256] = forward_table(0x04c11db7);
+    let h = data.iter().fold(u32::MAX, |h, &byte| {
+        (h << 8) ^ TABLE[usize::from((h >> 24) as u8 ^ byte)]
+    });
     (!h).to_le_bytes()
 }
 
 /// PHP's `crc32b`, the CRC of zlib, PNG and Ethernet.
 pub fn crc32b(data: &[u8]) -> [u8; 4] {
-    reflected_crc32(data, 0xedb88320)
+    static TABLES: [[u32; 256]; 8] = reflected_tables(0xedb88320);
+    reflected_crc32(data, &TABLES)
 }
 
 /// PHP's `crc32c`, with Castagnoli's polynomial.
 pub fn crc32c(data: &[u8]) -> [u8; 4] {
-    reflected_crc32(data, 0x82f63b78)
+    static TABLES: [[u32; 256]; 8] = reflected_tables(0x82f63b78);
+    reflected_crc32(data, &TABLES)
 }
 
-/// A CRC that takes the least significant bit first; `polynomial` is
-/// written in that order too.
-fn reflected_crc32(data: &[u8], polynomial: u32) -> [u8; 4] {
+/// A CRC that takes the least significant bit first, eight bytes at a
+/// time ("slicing by eight"): table `k` holds what a byte does to the CRC
+/// when `k` more bytes follow it.
+fn reflected_crc32(data: &[u8], tables: &[[u32; 256]; 8]) -> [u8; 4] {
+    let entry = |table: usize, index: u32| tables[table][(index & 0xff) as usize];
     let mut h = u32::MAX;
-    for &byte in data {
-        h ^= u32::from(byte);
-        for _ in 0..8 {
-            h = (h >> 1) ^ (polynomial & 0u32.wrapping_sub(h & 1));
-        }
+    let (words, rest) = data.as_chunks::<8>();
+    for word in words {
+        let low = h ^ u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+        let high = u32::from_le_bytes([word[4], word[5], word[6], word[7]]);
+        h = entry(7, low)
+            ^ entry(6, low >> 8)
+            ^ entry(5, low >> 16)
+            ^ entry(4, low >> 24)
+            ^ entry(3, high)
+            ^ entry(2, high >> 8)
+            ^ entry(1, high >> 16)
+            ^ entry(0, high >> 24);
+    }
+    for &byte in rest {
+        h = (h >> 8) ^ entry(0, h ^ u32::from(byte));
     }
     (!h).to_be_bytes()
+}
+
+/// The eight tables of a least-significant-bit-first CRC; `polynomial` is
+/// written in that order too.
+const fn reflected_tables(polynomial: u32) -> [[u32; 256]; 8] {
+    let mut tables = [[0; 256]; 8];
+    let mut byte = 0;
+    while byte < 256 {
+        let mut h = byte as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            // Subtract the polynomial when the low bit is set, without a branch.
+            h = (h >> 1) ^ (polynomial & 0u32.wrapping_sub(h & 1));
+            bit += 1;
+        }
+        tables[0][byte] = h;
+        byte += 1;
+    }
+    let mut table = 1;
+    while table < 8 {
+        let mut byte = 0;
+        while byte < 256 {
+            let previous = tables[table - 1][byte];
+            tables[table][byte] = (previous >> 8) ^ tables[0][(previous & 0xff) as usize];
+            byte += 1;
+        }
+        table += 1;
+    }
+    tables
+}
+
+/// The table of a most-significant-bit-first CRC.
+const fn forward_table(polynomial: u32) -> [u32; 256] {
+    let mut table = [0; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let mut h = (byte as u32) << 24;
+        let mut bit = 0;
+        while bit < 8 {
+            h = (h << 1) ^ (polynomial & 0u32.wrapping_sub(h >> 31));
+            bit += 1;
+        }
+        table[byte] = h;
+        byte += 1;
+    }
+    table
 }

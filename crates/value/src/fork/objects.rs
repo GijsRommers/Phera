@@ -110,14 +110,16 @@ impl Fork<'_> {
     /// maps. A value whose map was not copied belongs to a map no fork can
     /// reach, and is left out.
     pub(super) fn fill_attachments(&mut self, original: &Rc<Object>, copy: &Rc<Object>) {
-        let mut attached = Vec::new();
-        original.with_attachments(|values| {
-            attached.extend(values.iter().map(|(owner, value)| (*owner, value.clone())));
+        let attached: Vec<_> = original.with_attachments(|list| {
+            list.iter()
+                .map(|attached| (attached.owner, attached.slot, attached.value.clone()))
+                .collect()
         });
-        for (owner, value) in attached {
+        // The copy of a map keeps its entries in the same positions.
+        for (owner, slot, value) in attached {
             if let Some(owner) = self.identity(owner) {
                 let value = self.value(&value);
-                copy.attach(owner, value);
+                copy.attach(owner, slot, value);
             }
         }
     }

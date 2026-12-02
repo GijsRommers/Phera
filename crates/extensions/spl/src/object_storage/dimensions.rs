@@ -33,6 +33,8 @@ pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
             )
             .is_ok()
         },
+        exists: None,
+        unset: None,
     }),
     reference: None,
     bind: None,

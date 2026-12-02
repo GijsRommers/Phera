@@ -17,9 +17,9 @@ use std::{
 
 use phera_extension_api::value::WeakObject;
 use phera_extension_api::{
-    ArrayKey, ClassEntry, ClassHooks, ClassKind, Context, MethodEntry as Method, NativeClone,
-    NativeDimensions, NativeError, NativePropertyAccess, NativePropertyMutation, NativeResult,
-    Object, Param, ParamType, PhpArray, PropertyPurpose, Registry, Value, args,
+    ArrayKey, ClassEntry, ClassHooks, ClassKind, Context, DirectDimensions, MethodEntry as Method,
+    NativeClone, NativeDimensions, NativeError, NativePropertyAccess, NativePropertyMutation,
+    NativeResult, Object, Param, ParamType, PhpArray, PropertyPurpose, Registry, Value, args,
 };
 
 use crate::{This, make, read_state, receiver, store, update_state};
@@ -94,8 +94,7 @@ fn key(offset: Value, append: bool) -> Result<Rc<Object>, NativeError> {
 
 fn get(_: &mut dyn Context, map: &Object, offset: Value) -> NativeResult {
     let key = key(offset, false)?;
-    let result = read_state(map, |state: &Map| state.get(&key))?;
-    result
+    read_state(map, |state: &Map| state.get(&key))?
         .map(|value| value.deref().clone())
         .ok_or_else(|| missing_key(&key))
 }
@@ -134,6 +133,53 @@ fn unset(_: &mut dyn Context, map: &Object, offset: Value) -> Result<(), NativeE
     Ok(())
 }
 
+/// `$map[$key]`, `$map[$key] = $value`, `isset($map[$key])` and
+/// `unset($map[$key])` from the interpreter loop, without a context, as
+/// PHP's own WeakMap handlers do instead of calling `offsetGet()` and the
+/// rest. Every case with an error to throw (a key that is not an object,
+/// a key not in the map, `$map[] = ...`) declines and takes the handlers
+/// above.
+const DIRECT: DirectDimensions = DirectDimensions {
+    read: |map, offset| {
+        let Value::Object(key) = offset else {
+            return None;
+        };
+        let value = read_state(map, |state: &Map| state.get(key)).ok()??;
+        Some(value.deref().clone())
+    },
+    write: |map, offset, value| {
+        let Value::Object(key) = offset else {
+            return false;
+        };
+        let owner = map.identity();
+        let value = value.deref().clone();
+        let Ok(replaced) = update_state(map, |state: &mut Map| state.set(owner, key, value)) else {
+            return false;
+        };
+        drop(replaced);
+        true
+    },
+    exists: Some(|map, offset| {
+        let Value::Object(key) = offset else {
+            return None;
+        };
+        read_state(map, |state: &Map| {
+            state.get(key).is_some_and(|value| !value.deref().is_null())
+        })
+        .ok()
+    }),
+    unset: Some(|map, offset| {
+        let Value::Object(key) = offset else {
+            return false;
+        };
+        let Ok(removed) = update_state(map, |state: &mut Map| state.unset(key)) else {
+            return false;
+        };
+        drop(removed);
+        true
+    }),
+};
+
 fn offset_get(context: &mut dyn Context, this: This<'_>, args: &[Value]) -> NativeResult {
     get(context, receiver(this)?, args::value(args, 0).clone())
 }
@@ -161,7 +207,7 @@ fn offset_unset(context: &mut dyn Context, this: This<'_>, args: &[Value]) -> Na
 }
 
 fn native_count(_: &mut dyn Context, map: &Object) -> Result<i64, NativeError> {
-    update_state(map, |state: &mut Map| state.count() as i64)
+    read_state(map, |state: &Map| state.count() as i64)
 }
 
 fn count(context: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
@@ -232,7 +278,7 @@ const MAP_HOOKS: ClassHooks = ClassHooks {
     iterator: Some(cursor::by_value),
     iterator_by_reference: Some(cursor::by_reference),
     dimensions: Some(NativeDimensions {
-        direct: None,
+        direct: Some(DIRECT),
         reference: Some(references::reference),
         bind: Some(references::bind),
         fallback_if_overridden: &[],

@@ -153,9 +153,47 @@ fn key(name: &[u8]) -> Option<u128> {
     Some(bytes << 8 | name.len() as u128)
 }
 
+/// The longest digest: 64 bytes, of SHA-512, SHA3-512 and Whirlpool.
+const MAX_DIGEST: usize = 64;
+
+/// A digest kept on the stack, so that `hash()` allocates only its result.
+pub struct DigestBytes {
+    bytes: [u8; MAX_DIGEST],
+    len: usize,
+}
+
+impl DigestBytes {
+    fn new(digest: &[u8]) -> DigestBytes {
+        let mut bytes = [0; MAX_DIGEST];
+        bytes[..digest.len()].copy_from_slice(digest);
+        DigestBytes {
+            bytes,
+            len: digest.len(),
+        }
+    }
+}
+
+impl AsRef<[u8]> for DigestBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
 impl Algorithm {
     /// The algorithm PHP knows by `name`, ignoring case.
     pub fn find(name: &[u8]) -> Option<Algorithm> {
+        // The names programs use most, written as `hash_algos()` lists
+        // them, are compared as they are.
+        match name {
+            b"xxh128" => return Some(Xxh128),
+            b"xxh3" => return Some(Xxh3),
+            b"md5" => return Some(Md5),
+            b"sha1" => return Some(Sha1),
+            b"sha256" => return Some(Sha256),
+            b"sha512" => return Some(Sha512),
+            b"crc32b" => return Some(Crc32b),
+            _ => {}
+        }
         // Sorted by key once, so that every call is a binary search over
         // integers.
         static BY_KEY: LazyLock<Vec<(u128, Algorithm)>> = LazyLock::new(|| {
@@ -247,12 +285,18 @@ impl Algorithm {
 
     /// The digest of `data` with a seed or secret from `hash()`'s options.
     pub fn digest_with(self, options: &Options, data: &[u8]) -> Vec<u8> {
+        self.digest_once(options, data).as_ref().to_vec()
+    }
+
+    /// [`Algorithm::digest_with`] on the stack.
+    pub fn digest_once(self, options: &Options, data: &[u8]) -> DigestBytes {
         use xxhash_rust::{xxh3, xxh32, xxh64};
 
         /// A RustCrypto digest in one go, without the box of `streaming()`.
-        fn once<D: Digest>(data: &[u8]) -> Vec<u8> {
-            D::digest(data).to_vec()
+        fn once<D: Digest>(data: &[u8]) -> DigestBytes {
+            DigestBytes::new(&D::digest(data))
         }
+        let bytes = |digest: &[u8]| DigestBytes::new(digest);
 
         // The 32-bit hashes use the low half of PHP's 64-bit seed.
         let seed = options.seed;
@@ -279,35 +323,37 @@ impl Algorithm {
             Whirlpool => once::<whirlpool::Whirlpool>(data),
             Gost => once::<gost94::Gost94Test>(data),
             GostCrypto => once::<gost94::Gost94CryptoPro>(data),
-            Tiger(bits, passes) => tiger::hash(data, bits, passes),
-            Snefru => snefru::hash(data),
-            Haval(bits, passes) => haval::hash(data, bits, passes),
-            Adler32 => checksums::adler32(data).to_vec(),
-            Crc32 => checksums::crc32_bzip2(data).to_vec(),
-            Crc32b => checksums::crc32b(data).to_vec(),
-            Crc32c => checksums::crc32c(data).to_vec(),
-            Fnv132 => checksums::fnv1_32(data).to_vec(),
-            Fnv1a32 => checksums::fnv1a_32(data).to_vec(),
-            Fnv164 => checksums::fnv1_64(data).to_vec(),
-            Fnv1a64 => checksums::fnv1a_64(data).to_vec(),
-            Joaat => checksums::joaat(data).to_vec(),
-            Murmur3a => murmur::a(data, seed as u32),
-            Murmur3c => murmur::c(data, seed as u32),
-            Murmur3f => murmur::f(data, seed),
-            Xxh32 => xxh32::xxh32(data, seed as u32).to_be_bytes().to_vec(),
-            Xxh64 => xxh64::xxh64(data, seed).to_be_bytes().to_vec(),
-            Xxh3 => match secret {
-                Some(secret) => xxh3::xxh3_64_with_secret(data, secret),
-                None => xxh3::xxh3_64_with_seed(data, seed),
-            }
-            .to_be_bytes()
-            .to_vec(),
-            Xxh128 => match secret {
-                Some(secret) => xxh3::xxh3_128_with_secret(data, secret),
-                None => xxh3::xxh3_128_with_seed(data, seed),
-            }
-            .to_be_bytes()
-            .to_vec(),
+            Tiger(bits, passes) => bytes(&tiger::hash(data, bits, passes)),
+            Snefru => bytes(&snefru::hash(data)),
+            Haval(bits, passes) => bytes(&haval::hash(data, bits, passes)),
+            Adler32 => bytes(&checksums::adler32(data)),
+            Crc32 => bytes(&checksums::crc32_bzip2(data)),
+            Crc32b => bytes(&checksums::crc32b(data)),
+            Crc32c => bytes(&checksums::crc32c(data)),
+            Fnv132 => bytes(&checksums::fnv1_32(data)),
+            Fnv1a32 => bytes(&checksums::fnv1a_32(data)),
+            Fnv164 => bytes(&checksums::fnv1_64(data)),
+            Fnv1a64 => bytes(&checksums::fnv1a_64(data)),
+            Joaat => bytes(&checksums::joaat(data)),
+            Murmur3a => bytes(&murmur::a(data, seed as u32)),
+            Murmur3c => bytes(&murmur::c(data, seed as u32)),
+            Murmur3f => bytes(&murmur::f(data, seed)),
+            Xxh32 => bytes(&xxh32::xxh32(data, seed as u32).to_be_bytes()),
+            Xxh64 => bytes(&xxh64::xxh64(data, seed).to_be_bytes()),
+            Xxh3 => bytes(
+                &match secret {
+                    Some(secret) => xxh3::xxh3_64_with_secret(data, secret),
+                    None => xxh3::xxh3_64_with_seed(data, seed),
+                }
+                .to_be_bytes(),
+            ),
+            Xxh128 => bytes(
+                &match secret {
+                    Some(secret) => xxh3::xxh3_128_with_secret(data, secret),
+                    None => xxh3::xxh3_128_with_seed(data, seed),
+                }
+                .to_be_bytes(),
+            ),
         }
     }
 }

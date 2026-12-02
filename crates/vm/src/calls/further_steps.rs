@@ -154,7 +154,15 @@ impl Machine<'_> {
                     done => done,
                 }
             }
-            Instruction::UnsetPath { path } => self.unset_element::<GUARDED>(position, path),
+            // An array element first, then a native `ArrayAccess` one.
+            Instruction::UnsetPath { path } => {
+                match self.unset_element::<GUARDED>(position, path) {
+                    Step::Slow if self.classes.has_dimensions => {
+                        self.unset_dimension_path(position, path)
+                    }
+                    done => done,
+                }
+            }
             Instruction::InitCall { function } => self.prepare_named_call(position, function),
             Instruction::FetchNamedClassConstant { dst, class, name } => {
                 self.fetch_named_class_constant::<GUARDED>(position, dst, (class, name))

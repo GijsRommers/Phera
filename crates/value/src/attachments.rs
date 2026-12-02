@@ -16,69 +16,87 @@
 //! and stores each value on the key object, tagged with the map's identity
 //! (see `Object::identity`): freeing the key frees its values in the same moment.
 //!
+//! The attachment is also what says that an object is a key of a map: a
+//! lookup `$map[$key]` reads the key's own short list and never touches the
+//! map. Each attachment remembers its entry's position in the map's
+//! insertion order (`slot`), so that removing it needs no search either.
+//!
 //! The collector counts the attached owner but only follows the value
 //! when both the map and key are reachable independently of that entry.
 
 use std::cell::Cell;
 
+use smallvec::SmallVec;
+
 use crate::object::Object;
 use crate::value::Value;
 
-/// The attached values of one object, by owner (a map's identity, see `Object::identity`).
-pub(crate) type Attachments = Cell<Option<Box<Vec<(usize, Value)>>>>;
+/// One `WeakMap` entry, as its key object keeps it.
+pub struct Attachment {
+    /// The identity of the map (`Object::identity`).
+    pub owner: usize,
+    /// The entry's position in the map's insertion order.
+    pub slot: u32,
+    pub value: Value,
+}
+
+/// The entries of the maps an object is a key of. Most objects are the key
+/// of no map and most others of one, which then fits in the single
+/// allocation.
+type List = SmallVec<[Attachment; 1]>;
+
+/// The attached values of one object; `None` when it has none.
+pub(crate) type Attachments = Cell<Option<Box<List>>>;
 
 impl Object {
     /// The value attached for `owner`, if any.
     pub fn attachment(&self, owner: usize) -> Option<Value> {
-        self.with_attachments(|attached| {
-            attached
-                .iter()
-                .find(|(candidate, _)| *candidate == owner)
-                .map(|(_, value)| value.clone())
-        })
+        self.with_attachment(owner, |attached| attached.value.clone())
     }
 
-    /// Changes the value attached for `owner` in place; `None` if there is
-    /// none.
-    pub fn update_attachment<R>(
+    /// Runs `use_it` on the entry of `owner`; `None` if there is none.
+    pub fn with_attachment<R>(
         &self,
         owner: usize,
-        change: impl FnOnce(&mut Value) -> R,
+        use_it: impl FnOnce(&mut Attachment) -> R,
     ) -> Option<R> {
-        self.with_attachments(|attached| {
-            attached
-                .iter_mut()
-                .find(|(candidate, _)| *candidate == owner)
-                .map(|(_, value)| change(value))
-        })
+        let mut list = self.attachments.take()?;
+        let result = list
+            .iter_mut()
+            .find(|attached| attached.owner == owner)
+            .map(use_it);
+        self.attachments.set(Some(list));
+        result
     }
 
-    /// Attaches `value` for `owner`; returns the value it replaces, for the
-    /// caller to drop.
-    pub fn attach(&self, owner: usize, value: Value) -> Option<Value> {
-        self.with_attachments(|attached| {
-            match attached
-                .iter_mut()
-                .find(|(candidate, _)| *candidate == owner)
-            {
-                Some((_, slot)) => Some(std::mem::replace(slot, value)),
-                None => {
-                    attached.push((owner, value));
-                    None
-                }
+    /// Attaches `value` for `owner`. A new entry takes `slot`; an existing
+    /// one keeps its own and gives back the value it held, for the caller
+    /// to drop. So `None` says that the entry is new.
+    pub fn attach(&self, owner: usize, slot: u32, value: Value) -> Option<Value> {
+        let mut list = self.attachments.take().unwrap_or_default();
+        let replaced = match list.iter_mut().find(|attached| attached.owner == owner) {
+            Some(attached) => Some(std::mem::replace(&mut attached.value, value)),
+            None => {
+                list.push(Attachment { owner, slot, value });
+                None
             }
-        })
+        };
+        self.attachments.set(Some(list));
+        replaced
     }
 
     /// Removes the value attached for `owner`; returns it, for the caller
     /// to drop.
     pub fn detach(&self, owner: usize) -> Option<Value> {
-        self.with_attachments(|attached| {
-            let index = attached
-                .iter()
-                .position(|(candidate, _)| *candidate == owner)?;
-            Some(attached.swap_remove(index).1)
-        })
+        let mut list = self.attachments.take()?;
+        let removed = list
+            .iter()
+            .position(|attached| attached.owner == owner)
+            .map(|index| list.swap_remove(index).value);
+        if !list.is_empty() {
+            self.attachments.set(Some(list));
+        }
+        removed
     }
 
     /// Whether any value is attached, for the cycle collector.
@@ -91,11 +109,11 @@ impl Object {
 
     /// Calls `visit` with each map identity and its value, for the cycle collector.
     pub(crate) fn visit_attachments(&self, mut visit: impl FnMut(usize, &Value)) {
-        if let Some(attached) = self.attachments.take() {
-            for (owner, value) in attached.iter() {
-                visit(*owner, value);
+        if let Some(list) = self.attachments.take() {
+            for attached in list.iter() {
+                visit(attached.owner, &attached.value);
             }
-            self.attachments.set(Some(attached));
+            self.attachments.set(Some(list));
         }
     }
 
@@ -104,22 +122,18 @@ impl Object {
     pub fn take_attachments(&self) -> Vec<Value> {
         self.attachments
             .take()
-            .map(|attached| attached.into_iter().map(|(_, value)| value).collect())
+            .map(|list| list.into_iter().map(|attached| attached.value).collect())
             .unwrap_or_default()
     }
 
-    /// Runs `use_them` on the attachments. They are taken out of the cell
-    /// for the call and put back after, so no borrow is held; nothing in
-    /// `use_them` reaches this object's attachments again.
-    pub(crate) fn with_attachments<R>(
-        &self,
-        use_them: impl FnOnce(&mut Vec<(usize, Value)>) -> R,
-    ) -> R {
-        let mut attached = self.attachments.take().unwrap_or_default();
-        let result = use_them(&mut attached);
-        if !attached.is_empty() {
-            self.attachments.set(Some(attached));
-        }
+    /// Runs `use_them` on the attachments, for a fork that copies them.
+    /// They are taken out of the cell for the call and put back after, so
+    /// no borrow is held; nothing in `use_them` reaches this object's
+    /// attachments again.
+    pub(crate) fn with_attachments<R>(&self, use_them: impl FnOnce(&[Attachment]) -> R) -> R {
+        let list = self.attachments.take();
+        let result = use_them(list.as_deref().map_or(&[], |list| list.as_slice()));
+        self.attachments.set(list);
         result
     }
 }
