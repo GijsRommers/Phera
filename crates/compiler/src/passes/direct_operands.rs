@@ -119,6 +119,7 @@ pub(super) fn index_path(instruction: Instruction) -> Option<(PathId, Option<Reg
         Instruction::FetchIndex { path, index, .. } => Some((path, Some(index))),
         Instruction::Fetch { path, .. }
         | Instruction::AssignPath { path, .. }
+        | Instruction::AssignPathFromLocal { path, .. }
         | Instruction::AssignOpPath { path, .. }
         | Instruction::IncDecPath { path, .. }
         | Instruction::UnsetPath { path } => Some((path, None)),

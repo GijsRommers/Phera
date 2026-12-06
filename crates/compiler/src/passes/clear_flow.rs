@@ -13,6 +13,7 @@ use phera_bytecode::{
 
 use super::{
     direct_operands::{self, PathCopies},
+    integer_operands::dead_after_jump,
     operand_regs,
     optimize::{compact_nops, target},
 };
@@ -21,6 +22,8 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Fact {
     Empty,
+    /// Null, bool or int. A truthiness test cannot hide a NaN diagnostic.
+    NonFloatScalar,
     Scalar,
     NonObject,
     Value,
@@ -67,13 +70,21 @@ fn fold_adjacent(function: &mut Function, constants: &[Constant], types: &[Type]
     let locals = function.locals.len();
     let mut has_path_copies = false;
     let mut has_result_copies = false;
+    let mut has_bool_branches = false;
     for pair in function.instructions.windows(2) {
         has_path_copies |= matches!(pair[0], I::Move { dst, src }
             if dst.index() >= locals && src.index() < locals)
             && direct_operands::index_path(pair[1]).is_some();
         has_result_copies |= matches!(pair[1], I::Move { src, .. } if src.index() >= locals);
+        has_bool_branches |= matches!(
+            pair[0],
+            I::Cast {
+                to: CastKind::Bool,
+                ..
+            }
+        ) && matches!(pair[1], I::JumpIf { .. } | I::JumpIfNot { .. });
     }
-    if !has_result_copies && (!has_path_copies || function.dynamic_scope) {
+    if !has_result_copies && !has_bool_branches && (!has_path_copies || function.dynamic_scope) {
         return;
     }
     let (blocks, at) = blocks(function);
@@ -105,13 +116,29 @@ fn fold_adjacent(function: &mut Function, constants: &[Constant], types: &[Type]
             {
                 // Fallible or callback-capable producers only write scratch
                 // destinations that cannot already own an observable value.
-                let allow_fallible = function.handlers.is_empty()
-                    && dst.index() >= locals
-                    && facts[dst.index()].owns_nothing();
-                if direct_operands::retarget(function, ip, src, dst, allow_fallible) {
+                let scalar_copy = matches!(instruction, I::Move { src, .. }
+                    if src.index() >= locals && facts[src.index()].owns_nothing());
+                let safe_destination = dst.index() >= locals && facts[dst.index()].owns_nothing();
+                let allow_value_producer =
+                    safe_destination && (scalar_copy || function.handlers.is_empty());
+                if direct_operands::retarget(function, ip, src, dst, allow_value_producer) {
                     changed = true;
                     run_start = ip + 1;
                 }
+            }
+            if ip + 1 < block.instructions.end
+                && let I::Cast {
+                    to: CastKind::Bool,
+                    dst,
+                    src,
+                } = instruction
+                && dst.index() >= locals
+                && src.index() >= locals
+                && facts[src.index()] <= Fact::NonFloatScalar
+                && facts[dst.index()].owns_nothing()
+                && fold_bool_branch(function, ip, dst, src)
+            {
+                changed = true;
             }
             transfer(function, constants, &mut facts, function.instructions[ip]);
         }
@@ -119,6 +146,32 @@ fn fold_adjacent(function: &mut Function, constants: &[Constant], types: &[Type]
     if changed {
         compact_nops(function);
     }
+}
+
+/// Absorb a cast only when it cannot emit a NaN warning, warn about an
+/// undefined local through the replacement jump, or release a heap value.
+fn fold_bool_branch(function: &mut Function, ip: usize, dst: Reg, src: Reg) -> bool {
+    let (condition, target, when) = match function.instructions[ip + 1] {
+        I::JumpIf { condition, target } => (condition, target, true),
+        I::JumpIfNot { condition, target } => (condition, target, false),
+        _ => return false,
+    };
+    if condition != dst || !dead_after_jump(function, ip + 1, dst, target) {
+        return false;
+    }
+    function.instructions[ip] = I::Nop;
+    function.instructions[ip + 1] = if when {
+        I::JumpIf {
+            condition: src,
+            target,
+        }
+    } else {
+        I::JumpIfNot {
+            condition: src,
+            target,
+        }
+    };
+    true
 }
 
 fn candidates(
@@ -202,7 +255,7 @@ fn candidates(
 // An empty slot can remain empty even when it has a reader. A scalar can
 // remain in its slot only when the old value is dead.
 fn redundant(fact: Fact, live: bool) -> bool {
-    fact == Fact::Empty || (fact == Fact::Scalar && !live)
+    fact == Fact::Empty || (fact.owns_nothing() && !live)
 }
 
 /// A block ends at a branch or at the boundary of an exception range.
@@ -496,7 +549,7 @@ fn ownership(
             {
                 // A raw value that tested null can hold only null or nothing.
                 edge_facts = facts.clone();
-                edge_facts[reg.index()] = facts[reg.index()].min(Fact::Scalar);
+                edge_facts[reg.index()] = facts[reg.index()].min(Fact::NonFloatScalar);
                 propagate(edge.block, &edge_facts);
             } else if let Some((key, value)) = iterator_exit
                 && edge.taken
@@ -548,14 +601,16 @@ fn join(slot: &mut Option<Vec<Fact>>, facts: &[Fact]) -> bool {
 }
 
 fn transfer(function: &Function, constants: &[Constant], facts: &mut [Fact], instruction: I) {
-    use Fact::{Empty, NonObject, Scalar, Unknown, Value};
+    use Fact::{Empty, NonFloatScalar, NonObject, Scalar, Unknown, Value};
     let get = |reg: Reg| facts[reg.index()];
     let binary = |op, left: Fact, right: Fact| {
         use BinaryOp::*;
         match op {
             Identical | NotIdentical | LogicalXor | Equal | NotEqual | Less | LessEqual
-            | Greater | GreaterEqual | Spaceship | Subtract | Multiply | Divide | Modulo
-            | ShiftLeft | ShiftRight => Scalar,
+            | Greater | GreaterEqual | Spaceship | Modulo | ShiftLeft | ShiftRight => {
+                NonFloatScalar
+            }
+            Subtract | Multiply | Divide => Scalar,
             Concat => NonObject,
             Coalesce => Unknown,
             _ if left > NonObject || right > NonObject => Unknown,
@@ -578,9 +633,8 @@ fn transfer(function: &Function, constants: &[Constant], facts: &mut [Fact], ins
         I::LoadConst { dst, constant } => Some((
             dst,
             match constants.get(constant.index()) {
-                Some(
-                    Constant::Null | Constant::Bool(_) | Constant::Int(_) | Constant::Float(_),
-                ) => Scalar,
+                Some(Constant::Null | Constant::Bool(_) | Constant::Int(_)) => NonFloatScalar,
+                Some(Constant::Float(_)) => Scalar,
                 Some(Constant::String(_) | Constant::Array(_)) => NonObject,
                 None => Unknown,
             },
@@ -597,8 +651,8 @@ fn transfer(function: &Function, constants: &[Constant], facts: &mut [Fact], ins
         | I::BuiltinFrame {
             dst,
             op: BuiltinFrame::ArgumentCount | BuiltinFrame::AssertionsDisabled,
-        } => Some((dst, Scalar)),
-        I::BuiltinUnary { dst, op, .. } => Some((
+        } => Some((dst, NonFloatScalar)),
+        I::BuiltinUnary { dst, op, .. } | I::NamespacedBuiltin { dst, op, .. } => Some((
             dst,
             match op {
                 BuiltinUnary::GetType | BuiltinUnary::GetClass | BuiltinUnary::StrToLower => {
@@ -608,26 +662,33 @@ fn transfer(function: &Function, constants: &[Constant], facts: &mut [Fact], ins
                 | BuiltinUnary::IsResource
                 | BuiltinUnary::Defined
                 | BuiltinUnary::ObjectId
-                | BuiltinUnary::Strlen => Scalar,
-                BuiltinUnary::Count | BuiltinUnary::Sizeof => Scalar,
+                | BuiltinUnary::Strlen
+                | BuiltinUnary::Count
+                | BuiltinUnary::Sizeof => NonFloatScalar,
             },
         )),
         I::NewArray { dst, .. } | I::FetchClassName { dst, .. } => Some((dst, NonObject)),
-        I::Move { dst, src } => Some((dst, get(src).clamp(Scalar, Value))),
-        I::Assign { local, src } if get(local) != Unknown => Some((local, get(src).max(Scalar))),
+        I::Move { dst, src } => Some((dst, get(src).clamp(NonFloatScalar, Value))),
+        I::Assign { local, src } if get(local) != Unknown => {
+            Some((local, get(src).max(NonFloatScalar)))
+        }
         I::AssignOp { op, local, src } if get(local).owns_nothing() && get(src).owns_nothing() => {
             Some((local, binary(op, Scalar, Scalar)))
         }
         I::IncDecLocal { dst, .. } if incremented_scalar.is_some() => Some((dst, Scalar)),
         I::Binary { dst, op, lhs, rhs } => Some((dst, binary(op, get(lhs), get(rhs)))),
         I::BinaryInt { dst, op, lhs, .. } => Some((dst, binary(op, get(lhs), Scalar))),
-        I::Unary { dst, op, src } if op == UnaryOp::Not || get(src).owns_nothing() => {
-            Some((dst, Scalar))
-        }
+        I::Unary {
+            dst,
+            op: UnaryOp::Not,
+            ..
+        } => Some((dst, NonFloatScalar)),
+        I::Unary { dst, src, .. } if get(src).owns_nothing() => Some((dst, Scalar)),
         I::Cast { dst, to, .. } => Some((
             dst,
             match to {
-                CastKind::Bool | CastKind::Int | CastKind::Float | CastKind::Void => Scalar,
+                CastKind::Bool | CastKind::Int | CastKind::Void => NonFloatScalar,
+                CastKind::Float => Scalar,
                 CastKind::String | CastKind::Array => NonObject,
                 CastKind::Object => Unknown,
             },
@@ -686,6 +747,91 @@ mod tests {
             registers,
             ..Function::default()
         }
+    }
+
+    #[test]
+    fn a_dead_intermediate_copy_can_fold_through_its_clear() {
+        let (source, copy, result, error) = (Reg(0), Reg(1), Reg(2), Reg(3));
+        let mut code = function(
+            vec![
+                I::LoadInt {
+                    dst: source,
+                    value: 7,
+                },
+                I::Move {
+                    dst: copy,
+                    src: source,
+                },
+                I::Move {
+                    dst: result,
+                    src: copy,
+                },
+                I::Clear { reg: copy },
+                I::Return { src: result },
+                I::ReturnNull,
+            ],
+            4,
+        );
+        code.handlers.push(Handler {
+            start: Target(1),
+            end: Target(5),
+            catch: Some(Target(5)),
+            finally: None,
+            exception: error,
+            cleanup: vec![copy],
+        });
+        elide(&mut code, &[], &[]);
+        assert_eq!(
+            code.instructions[1],
+            I::Move {
+                dst: result,
+                src: source
+            }
+        );
+        assert_eq!(code.instructions[2], I::Return { src: result });
+        assert!(code.handlers[0].cleanup.is_empty());
+    }
+
+    #[test]
+    fn only_a_dead_bool_cast_of_a_proven_scalar_can_feed_a_branch_directly() {
+        let (source, result) = (Reg(0), Reg(1));
+        let mut code = function(
+            vec![
+                I::LoadConst {
+                    dst: source,
+                    constant: ConstId(0),
+                },
+                I::Cast {
+                    to: CastKind::Bool,
+                    dst: result,
+                    src: source,
+                },
+                I::JumpIf {
+                    condition: result,
+                    target: Target(4),
+                },
+                I::ReturnNull,
+                I::ReturnNull,
+            ],
+            2,
+        );
+        let mut nan = code.clone();
+        elide(&mut nan, &[Constant::Float(f64::NAN)], &[]);
+        assert!(matches!(nan.instructions[1], I::Cast { .. }));
+
+        let mut live = code.clone();
+        live.instructions[4] = I::Return { src: result };
+        elide(&mut live, &[Constant::Bool(true)], &[]);
+        assert!(matches!(live.instructions[1], I::Cast { .. }));
+
+        elide(&mut code, &[Constant::Bool(true)], &[]);
+        assert_eq!(
+            code.instructions[1],
+            I::JumpIf {
+                condition: source,
+                target: Target(3)
+            }
+        );
     }
 
     #[test]
