@@ -52,7 +52,7 @@ fn change(
         }
         return Err(NativeError::throw(
             "DateInvalidOperationException",
-            format!("{}::sub(): {reason}", Instant::base_class(object)),
+            format!("{}::sub(): {reason}", date.base_class()),
         ));
     }
     apply(&mut date, interval, direction);
@@ -98,24 +98,21 @@ fn apply(date: &mut Instant, interval: Interval, direction: Direction) {
         .wrapping_add(minutes.wrapping_mul(60))
         .wrapping_add(seconds)
         .wrapping_add(micros.div_euclid(1_000_000));
-    date.timestamp = date.timestamp.wrapping_add(seconds.wrapping_mul(sign));
-    date.civil_override = None;
+    date.set_timestamp(date.timestamp.wrapping_add(seconds.wrapping_mul(sign)));
     if micros != 0 {
-        let base = date.format();
         let fraction = date.micros + micros.rem_euclid(1_000_000) * sign;
-        date.wall(base.civil, fraction, Some(base.offset.daylight), false);
+        date.wall(date.civil(), fraction, Some(date.offset.daylight), false);
     }
 }
 
 pub fn apply_relative(date: &mut Instant, mut relative: State) {
-    let base = date.format();
     relative.parsed.microsecond = Some(date.micros);
-    date.apply(&relative, base.civil, Some(base.offset.daylight));
+    date.apply(&relative, date.civil(), Some(date.offset.daylight), None);
 }
 
 pub fn diff(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
-    let date = Instant::read(receiver(this)?)?;
-    let target = Instant::read(args::object(arguments, 0).expect("target date"))?;
+    let date = Instant::borrow(receiver(this)?)?;
+    let target = Instant::borrow(args::object(arguments, 0).expect("target date"))?;
     let absolute = args::bool(arguments, 1).unwrap_or(false);
     Interval::from_difference(interval_diff::difference(&date, &target, absolute)).make(context)
 }

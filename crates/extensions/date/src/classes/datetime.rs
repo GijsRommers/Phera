@@ -21,48 +21,37 @@ pub(super) fn direct_format(
 }
 
 fn format_object(object: &phera_extension_api::Object, format: &[u8]) -> NativeResult {
-    let date = Instant::read(object)?;
+    let date = Instant::borrow(object)?;
     Ok(date.format().render(format).into())
 }
 
 pub fn timestamp(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    Ok(Value::Int(Instant::read(receiver(this)?)?.timestamp))
+    Ok(Value::Int(Instant::borrow(receiver(this)?)?.timestamp))
 }
 
 pub fn micros(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    Ok(Value::Int(Instant::read(receiver(this)?)?.micros))
+    Ok(Value::Int(Instant::borrow(receiver(this)?)?.micros))
 }
 
 pub fn offset(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    let date = Instant::read(receiver(this)?)?;
-    Ok(Value::Int(i64::from(
-        date.zone.offset(date.timestamp).seconds,
-    )))
+    let date = Instant::borrow(receiver(this)?)?;
+    Ok(Value::Int(i64::from(date.offset.seconds)))
 }
 
 pub fn timezone(context: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    make(
-        context,
-        "DateTimeZone",
-        Instant::read(receiver(this)?)?.zone,
-    )
+    let zone = Instant::borrow(receiver(this)?)?.zone().clone();
+    make(context, "DateTimeZone", zone)
 }
 
 pub fn modify(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
-    let object = receiver(this)?;
-    let site = if Instant::base_class(object) == "DateTime" {
-        "DateTime::modify"
-    } else {
-        "DateTimeImmutable::modify"
-    };
-    modify_with_site(context, this, arguments, site)
+    modify_with_site(context, this, arguments, false)
 }
 
 pub fn modify_with_site(
     context: &mut dyn Context,
     this: This<'_>,
     arguments: &[Value],
-    site: &str,
+    procedural: bool,
 ) -> NativeResult {
     let object = receiver(this)?;
     let mut date = Instant::read(object)?;
@@ -70,24 +59,34 @@ pub fn modify_with_site(
     let mut parsed = parse::parse(input);
     datetime_factory::remember(context, &parsed.parsed);
     if let Some(error) = parsed.parsed.errors.first() {
+        let site = if procedural {
+            "date_modify"
+        } else if date.base_class() == super::instant::IMMUTABLE {
+            "DateTimeImmutable::modify"
+        } else {
+            "DateTime::modify"
+        };
         let message = format!("{site}(): {}", datetime_factory::diagnostic(input, error));
-        if site == "date_modify" {
+        if procedural {
             context.warning(message);
             return Ok(Value::Bool(false));
         }
         return Err(NativeError::throw("DateMalformedStringException", message));
     }
-    let base = date.format();
-    if parsed.have_zone > 0
+    let base = date.civil();
+    let daylight = date.offset.daylight;
+    let reset_zone = parsed.have_zone > 0
         && matches!(parsed.parsed.zone, Some(ParsedZone::Offset(0)))
         && parsed.parsed.fields == [1970, 1, 1, 0, 0, 0].map(Some)
-        && parsed.parsed.microsecond == Some(0)
-    {
-        date.zone = ZoneKind::Fixed(0);
-    }
+        && parsed.parsed.microsecond == Some(0);
     parsed.have_date = false;
     parsed.parsed.microsecond.get_or_insert(date.micros);
-    date.apply(&parsed, base.civil, Some(base.offset.daylight));
+    date.apply(
+        &parsed,
+        base,
+        Some(daylight),
+        reset_zone.then_some(ZoneKind::Fixed(0)),
+    );
     date.changed(context, object)
 }
 
@@ -95,10 +94,7 @@ pub fn set_zone(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) 
     let object = receiver(this)?;
     let mut date = Instant::read(object)?;
     let timezone = args::object(arguments, 0).expect("timezone argument");
-    if let Ok(zone) = state(timezone, "DateTimeZone") {
-        date.zone = zone;
-    }
-    date.civil_override = None;
+    date.set_zone(state(timezone, "DateTimeZone").ok());
     date.changed(context, object)
 }
 
@@ -109,9 +105,8 @@ pub fn set_timestamp(
 ) -> NativeResult {
     let object = receiver(this)?;
     let mut date = Instant::read(object)?;
-    date.timestamp = integer(arguments, 0);
+    date.set_timestamp(integer(arguments, 0));
     date.micros = 0;
-    date.civil_override = None;
     date.changed(context, object)
 }
 
@@ -119,7 +114,7 @@ pub fn set_micros(context: &mut dyn Context, this: This<'_>, arguments: &[Value]
     let object = receiver(this)?;
     let micros = integer(arguments, 0);
     if !(0..1_000_000).contains(&micros) {
-        let class = Instant::base_class(object);
+        let class = Instant::class_of(object);
         return Err(NativeError::throw(
             "DateRangeError",
             format!(
@@ -136,45 +131,43 @@ pub fn set_micros(context: &mut dyn Context, this: This<'_>, arguments: &[Value]
 pub fn set_time(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
     let object = receiver(this)?;
     let mut date = Instant::read(object)?;
-    let base = date.format();
+    let base = date.civil();
+    let daylight = date.offset.daylight;
     let civil = Civil {
         hour: integer(arguments, 0),
         minute: integer(arguments, 1),
         second: integer(arguments, 2),
-        ..base.civil
+        ..base
     };
-    date.wall(
-        civil,
-        integer(arguments, 3),
-        Some(base.offset.daylight),
-        false,
-    );
+    date.wall(civil, integer(arguments, 3), Some(daylight), false);
     date.changed(context, object)
 }
 
 pub fn set_date(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
     let object = receiver(this)?;
     let mut date = Instant::read(object)?;
-    let base = date.format();
+    let base = date.civil();
+    let daylight = date.offset.daylight;
     let civil = Civil {
         year: integer(arguments, 0),
         month: integer(arguments, 1),
         day: integer(arguments, 2),
-        ..base.civil
+        ..base
     };
-    date.wall(civil, date.micros, Some(base.offset.daylight), true);
+    date.wall(civil, date.micros, Some(daylight), true);
     date.changed(context, object)
 }
 
 pub fn set_iso(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
     let object = receiver(this)?;
     let mut date = Instant::read(object)?;
-    let base = date.format();
+    let base = date.civil();
+    let daylight = date.offset.daylight;
     let january = Civil {
         year: integer(arguments, 0),
         month: 1,
         day: 4,
-        ..base.civil
+        ..base
     };
     let monday = 4 - (january.weekday() + 6) % 7;
     let week = integer(arguments, 1);
@@ -182,12 +175,7 @@ pub fn set_iso(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -
     let day = monday
         .wrapping_add(week.wrapping_sub(1).wrapping_mul(7))
         .wrapping_add(weekday.wrapping_sub(1));
-    date.wall(
-        Civil { day, ..january },
-        date.micros,
-        Some(base.offset.daylight),
-        true,
-    );
+    date.wall(Civil { day, ..january }, date.micros, Some(daylight), true);
     date.changed(context, object)
 }
 

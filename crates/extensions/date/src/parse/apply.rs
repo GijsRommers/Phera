@@ -6,7 +6,7 @@ use super::{
 use crate::{calendar::Civil, parse_format::result::ParsedZone, zone::Zone};
 
 pub fn timestamp(state: &State, base: i64, zone: &Zone) -> Option<i64> {
-    let seconds = if zone.name == "UTC" {
+    let seconds = if zone.name() == "UTC" {
         0
     } else {
         zone.offset(base).seconds
@@ -25,7 +25,7 @@ pub fn timestamp(state: &State, base: i64, zone: &Zone) -> Option<i64> {
         Some(ParsedZone::Identifier { name, .. }) => {
             crate::resolve::local_timestamp(&Zone::named(name.as_bytes())?, civil, Some(true))
         }
-        _ if zone.name == "UTC" => crate::normalize::timestamp(civil),
+        _ if zone.name() == "UTC" => crate::normalize::timestamp(civil),
         _ => crate::resolve::local_timestamp(zone, civil, None),
     })
 }

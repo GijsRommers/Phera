@@ -65,7 +65,7 @@ pub fn name(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
 pub fn offset(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
     let zone = state::<ZoneKind>(receiver(this)?, CLASS)?;
     let date = args::object(arguments, 0).expect("DateTimeInterface argument");
-    let instant = Instant::read(date)?;
+    let instant = Instant::borrow(date)?;
     Ok(Value::Int(i64::from(
         zone.offset(instant.timestamp).seconds,
     )))
@@ -75,7 +75,7 @@ pub fn location(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResul
     let ZoneKind::Identifier(zone) = state(receiver(this)?, CLASS)? else {
         return Ok(Value::Bool(false));
     };
-    Ok(Location::find(&zone.name).map_or(Value::Bool(false), Location::value))
+    Ok(Location::find(zone.name()).map_or(Value::Bool(false), Location::value))
 }
 
 pub fn transitions(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {

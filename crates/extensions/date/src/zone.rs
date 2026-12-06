@@ -2,7 +2,7 @@
 //! changes another request, the host timezone, or environment variables.
 
 use std::borrow::Cow;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 use phera_extension_api::{Context, NativeResult, Value, args};
 use tz::{LocalTimeType, TimeZoneRef};
@@ -11,15 +11,67 @@ use crate::calendar::Civil;
 
 #[derive(Clone, Debug)]
 pub struct Zone {
-    /// The identifier as it was given: borrowed from the bundled database
-    /// when it is spelled as the database spells it, so that most zones
-    /// cost no allocation to build or to copy.
-    pub name: Cow<'static, str>,
-    pub rules: TimeZoneRef<'static>,
-    modern: Option<TimeZoneRef<'static>>,
-    quirk: Quirk,
+    id: ZoneId,
+    // Preserve the supplied spelling without interning arbitrary case variants.
+    spelling: Option<Arc<str>>,
 }
 phera_extension_api::state_slot!(Zone);
+
+#[derive(Clone, Copy, Debug)]
+struct ZoneId(u16);
+
+impl ZoneId {
+    const UTC: Self = {
+        let mut index = 0;
+        while !matches!(tzdb_data::TZ_NAMES[index].as_bytes(), b"UTC") {
+            index += 1;
+        }
+        Self(index as u16)
+    };
+
+    fn find(name: &[u8]) -> Option<Self> {
+        if name == b"UTC" {
+            return Some(Self::UTC);
+        }
+        // The bundle's list is sorted case-insensitively.
+        let index = tzdb_data::TZ_NAMES
+            .binary_search_by(|candidate| {
+                candidate
+                    .bytes()
+                    .map(|byte| byte.to_ascii_lowercase())
+                    .cmp(name.iter().map(u8::to_ascii_lowercase))
+            })
+            .ok()?;
+        Some(Self(index as u16))
+    }
+
+    fn name(self) -> &'static str {
+        tzdb_data::TZ_NAMES[usize::from(self.0)]
+    }
+
+    fn rules(self) -> &'static ZoneRules {
+        static TABLE: [OnceLock<ZoneRules>; tzdb_data::TZ_NAMES.len()] =
+            [const { OnceLock::new() }; tzdb_data::TZ_NAMES.len()];
+
+        TABLE[usize::from(self.0)].get_or_init(|| {
+            let name = self.name();
+            ZoneRules {
+                historical: tzdb_data::find_tz(name.as_bytes()).expect("bundled timezone"),
+                modern: jiff_tzdb::get(name)
+                    .and_then(|(_, data)| tz::TimeZone::from_tz_data(data).ok()),
+                quirk: Quirk::of(name),
+            }
+        })
+    }
+}
+
+const _: () = assert!(tzdb_data::TZ_NAMES.len() <= u16::MAX as usize + 1);
+
+struct ZoneRules {
+    historical: &'static TimeZoneRef<'static>,
+    modern: Option<tz::TimeZone>,
+    quirk: Quirk,
+}
 
 /// The few identifiers whose PHP behaviour differs from a plain rule
 /// lookup, recognised once when the zone is made instead of by comparing
@@ -85,75 +137,60 @@ pub struct Offset {
 impl Default for Zone {
     fn default() -> Self {
         Self {
-            name: Cow::Borrowed("UTC"),
-            rules: tzdb_data::time_zone::etc::UTC,
-            modern: None,
-            quirk: Quirk::None,
+            id: ZoneId::UTC,
+            spelling: None,
         }
     }
-}
-
-/// The rules of the current tzdb release (jiff's bundle), read from their
-/// TZif bytes the first time a zone is used and kept for the life of the
-/// process, as the compiled-in `tzdb_data` rules are. Keyed by the bundle's
-/// own name, compared by address. At most one entry per bundled zone (about
-/// 600), so the leaked rules are bounded.
-static MODERN: Mutex<Vec<(&'static str, Option<TimeZoneRef<'static>>)>> = Mutex::new(Vec::new());
-
-fn modern_rules(canonical: &'static str, data: &'static [u8]) -> Option<TimeZoneRef<'static>> {
-    let mut table = MODERN.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, rules)) = table
-        .iter()
-        .find(|(name, _)| std::ptr::eq(name.as_ptr(), canonical.as_ptr()))
-    {
-        return *rules;
-    }
-    let rules = tz::TimeZone::from_tz_data(data)
-        .ok()
-        .map(|zone| Box::leak(Box::new(zone)).as_ref());
-    table.push((canonical, rules));
-    rules
 }
 
 impl Zone {
     pub fn named(name: &[u8]) -> Option<Self> {
         // PHP's timezone identifier lookup stops at NUL even though its strings do not.
         let name = name.split(|byte| *byte == 0).next()?;
-        let rules = *tzdb_data::find_tz(name)?;
+        let id = ZoneId::find(name)?;
         let name = std::str::from_utf8(name).ok()?;
-        let (name, modern) = match jiff_tzdb::get(name) {
-            Some((canonical, data)) => (
-                if canonical == name {
-                    Cow::Borrowed(canonical)
-                } else {
-                    Cow::Owned(name.to_owned())
-                },
-                modern_rules(canonical, data),
-            ),
-            None => (Cow::Owned(name.to_owned()), None),
-        };
         Some(Self {
-            quirk: Quirk::of(&name),
-            name,
-            rules,
-            modern,
+            id,
+            spelling: (name != id.name()).then(|| Arc::from(name)),
         })
+    }
+
+    pub fn name(&self) -> &str {
+        self.spelling.as_deref().unwrap_or_else(|| self.id.name())
+    }
+
+    pub fn rules(&self) -> &'static TimeZoneRef<'static> {
+        self.id.rules().historical
     }
 
     /// Whether `name` is a known identifier, without building its zone.
     pub fn exists(name: &[u8]) -> bool {
         let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
-        tzdb_data::find_tz(name).is_some() && std::str::from_utf8(name).is_ok()
+        tzdb_data::find_tz(name).is_some()
     }
 
     pub fn offset(&self, timestamp: i64) -> Offset {
+        self.id.rules().offset(timestamp)
+    }
+
+    pub fn local(&self, timestamp: i64) -> (Civil, Offset) {
+        let offset = self.offset(timestamp);
+        let civil = Civil::from_timestamp(timestamp.wrapping_add(i64::from(offset.seconds)));
+        (civil, offset)
+    }
+}
+
+impl ZoneRules {
+    fn offset(&'static self, timestamp: i64) -> Offset {
         let dublin = self.quirk == Quirk::Dublin;
         // IANA's main zones agree after 1970; backzone retains PHP's distinct
         // pre-1970 histories. Pin both bundles so host updates cannot change results.
         let rules = if (timestamp >= 0 || dublin) && self.quirk != Quirk::Windhoek {
-            self.modern.unwrap_or(self.rules)
+            self.modern
+                .as_ref()
+                .map_or(*self.historical, tz::TimeZone::as_ref)
         } else {
-            self.rules
+            *self.historical
         };
         if let Some(offset) = self.legacy_alias(timestamp) {
             return offset;
@@ -165,7 +202,7 @@ impl Zone {
                 // vanguard's negative DST flags for Morocco's Ramadan rules.
                 if matches!(self.quirk, Quirk::Morocco | Quirk::Dublin)
                     && (dublin || timestamp < 1789866000)
-                    && let Ok(historical) = self.rules.find_local_time_type(timestamp)
+                    && let Ok(historical) = self.historical.find_local_time_type(timestamp)
                     && historical.ut_offset() == offset.seconds
                 {
                     offset.daylight = historical.is_dst();
@@ -188,7 +225,7 @@ impl Zone {
                     daylight: false,
                     abbreviation: Cow::Borrowed(match self.quirk {
                         Quirk::LegacyUs { summer, .. } => summer,
-                        _ => self.rules.local_time_types()[0].time_zone_designation(),
+                        _ => self.historical.local_time_types()[0].time_zone_designation(),
                     }),
                 }
             }
@@ -245,12 +282,6 @@ impl Zone {
             None
         }
     }
-
-    pub fn local(&self, timestamp: i64) -> (Civil, Offset) {
-        let offset = self.offset(timestamp);
-        let civil = Civil::from_timestamp(timestamp.wrapping_add(i64::from(offset.seconds)));
-        (civil, offset)
-    }
 }
 
 impl From<&LocalTimeType> for Offset {
@@ -286,7 +317,7 @@ pub fn current(context: &mut dyn Context) -> Zone {
 }
 
 pub fn get(context: &mut dyn Context, _: &[Value]) -> NativeResult {
-    Ok(Value::from(current(context).name.into_owned()))
+    Ok(Value::from(current(context).name()))
 }
 
 pub fn set(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
@@ -339,4 +370,23 @@ pub fn update_ini(
         "{function}(): Invalid date.timezone value '{name}', using 'UTC' instead"
     ));
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn database_identifiers_keep_their_index_and_spelling() {
+        for (index, &name) in tzdb_data::TZ_NAMES.iter().enumerate() {
+            let zone = Zone::named(name.as_bytes()).expect("bundled timezone");
+            assert_eq!(usize::from(zone.id.0), index, "{name}");
+            assert!(zone.spelling.is_none(), "{name}");
+
+            let lowercase = name.to_ascii_lowercase();
+            let zone = Zone::named(lowercase.as_bytes()).expect("case-insensitive lookup");
+            assert_eq!(usize::from(zone.id.0), index, "{name}");
+            assert_eq!(zone.name(), lowercase);
+        }
+    }
 }
