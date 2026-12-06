@@ -42,7 +42,7 @@ pub(crate) use fast_magic::plain_magic_get;
 mod fast_methods;
 mod fast_named_calls;
 mod fast_native_methods;
-mod fast_natives;
+pub(crate) mod fast_natives;
 mod fast_objects;
 mod fast_path_sends;
 mod fast_properties;

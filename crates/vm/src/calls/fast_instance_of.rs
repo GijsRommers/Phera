@@ -24,7 +24,7 @@ use phera_bytecode::{Reg, SymbolId, Target};
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::classes::Class;
+use crate::classes::{Class, ClassIndex};
 use crate::fast::{ScalarStep, store};
 
 impl Machine<'_> {
@@ -113,6 +113,42 @@ impl Machine<'_> {
             // (`self` outside a class raises nothing here).
             [Some(_)] => Some(false),
             _ => None,
+        }
+    }
+}
+
+impl Machine<'_> {
+    /// `$value instanceof Name` of a direct form (`crate::native_aot::direct`)
+    /// running as `function`, whose class scope is `scope` and called class
+    /// `called`: the answer [`Self::instance_of`] gives, or `None` where it
+    /// goes to the VM.
+    pub(crate) fn direct_instance_of(
+        &self,
+        function: crate::code_table::FunctionIndex,
+        symbol: SymbolId,
+        value: &Value,
+        (scope, called): (Option<ClassIndex>, Option<ClassIndex>),
+    ) -> Option<bool> {
+        match value {
+            Value::Object(object) => {
+                let class = object.class.as_any().downcast_ref::<Class>()?;
+                let key = self.code.unit_symbol_key(function, symbol);
+                let target = if !key.is_relative() {
+                    match self.classes.by_key(key) {
+                        Some(target) => target.index,
+                        None => return Some(false),
+                    }
+                } else if key == key_self() {
+                    scope?
+                } else if key == key_parent() {
+                    self.classes.class(scope?).parent.as_ref()?.index
+                } else {
+                    called?
+                };
+                Some(class.derives_from_index(target))
+            }
+            Value::Reference(_) => None,
+            _ => Some(false),
         }
     }
 }

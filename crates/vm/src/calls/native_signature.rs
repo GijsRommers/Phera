@@ -93,7 +93,7 @@ pub(super) fn accepts_ready(parameters: &[Param], slots: &[Option<Value>]) -> bo
 /// [`accepts`] for a direct method, which checks a reflected object's
 /// class itself (and declines one of another class): a `ReflectedObject`
 /// parameter takes any object here.
-pub(super) fn accepts_direct(parameters: &[Param], slots: &[Option<Value>]) -> bool {
+pub(crate) fn accepts_direct(parameters: &[Param], slots: &[Option<Value>]) -> bool {
     accepts_with(parameters, slots, direct_types)
 }
 

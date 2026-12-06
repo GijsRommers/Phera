@@ -39,14 +39,18 @@ use phera_bytecode::{
     BinaryOp, CastKind, ConstId, FetchMode, FunctionId, IncDec, MethodSiteId, PathId, Reg, TypeId,
     UnaryOp,
 };
+pub use phera_bytecode::{BuiltinUnary, NameId, SymbolId, TypeMask};
 pub use phera_value::Value;
 use phera_value::{PhpArray, SlotRead, to_bool};
 
 use super::{CompiledBody, CompiledExit, NativeAotCtx};
 use crate::calls::fast_calls::return_fits;
 use crate::calls::prepared_call::CallKind;
+use crate::classes::{Class, ClassIndex};
 use crate::code_table::FunctionIndex;
-use crate::unit_caches::{PropSite, SiteOutcome, SiteRecord, StaticCallMode};
+use crate::unit_caches::{
+    CachedSite, NamedTarget, PropSite, SiteOutcome, SiteRecord, StaticCallMode, StaticSite,
+};
 
 /// How many direct bodies may nest on the Rust stack, counted together with
 /// the canonical bodies below them. A deeper call restarts, and the
@@ -110,6 +114,24 @@ impl Restarts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirectFn(FunctionIndex);
 
+/// The called class (`static::`) a direct form runs with, when the caller
+/// knows it is not derived the usual way: [`DirectClass::NONE`] means the
+/// class of `$this`, else the class scope, as a frame that stores no
+/// called class has it (`crate::calls::window_context`). A static method
+/// called on a subclass (`Sub::create()`, or `static::create()` from one)
+/// gets that class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectClass(ClassIndex);
+
+impl DirectClass {
+    /// No stored called class: `$this`'s class, else the class scope.
+    pub const NONE: Self = Self(ClassIndex::INVALID);
+
+    fn stored(index: Option<ClassIndex>) -> Self {
+        Self(index.unwrap_or(ClassIndex::INVALID))
+    }
+}
+
 /// How a static call (`self::f()`, `parent::f()`, `Foo::f()`) passes
 /// `$this` to the method it calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +151,22 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     #[inline(always)]
     pub fn direct_here(&self) -> DirectFn {
         DirectFn(self.frame.function)
+    }
+
+    /// The called class of the running canonical frame when it stores one
+    /// (a static method called on a subclass), for the direct form it
+    /// enters with.
+    #[inline(always)]
+    pub fn direct_called(&self) -> DirectClass {
+        if self.frame.kind() == CallKind::Function {
+            return DirectClass::NONE;
+        }
+        DirectClass::stored(
+            self.machine
+                .stack
+                .extras(self.stack_depth.saturating_sub(1))
+                .called,
+        )
     }
 
     /// The nesting depth a direct call made from this canonical body runs at.
@@ -273,33 +311,171 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
 
     /// The method that the static call (`InitStaticCall`) at `ip` of
     /// `caller` calls, by the file's record of that site for the caller's
-    /// scope, when its canonical body is `expected`; and how it gets
-    /// `$this`.
+    /// scope, when its canonical body is `expected`; how it gets `$this`,
+    /// and its called class. `this` and `called` are the caller's.
     #[inline(always)]
     pub fn direct_static(
         &self,
         caller: DirectFn,
         ip: u32,
-        argc: u32,
-        expected: CompiledBody<false>,
-    ) -> Option<(DirectFn, DirectThis)> {
+        (argc, expected): (u32, CompiledBody<false>),
+        this: Option<&Value>,
+        called: DirectClass,
+    ) -> Option<(DirectFn, DirectThis, DirectClass)> {
         let (_, cache, facts) = self.machine.code.function_parts(caller.0);
         let site = cache.static_site(cache.site_position(facts, ip as usize + 1)?)?;
         // A `static::` record (late binding) never matches a plain scope.
         if site.scope != PropSite::scope_bits(facts.class) {
             return None;
         }
-        let call = site.call;
+        self.static_target(caller, site.call, (argc, expected), this, called)
+    }
+
+    /// [`Self::direct_static`] of a `static::` call (late static binding):
+    /// the file's record of the site holds for the caller's scope and the
+    /// called class it was made for, which must be the caller's.
+    #[inline(always)]
+    pub fn direct_late_static(
+        &self,
+        caller: DirectFn,
+        ip: u32,
+        (argc, expected): (u32, CompiledBody<false>),
+        this: Option<&Value>,
+        called: DirectClass,
+    ) -> Option<(DirectFn, DirectThis, DirectClass)> {
+        let (_, cache, facts) = self.machine.code.function_parts(caller.0);
+        let site = cache.static_site(cache.site_position(facts, ip as usize + 1)?)?;
+        let late = self.called_class(caller, this, called)?;
+        if site.scope != PropSite::scope_bits(facts.class) | StaticSite::LATE
+            || site.call.called != late
+        {
+            return None;
+        }
+        self.static_target(caller, site.call, (argc, expected), this, called)
+    }
+
+    #[inline(always)]
+    fn static_target(
+        &self,
+        caller: DirectFn,
+        call: crate::unit_caches::StaticCallCache,
+        (argc, expected): (u32, CompiledBody<false>),
+        this: Option<&Value>,
+        called: DirectClass,
+    ) -> Option<(DirectFn, DirectThis, DirectClass)> {
         if !self.runs_body(call.function, expected)
             || argc < u32::from(self.machine.code.facts(call.function).required)
         {
             return None;
         }
-        let this = match call.mode {
-            StaticCallMode::Static | StaticCallMode::Forward => DirectThis::None,
-            StaticCallMode::Instance => DirectThis::Caller,
+        Some(match call.mode {
+            StaticCallMode::Static => (
+                DirectFn(call.function),
+                DirectThis::None,
+                DirectClass(call.called),
+            ),
+            // `self::f()` / `parent::f()` of a static method passes the
+            // caller's called class on.
+            StaticCallMode::Forward => {
+                let forwarded = self
+                    .called_class(caller, this, called)
+                    .unwrap_or(call.called);
+                (
+                    DirectFn(call.function),
+                    DirectThis::None,
+                    DirectClass(forwarded),
+                )
+            }
+            StaticCallMode::Instance => (DirectFn(call.function), DirectThis::Caller, called),
+        })
+    }
+
+    /// The PHP function that the `InitCall` of `symbol` at `ip` of `caller`
+    /// calls, by the file's record of that name (and, for an unqualified
+    /// name in a namespace, of that site), when its canonical body is
+    /// `expected` and `argc` arguments are enough. A name not linked yet,
+    /// a native function or a site that bound another function: `None`.
+    #[inline(always)]
+    pub fn direct_named(
+        &self,
+        caller: DirectFn,
+        (symbol, ip): (SymbolId, u32),
+        (argc, expected): (u32, CompiledBody<false>),
+    ) -> Option<DirectFn> {
+        let (_, cache, facts) = self.machine.code.function_parts(caller.0);
+        let calls = cache.named_calls()?;
+        let link = calls.links.get(symbol.index())?.get();
+        if link.per_site
+            && !cache
+                .site_position(facts, ip as usize + 1)
+                .is_some_and(|at| calls.is_bound(at))
+        {
+            return None;
+        }
+        let NamedTarget::Php(function) = link.target else {
+            return None;
         };
-        Some((DirectFn(call.function), this))
+        if !self.runs_body(function, expected)
+            || argc < u32::from(self.machine.code.facts(function).required)
+        {
+            return None;
+        }
+        Some(DirectFn(function))
+    }
+
+    /// `parent::format($f)` or `self::name()` of a native method on `$this`
+    /// (`class` and `method` are symbols of `function`'s file): the value
+    /// of the method's direct handler, when the method is a public instance
+    /// method whose handler only reads (`MethodEntry::direct_reads_only`)
+    /// and takes `args` as they are. Anything else, and a handler that
+    /// declines, restarts.
+    #[inline(never)]
+    pub fn direct_parent_native(
+        &self,
+        function: DirectFn,
+        (class, method): (SymbolId, SymbolId),
+        this: Option<&Value>,
+        args: &[Option<Value>],
+    ) -> Option<Value> {
+        let Some(Value::Object(object)) = this else {
+            return None;
+        };
+        if self.machine.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        let symbols = &self.machine.code.unit(function.0).symbols;
+        let written = symbols.get(class.index())?.written.as_str();
+        let scope = self.machine.classes.class(self.scope_class(function)?);
+        let target: &Class = if written.eq_ignore_ascii_case("parent") {
+            scope.parent.as_deref()?
+        } else if written.eq_ignore_ascii_case("self") {
+            scope
+        } else {
+            return None;
+        };
+        let name = symbols.get(method.index())?.name.as_str();
+        let found = if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            target.methods.get(&name.to_ascii_lowercase())
+        } else {
+            target.methods.get(name)
+        }?;
+        let crate::classes::MethodBody::Native(entry) = &found.body else {
+            return None;
+        };
+        let direct = entry.direct?;
+        let required = entry.params.iter().filter(|param| !param.optional).count();
+        if !entry.direct_reads_only
+            || found.is_static
+            || found.is_abstract
+            || found.visibility != phera_bytecode::Visibility::Public
+            || args.len() < required
+            || args.len() > entry.params.len()
+            || args.iter().any(Option::is_none)
+            || !crate::calls::native_signature::accepts_direct(entry.params, args)
+        {
+            return None;
+        }
+        direct(object, args)
     }
 
     /// Function `function` of the caller's file (a `CallDirect`), when its
@@ -380,6 +556,195 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             .constants
             .get(constant.index())
             .cloned()
+    }
+
+    /// The class scope (`self::`) of `function`.
+    #[inline(always)]
+    fn scope_class(&self, function: DirectFn) -> Option<ClassIndex> {
+        self.machine.code.facts(function.0).class
+    }
+
+    /// The called class (`static::`) of a direct form running as
+    /// `function` with `this` and `called`: the stored one, else the class
+    /// of `$this`, else the class scope.
+    #[inline(always)]
+    fn called_class(
+        &self,
+        function: DirectFn,
+        this: Option<&Value>,
+        called: DirectClass,
+    ) -> Option<ClassIndex> {
+        if let Some(Value::Object(object)) = this {
+            return object
+                .class
+                .as_any()
+                .downcast_ref::<Class>()
+                .map(|class| class.index);
+        }
+        if called.0 != ClassIndex::INVALID {
+            return Some(called.0);
+        }
+        self.scope_class(function)
+    }
+
+    /// Whether the `GuardBuiltin` at `ip` of `function` found the global
+    /// built-in when its site first ran: the built-in's own instruction
+    /// follows. A site that has not run yet, or that found a function of
+    /// the namespace, restarts (the canonical call fills the site).
+    #[inline(always)]
+    pub fn direct_builtin(&self, function: DirectFn, ip: u32) -> bool {
+        // The VM keys the site by the position after the instruction.
+        self.machine
+            .code
+            .read_site(function.0, ip as usize + 1, |site| {
+                matches!(
+                    *site,
+                    CachedSite::BuiltinGuard(crate::builtin_guards::Resolution::Builtin)
+                )
+            })
+            .unwrap_or(false)
+    }
+
+    /// `$value instanceof Name` (symbol `class` of `function`'s file), for
+    /// a resolved name: no autoloading, as in PHP; a name no class of the
+    /// request has answers `false`.
+    #[inline(never)]
+    pub fn direct_instance_of(
+        &self,
+        function: DirectFn,
+        class: SymbolId,
+        (this, called): (Option<&Value>, DirectClass),
+        value: &Value,
+    ) -> Option<bool> {
+        if !matches!(value, Value::Object(_)) {
+            return (!value.is_reference()).then_some(false);
+        }
+        let scope = self.scope_class(function);
+        let called = self.called_class(function, this, called);
+        self.machine
+            .direct_instance_of(function.0, class, value, (scope, called))
+    }
+
+    /// `SOME_CONSTANT` (symbol `constant` of `function`'s file) that this
+    /// site read before, while no constant has been defined since.
+    #[inline(never)]
+    pub fn direct_constant(&self, function: DirectFn, constant: SymbolId) -> Option<Value> {
+        self.machine
+            .code
+            .cache(function.0)
+            .known_constant(constant.index(), self.machine.constant_epoch)
+    }
+
+    /// `Foo::class`, `self::class`, `static::class`, `parent::class`.
+    #[inline(never)]
+    pub fn direct_class_name(
+        &self,
+        function: DirectFn,
+        class: SymbolId,
+        (this, called): (Option<&Value>, DirectClass),
+    ) -> Option<Value> {
+        let scope = self.scope_class(function);
+        let called = self.called_class(function, this, called);
+        self.machine
+            .direct_class_name(function.0, class, scope, called)
+    }
+
+    /// `Foo::BAR` (and `self::`, `parent::`, `static::`) when the constant
+    /// is ready: evaluated, visible, not deprecated.
+    #[inline(never)]
+    pub fn direct_class_constant(
+        &self,
+        function: DirectFn,
+        (class, name): (SymbolId, NameId),
+        (this, called): (Option<&Value>, DirectClass),
+    ) -> Option<Value> {
+        let scope = self.scope_class(function);
+        let called = self.called_class(function, this, called);
+        self.machine
+            .direct_named_class_constant(function.0, (class, name), scope, called)
+    }
+
+    /// `static::BAR`, `$class::BAR`, `$object::BAR` and `$object::class`,
+    /// with the class value `class` already computed: a ready constant of
+    /// a declared class.
+    #[inline(never)]
+    pub fn direct_class_constant_of(
+        &self,
+        function: DirectFn,
+        class: &Value,
+        name: NameId,
+        (this, called): (Option<&Value>, DirectClass),
+    ) -> Option<Value> {
+        if class.is_reference() {
+            return None;
+        }
+        let scope = self.scope_class(function);
+        let called = self.called_class(function, this, called);
+        self.machine
+            .direct_class_constant_of(function.0, class, name, (scope, called))
+    }
+
+    /// `Foo::$bar[$k1]...` (and `self::`, `parent::`, `static::`) that
+    /// `path` of `function` names, with the keys already evaluated: a read
+    /// (`quiet == false`) gives an element that is there; a quiet read
+    /// (`??`, `isset`, `empty`) null for a missing one. A property not
+    /// declared, not visible or not initialized yet restarts.
+    #[inline(never)]
+    pub fn direct_static_prop(
+        &self,
+        function: DirectFn,
+        path: PathId,
+        (this, called): (Option<&Value>, DirectClass),
+        keys: &[&Value],
+        quiet: bool,
+    ) -> Option<Value> {
+        let scope = self.scope_class(function);
+        let called = self.called_class(function, this, called);
+        let root = self
+            .machine
+            .direct_static_root(function.0, path, scope, called)?;
+        if keys.is_empty() {
+            return Some(root);
+        }
+        elements(&root, keys, quiet)
+    }
+
+    /// `CallNativeDirect` of a pure built-in (`str_contains`, `substr`,
+    /// `in_array`, `implode`...) with `args`, when the built-in answers
+    /// them without a diagnostic or a conversion.
+    #[inline(always)]
+    pub fn direct_native(
+        &self,
+        function: DirectFn,
+        native: SymbolId,
+        args: &[Option<Value>],
+    ) -> Option<Value> {
+        self.machine.direct_pure_native(function.0, native, args)
+    }
+
+    /// `in_array($needle, [...literal...], $strict)` against unit constant
+    /// `haystack` of `function`'s file.
+    #[inline(never)]
+    pub fn direct_in_literal(
+        &self,
+        function: DirectFn,
+        haystack: ConstId,
+        needle: &Value,
+        strict: bool,
+    ) -> Option<bool> {
+        let Some(Value::Array(values)) = self
+            .machine
+            .code
+            .cache(function.0)
+            .constants
+            .get(haystack.index())
+        else {
+            return None;
+        };
+        if needle.is_reference() {
+            return None;
+        }
+        crate::calls::fast_natives::literal_contains(values, needle, strict)
     }
 
     /// The single property that `path` of `function` names, read from
@@ -727,5 +1092,129 @@ pub fn index(base: &Value, key: &Value, mode: FetchMode) -> Option<Value> {
         },
         Value::Null if quiet => Some(Value::Null),
         _ => None,
+    }
+}
+
+/// The one-argument built-ins that only look at their operand (`strlen`,
+/// `count`, `is_*`, `gettype`, `get_class`, `spl_object_id`,
+/// `strtolower`): the answer when the built-in raises nothing for it.
+#[inline(never)]
+pub fn builtin(op: BuiltinUnary, value: &Value) -> Option<Value> {
+    if let (BuiltinUnary::GetClass, Value::Object(object)) = (op, value) {
+        return Some(Value::from(object.class.name()));
+    }
+    crate::builtin_calls::builtin_value(op, value)
+}
+
+/// `is_string($value)` and the other type checks (`TypeCheck`).
+#[inline(always)]
+pub fn type_check(mask: TypeMask, value: &Value) -> Option<bool> {
+    if value.is_reference() {
+        return None;
+    }
+    Some(mask.intersects(crate::types::own_type(value)))
+}
+
+/// `array_key_exists($key, $array)` of an array and an integer, boolean or
+/// string key.
+#[inline(always)]
+pub fn key_exists(key: &Value, array: &Value) -> Option<bool> {
+    crate::fast_values::key_exists(key, array)
+}
+
+/// A by-value `foreach` over an array on the Rust stack: the array the
+/// loop started with (a handle on it, as PHP iterates over a copy) and the
+/// position of the current element.
+#[derive(Default)]
+pub struct Iter {
+    array: Option<Value>,
+    position: Option<usize>,
+    started: bool,
+}
+
+impl Iter {
+    pub const fn new() -> Self {
+        Self {
+            array: None,
+            position: None,
+            started: false,
+        }
+    }
+
+    /// The next element, as `IterNext` steps to it; `Some(None)` at the end.
+    #[inline(always)]
+    fn step(&mut self) -> Option<Option<(phera_value::ArrayKey, Value)>> {
+        let Some(Value::Array(array)) = &self.array else {
+            return None;
+        };
+        let position = match (self.started, self.position) {
+            (true, Some(position)) => array.next_position(position),
+            (true, None) => None,
+            (false, _) => array.first_position(),
+        };
+        self.position = position;
+        self.started = true;
+        let Some((key, value)) = position.and_then(|position| array.entry_at(position)) else {
+            return Some(None);
+        };
+        let value = match value {
+            Value::Reference(cell) => crate::fast::duplicate(&*cell.try_borrow().ok()?),
+            value => crate::fast::duplicate(value),
+        };
+        Some(Some((key, value)))
+    }
+}
+
+/// `IterStart` of a by-value `foreach`: only an array is iterated here
+/// (an object, a generator, anything that warns restarts).
+#[inline(always)]
+pub fn iter_start(iter: &mut Iter, value: &Value) -> Option<()> {
+    let Value::Array(_) = value else {
+        return None;
+    };
+    let old = iter.array.replace(crate::fast::duplicate(value));
+    iter.position = None;
+    iter.started = false;
+    if let Some(old) = old {
+        discard(old);
+    }
+    Some(())
+}
+
+/// `IterNext`: the next element into `value`; `false` at the end.
+#[inline(always)]
+pub fn iter_next(iter: &mut Iter, value: &mut Option<Value>) -> Option<bool> {
+    match iter.step()? {
+        Some((_, element)) => {
+            set(value, element);
+            Some(true)
+        }
+        None => Some(false),
+    }
+}
+
+/// `IterNextKeyed`: the next element into `value` and its key into `key`;
+/// `false` at the end.
+#[inline(always)]
+pub fn iter_next_keyed(
+    iter: &mut Iter,
+    key: &mut Option<Value>,
+    value: &mut Option<Value>,
+) -> Option<bool> {
+    match iter.step()? {
+        Some((index, element)) => {
+            set(value, element);
+            set(key, Value::from(index));
+            Some(true)
+        }
+        None => Some(false),
+    }
+}
+
+/// `IterEnd`: lets go of the array.
+#[inline(always)]
+pub fn iter_end(iter: &mut Iter) {
+    if let Some(array) = iter.array.take() {
+        discard(array);
     }
 }

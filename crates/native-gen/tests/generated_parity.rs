@@ -46,6 +46,11 @@ mod parity_dispatch;
 #[path = "fixtures/parity_direct.rs"]
 mod parity_direct;
 
+#[rustfmt::skip]
+#[allow(clippy::all, unused)]
+#[path = "fixtures/parity_direct_a8.rs"]
+mod parity_direct_a8;
+
 /// Two files whose bodies call each other's: `u0` is parity_cross.php,
 /// `u1` parity_cross_lib.php.
 #[rustfmt::skip]
@@ -224,6 +229,11 @@ fn direct_fixture_is_current() {
 }
 
 #[test]
+fn direct_a8_fixture_is_current() {
+    check_fixture_is_current("parity_direct_a8", true);
+}
+
+#[test]
 fn cross_fixture_is_current() {
     let units = generated_units(&["parity_cross", "parity_cross_lib"]);
     for (index, (expected, functions)) in units.iter().enumerate() {
@@ -384,6 +394,93 @@ fn direct_forms_restart_exactly_and_match_php() {
     );
     assert!(
         out.contains("first\ndrop first\nsecond\ndrop second\ndone\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn direct_forms_cover_builtins_reads_constants_and_loops() {
+    let (direct, _) = generated_fixture("parity_direct_a8");
+    for name in [
+        "App\\size",
+        "Shadow\\size",
+        "App\\kind",
+        "App\\text",
+        "App\\pick",
+        "App\\element",
+        "App\\limit",
+        "App\\later",
+        "App\\total",
+        "App\\find",
+        "App\\within",
+        "App\\head",
+        "App\\headOf",
+        "Base::format",
+        "Base::make",
+        "Base::create",
+        "Base::registered",
+        "Base::known",
+        "Base::instance",
+        "Base::name",
+        "Base::read",
+        "Base::whoami",
+        "Base::same",
+        "Base::shaped",
+        "Child::rawFormat",
+        "Stamp::rawFormat",
+        "Stamp::format",
+        "Child::parentName",
+        "Child::kind",
+        "Magic::x",
+        "Hooked::full",
+        "late_value",
+    ] {
+        assert!(
+            direct.contains(&format!("// PHP: {name} (direct form)")),
+            "{name} has no direct form\n{direct}"
+        );
+    }
+    for helper in [
+        "ctx.direct_builtin(f, ",
+        "direct::type_check(TypeMask(",
+        "ctx.direct_native(f, SymbolId(",
+        "ctx.direct_instance_of(f, SymbolId(",
+        "ctx.direct_constant(f, SymbolId(",
+        "ctx.direct_class_name(f, SymbolId(",
+        "ctx.direct_class_constant(f, (SymbolId(",
+        "ctx.direct_static_prop(f, PathId(",
+        "ctx.direct_late_static(f, ",
+        "ctx.direct_named(f, (SymbolId(",
+        "ctx.direct_parent_native(f, (SymbolId(",
+        "direct::iter_next(&mut it",
+        "direct::iter_next_keyed(&mut it",
+        "continue 'l",
+    ] {
+        assert!(direct.contains(helper), "no {helper}\n{direct}");
+    }
+    // `run` echoes, registers handlers and makes objects: no direct form.
+    assert!(!direct.contains("// PHP: run (direct form)"), "{direct}");
+}
+
+#[test]
+fn direct_forms_restart_on_shadows_warnings_autoload_and_magic() {
+    let out = assert_parity("parity_direct_a8", parity_direct_a8::ENTRIES);
+    assert!(out.starts_with("3 -1\n"), "{out}");
+    assert!(
+        out.contains("__get(x)\nmagic x __isset(x)\ntrue plain\nAda Lovelace\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("E2: Undefined array key \"b\" @46\nNULL\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Error: Undefined constant \"App\\LATER_A8\"\nnow defined now defined\n"),
+        "{out}"
+    );
+    assert!(out.contains("autoload LateLoaded\nlate late\n"), "{out}");
+    assert!(
+        out.ends_with("24 1\n3.5\nTypeError: Unsupported operand types: int + array\ndone\n"),
         "{out}"
     );
 }

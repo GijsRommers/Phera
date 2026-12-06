@@ -100,7 +100,7 @@ impl Machine<'_> {
             _ => return None,
         };
         let prop_key = self.code.unit_prop_key(function, name);
-        self.read_linked_constant(position, linked, prop_key)
+        self.read_linked_constant(self.caller_scope_index(position), linked, prop_key)
     }
 
     /// The running frame's called class or class scope, when `name` is
@@ -132,30 +132,110 @@ impl Machine<'_> {
         let prop_key = self.code.unit_prop_key(function, name);
         let key = self.code.unit_symbol_key(function, class);
         if let Some(linked) = self.classes.by_key(key) {
-            return self.read_linked_constant(position, linked, prop_key);
+            return self.read_linked_constant(self.caller_scope_index(position), linked, prop_key);
         }
         let written = &self.code.unit(function).symbols.get(class.index())?.written;
         match written.as_str() {
             "self" => {
                 let scope = self.caller_scope(position)?;
-                self.read_linked_constant(position, scope, prop_key)
+                self.read_linked_constant(self.caller_scope_index(position), scope, prop_key)
             }
             "parent" => {
                 let parent = self.caller_scope(position)?.parent.as_deref()?;
-                self.read_linked_constant(position, parent, prop_key)
+                self.read_linked_constant(self.caller_scope_index(position), parent, prop_key)
             }
             "static" => {
                 let called = self.current_context()?.called()?;
-                self.read_linked_constant(position, &called, prop_key)
+                self.read_linked_constant(self.caller_scope_index(position), &called, prop_key)
             }
             _ => None,
         }
     }
 
+    /// `Foo::BAR`, `self::BAR`, `parent::BAR` or `static::BAR` of a direct
+    /// form (`crate::native_aot::direct`) running as `function`, whose class
+    /// scope is `scope` and called class `called`: the ready value, as
+    /// [`Self::fetch_named_class_constant`] reads it, or `None`.
+    pub(crate) fn direct_named_class_constant(
+        &self,
+        function: crate::code_table::FunctionIndex,
+        (class, name): (SymbolId, NameId),
+        scope: Option<crate::classes::ClassIndex>,
+        called: Option<crate::classes::ClassIndex>,
+    ) -> Option<Value> {
+        let prop_key = self.code.unit_prop_key(function, name);
+        let key = self.code.unit_symbol_key(function, class);
+        if let Some(linked) = self.classes.by_key(key) {
+            return self.read_linked_constant(scope, linked, prop_key);
+        }
+        let written = &self.code.unit(function).symbols.get(class.index())?.written;
+        let linked: &Class = match written.as_str() {
+            "self" => self.classes.class(scope?),
+            "parent" => self.classes.class(scope?).parent.as_deref()?,
+            "static" => self.classes.class(called?),
+            _ => return None,
+        };
+        self.read_linked_constant(scope, linked, prop_key)
+    }
+
+    /// `static::BAR`, `$class::BAR` or `$object::BAR` of a direct form
+    /// running as `function` (scope `scope`, called class `called`), with
+    /// the class value `target` already computed: the ready value, as
+    /// [`Self::fetch_class_constant`] reads it, or `None` (a class not
+    /// declared yet restarts: the canonical read autoloads it).
+    pub(crate) fn direct_class_constant_of(
+        &self,
+        function: crate::code_table::FunctionIndex,
+        target: &Value,
+        name: NameId,
+        (scope, called): (
+            Option<crate::classes::ClassIndex>,
+            Option<crate::classes::ClassIndex>,
+        ),
+    ) -> Option<Value> {
+        let name_str = self.code.unit(function).names.get(name.index())?;
+        if name_str.eq_ignore_ascii_case("class") {
+            let Value::Object(object) = target else {
+                return None;
+            };
+            return if let Some(linked) = object.class.as_any().downcast_ref::<Class>() {
+                Some(linked.name_value.clone())
+            } else {
+                Some(Value::from(object.class.name()))
+            };
+        }
+        let linked: &Class = match target {
+            Value::Object(object) => object.class.as_any().downcast_ref::<Class>()?,
+            Value::InternedStr(class_name) => {
+                let own = [called, scope]
+                    .into_iter()
+                    .flatten()
+                    .map(|index| self.classes.class(index))
+                    .find(|class| {
+                        matches!(&class.name_value, Value::InternedStr(own) if std::ptr::eq(*own, *class_name))
+                    });
+                match own {
+                    Some(class) => class,
+                    None => {
+                        let class_name = std::str::from_utf8(class_name.as_bytes()).ok()?;
+                        self.classes.get_ref(class_name)?.as_ref()
+                    }
+                }
+            }
+            Value::String(class_name) => {
+                let class_name = std::str::from_utf8(class_name.as_bytes()).ok()?;
+                self.classes.get_ref(class_name)?.as_ref()
+            }
+            _ => return None,
+        };
+        let prop_key = self.code.unit_prop_key(function, name);
+        self.read_linked_constant(scope, linked, prop_key)
+    }
+
     #[inline]
     fn read_linked_constant(
         &self,
-        position: Position,
+        scope: Option<crate::classes::ClassIndex>,
         linked: &Class,
         key: PropKey,
     ) -> Option<Value> {
@@ -164,9 +244,7 @@ impl Machine<'_> {
         }
         let entry = linked.constant_table().get(key)?;
         let constant = &entry.constant;
-        if constant.deprecated.is_some()
-            || !entry.visible_to(self.caller_scope_index(position), self.classes)
-        {
+        if constant.deprecated.is_some() || !entry.visible_to(scope, self.classes) {
             return None;
         }
         match &constant.initializer {

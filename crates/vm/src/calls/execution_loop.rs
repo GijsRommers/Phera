@@ -142,7 +142,7 @@ pub(crate) struct Machine<'a> {
     /// `global $name`.
     pub(super) globals: &'a crate::globals::Globals,
     /// The constant table's epoch: which cached constant reads still hold.
-    pub(super) constant_epoch: u64,
+    pub(crate) constant_epoch: u64,
     /// Borrowed lazily only when `Assign` targets an actual PHP reference,
     /// avoiding a `RefCell::borrow()` on every `run_batch_loop` iteration.
     pub(super) property_references:

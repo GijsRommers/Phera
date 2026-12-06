@@ -172,24 +172,9 @@ impl Machine<'_> {
                 return Step::Slow;
             };
             let needle_val = needle_slot.deref();
-            match &*needle_val {
-                Value::InternedStr(needle) => values.values().any(|value| match value {
-                    Value::InternedStr(other) => {
-                        std::ptr::eq(*other, *needle) || other.as_bytes() == needle.as_bytes()
-                    }
-                    Value::String(other) => other.as_bytes() == needle.as_bytes(),
-                    _ => false,
-                }),
-                Value::String(needle) => values.values().any(|value| {
-                    value
-                        .as_str_bytes()
-                        .is_some_and(|other| other == needle.as_bytes())
-                }),
-                Value::Int(needle) if strict => values
-                    .values()
-                    .any(|value| matches!(value, Value::Int(value) if value == needle)),
-                _ if strict => false,
-                _ => return Step::Slow,
+            match literal_contains(values, &needle_val, strict) {
+                Some(found) => found,
+                None => return Step::Slow,
             }
         };
         let slots = self.registers.tail_mut(base);
@@ -197,6 +182,61 @@ impl Machine<'_> {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
+    }
+}
+
+/// Whether the literal array `values` (`in_array($x, [...])`) holds
+/// `needle`, as [`Machine::in_literal_array`] answers it; `None` for a
+/// loose comparison it leaves to the VM.
+#[inline]
+pub(crate) fn literal_contains(values: &PhpArray, needle: &Value, strict: bool) -> Option<bool> {
+    Some(match needle {
+        Value::InternedStr(needle) => values.values().any(|value| match value {
+            Value::InternedStr(other) => {
+                std::ptr::eq(*other, *needle) || other.as_bytes() == needle.as_bytes()
+            }
+            Value::String(other) => other.as_bytes() == needle.as_bytes(),
+            _ => false,
+        }),
+        Value::String(needle) => values.values().any(|value| {
+            value
+                .as_str_bytes()
+                .is_some_and(|other| other == needle.as_bytes())
+        }),
+        Value::Int(needle) if strict => values
+            .values()
+            .any(|value| matches!(value, Value::Int(value) if value == needle)),
+        _ if strict => false,
+        _ => return None,
+    })
+}
+
+impl Machine<'_> {
+    /// `CallNativeDirect` of symbol `symbol` of `function`'s file from a
+    /// direct form (`crate::native_aot::direct`), with the arguments
+    /// `values`: the pure built-in's answer, as
+    /// [`Self::call_native_direct`] computes it, or `None` (not linked in
+    /// this request yet, not a pure built-in, arguments it leaves to the
+    /// call).
+    #[inline(never)]
+    pub(crate) fn direct_pure_native(
+        &self,
+        function: crate::code_table::FunctionIndex,
+        symbol: SymbolId,
+        values: &[Option<Value>],
+    ) -> Option<Value> {
+        let link = self
+            .code
+            .cache(function)
+            .direct_natives
+            .get()?
+            .get(symbol.index())?
+            .get()?;
+        let pure = link.pure?;
+        if values.len() < link.min || values.len() > link.max {
+            return None;
+        }
+        eval_pure_native(pure, values)
     }
 }
 
