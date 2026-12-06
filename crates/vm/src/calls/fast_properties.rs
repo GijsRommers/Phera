@@ -898,7 +898,7 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn fetch_path<const GUARDED: bool>(
         &mut self,
-        instruction: phera_bytecode::Instruction,
+        instruction: &phera_bytecode::Instruction,
         position: Position,
         (destination, path, mode): (Reg, PathId, FetchMode),
     ) -> Step {

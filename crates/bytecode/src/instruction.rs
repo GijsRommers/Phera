@@ -14,122 +14,19 @@ use crate::{ConstId, FunctionId, IterId, NameId, PathId, Reg, StaticId, SymbolId
 ///   right), so an instruction never evaluates an expression itself.
 /// - An instruction that can fail (a `TypeError`, a division by zero) throws;
 ///   it never leaves `dst` half written.
+///
+/// The order follows the first dispatch path for each instruction, allowing
+/// compact jump tables. AOT images use a separate, stable wire opcode table.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Instruction {
-    /// Detach the frame after binding arguments and evaluating defaults.
-    GeneratorStart,
-    /// Publish a key and value. Resuming supplies the expression result in dst.
-    Yield {
-        dst: Reg,
-        key: Option<Reg>,
-        value: Option<Reg>,
-    },
-    /// Suspend on a delegate until its iteration has finished.
-    YieldFrom {
-        dst: Reg,
-        src: Reg,
-    },
-    /// Finish a generator with a return value independent of its declared type.
-    GeneratorReturn {
-        src: Reg,
-    },
-    /// Publish deprecation or discard diagnostics for an attributed declaration.
-    AttributeDiagnostics,
-
-    /// Validate and coerce a pending return before calling finally; retain reference cells.
-    CheckReturn {
-        source: Reg,
-    },
-    /// Finish a previously validated return after finally, preserving a reference if present.
-    ReturnChecked {
-        source: Reg,
-    },
-    /// Enter the single compiled finally body, remembering this instruction's successor.
-    FinallyCall {
-        state: Reg,
-        target: Target,
-        reason: FinallyEntry,
-    },
-    /// Resume the saved normal continuation or propagate its saved exception.
-    FinallyReturn {
-        state: Reg,
-    },
-    /// A return/break/continue inside finally replaces its pending continuation.
-    FinallyDiscard {
-        state: Reg,
-    },
-    /// Raise the Throwable operand without changing its creation location or trace.
-    Throw {
-        source: Reg,
-    },
-    /// Resolve a lazily initialized class constant with lexical visibility checks.
-    FetchClassConstant {
-        dst: Reg,
-        class: Reg,
-        name: NameId,
-    },
-    /// `FetchClassConstant` of a class the source names (`Post::LIMIT`):
-    /// the class is found by its symbol's name key, without a string.
-    FetchNamedClassConstant {
-        dst: Reg,
-        class: SymbolId,
-        name: NameId,
-    },
+    // Scalar dispatch.
     /// Does nothing. Left behind when the compiler removes an instruction.
     Nop,
-    /// Link a declaration once execution reaches its source position.
-    DeclareClass {
-        class: crate::ClassId,
-    },
-    /// Allocate an object and prepare its constructor before ordinary argument sends.
-    New {
-        class: SymbolId,
-    },
-    /// Resolve an instance method before evaluating its arguments.
-    InitMethodCall {
-        receiver: Reg,
-        method: NameId,
-    },
-    /// Resolve Foo::class and self/parent/static class-name expressions without autoloading.
-    FetchClassName {
+    /// Small integers are by far the most common constants, so they travel
+    /// inside the instruction.
+    LoadInt {
         dst: Reg,
-        class: SymbolId,
-    },
-    /// Read the current method receiver, failing outside instance context.
-    FetchThis {
-        dst: Reg,
-    },
-    /// Copy the property table while preserving handles stored within it.
-    Clone {
-        dst: Reg,
-        src: Reg,
-        with: Option<Reg>,
-    },
-    /// Test a resolved class or interface name without invoking autoloaders.
-    InstanceOf {
-        dst: Reg,
-        src: Reg,
-        class: SymbolId,
-    },
-    /// `src instanceof class`, branching on the answer instead of storing it:
-    /// jump to `target` when the answer is false. `InstanceOfBranchIf` jumps
-    /// when it is true.
-    InstanceOfBranch {
-        src: Reg,
-        class: SymbolId,
-        target: Target,
-    },
-    InstanceOfBranchIf {
-        src: Reg,
-        class: SymbolId,
-        target: Target,
-    },
-
-    // ----- Loading values -------------------------------------------------
-    /// `dst = constants[constant]`.
-    LoadConst {
-        dst: Reg,
-        constant: ConstId,
+        value: i32,
     },
     LoadNull {
         dst: Reg,
@@ -138,15 +35,21 @@ pub enum Instruction {
         dst: Reg,
         value: bool,
     },
-    /// Small integers are by far the most common constants, so they travel
-    /// inside the instruction.
-    LoadInt {
-        dst: Reg,
-        value: i32,
-    },
     /// `dst = src`, copying the value (not the reference, if `src` holds one).
     Move {
         dst: Reg,
+        src: Reg,
+    },
+    /// `$local = src`. Writes through a reference when the variable is one.
+    Assign {
+        local: Reg,
+        src: Reg,
+    },
+    /// `Assign` of a temporary read nowhere else: the value moves into the
+    /// local and `src` is left empty, where `Assign` would copy it and a
+    /// `Clear` release it afterwards.
+    AssignTake {
+        local: Reg,
         src: Reg,
     },
     /// Empties a temporary early. A temporary that still holds an array keeps
@@ -154,16 +57,105 @@ pub enum Instruction {
     Clear {
         reg: Reg,
     },
-
-    // ----- Local variables ------------------------------------------------
-    /// `$local = src`. Writes through a reference when the variable is one.
-    Assign {
+    UnsetLocal {
+        local: Reg,
+    },
+    /// `<path> = src`.
+    /// Append to a local array without looking up a one-step path table entry.
+    /// References and scalar roots retain the ordinary PHP path-write behavior.
+    AppendLocal {
         local: Reg,
         src: Reg,
+    },
+    BuiltinUnary {
+        op: crate::BuiltinUnary,
+        dst: Reg,
+        src: Reg,
+    },
+    /// The built-in an unqualified call in a namespace means, behind its
+    /// `GuardBuiltin`: as `BuiltinUnary`, except that a failure (a
+    /// `TypeError` for `strlen([])`) is raised as from a call of the
+    /// function, with its frame in the trace, as PHP calls it there.
+    NamespacedBuiltin {
+        op: crate::BuiltinUnary,
+        dst: Reg,
+        src: Reg,
+    },
+    Unary {
+        op: UnaryOp,
+        dst: Reg,
+        src: Reg,
+    },
+    Cast {
+        to: CastKind,
+        dst: Reg,
+        src: Reg,
+    },
+    Binary {
+        op: BinaryOp,
+        dst: Reg,
+        lhs: Reg,
+        rhs: Reg,
+    },
+    /// A binary operation with a signed small integer. This avoids loading a
+    /// literal register on every loop iteration; coercion matches `Binary`.
+    BinaryInt {
+        op: BinaryOp,
+        dst: Reg,
+        lhs: Reg,
+        rhs: i32,
+    },
+    /// Compare two registers and branch on the result, jumping to `target`
+    /// when the comparison is false: the condition of an `if`, `while`, `for`,
+    /// `do-while`, ternary, `&&`, `||` or `!` written as one instruction,
+    /// without a temporary boolean. Only comparison operators appear here.
+    /// The comparison itself is `Binary`'s, so the two stay in step. The true
+    /// case is `BinaryBranchIf`.
+    BinaryBranch {
+        op: BinaryOp,
+        lhs: Reg,
+        rhs: Reg,
+        target: Target,
+    },
+    /// Compare two registers and branch on the result, jumping to `target`
+    /// when the comparison is true.
+    BinaryBranchIf {
+        op: BinaryOp,
+        lhs: Reg,
+        rhs: Reg,
+        target: Target,
+    },
+    /// Compare a register to an integer literal and branch on the result,
+    /// jumping to `target` when the comparison is false. The literal and
+    /// target fit inline; no temporary boolean register is needed. Only
+    /// comparison operators appear here. The true case is `BinaryIntBranchIf`:
+    /// `when` cannot be decided by inverting `op`, because PHP's orderings are
+    /// not exact negations of each other (NAN compares false to everything,
+    /// including itself).
+    BinaryIntBranch {
+        op: BinaryOp,
+        lhs: Reg,
+        rhs: i32,
+        target: Target,
+    },
+    /// Compare a register to an integer literal and branch on the result,
+    /// jumping to `target` when the comparison is true.
+    BinaryIntBranchIf {
+        op: BinaryOp,
+        lhs: Reg,
+        rhs: i32,
+        target: Target,
     },
     /// `$local op= src`. Kept apart from `Binary` + `Assign` so that
     /// `$s .= "x"` can append in place instead of copying the string.
     AssignOp {
+        op: BinaryOp,
+        local: Reg,
+        src: Reg,
+    },
+    /// `AssignOp` whose temporary `src` is read nowhere else and cleared right
+    /// after: performs `$local op= src` and empties `src` in one step.
+    AssignOpTake {
         op: BinaryOp,
         local: Reg,
         src: Reg,
@@ -174,31 +166,260 @@ pub enum Instruction {
         dst: Reg,
         local: Reg,
     },
-    UnsetLocal {
+    /// Dead-result `IncDecLocal` immediately followed by `Jump`: updates
+    /// `$local` by `delta` (`+1` or `-1`) and jumps to `target` in one step.
+    IncLocalJump {
         local: Reg,
+        delta: i8,
+        target: Target,
     },
-    /// `dst = isset($local)`: assigned and not null.
-    IssetLocal {
-        dst: Reg,
-        local: Reg,
+    Jump {
+        target: Target,
+    },
+    /// Jumps when the value is truthy by PHP's rules.
+    JumpIf {
+        condition: Reg,
+        target: Target,
+    },
+    JumpIfNot {
+        condition: Reg,
+        target: Target,
+    },
+    /// For `??` and `?->`.
+    JumpIfNull {
+        value: Reg,
+        target: Target,
+    },
+    JumpIfNotNull {
+        value: Reg,
+        target: Target,
     },
 
-    // ----- Places reached through a path ----------------------------------
-    // A path names a place inside a variable: `$a['x'][3]`, `$$name`,
-    // `$a[]`. Writes walk it once, creating missing arrays and separating
-    // shared ones (copy-on-write) at every level.
-    /// `dst = <path>`.
+    // Machine::step dispatch, including its dedicated helpers.
+    /// Specialized single-property read (`$obj->p` or `$this->p`) backed by a
+    /// flat per-path property site cache, with `path` retained for exact slow
+    /// fallback (magic `__get`, hooks, lazy objects, diagnostics).
+    FetchProp {
+        dst: Reg,
+        object: Reg,
+        path: PathId,
+        mode: FetchMode,
+        is_this: bool,
+    },
+    /// Specialized single-property write (`$obj->p = $src` or `$this->p = $src`)
+    /// backed by a flat per-path property site cache, with `path` retained for
+    /// exact slow fallback.
+    AssignProp {
+        object: Reg,
+        src: Reg,
+        path: PathId,
+        is_this: bool,
+    },
+    /// Specialized single-property increment/decrement (`$obj->p++` / `$this->p++`)
+    /// backed by a flat per-path property site cache, with `path` retained for
+    /// exact slow fallback.
+    IncDecProp {
+        dst: Reg,
+        object: Reg,
+        path: PathId,
+        mode: IncDec,
+        is_this: bool,
+    },
+    /// Read one compiled integer-index candidate. Operands are register/table
+    /// indices only; path/mode retain the exact slow behavior on a failed guard.
+    FetchIndex {
+        dst: Reg,
+        base: Reg,
+        index: Reg,
+        path: PathId,
+        mode: FetchMode,
+    },
+    /// `dst = <path>`. A path names a place such as `$a['x'][3]`, `$$name`,
+    /// or `$a[]`. Writes walk it once, creating missing arrays and separating
+    /// shared arrays at each level.
     Fetch {
         dst: Reg,
         path: PathId,
         mode: FetchMode,
     },
-    /// `<path> = src`.
-    /// Append to a local array without looking up a one-step path table entry.
-    /// References and scalar roots retain the ordinary PHP path-write behavior.
-    AppendLocal {
+    /// Read the current method receiver, failing outside instance context.
+    FetchThis {
+        dst: Reg,
+    },
+    /// Read $this without raising an error, for isset($this) and empty($this).
+    ThisOrNull {
+        dst: Reg,
+    },
+    /// `dst = constants[constant]`.
+    LoadConst {
+        dst: Reg,
+        constant: ConstId,
+    },
+    /// `local = constants[constant]`: a literal assigned where it is read,
+    /// in place of a `LoadConst` into a temporary and an `AssignTake` of it.
+    AssignConst {
         local: Reg,
+        constant: ConstId,
+    },
+    /// Before an unqualified built-in call in a namespace (`is_null($x)` in
+    /// `namespace App;`): falls through to the built-in's own instruction
+    /// when the call means the global function, and jumps to `call`, the
+    /// general call, when a function of the namespace (`App\is_null`) was
+    /// declared when the site first ran. As in PHP, a site keeps what it
+    /// found then.
+    GuardBuiltin {
+        function: SymbolId,
+        call: Target,
+    },
+    /// Allocate an object and prepare its constructor before ordinary argument sends.
+    New {
+        class: SymbolId,
+    },
+    /// Resolve an instance method before evaluating its arguments.
+    InitMethodCall {
+        receiver: Reg,
+        method: NameId,
+    },
+    /// Resolve literal static syntax before arguments. Both operands index immutable
+    /// symbol data; method lookup spelling is already lowercase in the symbol table.
+    /// This Copy/plain-data instruction owns no PHP values or runtime cache state.
+    InitStaticCall {
+        class: SymbolId,
+        method: SymbolId,
+        binding: ClassBinding,
+    },
+    /// Starts a call to whatever callable the register holds.
+    InitDynamicCall {
+        callee: Reg,
+    },
+    /// Resolve a static-style call; forwarding retains the caller's late-bound class.
+    StaticCall {
+        class: Reg,
+        method: Reg,
+        binding: ClassBinding,
+    },
+    /// Calls a function declared unconditionally at the top level of this
+    /// file, which therefore exists before any of the file's code runs. When
+    /// `by_copy` is `false`, the compiler has put the `count` arguments in the
+    /// registers from `args` on and the call moves them into the callee's
+    /// registers; when `by_copy` is `true`, `args` is a caller local/register
+    /// copied directly into the callee without an intermediate `Move`.
+    CallDirect {
+        function: FunctionId,
+        args: Reg,
+        count: u16,
+        dst: Reg,
+        result: CallResult,
+        by_copy: bool,
+    },
+    /// The method call that [`crate::MethodSite`] `site` of the running
+    /// function describes, made at once when it is plain; otherwise the
+    /// `InitMethodCall`, `Send`s and `Call` that follow make it. `dst`
+    /// receives the return value.
+    CallMethod {
+        site: crate::MethodSiteId,
+        dst: Reg,
+        result: CallResult,
+    },
+    /// Runs the prepared call; `dst` receives the return value.
+    Call {
+        dst: Reg,
+        result: CallResult,
+    },
+    /// Passes a computed value. A by-reference parameter rejects it, unless
+    /// the argument was written as a call or as `new` (`of_call`):
+    ///
+    /// ```php
+    /// end(explode(',', $list));   // Notice: Only variables should be passed by reference
+    /// end($a . $b);               // Error: could not be passed by reference
+    /// ```
+    SendValue {
         src: Reg,
+        of_call: bool,
+    },
+    /// `SendValue` of a temporary read nowhere else: `src` is left empty
+    /// after the send, so no `Clear` follows.
+    SendTake {
+        src: Reg,
+        /// As in [`Instruction::SendValue`].
+        of_call: bool,
+    },
+    /// Sends `constants[constant]`: a literal sent where it is read, in
+    /// place of a `LoadConst` into a temporary and a `SendTake` of it.
+    SendConst {
+        constant: ConstId,
+    },
+    /// Passes a local variable: by reference if the parameter wants one,
+    /// otherwise its value.
+    SendLocal {
+        local: Reg,
+    },
+    /// At the start of a function, once per parameter that has a default. If
+    /// the caller passed the argument, jumps to `passed`. Otherwise falls
+    /// through into the code that computes the default and assigns it. This
+    /// is how defaults can be any expression without a second evaluator.
+    ReceiveDefault {
+        param: Reg,
+        passed: Target,
+    },
+    /// Checks and converts a local against a declared type, used where the
+    /// call sequence cannot do it (a default that is not a constant).
+    CheckType {
+        local: Reg,
+        ty: TypeId,
+    },
+    /// Returns the value, after checking it against the declared return type.
+    Return {
+        src: Reg,
+    },
+    ReturnNull,
+    /// Stores the next element in `value` (bound as a reference in a
+    /// by-reference loop) or jumps to `end` when there is none.
+    IterNext {
+        iter: IterId,
+        value: Reg,
+        end: Target,
+    },
+    IterNextKeyed {
+        iter: IterId,
+        key: Reg,
+        value: Reg,
+        end: Target,
+    },
+    /// Copy the property table while preserving handles stored within it.
+    Clone {
+        dst: Reg,
+        src: Reg,
+        with: Option<Reg>,
+    },
+
+    // Out-of-line further_step and value_step dispatch.
+    /// `dst = []`, with room for `capacity` elements.
+    NewArray {
+        dst: Reg,
+        capacity: u16,
+    },
+    /// `array[key] = src`.
+    ArraySet {
+        array: Reg,
+        key: Reg,
+        src: Reg,
+    },
+    /// `array[] = src`.
+    ArrayPush {
+        array: Reg,
+        src: Reg,
+    },
+    ArrayKeyExists {
+        dst: Reg,
+        key: Reg,
+        array: Reg,
+    },
+    InLiteralArray {
+        dst: Reg,
+        needle: Reg,
+        haystack: ConstId,
+        strict: bool,
     },
     AssignPath {
         path: PathId,
@@ -225,17 +446,145 @@ pub enum Instruction {
     UnsetPath {
         path: PathId,
     },
-    IssetPath {
+    /// Starts a call to a function known by name. `InitCall` finds the callee
+    /// before the sends so it can resolve by-reference parameters. The frame
+    /// keeps a stack of pending calls because argument expressions can nest calls.
+    InitCall {
+        function: SymbolId,
+    },
+    /// Calls a statically known builtin with positional by-value arguments.
+    CallNativeDirect {
+        function: SymbolId,
+        args: Reg,
+        count: u16,
+        dst: Reg,
+        result: CallResult,
+    },
+    /// Passes a place such as `$a['x']`, by reference or by value likewise.
+    SendPath {
+        path: PathId,
+    },
+    /// `global $name;`: binds the local to the global variable of that name.
+    BindGlobal {
+        local: Reg,
+        name: NameId,
+    },
+    /// Turns the place into a PHP reference if needed and puts the cell itself
+    /// into `dst`, ready for binding, sending or storing by reference.
+    MakeReference {
         dst: Reg,
         path: PathId,
     },
+    /// `dst = SOME_CONSTANT`.
+    FetchConstant {
+        dst: Reg,
+        constant: SymbolId,
+    },
+    /// Resolve Foo::class and self/parent/static class-name expressions without autoloading.
+    FetchClassName {
+        dst: Reg,
+        class: SymbolId,
+    },
+    /// Resolve a lazily initialized class constant with lexical visibility checks.
+    FetchClassConstant {
+        dst: Reg,
+        class: Reg,
+        name: NameId,
+    },
+    /// `FetchClassConstant` of a class the source names (`Post::LIMIT`):
+    /// the class is found by its symbol's name key, without a string.
+    FetchNamedClassConstant {
+        dst: Reg,
+        class: SymbolId,
+        name: NameId,
+    },
+    /// Test a resolved class or interface name without invoking autoloaders.
+    InstanceOf {
+        dst: Reg,
+        src: Reg,
+        class: SymbolId,
+    },
+    /// `src instanceof class`, branching on the answer instead of storing it:
+    /// jump to `target` when the answer is false. `InstanceOfBranchIf` jumps
+    /// when it is true.
+    InstanceOfBranch {
+        src: Reg,
+        class: SymbolId,
+        target: Target,
+    },
+    InstanceOfBranchIf {
+        src: Reg,
+        class: SymbolId,
+        target: Target,
+    },
+    /// Starts iterating over the value in `src`. Something that cannot be
+    /// iterated raises PHP's warning and jumps to `end`.
+    IterStart {
+        iter: IterId,
+        src: Reg,
+        end: Target,
+    },
+    /// Releases the iterator. Emitted on every way out of the loop.
+    IterEnd {
+        iter: IterId,
+    },
 
-    // ----- References -----------------------------------------------------
-    /// Turns the place into a PHP reference (if it is not one yet) and puts
-    /// that reference itself, not its value, into `dst`. Only the four
-    /// instructions below and the `Send`/`Array...Reference` ones read a
-    /// register without seeing through the reference.
-    MakeReference {
+    // Rare control flow and VM dispatch.
+    /// Detach the frame after binding arguments and evaluating defaults.
+    GeneratorStart,
+    /// Publish a key and value. Resuming supplies the expression result in dst.
+    Yield {
+        dst: Reg,
+        key: Option<Reg>,
+        value: Option<Reg>,
+    },
+    /// Suspend on a delegate until its iteration has finished.
+    YieldFrom {
+        dst: Reg,
+        src: Reg,
+    },
+    /// Finish a generator with a return value independent of its declared type.
+    GeneratorReturn {
+        src: Reg,
+    },
+    /// Publish deprecation or discard diagnostics for an attributed declaration.
+    AttributeDiagnostics,
+    /// Validate and coerce a pending return before calling finally; retain reference cells.
+    CheckReturn {
+        source: Reg,
+    },
+    /// Finish a previously validated return after finally, preserving a reference if present.
+    ReturnChecked {
+        source: Reg,
+    },
+    /// Enter the single compiled finally body, remembering this instruction's successor.
+    FinallyCall {
+        state: Reg,
+        target: Target,
+        reason: FinallyEntry,
+    },
+    /// Resume the saved normal continuation or propagate its saved exception.
+    FinallyReturn {
+        state: Reg,
+    },
+    /// A return/break/continue inside finally replaces its pending continuation.
+    FinallyDiscard {
+        state: Reg,
+    },
+    /// Raise the Throwable operand without changing its creation location or trace.
+    Throw {
+        source: Reg,
+    },
+    /// Link a declaration once execution reaches its source position.
+    DeclareClass {
+        class: crate::ClassId,
+    },
+    /// `dst = isset($local)`: assigned and not null.
+    IssetLocal {
+        dst: Reg,
+        local: Reg,
+    },
+    IssetPath {
         dst: Reg,
         path: PathId,
     },
@@ -248,11 +597,6 @@ pub enum Instruction {
     /// binds that variable to the request's global reference.
     BindDynamicGlobal {
         name: Reg,
-    },
-    /// `global $name;`: binds the local to the global variable of that name.
-    BindGlobal {
-        local: Reg,
-        name: NameId,
     },
     /// `static $x = ...;`. If the static variable already has a value, binds
     /// the local to it and jumps to `initialized`. Otherwise falls through
@@ -267,91 +611,6 @@ pub enum Instruction {
     InitStatic {
         local: Reg,
         variable: StaticId,
-        src: Reg,
-    },
-
-    // ----- Operators ------------------------------------------------------
-    /// Compare a register to an integer literal and branch on the result,
-    /// jumping to `target` when the comparison is false. The literal and
-    /// target fit inline; no temporary boolean register is needed. Only
-    /// comparison operators appear here. The true case is `BinaryIntBranchIf`:
-    /// `when` cannot be decided by inverting `op`, because PHP's orderings are
-    /// not exact negations of each other (NAN compares false to everything,
-    /// including itself).
-    BinaryIntBranch {
-        op: BinaryOp,
-        lhs: Reg,
-        rhs: i32,
-        target: Target,
-    },
-    /// Compare a register to an integer literal and branch on the result,
-    /// jumping to `target` when the comparison is true.
-    BinaryIntBranchIf {
-        op: BinaryOp,
-        lhs: Reg,
-        rhs: i32,
-        target: Target,
-    },
-    /// A binary operation with a signed small integer. This avoids loading a
-    /// literal register on every loop iteration; coercion matches `Binary`.
-    BinaryInt {
-        op: BinaryOp,
-        dst: Reg,
-        lhs: Reg,
-        rhs: i32,
-    },
-    Binary {
-        op: BinaryOp,
-        dst: Reg,
-        lhs: Reg,
-        rhs: Reg,
-    },
-    /// Compare two registers and branch on the result, jumping to `target`
-    /// when the comparison is false: the condition of an `if`, `while`, `for`,
-    /// `do-while`, ternary, `&&`, `||` or `!` written as one instruction,
-    /// without a temporary boolean. Only comparison operators appear here.
-    /// The comparison itself is `Binary`'s, so the two stay in step. The true
-    /// case is `BinaryBranchIf`.
-    BinaryBranch {
-        op: BinaryOp,
-        lhs: Reg,
-        rhs: Reg,
-        target: Target,
-    },
-    /// Compare two registers and branch on the result, jumping to `target`
-    /// when the comparison is true.
-    BinaryBranchIf {
-        op: BinaryOp,
-        lhs: Reg,
-        rhs: Reg,
-        target: Target,
-    },
-    Unary {
-        op: UnaryOp,
-        dst: Reg,
-        src: Reg,
-    },
-    Cast {
-        to: CastKind,
-        dst: Reg,
-        src: Reg,
-    },
-
-    // ----- Building arrays ------------------------------------------------
-    /// `dst = []`, with room for `capacity` elements.
-    NewArray {
-        dst: Reg,
-        capacity: u16,
-    },
-    /// `array[] = src`.
-    ArrayPush {
-        array: Reg,
-        src: Reg,
-    },
-    /// `array[key] = src`.
-    ArraySet {
-        array: Reg,
-        key: Reg,
         src: Reg,
     },
     /// `[...$src]`: appends every element of `src`.
@@ -369,38 +628,6 @@ pub enum Instruction {
         key: Reg,
         src: Reg,
     },
-
-    // ----- Control flow ---------------------------------------------------
-    Jump {
-        target: Target,
-    },
-    /// Jumps when the value is truthy by PHP's rules.
-    JumpIf {
-        condition: Reg,
-        target: Target,
-    },
-    JumpIfNot {
-        condition: Reg,
-        target: Target,
-    },
-    /// For `??` and `?->`.
-    JumpIfNull {
-        value: Reg,
-        target: Target,
-    },
-    JumpIfNotNull {
-        value: Reg,
-        target: Target,
-    },
-
-    // ----- foreach --------------------------------------------------------
-    /// Starts iterating over the value in `src`. Something that cannot be
-    /// iterated raises PHP's warning and jumps to `end`.
-    IterStart {
-        iter: IterId,
-        src: Reg,
-        end: Target,
-    },
     /// `foreach ($array as &$value)`: iterates over the place itself so the
     /// loop can modify it.
     IterStartReference {
@@ -410,58 +637,6 @@ pub enum Instruction {
         path: PathId,
         end: Target,
     },
-    /// Stores the next element in `value` (bound as a reference in a
-    /// by-reference loop) or jumps to `end` when there is none.
-    IterNext {
-        iter: IterId,
-        value: Reg,
-        end: Target,
-    },
-    IterNextKeyed {
-        iter: IterId,
-        key: Reg,
-        value: Reg,
-        end: Target,
-    },
-    /// Releases the iterator. Emitted on every way out of the loop.
-    IterEnd {
-        iter: IterId,
-    },
-
-    // ----- Calls ----------------------------------------------------------
-    // A call is spread over several instructions, as in PHP itself:
-    // `InitCall` finds the function first, because only the callee knows
-    // which parameters are by reference. Then one `Send` per argument, in
-    // source order. Then `Call`. Calls nest (`f(g($x))`), so the frame keeps
-    // a stack of calls that are being prepared.
-    /// Starts a call to a function known by name.
-    InitCall {
-        function: SymbolId,
-    },
-    /// Starts a call to whatever callable the register holds.
-    InitDynamicCall {
-        callee: Reg,
-    },
-    /// Passes a computed value. A by-reference parameter rejects it, unless
-    /// the argument was written as a call or as `new` (`of_call`):
-    ///
-    /// ```php
-    /// end(explode(',', $list));   // Notice: Only variables should be passed by reference
-    /// end($a . $b);               // Error: could not be passed by reference
-    /// ```
-    SendValue {
-        src: Reg,
-        of_call: bool,
-    },
-    /// Passes a local variable: by reference if the parameter wants one,
-    /// otherwise its value.
-    SendLocal {
-        local: Reg,
-    },
-    /// Passes a place such as `$a['x']`, by reference or by value likewise.
-    SendPath {
-        path: PathId,
-    },
     /// `f(...$src)`.
     SendSpread {
         src: Reg,
@@ -470,112 +645,29 @@ pub enum Instruction {
     NameArgument {
         name: NameId,
     },
-    /// Runs the prepared call; `dst` receives the return value.
-    Call {
-        dst: Reg,
-        result: CallResult,
-    },
-    /// `Assign` of a temporary read nowhere else: the value moves into the
-    /// local and `src` is left empty, where `Assign` would copy it and a
-    /// `Clear` release it afterwards.
-    AssignTake {
-        local: Reg,
-        src: Reg,
-    },
-    /// `SendValue` of a temporary read nowhere else: `src` is left empty
-    /// after the send, so no `Clear` follows.
-    SendTake {
-        src: Reg,
-        /// As in [`Instruction::SendValue`].
-        of_call: bool,
-    },
-    /// `local = constants[constant]`: a literal assigned where it is read,
-    /// in place of a `LoadConst` into a temporary and an `AssignTake` of it.
-    AssignConst {
-        local: Reg,
-        constant: ConstId,
-    },
-    /// Sends `constants[constant]`: a literal sent where it is read, in
-    /// place of a `LoadConst` into a temporary and a `SendTake` of it.
-    SendConst {
-        constant: ConstId,
-    },
-    /// The method call that [`crate::MethodSite`] `site` of the running
-    /// function describes, made at once when it is plain; otherwise the
-    /// `InitMethodCall`, `Send`s and `Call` that follow make it. `dst`
-    /// receives the return value.
-    CallMethod {
-        site: crate::MethodSiteId,
-        dst: Reg,
-        result: CallResult,
-    },
-    /// Calls a function declared unconditionally at the top level of this
-    /// file, which therefore exists before any of the file's code runs. When
-    /// `by_copy` is `false`, the compiler has put the `count` arguments in the
-    /// registers from `args` on and the call moves them into the callee's
-    /// registers; when `by_copy` is `true`, `args` is a caller local/register
-    /// copied directly into the callee without an intermediate `Move`.
-    CallDirect {
-        function: FunctionId,
-        args: Reg,
-        count: u16,
-        dst: Reg,
-        result: CallResult,
-        by_copy: bool,
-    },
     /// `f(...)`: instead of calling, puts the prepared callee into `dst` as a
     /// callable value.
     MakeCallable {
         dst: Reg,
-    },
-
-    // ----- Inside a function ----------------------------------------------
-    /// At the start of a function, once per parameter that has a default. If
-    /// the caller passed the argument, jumps to `passed`. Otherwise falls
-    /// through into the code that computes the default and assigns it. This
-    /// is how defaults can be any expression without a second evaluator.
-    ReceiveDefault {
-        param: Reg,
-        passed: Target,
-    },
-    /// Checks and converts a local against a declared type, used where the
-    /// call sequence cannot do it (a default that is not a constant).
-    CheckType {
-        local: Reg,
-        ty: TypeId,
     },
     /// A by-reference function returns the reference itself. Ordinary `Return`
     /// copies through references, as every value operand does.
     ReturnReference {
         src: Reg,
     },
-    /// Returns the value, after checking it against the declared return type.
-    Return {
-        src: Reg,
-    },
-    ReturnNull,
     /// A typed magic method fell off the end without returning a value.
     ReturnMissing,
-
-    // ----- Declarations and constants -------------------------------------
     /// Declares a function when execution reaches this point. Functions
     /// declared at the top level of a file are available before it runs and
     /// do not need this (see `CompiledUnit::hoisted`).
     DeclareFunction {
         function: FunctionId,
     },
-    /// `dst = SOME_CONSTANT`.
-    FetchConstant {
-        dst: Reg,
-        constant: SymbolId,
-    },
     /// `const NAME = src;`
     DeclareConstant {
         name: NameId,
         src: Reg,
     },
-
-    // ----- Everything else ------------------------------------------------
     Echo {
         src: Reg,
     },
@@ -607,12 +699,6 @@ pub enum Instruction {
         receiver: Reg,
         method: Reg,
     },
-    /// Resolve a static-style call; forwarding retains the caller's late-bound class.
-    StaticCall {
-        class: Reg,
-        method: Reg,
-        binding: ClassBinding,
-    },
     /// Test an evaluated class target without autoloading.
     DynamicInstanceOf {
         dst: Reg,
@@ -629,28 +715,6 @@ pub enum Instruction {
         src: Reg,
         class: Reg,
         target: Target,
-    },
-    /// Resolve literal static syntax before arguments. Both operands index immutable
-    /// symbol data; method lookup spelling is already lowercase in the symbol table.
-    /// This Copy/plain-data instruction owns no PHP values or runtime cache state.
-    InitStaticCall {
-        class: SymbolId,
-        method: SymbolId,
-        binding: ClassBinding,
-    },
-    /// Read one compiled integer-index candidate. Operands are register/table
-    /// indices only; path/mode retain the exact slow behavior on a failed guard.
-    FetchIndex {
-        dst: Reg,
-        base: Reg,
-        index: Reg,
-        path: PathId,
-        mode: FetchMode,
-    },
-    // ----- Closures -------------------------------------------------------
-    /// Read $this without raising an error, for isset($this) and empty($this).
-    ThisOrNull {
-        dst: Reg,
     },
     /// Retain one lexical variable before MakeClosure; references share its local cell.
     Capture {
@@ -674,52 +738,9 @@ pub enum Instruction {
         dst: Reg,
         source: Reg,
     },
-    BuiltinUnary {
-        op: crate::BuiltinUnary,
-        dst: Reg,
-        src: Reg,
-    },
-    /// The built-in an unqualified call in a namespace means, behind its
-    /// `GuardBuiltin`: as `BuiltinUnary`, except that a failure (a
-    /// `TypeError` for `strlen([])`) is raised as from a call of the
-    /// function, with its frame in the trace, as PHP calls it there.
-    NamespacedBuiltin {
-        op: crate::BuiltinUnary,
-        dst: Reg,
-        src: Reg,
-    },
-    /// Before an unqualified built-in call in a namespace (`is_null($x)` in
-    /// `namespace App;`): falls through to the built-in's own instruction
-    /// when the call means the global function, and jumps to `call`, the
-    /// general call, when a function of the namespace (`App\is_null`) was
-    /// declared when the site first ran. As in PHP, a site keeps what it
-    /// found then.
-    GuardBuiltin {
-        function: SymbolId,
-        call: Target,
-    },
-    /// Calls a statically known builtin with positional by-value arguments.
-    CallNativeDirect {
-        function: SymbolId,
-        args: Reg,
-        count: u16,
-        dst: Reg,
-        result: CallResult,
-    },
     BuiltinFrame {
         op: crate::BuiltinFrame,
         dst: Reg,
-    },
-    ArrayKeyExists {
-        dst: Reg,
-        key: Reg,
-        array: Reg,
-    },
-    InLiteralArray {
-        dst: Reg,
-        needle: Reg,
-        haystack: ConstId,
-        strict: bool,
     },
     InitUserCallback {
         callback: Reg,
@@ -729,53 +750,10 @@ pub enum Instruction {
         src: Reg,
         arguments: crate::CallbackArguments,
     },
-    /// `AssignOp` whose temporary `src` is read nowhere else and cleared right
-    /// after: performs `$local op= src` and empties `src` in one step.
-    AssignOpTake {
-        op: BinaryOp,
-        local: Reg,
-        src: Reg,
-    },
-    /// Dead-result `IncDecLocal` immediately followed by `Jump`: updates
-    /// `$local` by `delta` (`+1` or `-1`) and jumps to `target` in one step.
-    IncLocalJump {
-        local: Reg,
-        delta: i8,
-        target: Target,
-    },
-    /// Specialized single-property read (`$obj->p` or `$this->p`) backed by a
-    /// flat per-path property site cache, with `path` retained for exact slow
-    /// fallback (magic `__get`, hooks, lazy objects, diagnostics).
-    FetchProp {
-        dst: Reg,
-        object: Reg,
-        path: PathId,
-        mode: FetchMode,
-        is_this: bool,
-    },
-    /// Specialized single-property write (`$obj->p = $src` or `$this->p = $src`)
-    /// backed by a flat per-path property site cache, with `path` retained for
-    /// exact slow fallback.
-    AssignProp {
-        object: Reg,
-        src: Reg,
-        path: PathId,
-        is_this: bool,
-    },
-    /// Specialized single-property increment/decrement (`$obj->p++` / `$this->p++`)
-    /// backed by a flat per-path property site cache, with `path` retained for
-    /// exact slow fallback.
-    IncDecProp {
-        dst: Reg,
-        object: Reg,
-        path: PathId,
-        mode: IncDec,
-        is_this: bool,
-    },
 }
 
-// The interpreter copies one instruction per step. Keep them register-sized;
-// move anything bigger into a table.
+// Keep instructions compact in the code slice and register-sized when copied
+// across the VM boundary. Move larger operands into a table.
 const _: () = assert!(std::mem::size_of::<Instruction>() <= 16);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -933,9 +933,9 @@ impl<'a> Machine<'a> {
                 index,
                 mode,
                 ..
-            } => self.fetch_index::<GUARDED>(*instruction, position, (dst, base, index, mode)),
+            } => self.fetch_index::<GUARDED>(instruction, position, (dst, base, index, mode)),
             Instruction::Fetch { dst, path, mode } => {
-                self.fetch_path::<GUARDED>(*instruction, position, (dst, path, mode))
+                self.fetch_path::<GUARDED>(instruction, position, (dst, path, mode))
             }
             Instruction::CallDirect {
                 function,
@@ -1051,7 +1051,7 @@ impl<'a> Machine<'a> {
             | Instruction::FetchNamedClassConstant { .. }
             | Instruction::FetchConstant { .. }
             | Instruction::BindGlobal { .. }
-            | Instruction::Assign { .. } => self.further_step::<GUARDED>(*instruction, position),
+            | Instruction::Assign { .. } => self.further_step::<GUARDED>(instruction, position),
             _ => Step::Slow,
         }
     }

@@ -34,10 +34,10 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn further_step<const GUARDED: bool>(
         &mut self,
-        instruction: Instruction,
+        instruction: &Instruction,
         position: Position,
     ) -> Step {
-        match instruction {
+        match *instruction {
             // An object with ArrayAccess first, then an array.
             Instruction::FetchIndex {
                 dst,
@@ -46,10 +46,10 @@ impl Machine<'_> {
                 mode: FetchMode::Read,
                 ..
             } => match self.fetch_native_dimension(position, dst, base, index) {
-                Step::Slow => self.value_step::<GUARDED>(&instruction, position),
+                Step::Slow => self.value_step::<GUARDED>(instruction, position),
                 done => done,
             },
-            Instruction::FetchIndex { .. } => self.value_step::<GUARDED>(&instruction, position),
+            Instruction::FetchIndex { .. } => self.value_step::<GUARDED>(instruction, position),
             Instruction::InLiteralArray {
                 dst,
                 needle,
