@@ -633,6 +633,20 @@ impl Registry {
         })
     }
 
+    /// Every constant with its value and deprecation note, in registration
+    /// order (the order is deterministic, so callers need not sort).
+    pub fn constant_entries_in_order(
+        &self,
+    ) -> impl Iterator<Item = (&str, &ConstantValue, Option<&'static str>)> {
+        let entries = self.entries();
+        entries.constant_order.iter().filter_map(|name| {
+            entries
+                .constants
+                .get(name)
+                .map(|constant| (name.as_str(), &constant.value, constant.deprecated))
+        })
+    }
+
     pub fn constant_entries(
         &self,
     ) -> impl Iterator<Item = (&str, &ConstantValue, Option<&'static str>)> {

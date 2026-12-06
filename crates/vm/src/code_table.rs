@@ -116,6 +116,9 @@ pub(crate) struct CodeTable {
     /// Fast single-byte guard checked by `Machine::run`: false whenever no
     /// native AOT bodies are registered for this request.
     has_compiled_bodies: bool,
+    /// Whether any of those bodies has a guarded form; without one the
+    /// guarded loop runs as plain interpretation.
+    has_guarded_bodies: bool,
 }
 
 impl Default for CodeTable {
@@ -149,6 +152,7 @@ impl CodeTable {
             native_registry: None,
             compiled_bodies: Vec::new(),
             has_compiled_bodies: false,
+            has_guarded_bodies: false,
         }
     }
 
@@ -180,6 +184,13 @@ impl CodeTable {
     #[inline(always)]
     pub(crate) fn has_compiled_bodies(&self) -> bool {
         self.has_compiled_bodies
+    }
+
+    /// Whether any loaded function has a native AOT body for the guarded
+    /// loop.
+    #[inline(always)]
+    pub(crate) fn has_guarded_bodies(&self) -> bool {
+        self.has_guarded_bodies
     }
 
     /// Looks up the native AOT compiled body for `function`, if registered.
@@ -219,6 +230,7 @@ impl CodeTable {
             if ordinal < total {
                 self.compiled_bodies[start + ordinal] = Some(entry.body);
                 self.has_compiled_bodies = true;
+                self.has_guarded_bodies |= entry.body.guarded.is_some();
             }
         }
     }
@@ -387,6 +399,7 @@ impl CodeTable {
             native_registry: None,
             compiled_bodies: Vec::new(),
             has_compiled_bodies: false,
+            has_guarded_bodies: false,
         }
     }
 
@@ -1031,6 +1044,7 @@ impl crate::snapshot::ForkCopy for CodeTable {
                 Vec::new()
             },
             has_compiled_bodies: self.has_compiled_bodies,
+            has_guarded_bodies: self.has_guarded_bodies,
         }
     }
 }

@@ -6,7 +6,10 @@
 //! this test. That way the test runs real generated code, not hand-written
 //! bodies: compiled-to-compiled calls, recursion past the native depth
 //! bound, exceptions, `debug_backtrace()`, the guarded loop's destructor
-//! order and dynamic scope.
+//! order and dynamic scope. The fixtures register both forms of every
+//! body (as `phera build --native --emit-guarded` does); a test also runs
+//! the destructor fixture with unguarded bodies only, the default, where
+//! the guarded loop interprets.
 //!
 //! When the lowering or the bytecode changes, regenerate the fixtures with
 //! `PHERA_BLESS=1 cargo test -p phera-native-gen --test generated_parity`
@@ -20,7 +23,7 @@ use phera_aot::{ImageTarget, blake2b_128};
 use phera_extension_api::testing::oracle::{find_php, php_version_id};
 use phera_native_gen::{HotFilter, generate_units};
 use phera_runtime::Runtime;
-use phera_runtime::image::{compile_bytes_for_target, runtime_abi_hash};
+use phera_runtime::image::{compile_bytes_for_target, native_abi};
 use phera_vm::native_aot::{CompiledBodyPair, NativeAotRegistry};
 
 #[rustfmt::skip]
@@ -43,7 +46,7 @@ fn generated_fixture(name: &str) -> (String, usize) {
     let bytes = std::fs::read(&script).expect("read fixture");
     let unit = compile_bytes_for_target(&bytes, &format!("{name}.php"), ImageTarget::Cli)
         .expect("compile fixture");
-    let generated = generate_units(&[&unit], runtime_abi_hash(), &HotFilter::All);
+    let generated = generate_units(&[&unit], native_abi(), &HotFilter::All);
     let lowered = &generated.units[0];
     let mut source = lowered.rust_source.clone();
     source.push_str("\nuse phera_vm::native_aot::CompiledBodyPair;\n\n");
@@ -52,7 +55,7 @@ fn generated_fixture(name: &str) -> (String, usize) {
     for function in &lowered.functions {
         let rust = &function.rust_name;
         source.push_str(&format!(
-            "    ({}, CompiledBodyPair::lowered({rust}::<false>, {rust}::<true>)),\n",
+            "    ({}, CompiledBodyPair::lowered_with_guarded({rust}::<false>, {rust}::<true>)),\n",
             function.ordinal
         ));
     }
@@ -64,7 +67,9 @@ fn check_fixture_is_current(name: &str, all_compiled: bool) {
     let (expected, functions) = generated_fixture(name);
     if all_compiled {
         assert_eq!(
-            expected.matches("CompiledBodyPair::lowered(").count(),
+            expected
+                .matches("CompiledBodyPair::lowered_with_guarded(")
+                .count(),
             functions,
             "{name}: every function of the fixture should be compiled"
         );
@@ -85,7 +90,7 @@ fn check_fixture_is_current(name: &str, all_compiled: bool) {
 fn registry(name: &str, entries: &[(u32, CompiledBodyPair)]) -> Arc<NativeAotRegistry> {
     let bytes = std::fs::read(fixtures().join(format!("{name}.php"))).expect("read fixture");
     let hash = blake2b_128(&bytes);
-    let mut registry = NativeAotRegistry::new(runtime_abi_hash());
+    let mut registry = NativeAotRegistry::new(native_abi());
     for &(ordinal, body) in entries {
         registry.register(hash, ordinal, body);
     }
@@ -172,6 +177,19 @@ fn guarded_destructor_order_matches_php() {
     );
     assert!(
         out.contains("drop level 0\ndrop level 1\ndrop level 2\ndrop level 3"),
+        "{out}"
+    );
+}
+
+#[test]
+fn guarded_loop_interprets_without_guarded_bodies() {
+    let unguarded: Vec<(u32, CompiledBodyPair)> = parity_destructors::ENTRIES
+        .iter()
+        .map(|&(ordinal, body)| (ordinal, CompiledBodyPair::lowered(body.unguarded)))
+        .collect();
+    let out = assert_parity("parity_destructors", &unguarded);
+    assert!(
+        out.contains("drop first\nreplaced\ndrop second\nunset done"),
         "{out}"
     );
 }

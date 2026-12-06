@@ -13,7 +13,7 @@ use phera_native_gen::{
     CrateEmitConfig, HotFilter, SkipReason, check_eligibility, emit_crate, generate_from_image,
     generate_units, partition_blocks,
 };
-use phera_runtime::image::{compile_bytes_for_target, runtime_abi_hash};
+use phera_runtime::image::{compile_bytes_for_target, native_abi, runtime_abi_hash};
 
 fn compile_cli(source: &str, name: &str) -> Arc<phera_bytecode::CompiledUnit> {
     Arc::new(
@@ -70,7 +70,7 @@ echo plain(41);
     let (ord, f) = find("uses_extract");
     assert_eq!(check_eligibility(f, ord), Ok(()));
 
-    let generated = generate_units(&[unit.as_ref()], runtime_abi_hash(), &HotFilter::All);
+    let generated = generate_units(&[unit.as_ref()], native_abi(), &HotFilter::All);
     assert_eq!(generated.stats.units_emitted, 1);
     // {main}, plain, uses_args, uses_extract
     assert_eq!(generated.stats.functions_compiled, 4);
@@ -99,7 +99,7 @@ echo f1(1), f2(2);
     let filter_obj = HotFilter::from_json_str(&json_obj).expect("parse object filter");
     assert_eq!(filter_obj, filter);
 
-    let generated = generate_units(&[unit.as_ref()], runtime_abi_hash(), &filter);
+    let generated = generate_units(&[unit.as_ref()], native_abi(), &filter);
     assert_eq!(generated.stats.functions_compiled, 1);
     assert_eq!(generated.stats.functions_skipped_filtered, 2);
     assert_eq!(generated.units[0].functions.len(), 1);
@@ -128,7 +128,7 @@ function run(int $n): int {
 echo run(10);
 "#;
     let unit = compile_cli(php, "det.php");
-    let abi = runtime_abi_hash();
+    let abi = native_abi();
     let g1 = generate_units(&[unit.as_ref()], abi, &HotFilter::All);
     let g2 = generate_units(&[unit.as_ref()], abi, &HotFilter::All);
 
@@ -262,7 +262,7 @@ echo fib(10);
     let encoded = encode_image(&input).expect("encode image");
     let image = AotImage::from_bytes(encoded.into(), Some(abi)).expect("open image");
 
-    let generated = generate_from_image(&image, ImageTarget::Cli, &HotFilter::All)
+    let generated = generate_from_image(&image, ImageTarget::Cli, native_abi(), &HotFilter::All)
         .expect("generate from image");
     assert_eq!(generated.stats.units_emitted, 1);
     assert_eq!(generated.stats.functions_compiled, 2); // {main} + fib
@@ -289,7 +289,7 @@ fn lowers_benchmark_suite_with_high_instruction_coverage() {
         compiled.push(unit);
     }
     let refs: Vec<&phera_bytecode::CompiledUnit> = compiled.iter().collect();
-    let generated = generate_units(&refs, runtime_abi_hash(), &HotFilter::All);
+    let generated = generate_units(&refs, native_abi(), &HotFilter::All);
 
     assert_eq!(generated.stats.units_emitted, scripts.len());
     assert!(generated.stats.functions_compiled >= 20);
@@ -351,7 +351,7 @@ echo (new Util())->caller() + $f(5);
         }
     }
 
-    let generated = generate_units(&[unit.as_ref()], runtime_abi_hash(), &HotFilter::All);
+    let generated = generate_units(&[unit.as_ref()], native_abi(), &HotFilter::All);
     let src = &generated.units[0].rust_source;
     assert!(
         src.contains("match ctx.init_static_call(") && src.contains("break 'b"),
@@ -377,7 +377,7 @@ function middle(int $x): int {
 echo middle(10);
 "#;
     let unit = compile_cli(php, "direct.php");
-    let generated = generate_units(&[unit.as_ref()], runtime_abi_hash(), &HotFilter::All);
+    let generated = generate_units(&[unit.as_ref()], native_abi(), &HotFilter::All);
     let src = &generated.units[0].rust_source;
     let leaf = generated.units[0]
         .functions
@@ -393,6 +393,11 @@ echo middle(10);
         src.contains("continue 'dispatch;"),
         "loop back-edge:\n{src}"
     );
+    // Only the unguarded form is registered by default; `--emit-guarded`
+    // adds the guarded one.
     assert!(generated.mod_rs.contains("CompiledBodyPair::lowered("));
-    assert!(generated.mod_rs.contains("::<false>") && generated.mod_rs.contains("::<true>"));
+    assert!(generated.mod_rs.contains("::<false>") && !generated.mod_rs.contains("::<true>"));
+    let guarded = phera_native_gen::render_generated_mod(native_abi(), &generated.units, true);
+    assert!(guarded.contains("CompiledBodyPair::lowered_with_guarded("));
+    assert!(guarded.contains("::<false>") && guarded.contains("::<true>"));
 }

@@ -272,7 +272,7 @@ impl Machine<'_> {
     /// the same entry of the globals table) and already a PHP reference:
     /// the local becomes another handle on it. The first binding, which
     /// makes the reference, is the VM's.
-    fn bind_known_global<const GUARDED: bool>(
+    pub(super) fn bind_known_global<const GUARDED: bool>(
         &mut self,
         position: Position,
         local: Reg,

@@ -93,7 +93,7 @@ those constructs.
 | --- | --- |
 | `phera file.php` | Runs a script (pass `--image app.phb` to run from an AOT image) |
 | `phera build [PATH]` | Discovers, audits, and compiles a project into a `.phb` AOT production image |
-| `phera build --native [PATH]` | Also lowers the image's functions to safe Rust and builds one executable that runs them as native code (`--lto fat` by default, `--lto thin` builds faster) |
+| `phera build --native [PATH]` | Also lowers the image's functions to safe Rust and builds one executable that runs them as native code (`--lto fat` by default, `--lto thin` builds faster; `--emit-guarded` also compiles each function's form for scripts with live destructors, which otherwise run those functions in the interpreter) |
 | `phera serve public` | Serves a directory over HTTP: one process, one worker thread per core, many requests per thread (pass `--image app.phb` to serve pre-compiled bytecode) |
 | `phera new shop` | Starts a project: a small JSON application, or Symfony's or Laravel's official one |
 | `phera check src` | Type-checks PHP and PHPDoc at levels 0–10 (`--level max`) and reads PHPStan baselines |

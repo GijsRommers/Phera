@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use phera_vm::native_aot::NativeAbi;
+
 use crate::lower::LoweredUnit;
 
 /// Release-profile LTO setting for the generated Cargo project.
@@ -40,6 +42,11 @@ pub struct CrateEmitConfig {
     pub phera_workspace_root: PathBuf,
     /// Release profile LTO setting.
     pub lto: NativeLto,
+    /// Whether to register a guarded body (`G == true`) for every function
+    /// besides the unguarded one. Off by default: the guarded loop is rare
+    /// and interprets exactly, and a second instantiation of every body
+    /// doubles the generated machine code.
+    pub emit_guarded: bool,
 }
 
 impl CrateEmitConfig {
@@ -48,13 +55,16 @@ impl CrateEmitConfig {
             package_name: "phera-app".to_owned(),
             phera_workspace_root,
             lto: NativeLto::default(),
+            emit_guarded: false,
         }
     }
 }
 
 /// Renders `src/generated/mod.rs` combining all lowered unit submodules into a
-/// single `pub fn registry() -> Arc<NativeAotRegistry>`.
-pub fn render_generated_mod(runtime_abi_hash: [u8; 16], units: &[LoweredUnit]) -> String {
+/// single `pub fn registry() -> Arc<NativeAotRegistry>`, registering the
+/// unguarded body of every function, and with `emit_guarded` its guarded
+/// body too.
+pub fn render_generated_mod(abi: NativeAbi, units: &[LoweredUnit], emit_guarded: bool) -> String {
     let total_functions: usize = units.iter().map(|u| u.functions.len()).sum();
     let mut out = String::new();
     let _ = writeln!(
@@ -76,16 +86,20 @@ pub fn render_generated_mod(runtime_abi_hash: [u8; 16], units: &[LoweredUnit]) -
     if total_functions > 0 {
         let _ = writeln!(
             out,
-            "use phera_vm::native_aot::{{CompiledBodyPair, NativeAotRegistry}};\n"
+            "use phera_vm::native_aot::{{CompiledBodyPair, NativeAbi, NativeAotRegistry}};\n"
         );
     } else {
-        let _ = writeln!(out, "use phera_vm::native_aot::NativeAotRegistry;\n");
+        let _ = writeln!(
+            out,
+            "use phera_vm::native_aot::{{NativeAbi, NativeAotRegistry}};\n"
+        );
     }
 
     let _ = writeln!(
         out,
-        "const RUNTIME_ABI_HASH: [u8; 16] = {};\n",
-        fmt_byte_array(runtime_abi_hash)
+        "const ABI: NativeAbi = NativeAbi {{\n    cli: {},\n    web: {},\n}};\n",
+        fmt_byte_array(abi.cli),
+        fmt_byte_array(abi.web)
     );
 
     if total_functions > 0 {
@@ -97,26 +111,26 @@ pub fn render_generated_mod(runtime_abi_hash: [u8; 16], units: &[LoweredUnit]) -
             let hash_lit = fmt_byte_array(unit.source_hash);
             for func in &unit.functions {
                 let path = format!("{}::{}", unit.module_name, func.rust_name);
-                let _ = writeln!(
-                    out,
-                    "    ({hash_lit}, {}, CompiledBodyPair::lowered({path}::<false>, {path}::<true>)),",
-                    func.ordinal
-                );
+                let body = if emit_guarded {
+                    format!(
+                        "CompiledBodyPair::lowered_with_guarded({path}::<false>, {path}::<true>)"
+                    )
+                } else {
+                    format!("CompiledBodyPair::lowered({path}::<false>)")
+                };
+                let _ = writeln!(out, "    ({hash_lit}, {}, {body}),", func.ordinal);
             }
         }
         let _ = writeln!(out, "];\n");
         let _ = writeln!(out, "pub fn registry() -> Arc<NativeAotRegistry> {{");
         let _ = writeln!(
             out,
-            "    Arc::new(NativeAotRegistry::from_entries(RUNTIME_ABI_HASH, ENTRIES))"
+            "    Arc::new(NativeAotRegistry::from_entries(ABI, ENTRIES))"
         );
         let _ = writeln!(out, "}}");
     } else {
         let _ = writeln!(out, "pub fn registry() -> Arc<NativeAotRegistry> {{");
-        let _ = writeln!(
-            out,
-            "    Arc::new(NativeAotRegistry::new(RUNTIME_ABI_HASH))"
-        );
+        let _ = writeln!(out, "    Arc::new(NativeAotRegistry::new(ABI))");
         let _ = writeln!(out, "}}");
     }
 
@@ -185,7 +199,7 @@ pub fn render_cargo_toml(config: &CrateEmitConfig) -> String {
 pub fn write_crate_dir(
     output_dir: &Path,
     config: &CrateEmitConfig,
-    runtime_abi_hash: [u8; 16],
+    abi: NativeAbi,
     units: &[LoweredUnit],
 ) -> Result<(), String> {
     let src_dir = output_dir.join("src");
@@ -213,7 +227,7 @@ pub fn write_crate_dir(
     write_if_changed(&src_dir.join("main.rs"), &render_main_rs())?;
     write_if_changed(
         &gen_dir.join("mod.rs"),
-        &render_generated_mod(runtime_abi_hash, units),
+        &render_generated_mod(abi, units, config.emit_guarded),
     )?;
 
     for unit in units {

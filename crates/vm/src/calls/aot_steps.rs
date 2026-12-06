@@ -433,4 +433,27 @@ impl Machine<'_> {
     ) -> Step {
         self.load_constant(position, dst, constant)
     }
+
+    /// `MakeReference` of a plain local (a by-reference argument of a
+    /// direct native call, `preg_match($pattern, $subject, $matches)`).
+    #[inline(always)]
+    pub(crate) fn aot_make_reference(
+        &mut self,
+        position: Position,
+        dst: Reg,
+        path: PathId,
+    ) -> Step {
+        self.make_local_reference(position, dst, path)
+    }
+
+    /// `BindGlobal` of a global this request bound before.
+    #[inline(always)]
+    pub(crate) fn aot_bind_global<const G: bool>(
+        &mut self,
+        position: Position,
+        local: Reg,
+        name: NameId,
+    ) -> Step {
+        self.bind_known_global::<G>(position, local, name)
+    }
 }
