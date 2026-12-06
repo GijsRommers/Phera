@@ -3,9 +3,11 @@
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use phera_dotenv::{Environment, FileSelection};
 use phera_runtime::{OutputSink, Runtime, RuntimeError};
+use phera_vm::native_aot::NativeAotRegistry;
 
 /// Writes a script's output to the terminal as it is produced, so a long
 /// running script shows progress.
@@ -32,6 +34,7 @@ pub(crate) fn script(
     ini: Vec<(String, String)>,
     debug: bool,
     image_path: Option<&Path>,
+    native_registry: Option<Arc<NativeAotRegistry>>,
 ) -> ExitCode {
     let loaded_image = match image_path {
         Some(path) => match phera_runtime::image::open_image(path) {
@@ -200,21 +203,27 @@ pub(crate) fn script(
     if let Some(image) = loaded_image {
         runtime = runtime.with_image(image);
     }
+    if let Some(ref registry) = native_registry {
+        runtime = runtime.with_native_registry(registry.clone());
+    }
     if let Some(debug_cfg) = debug {
         runtime = runtime.with_debug(debug_cfg);
     }
     match runtime.run_file_blocking(&resolved_script, &resolved_args, Some(Box::new(Stdout))) {
         Ok(result) => {
             if let Some(pending) = result.pending_serve {
-                return crate::serve::serve(crate::arguments::ServeOptions::for_script(
-                    std::path::PathBuf::from(resolved_script),
-                    pending.addr,
-                    pending.workers,
-                    files,
-                    ini,
-                    debug_enabled,
-                    image_path.map(Path::to_path_buf),
-                ));
+                return crate::serve::serve(
+                    crate::arguments::ServeOptions::for_script(
+                        std::path::PathBuf::from(resolved_script),
+                        pending.addr,
+                        pending.workers,
+                        files,
+                        ini,
+                        debug_enabled,
+                        image_path.map(Path::to_path_buf),
+                    ),
+                    native_registry,
+                );
             }
             if std::env::var_os("PHERA_INSTRUCTION_COUNT").is_some() {
                 eprintln!("Executed instructions: {}", result.executed_instructions);

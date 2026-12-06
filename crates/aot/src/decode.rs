@@ -93,6 +93,7 @@ pub struct AotImage {
     classmap: Box<[ImageClassEntry]>,
     units_section_offset: u64,
     unit_dir: Box<[UnitDirEntry]>,
+    unit_source_hashes: Box<[Option<[u8; 16]>]>,
     unit_cache: Box<[OnceLock<Arc<CompiledUnit>>]>,
     program_facts: Option<Arc<ProgramFacts>>,
     audit: DynamicAudit,
@@ -230,9 +231,16 @@ impl AotImage {
 
         let mut by_canonical = HashMap::with_capacity(files.len());
         let mut by_relative = HashMap::with_capacity(files.len());
+        let mut unit_source_hashes = vec![None; unit_dir.len()];
         for (idx, entry) in files.iter().enumerate() {
             by_canonical.insert(entry.canonical_path.clone(), idx);
             by_relative.insert(entry.relative_path.clone(), idx);
+            if let Some(id) = entry.unit_web {
+                unit_source_hashes[id as usize] = Some(entry.source_hash);
+            }
+            if let Some(id) = entry.unit_cli {
+                unit_source_hashes[id as usize] = Some(entry.source_hash);
+            }
         }
 
         let unit_cache = (0..unit_dir.len())
@@ -250,6 +258,7 @@ impl AotImage {
             classmap: classmap.into_boxed_slice(),
             units_section_offset,
             unit_dir: unit_dir.into_boxed_slice(),
+            unit_source_hashes: unit_source_hashes.into_boxed_slice(),
             unit_cache,
             program_facts,
             audit,
@@ -436,6 +445,7 @@ impl AotImage {
         }
         let mut unit = decode_unit(&raw, &self.strings)?;
         validate_unit(&unit)?;
+        unit.source_hash = self.unit_source_hashes[idx];
         unit.metadata = Some(Arc::new(UnitMetadata::new(&unit)));
         let arc = Arc::new(unit);
         let _ = slot.set(arc.clone());
@@ -1064,6 +1074,7 @@ fn decode_unit(raw: &[u8], pool: &StringPool) -> Result<CompiledUnit, ImageError
         types,
         metadata: None,
         facts,
+        source_hash: None,
     })
 }
 

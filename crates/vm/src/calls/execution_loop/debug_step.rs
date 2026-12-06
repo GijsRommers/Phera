@@ -51,6 +51,7 @@ impl Vm {
             echo: None,
             prop_sites: None,
             method_sites: None,
+            pending_error: None,
         };
         let progress = machine.debug_step(instruction)?;
         *work = machine.work;

@@ -542,7 +542,7 @@ impl Machine<'_> {
     /// slice and direct slot access (zero `this_and_window_at`, zero
     /// `function_parts`, zero `OnceCell`, zero `PropertyTable` probe on hit).
     #[inline(never)]
-    pub(super) fn fetch_prop_fast<const GUARDED: bool>(
+    pub(crate) fn fetch_prop_fast<const GUARDED: bool>(
         &mut self,
         position: Position,
         dst: Reg,
@@ -659,7 +659,7 @@ impl Machine<'_> {
     /// Fast out-of-line `AssignProp` using `Machine`'s cached flat `prop_sites`
     /// slice and direct slot access (zero `this_and_window_at`).
     #[inline(never)]
-    pub(super) fn assign_prop_fast<const GUARDED: bool>(
+    pub(crate) fn assign_prop_fast<const GUARDED: bool>(
         &mut self,
         position: Position,
         object_reg: Reg,
@@ -727,7 +727,7 @@ impl Machine<'_> {
     /// Fast out-of-line `IncDecProp` using `Machine`'s cached flat `prop_sites`
     /// slice and direct slot access (zero `this_and_window_at`).
     #[inline(never)]
-    pub(super) fn inc_dec_prop_fast<const GUARDED: bool>(
+    pub(crate) fn inc_dec_prop_fast<const GUARDED: bool>(
         &mut self,
         position: Position,
         mode: IncDec,

@@ -122,7 +122,7 @@ impl Machine<'_> {
     /// `SiteOutcome::EnterPlain` (with inline `param0_mask` for 1-arg typed
     /// and untyped methods).
     #[inline(never)]
-    pub(super) fn call_method<const GUARDED: bool>(
+    pub(crate) fn call_method<const GUARDED: bool>(
         &mut self,
         position: Position,
         site_id: MethodSiteId,
