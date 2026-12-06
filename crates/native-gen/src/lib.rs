@@ -3,7 +3,7 @@
 //! Takes compiled Phera [`CompiledUnit`]s (or an encoded [`phera_aot::AotImage`])
 //! and emits `#![forbid(unsafe_code)]` Rust modules implementing
 //! `pub fn registry() -> Arc<NativeAotRegistry>` and one
-//! `fn phera_aot_u{unit}_f{ord}(ctx: &mut NativeAotCtx<'_, '_>, _base: usize, resume: u32) -> CompiledExit`
+//! `fn phera_aot_u{unit}_f{ord}<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit`
 //! per eligible PHP function.
 //!
 //! Every unhandled bytecode instruction and every runtime slow path falls back
@@ -23,7 +23,9 @@ use phera_aot::{AotImage, ImageTarget};
 use phera_bytecode::CompiledUnit;
 
 pub use cfg::{BasicBlock, partition_blocks};
-pub use eligibility::{MAX_NATIVE_REGISTERS, SkipReason, check_eligibility, is_eligible};
+pub use eligibility::{
+    MAX_NATIVE_BLOCKS, MAX_NATIVE_REGISTERS, SkipReason, check_eligibility, is_eligible,
+};
 pub use lower::{LoweredFunction, LoweredUnit, LoweredUnitStats};
 pub use project::{
     CrateEmitConfig, NativeLto, render_cargo_toml, render_generated_mod, render_main_rs,

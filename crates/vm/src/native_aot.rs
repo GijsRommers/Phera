@@ -21,8 +21,9 @@
 
 use foldhash::{HashMap, HashMapExt};
 use phera_bytecode::{
-    BinaryOp, BuiltinUnary, CastKind, ConstId, FetchMode, FunctionId, IncDec, Instruction,
-    MethodSiteId, PathId, Reg, Target, UnaryOp,
+    BinaryOp, BuiltinUnary, CallResult, CastKind, ClassBinding, ConstId, FetchMode, FinallyEntry,
+    FunctionId, IncDec, Instruction, IterId, MethodSiteId, NameId, PathId, Reg, SymbolId, Target,
+    TypeId, UnaryOp,
 };
 use phera_extension_api::NativeError;
 use phera_value::{Value, to_bool};
@@ -33,22 +34,95 @@ use crate::fast::{
     ScalarStep, array_index_step, assign_literal, scalar_step, store, store_integer, write_slot,
 };
 use crate::fast_values::value_step;
+use crate::function_facts::{FastCandidate, FunctionFacts};
 use crate::operators::fast_binary;
 
 /// Work-unit threshold before yielding back to Tokio so other tasks run.
 pub const YIELD_AFTER_STEPS: usize = VM_YIELD_STEPS;
 
-/// Signature of a 100%-safe-Rust AOT-compiled PHP function body.
+/// Signature of a 100%-safe-Rust AOT-compiled PHP function body, in its
+/// unguarded (`G == false`) or guarded (`G == true`) form.
 ///
 /// - `ctx`: safe execution handle exposing the current frame's canonical
-///   register window, fast scalar/property/call helpers, guard state, and
-///   work-budget counter.
+///   register window, fast scalar/property/call helpers, and work-budget
+///   counter. `G` says whether a live object has a destructor, so a release
+///   may queue one; the unguarded form has no destructor checks at all.
 /// - `base`: the current frame's base offset in the canonical register stack
 ///   (matches `ctx.base()`).
 /// - `resume`: exact bytecode instruction offset to enter or resume at (`0` on
 ///   initial entry; `ip` after returning from a callee, `Interpret`,
 ///   `Destructors`, or `Yield`).
-pub type CompiledBody = fn(&mut NativeAotCtx<'_, '_>, base: usize, resume: u32) -> CompiledExit;
+pub type CompiledBody<const G: bool> =
+    fn(&mut NativeAotCtx<'_, '_, G>, base: usize, resume: u32) -> CompiledExit;
+
+/// How many compiled PHP calls may nest on the Rust stack before a call goes
+/// back to `Machine::run`, which runs deeper calls without Rust recursion.
+pub const MAX_AOT_DEPTH: u32 = 32;
+
+/// Both forms of one compiled PHP function. `Machine::run` picks one by its
+/// own `GUARDED` parameter, so the choice costs nothing at run time.
+#[derive(Clone, Copy)]
+pub struct CompiledBodyPair {
+    /// The body for the loop where no live object has a destructor.
+    pub unguarded: CompiledBody<false>,
+    /// The body for the loop that checks for due destructors.
+    pub guarded: CompiledBody<true>,
+    /// Whether Tier 2 (`FastVm`) runs the function instead whenever it would
+    /// (see [`prefers_fast_tier`]). True for bodies lowered from bytecode by
+    /// `phera-native-gen`: Tier 2's typed loop beats a lowering that calls
+    /// one helper per instruction on the loops it takes.
+    pub defers_to_fast_tier: bool,
+}
+
+impl CompiledBodyPair {
+    /// Pairs the two instantiations of one function:
+    /// `CompiledBodyPair::new(f::<false>, f::<true>)`. The body always runs,
+    /// also where Tier 2 could.
+    pub const fn new(unguarded: CompiledBody<false>, guarded: CompiledBody<true>) -> Self {
+        Self {
+            unguarded,
+            guarded,
+            defers_to_fast_tier: false,
+        }
+    }
+
+    /// Pairs the two instantiations of a function lowered from bytecode,
+    /// which leaves the functions Tier 2 runs to Tier 2 outside the guarded
+    /// loop.
+    pub const fn lowered(unguarded: CompiledBody<false>, guarded: CompiledBody<true>) -> Self {
+        Self {
+            unguarded,
+            guarded,
+            defers_to_fast_tier: true,
+        }
+    }
+
+    /// Whether the unguarded loop leaves the function with `facts` to the
+    /// interpreter and Tier 2 instead of running this body.
+    #[inline(always)]
+    pub(crate) fn yields_to_fast_tier(self, facts: &FunctionFacts) -> bool {
+        self.defers_to_fast_tier && prefers_fast_tier(facts)
+    }
+
+    /// Runs the form matching `G` on `frame`, at nesting depth `depth`.
+    #[inline(always)]
+    pub(crate) fn run<const G: bool>(
+        self,
+        machine: &mut Machine<'_>,
+        frame: Frame,
+        depth: u32,
+        resume: u32,
+    ) -> CompiledExit {
+        let base = frame.base();
+        if G {
+            let mut ctx = NativeAotCtx::<'_, '_, true>::new(machine, frame, depth);
+            (self.guarded)(&mut ctx, base, resume)
+        } else {
+            let mut ctx = NativeAotCtx::<'_, '_, false>::new(machine, frame, depth);
+            (self.unguarded)(&mut ctx, base, resume)
+        }
+    }
+}
 
 /// Control-flow exit returned by a [`CompiledBody`] to `Machine::run`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +177,7 @@ pub struct CompiledFnEntry {
     /// `1..=N` = `unit.functions[ordinal - 1]`.
     pub ordinal: u32,
     /// Safe-Rust native function body.
-    pub body: CompiledBody,
+    pub body: CompiledBodyPair,
 }
 
 /// Process-shared registry mapping `(unit_source_hash, fn_ordinal)` to native
@@ -130,7 +204,7 @@ impl NativeAotRegistry {
     /// Builds a registry from a flat slice of `(unit_source_hash, fn_ordinal, body)` entries.
     pub fn from_entries(
         runtime_abi_hash: [u8; 16],
-        entries: &[([u8; 16], u32, CompiledBody)],
+        entries: &[([u8; 16], u32, CompiledBodyPair)],
     ) -> Self {
         let mut grouped: HashMap<[u8; 16], Vec<CompiledFnEntry>> = HashMap::new();
         for &(unit_hash, ordinal, body) in entries {
@@ -159,7 +233,7 @@ impl NativeAotRegistry {
 
     /// Registers one compiled function for `(unit_source_hash, fn_ordinal)`.
     /// Replaces any prior entry with the same key.
-    pub fn register(&mut self, unit_source_hash: [u8; 16], ordinal: u32, body: CompiledBody) {
+    pub fn register(&mut self, unit_source_hash: [u8; 16], ordinal: u32, body: CompiledBodyPair) {
         let mut list = self
             .by_unit
             .remove(&unit_source_hash)
@@ -177,7 +251,12 @@ impl NativeAotRegistry {
     }
 
     /// Builder-style helper chaining [`Self::register`].
-    pub fn with_fn(mut self, unit_source_hash: [u8; 16], ordinal: u32, body: CompiledBody) -> Self {
+    pub fn with_fn(
+        mut self,
+        unit_source_hash: [u8; 16],
+        ordinal: u32,
+        body: CompiledBodyPair,
+    ) -> Self {
         self.register(unit_source_hash, ordinal, body);
         self
     }
@@ -219,33 +298,53 @@ impl NativeAotRegistry {
 /// Wraps Phera's internal `Machine<'a>` so generated crates outside `phera-vm`
 /// can operate directly on canonical registers, fast scalar/property ops, and
 /// PHP calls without touching private VM internals.
-pub struct NativeAotCtx<'a, 'b> {
+///
+/// `G` is the loop's guard: `true` while a live object has a destructor, so
+/// that a release may queue one. With `G == false` every destructor check
+/// below is a constant `false` and compiles away.
+pub struct NativeAotCtx<'a, 'b, const G: bool> {
     machine: &'b mut Machine<'a>,
     frame: Frame,
-    guarded: bool,
+    /// `frame.base()`, read once.
+    base: usize,
+    /// The call-stack depth with this frame on top. Every instruction that
+    /// pushes a frame either runs it to its return here or leaves compiled
+    /// code, so the depth holds for the whole body.
+    stack_depth: usize,
+    /// How many compiled bodies run below this one on the Rust stack.
+    depth: u32,
 }
 
-impl<'a, 'b> NativeAotCtx<'a, 'b> {
+impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
     #[inline(always)]
-    pub(crate) fn new(machine: &'b mut Machine<'a>, frame: Frame, guarded: bool) -> Self {
+    pub(crate) fn new(machine: &'b mut Machine<'a>, frame: Frame, depth: u32) -> Self {
+        let stack_depth = machine.stack.depth();
         Self {
             machine,
             frame,
-            guarded,
+            base: frame.base(),
+            stack_depth,
+            depth,
         }
     }
 
     /// The running frame's base index in the canonical register stack.
     #[inline(always)]
     pub fn base(&self) -> usize {
-        self.frame.base()
+        self.base
     }
 
-    /// Whether the VM is currently in guarded destructor mode (at least one
-    /// live object in this request has a `__destruct` method).
+    /// Whether this body runs in guarded destructor mode (at least one live
+    /// object in this request has a `__destruct` method).
     #[inline(always)]
     pub fn is_guarded(&self) -> bool {
-        self.guarded
+        G
+    }
+
+    /// How many compiled bodies run below this one on the Rust stack.
+    #[inline(always)]
+    pub fn depth(&self) -> u32 {
+        self.depth
     }
 
     /// Whether dropping a value has queued one or more objects for `__destruct`.
@@ -257,7 +356,7 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     /// True when guarded mode is active and at least one destructor is due.
     #[inline(always)]
     pub fn destructors_due(&self) -> bool {
-        self.guarded && self.machine.ids.has_doomed()
+        G && self.machine.ids.has_doomed()
     }
 
     /// Stores `ip` on the active [`Frame`] so traces, backtraces, and handlers
@@ -315,7 +414,7 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     pub fn get_reg(&self, reg: Reg) -> Option<&Value> {
         self.machine
             .registers
-            .slot_at(self.frame.base() + reg.index())
+            .slot_at(self.base + reg.index())
             .and_then(Option::as_ref)
     }
 
@@ -376,32 +475,26 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     /// Returns `true` if guarded mode is active and a destructor became due.
     #[inline(always)]
     pub fn set_reg(&mut self, reg: Reg, value: Value) -> bool {
-        let slots = self.machine.registers.tail_mut(self.frame.base());
-        let step = if self.guarded {
-            store::<true, _>(slots, reg, value)
-        } else {
-            store::<false, _>(slots, reg, value)
-        };
-        self.guarded && step == ScalarStep::Released && self.machine.ids.has_doomed()
+        let slots = self.machine.registers.tail_mut(self.base);
+        let step = store::<G, _>(slots, reg, value);
+        G && step == ScalarStep::Released && self.machine.ids.has_doomed()
     }
 
     /// Takes the value out of register `reg`, leaving it undefined (`None`).
     #[inline(always)]
     pub fn take_reg(&mut self, reg: Reg) -> Option<Value> {
-        self.machine
-            .registers
-            .take_defined(self.frame.base() + reg.index())
+        self.machine.registers.take_defined(self.base + reg.index())
     }
 
     /// Clears register `reg` to undefined (`None`), dropping any previous value.
     /// Returns `true` if guarded mode is active and a destructor became due.
     #[inline(always)]
     pub fn clear_reg(&mut self, reg: Reg) -> bool {
-        let index = self.frame.base() + reg.index();
+        let index = self.base + reg.index();
         let Some(slot) = self.machine.registers.slot_mut_at(index) else {
             return false;
         };
-        if self.guarded {
+        if G {
             *slot = None;
             self.machine.ids.has_doomed()
         } else {
@@ -414,29 +507,33 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     /// holds an `Int`). Returns `true` if a destructor became due in guarded mode.
     #[inline(always)]
     pub fn load_int(&mut self, dst: Reg, value: i64) -> bool {
-        let index = self.frame.base() + dst.index();
-        if let Some(Some(Value::Int(target))) = self.machine.registers.slot_mut_at(index) {
-            *target = value;
-            return false;
+        let index = self.base + dst.index();
+        match self.machine.registers.slot_mut_at(index) {
+            Some(Some(Value::Int(target))) => *target = value,
+            // A temporary written for the first time in this frame: nothing
+            // to release.
+            Some(slot @ None) => *slot = Some(Value::Int(value)),
+            _ => return self.load_int_cold(dst, value),
         }
-        self.load_int_cold(dst, value)
+        false
     }
 
     #[cold]
     #[inline(never)]
     fn load_int_cold(&mut self, dst: Reg, value: i64) -> bool {
-        let slots = self.machine.registers.tail_mut(self.frame.base());
-        let step = if self.guarded {
-            store_integer::<true, _>(slots, dst, value)
-        } else {
-            store_integer::<false, _>(slots, dst, value)
-        };
-        self.guarded && step == ScalarStep::Released && self.machine.ids.has_doomed()
+        let slots = self.machine.registers.tail_mut(self.base);
+        let step = store_integer::<G, _>(slots, dst, value);
+        G && step == ScalarStep::Released && self.machine.ids.has_doomed()
     }
 
     /// Stores a PHP boolean into `dst`. Returns `true` if a destructor became due.
     #[inline(always)]
     pub fn load_bool(&mut self, dst: Reg, value: bool) -> bool {
+        let index = self.base + dst.index();
+        if let Some(Some(Value::Bool(target))) = self.machine.registers.slot_mut_at(index) {
+            *target = value;
+            return false;
+        }
         self.set_reg(dst, Value::Bool(value))
     }
 
@@ -455,21 +552,9 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     /// Loads unit constant `constant` into `dst`.
     #[inline]
     pub fn load_const(&mut self, dst: Reg, constant: ConstId) -> StepOutcome {
-        let Some(value) = self
-            .machine
-            .code
-            .cache(self.frame.function)
-            .constants
-            .get(constant.index())
-            .cloned()
-        else {
-            return StepOutcome::Fallback;
-        };
-        if self.set_reg(dst, value) {
-            StepOutcome::Destructors
-        } else {
-            StepOutcome::Done
-        }
+        let position = self.position(0);
+        let step = self.machine.aot_load_constant(position, dst, constant);
+        self.outcome(step)
     }
 
     /// Assigns unit constant `constant` into `local` (falls back if `local` is a reference).
@@ -481,16 +566,11 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
             .cache(self.frame.function)
             .constants
             .get(constant.index())
-            .cloned()
         else {
             return StepOutcome::Fallback;
         };
-        let slots = self.machine.registers.tail_mut(self.frame.base());
-        let step = if self.guarded {
-            assign_literal::<true, _>(slots, local, &literal)
-        } else {
-            assign_literal::<false, _>(slots, local, &literal)
-        };
+        let slots = self.machine.registers.tail_mut(self.base);
+        let step = assign_literal::<G, _>(slots, local, literal);
         self.finish_scalar_step(step)
     }
 
@@ -498,11 +578,7 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     #[inline(always)]
     pub fn move_reg(&mut self, dst: Reg, src: Reg) -> StepOutcome {
         if let Some(v) = self.get_int(src) {
-            return if self.load_int(dst, v) {
-                StepOutcome::Destructors
-            } else {
-                StepOutcome::Done
-            };
+            return self.int_outcome(dst, v);
         }
         self.run_scalar_inst_cold(Instruction::Move { dst, src })
     }
@@ -514,11 +590,7 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         if let Some(v) = self.get_int(src)
             && !matches!(self.get_reg(local), Some(Value::Reference(_)))
         {
-            return if self.load_int(local, v) {
-                StepOutcome::Destructors
-            } else {
-                StepOutcome::Done
-            };
+            return self.int_outcome(local, v);
         }
         self.run_scalar_inst_cold(Instruction::Assign { local, src })
     }
@@ -529,15 +601,10 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         if let Some(v) = self.get_int(src)
             && !matches!(self.get_reg(local), Some(Value::Reference(_)))
         {
-            let src_idx = self.frame.base() + src.index();
-            if let Some(slot) = self.machine.registers.slot_mut_at(src_idx) {
+            if let Some(slot) = self.machine.registers.slot_mut_at(self.base + src.index()) {
                 *slot = None;
             }
-            return if self.load_int(local, v) {
-                StepOutcome::Destructors
-            } else {
-                StepOutcome::Done
-            };
+            return self.int_outcome(local, v);
         }
         self.run_scalar_inst_cold(Instruction::AssignTake { local, src })
     }
@@ -551,19 +618,24 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     /// Loads `$this` into `dst` (falls back if not in a method/bound closure).
     #[inline]
     pub fn fetch_this(&mut self, dst: Reg) -> StepOutcome {
-        let pos = Position {
-            frame: self.frame,
-            ip: self.frame.ip(),
-        };
-        match self.machine.fetch_this(pos, dst) {
-            Step::Done(_) => {
-                if self.destructors_due() {
-                    StepOutcome::Destructors
-                } else {
-                    StepOutcome::Done
-                }
-            }
-            _ => StepOutcome::Fallback,
+        let position = self.position(0);
+        let step = self.machine.fetch_this(position, dst);
+        self.outcome(step)
+    }
+
+    /// Loads `$this`, or null outside an object context, into `dst`
+    /// (`ThisOrNull`; the general path writes the null).
+    #[inline]
+    pub fn this_or_null(&mut self, dst: Reg) -> StepOutcome {
+        self.fetch_this(dst)
+    }
+
+    #[inline(always)]
+    fn int_outcome(&mut self, dst: Reg, value: i64) -> StepOutcome {
+        if self.load_int(dst, value) {
+            StepOutcome::Destructors
+        } else {
+            StepOutcome::Done
         }
     }
 
@@ -574,31 +646,20 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     #[cold]
     #[inline(never)]
     fn run_scalar_inst_cold(&mut self, instruction: Instruction) -> StepOutcome {
-        let slots = self.machine.registers.tail_mut(self.frame.base());
+        let slots = self.machine.registers.tail_mut(self.base);
         let mut dummy_ip = 0;
-        let step = if self.guarded {
-            scalar_step::<true, _>(&instruction, slots, &mut dummy_ip)
-        } else {
-            scalar_step::<false, _>(&instruction, slots, &mut dummy_ip)
-        };
+        let step = scalar_step::<G, _>(&instruction, slots, &mut dummy_ip);
         self.finish_scalar_step(step)
     }
 
     #[cold]
     #[inline(never)]
     fn run_scalar_or_value_inst_cold(&mut self, instruction: Instruction) -> StepOutcome {
-        let slots = self.machine.registers.tail_mut(self.frame.base());
+        let slots = self.machine.registers.tail_mut(self.base);
         let mut dummy_ip = 0;
-        let step = if self.guarded {
-            match scalar_step::<true, _>(&instruction, slots, &mut dummy_ip) {
-                ScalarStep::Fallback => value_step::<true>(&instruction, slots, &mut dummy_ip),
-                other => other,
-            }
-        } else {
-            match scalar_step::<false, _>(&instruction, slots, &mut dummy_ip) {
-                ScalarStep::Fallback => value_step::<false>(&instruction, slots, &mut dummy_ip),
-                other => other,
-            }
+        let step = match scalar_step::<G, _>(&instruction, slots, &mut dummy_ip) {
+            ScalarStep::Fallback => value_step::<G>(&instruction, slots, &mut dummy_ip),
+            other => other,
         };
         self.finish_scalar_step(step)
     }
@@ -608,7 +669,7 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         match step {
             ScalarStep::Complete => StepOutcome::Done,
             ScalarStep::Released => {
-                if self.guarded && self.machine.ids.has_doomed() {
+                if G && self.machine.ids.has_doomed() {
                     StepOutcome::Destructors
                 } else {
                     StepOutcome::Done
@@ -623,34 +684,10 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     #[inline(always)]
     pub fn binary_op(&mut self, op: BinaryOp, dst: Reg, lhs: Reg, rhs: Reg) -> StepOutcome {
         if let (Some(l), Some(r)) = (self.get_int(lhs), self.get_int(rhs)) {
-            let res = match op {
-                BinaryOp::Add => l.checked_add(r),
-                BinaryOp::Subtract => l.checked_sub(r),
-                BinaryOp::Multiply => l.checked_mul(r),
-                BinaryOp::Modulo if r == -1 => Some(0),
-                BinaryOp::Modulo if r != 0 => Some(l % r),
-                BinaryOp::BitwiseAnd => Some(l & r),
-                BinaryOp::BitwiseOr => Some(l | r),
-                BinaryOp::BitwiseXor => Some(l ^ r),
-                _ => None,
-            };
-            if let Some(v) = res {
-                return if self.load_int(dst, v) {
-                    StepOutcome::Destructors
-                } else {
-                    StepOutcome::Done
-                };
+            if let Some(v) = int_arithmetic(op, l, r) {
+                return self.int_outcome(dst, v);
             }
-            let cmp = match op {
-                BinaryOp::Less => Some(l < r),
-                BinaryOp::LessEqual => Some(l <= r),
-                BinaryOp::Greater => Some(l > r),
-                BinaryOp::GreaterEqual => Some(l >= r),
-                BinaryOp::Equal | BinaryOp::Identical => Some(l == r),
-                BinaryOp::NotEqual | BinaryOp::NotIdentical => Some(l != r),
-                _ => None,
-            };
-            if let Some(b) = cmp {
+            if let Some(b) = int_comparison(op, l, r) {
                 return if self.load_bool(dst, b) {
                     StepOutcome::Destructors
                 } else {
@@ -666,34 +703,10 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     pub fn binary_int(&mut self, op: BinaryOp, dst: Reg, lhs: Reg, rhs: i32) -> StepOutcome {
         if let Some(l) = self.get_int(lhs) {
             let r = i64::from(rhs);
-            let res = match op {
-                BinaryOp::Add => l.checked_add(r),
-                BinaryOp::Subtract => l.checked_sub(r),
-                BinaryOp::Multiply => l.checked_mul(r),
-                BinaryOp::Modulo if r == -1 => Some(0),
-                BinaryOp::Modulo if r != 0 => Some(l % r),
-                BinaryOp::BitwiseAnd => Some(l & r),
-                BinaryOp::BitwiseOr => Some(l | r),
-                BinaryOp::BitwiseXor => Some(l ^ r),
-                _ => None,
-            };
-            if let Some(v) = res {
-                return if self.load_int(dst, v) {
-                    StepOutcome::Destructors
-                } else {
-                    StepOutcome::Done
-                };
+            if let Some(v) = int_arithmetic(op, l, r) {
+                return self.int_outcome(dst, v);
             }
-            let cmp = match op {
-                BinaryOp::Less => Some(l < r),
-                BinaryOp::LessEqual => Some(l <= r),
-                BinaryOp::Greater => Some(l > r),
-                BinaryOp::GreaterEqual => Some(l >= r),
-                BinaryOp::Equal | BinaryOp::Identical => Some(l == r),
-                BinaryOp::NotEqual | BinaryOp::NotIdentical => Some(l != r),
-                _ => None,
-            };
-            if let Some(b) = cmp {
+            if let Some(b) = int_comparison(op, l, r) {
                 return if self.load_bool(dst, b) {
                     StepOutcome::Destructors
                 } else {
@@ -711,23 +724,11 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
             && let Some(Some(Value::Int(l))) = self
                 .machine
                 .registers
-                .slot_mut_at(self.frame.base() + local.index())
+                .slot_mut_at(self.base + local.index())
+            && let Some(v) = int_arithmetic(op, *l, r)
         {
-            let res = match op {
-                BinaryOp::Add => l.checked_add(r),
-                BinaryOp::Subtract => l.checked_sub(r),
-                BinaryOp::Multiply => l.checked_mul(r),
-                BinaryOp::Modulo if r == -1 => Some(0),
-                BinaryOp::Modulo if r != 0 => Some(*l % r),
-                BinaryOp::BitwiseAnd => Some(*l & r),
-                BinaryOp::BitwiseOr => Some(*l | r),
-                BinaryOp::BitwiseXor => Some(*l ^ r),
-                _ => None,
-            };
-            if let Some(v) = res {
-                *l = v;
-                return StepOutcome::Done;
-            }
+            *l = v;
+            return StepOutcome::Done;
         }
         self.run_scalar_or_value_inst_cold(Instruction::AssignOp { op, local, src })
     }
@@ -739,23 +740,11 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
             && let Some(Some(Value::Int(l))) = self
                 .machine
                 .registers
-                .slot_mut_at(self.frame.base() + local.index())
+                .slot_mut_at(self.base + local.index())
+            && let Some(v) = int_arithmetic(op, *l, r)
         {
-            let res = match op {
-                BinaryOp::Add => l.checked_add(r),
-                BinaryOp::Subtract => l.checked_sub(r),
-                BinaryOp::Multiply => l.checked_mul(r),
-                BinaryOp::Modulo if r == -1 => Some(0),
-                BinaryOp::Modulo if r != 0 => Some(*l % r),
-                BinaryOp::BitwiseAnd => Some(*l & r),
-                BinaryOp::BitwiseOr => Some(*l | r),
-                BinaryOp::BitwiseXor => Some(*l ^ r),
-                _ => None,
-            };
-            if let Some(v) = res {
-                *l = v;
-                return StepOutcome::Done;
-            }
+            *l = v;
+            return StepOutcome::Done;
         }
         self.run_scalar_or_value_inst_cold(Instruction::AssignOpTake { op, local, src })
     }
@@ -776,7 +765,7 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     /// expression result into `dst`.
     #[inline(always)]
     pub fn inc_dec_local(&mut self, mode: IncDec, dst: Reg, local: Reg) -> StepOutcome {
-        let local_idx = self.frame.base() + local.index();
+        let local_idx = self.base + local.index();
         if let Some(Some(Value::Int(cur))) = self.machine.registers.slot_mut_at(local_idx) {
             let old = *cur;
             let step = match mode {
@@ -789,17 +778,7 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
                     IncDec::PreIncrement | IncDec::PreDecrement => new,
                 };
                 *cur = new;
-                let dst_idx = self.frame.base() + dst.index();
-                if let Some(Some(Value::Int(target))) = self.machine.registers.slot_mut_at(dst_idx)
-                {
-                    *target = result;
-                    return StepOutcome::Done;
-                }
-                return if self.load_int_cold(dst, result) {
-                    StepOutcome::Destructors
-                } else {
-                    StepOutcome::Done
-                };
+                return self.int_outcome(dst, result);
             }
         }
         self.run_scalar_inst_cold(Instruction::IncDecLocal { mode, dst, local })
@@ -809,7 +788,7 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     /// `local` in place, returning `true` on success or `false` to fall back.
     #[inline(always)]
     pub fn inc_local(&mut self, local: Reg, delta: i8) -> bool {
-        let idx = self.frame.base() + local.index();
+        let idx = self.base + local.index();
         if let Some(Some(Value::Int(cur))) = self.machine.registers.slot_mut_at(idx)
             && let Some(next) = cur.checked_add(i64::from(delta))
         {
@@ -825,16 +804,10 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     pub fn compare(&self, op: BinaryOp, lhs: Reg, rhs: Reg) -> Option<bool> {
         let left = self.get_reg(lhs)?;
         let right = self.get_reg(rhs)?;
-        if let (Value::Int(l), Value::Int(r)) = (left, right) {
-            return match op {
-                BinaryOp::Less => Some(*l < *r),
-                BinaryOp::LessEqual => Some(*l <= *r),
-                BinaryOp::Greater => Some(*l > *r),
-                BinaryOp::GreaterEqual => Some(*l >= *r),
-                BinaryOp::Equal | BinaryOp::Identical => Some(*l == *r),
-                BinaryOp::NotEqual | BinaryOp::NotIdentical => Some(*l != *r),
-                _ => fast_binary(op, left, right).map(|v| to_bool(&v)),
-            };
+        if let (Value::Int(l), Value::Int(r)) = (left, right)
+            && let Some(b) = int_comparison(op, *l, *r)
+        {
+            return Some(b);
         }
         fast_binary(op, left, right).map(|v| to_bool(&v))
     }
@@ -845,16 +818,10 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     pub fn compare_int(&self, op: BinaryOp, lhs: Reg, rhs: i32) -> Option<bool> {
         let left = self.get_reg(lhs)?;
         let right = i64::from(rhs);
-        if let Value::Int(l) = left {
-            return match op {
-                BinaryOp::Less => Some(*l < right),
-                BinaryOp::LessEqual => Some(*l <= right),
-                BinaryOp::Greater => Some(*l > right),
-                BinaryOp::GreaterEqual => Some(*l >= right),
-                BinaryOp::Equal | BinaryOp::Identical => Some(*l == right),
-                BinaryOp::NotEqual | BinaryOp::NotIdentical => Some(*l != right),
-                _ => fast_binary(op, left, &Value::Int(right)).map(|v| to_bool(&v)),
-            };
+        if let Value::Int(l) = left
+            && let Some(b) = int_comparison(op, *l, right)
+        {
+            return Some(b);
         }
         fast_binary(op, left, &Value::Int(right)).map(|v| to_bool(&v))
     }
@@ -864,19 +831,10 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     /// comparisons via `value_step` before falling back.
     #[inline(always)]
     pub fn compare_branch(&mut self, op: BinaryOp, lhs: Reg, rhs: Reg) -> Option<bool> {
-        if let (Some(l), Some(r)) = (self.get_int(lhs), self.get_int(rhs)) {
-            let cmp = match op {
-                BinaryOp::Less => Some(l < r),
-                BinaryOp::LessEqual => Some(l <= r),
-                BinaryOp::Greater => Some(l > r),
-                BinaryOp::GreaterEqual => Some(l >= r),
-                BinaryOp::Equal | BinaryOp::Identical => Some(l == r),
-                BinaryOp::NotEqual | BinaryOp::NotIdentical => Some(l != r),
-                _ => None,
-            };
-            if cmp.is_some() {
-                return cmp;
-            }
+        if let (Some(l), Some(r)) = (self.get_int(lhs), self.get_int(rhs))
+            && let Some(b) = int_comparison(op, l, r)
+        {
+            return Some(b);
         }
         self.compare_branch_cold(Instruction::BinaryBranchIf {
             op,
@@ -890,20 +848,10 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     /// instructions, covering integers inline plus float/string/value cases.
     #[inline(always)]
     pub fn compare_int_branch(&mut self, op: BinaryOp, lhs: Reg, rhs: i32) -> Option<bool> {
-        if let Some(l) = self.get_int(lhs) {
-            let r = i64::from(rhs);
-            let cmp = match op {
-                BinaryOp::Less => Some(l < r),
-                BinaryOp::LessEqual => Some(l <= r),
-                BinaryOp::Greater => Some(l > r),
-                BinaryOp::GreaterEqual => Some(l >= r),
-                BinaryOp::Equal | BinaryOp::Identical => Some(l == r),
-                BinaryOp::NotEqual | BinaryOp::NotIdentical => Some(l != r),
-                _ => None,
-            };
-            if cmp.is_some() {
-                return cmp;
-            }
+        if let Some(l) = self.get_int(lhs)
+            && let Some(b) = int_comparison(op, l, i64::from(rhs))
+        {
+            return Some(b);
         }
         self.compare_branch_cold(Instruction::BinaryIntBranchIf {
             op,
@@ -916,7 +864,7 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
     #[cold]
     #[inline(never)]
     fn compare_branch_cold(&mut self, instruction: Instruction) -> Option<bool> {
-        let slots = self.machine.registers.tail_mut(self.frame.base());
+        let slots = self.machine.registers.tail_mut(self.base);
         let mut jumped = 0usize;
         let step = match scalar_step::<false, _>(&instruction, slots, &mut jumped) {
             ScalarStep::Fallback => value_step::<false>(&instruction, slots, &mut jumped),
@@ -985,28 +933,19 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         index: Reg,
         path: PathId,
         mode: FetchMode,
-    ) -> Result<u32, CompiledExit> {
-        let slots = self.machine.registers.tail_mut(self.frame.base());
-        let step = if self.guarded {
-            array_index_step::<true, _>(dst, base, index, mode, slots)
-        } else {
-            array_index_step::<false, _>(dst, base, index, mode, slots)
-        };
+    ) -> Result<(), CompiledExit> {
+        let slots = self.machine.registers.tail_mut(self.base);
+        let step = array_index_step::<G, _>(dst, base, index, mode, slots);
         match self.finish_scalar_step(step) {
-            StepOutcome::Done => return Ok(ip + 1),
-            StepOutcome::Destructors => return Err(CompiledExit::Destructors { ip: ip + 1 }),
-            StepOutcome::Fallback => {}
+            StepOutcome::Done => Ok(()),
+            StepOutcome::Destructors => Err(CompiledExit::Destructors { ip: ip + 1 }),
+            StepOutcome::Fallback => {
+                let step = self
+                    .machine
+                    .aot_fetch_index::<G>(self.position(ip), (dst, base, index, path, mode));
+                self.finish_plain(ip, step)
+            }
         }
-        self.vm_step(
-            ip,
-            Instruction::FetchIndex {
-                dst,
-                base,
-                index,
-                path,
-                mode,
-            },
-        )
     }
 
     // -------------------------------------------------------------------------
@@ -1023,18 +962,11 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         mode: FetchMode,
         is_this: bool,
     ) -> StepOutcome {
-        let pos = Position {
-            frame: self.frame,
-            ip: self.frame.ip(),
-        };
-        let step = if self.guarded {
-            self.machine
-                .fetch_prop_fast::<true>(pos, dst, object, path, mode, is_this)
-        } else {
-            self.machine
-                .fetch_prop_fast::<false>(pos, dst, object, path, mode, is_this)
-        };
-        self.finish_prop_step(step)
+        let position = self.position(self.frame.ip() as u32);
+        let step = self
+            .machine
+            .fetch_prop_fast::<G>(position, dst, object, path, mode, is_this);
+        self.prop_outcome(step)
     }
 
     /// Reads an object property at bytecode offset `ip` via cached `PropSite`,
@@ -1048,20 +980,11 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         path: PathId,
         mode: FetchMode,
         is_this: bool,
-    ) -> Result<u32, CompiledExit> {
-        let prev_depth = self.machine.stack.depth();
-        let pos = Position {
-            frame: self.frame,
-            ip: ip as usize + 1,
-        };
-        let step = if self.guarded {
+    ) -> Result<(), CompiledExit> {
+        let step =
             self.machine
-                .fetch_prop_fast::<true>(pos, dst, object, path, mode, is_this)
-        } else {
-            self.machine
-                .fetch_prop_fast::<false>(pos, dst, object, path, mode, is_this)
-        };
-        self.finish_step_at(ip, prev_depth, step)
+                .fetch_prop_fast::<G>(self.position(ip), dst, object, path, mode, is_this);
+        self.finish_plain(ip, step)
     }
 
     /// Writes an object property via `Machine`'s cached `PropSite` table.
@@ -1073,18 +996,11 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         path: PathId,
         is_this: bool,
     ) -> StepOutcome {
-        let pos = Position {
-            frame: self.frame,
-            ip: self.frame.ip(),
-        };
-        let step = if self.guarded {
-            self.machine
-                .assign_prop_fast::<true>(pos, object, src, path, is_this)
-        } else {
-            self.machine
-                .assign_prop_fast::<false>(pos, object, src, path, is_this)
-        };
-        self.finish_prop_step(step)
+        let position = self.position(self.frame.ip() as u32);
+        let step = self
+            .machine
+            .assign_prop_fast::<G>(position, object, src, path, is_this);
+        self.prop_outcome(step)
     }
 
     /// Writes an object property at bytecode offset `ip` via cached `PropSite`.
@@ -1096,20 +1012,11 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         src: Reg,
         path: PathId,
         is_this: bool,
-    ) -> Result<u32, CompiledExit> {
-        let prev_depth = self.machine.stack.depth();
-        let pos = Position {
-            frame: self.frame,
-            ip: ip as usize + 1,
-        };
-        let step = if self.guarded {
+    ) -> Result<(), CompiledExit> {
+        let step =
             self.machine
-                .assign_prop_fast::<true>(pos, object, src, path, is_this)
-        } else {
-            self.machine
-                .assign_prop_fast::<false>(pos, object, src, path, is_this)
-        };
-        self.finish_step_at(ip, prev_depth, step)
+                .assign_prop_fast::<G>(self.position(ip), object, src, path, is_this);
+        self.finish_plain(ip, step)
     }
 
     /// Pre/post-increments or decrements an object property via cached `PropSite`.
@@ -1122,18 +1029,11 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         path: PathId,
         is_this: bool,
     ) -> StepOutcome {
-        let pos = Position {
-            frame: self.frame,
-            ip: self.frame.ip(),
-        };
-        let step = if self.guarded {
-            self.machine
-                .inc_dec_prop_fast::<true>(pos, mode, dst, object, path, is_this)
-        } else {
-            self.machine
-                .inc_dec_prop_fast::<false>(pos, mode, dst, object, path, is_this)
-        };
-        self.finish_prop_step(step)
+        let position = self.position(self.frame.ip() as u32);
+        let step = self
+            .machine
+            .inc_dec_prop_fast::<G>(position, mode, dst, object, path, is_this);
+        self.prop_outcome(step)
     }
 
     /// Pre/post-increments or decrements an object property at `ip` via cached `PropSite`.
@@ -1146,49 +1046,494 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         object: Reg,
         path: PathId,
         is_this: bool,
-    ) -> Result<u32, CompiledExit> {
-        let prev_depth = self.machine.stack.depth();
-        let pos = Position {
-            frame: self.frame,
-            ip: ip as usize + 1,
-        };
-        let step = if self.guarded {
-            self.machine
-                .inc_dec_prop_fast::<true>(pos, mode, dst, object, path, is_this)
-        } else {
-            self.machine
-                .inc_dec_prop_fast::<false>(pos, mode, dst, object, path, is_this)
-        };
-        self.finish_step_at(ip, prev_depth, step)
+    ) -> Result<(), CompiledExit> {
+        let step = self.machine.inc_dec_prop_fast::<G>(
+            self.position(ip),
+            mode,
+            dst,
+            object,
+            path,
+            is_this,
+        );
+        self.finish_plain(ip, step)
     }
 
     #[inline(always)]
-    fn finish_prop_step(&self, step: Step) -> StepOutcome {
+    fn prop_outcome(&self, step: Step) -> StepOutcome {
         match step {
-            Step::Done(_) => {
-                if self.guarded && self.machine.ids.has_doomed() {
-                    StepOutcome::Destructors
-                } else {
-                    StepOutcome::Done
-                }
-            }
+            Step::Done(_) => self.done_outcome(),
             _ => StepOutcome::Fallback,
         }
     }
 
     // -------------------------------------------------------------------------
-    // Direct PHP function calls, method calls, and general VM step delegation
+    // Paths: properties, local array elements and static properties
     // -------------------------------------------------------------------------
+
+    /// `Fetch` of a path (`$this->items[$key]`, `$row['id'] ?? null`,
+    /// `self::$cache`).
+    #[inline]
+    pub fn fetch_path(
+        &mut self,
+        ip: u32,
+        dst: Reg,
+        path: PathId,
+        mode: FetchMode,
+    ) -> Result<(), CompiledExit> {
+        let step = self
+            .machine
+            .aot_fetch_path::<G>(self.position(ip), (dst, path, mode));
+        self.finish_plain(ip, step)
+    }
+
+    /// `AssignPath`: `$this->items[$key] = $src`, `$list[] = $src`.
+    #[inline]
+    pub fn assign_path(&mut self, ip: u32, path: PathId, src: Reg) -> Result<(), CompiledExit> {
+        let step = self
+            .machine
+            .aot_assign_path::<G>(self.position(ip), path, src);
+        self.finish_plain(ip, step)
+    }
+
+    /// `AssignPathFromLocal`: an assignment through a path whose result is used.
+    #[inline]
+    pub fn assign_path_from_local(
+        &mut self,
+        ip: u32,
+        path: PathId,
+        src: Reg,
+        dst: Reg,
+    ) -> Result<(), CompiledExit> {
+        let step = self
+            .machine
+            .aot_assign_path_from_local::<G>(self.position(ip), (path, src, dst));
+        self.finish_plain(ip, step)
+    }
+
+    /// `AssignOpPath`: `$this->total += $src`.
+    #[inline]
+    pub fn assign_op_path(
+        &mut self,
+        ip: u32,
+        op: BinaryOp,
+        dst: Reg,
+        path: PathId,
+        src: Reg,
+    ) -> Result<(), CompiledExit> {
+        let step = self
+            .machine
+            .aot_assign_op_path::<G>(self.position(ip), (op, dst, path, src));
+        self.finish_plain(ip, step)
+    }
+
+    /// `IncDecPath`: `$this->count++`, `--$list[$key]`.
+    #[inline]
+    pub fn inc_dec_path(
+        &mut self,
+        ip: u32,
+        mode: IncDec,
+        dst: Reg,
+        path: PathId,
+    ) -> Result<(), CompiledExit> {
+        let step = self
+            .machine
+            .aot_inc_dec_path::<G>(self.position(ip), (mode, dst, path));
+        self.finish_plain(ip, step)
+    }
+
+    /// `UnsetPath`: `unset($this->items[$key])`.
+    #[inline]
+    pub fn unset_path(&mut self, ip: u32, path: PathId) -> Result<(), CompiledExit> {
+        let step = self.machine.aot_unset_path::<G>(self.position(ip), path);
+        self.finish_plain(ip, step)
+    }
+
+    // -------------------------------------------------------------------------
+    // Objects, classes, constants, type checks
+    // -------------------------------------------------------------------------
+
+    /// `New`: allocates the object and prepares its constructor call. The
+    /// VM may skip the following `Call` (`ip + 2`) when there is no
+    /// constructor, so this answers where to continue.
+    #[inline]
+    pub fn new_object(&mut self, ip: u32, class: SymbolId) -> Result<u32, CompiledExit> {
+        let step = self.machine.aot_new_object::<G>(self.position(ip), class);
+        self.finish_at(ip, step)
+    }
+
+    /// `Clone` without `with`.
+    #[inline]
+    pub fn clone_object(&mut self, ip: u32, dst: Reg, src: Reg) -> Result<(), CompiledExit> {
+        let step = self
+            .machine
+            .aot_clone_object::<G>(self.position(ip), dst, src);
+        self.finish_plain(ip, step)
+    }
+
+    /// `CheckType` of a parameter.
+    #[inline]
+    pub fn check_type(&mut self, ip: u32, local: Reg, ty: TypeId) -> Result<(), CompiledExit> {
+        let step = self.machine.aot_check_type(self.position(ip), local, ty);
+        self.finish_plain(ip, step)
+    }
+
+    /// `FetchClassName`: `Foo::class`, `static::class`.
+    #[inline]
+    pub fn fetch_class_name(
+        &mut self,
+        ip: u32,
+        dst: Reg,
+        class: SymbolId,
+    ) -> Result<(), CompiledExit> {
+        let step = self
+            .machine
+            .aot_fetch_class_name::<G>(self.position(ip), dst, class);
+        self.finish_plain(ip, step)
+    }
+
+    /// `FetchClassConstant` of a class in a register.
+    #[inline]
+    pub fn fetch_class_constant(
+        &mut self,
+        ip: u32,
+        dst: Reg,
+        class: Reg,
+        name: NameId,
+    ) -> Result<(), CompiledExit> {
+        let step =
+            self.machine
+                .aot_fetch_class_constant::<G>(self.position(ip), dst, (class, name));
+        self.finish_plain(ip, step)
+    }
+
+    /// `FetchNamedClassConstant`: `Foo::BAR`.
+    #[inline]
+    pub fn fetch_named_class_constant(
+        &mut self,
+        ip: u32,
+        dst: Reg,
+        class: SymbolId,
+        name: NameId,
+    ) -> Result<(), CompiledExit> {
+        let step =
+            self.machine
+                .aot_fetch_named_class_constant::<G>(self.position(ip), dst, (class, name));
+        self.finish_plain(ip, step)
+    }
+
+    /// `FetchConstant` of a global constant this site read before.
+    #[inline]
+    pub fn fetch_constant(
+        &mut self,
+        ip: u32,
+        dst: Reg,
+        constant: SymbolId,
+    ) -> Result<(), CompiledExit> {
+        let step = self
+            .machine
+            .aot_fetch_constant::<G>(self.position(ip), dst, constant);
+        self.finish_plain(ip, step)
+    }
+
+    /// `InstanceOf` into a register.
+    #[inline]
+    pub fn instance_of(
+        &mut self,
+        ip: u32,
+        dst: Reg,
+        src: Reg,
+        class: SymbolId,
+    ) -> Result<(), CompiledExit> {
+        let step = self
+            .machine
+            .aot_instance_of::<G>(self.position(ip), (dst, src, class));
+        self.finish_plain(ip, step)
+    }
+
+    /// `InstanceOfBranch` (`jump_if == false`) or `InstanceOfBranchIf`
+    /// (`jump_if == true`): answers `target` or `ip + 1`.
+    #[inline]
+    pub fn instance_of_branch(
+        &mut self,
+        ip: u32,
+        src: Reg,
+        class: SymbolId,
+        target: Target,
+        jump_if: bool,
+    ) -> Result<u32, CompiledExit> {
+        let step = self.machine.aot_instance_of_branch::<G>(
+            self.position(ip),
+            (src, class, target),
+            jump_if,
+        );
+        self.finish_at(ip, step)
+    }
+
+    /// `InLiteralArray`: `in_array($x, [...])` against a literal of the file.
+    #[inline]
+    pub fn in_literal_array(
+        &mut self,
+        ip: u32,
+        dst: Reg,
+        needle: Reg,
+        haystack: ConstId,
+        strict: bool,
+    ) -> Result<(), CompiledExit> {
+        let step = self.machine.aot_in_literal_array::<G>(
+            self.position(ip),
+            dst,
+            (needle, haystack, strict),
+        );
+        self.finish_plain(ip, step)
+    }
+
+    /// `GuardBuiltin`: answers `ip + 1` (the inlined built-in) or `call`
+    /// (the general call sequence).
+    #[inline]
+    pub fn guard_builtin(&mut self, ip: u32) -> Result<u32, CompiledExit> {
+        let step = self.machine.aot_guard_builtin(self.position(ip));
+        self.finish_at(ip, step)
+    }
+
+    /// `FinallyCall`: enters the `finally` body at `target` (the answer),
+    /// remembering to continue at `ip + 1`.
+    #[inline]
+    pub fn finally_call(
+        &mut self,
+        ip: u32,
+        state: Reg,
+        target: Target,
+        reason: FinallyEntry,
+    ) -> Result<u32, CompiledExit> {
+        let step = self
+            .machine
+            .aot_finally_call(self.position(ip), (state, target, reason));
+        self.finish_at(ip, step)
+    }
+
+    /// `FinallyReturn`: the position after the `FinallyCall` that entered
+    /// this `finally` body. A pending return or exception is left to the
+    /// interpreter.
+    #[inline]
+    pub fn finally_return(&mut self, ip: u32, state: Reg) -> Result<u32, CompiledExit> {
+        let step = self.machine.aot_finally_return(self.position(ip), state);
+        self.finish_at(ip, step)
+    }
+
+    /// `FinallyDiscard`: forgets the continuation of a `finally` body that
+    /// a jump leaves.
+    #[inline]
+    pub fn finally_discard(&mut self, ip: u32, state: Reg) -> Result<(), CompiledExit> {
+        let step = self.machine.aot_finally_discard(self.position(ip), state);
+        self.finish_plain(ip, step)
+    }
+
+    /// `ReceiveDefault`: answers `passed` when the argument was passed,
+    /// otherwise `ip + 1` (the default's code).
+    #[inline]
+    pub fn receive_default(
+        &mut self,
+        ip: u32,
+        param: Reg,
+        passed: Target,
+    ) -> Result<u32, CompiledExit> {
+        let step = self
+            .machine
+            .aot_receive_default(self.position(ip), param, passed);
+        self.finish_at(ip, step)
+    }
+
+    // -------------------------------------------------------------------------
+    // `foreach` over arrays
+    // -------------------------------------------------------------------------
+
+    /// `IterStart` over an array.
+    #[inline]
+    pub fn iter_start(&mut self, ip: u32, iter: IterId, src: Reg) -> Result<(), CompiledExit> {
+        let step = self
+            .machine
+            .aot_iter_start::<G>(self.position(ip), iter, src);
+        self.finish_plain(ip, step)
+    }
+
+    /// `IterNext`: answers `ip + 1` (the body) or `end`.
+    #[inline]
+    pub fn iter_next(
+        &mut self,
+        ip: u32,
+        iter: IterId,
+        value: Reg,
+        end: Target,
+    ) -> Result<u32, CompiledExit> {
+        let step = self
+            .machine
+            .aot_iter_next(self.position(ip), (iter, value, end));
+        self.finish_at(ip, step)
+    }
+
+    /// `IterNextKeyed`: answers `ip + 1` (the body) or `end`.
+    #[inline]
+    pub fn iter_next_keyed(
+        &mut self,
+        ip: u32,
+        iter: IterId,
+        key: Reg,
+        value: Reg,
+        end: Target,
+    ) -> Result<u32, CompiledExit> {
+        let step = self
+            .machine
+            .aot_iter_next_keyed::<G>(self.position(ip), (iter, key, value, end));
+        self.finish_at(ip, step)
+    }
+
+    /// `IterEnd` over an array snapshot.
+    #[inline]
+    pub fn iter_end(&mut self, ip: u32, iter: IterId) -> Result<(), CompiledExit> {
+        let step = self.machine.aot_iter_end::<G>(self.position(ip), iter);
+        self.finish_plain(ip, step)
+    }
+
+    // -------------------------------------------------------------------------
+    // Calls: preparing, sending arguments, entering PHP and native functions
+    // -------------------------------------------------------------------------
+
+    /// `InitMethodCall`: answers `ip + 1`, or `ip + 2` when the VM finished
+    /// the call (`Call` skipped).
+    #[inline]
+    pub fn init_method_call(
+        &mut self,
+        ip: u32,
+        receiver: Reg,
+        method: NameId,
+    ) -> Result<u32, CompiledExit> {
+        let step = self
+            .machine
+            .aot_init_method_call::<G>(self.position(ip), receiver, method);
+        self.finish_at(ip, step)
+    }
+
+    /// `InitCall` of a function by name.
+    #[inline]
+    pub fn init_call(&mut self, ip: u32, function: SymbolId) -> Result<u32, CompiledExit> {
+        let step = self.machine.aot_init_call(self.position(ip), function);
+        self.finish_at(ip, step)
+    }
+
+    /// `InitStaticCall`: `Foo::bar(...)`, `parent::bar(...)`.
+    #[inline]
+    pub fn init_static_call(
+        &mut self,
+        ip: u32,
+        class: SymbolId,
+        method: SymbolId,
+        binding: ClassBinding,
+    ) -> Result<u32, CompiledExit> {
+        let step =
+            self.machine
+                .aot_init_static_call::<G>(self.position(ip), (class, method), binding);
+        self.finish_at(ip, step)
+    }
+
+    /// `InitDynamicCall`: `$callback(...)`.
+    #[inline]
+    pub fn init_dynamic_call(&mut self, ip: u32, callee: Reg) -> Result<u32, CompiledExit> {
+        let step = self
+            .machine
+            .aot_init_dynamic_call(self.position(ip), callee);
+        self.finish_at(ip, step)
+    }
+
+    /// `StaticCall` with class and method in registers.
+    #[inline]
+    pub fn static_call(
+        &mut self,
+        ip: u32,
+        class: Reg,
+        method: Reg,
+        binding: ClassBinding,
+    ) -> Result<u32, CompiledExit> {
+        let step = self
+            .machine
+            .aot_static_call::<G>(self.position(ip), (class, method), binding);
+        self.finish_at(ip, step)
+    }
+
+    /// `SendValue` into the prepared call.
+    #[inline]
+    pub fn send_value(&mut self, ip: u32, src: Reg) -> Result<(), CompiledExit> {
+        let step = self.machine.aot_send_value(self.position(ip), src);
+        self.finish_plain(ip, step)
+    }
+
+    /// `SendTake`: moves a temporary into the prepared call.
+    #[inline]
+    pub fn send_take(&mut self, ip: u32, src: Reg) -> Result<(), CompiledExit> {
+        let step = self.machine.aot_send_take(self.position(ip), src);
+        self.finish_plain(ip, step)
+    }
+
+    /// `SendLocal`: a local by value, or by reference where the parameter is.
+    #[inline]
+    pub fn send_local(&mut self, ip: u32, local: Reg) -> Result<(), CompiledExit> {
+        let step = self.machine.aot_send_local(self.position(ip), local);
+        self.finish_plain(ip, step)
+    }
+
+    /// `SendConst`: a literal of the file.
+    #[inline]
+    pub fn send_const(&mut self, ip: u32, constant: ConstId) -> Result<(), CompiledExit> {
+        let step = self.machine.aot_send_const(self.position(ip), constant);
+        self.finish_plain(ip, step)
+    }
+
+    /// `SendPath`: `f($this->items)`.
+    #[inline]
+    pub fn send_path(&mut self, ip: u32, path: PathId) -> Result<(), CompiledExit> {
+        let step = self.machine.aot_send_path(self.position(ip), path);
+        self.finish_plain(ip, step)
+    }
+
+    /// `Call` of the prepared call: a PHP callee with a compiled body runs
+    /// right here on the Rust stack (see [`Self::call_direct`]).
+    #[inline]
+    pub fn call_prepared(&mut self, ip: u32, dst: Reg) -> Result<(), CompiledExit> {
+        let step = self.machine.aot_call_prepared(self.position(ip), dst);
+        self.finish_plain(ip, step)
+    }
+
+    /// `CallNativeDirect`: a built-in function called without a prepared call.
+    #[inline]
+    pub fn call_native_direct(
+        &mut self,
+        ip: u32,
+        function: SymbolId,
+        args: Reg,
+        count: u16,
+        dst: Reg,
+        result: CallResult,
+    ) -> Result<(), CompiledExit> {
+        let step = self
+            .machine
+            .aot_call_native_direct::<G>(self.position(ip), (function, args, count, dst, result));
+        self.finish_plain(ip, step)
+    }
 
     /// Dispatches a same-unit direct PHP function call at bytecode offset `ip`.
     ///
-    /// - Returns `None` if the call completed inline (e.g. empty `ReturnNull`
-    ///   callee) and execution should continue at `ip + 1`.
-    /// - Returns `Some(CompiledExit::Call)` when a real callee [`Frame`] was
-    ///   pushed onto `CallStack` (with the caller's `ip` published as `ip + 1`).
-    /// - Returns `Some(CompiledExit::Yield { .. })`, `Destructors`, or
-    ///   `Interpret { ip }` when the runtime needs to yield, run destructors,
-    ///   or handle the slow call path.
+    /// When the callee has a compiled body, it runs right here on the Rust
+    /// stack (up to [`MAX_AOT_DEPTH`] nested bodies) and returns into this
+    /// frame without going back to `Machine::run`.
+    ///
+    /// - Returns `None` when the call completed and execution continues at
+    ///   `ip + 1`.
+    /// - Returns `Some(CompiledExit::Call)` when a callee [`Frame`] is left on
+    ///   top of `CallStack` for `Machine::run` (with the caller's `ip + 1`
+    ///   already published).
+    /// - Returns `Some(CompiledExit::Yield { .. })`, `Destructors`,
+    ///   `Interpret { .. }`, `Unwind { .. }` or `Return(..)` when the runtime
+    ///   needs to yield, run destructors, or handle the slow path, for this
+    ///   frame or for the callee frame left on top.
     #[inline]
     pub fn call_direct(
         &mut self,
@@ -1200,53 +1545,76 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         dst: Reg,
     ) -> Option<CompiledExit> {
         let unit_first = self.machine.code.facts(self.frame.function).unit_first;
-        let caller = Position {
-            frame: self.frame,
-            ip: ip as usize + 1,
-        };
         let mut work = self.machine.work;
-        let step = if self.guarded {
-            self.machine.enter_direct::<true>(
-                caller,
-                unit_first,
-                function,
-                (args, count, by_copy),
-                dst,
-                &mut work,
-            )
-        } else {
-            self.machine.enter_direct::<false>(
-                caller,
-                unit_first,
-                function,
-                (args, count, by_copy),
-                dst,
-                &mut work,
-            )
-        };
+        let step = self.machine.enter_direct::<G>(
+            self.position(ip),
+            unit_first,
+            function,
+            (args, count, by_copy),
+            dst,
+            &mut work,
+        );
         self.machine.work = work;
-        self.finish_call_step(ip, step)
+        self.finish_plain(ip, step).err()
+    }
+
+    /// [`Self::call_direct`] of a function of the same file whose generated
+    /// body is `callee`: the body is called directly, not through the code
+    /// table, so the optimizer may inline it here.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn call_direct_compiled(
+        &mut self,
+        ip: u32,
+        function: FunctionId,
+        args: Reg,
+        count: u16,
+        by_copy: bool,
+        dst: Reg,
+        callee: CompiledBody<G>,
+    ) -> Option<CompiledExit> {
+        let unit_first = self.machine.code.facts(self.frame.function).unit_first;
+        let mut work = self.machine.work;
+        let step = self.machine.enter_direct::<G>(
+            self.position(ip),
+            unit_first,
+            function,
+            (args, count, by_copy),
+            dst,
+            &mut work,
+        );
+        self.machine.work = work;
+        let next = match step {
+            Step::Switched(next)
+                if self.machine.stack.depth() == self.stack_depth + 1
+                    && self.runs_in_place(next) =>
+            {
+                self.call_known(callee, next)
+            }
+            other => self.finish_at(ip, other),
+        };
+        match next {
+            Ok(next) if next == ip + 1 => None,
+            Ok(next) => Some(self.resume_at(next)),
+            Err(exit) => Some(exit),
+        }
     }
 
     /// Dispatches a compiled `CallMethod` site at bytecode offset `ip`.
     ///
-    /// Follows the same return convention as [`Self::call_direct`].
+    /// Follows the same return convention as [`Self::call_direct`], for
+    /// sites whose inline hit continues at `ip + 1`.
     #[inline]
     pub fn call_method(&mut self, ip: u32, site: MethodSiteId, dst: Reg) -> Option<CompiledExit> {
-        let caller = Position {
-            frame: self.frame,
-            ip: ip as usize + 1,
-        };
-        let mut work = self.machine.work;
-        let step = if self.guarded {
-            self.machine
-                .call_method::<true>(caller, site, dst, &mut work)
-        } else {
-            self.machine
-                .call_method::<false>(caller, site, dst, &mut work)
-        };
-        self.machine.work = work;
-        self.finish_call_step(ip, step)
+        self.call_method_at(ip, site, dst)
+            .and_then(|next| {
+                if next == ip + 1 {
+                    Ok(())
+                } else {
+                    Err(self.resume_at(next))
+                }
+            })
+            .err()
     }
 
     /// Dispatches a compiled `CallMethod` site at `ip`, returning `Ok(next_ip)`
@@ -1260,108 +1628,277 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         site: MethodSiteId,
         dst: Reg,
     ) -> Result<u32, CompiledExit> {
-        let prev_depth = self.machine.stack.depth();
-        let caller = Position {
-            frame: self.frame,
-            ip: ip as usize + 1,
-        };
         let mut work = self.machine.work;
-        let step = if self.guarded {
-            self.machine
-                .call_method::<true>(caller, site, dst, &mut work)
-        } else {
-            self.machine
-                .call_method::<false>(caller, site, dst, &mut work)
-        };
+        let step = self
+            .machine
+            .call_method::<G>(self.position(ip), site, dst, &mut work);
         self.machine.work = work;
-        self.finish_step_at(ip, prev_depth, step)
+        self.finish_at(ip, step)
     }
 
-    /// Executes a non-scalar VM instruction at `ip` directly through
-    /// `Machine::step` (covering `New`, `InitStaticCall`, `InitMethodCall`,
-    /// `InitCall`, `Send*`, `Call`, `CallNativeDirect`, `Fetch`, `AssignPath`,
-    /// `AssignOpPath`, `IncDecPath`, `UnsetPath`, `IterStart`/`IterNext`/`IterEnd`,
-    /// `InstanceOf*`, `FetchClassName`, `FetchNamedClassConstant`,
-    /// `ReceiveDefault`, `GuardBuiltin`, `CheckType`, etc.) with exact
-    /// fallback to `CompiledExit::Interpret { ip }`.
+    /// Executes any VM instruction at `ip` through `Machine::step`, with exact
+    /// fallback to `CompiledExit::Interpret { ip }`. Generated code calls the
+    /// direct helpers above instead; this stays for hand-written bodies and
+    /// instructions without a helper.
     #[inline]
     pub fn vm_step(&mut self, ip: u32, instruction: Instruction) -> Result<u32, CompiledExit> {
-        let prev_depth = self.machine.stack.depth();
-        let pos = Position {
+        let mut work = self.machine.work;
+        let step = self
+            .machine
+            .step::<G>(&instruction, self.position(ip), &mut work);
+        self.machine.work = work;
+        self.finish_at(ip, step)
+    }
+
+    // -------------------------------------------------------------------------
+    // Finishing a VM step: continue, leave, or run a callee in place
+    // -------------------------------------------------------------------------
+
+    /// The VM position of the instruction at `ip`: this frame, and the
+    /// instruction after it (the loop's convention).
+    #[inline(always)]
+    fn position(&self, ip: u32) -> Position {
+        Position {
             frame: self.frame,
             ip: ip as usize + 1,
-        };
-        let mut work = self.machine.work;
-        let step = if self.guarded {
-            self.machine.step::<true>(&instruction, pos, &mut work)
-        } else {
-            self.machine.step::<false>(&instruction, pos, &mut work)
-        };
-        self.machine.work = work;
-        self.finish_step_at(ip, prev_depth, step)
+        }
     }
 
     #[inline(always)]
-    fn finish_step_at(
-        &mut self,
-        ip: u32,
-        prev_depth: usize,
-        step: Step,
-    ) -> Result<u32, CompiledExit> {
+    fn done_outcome(&self) -> StepOutcome {
+        if G && self.machine.ids.has_doomed() {
+            StepOutcome::Destructors
+        } else {
+            StepOutcome::Done
+        }
+    }
+
+    #[inline(always)]
+    fn outcome(&self, step: Step) -> StepOutcome {
+        match step {
+            Step::Done(_) => self.done_outcome(),
+            _ => StepOutcome::Fallback,
+        }
+    }
+
+    /// The instruction position stored on the frame on top of the stack.
+    #[inline]
+    fn top_ip(&self) -> u32 {
+        self.machine.stack.current().map_or(0, |f| f.ip() as u32)
+    }
+
+    /// Continues the frame on top of the stack at `ip` through
+    /// `Machine::run` (an unusual continuation compiled code does not
+    /// follow itself).
+    #[cold]
+    #[inline(never)]
+    fn resume_at(&mut self, ip: u32) -> CompiledExit {
+        self.machine.publish(ip as usize);
+        CompiledExit::Call
+    }
+
+    /// The exit that continues this frame at `ip` (an instruction position
+    /// generated code did not expect a step to answer): `Machine::run`
+    /// enters the body again there.
+    #[cold]
+    #[inline(never)]
+    pub fn resume_exit(&mut self, ip: u32) -> CompiledExit {
+        self.resume_at(ip)
+    }
+
+    /// Where compiled code continues after the VM step at `ip` answered
+    /// `step`: the next instruction (`Ok`), or an exit.
+    #[inline(always)]
+    fn finish_at(&mut self, ip: u32, step: Step) -> Result<u32, CompiledExit> {
         match step {
             Step::Done(next_ip) => {
-                if self.guarded && self.machine.ids.has_doomed() {
+                if G && self.machine.ids.has_doomed() {
                     Err(CompiledExit::Destructors { ip: next_ip as u32 })
                 } else {
                     Ok(next_ip as u32)
                 }
             }
-            Step::Switched(next) => {
-                if self.machine.stack.depth() == prev_depth {
-                    self.frame = next.frame;
-                    if self.guarded && self.machine.ids.has_doomed() {
-                        Err(CompiledExit::Destructors { ip: next.ip as u32 })
-                    } else {
-                        Ok(next.ip as u32)
-                    }
-                } else if self.guarded && self.machine.ids.has_doomed() {
-                    let cur_ip = self.machine.stack.current().map_or(0, |f| f.ip() as u32);
-                    Err(CompiledExit::Destructors { ip: cur_ip })
-                } else {
-                    Err(CompiledExit::Call)
-                }
-            }
-            Step::Yield => {
-                let cur_ip = self.machine.stack.current().map_or(0, |f| f.ip() as u32);
-                Err(CompiledExit::Yield { ip: cur_ip })
-            }
+            Step::Switched(next) => self.switched(next),
+            Step::Yield => Err(CompiledExit::Yield { ip: self.top_ip() }),
             Step::Slow => Err(CompiledExit::Interpret { ip }),
         }
     }
 
+    /// [`Self::finish_at`] for an instruction that continues at `ip + 1`.
     #[inline(always)]
-    fn finish_call_step(&self, ip: u32, step: Step) -> Option<CompiledExit> {
-        match step {
-            Step::Done(next_ip) => {
-                if self.guarded && self.machine.ids.has_doomed() {
-                    Some(CompiledExit::Destructors { ip: next_ip as u32 })
-                } else {
-                    None
-                }
-            }
-            Step::Switched(_) => {
-                if self.guarded && self.machine.ids.has_doomed() {
-                    let cur_ip = self.machine.stack.current().map_or(0, |f| f.ip() as u32);
-                    Some(CompiledExit::Destructors { ip: cur_ip })
-                } else {
-                    Some(CompiledExit::Call)
-                }
-            }
-            Step::Yield => {
-                let cur_ip = self.machine.stack.current().map_or(0, |f| f.ip() as u32);
-                Some(CompiledExit::Yield { ip: cur_ip })
-            }
-            Step::Slow => Some(CompiledExit::Interpret { ip }),
+    fn finish_plain(&mut self, ip: u32, step: Step) -> Result<(), CompiledExit> {
+        let next = self.finish_at(ip, step)?;
+        if next == ip + 1 {
+            Ok(())
+        } else {
+            Err(self.resume_at(next))
         }
+    }
+
+    /// A step entered a frame (`Step::Switched`): the same frame with new
+    /// side state, or a callee pushed on top of this one, which runs here
+    /// when it has a compiled body.
+    #[inline(always)]
+    fn switched(&mut self, next: Position) -> Result<u32, CompiledExit> {
+        let depth = self.machine.stack.depth();
+        if depth == self.stack_depth && next.frame.base() == self.base {
+            self.frame = next.frame;
+            if G && self.machine.ids.has_doomed() {
+                return Err(CompiledExit::Destructors { ip: next.ip as u32 });
+            }
+            return Ok(next.ip as u32);
+        }
+        if depth == self.stack_depth + 1
+            && let Some(body) = self.nested_body(next)
+        {
+            return self.call_nested(body, next);
+        }
+        Err(self.leave_for(next))
+    }
+
+    /// The body to run in place for the callee at `next`: one that has a
+    /// compiled body, while the Rust stack has room and Tier 2 would not run
+    /// the callee instead.
+    #[inline(always)]
+    fn nested_body(&self, next: Position) -> Option<CompiledBodyPair> {
+        if self.depth >= MAX_AOT_DEPTH {
+            return None;
+        }
+        let body = self.machine.code.compiled_body(next.frame.function)?;
+        if !G && body.yields_to_fast_tier(self.machine.code.facts(next.frame.function)) {
+            return None;
+        }
+        Some(body)
+    }
+
+    /// Whether the lowered callee at `next` may run in place: the Rust stack
+    /// has room, and outside the guarded loop Tier 2 would not run it instead.
+    #[inline(always)]
+    fn runs_in_place(&self, next: Position) -> bool {
+        self.depth < MAX_AOT_DEPTH
+            && (G || !prefers_fast_tier(self.machine.code.facts(next.frame.function)))
+    }
+
+    /// Hands the frame on top of the stack, at `next`, to `Machine::run`.
+    #[cold]
+    #[inline(never)]
+    fn leave_for(&mut self, next: Position) -> CompiledExit {
+        self.machine.publish(next.ip);
+        if G && self.machine.ids.has_doomed() {
+            CompiledExit::Destructors { ip: next.ip as u32 }
+        } else {
+            CompiledExit::Call
+        }
+    }
+
+    /// [`Self::call_nested`] for a callee whose body is known statically.
+    #[inline(always)]
+    fn call_known(&mut self, callee: CompiledBody<G>, next: Position) -> Result<u32, CompiledExit> {
+        if G && self.machine.ids.has_doomed() {
+            return Err(self.leave_for(next));
+        }
+        let exit = {
+            let mut ctx = NativeAotCtx::<'_, '_, G>::new(self.machine, next.frame, self.depth + 1);
+            callee(&mut ctx, next.frame.base(), next.ip as u32)
+        };
+        match exit {
+            CompiledExit::Return(source) => self.return_nested(source),
+            exit => Err(exit),
+        }
+    }
+
+    /// Runs the callee pushed on top of this frame on the Rust stack, and
+    /// on its plain return continues here at the position it returns to.
+    /// Any other exit leaves the callee on top, its position published,
+    /// and goes up to `Machine::run`, which resumes this frame once the
+    /// callee has returned.
+    #[inline(never)]
+    fn call_nested(&mut self, body: CompiledBodyPair, next: Position) -> Result<u32, CompiledExit> {
+        if G && self.machine.ids.has_doomed() {
+            return Err(self.leave_for(next));
+        }
+        match body.run::<G>(self.machine, next.frame, self.depth + 1, next.ip as u32) {
+            CompiledExit::Return(source) => self.return_nested(source),
+            exit => Err(exit),
+        }
+    }
+
+    /// The callee on top returned `source`: the plain return pops it and
+    /// writes the value into this frame, which continues where the call
+    /// published.
+    #[inline(never)]
+    fn return_nested(&mut self, source: Option<Reg>) -> Result<u32, CompiledExit> {
+        let Some(&callee) = self.machine.stack.current() else {
+            return Err(CompiledExit::Return(source));
+        };
+        match self.machine.leave_plain::<G>(callee, source) {
+            Step::Switched(back)
+                if self.machine.stack.depth() == self.stack_depth
+                    && back.frame.base() == self.base =>
+            {
+                self.frame = back.frame;
+                if G && self.machine.ids.has_doomed() {
+                    return Err(CompiledExit::Destructors { ip: back.ip as u32 });
+                }
+                Ok(back.ip as u32)
+            }
+            // Nothing changed: `Machine::run` returns from the callee.
+            Step::Slow => Err(CompiledExit::Return(source)),
+            other => Err(self.after_unusual_return(other)),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn after_unusual_return(&mut self, step: Step) -> CompiledExit {
+        match step {
+            Step::Switched(back) => self.leave_for(back),
+            Step::Done(next_ip) => self.leave_for(Position {
+                frame: self.frame,
+                ip: next_ip,
+            }),
+            Step::Yield => CompiledExit::Yield { ip: self.top_ip() },
+            Step::Slow => CompiledExit::Call,
+        }
+    }
+}
+
+/// Whether `facts`' function is one Tier 2 (`FastVm`) runs: it has a loop
+/// (or recursion) Tier 2 compiles, and Tier 2 has not given up on it. Outside
+/// the guarded loop such a function runs as the interpreter runs it, with
+/// Tier 2 entered where the interpreter enters it, not as compiled code.
+#[inline(always)]
+pub(crate) fn prefers_fast_tier(facts: &FunctionFacts) -> bool {
+    facts.fast_candidate != FastCandidate::None && !facts.fast_disabled.get()
+}
+
+/// `l <op> r` for the integer operators whose result is an integer, or
+/// `None` on overflow (PHP turns it into a float) or another operator.
+#[inline(always)]
+fn int_arithmetic(op: BinaryOp, l: i64, r: i64) -> Option<i64> {
+    match op {
+        BinaryOp::Add => l.checked_add(r),
+        BinaryOp::Subtract => l.checked_sub(r),
+        BinaryOp::Multiply => l.checked_mul(r),
+        BinaryOp::Modulo if r == -1 => Some(0),
+        BinaryOp::Modulo if r != 0 => Some(l % r),
+        BinaryOp::BitwiseAnd => Some(l & r),
+        BinaryOp::BitwiseOr => Some(l | r),
+        BinaryOp::BitwiseXor => Some(l ^ r),
+        _ => None,
+    }
+}
+
+/// `l <op> r` for the comparisons of two integers.
+#[inline(always)]
+fn int_comparison(op: BinaryOp, l: i64, r: i64) -> Option<bool> {
+    match op {
+        BinaryOp::Less => Some(l < r),
+        BinaryOp::LessEqual => Some(l <= r),
+        BinaryOp::Greater => Some(l > r),
+        BinaryOp::GreaterEqual => Some(l >= r),
+        BinaryOp::Equal | BinaryOp::Identical => Some(l == r),
+        BinaryOp::NotEqual | BinaryOp::NotIdentical => Some(l != r),
+        _ => None,
     }
 }

@@ -10,10 +10,12 @@ use crate::lower::LoweredUnit;
 /// Release-profile LTO setting for the generated Cargo project.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NativeLto {
-    /// Thin LTO: enables cross-crate inlining of `NativeAotCtx` with fast link times.
-    #[default]
+    /// Thin LTO: cross-crate inlining of `NativeAotCtx` with faster link times.
     Thin,
-    /// Full whole-program LTO for maximum runtime speed.
+    /// Full whole-program LTO with one codegen unit, as Phera's own release
+    /// build: the generated bodies, `NativeAotCtx` and the VM optimize as
+    /// one program. The default, since speed is what a native build is for.
+    #[default]
     Fat,
     /// Disable LTO for fastest development builds.
     Off,
@@ -45,7 +47,7 @@ impl CrateEmitConfig {
         Self {
             package_name: "phera-app".to_owned(),
             phera_workspace_root,
-            lto: NativeLto::Thin,
+            lto: NativeLto::default(),
         }
     }
 }
@@ -74,7 +76,7 @@ pub fn render_generated_mod(runtime_abi_hash: [u8; 16], units: &[LoweredUnit]) -
     if total_functions > 0 {
         let _ = writeln!(
             out,
-            "use phera_vm::native_aot::{{CompiledBody, NativeAotRegistry}};\n"
+            "use phera_vm::native_aot::{{CompiledBodyPair, NativeAotRegistry}};\n"
         );
     } else {
         let _ = writeln!(out, "use phera_vm::native_aot::NativeAotRegistry;\n");
@@ -87,14 +89,18 @@ pub fn render_generated_mod(runtime_abi_hash: [u8; 16], units: &[LoweredUnit]) -
     );
 
     if total_functions > 0 {
-        let _ = writeln!(out, "const ENTRIES: &[([u8; 16], u32, CompiledBody)] = &[");
+        let _ = writeln!(
+            out,
+            "const ENTRIES: &[([u8; 16], u32, CompiledBodyPair)] = &["
+        );
         for unit in units {
             let hash_lit = fmt_byte_array(unit.source_hash);
             for func in &unit.functions {
+                let path = format!("{}::{}", unit.module_name, func.rust_name);
                 let _ = writeln!(
                     out,
-                    "    ({hash_lit}, {}, {}::{}),",
-                    func.ordinal, unit.module_name, func.rust_name
+                    "    ({hash_lit}, {}, CompiledBodyPair::lowered({path}::<false>, {path}::<true>)),",
+                    func.ordinal
                 );
             }
         }
@@ -166,6 +172,9 @@ pub fn render_cargo_toml(config: &CrateEmitConfig) -> String {
     let _ = writeln!(out, "[profile.release]");
     let _ = writeln!(out, "opt-level = 3");
     let _ = writeln!(out, "lto = {}", config.lto.as_toml_value());
+    if config.lto == NativeLto::Fat {
+        let _ = writeln!(out, "codegen-units = 1");
+    }
     out
 }
 

@@ -1,86 +1,65 @@
 //! Lowers eligible [`phera_bytecode::Function`] bodies into deterministic,
 //! compact, `#![forbid(unsafe_code)]`, Clippy-clean safe Rust source code.
+//!
+//! # Shape of a generated function
+//!
+//! ```text
+//! pub fn phera_aot_u0_f3<const G: bool>(ctx, _base, resume) -> CompiledExit {
+//!     'b9: { 'b4: { 'b0: {
+//!         match resume { 0 => break 'b0, 4 => break 'b4, 9 => break 'b9, _ => .. }
+//!     }
+//!     // block 0, falls through into block 4
+//!     }
+//!     // block 4; a forward jump to block 9 is `break 'b9`
+//!     }
+//!     // block 9
+//! }
+//! ```
+//!
+//! Every block start is a place compiled code can be entered or resumed at.
+//! The labeled blocks nest so that one `match` on `resume` reaches any of
+//! them, a block falls through into the next one with no dispatch at all,
+//! and a forward jump is a `break` to the label right before its target.
+//! Only a backward jump (a loop) goes round an outer `'dispatch: loop` through the
+//! `match` again; that is the one place `state` changes.
+//!
+//! `G` is the guard of `Machine::run`: the body is instantiated once for the
+//! loop without destructors (`G == false`, every destructor check folds away)
+//! and once for the guarded loop.
 
 use std::fmt::Write as _;
 
 use phera_bytecode::{
-    BinaryOp, BuiltinUnary, CallResult, CastKind, ClassBinding, CompiledUnit, FetchMode, Function,
-    IncDec, Instruction, UnaryOp,
+    BinaryOp, BuiltinUnary, CallResult, CastKind, ClassBinding, CompiledUnit, FetchMode,
+    FinallyEntry, Function, IncDec, Instruction, UnaryOp,
 };
 
 use crate::cfg::partition_blocks;
 
-/// Bitset of `phera_bytecode` symbols referenced while lowering a unit so the
-/// generated module imports only what it actually uses (zero unused-import
-/// warnings).
-#[derive(Default, Clone, Copy)]
-struct UnitImports(u32);
-
-impl UnitImports {
-    const REG: u32 = 1 << 0;
-    const CONST_ID: u32 = 1 << 1;
-    const BINARY_OP: u32 = 1 << 2;
-    const UNARY_OP: u32 = 1 << 3;
-    const CAST_KIND: u32 = 1 << 4;
-    const INC_DEC: u32 = 1 << 5;
-    const FETCH_MODE: u32 = 1 << 6;
-    const PATH_ID: u32 = 1 << 7;
-    const FUNCTION_ID: u32 = 1 << 8;
-    const METHOD_SITE_ID: u32 = 1 << 9;
-    const BUILTIN_UNARY: u32 = 1 << 10;
-    const TYPE_MASK: u32 = 1 << 11;
-    const INSTRUCTION: u32 = 1 << 12;
-    const SYMBOL_ID: u32 = 1 << 13;
-    const NAME_ID: u32 = 1 << 14;
-    const TYPE_ID: u32 = 1 << 15;
-    const TARGET: u32 = 1 << 16;
-    const ITER_ID: u32 = 1 << 17;
-    const CALL_RESULT: u32 = 1 << 18;
-    const CLASS_BINDING: u32 = 1 << 19;
-
-    fn add(&mut self, bit: u32) {
-        self.0 |= bit;
-    }
-
-    fn format_use_line(self) -> Option<String> {
-        let items: &[(u32, &str)] = &[
-            (Self::BINARY_OP, "BinaryOp"),
-            (Self::BUILTIN_UNARY, "BuiltinUnary"),
-            (Self::CALL_RESULT, "CallResult"),
-            (Self::CAST_KIND, "CastKind"),
-            (Self::CLASS_BINDING, "ClassBinding"),
-            (Self::CONST_ID, "ConstId"),
-            (Self::FETCH_MODE, "FetchMode"),
-            (Self::FUNCTION_ID, "FunctionId"),
-            (Self::INC_DEC, "IncDec"),
-            (Self::INSTRUCTION, "Instruction"),
-            (Self::ITER_ID, "IterId"),
-            (Self::METHOD_SITE_ID, "MethodSiteId"),
-            (Self::NAME_ID, "NameId"),
-            (Self::PATH_ID, "PathId"),
-            (Self::REG, "Reg"),
-            (Self::SYMBOL_ID, "SymbolId"),
-            (Self::TARGET, "Target"),
-            (Self::TYPE_ID, "TypeId"),
-            (Self::TYPE_MASK, "TypeMask"),
-            (Self::UNARY_OP, "UnaryOp"),
-        ];
-        let mut names = Vec::new();
-        for &(bit, name) in items {
-            if (self.0 & bit) != 0 {
-                names.push(name);
-            }
-        }
-        if names.is_empty() {
-            return None;
-        }
-        if names.len() == 1 {
-            Some(format!("use phera_bytecode::{};", names[0]))
-        } else {
-            Some(format!("use phera_bytecode::{{{}}};", names.join(", ")))
-        }
-    }
-}
+/// The `phera_bytecode` names a generated module may use, with the text that
+/// shows a use: the module imports exactly the names its code mentions.
+const BYTECODE_NAMES: &[(&str, &str)] = &[
+    ("BinaryOp", "BinaryOp::"),
+    ("BuiltinUnary", "BuiltinUnary::"),
+    ("CallResult", "CallResult::"),
+    ("CastKind", "CastKind::"),
+    ("ClassBinding", "ClassBinding::"),
+    ("ConstId", "ConstId("),
+    ("FetchMode", "FetchMode::"),
+    ("FinallyEntry", "FinallyEntry::"),
+    ("FunctionId", "FunctionId("),
+    ("IncDec", "IncDec::"),
+    ("IterId", "IterId("),
+    ("MethodSiteId", "MethodSiteId("),
+    ("NameId", "NameId("),
+    ("PathId", "PathId("),
+    ("Reg", "Reg("),
+    ("SymbolId", "SymbolId("),
+    ("Target", "Target("),
+    ("TypeId", "TypeId("),
+    ("TypeMask", "TypeMask("),
+    ("UnaryOp", "UnaryOp::"),
+];
 
 /// Statistics collected while lowering one unit.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +88,12 @@ pub struct LoweredUnit {
     pub stats: LoweredUnitStats,
 }
 
+/// The Rust name of the generated body of the function at `ordinal` (`0` =
+/// `{main}`, `1..=N` = `unit.functions[ordinal - 1]`) of unit `unit_index`.
+fn rust_name(unit_index: usize, ordinal: u32) -> String {
+    format!("phera_aot_u{unit_index}_f{ordinal}")
+}
+
 /// Lowers the selected `(ordinal, &Function)` entries of `unit` into one Rust
 /// module (`u{unit_index}.rs`).
 pub fn lower_unit(
@@ -118,14 +103,17 @@ pub fn lower_unit(
     selected: &[(u32, &Function)],
 ) -> LoweredUnit {
     let module_name = format!("u{unit_index}");
-    let mut imports = UnitImports::default();
     let mut bodies = String::new();
     let mut functions = Vec::with_capacity(selected.len());
     let mut stats = LoweredUnitStats::default();
 
+    // Ordinals with a generated body: a direct call to one of them calls its
+    // Rust function itself, which the optimizer may inline.
+    let compiled: Vec<u32> = selected.iter().map(|&(ordinal, _)| ordinal).collect();
+
     for &(ordinal, func) in selected {
-        let rust_name = format!("phera_aot_u{unit_index}_f{ordinal}");
-        let fn_stats = lower_function(&mut bodies, &mut imports, &rust_name, func);
+        let rust_name = rust_name(unit_index, ordinal);
+        let fn_stats = lower_function(&mut bodies, unit_index, &compiled, &rust_name, func);
         stats.lowered_instructions += fn_stats.lowered_instructions;
         stats.fallback_instructions += fn_stats.fallback_instructions;
         functions.push(LoweredFunction {
@@ -139,11 +127,22 @@ pub fn lower_unit(
     let _ = writeln!(
         rust_source,
         "//! Generated native AOT unit `{}`.",
-        unit.file
+        sanitize_comment(&unit.file)
     );
     let _ = writeln!(rust_source, "//! Do not edit by hand.\n");
-    if let Some(use_bc) = imports.format_use_line() {
-        let _ = writeln!(rust_source, "{use_bc}");
+    let used: Vec<&str> = BYTECODE_NAMES
+        .iter()
+        .filter(|(_, marker)| bodies.contains(marker))
+        .map(|&(name, _)| name)
+        .collect();
+    match used.as_slice() {
+        [] => {}
+        [one] => {
+            let _ = writeln!(rust_source, "use phera_bytecode::{one};");
+        }
+        many => {
+            let _ = writeln!(rust_source, "use phera_bytecode::{{{}}};", many.join(", "));
+        }
     }
     let _ = writeln!(
         rust_source,
@@ -164,1474 +163,829 @@ pub fn lower_unit(
 
 fn lower_function(
     out: &mut String,
-    imports: &mut UnitImports,
+    unit_index: usize,
+    compiled: &[u32],
     rust_name: &str,
     function: &Function,
 ) -> LoweredUnitStats {
     let blocks = partition_blocks(function);
-    let mut stats = LoweredUnitStats::default();
-    let mut arms = String::new();
-    let mut uses_loop = false;
+    let insts = &function.instructions;
 
-    // First pass: check if the function will ever assign `state` (multiple
-    // blocks with fallthrough, any jump/branch, or any variable-next op).
-    // We emit into `arms` assuming a loop when `blocks.len() > 1`, or detect
-    // straight-line single-block leaf functions cleanly.
-    let single_block_leaf =
-        blocks.len() == 1 && !block_needs_loop(function, blocks[0].start, blocks[0].end);
-    if !single_block_leaf {
-        uses_loop = true;
+    // Which instructions start a block, one bit each.
+    let mut starts = vec![0u64; insts.len().div_ceil(64) + 1];
+    for block in &blocks {
+        let ip = block.start as usize;
+        starts[ip / 64] |= 1 << (ip % 64);
     }
 
-    let insts = &function.instructions;
-    for block in &blocks {
-        let indent = if uses_loop {
-            "            "
-        } else {
-            "        "
-        };
-        let arm_indent = if uses_loop { "        " } else { "    " };
-        let _ = writeln!(arms, "{arm_indent}{} => {{", block.start);
+    let mut emitter = Emitter {
+        out: String::new(),
+        function,
+        unit_index,
+        compiled,
+        starts,
+        block_start: 0,
+        uses_loop: false,
+        stats: LoweredUnitStats::default(),
+    };
 
+    for block in &blocks {
+        emitter.block_start = block.start;
+        let _ = writeln!(emitter.out, "    }}");
         let mut terminated = false;
         for ip in block.start..block.end {
-            let inst = insts[ip as usize];
-            let next_ip = ip + 1;
-            let outcome = emit_instruction(
-                &mut arms, imports, indent, ip, next_ip, inst, uses_loop, &mut stats,
-            );
-            if outcome == EmitKind::Terminator {
+            if emitter.instruction(ip, insts[ip as usize]) == Flow::Leaves {
                 terminated = true;
                 break;
             }
         }
-
-        if !terminated {
-            if (block.end as usize) < insts.len() {
-                // Fall through to the next basic block.
-                debug_assert!(uses_loop);
-                let _ = writeln!(arms, "{indent}state = {};", block.end);
-            } else if uses_loop {
-                let _ = writeln!(
-                    arms,
-                    "{indent}return CompiledExit::Interpret {{ ip: {} }};",
-                    block.end
-                );
-            } else {
-                let _ = writeln!(
-                    arms,
-                    "{indent}CompiledExit::Interpret {{ ip: {} }}",
-                    block.end
-                );
-            }
+        // A block that ends without leaving falls through into the next one;
+        // the last block falls off the end of the code.
+        if !terminated && block.end as usize >= insts.len() {
+            let _ = writeln!(
+                emitter.out,
+                "    return CompiledExit::Interpret {{ ip: {} }};",
+                block.end
+            );
         }
-
-        let _ = writeln!(arms, "{arm_indent}}}");
     }
 
+    let state = if emitter.uses_loop { "state" } else { "resume" };
     let _ = writeln!(out, "// PHP: {}", sanitize_comment(&function.name));
     let _ = writeln!(
         out,
-        "pub fn {rust_name}(ctx: &mut NativeAotCtx<'_, '_>, _base: usize, resume: u32) -> CompiledExit {{"
+        "pub fn {rust_name}<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {{"
     );
-    if uses_loop && arms.contains("state = ") {
+    if emitter.uses_loop {
         let _ = writeln!(out, "    let mut state = resume;");
-        let _ = writeln!(out, "    loop {{");
-        let _ = writeln!(out, "        match state {{");
-        out.push_str(&arms);
-        let _ = writeln!(
-            out,
-            "            _ => return CompiledExit::Interpret {{ ip: state }},"
-        );
-        let _ = writeln!(out, "        }}");
-        let _ = writeln!(out, "    }}");
-    } else {
-        let _ = writeln!(out, "    match resume {{");
-        out.push_str(&arms);
-        let _ = writeln!(
-            out,
-            "        _ => CompiledExit::Interpret {{ ip: resume }},"
-        );
+        let _ = writeln!(out, "    'dispatch: loop {{");
+    }
+    for block in blocks.iter().rev() {
+        let _ = write!(out, "    'b{}: {{", block.start);
+    }
+    out.push('\n');
+    let _ = writeln!(out, "    match {state} {{");
+    for block in &blocks {
+        let _ = writeln!(out, "        {} => break 'b{},", block.start, block.start);
+    }
+    let _ = writeln!(
+        out,
+        "        _ => return CompiledExit::Interpret {{ ip: {state} }},"
+    );
+    let _ = writeln!(out, "    }}");
+    out.push_str(&emitter.out);
+    if emitter.uses_loop {
         let _ = writeln!(out, "    }}");
     }
     let _ = writeln!(out, "}}\n");
 
-    stats
+    emitter.stats
 }
 
-fn block_needs_loop(function: &Function, start: u32, end: u32) -> bool {
-    for ip in start..end {
-        match function.instructions[ip as usize] {
-            Instruction::Jump { .. }
-            | Instruction::JumpIf { .. }
-            | Instruction::JumpIfNot { .. }
-            | Instruction::JumpIfNull { .. }
-            | Instruction::JumpIfNotNull { .. }
-            | Instruction::BinaryBranch { .. }
-            | Instruction::BinaryBranchIf { .. }
-            | Instruction::BinaryIntBranch { .. }
-            | Instruction::BinaryIntBranchIf { .. }
-            | Instruction::IncLocalJump { .. }
-            | Instruction::CallMethod { .. }
-            | Instruction::New { .. }
-            | Instruction::InitMethodCall { .. }
-            | Instruction::InitCall { .. }
-            | Instruction::InitStaticCall { .. }
-            | Instruction::InitDynamicCall { .. }
-            | Instruction::StaticCall { .. }
-            | Instruction::ReceiveDefault { .. }
-            | Instruction::GuardBuiltin { .. }
-            | Instruction::InstanceOfBranch { .. }
-            | Instruction::InstanceOfBranchIf { .. }
-            | Instruction::IterNext { .. }
-            | Instruction::IterNextKeyed { .. } => return true,
-            _ => {}
+/// Whether control goes on after an instruction's code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    /// The next instruction's code runs next (possibly in the next block).
+    Continues,
+    /// The code always jumps or leaves; the block ends here.
+    Leaves,
+}
+
+/// Writes the code of one function's instructions.
+struct Emitter<'a> {
+    out: String,
+    function: &'a Function,
+    unit_index: usize,
+    /// Ordinals of the unit with a generated body, ascending.
+    compiled: &'a [u32],
+    /// Bitset of the instructions that start a block.
+    starts: Vec<u64>,
+    /// The start of the block being written.
+    block_start: u32,
+    /// Whether a backward jump needs the outer `loop`.
+    uses_loop: bool,
+    stats: LoweredUnitStats,
+}
+
+impl Emitter<'_> {
+    fn is_block_start(&self, ip: u32) -> bool {
+        let ip = ip as usize;
+        self.starts
+            .get(ip / 64)
+            .is_some_and(|word| word & (1 << (ip % 64)) != 0)
+    }
+
+    /// The statement that continues at `target` from the instruction at `ip`:
+    /// a `break` forward, a round of the loop backward (counted as work, so a
+    /// long loop still hands over to other tasks).
+    fn goto(&mut self, ip: u32, target: u32) -> String {
+        if !self.is_block_start(target) {
+            return format!("return CompiledExit::Interpret {{ ip: {target} }};");
+        }
+        if target > self.block_start {
+            return format!("break 'b{target};");
+        }
+        self.uses_loop = true;
+        if target <= ip {
+            format!(
+                "if let Some(exit) = ctx.check_yield({target}) {{ return exit; }} state = {target}; continue 'dispatch;"
+            )
+        } else {
+            format!("state = {target}; continue 'dispatch;")
         }
     }
-    false
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EmitKind {
-    Continue,
-    Terminator,
-}
+    fn line(&mut self, text: &str) {
+        self.out.push_str("    ");
+        self.out.push_str(text);
+        self.out.push('\n');
+    }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn emit_instruction(
-    out: &mut String,
-    imports: &mut UnitImports,
-    indent: &str,
-    ip: u32,
-    next_ip: u32,
-    inst: Instruction,
-    uses_loop: bool,
-    stats: &mut LoweredUnitStats,
-) -> EmitKind {
-    match inst {
-        Instruction::Nop => {
-            stats.lowered_instructions += 1;
-            EmitKind::Continue
-        }
+    /// `expr` answers a [`StepOutcome`](phera_vm::native_aot::StepOutcome).
+    fn outcome(&mut self, ip: u32, expr: &str) -> Flow {
+        self.line(&format!(
+            "if let Some(exit) = {expr}.into_exit({ip}) {{ return exit; }}"
+        ));
+        Flow::Continues
+    }
 
-        // ---- Loads & register movement -------------------------------------
-        Instruction::LoadInt { dst, value } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if ctx.load_int(Reg({}), {}i64) {{ return CompiledExit::Destructors {{ ip: {next_ip} }}; }}",
-                dst.0,
-                i64::from(value),
-            );
-            EmitKind::Continue
-        }
-        Instruction::LoadBool { dst, value } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if ctx.load_bool(Reg({}), {value}) {{ return CompiledExit::Destructors {{ ip: {next_ip} }}; }}",
-                dst.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::LoadNull { dst } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if ctx.load_null(Reg({})) {{ return CompiledExit::Destructors {{ ip: {next_ip} }}; }}",
-                dst.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::LoadConst { dst, constant } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::CONST_ID);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.load_const(Reg({}), ConstId({})).into_exit({ip}) {{ return exit; }}",
-                dst.0, constant.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::AssignConst { local, constant } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::CONST_ID);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.assign_const(Reg({}), ConstId({})).into_exit({ip}) {{ return exit; }}",
-                local.0, constant.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::Move { dst, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.move_reg(Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                dst.0, src.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::Assign { local, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.assign_reg(Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                local.0, src.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::AssignTake { local, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.assign_take(Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                local.0, src.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::Clear { reg } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if ctx.clear_reg(Reg({})) {{ return CompiledExit::Destructors {{ ip: {next_ip} }}; }}",
-                reg.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::UnsetLocal { local } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.unset_local(Reg({})).into_exit({ip}) {{ return exit; }}",
-                local.0,
-            );
-            EmitKind::Continue
-        }
+    /// `expr` answers whether a destructor became due.
+    fn destructors(&mut self, ip: u32, expr: &str) -> Flow {
+        self.line(&format!(
+            "if {expr} {{ return CompiledExit::Destructors {{ ip: {} }}; }}",
+            ip + 1
+        ));
+        Flow::Continues
+    }
 
-        // ---- Scalar & value operators --------------------------------------
-        Instruction::Binary { op, dst, lhs, rhs } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::BINARY_OP);
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.binary_op({}, Reg({}), Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                fmt_binary_op(op),
-                dst.0,
-                lhs.0,
-                rhs.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::BinaryInt { op, dst, lhs, rhs } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::BINARY_OP);
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.binary_int({}, Reg({}), Reg({}), {rhs}i32).into_exit({ip}) {{ return exit; }}",
-                fmt_binary_op(op),
-                dst.0,
-                lhs.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::AssignOp { op, local, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::BINARY_OP);
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.assign_op({}, Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                fmt_binary_op(op),
-                local.0,
-                src.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::AssignOpTake { op, local, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::BINARY_OP);
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.assign_op_take({}, Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                fmt_binary_op(op),
-                local.0,
-                src.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::Unary { op, dst, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::UNARY_OP);
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.unary_op({}, Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                fmt_unary_op(op),
-                dst.0,
-                src.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::Cast { to, dst, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::CAST_KIND);
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.cast({}, Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                fmt_cast_kind(to),
-                dst.0,
-                src.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::IncDecLocal { mode, dst, local } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INC_DEC);
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.inc_dec_local({}, Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                fmt_inc_dec(mode),
-                dst.0,
-                local.0,
-            );
-            EmitKind::Continue
-        }
+    /// `expr` answers `Result<(), CompiledExit>`, continuing at `ip + 1`.
+    fn plain(&mut self, expr: &str) -> Flow {
+        self.line(&format!("if let Err(exit) = {expr} {{ return exit; }}"));
+        Flow::Continues
+    }
 
-        // ---- Control flow & fused branches ---------------------------------
-        Instruction::Jump { target } => {
-            stats.lowered_instructions += 1;
-            emit_jump_tail(out, indent, ip, target.0);
-            EmitKind::Terminator
+    /// `expr` answers `Option<CompiledExit>`, continuing at `ip + 1` on `None`.
+    fn optional_exit(&mut self, expr: &str) -> Flow {
+        self.line(&format!("if let Some(exit) = {expr} {{ return exit; }}"));
+        Flow::Continues
+    }
+
+    /// `expr` answers `Result<u32, CompiledExit>`: where to go on, one of
+    /// `ip + 1` (fall through) and the `targets` the instruction can jump to.
+    /// Any other position (never expected) is left to `Machine::run`.
+    fn branching(&mut self, ip: u32, expr: &str, targets: &[u32]) -> Flow {
+        let next = ip + 1;
+        self.line(&format!("match {expr} {{"));
+        self.line(&format!("    Ok({next}) => {{}}"));
+        let mut seen = vec![next];
+        for &target in targets {
+            if seen.contains(&target) {
+                continue;
+            }
+            seen.push(target);
+            let goto = self.goto(ip, target);
+            self.line(&format!("    Ok({target}) => {{ {goto} }}"));
         }
-        Instruction::IncLocalJump {
-            local,
-            delta,
-            target,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if !ctx.inc_local(Reg({}), {delta}i8) {{ return CompiledExit::Interpret {{ ip: {ip} }}; }}",
-                local.0,
-            );
-            emit_jump_tail(out, indent, ip, target.0);
-            EmitKind::Terminator
-        }
-        Instruction::JumpIf { condition, target } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            emit_cond_branch(
-                out,
-                indent,
+        self.line("    Ok(next) => return ctx.resume_exit(next),");
+        self.line("    Err(exit) => return exit,");
+        self.line("}");
+        Flow::Continues
+    }
+
+    /// A conditional jump: `expr` answers `Option<bool>`, `None` leaving the
+    /// instruction to the interpreter.
+    fn conditional(&mut self, ip: u32, expr: &str, jump_when: bool, target: u32) -> Flow {
+        let goto = self.goto(ip, target);
+        self.line(&format!("match {expr} {{"));
+        self.line(&format!("    Some({jump_when}) => {{ {goto} }}"));
+        self.line(&format!("    Some({}) => {{}}", !jump_when));
+        self.line(&format!(
+            "    None => return CompiledExit::Interpret {{ ip: {ip} }},"
+        ));
+        self.line("}");
+        Flow::Continues
+    }
+
+    fn jump(&mut self, ip: u32, target: u32) -> Flow {
+        let goto = self.goto(ip, target);
+        self.line(&goto);
+        Flow::Leaves
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn instruction(&mut self, ip: u32, inst: Instruction) -> Flow {
+        use Instruction as I;
+        let flow = match inst {
+            I::Nop => Flow::Continues,
+
+            // ---- Loads & register movement ---------------------------------
+            I::LoadInt { dst, value } => self.destructors(
                 ip,
-                &format!("ctx.is_truthy(Reg({}))", condition.0),
-                true,
-                target.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::JumpIfNot { condition, target } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            emit_cond_branch(
-                out,
-                indent,
+                &format!("ctx.load_int(Reg({}), {}i64)", dst.0, i64::from(value)),
+            ),
+            I::LoadBool { dst, value } => {
+                self.destructors(ip, &format!("ctx.load_bool(Reg({}), {value})", dst.0))
+            }
+            I::LoadNull { dst } => self.destructors(ip, &format!("ctx.load_null(Reg({}))", dst.0)),
+            I::LoadConst { dst, constant } => self.outcome(
                 ip,
-                &format!("ctx.is_truthy(Reg({}))", condition.0),
-                false,
-                target.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::JumpIfNull { value, target } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            emit_cond_branch(
-                out,
-                indent,
-                ip,
-                &format!("ctx.is_null(Reg({}))", value.0),
-                true,
-                target.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::JumpIfNotNull { value, target } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            emit_cond_branch(
-                out,
-                indent,
-                ip,
-                &format!("ctx.is_null(Reg({}))", value.0),
-                false,
-                target.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::BinaryBranch {
-            op,
-            lhs,
-            rhs,
-            target,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::BINARY_OP);
-            imports.add(UnitImports::REG);
-            emit_cond_branch(
-                out,
-                indent,
+                &format!("ctx.load_const(Reg({}), ConstId({}))", dst.0, constant.0),
+            ),
+            I::AssignConst { local, constant } => self.outcome(
                 ip,
                 &format!(
-                    "ctx.compare_branch({}, Reg({}), Reg({}))",
-                    fmt_binary_op(op),
-                    lhs.0,
-                    rhs.0,
+                    "ctx.assign_const(Reg({}), ConstId({}))",
+                    local.0, constant.0
                 ),
-                false,
-                target.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::BinaryBranchIf {
-            op,
-            lhs,
-            rhs,
-            target,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::BINARY_OP);
-            imports.add(UnitImports::REG);
-            emit_cond_branch(
-                out,
-                indent,
+            ),
+            I::Move { dst, src } => {
+                self.outcome(ip, &format!("ctx.move_reg(Reg({}), Reg({}))", dst.0, src.0))
+            }
+            I::Assign { local, src } => self.outcome(
                 ip,
-                &format!(
-                    "ctx.compare_branch({}, Reg({}), Reg({}))",
-                    fmt_binary_op(op),
-                    lhs.0,
-                    rhs.0,
-                ),
-                true,
-                target.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::BinaryIntBranch {
-            op,
-            lhs,
-            rhs,
-            target,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::BINARY_OP);
-            imports.add(UnitImports::REG);
-            emit_cond_branch(
-                out,
-                indent,
+                &format!("ctx.assign_reg(Reg({}), Reg({}))", local.0, src.0),
+            ),
+            I::AssignTake { local, src } => self.outcome(
                 ip,
-                &format!(
-                    "ctx.compare_int_branch({}, Reg({}), {rhs}i32)",
-                    fmt_binary_op(op),
-                    lhs.0,
-                ),
-                false,
-                target.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::BinaryIntBranchIf {
-            op,
-            lhs,
-            rhs,
-            target,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::BINARY_OP);
-            imports.add(UnitImports::REG);
-            emit_cond_branch(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "ctx.compare_int_branch({}, Reg({}), {rhs}i32)",
-                    fmt_binary_op(op),
-                    lhs.0,
-                ),
-                true,
-                target.0,
-            );
-            EmitKind::Continue
-        }
+                &format!("ctx.assign_take(Reg({}), Reg({}))", local.0, src.0),
+            ),
+            I::Clear { reg } => self.destructors(ip, &format!("ctx.clear_reg(Reg({}))", reg.0)),
+            I::UnsetLocal { local } => {
+                self.outcome(ip, &format!("ctx.unset_local(Reg({}))", local.0))
+            }
+            I::FetchThis { dst } => self.outcome(ip, &format!("ctx.fetch_this(Reg({}))", dst.0)),
+            I::ThisOrNull { dst } => self.outcome(ip, &format!("ctx.this_or_null(Reg({}))", dst.0)),
 
-        // ---- Returns -------------------------------------------------------
-        Instruction::Return { src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            if uses_loop {
-                let _ = writeln!(
-                    out,
-                    "{indent}return ctx.return_at({ip}, Some(Reg({})));",
+            // ---- Scalar & value operators ----------------------------------
+            I::Binary { op, dst, lhs, rhs } => self.outcome(
+                ip,
+                &format!(
+                    "ctx.binary_op({}, Reg({}), Reg({}), Reg({}))",
+                    fmt_binary_op(op),
+                    dst.0,
+                    lhs.0,
+                    rhs.0
+                ),
+            ),
+            I::BinaryInt { op, dst, lhs, rhs } => self.outcome(
+                ip,
+                &format!(
+                    "ctx.binary_int({}, Reg({}), Reg({}), {rhs}i32)",
+                    fmt_binary_op(op),
+                    dst.0,
+                    lhs.0
+                ),
+            ),
+            I::AssignOp { op, local, src } => self.outcome(
+                ip,
+                &format!(
+                    "ctx.assign_op({}, Reg({}), Reg({}))",
+                    fmt_binary_op(op),
+                    local.0,
                     src.0
-                );
-            } else {
-                let _ = writeln!(out, "{indent}ctx.return_at({ip}, Some(Reg({})))", src.0);
-            }
-            EmitKind::Terminator
-        }
-        Instruction::ReturnNull => {
-            stats.lowered_instructions += 1;
-            if uses_loop {
-                let _ = writeln!(out, "{indent}return ctx.return_at({ip}, None);");
-            } else {
-                let _ = writeln!(out, "{indent}ctx.return_at({ip}, None)");
-            }
-            EmitKind::Terminator
-        }
+                ),
+            ),
+            I::AssignOpTake { op, local, src } => self.outcome(
+                ip,
+                &format!(
+                    "ctx.assign_op_take({}, Reg({}), Reg({}))",
+                    fmt_binary_op(op),
+                    local.0,
+                    src.0
+                ),
+            ),
+            I::Unary { op, dst, src } => self.outcome(
+                ip,
+                &format!(
+                    "ctx.unary_op({}, Reg({}), Reg({}))",
+                    fmt_unary_op(op),
+                    dst.0,
+                    src.0
+                ),
+            ),
+            I::Cast { to, dst, src } => self.outcome(
+                ip,
+                &format!(
+                    "ctx.cast({}, Reg({}), Reg({}))",
+                    fmt_cast_kind(to),
+                    dst.0,
+                    src.0
+                ),
+            ),
+            I::IncDecLocal { mode, dst, local } => self.outcome(
+                ip,
+                &format!(
+                    "ctx.inc_dec_local({}, Reg({}), Reg({}))",
+                    fmt_inc_dec(mode),
+                    dst.0,
+                    local.0
+                ),
+            ),
 
-        // ---- Arrays & unary built-ins --------------------------------------
-        Instruction::NewArray { dst, capacity } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.new_array(Reg({}), {capacity}).into_exit({ip}) {{ return exit; }}",
-                dst.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::ArrayPush { array, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.array_push(Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                array.0, src.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::ArraySet { array, key, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.array_set(Reg({}), Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                array.0, key.0, src.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::AppendLocal { local, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.append_local(Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                local.0, src.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::ArrayKeyExists { dst, key, array } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.array_key_exists(Reg({}), Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                dst.0, key.0, array.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::BuiltinUnary { op, dst, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::BUILTIN_UNARY);
-            imports.add(UnitImports::REG);
-            if matches!(op, BuiltinUnary::TypeCheck(_)) {
-                imports.add(UnitImports::TYPE_MASK);
+            // ---- Control flow & fused branches -----------------------------
+            I::Jump { target } => self.jump(ip, target.0),
+            I::IncLocalJump {
+                local,
+                delta,
+                target,
+            } => {
+                self.line(&format!(
+                    "if !ctx.inc_local(Reg({}), {delta}i8) {{ return CompiledExit::Interpret {{ ip: {ip} }}; }}",
+                    local.0
+                ));
+                self.jump(ip, target.0)
             }
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.builtin_unary({}, Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                fmt_builtin_unary(op),
-                dst.0,
-                src.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::NamespacedBuiltin { op, dst, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::BUILTIN_UNARY);
-            imports.add(UnitImports::REG);
-            if matches!(op, BuiltinUnary::TypeCheck(_)) {
-                imports.add(UnitImports::TYPE_MASK);
+            I::JumpIf { condition, target } => self.conditional(
+                ip,
+                &format!("ctx.is_truthy(Reg({}))", condition.0),
+                true,
+                target.0,
+            ),
+            I::JumpIfNot { condition, target } => self.conditional(
+                ip,
+                &format!("ctx.is_truthy(Reg({}))", condition.0),
+                false,
+                target.0,
+            ),
+            I::JumpIfNull { value, target } => self.conditional(
+                ip,
+                &format!("ctx.is_null(Reg({}))", value.0),
+                true,
+                target.0,
+            ),
+            I::JumpIfNotNull { value, target } => self.conditional(
+                ip,
+                &format!("ctx.is_null(Reg({}))", value.0),
+                false,
+                target.0,
+            ),
+            I::BinaryBranch {
+                op,
+                lhs,
+                rhs,
+                target,
+            } => self.conditional(
+                ip,
+                &format!(
+                    "ctx.compare_branch({}, Reg({}), Reg({}))",
+                    fmt_binary_op(op),
+                    lhs.0,
+                    rhs.0
+                ),
+                false,
+                target.0,
+            ),
+            I::BinaryBranchIf {
+                op,
+                lhs,
+                rhs,
+                target,
+            } => self.conditional(
+                ip,
+                &format!(
+                    "ctx.compare_branch({}, Reg({}), Reg({}))",
+                    fmt_binary_op(op),
+                    lhs.0,
+                    rhs.0
+                ),
+                true,
+                target.0,
+            ),
+            I::BinaryIntBranch {
+                op,
+                lhs,
+                rhs,
+                target,
+            } => self.conditional(
+                ip,
+                &format!(
+                    "ctx.compare_int_branch({}, Reg({}), {rhs}i32)",
+                    fmt_binary_op(op),
+                    lhs.0
+                ),
+                false,
+                target.0,
+            ),
+            I::BinaryIntBranchIf {
+                op,
+                lhs,
+                rhs,
+                target,
+            } => self.conditional(
+                ip,
+                &format!(
+                    "ctx.compare_int_branch({}, Reg({}), {rhs}i32)",
+                    fmt_binary_op(op),
+                    lhs.0
+                ),
+                true,
+                target.0,
+            ),
+            I::InstanceOfBranch { src, class, target } => self.branching(
+                ip,
+                &format!(
+                    "ctx.instance_of_branch({ip}, Reg({}), SymbolId({}), Target({}), false)",
+                    src.0, class.0, target.0
+                ),
+                &[target.0],
+            ),
+            I::InstanceOfBranchIf { src, class, target } => self.branching(
+                ip,
+                &format!(
+                    "ctx.instance_of_branch({ip}, Reg({}), SymbolId({}), Target({}), true)",
+                    src.0, class.0, target.0
+                ),
+                &[target.0],
+            ),
+            I::ReceiveDefault { param, passed } => self.branching(
+                ip,
+                &format!(
+                    "ctx.receive_default({ip}, Reg({}), Target({}))",
+                    param.0, passed.0
+                ),
+                &[passed.0],
+            ),
+            I::GuardBuiltin { call, .. } => {
+                self.branching(ip, &format!("ctx.guard_builtin({ip})"), &[call.0])
             }
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.namespaced_builtin({}, Reg({}), Reg({})).into_exit({ip}) {{ return exit; }}",
-                fmt_builtin_unary(op),
-                dst.0,
-                src.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::FetchIndex {
-            dst,
-            base,
-            index,
-            path,
-            mode,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::PATH_ID);
-            imports.add(UnitImports::FETCH_MODE);
-            let _ = writeln!(
-                out,
-                "{indent}if let Err(exit) = ctx.fetch_index_at({ip}, Reg({}), Reg({}), Reg({}), PathId({}), {}) {{ return exit; }}",
+
+            // ---- Returns -----------------------------------------------------
+            I::Return { src } => {
+                self.line(&format!(
+                    "return ctx.return_at({ip}, Some(Reg({})));",
+                    src.0
+                ));
+                Flow::Leaves
+            }
+            I::ReturnNull => {
+                self.line(&format!("return ctx.return_at({ip}, None);"));
+                Flow::Leaves
+            }
+
+            // ---- Arrays & unary built-ins ------------------------------------
+            I::NewArray { dst, capacity } => {
+                self.outcome(ip, &format!("ctx.new_array(Reg({}), {capacity})", dst.0))
+            }
+            I::ArrayPush { array, src } => self.outcome(
+                ip,
+                &format!("ctx.array_push(Reg({}), Reg({}))", array.0, src.0),
+            ),
+            I::ArraySet { array, key, src } => self.outcome(
+                ip,
+                &format!(
+                    "ctx.array_set(Reg({}), Reg({}), Reg({}))",
+                    array.0, key.0, src.0
+                ),
+            ),
+            I::AppendLocal { local, src } => self.outcome(
+                ip,
+                &format!("ctx.append_local(Reg({}), Reg({}))", local.0, src.0),
+            ),
+            I::ArrayKeyExists { dst, key, array } => self.outcome(
+                ip,
+                &format!(
+                    "ctx.array_key_exists(Reg({}), Reg({}), Reg({}))",
+                    dst.0, key.0, array.0
+                ),
+            ),
+            I::BuiltinUnary { op, dst, src } => self.outcome(
+                ip,
+                &format!(
+                    "ctx.builtin_unary({}, Reg({}), Reg({}))",
+                    fmt_builtin_unary(op),
+                    dst.0,
+                    src.0
+                ),
+            ),
+            I::NamespacedBuiltin { op, dst, src } => self.outcome(
+                ip,
+                &format!(
+                    "ctx.namespaced_builtin({}, Reg({}), Reg({}))",
+                    fmt_builtin_unary(op),
+                    dst.0,
+                    src.0
+                ),
+            ),
+            I::FetchIndex {
+                dst,
+                base,
+                index,
+                path,
+                mode,
+            } => self.plain(&format!(
+                "ctx.fetch_index_at({ip}, Reg({}), Reg({}), Reg({}), PathId({}), {})",
                 dst.0,
                 base.0,
                 index.0,
                 path.0,
-                fmt_fetch_mode(mode),
-            );
-            EmitKind::Continue
-        }
+                fmt_fetch_mode(mode)
+            )),
 
-        // ---- Properties via cached PropSites -------------------------------
-        Instruction::FetchProp {
-            dst,
-            object,
-            path,
-            mode,
-            is_this,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::PATH_ID);
-            imports.add(UnitImports::FETCH_MODE);
-            let _ = writeln!(
-                out,
-                "{indent}if let Err(exit) = ctx.fetch_prop_at({ip}, Reg({}), Reg({}), PathId({}), {}, {is_this}) {{ return exit; }}",
+            // ---- Properties and paths ----------------------------------------
+            I::FetchProp {
+                dst,
+                object,
+                path,
+                mode,
+                is_this,
+            } => self.plain(&format!(
+                "ctx.fetch_prop_at({ip}, Reg({}), Reg({}), PathId({}), {}, {is_this})",
                 dst.0,
                 object.0,
                 path.0,
-                fmt_fetch_mode(mode),
-            );
-            EmitKind::Continue
-        }
-        Instruction::AssignProp {
-            object,
-            src,
-            path,
-            is_this,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::PATH_ID);
-            let _ = writeln!(
-                out,
-                "{indent}if let Err(exit) = ctx.assign_prop_at({ip}, Reg({}), Reg({}), PathId({}), {is_this}) {{ return exit; }}",
-                object.0, src.0, path.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::IncDecProp {
-            dst,
-            object,
-            path,
-            mode,
-            is_this,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INC_DEC);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::PATH_ID);
-            let _ = writeln!(
-                out,
-                "{indent}if let Err(exit) = ctx.inc_dec_prop_at({ip}, {}, Reg({}), Reg({}), PathId({}), {is_this}) {{ return exit; }}",
+                fmt_fetch_mode(mode)
+            )),
+            I::AssignProp {
+                object,
+                src,
+                path,
+                is_this,
+            } => self.plain(&format!(
+                "ctx.assign_prop_at({ip}, Reg({}), Reg({}), PathId({}), {is_this})",
+                object.0, src.0, path.0
+            )),
+            I::IncDecProp {
+                dst,
+                object,
+                path,
+                mode,
+                is_this,
+            } => self.plain(&format!(
+                "ctx.inc_dec_prop_at({ip}, {}, Reg({}), Reg({}), PathId({}), {is_this})",
                 fmt_inc_dec(mode),
                 dst.0,
                 object.0,
+                path.0
+            )),
+            I::Fetch { dst, path, mode } => self.plain(&format!(
+                "ctx.fetch_path({ip}, Reg({}), PathId({}), {})",
+                dst.0,
                 path.0,
-            );
-            EmitKind::Continue
-        }
-
-        // ---- Direct & method calls -----------------------------------------
-        Instruction::CallDirect {
-            function,
-            args,
-            count,
-            dst,
-            by_copy,
-            ..
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::FUNCTION_ID);
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}if let Some(exit) = ctx.call_direct({ip}, FunctionId({}), Reg({}), {count}, {by_copy}, Reg({})) {{ return exit; }}",
-                function.0, args.0, dst.0,
-            );
-            EmitKind::Continue
-        }
-        Instruction::CallMethod { site, dst, .. } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::METHOD_SITE_ID);
-            imports.add(UnitImports::REG);
-            let _ = writeln!(
-                out,
-                "{indent}match ctx.call_method_at({ip}, MethodSiteId({}), Reg({})) {{",
-                site.0, dst.0,
-            );
-            let _ = writeln!(out, "{indent}    Ok(next) => state = next,");
-            let _ = writeln!(out, "{indent}    Err(exit) => return exit,");
-            let _ = writeln!(out, "{indent}}}");
-            EmitKind::Terminator
-        }
-
-        // ---- VM-delegated fast instructions via `ctx.vm_step` --------------
-        // Branching / skipping VM steps (may return `next != ip + 1`).
-        Instruction::New { class } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::SYMBOL_ID);
-            emit_vm_step_branching(
-                out,
-                indent,
-                ip,
-                next_ip,
-                &format!("Instruction::New {{ class: SymbolId({}) }}", class.0),
-                false,
-            );
-            EmitKind::Continue
-        }
-        Instruction::InitMethodCall { receiver, method } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::NAME_ID);
-            emit_vm_step_branching(
-                out,
-                indent,
-                ip,
-                next_ip,
-                &format!(
-                    "Instruction::InitMethodCall {{ receiver: Reg({}), method: NameId({}) }}",
-                    receiver.0, method.0,
-                ),
-                false,
-            );
-            EmitKind::Continue
-        }
-        Instruction::ReceiveDefault { param, passed } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::TARGET);
-            emit_vm_step_branching(
-                out,
-                indent,
-                ip,
-                next_ip,
-                &format!(
-                    "Instruction::ReceiveDefault {{ param: Reg({}), passed: Target({}) }}",
-                    param.0, passed.0,
-                ),
-                passed.0 <= ip,
-            );
-            EmitKind::Continue
-        }
-        Instruction::GuardBuiltin { function, call } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::SYMBOL_ID);
-            imports.add(UnitImports::TARGET);
-            emit_vm_step_branching(
-                out,
-                indent,
-                ip,
-                next_ip,
-                &format!(
-                    "Instruction::GuardBuiltin {{ function: SymbolId({}), call: Target({}) }}",
-                    function.0, call.0,
-                ),
-                call.0 <= ip,
-            );
-            EmitKind::Continue
-        }
-        Instruction::InstanceOfBranch { src, class, target } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::SYMBOL_ID);
-            imports.add(UnitImports::TARGET);
-            emit_vm_step_branching(
-                out,
-                indent,
-                ip,
-                next_ip,
-                &format!(
-                    "Instruction::InstanceOfBranch {{ src: Reg({}), class: SymbolId({}), target: Target({}) }}",
-                    src.0, class.0, target.0,
-                ),
-                target.0 <= ip,
-            );
-            EmitKind::Continue
-        }
-        Instruction::InstanceOfBranchIf { src, class, target } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::SYMBOL_ID);
-            imports.add(UnitImports::TARGET);
-            emit_vm_step_branching(
-                out,
-                indent,
-                ip,
-                next_ip,
-                &format!(
-                    "Instruction::InstanceOfBranchIf {{ src: Reg({}), class: SymbolId({}), target: Target({}) }}",
-                    src.0, class.0, target.0,
-                ),
-                target.0 <= ip,
-            );
-            EmitKind::Continue
-        }
-        Instruction::IterNext { iter, value, end } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::ITER_ID);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::TARGET);
-            emit_vm_step_branching(
-                out,
-                indent,
-                ip,
-                next_ip,
-                &format!(
-                    "Instruction::IterNext {{ iter: IterId({}), value: Reg({}), end: Target({}) }}",
-                    iter.0, value.0, end.0,
-                ),
-                end.0 <= ip,
-            );
-            EmitKind::Continue
-        }
-        Instruction::IterNextKeyed {
-            iter,
-            key,
-            value,
-            end,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::ITER_ID);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::TARGET);
-            emit_vm_step_branching(
-                out,
-                indent,
-                ip,
-                next_ip,
-                &format!(
-                    "Instruction::IterNextKeyed {{ iter: IterId({}), key: Reg({}), value: Reg({}), end: Target({}) }}",
-                    iter.0, key.0, value.0, end.0,
-                ),
-                end.0 <= ip,
-            );
-            EmitKind::Continue
-        }
-
-        // Straight-line VM steps (always advance to `ip + 1` on `Ok`).
-        Instruction::FetchThis { dst } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!("Instruction::FetchThis {{ dst: Reg({}) }}", dst.0),
-            );
-            EmitKind::Continue
-        }
-        Instruction::ThisOrNull { dst } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!("Instruction::ThisOrNull {{ dst: Reg({}) }}", dst.0),
-            );
-            EmitKind::Continue
-        }
-        Instruction::Fetch { dst, path, mode } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::PATH_ID);
-            imports.add(UnitImports::FETCH_MODE);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::Fetch {{ dst: Reg({}), path: PathId({}), mode: {} }}",
-                    dst.0,
-                    path.0,
-                    fmt_fetch_mode(mode),
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::AssignPath { path, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::PATH_ID);
-            imports.add(UnitImports::REG);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::AssignPath {{ path: PathId({}), src: Reg({}) }}",
-                    path.0, src.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::AssignPathFromLocal { path, src, dst } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::PATH_ID);
-            imports.add(UnitImports::REG);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::AssignPathFromLocal {{ path: PathId({}), src: Reg({}), dst: Reg({}) }}",
-                    path.0, src.0, dst.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::AssignOpPath { op, dst, path, src } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::BINARY_OP);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::PATH_ID);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::AssignOpPath {{ op: {}, dst: Reg({}), path: PathId({}), src: Reg({}) }}",
-                    fmt_binary_op(op),
-                    dst.0,
-                    path.0,
-                    src.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::IncDecPath { mode, dst, path } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::INC_DEC);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::PATH_ID);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::IncDecPath {{ mode: {}, dst: Reg({}), path: PathId({}) }}",
-                    fmt_inc_dec(mode),
-                    dst.0,
-                    path.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::UnsetPath { path } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::PATH_ID);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!("Instruction::UnsetPath {{ path: PathId({}) }}", path.0),
-            );
-            EmitKind::Continue
-        }
-        Instruction::InitCall { function } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::SYMBOL_ID);
-            emit_vm_step_branching(
-                out,
-                indent,
-                ip,
-                next_ip,
-                &format!(
-                    "Instruction::InitCall {{ function: SymbolId({}) }}",
-                    function.0
-                ),
-                false,
-            );
-            EmitKind::Continue
-        }
-        Instruction::InitStaticCall {
-            class,
-            method,
-            binding,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::SYMBOL_ID);
-            imports.add(UnitImports::CLASS_BINDING);
-            emit_vm_step_branching(
-                out,
-                indent,
-                ip,
-                next_ip,
-                &format!(
-                    "Instruction::InitStaticCall {{ class: SymbolId({}), method: SymbolId({}), binding: {} }}",
-                    class.0,
-                    method.0,
-                    fmt_class_binding(binding),
-                ),
-                false,
-            );
-            EmitKind::Continue
-        }
-        Instruction::InitDynamicCall { callee } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            emit_vm_step_branching(
-                out,
-                indent,
-                ip,
-                next_ip,
-                &format!(
-                    "Instruction::InitDynamicCall {{ callee: Reg({}) }}",
-                    callee.0,
-                ),
-                false,
-            );
-            EmitKind::Continue
-        }
-        Instruction::StaticCall {
-            class,
-            method,
-            binding,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::CLASS_BINDING);
-            emit_vm_step_branching(
-                out,
-                indent,
-                ip,
-                next_ip,
-                &format!(
-                    "Instruction::StaticCall {{ class: Reg({}), method: Reg({}), binding: {} }}",
-                    class.0,
-                    method.0,
-                    fmt_class_binding(binding),
-                ),
-                false,
-            );
-            EmitKind::Continue
-        }
-        Instruction::SendValue { src, of_call } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::SendValue {{ src: Reg({}), of_call: {of_call} }}",
-                    src.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::SendTake { src, of_call } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::SendTake {{ src: Reg({}), of_call: {of_call} }}",
-                    src.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::SendLocal { local } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!("Instruction::SendLocal {{ local: Reg({}) }}", local.0),
-            );
-            EmitKind::Continue
-        }
-        Instruction::SendConst { constant } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::CONST_ID);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::SendConst {{ constant: ConstId({}) }}",
-                    constant.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::SendPath { path } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::PATH_ID);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!("Instruction::SendPath {{ path: PathId({}) }}", path.0),
-            );
-            EmitKind::Continue
-        }
-        Instruction::Call { dst, result } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::CALL_RESULT);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::Call {{ dst: Reg({}), result: {} }}",
-                    dst.0,
-                    fmt_call_result(result),
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::CallNativeDirect {
-            function,
-            args,
-            count,
-            dst,
-            result,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::SYMBOL_ID);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::CALL_RESULT);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::CallNativeDirect {{ function: SymbolId({}), args: Reg({}), count: {count}, dst: Reg({}), result: {} }}",
-                    function.0,
-                    args.0,
-                    dst.0,
-                    fmt_call_result(result),
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::CheckType { local, ty } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::TYPE_ID);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::CheckType {{ local: Reg({}), ty: TypeId({}) }}",
-                    local.0, ty.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::FetchClassName { dst, class } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::SYMBOL_ID);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::FetchClassName {{ dst: Reg({}), class: SymbolId({}) }}",
-                    dst.0, class.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::FetchClassConstant { dst, class, name } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::NAME_ID);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::FetchClassConstant {{ dst: Reg({}), class: Reg({}), name: NameId({}) }}",
-                    dst.0, class.0, name.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::FetchNamedClassConstant { dst, class, name } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::SYMBOL_ID);
-            imports.add(UnitImports::NAME_ID);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::FetchNamedClassConstant {{ dst: Reg({}), class: SymbolId({}), name: NameId({}) }}",
-                    dst.0, class.0, name.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::FetchConstant { dst, constant } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::SYMBOL_ID);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::FetchConstant {{ dst: Reg({}), constant: SymbolId({}) }}",
-                    dst.0, constant.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::InstanceOf { dst, src, class } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::SYMBOL_ID);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::InstanceOf {{ dst: Reg({}), src: Reg({}), class: SymbolId({}) }}",
-                    dst.0, src.0, class.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::InLiteralArray {
-            dst,
-            needle,
-            haystack,
-            strict,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::CONST_ID);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::InLiteralArray {{ dst: Reg({}), needle: Reg({}), haystack: ConstId({}), strict: {strict} }}",
-                    dst.0, needle.0, haystack.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::Clone {
-            dst,
-            src,
-            with: None,
-        } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::REG);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::Clone {{ dst: Reg({}), src: Reg({}), with: None }}",
-                    dst.0, src.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::IterStart { iter, src, end } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::ITER_ID);
-            imports.add(UnitImports::REG);
-            imports.add(UnitImports::TARGET);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!(
-                    "Instruction::IterStart {{ iter: IterId({}), src: Reg({}), end: Target({}) }}",
-                    iter.0, src.0, end.0,
-                ),
-            );
-            EmitKind::Continue
-        }
-        Instruction::IterEnd { iter } => {
-            stats.lowered_instructions += 1;
-            imports.add(UnitImports::INSTRUCTION);
-            imports.add(UnitImports::ITER_ID);
-            emit_vm_step_plain(
-                out,
-                indent,
-                ip,
-                &format!("Instruction::IterEnd {{ iter: IterId({}) }}", iter.0),
-            );
-            EmitKind::Continue
-        }
-
-        // ---- Exact fallback for every remaining instruction ----------------
-        _ => {
-            stats.fallback_instructions += 1;
-            let _ = writeln!(out, "{indent}ctx.publish_ip({ip});");
-            if uses_loop {
-                let _ = writeln!(
-                    out,
-                    "{indent}return CompiledExit::Interpret {{ ip: {ip} }};"
-                );
-            } else {
-                let _ = writeln!(out, "{indent}CompiledExit::Interpret {{ ip: {ip} }}");
+                fmt_fetch_mode(mode)
+            )),
+            I::AssignPath { path, src } => self.plain(&format!(
+                "ctx.assign_path({ip}, PathId({}), Reg({}))",
+                path.0, src.0
+            )),
+            I::AssignPathFromLocal { path, src, dst } => self.plain(&format!(
+                "ctx.assign_path_from_local({ip}, PathId({}), Reg({}), Reg({}))",
+                path.0, src.0, dst.0
+            )),
+            I::AssignOpPath { op, dst, path, src } => self.plain(&format!(
+                "ctx.assign_op_path({ip}, {}, Reg({}), PathId({}), Reg({}))",
+                fmt_binary_op(op),
+                dst.0,
+                path.0,
+                src.0
+            )),
+            I::IncDecPath { mode, dst, path } => self.plain(&format!(
+                "ctx.inc_dec_path({ip}, {}, Reg({}), PathId({}))",
+                fmt_inc_dec(mode),
+                dst.0,
+                path.0
+            )),
+            I::UnsetPath { path } => {
+                self.plain(&format!("ctx.unset_path({ip}, PathId({}))", path.0))
             }
-            EmitKind::Terminator
-        }
-    }
-}
 
-fn emit_jump_tail(out: &mut String, indent: &str, ip: u32, target: u32) {
-    if target <= ip {
-        let _ = writeln!(
-            out,
-            "{indent}if let Some(exit) = ctx.check_yield({target}) {{ return exit; }}"
-        );
-    }
-    let _ = writeln!(out, "{indent}state = {target};");
-}
+            // ---- Objects, classes, constants, type checks --------------------
+            I::New { class } => self.branching(
+                ip,
+                &format!("ctx.new_object({ip}, SymbolId({}))", class.0),
+                &[ip + 2],
+            ),
+            I::Clone {
+                dst,
+                src,
+                with: None,
+            } => self.plain(&format!(
+                "ctx.clone_object({ip}, Reg({}), Reg({}))",
+                dst.0, src.0
+            )),
+            I::CheckType { local, ty } => self.plain(&format!(
+                "ctx.check_type({ip}, Reg({}), TypeId({}))",
+                local.0, ty.0
+            )),
+            I::FetchClassName { dst, class } => self.plain(&format!(
+                "ctx.fetch_class_name({ip}, Reg({}), SymbolId({}))",
+                dst.0, class.0
+            )),
+            I::FetchClassConstant { dst, class, name } => self.plain(&format!(
+                "ctx.fetch_class_constant({ip}, Reg({}), Reg({}), NameId({}))",
+                dst.0, class.0, name.0
+            )),
+            I::FetchNamedClassConstant { dst, class, name } => self.plain(&format!(
+                "ctx.fetch_named_class_constant({ip}, Reg({}), SymbolId({}), NameId({}))",
+                dst.0, class.0, name.0
+            )),
+            I::FetchConstant { dst, constant } => self.plain(&format!(
+                "ctx.fetch_constant({ip}, Reg({}), SymbolId({}))",
+                dst.0, constant.0
+            )),
+            I::InstanceOf { dst, src, class } => self.plain(&format!(
+                "ctx.instance_of({ip}, Reg({}), Reg({}), SymbolId({}))",
+                dst.0, src.0, class.0
+            )),
+            I::InLiteralArray {
+                dst,
+                needle,
+                haystack,
+                strict,
+            } => self.plain(&format!(
+                "ctx.in_literal_array({ip}, Reg({}), Reg({}), ConstId({}), {strict})",
+                dst.0, needle.0, haystack.0
+            )),
 
-fn emit_cond_branch(
-    out: &mut String,
-    indent: &str,
-    ip: u32,
-    expr: &str,
-    jump_when: bool,
-    target: u32,
-) {
-    let yield_stmt = if target <= ip {
-        format!("if let Some(exit) = ctx.check_yield({target}) {{ return exit; }} ")
-    } else {
-        String::new()
-    };
-    let taken = format!("{{ {yield_stmt}state = {target}; continue; }}");
-    let _ = writeln!(out, "{indent}match {expr} {{");
-    if jump_when {
-        let _ = writeln!(out, "{indent}    Some(true) => {taken}");
-        let _ = writeln!(out, "{indent}    Some(false) => {{}}");
-    } else {
-        let _ = writeln!(out, "{indent}    Some(true) => {{}}");
-        let _ = writeln!(out, "{indent}    Some(false) => {taken}");
-    }
-    let _ = writeln!(
-        out,
-        "{indent}    None => return CompiledExit::Interpret {{ ip: {ip} }},"
-    );
-    let _ = writeln!(out, "{indent}}}");
-}
+            // ---- foreach over arrays -----------------------------------------
+            I::IterStart { iter, src, .. } => self.plain(&format!(
+                "ctx.iter_start({ip}, IterId({}), Reg({}))",
+                iter.0, src.0
+            )),
+            I::IterNext { iter, value, end } => self.branching(
+                ip,
+                &format!(
+                    "ctx.iter_next({ip}, IterId({}), Reg({}), Target({}))",
+                    iter.0, value.0, end.0
+                ),
+                &[end.0],
+            ),
+            I::IterNextKeyed {
+                iter,
+                key,
+                value,
+                end,
+            } => self.branching(
+                ip,
+                &format!(
+                    "ctx.iter_next_keyed({ip}, IterId({}), Reg({}), Reg({}), Target({}))",
+                    iter.0, key.0, value.0, end.0
+                ),
+                &[end.0],
+            ),
+            I::IterEnd { iter } => self.plain(&format!("ctx.iter_end({ip}, IterId({}))", iter.0)),
 
-fn emit_vm_step_plain(out: &mut String, indent: &str, ip: u32, inst_expr: &str) {
-    let _ = writeln!(
-        out,
-        "{indent}if let Err(exit) = ctx.vm_step({ip}, {inst_expr}) {{ return exit; }}"
-    );
-}
+            // ---- finally -------------------------------------------------------
+            I::FinallyCall {
+                state,
+                target,
+                reason,
+            } => self.branching(
+                ip,
+                &format!(
+                    "ctx.finally_call({ip}, Reg({}), Target({}), {})",
+                    state.0,
+                    target.0,
+                    fmt_finally_entry(reason)
+                ),
+                &[target.0],
+            ),
+            I::FinallyReturn { state } => {
+                // A `finally` body entered by `FinallyCall` continues after
+                // one of the calls that use its state register.
+                let returns: Vec<u32> = self
+                    .function
+                    .instructions
+                    .iter()
+                    .enumerate()
+                    .filter(
+                        |(_, inst)| matches!(inst, I::FinallyCall { state: s, .. } if *s == state),
+                    )
+                    .map(|(call, _)| call as u32 + 1)
+                    .collect();
+                self.branching(
+                    ip,
+                    &format!("ctx.finally_return({ip}, Reg({}))", state.0),
+                    &returns,
+                )
+            }
+            I::FinallyDiscard { state } => {
+                self.plain(&format!("ctx.finally_discard({ip}, Reg({}))", state.0))
+            }
 
-fn emit_vm_step_branching(
-    out: &mut String,
-    indent: &str,
-    ip: u32,
-    next_ip: u32,
-    inst_expr: &str,
-    may_jump_backward: bool,
-) {
-    let _ = writeln!(out, "{indent}match ctx.vm_step({ip}, {inst_expr}) {{");
-    let _ = writeln!(out, "{indent}    Ok(next) => {{");
-    let _ = writeln!(out, "{indent}        if next != {next_ip} {{");
-    if may_jump_backward {
-        let _ = writeln!(
-            out,
-            "{indent}            if next <= {ip} && let Some(exit) = ctx.check_yield(next) {{ return exit; }}"
-        );
+            // ---- Calls ---------------------------------------------------------
+            I::InitMethodCall { receiver, method } => self.branching(
+                ip,
+                &format!(
+                    "ctx.init_method_call({ip}, Reg({}), NameId({}))",
+                    receiver.0, method.0
+                ),
+                &[ip + 2],
+            ),
+            I::InitCall { function } => self.branching(
+                ip,
+                &format!("ctx.init_call({ip}, SymbolId({}))", function.0),
+                &[ip + 2],
+            ),
+            I::InitStaticCall {
+                class,
+                method,
+                binding,
+            } => self.branching(
+                ip,
+                &format!(
+                    "ctx.init_static_call({ip}, SymbolId({}), SymbolId({}), {})",
+                    class.0,
+                    method.0,
+                    fmt_class_binding(binding)
+                ),
+                &[ip + 2, ip + 3],
+            ),
+            I::InitDynamicCall { callee } => self.branching(
+                ip,
+                &format!("ctx.init_dynamic_call({ip}, Reg({}))", callee.0),
+                &[ip + 2, ip + 3],
+            ),
+            I::StaticCall {
+                class,
+                method,
+                binding,
+            } => self.branching(
+                ip,
+                &format!(
+                    "ctx.static_call({ip}, Reg({}), Reg({}), {})",
+                    class.0,
+                    method.0,
+                    fmt_class_binding(binding)
+                ),
+                &[ip + 2, ip + 3],
+            ),
+            I::SendValue { src, .. } => {
+                self.plain(&format!("ctx.send_value({ip}, Reg({}))", src.0))
+            }
+            I::SendTake { src, .. } => self.plain(&format!("ctx.send_take({ip}, Reg({}))", src.0)),
+            I::SendLocal { local } => {
+                self.plain(&format!("ctx.send_local({ip}, Reg({}))", local.0))
+            }
+            I::SendConst { constant } => {
+                self.plain(&format!("ctx.send_const({ip}, ConstId({}))", constant.0))
+            }
+            I::SendPath { path } => self.plain(&format!("ctx.send_path({ip}, PathId({}))", path.0)),
+            I::Call { dst, .. } => self.plain(&format!("ctx.call_prepared({ip}, Reg({}))", dst.0)),
+            I::CallNativeDirect {
+                function,
+                args,
+                count,
+                dst,
+                result,
+            } => self.plain(&format!(
+                "ctx.call_native_direct({ip}, SymbolId({}), Reg({}), {count}, Reg({}), {})",
+                function.0,
+                args.0,
+                dst.0,
+                fmt_call_result(result)
+            )),
+            I::CallDirect {
+                function,
+                args,
+                count,
+                dst,
+                by_copy,
+                ..
+            } => {
+                // `FunctionId(k)` is the unit's function `k`, ordinal `k + 1`.
+                let ordinal = function.0 + 1;
+                if self.compiled.binary_search(&ordinal).is_ok() {
+                    self.optional_exit(&format!(
+                        "ctx.call_direct_compiled({ip}, FunctionId({}), Reg({}), {count}, {by_copy}, Reg({}), {}::<G>)",
+                        function.0,
+                        args.0,
+                        dst.0,
+                        rust_name(self.unit_index, ordinal)
+                    ))
+                } else {
+                    self.optional_exit(&format!(
+                        "ctx.call_direct({ip}, FunctionId({}), Reg({}), {count}, {by_copy}, Reg({}))",
+                        function.0, args.0, dst.0
+                    ))
+                }
+            }
+            I::CallMethod { site, dst, .. } => {
+                let after = self
+                    .function
+                    .method_sites
+                    .get(site.index())
+                    .map(|site| site.after.0);
+                self.branching(
+                    ip,
+                    &format!(
+                        "ctx.call_method_at({ip}, MethodSiteId({}), Reg({}))",
+                        site.0, dst.0
+                    ),
+                    after.as_slice(),
+                )
+            }
+
+            // ---- Exact fallback for every remaining instruction ----------------
+            _ => {
+                self.stats.fallback_instructions += 1;
+                self.line(&format!("ctx.publish_ip({ip});"));
+                self.line(&format!("return CompiledExit::Interpret {{ ip: {ip} }};"));
+                return Flow::Leaves;
+            }
+        };
+        self.stats.lowered_instructions += 1;
+        flow
     }
-    let _ = writeln!(out, "{indent}            state = next;");
-    let _ = writeln!(out, "{indent}            continue;");
-    let _ = writeln!(out, "{indent}        }}");
-    let _ = writeln!(out, "{indent}    }}");
-    let _ = writeln!(out, "{indent}    Err(exit) => return exit,");
-    let _ = writeln!(out, "{indent}}}");
 }
 
 fn sanitize_comment(name: &str) -> String {
@@ -1717,6 +1071,16 @@ fn fmt_class_binding(binding: ClassBinding) -> &'static str {
     match binding {
         ClassBinding::Forward => "ClassBinding::Forward",
         ClassBinding::Explicit => "ClassBinding::Explicit",
+    }
+}
+
+fn fmt_finally_entry(entry: FinallyEntry) -> &'static str {
+    match entry {
+        FinallyEntry::Fallthrough => "FinallyEntry::Fallthrough",
+        FinallyEntry::Return => "FinallyEntry::Return",
+        FinallyEntry::Break => "FinallyEntry::Break",
+        FinallyEntry::Continue => "FinallyEntry::Continue",
+        FinallyEntry::Goto => "FinallyEntry::Goto",
     }
 }
 

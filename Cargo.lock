@@ -3638,6 +3638,7 @@ dependencies = [
  "phera-aot",
  "phera-bytecode",
  "phera-compiler",
+ "phera-extension-api",
  "phera-runtime",
  "phera-vm",
  "serde_json",

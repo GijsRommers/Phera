@@ -201,7 +201,7 @@ impl Machine<'_> {
     /// return type's bit test: write the value (for a constructor, the new
     /// object) into the caller's register and empty the callee's.
     #[inline(always)]
-    pub(super) fn leave_plain<const GUARDED: bool>(
+    pub(crate) fn leave_plain<const GUARDED: bool>(
         &mut self,
         frame: Frame,
         source: Option<Reg>,

@@ -18,7 +18,7 @@
 //! them). Each answers [`Step::Slow`], having changed nothing, when its
 //! case is not the plain one, and the VM runs the instruction.
 
-use phera_bytecode::{FetchMode, Instruction, NameId, PathBase, PathId, Reg, SymbolId};
+use phera_bytecode::{FetchMode, IncDec, Instruction, NameId, PathBase, PathId, Reg, SymbolId};
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
@@ -104,49 +104,18 @@ impl Machine<'_> {
             // Declared property first (disjoint from `[Index]`/`[Append]` dimensions),
             // then ArrayAccess dimensions, then plain array element writes.
             Instruction::AssignPath { path, src } => {
-                match self.assign_property::<GUARDED>(position, path, (src, None)) {
-                    Step::Slow => {
-                        let written = if self.classes.has_dimensions {
-                            self.write_dimension_path(position, path, src)
-                        } else {
-                            Step::Slow
-                        };
-                        match written {
-                            Step::Slow => {
-                                self.assign_element::<GUARDED>(position, path, (src, None))
-                            }
-                            done => done,
-                        }
-                    }
-                    done => done,
-                }
+                self.assign_path_step::<GUARDED>(position, path, src)
             }
-            // Only arrays are written here, so an `ArrayAccess` object on
-            // the path is left to the VM as well.
             Instruction::AssignPathFromLocal { path, src, dst } => {
-                match self.assign_property::<GUARDED>(position, path, (src, Some(dst))) {
-                    Step::Slow => self.assign_element::<GUARDED>(position, path, (src, Some(dst))),
-                    done => done,
-                }
+                self.assign_path_from_local_step::<GUARDED>(position, (path, src, dst))
             }
             Instruction::AssignOpPath { op, dst, path, src } => {
                 self.assign_operation::<GUARDED>(position, (op, dst), path, src)
             }
             Instruction::IncDecPath { mode, dst, path } => {
-                match self.increment_property::<GUARDED>(position, (mode, dst), path) {
-                    Step::Slow => self.increment_element::<GUARDED>(position, (mode, dst), path),
-                    done => done,
-                }
+                self.inc_dec_path_step::<GUARDED>(position, (mode, dst), path)
             }
-            // An array element first, then a native `ArrayAccess` one.
-            Instruction::UnsetPath { path } => {
-                match self.unset_element::<GUARDED>(position, path) {
-                    Step::Slow if self.classes.has_dimensions => {
-                        self.unset_dimension_path(position, path)
-                    }
-                    done => done,
-                }
-            }
+            Instruction::UnsetPath { path } => self.unset_path_step::<GUARDED>(position, path),
             Instruction::InitCall { function } => self.prepare_named_call(position, function),
             Instruction::FetchNamedClassConstant { dst, class, name } => {
                 self.fetch_named_class_constant::<GUARDED>(position, dst, (class, name))
@@ -187,6 +156,73 @@ impl Machine<'_> {
         }
     }
 
+    /// `AssignPath`: a declared property first (disjoint from `[Index]` and
+    /// `[Append]` dimensions), then `ArrayAccess` dimensions, then plain
+    /// array element writes.
+    #[inline(always)]
+    pub(super) fn assign_path_step<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        path: PathId,
+        src: Reg,
+    ) -> Step {
+        match self.assign_property::<GUARDED>(position, path, (src, None)) {
+            Step::Slow => {
+                let written = if self.classes.has_dimensions {
+                    self.write_dimension_path(position, path, src)
+                } else {
+                    Step::Slow
+                };
+                match written {
+                    Step::Slow => self.assign_element::<GUARDED>(position, path, (src, None)),
+                    done => done,
+                }
+            }
+            done => done,
+        }
+    }
+
+    /// `AssignPathFromLocal`: only arrays are written here, so an
+    /// `ArrayAccess` object on the path is left to the VM as well.
+    #[inline(always)]
+    pub(super) fn assign_path_from_local_step<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (path, src, dst): (PathId, Reg, Reg),
+    ) -> Step {
+        match self.assign_property::<GUARDED>(position, path, (src, Some(dst))) {
+            Step::Slow => self.assign_element::<GUARDED>(position, path, (src, Some(dst))),
+            done => done,
+        }
+    }
+
+    /// `IncDecPath`: a declared property first, then an array element.
+    #[inline(always)]
+    pub(super) fn inc_dec_path_step<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (mode, dst): (IncDec, Reg),
+        path: PathId,
+    ) -> Step {
+        match self.increment_property::<GUARDED>(position, (mode, dst), path) {
+            Step::Slow => self.increment_element::<GUARDED>(position, (mode, dst), path),
+            done => done,
+        }
+    }
+
+    /// `UnsetPath`: an array element first, then a native `ArrayAccess` one.
+    #[inline(always)]
+    pub(super) fn unset_path_step<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        path: PathId,
+    ) -> Step {
+        match self.unset_element::<GUARDED>(position, path) {
+            Step::Slow if self.classes.has_dimensions => self.unset_dimension_path(position, path),
+            done => done,
+        }
+    }
+
     /// A quiet read of a plain variable (`$value ?? $default`): its value,
     /// or null without a warning when it is unset. `None` for any other
     /// path, a variable that is a PHP reference, or code whose variables
@@ -215,7 +251,7 @@ impl Machine<'_> {
     /// `FetchConstant` of a scalar constant this site already read, while
     /// no constant has been defined since (see
     /// [`crate::unit_caches::CachedConstant`]).
-    fn fetch_known_constant<const GUARDED: bool>(
+    pub(super) fn fetch_known_constant<const GUARDED: bool>(
         &mut self,
         position: Position,
         destination: Reg,

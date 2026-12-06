@@ -1,0 +1,177 @@
+//! Runs the committed native code of two fixture scripts and checks it
+//! against the interpreter and PHP 8.5.
+//!
+//! `tests/fixtures/parity_*.php` are lowered by this crate; the Rust that
+//! comes out is committed next to them as `parity_*.rs` and compiled into
+//! this test. That way the test runs real generated code, not hand-written
+//! bodies: compiled-to-compiled calls, recursion past the native depth
+//! bound, exceptions, `debug_backtrace()`, the guarded loop's destructor
+//! order and dynamic scope.
+//!
+//! When the lowering or the bytecode changes, regenerate the fixtures with
+//! `PHERA_BLESS=1 cargo test -p phera-native-gen --test generated_parity`
+//! and review the diff.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use phera_aot::{ImageTarget, blake2b_128};
+use phera_extension_api::testing::oracle::{find_php, php_version_id};
+use phera_native_gen::{HotFilter, generate_units};
+use phera_runtime::Runtime;
+use phera_runtime::image::{compile_bytes_for_target, runtime_abi_hash};
+use phera_vm::native_aot::{CompiledBodyPair, NativeAotRegistry};
+
+#[rustfmt::skip]
+#[allow(clippy::all, unused)]
+#[path = "fixtures/parity_calls.rs"]
+mod parity_calls;
+
+#[rustfmt::skip]
+#[allow(clippy::all, unused)]
+#[path = "fixtures/parity_destructors.rs"]
+mod parity_destructors;
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+/// The generated unit for `name.php`, followed by the table of its bodies.
+fn generated_fixture(name: &str) -> (String, usize) {
+    let script = fixtures().join(format!("{name}.php"));
+    let bytes = std::fs::read(&script).expect("read fixture");
+    let unit = compile_bytes_for_target(&bytes, &format!("{name}.php"), ImageTarget::Cli)
+        .expect("compile fixture");
+    let generated = generate_units(&[&unit], runtime_abi_hash(), &HotFilter::All);
+    let lowered = &generated.units[0];
+    let mut source = lowered.rust_source.clone();
+    source.push_str("\nuse phera_vm::native_aot::CompiledBodyPair;\n\n");
+    source.push_str("/// Every compiled body of this unit by ordinal.\n");
+    source.push_str("pub const ENTRIES: &[(u32, CompiledBodyPair)] = &[\n");
+    for function in &lowered.functions {
+        let rust = &function.rust_name;
+        source.push_str(&format!(
+            "    ({}, CompiledBodyPair::lowered({rust}::<false>, {rust}::<true>)),\n",
+            function.ordinal
+        ));
+    }
+    source.push_str("];\n");
+    (source, unit.functions.len() + 1)
+}
+
+fn check_fixture_is_current(name: &str, all_compiled: bool) {
+    let (expected, functions) = generated_fixture(name);
+    if all_compiled {
+        assert_eq!(
+            expected.matches("CompiledBodyPair::lowered(").count(),
+            functions,
+            "{name}: every function of the fixture should be compiled"
+        );
+    }
+    let path = fixtures().join(format!("{name}.rs"));
+    if std::env::var_os("PHERA_BLESS").is_some() {
+        std::fs::write(&path, &expected).expect("write fixture");
+        return;
+    }
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        committed == expected,
+        "{} is stale: run `PHERA_BLESS=1 cargo test -p phera-native-gen --test generated_parity` and review the diff",
+        path.display()
+    );
+}
+
+fn registry(name: &str, entries: &[(u32, CompiledBodyPair)]) -> Arc<NativeAotRegistry> {
+    let bytes = std::fs::read(fixtures().join(format!("{name}.php"))).expect("read fixture");
+    let hash = blake2b_128(&bytes);
+    let mut registry = NativeAotRegistry::new(runtime_abi_hash());
+    for &(ordinal, body) in entries {
+        registry.register(hash, ordinal, body);
+    }
+    Arc::new(registry)
+}
+
+fn run_phera(script: &Path, registry: Option<Arc<NativeAotRegistry>>) -> (i32, String) {
+    let mut runtime = Runtime::new();
+    if let Some(registry) = registry {
+        runtime = runtime
+            .try_with_native_registry(registry)
+            .expect("matching runtime ABI hash");
+    }
+    let result = runtime
+        .run_file_blocking(script, &[], None)
+        .expect("run fixture in Phera");
+    (
+        result.status,
+        String::from_utf8_lossy(&result.output).into_owned(),
+    )
+}
+
+fn run_php85(script: &Path) -> Option<String> {
+    let php = find_php()?;
+    if !php_version_id().is_some_and(|id| (80500..80600).contains(&id)) {
+        return None;
+    }
+    let output = Command::new(php)
+        .arg("-n")
+        .arg(script)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .expect("run PHP 8.5");
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn assert_parity(name: &str, entries: &[(u32, CompiledBodyPair)]) -> String {
+    let script = fixtures().join(format!("{name}.php"));
+    let (interp_status, interp_out) = run_phera(&script, None);
+    let (native_status, native_out) = run_phera(&script, Some(registry(name, entries)));
+    assert_eq!(
+        native_status, interp_status,
+        "{name}: exit status\n{native_out}"
+    );
+    assert_eq!(
+        native_out, interp_out,
+        "{name}: native output differs from the interpreter"
+    );
+    if let Some(php_out) = run_php85(&script) {
+        assert_eq!(
+            native_out, php_out,
+            "{name}: native output differs from PHP 8.5"
+        );
+    }
+    native_out
+}
+
+#[test]
+fn calls_fixture_is_current() {
+    check_fixture_is_current("parity_calls", true);
+}
+
+#[test]
+fn destructors_fixture_is_current() {
+    check_fixture_is_current("parity_destructors", true);
+}
+
+#[test]
+fn compiled_calls_recursion_exceptions_and_backtrace_match_php() {
+    let out = assert_parity("parity_calls", parity_calls::ENTRIES);
+    // Recursion of 200 and 150 calls passes the native depth bound.
+    assert!(out.contains("\ndeep\n150\n"), "{out}");
+    assert!(out.contains("caught too big: 5 at line 39"), "{out}");
+    assert!(out.contains("trace_inner:63 < trace_outer:91"), "{out}");
+}
+
+#[test]
+fn guarded_destructor_order_matches_php() {
+    let out = assert_parity("parity_destructors", parity_destructors::ENTRIES);
+    assert!(
+        out.contains("drop first\nreplaced\ndrop second\nunset done"),
+        "{out}"
+    );
+    assert!(
+        out.contains("drop level 0\ndrop level 1\ndrop level 2\ndrop level 3"),
+        "{out}"
+    );
+}
