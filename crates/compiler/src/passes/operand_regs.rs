@@ -93,7 +93,9 @@ pub(super) fn visit(
             read(src);
             with.into_iter().for_each(&mut read);
         }
-        I::InstanceOf { dst, src, .. } | I::BuiltinUnary { dst, src, .. } => ops!(w [dst]; r [src]),
+        I::InstanceOf { dst, src, .. }
+        | I::BuiltinUnary { dst, src, .. }
+        | I::NamespacedBuiltin { dst, src, .. } => ops!(w [dst]; r [src]),
         I::Move { dst, src } => ops!(w [dst]; r [src]),
         I::Clear { reg } | I::UnsetLocal { local: reg } => ops!(w [reg]; r []),
         I::Assign { local, src } => ops!(w [local]; r [src]),

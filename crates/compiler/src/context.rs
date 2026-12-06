@@ -80,6 +80,8 @@ pub(super) struct Compiler<'ast> {
     /// `expressions::operand_release`), which the statement's end need not
     /// clear again until they are allocated anew.
     pub(super) released: HashSet<u16>,
+    /// Nesting depth of duplicated argument bytecode for namespace guards.
+    pub(super) guarded_call_depth: u8,
     pub(super) native_functions: Option<&'ast crate::NativeFunctions<'ast>>,
 }
 impl<'ast> Compiler<'ast> {
@@ -128,6 +130,7 @@ impl<'ast> Compiler<'ast> {
             imports: None,
             reflection,
             released: HashSet::new(),
+            guarded_call_depth: 0,
             native_functions: None,
         }
     }
