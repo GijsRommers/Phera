@@ -124,6 +124,18 @@ impl CompiledBodyPair {
         self.defers_to_fast_tier && prefers_fast_tier(facts)
     }
 
+    /// The address of the form the loop with guard `G` runs (0 when there is
+    /// none), so that a call generated code made to a body it names
+    /// statically can check that the callee really is that body.
+    #[inline(always)]
+    pub(crate) fn form_address<const G: bool>(self) -> usize {
+        if G {
+            self.guarded.map_or(0, |body| body as usize)
+        } else {
+            self.unguarded as usize
+        }
+    }
+
     /// Runs the form matching `G` on `frame`, at nesting depth `depth`.
     /// Callers check [`Self::has_form`] first; a missing guarded form
     /// interprets from `resume`.
@@ -167,6 +179,15 @@ pub enum CompiledExit {
     /// Throw / unwind exception (exception already staged via [`NativeAotCtx::stage_error`]
     /// or slow op at `ip` triggers throw).
     Unwind { ip: u32 },
+}
+
+/// What a call to a body that generated code names statically found.
+enum Entered<T> {
+    /// The named body's frame is on top of this one: generated code calls
+    /// the body itself.
+    Known(Position),
+    /// The call went the general way, or finished without a frame.
+    Finished(Result<T, CompiledExit>),
 }
 
 /// One compiled PHP function entry within a unit's compiled table.
@@ -624,20 +645,74 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
         }
     }
 
-    /// [`Self::call_nested`] for a callee whose body is known statically.
+    /// Runs `callee`, the body of the frame `next` that a call pushed on top
+    /// of this one, by a call the optimizer sees: generated code that names
+    /// its callee statically calls it directly, and may inline it.
     #[inline(always)]
-    fn call_known(&mut self, callee: CompiledBody<G>, next: Position) -> Result<u32, CompiledExit> {
-        if G && self.machine.ids.has_doomed() {
-            return Err(self.leave_for(next));
-        }
-        let exit = {
-            let mut ctx = NativeAotCtx::<'_, '_, G>::new(self.machine, next.frame, self.depth + 1);
-            callee(&mut ctx, next.frame.base(), next.ip as u32)
+    fn run_known(&mut self, callee: CompiledBody<G>, next: Position) -> CompiledExit {
+        let mut ctx = NativeAotCtx::<'_, '_, G> {
+            machine: self.machine,
+            frame: next.frame,
+            base: next.frame.base(),
+            stack_depth: self.stack_depth + 1,
+            depth: self.depth + 1,
         };
+        callee(&mut ctx, next.frame.base(), next.ip as u32)
+    }
+
+    /// Whether the step a call answered pushed the frame of the body at
+    /// address `expected` on top of this one, and that body may run here:
+    /// the Rust stack has room, no destructor is due, and Tier 2 would not
+    /// run the callee instead. The address is a check, not a promise: a
+    /// file that changed since the build, a subclass's override or a
+    /// different function of the same name have another body (or none),
+    /// and take the general way.
+    #[inline(always)]
+    fn expected_callee(&self, step: &Step, expected: usize) -> Option<Position> {
+        let Step::Switched(next) = *step else {
+            return None;
+        };
+        if self.depth >= MAX_AOT_DEPTH
+            || self.machine.stack.depth() != self.stack_depth + 1
+            || (G && self.machine.ids.has_doomed())
+        {
+            return None;
+        }
+        let function = next.frame.function;
+        let body = self.machine.code.compiled_body(function)?;
+        if body.form_address::<G>() != expected
+            || (!G && body.yields_to_fast_tier(self.machine.code.facts(function)))
+        {
+            return None;
+        }
+        Some(next)
+    }
+
+    /// The callee run by [`Self::run_known`] or [`Self::call_nested`] left
+    /// with `exit`: on a plain return, where this frame continues.
+    #[inline(always)]
+    fn returned(&mut self, exit: CompiledExit) -> Result<u32, CompiledExit> {
         match exit {
             CompiledExit::Return(source) => self.return_nested(source),
             exit => Err(exit),
         }
+    }
+
+    /// [`Self::returned`] for a call that continues at `ip + 1`.
+    #[inline(never)]
+    fn returned_plain(&mut self, ip: u32, exit: CompiledExit) -> Result<(), CompiledExit> {
+        let next = self.returned(exit)?;
+        if next == ip + 1 {
+            Ok(())
+        } else {
+            Err(self.resume_at(next))
+        }
+    }
+
+    /// [`Self::returned`] for a call that answers where it continues.
+    #[inline(never)]
+    fn returned_at(&mut self, exit: CompiledExit) -> Result<u32, CompiledExit> {
+        self.returned(exit)
     }
 
     /// Runs the callee pushed on top of this frame on the Rust stack, and
@@ -650,10 +725,8 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
         if G && self.machine.ids.has_doomed() {
             return Err(self.leave_for(next));
         }
-        match body.run::<G>(self.machine, next.frame, self.depth + 1, next.ip as u32) {
-            CompiledExit::Return(source) => self.return_nested(source),
-            exit => Err(exit),
-        }
+        let exit = body.run::<G>(self.machine, next.frame, self.depth + 1, next.ip as u32);
+        self.returned(exit)
     }
 
     /// The callee on top returned `source`: the plain return pops it and

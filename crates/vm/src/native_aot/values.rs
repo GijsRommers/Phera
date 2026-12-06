@@ -83,7 +83,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// Writes `value` into `dst` for the instruction at `ip`. In the guarded
     /// loop a release that made a destructor due leaves for it.
     #[inline(always)]
-    fn put(&mut self, ip: u32, dst: Reg, value: Value) -> Result<(), CompiledExit> {
+    pub(super) fn put(&mut self, ip: u32, dst: Reg, value: Value) -> Result<(), CompiledExit> {
         let Some(slot) = self.machine.registers.slot_mut_at(self.base + dst.index()) else {
             return Err(CompiledExit::Interpret { ip });
         };
@@ -210,13 +210,58 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     // Loads, moves and assignments
     // -------------------------------------------------------------------------
 
+    /// Empties a run of registers that follow each other's `Clear`s in one
+    /// block (`Clear` at `ip`, `ip + 1`, ...): one call for the whole run.
+    /// In the guarded loop the run stops at the release that made a
+    /// destructor due, exactly where single `Clear`s would have.
+    #[inline(never)]
+    pub fn clear_regs(&mut self, ip: u32, regs: &[Reg]) -> Result<(), CompiledExit> {
+        for (offset, &reg) in (0u32..).zip(regs) {
+            if self.empty_register(reg) && G && self.machine.ids.has_doomed() {
+                return Err(CompiledExit::Destructors {
+                    ip: ip + offset + 1,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The integer `reg` holds, for a `switch` over integer cases
+    /// (a run of `BinaryIntBranchIf` `==` on one register): generated
+    /// code then jumps straight to the matching case. `None` (anything
+    /// but a plain integer) runs the comparisons one by one.
+    #[inline(always)]
+    pub fn switch_int(&self, reg: Reg) -> Option<i64> {
+        self.int_at(reg)
+    }
+
+    /// The bytes of the string `reg` holds, for a `switch` whose cases are
+    /// strings that are not numeric (so that `==` is byte equality):
+    /// generated code then jumps straight to the matching case. `None`
+    /// (anything but a plain string) runs the comparisons one by one.
+    #[inline(always)]
+    pub fn switch_str(&self, reg: Reg) -> Option<&[u8]> {
+        match self.slot(reg) {
+            Some(Some(Value::InternedStr(text))) => Some(text.as_bytes()),
+            Some(Some(Value::String(text))) => Some(text.as_bytes()),
+            _ => None,
+        }
+    }
+
     /// `LoadConst`: unit constant `constant` into `dst`.
     #[inline(never)]
     pub fn load_const(&mut self, ip: u32, dst: Reg, constant: ConstId) -> Result<(), CompiledExit> {
-        let step = self
+        let Some(value) = self
             .machine
-            .aot_load_constant(self.position(ip), dst, constant);
-        self.finish_plain(ip, step)
+            .code
+            .cache(self.frame.function)
+            .constants
+            .get(constant.index())
+        else {
+            return Err(CompiledExit::Interpret { ip });
+        };
+        let value = value.clone();
+        self.put(ip, dst, value)
     }
 
     /// `AssignConst`: a copy of unit constant `constant` into `local`.

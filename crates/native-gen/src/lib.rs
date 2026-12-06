@@ -12,6 +12,7 @@
 
 mod cfg;
 mod eligibility;
+mod index;
 mod lower;
 mod project;
 
@@ -20,10 +21,12 @@ use std::fs;
 use std::path::Path;
 
 use phera_aot::{AotImage, ImageTarget};
-use phera_bytecode::CompiledUnit;
+use phera_bytecode::{CompiledUnit, Function};
 pub use phera_vm::native_aot::NativeAbi;
 
 pub use cfg::{BasicBlock, partition_blocks};
+use index::{IndexedUnit, ProjectIndex};
+
 pub use eligibility::{
     MAX_NATIVE_BLOCKS, MAX_NATIVE_REGISTERS, SkipReason, check_eligibility, is_eligible,
 };
@@ -126,6 +129,11 @@ pub struct NativeGenStats {
     pub functions_skipped_filtered: usize,
     pub lowered_instructions: usize,
     pub fallback_instructions: usize,
+    /// Calls that call the generated body they are expected to reach
+    /// directly, in the same file or another one.
+    pub known_calls: usize,
+    /// `switch` statements dispatched with one `match`.
+    pub switches: usize,
 }
 
 /// Complete output of [`generate_units`].
@@ -145,9 +153,12 @@ pub fn generate_units(
     filter: &HotFilter,
 ) -> GeneratedNativeCode {
     let mut seen_hashes = BTreeSet::new();
-    let mut lowered_units = Vec::new();
     let mut stats = NativeGenStats::default();
 
+    // First the functions each unit compiles, so that every unit knows the
+    // bodies of all the others before any is lowered.
+    type SelectedUnit<'a> = (&'a CompiledUnit, [u8; 16], Vec<(u32, &'a Function)>);
+    let mut emitted: Vec<SelectedUnit<'_>> = Vec::new();
     for &unit in units {
         stats.units_scanned += 1;
         let Some(source_hash) = unit.source_hash else {
@@ -158,41 +169,48 @@ pub fn generate_units(
         }
 
         let mut selected = Vec::new();
-        // Ordinal 0: unit top-level `{main}`.
-        if is_eligible(&unit.main, 0) {
-            if filter.includes(source_hash, 0) {
-                selected.push((0u32, &unit.main));
+        // Ordinal 0: unit top-level `{main}`; ordinals 1..=N:
+        // `unit.functions[ordinal - 1]`.
+        let candidates = std::iter::once(&unit.main).chain(&unit.functions);
+        for (ordinal, func) in (0u32..).zip(candidates) {
+            if !is_eligible(func, ordinal) {
+                stats.functions_skipped_ineligible += 1;
+            } else if filter.includes(source_hash, ordinal) {
+                selected.push((ordinal, func));
             } else {
                 stats.functions_skipped_filtered += 1;
             }
-        } else {
-            stats.functions_skipped_ineligible += 1;
         }
-
-        // Ordinals 1..=N: `unit.functions[ordinal - 1]`.
-        for (idx, func) in unit.functions.iter().enumerate() {
-            let ordinal = (idx + 1) as u32;
-            if is_eligible(func, ordinal) {
-                if filter.includes(source_hash, ordinal) {
-                    selected.push((ordinal, func));
-                } else {
-                    stats.functions_skipped_filtered += 1;
-                }
-            } else {
-                stats.functions_skipped_ineligible += 1;
-            }
+        if !selected.is_empty() {
+            emitted.push((unit, source_hash, selected));
         }
+    }
 
-        if selected.is_empty() {
-            continue;
-        }
+    let compiled: Vec<Vec<u32>> = emitted
+        .iter()
+        .map(|(_, _, selected)| selected.iter().map(|&(ordinal, _)| ordinal).collect())
+        .collect();
+    let indexed: Vec<IndexedUnit<'_>> = emitted
+        .iter()
+        .zip(&compiled)
+        .enumerate()
+        .map(|(unit_index, ((unit, _, _), compiled))| IndexedUnit {
+            unit_index,
+            unit,
+            compiled,
+        })
+        .collect();
+    let index = ProjectIndex::build(&indexed);
 
-        let unit_index = lowered_units.len();
-        let lowered = lower::lower_unit(unit_index, source_hash, unit, &selected);
+    let mut lowered_units = Vec::with_capacity(emitted.len());
+    for (unit_index, (unit, source_hash, selected)) in emitted.iter().enumerate() {
+        let lowered = lower::lower_unit(unit_index, *source_hash, unit, selected, &index);
         stats.units_emitted += 1;
         stats.functions_compiled += lowered.functions.len();
         stats.lowered_instructions += lowered.stats.lowered_instructions;
         stats.fallback_instructions += lowered.stats.fallback_instructions;
+        stats.known_calls += lowered.stats.known_calls;
+        stats.switches += lowered.stats.switches;
         lowered_units.push(lowered);
     }
 

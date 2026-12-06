@@ -424,16 +424,6 @@ impl Machine<'_> {
         self.finally_discard(position, state)
     }
 
-    #[inline(always)]
-    pub(crate) fn aot_load_constant(
-        &mut self,
-        position: Position,
-        dst: Reg,
-        constant: ConstId,
-    ) -> Step {
-        self.load_constant(position, dst, constant)
-    }
-
     /// `MakeReference` of a plain local (a by-reference argument of a
     /// direct native call, `preg_match($pattern, $subject, $matches)`).
     #[inline(always)]
@@ -444,6 +434,33 @@ impl Machine<'_> {
         path: PathId,
     ) -> Step {
         self.make_local_reference(position, dst, path)
+    }
+
+    /// `Echo` of a string or an integer while the output allows collecting
+    /// it (see [`crate::output::EchoGate::allows`]): the bytes join what
+    /// Tier 2 collects, which the VM writes as soon as the loop hands back,
+    /// before anything else is written. Anything else, or output that must
+    /// be written at once, takes the VM's path.
+    #[inline(always)]
+    pub(crate) fn aot_echo(&mut self, position: Position, src: Reg) -> Step {
+        if !self.echo.is_some_and(crate::output::EchoGate::allows) {
+            return Step::Slow;
+        }
+        let collected = &mut self
+            .fast_stack
+            .get_or_insert_with(|| Box::new(crate::fast_tier::FastStack::new()))
+            .scratch
+            .echo;
+        match self.registers.slot_at(position.frame.base() + src.index()) {
+            Some(Some(Value::InternedStr(text))) => collected.extend_from_slice(text.as_bytes()),
+            Some(Some(Value::String(text))) => collected.extend_from_slice(text.as_bytes()),
+            Some(Some(Value::Int(integer))) => {
+                use std::io::Write as _;
+                let _ = write!(collected, "{integer}");
+            }
+            _ => return Step::Slow,
+        }
+        Step::Done(position.ip)
     }
 
     /// `BindGlobal` of a global this request bound before.
