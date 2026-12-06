@@ -78,7 +78,7 @@ impl Vm {
                 && !matches!(usage, CallableUse::FirstClass)
                 && !bound_function
             {
-                return Ok(state.callee.clone());
+                return Ok((*state.callee).clone());
             }
             Ok(Callee {
                 argument_binding: crate::calls::callback_binding::ArgumentBinding::Caller,

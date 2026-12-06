@@ -10,6 +10,7 @@ use std::{
 use phera_bytecode::{CompiledUnit, Constant};
 use phera_value::{PhpArray, Value};
 
+use crate::calls::call_state::Callee;
 use crate::function_facts::{FunctionFacts, FunctionLeaf};
 
 /// Materialized immutable literals share PHP COW values across frame activations.
@@ -72,7 +73,7 @@ pub(crate) struct UnitCache {
     /// Start index of each function's path slice in `prop_sites` (main at 0,
     /// function `i` at `prop_site_starts[i]`, total last). Shared across forks.
     prop_site_starts: Rc<[u32]>,
-    pub(crate) closure_signatures: RefCell<Vec<Option<crate::calls::call_state::Callee>>>,
+    closure_signatures: OnceCell<Box<[OnceCell<Rc<Callee>>]>>,
     /// What each function symbol of the file calls, as the interpreter
     /// loop prepares it (see [`NamedCalls`]). Made at the file's first
     /// linked call in a request; until then a fork reads its snapshot's.
@@ -704,8 +705,8 @@ impl UnitCache {
         use std::mem::size_of;
         let functions = self.symbols.borrow().len()
             * size_of::<Option<crate::calls::pending::LinkedFunction>>();
-        let closures = self.closure_signatures.borrow().len()
-            * size_of::<Option<crate::calls::call_state::Callee>>();
+        let closures = self.closure_signatures.get().map_or(0, |cells| cells.len())
+            * size_of::<OnceCell<Rc<Callee>>>();
         [functions, closures]
     }
 
@@ -1020,7 +1021,7 @@ impl UnitCache {
                 starts.push(next);
                 starts.into()
             },
-            closure_signatures: RefCell::new(Vec::new()),
+            closure_signatures: OnceCell::new(),
             named_calls: OnceCell::new(),
             instruction_starts: {
                 let mut next = unit.main.instructions.len() as u32 + 1;
@@ -1107,10 +1108,7 @@ impl UnitCache {
         self.resolved_type_classes.take();
         self.global_constants.take();
         self.global_bindings.take();
-        let closures = self.closure_signatures.get_mut();
-        if !closures.is_empty() {
-            closures.clear();
-        }
+        self.closure_signatures.take();
     }
 
     /// A cache for the same file with nothing filled: the values made from
@@ -1134,7 +1132,7 @@ impl UnitCache {
             record_starts: self.record_starts.clone(),
             prop_sites: OnceCell::new(),
             prop_site_starts: self.prop_site_starts.clone(),
-            closure_signatures: RefCell::new(Vec::new()),
+            closure_signatures: OnceCell::new(),
             named_calls: OnceCell::new(),
             instruction_starts: self.instruction_starts.clone(),
             static_sites: OnceCell::new(),
@@ -1177,16 +1175,9 @@ impl UnitCache {
                 .direct_natives
                 .set(cells.iter().map(|cell| Cell::new(cell.get())).collect());
         }
-        *frozen.closure_signatures.get_mut() = self
-            .closure_signatures
-            .borrow()
-            .iter()
-            .map(|callee| {
-                callee
-                    .as_ref()
-                    .and_then(crate::calls::call_state::Callee::shared)
-            })
-            .collect();
+        if let Some(signatures) = self.closure_signatures.get() {
+            let _ = frozen.closure_signatures.set(signatures.clone());
+        }
         frozen
     }
 
@@ -1237,17 +1228,25 @@ impl UnitCache {
         })
     }
 
-    /// The signature a closure expression of this file made in the snapshot.
-    pub(crate) fn base_closure_signature(
+    /// Lexical signatures contain code and argument metadata, with no request values.
+    pub(crate) fn closure_signature(
         &self,
         local: usize,
-    ) -> Option<crate::calls::call_state::Callee> {
-        self.base
-            .as_ref()?
-            .closure_signatures
-            .borrow()
-            .get(local)?
-            .clone()
+        build: impl FnOnce() -> Rc<Callee>,
+    ) -> Rc<Callee> {
+        let signatures = self.closure_signatures.get_or_init(|| {
+            (1..self.record_starts.len())
+                .map(|_| OnceCell::new())
+                .collect()
+        });
+        Rc::clone(signatures[local].get_or_init(|| {
+            self.base
+                .as_ref()
+                .and_then(|base| base.closure_signatures.get())
+                .and_then(|signatures| signatures[local].get())
+                .cloned()
+                .unwrap_or_else(build)
+        }))
     }
 }
 

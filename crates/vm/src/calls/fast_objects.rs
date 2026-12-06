@@ -132,9 +132,18 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let object = Rc::clone(object);
-        if let Some(step) = self.try_enter_lexical_closure(position, base, &object) {
+        if let Some(step) = self.try_enter_lexical_closure(position, base, object) {
             return step;
         }
+        self.prepare_closure_window(position, slot)
+    }
+
+    #[inline(never)]
+    fn prepare_closure_window(&mut self, position: Position, slot: usize) -> Step {
+        let Some(Some(Value::Object(object))) = self.registers.slot_at(slot) else {
+            return Step::Slow;
+        };
+        let object = Rc::clone(object);
         let parts = (&mut *self.stack, &mut *self.registers);
         if !push_lexical_closure_call(self.code, parts, &object) {
             return Step::Slow;
@@ -146,7 +155,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         base: usize,
-        object: &Rc<phera_value::Object>,
+        object: Rc<phera_value::Object>,
     ) -> Option<Step> {
         if self.stack.depth() >= self.frame_limit {
             return None;
@@ -212,8 +221,6 @@ impl Machine<'_> {
         let first = start + CallKind::Closure.prefix();
         let window = (facts.registers.max(facts.parameters) as usize).max(1);
         self.registers.grow_to(first + window);
-        self.registers
-            .put_empty(start, Value::Object(Rc::clone(object)));
         if let Some(this) = this {
             self.registers.put_empty(start + 1, Value::Object(this));
         }
@@ -228,6 +235,7 @@ impl Machine<'_> {
             }
         }
         drop(native);
+        self.registers.put_empty(start, Value::Object(object));
         self.publish(after_ip);
         let mut frame = Frame::of_kind(function, CallKind::Closure, first, Some(destination))
             .with_fast_return(facts.is_fast_return());

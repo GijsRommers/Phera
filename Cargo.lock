@@ -3805,6 +3805,7 @@ dependencies = [
  "phera-value",
  "quick-xml",
  "rustix",
+ "smallvec",
  "tokio",
  "url",
 ]

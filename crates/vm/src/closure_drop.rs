@@ -47,7 +47,12 @@ impl Drop for ClosureState {
 
 /// Empty a state before dropping it so the next payload's Drop has constant depth.
 fn drain_state(state: &mut ClosureState, pending: &mut Vec<Value>) {
-    pending.extend(state.captures.drain(..).flatten());
+    pending.extend(state.captures.drain(..).flatten().filter(|value| {
+        matches!(
+            value,
+            Value::Reference(_) | Value::Object(_) | Value::Array(_) | Value::Resource(_)
+        )
+    }));
     if let Some(statics) = &state.statics
         && Rc::strong_count(statics) == 1
     {
@@ -59,7 +64,8 @@ fn drain_state(state: &mut ClosureState, pending: &mut Vec<Value>) {
     {
         pending.push(Value::Object(receiver));
     }
-    if let CallTarget::Method { context, .. } = &mut state.callee.target
+    if let Some(callee) = Rc::get_mut(&mut state.callee)
+        && let CallTarget::Method { context, .. } = &mut callee.target
         && let Some(receiver) = context.receiver.take()
         && Rc::strong_count(&receiver) == 1
     {

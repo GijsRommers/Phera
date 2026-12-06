@@ -253,11 +253,11 @@ impl Vm {
             _ => (None, phera_bytecode::ClosureBinding::Bound),
         };
         self.allocate_closure(ClosureState {
-            callee,
+            callee: Rc::new(callee),
             context,
             binding,
             origin: ClosureOrigin::Callable,
-            captures: Vec::new(),
+            captures: Default::default(),
             statics: None,
         })
     }

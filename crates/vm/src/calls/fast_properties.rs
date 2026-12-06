@@ -973,12 +973,12 @@ impl Machine<'_> {
         }
         let quiet_null = quiet && (cached.scope_flags & PropSite::PROP_QUIET_NULL) != 0;
         object
-            .with_properties(
-                |properties| match properties.slot_entry(cached.slot as usize)? {
+            .with_properties(|properties| {
+                match properties.slot_entry_fast(cached.slot as usize)? {
                     Some(root) => self.walk_array_indices(position, root, indices, quiet),
                     None => quiet_null.then_some(Value::Null),
-                },
-            )
+                }
+            })
             .flatten()
     }
 

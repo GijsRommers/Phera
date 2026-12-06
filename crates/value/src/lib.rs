@@ -50,7 +50,7 @@ pub use ops::{
     modulo, mul, negate, pow, shift_left, shift_right, strict_equals, sub, try_get_long,
     unary_plus,
 };
-pub use properties::{Properties, PropertyLayout};
+pub use properties::{DeferredProperty, Properties, PropertyLayout};
 pub use string::{PhpString, StringBuilder, TextKind};
 pub use value::{Value, ValueRef};
 pub use weak_object::WeakObject;

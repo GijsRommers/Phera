@@ -4,6 +4,9 @@ use std::rc::Rc;
 
 use phera_extension_api::{NativeError, NativeResult};
 use phera_value::{PhpArray, Value};
+use smallvec::SmallVec;
+
+type MapInputs = SmallVec<[Rc<PhpArray>; 2]>;
 
 use crate::Vm;
 
@@ -16,7 +19,10 @@ impl Vm {
             Err(error) => return self.finish_array_map(Err(error), arguments),
         };
         let Some(callee) = callee.as_ref() else {
-            let result = self.map_rows(None, &arrays).await;
+            let result = match arrays.as_slice() {
+                [array] => Ok(Value::Array(Rc::clone(array))),
+                arrays => self.map_rows(None, arrays).await,
+            };
             return self.finish_array_map(result, arguments);
         };
         self.push_native_callback(crate::error_traces::NativeCaller::ArrayMap(arguments));
@@ -34,7 +40,7 @@ impl Vm {
     async fn prepare_array_map(
         &mut self,
         arguments: &[Value],
-    ) -> Result<(Option<crate::calls::call_state::Callee>, Vec<Rc<PhpArray>>), NativeError> {
+    ) -> Result<(Option<crate::calls::call_state::Callee>, MapInputs), NativeError> {
         let [callback, _, ..] = arguments else {
             return Err(NativeError::argument_count_error(format!(
                 "array_map() expects at least 2 arguments, {} given",
@@ -74,7 +80,7 @@ impl Vm {
         arrays: &[Rc<PhpArray>],
     ) -> NativeResult {
         let length = arrays.iter().map(|array| array.len()).max().unwrap_or(0);
-        let mut iterators: Vec<_> = arrays.iter().map(|array| array.iter()).collect();
+        let mut iterators: SmallVec<[_; 2]> = arrays.iter().map(|array| array.iter()).collect();
         let mut result = PhpArray::with_capacity(length);
         for _ in 0..length {
             let mut key = None;
@@ -108,8 +114,8 @@ impl Vm {
 }
 
 /// Array validation happens before iteration, including when every input is empty.
-fn map_arguments(arguments: &[Value]) -> Result<Vec<Rc<PhpArray>>, NativeError> {
-    let mut arrays = Vec::new();
+fn map_arguments(arguments: &[Value]) -> Result<MapInputs, NativeError> {
+    let mut arrays = MapInputs::new();
     for (index, value) in arguments.iter().enumerate().skip(1) {
         let Value::Array(array) = &*value.deref() else {
             return Err(NativeError::type_error(format!(

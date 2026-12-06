@@ -54,7 +54,7 @@ impl Vm {
             if let Some(bound) = &state.context {
                 context = bound.clone();
             }
-            state.callee = Callee {
+            state.callee = Rc::new(Callee {
                 argument_binding: state.callee.argument_binding,
                 name: state.callee.name.clone(),
                 parameters: state.callee.parameters.clone(),
@@ -62,7 +62,7 @@ impl Vm {
                     method: method.clone(),
                     context,
                 },
-            };
+            });
         }
         Ok(Some(state))
     }
