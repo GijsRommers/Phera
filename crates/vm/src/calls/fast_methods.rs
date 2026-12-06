@@ -1030,7 +1030,7 @@ impl Machine<'_> {
         if !direct {
             return Step::Done(after.ip - 1);
         }
-        match self.enter_prepared(after, destination) {
+        match self.enter_prepared::<true>(after, destination) {
             Step::Slow => Step::Done(after.ip - 1),
             step => step,
         }

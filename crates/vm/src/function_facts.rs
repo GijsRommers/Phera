@@ -79,6 +79,12 @@ pub(crate) enum FunctionLeaf {
     ReturnParam(u8),
     /// `[FetchProp { dst, path, mode: Read, is_this: true }, Return { src }]` with `dst == src`
     ReturnThisProp(phera_bytecode::PathId),
+    /// One scalar binary operation over parameters or closure captures.
+    ReturnBinary(
+        phera_bytecode::BinaryOp,
+        phera_bytecode::Reg,
+        phera_bytecode::Reg,
+    ),
 }
 
 /// What a call needs to know about the function it enters, read on every
@@ -249,6 +255,9 @@ impl FunctionFacts {
                     },
                     I::Return { src },
                 ] if dst == src => FunctionLeaf::ReturnThisProp(*path),
+                [I::Binary { op, dst, lhs, rhs }, I::Return { src }] if dst == src => {
+                    FunctionLeaf::ReturnBinary(*op, *lhs, *rhs)
+                }
                 _ => FunctionLeaf::None,
             }
         } else {

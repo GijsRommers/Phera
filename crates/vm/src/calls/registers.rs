@@ -264,6 +264,34 @@ impl Registers {
         self.slots.swap(from, to);
     }
 
+    /// Transfer an already checked argument slice into the new frame. The
+    /// argument slots precede the frame and the destination slots are empty.
+    #[inline]
+    pub(crate) fn transfer_arguments(
+        &mut self,
+        from: usize,
+        base: usize,
+        count: usize,
+        copy: bool,
+    ) {
+        let (caller, callee) = self.slots.split_at_mut(base);
+        let source = &mut caller[from..from + count];
+        let target = &mut callee[..count];
+        if copy {
+            for (source, target) in source.iter().zip(target) {
+                if let Some(value) = source {
+                    let value = crate::fast::duplicate(value);
+                    match target {
+                        slot @ None => *slot = Some(value),
+                        slot => Self::put_replace(slot, value),
+                    }
+                }
+            }
+        } else {
+            source.swap_with_slice(target);
+        }
+    }
+
     /// Take the value out of a slot, leaving it empty.
     #[inline(always)]
     pub(crate) fn take(&mut self, index: usize) -> Value {
@@ -281,8 +309,19 @@ impl Registers {
     /// holding a PHP reference.
     #[inline(always)]
     pub(crate) fn take_non_ref(&mut self, index: usize) -> Option<Value> {
+        self.take_non_ref_if(index, |_| true)
+    }
+
+    /// Validate and take a non-reference value with one slot lookup.
+    #[inline(always)]
+    pub(crate) fn take_non_ref_if(
+        &mut self,
+        index: usize,
+        accepts: impl FnOnce(&Value) -> bool,
+    ) -> Option<Value> {
         let slot = self.slots.get_mut(index)?;
-        if matches!(slot, None | Some(Value::Reference(_))) {
+        let value = slot.as_ref()?;
+        if value.is_reference() || !accepts(value) {
             return None;
         }
         slot.take()

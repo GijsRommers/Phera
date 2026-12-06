@@ -125,14 +125,18 @@ impl Machine<'_> {
     /// directly without pushing/popping a `PreparedCall`. Otherwise prepare the
     /// window with the closure object, bound `$this`, and captures.
     #[inline(always)]
-    pub(super) fn prepare_closure(&mut self, position: Position, callee: Reg) -> Step {
+    pub(super) fn prepare_closure<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        callee: Reg,
+    ) -> Step {
         let base = position.frame.base();
         let slot = base + callee.index();
         let Some(Some(Value::Object(object))) = self.registers.slot_at(slot) else {
             return Step::Slow;
         };
         let object = Rc::clone(object);
-        if let Some(step) = self.try_enter_lexical_closure(position, base, &object) {
+        if let Some(step) = self.try_enter_lexical_closure::<GUARDED>(position, base, &object) {
             return step;
         }
         let parts = (&mut *self.stack, &mut *self.registers);
@@ -142,7 +146,8 @@ impl Machine<'_> {
         Step::Done(position.ip)
     }
 
-    fn try_enter_lexical_closure(
+    #[inline(never)]
+    fn try_enter_lexical_closure<const GUARDED: bool>(
         &mut self,
         position: Position,
         base: usize,
@@ -180,7 +185,7 @@ impl Machine<'_> {
         if sent < facts.required as usize || sent > facts.parameters as usize {
             return None;
         }
-        let arg_value = if let Some((src, take)) = arg_send {
+        let argument = if let Some((src, take)) = arg_send {
             if !facts.takes_value(0) {
                 return None;
             }
@@ -196,13 +201,35 @@ impl Machine<'_> {
             {
                 return None;
             }
-            if take {
-                self.registers.take_defined(src_idx)?
-            } else {
-                crate::fast::duplicate(val)
-            }
+            Some((src_idx, take, val))
         } else {
-            Value::Null
+            None
+        };
+        if !GUARDED
+            && let Some(leaf) = super::fast_leaf::BinaryLeaf::of(facts)
+            && let Some(value) = leaf.evaluate(
+                |index| {
+                    let (_, _, value) = argument?;
+                    (index == 0).then_some(value)
+                },
+                &state.captures,
+            )
+        {
+            if let Some((src, true, _)) = argument {
+                self.registers.take_defined(src);
+            }
+            drop(native);
+            self.registers.put_fast(base + destination.index(), value);
+            if self.spend_work() {
+                self.publish(after_ip);
+                return Some(Step::Yield);
+            }
+            return Some(Step::Done(after_ip));
+        }
+        let arg_value = match argument {
+            Some((src, true, _)) => self.registers.take_defined(src)?,
+            Some((_, false, value)) => crate::fast::duplicate(value),
+            None => Value::Null,
         };
         let this = state
             .context

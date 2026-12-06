@@ -21,6 +21,7 @@ use crate::calls::frame::Frame;
 use crate::calls::frame_extras::IssetEntry;
 use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCallee};
 use crate::code_table::{FunctionIndex, FunctionShape};
+use crate::function_facts::FunctionFacts;
 
 impl Machine<'_> {
     /// `CallDirect` to a plain function with valid arguments: move (or copy,
@@ -91,7 +92,7 @@ impl Machine<'_> {
         }
         self.enter_direct_general::<GUARDED>(
             caller,
-            function,
+            (function, facts),
             (from, base, size, count, by_copy),
             destination,
             work,
@@ -102,12 +103,11 @@ impl Machine<'_> {
     fn enter_direct_general<const GUARDED: bool>(
         &mut self,
         caller: Position,
-        function: FunctionIndex,
+        (function, facts): (FunctionIndex, &FunctionFacts),
         (from, base, size, count, by_copy): (usize, usize, usize, usize, bool),
         destination: Reg,
         work: &mut usize,
     ) -> Step {
-        let facts = self.code.facts(function);
         let arguments = self.registers.window(from, count);
         let mut typed = facts.typed_parameters();
         if typed == 0 {
@@ -142,6 +142,25 @@ impl Machine<'_> {
                 typed >>= 1;
             }
         }
+        if !GUARDED
+            && let Some(leaf) = super::fast_leaf::BinaryLeaf::of(facts)
+            && let Some(value) = leaf.evaluate(|i| arguments.get(i)?.as_ref(), &[])
+        {
+            if !by_copy {
+                for slot in self.registers.window_mut(from, count) {
+                    *slot = None;
+                }
+            }
+            self.registers
+                .put_fast(caller.frame.base() + destination.index(), value);
+            *work += 1;
+            if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
+                *work = 0;
+                self.publish(caller.ip);
+                return Step::Yield;
+            }
+            return Step::Done(caller.ip);
+        }
         // Empty-body plain function (`[ReturnNull]`): arguments already passed
         // type and frame-limit checks, and the body has no side effects or
         // observable stack frame. Skip pushing/popping a frame entirely.
@@ -167,19 +186,8 @@ impl Machine<'_> {
             return Step::Done(caller.ip);
         }
         self.registers.grow_to(base + size);
-        if by_copy {
-            for index in 0..count {
-                let value = match self.registers.window(from + index, 1) {
-                    [Some(value)] => crate::fast::duplicate(value),
-                    _ => return Step::Slow,
-                };
-                self.registers.put_empty(base + index, value);
-            }
-        } else {
-            for index in 0..count {
-                self.registers.move_slot(from + index, base + index);
-            }
-        }
+        self.registers
+            .transfer_arguments(from, base, count, by_copy);
         self.publish(caller.ip);
         let mut frame =
             Frame::new(function, base, Some(destination)).with_fast_return(facts.is_fast_return());
@@ -205,6 +213,7 @@ impl Machine<'_> {
         &mut self,
         frame: Frame,
         source: Option<Reg>,
+        facts: &FunctionFacts,
     ) -> Step {
         debug_assert_eq!(
             Some(frame.has_extras()),
@@ -226,32 +235,34 @@ impl Machine<'_> {
             let Some(caller) = self.stack.caller().copied() else {
                 return Step::Slow;
             };
-            if !frame.is_fast_return() {
-                let facts = self.code.facts(frame.function);
+            let value = if frame.is_fast_return() {
+                match source {
+                    Some(source) => {
+                        match self.registers.take_non_ref(frame.base() + source.index()) {
+                            Some(value) => value,
+                            None => return Step::Slow,
+                        }
+                    }
+                    None => Value::Null,
+                }
+            } else {
                 if facts.local.is_none() {
                     return Step::Slow;
                 }
-                if let Some(mask) = facts.return_mask {
-                    let value = match source {
-                        Some(source) => {
-                            match self.registers.window(frame.base() + source.index(), 1) {
-                                [Some(value)] if !value.is_reference() => value,
-                                _ => return Step::Slow,
-                            }
-                        }
-                        None => &Value::Null,
-                    };
-                    if !return_fits(mask, value) {
-                        return self.leave_plain_general::<GUARDED>(frame, source);
-                    }
-                }
-            }
-            let value = match source {
-                Some(source) => match self.registers.take_non_ref(frame.base() + source.index()) {
-                    Some(value) => value,
-                    None => return Step::Slow,
-                },
-                None => Value::Null,
+                let accepted = match (source, facts.return_mask) {
+                    (Some(source), mask) => self
+                        .registers
+                        .take_non_ref_if(frame.base() + source.index(), |value| {
+                            mask.is_none_or(|mask| return_fits(mask, value))
+                        }),
+                    (None, mask) => mask
+                        .is_none_or(|mask| return_fits(mask, &Value::Null))
+                        .then_some(Value::Null),
+                };
+                let Some(value) = accepted else {
+                    return self.leave_plain_general::<GUARDED>(frame, source);
+                };
+                value
             };
             if GUARDED
                 && (frees_on_drop(&value)
@@ -854,7 +865,11 @@ impl Machine<'_> {
     /// arguments all arrived positionally and passed their checks: push the
     /// frame. `$this` and a closure's captures are in the window already.
     #[inline(always)]
-    pub(super) fn enter_prepared(&mut self, position: Position, destination: Reg) -> Step {
+    pub(super) fn enter_prepared<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        destination: Reg,
+    ) -> Step {
         let Some(call) = self.stack.last_call().copied() else {
             return Step::Slow;
         };
@@ -882,6 +897,13 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
+        if !GUARDED
+            && call.kind == CallKind::Method
+            && let Some(leaf) = super::fast_leaf::BinaryLeaf::of(facts)
+            && let Some(step) = self.try_return_prepared_leaf(position, destination, call, leaf)
+        {
+            return step;
+        }
         let Some(call) = self.stack.pop_plain() else {
             return Step::Slow;
         };
@@ -900,6 +922,27 @@ impl Machine<'_> {
             return Step::Yield;
         }
         Step::Switched(Position { frame, ip: 0 })
+    }
+
+    #[inline(never)]
+    fn try_return_prepared_leaf(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        call: super::prepared_call::PreparedCall,
+        leaf: super::fast_leaf::BinaryLeaf,
+    ) -> Option<Step> {
+        let args = self.registers.window(call.base(), call.sent as usize);
+        let value = leaf.evaluate(|i| args.get(i)?.as_ref(), &[])?;
+        self.stack.pop_plain()?;
+        self.registers.truncate(call.start());
+        self.registers
+            .put_fast(position.frame.base() + destination.index(), value);
+        if self.spend_work() {
+            self.publish(position.ip);
+            return Some(Step::Yield);
+        }
+        Some(Step::Done(position.ip))
     }
 }
 

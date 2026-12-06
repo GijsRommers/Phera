@@ -103,7 +103,12 @@ impl Machine<'_> {
             return Ok(Progress::Advanced);
         }
         let mut work = self.work;
-        let stepped = self.step::<true>(&instruction, Position { frame, ip }, &mut work);
+        let stepped = self.step::<true>(
+            &instruction,
+            Position { frame, ip },
+            self.code.facts(frame.function),
+            &mut work,
+        );
         self.work = work;
         Ok(match stepped {
             Step::Done(ip) => {

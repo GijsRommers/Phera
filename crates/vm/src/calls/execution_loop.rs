@@ -536,7 +536,7 @@ impl<'a> Machine<'a> {
                 }
             };
 
-            let step = self.step::<GUARDED>(non_simple, Position { frame, ip }, &mut work);
+            let step = self.step::<GUARDED>(non_simple, Position { frame, ip }, facts, &mut work);
 
             match step {
                 Step::Done(next_ip) => {
@@ -669,7 +669,9 @@ impl<'a> Machine<'a> {
                 src,
                 with: None,
             } if !GUARDED => self.clone_object(position, dst, src),
-            Instruction::InitDynamicCall { callee } => self.prepare_closure(position, callee),
+            Instruction::InitDynamicCall { callee } => {
+                self.prepare_closure::<GUARDED>(position, callee)
+            }
             Instruction::FinallyCall {
                 state,
                 target,
@@ -875,6 +877,7 @@ impl<'a> Machine<'a> {
         &mut self,
         instruction: &Instruction,
         position: Position,
+        facts: &crate::function_facts::FunctionFacts,
         work: &mut usize,
     ) -> Step {
         let base = position.frame.base();
@@ -1000,15 +1003,17 @@ impl<'a> Machine<'a> {
             Instruction::LoadConst { dst, constant } => self.load_constant(position, dst, constant),
             Instruction::Call { dst, .. } => {
                 self.work = *work;
-                let step = self.enter_prepared(position, dst);
+                let step = self.enter_prepared::<GUARDED>(position, dst);
                 *work = self.work;
                 step
             }
             Instruction::FetchThis { dst } | Instruction::ThisOrNull { dst } => {
                 self.fetch_this(position, dst)
             }
-            Instruction::Return { src } => self.leave_plain::<GUARDED>(position.frame, Some(src)),
-            Instruction::ReturnNull => self.leave_plain::<GUARDED>(position.frame, None),
+            Instruction::Return { src } => {
+                self.leave_plain::<GUARDED>(position.frame, Some(src), facts)
+            }
+            Instruction::ReturnNull => self.leave_plain::<GUARDED>(position.frame, None, facts),
             // The value operators (`crate::fast_values`), straight to their
             // own out-of-line step.
             Instruction::Binary { .. }

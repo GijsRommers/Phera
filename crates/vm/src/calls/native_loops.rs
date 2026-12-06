@@ -249,6 +249,14 @@ impl Vm {
         let Ok(callee) = self.resolve_callable(&callback) else {
             return Ok(None);
         };
+        if kind == Kind::Map
+            && let Some(result) = self.map_binary_leaf(&callee, &input)
+        {
+            self.call_stack.pop_call()?;
+            self.registers.truncate(call.start());
+            self.set(destination, Value::Array(Rc::new(result)));
+            return Ok(Some(None));
+        }
         if matches!(kind, Kind::Map | Kind::Map2)
             && let Some(exit) =
                 self.try_sync_native_array_map(&callee, &input, second.as_ref(), destination, call)?
@@ -324,6 +332,60 @@ impl Vm {
             }
         }
         Ok(Some(None))
+    }
+
+    /// A single-array map of a scalar expression can build its result without
+    /// callback frames. Until every result fits, the prepared call stays intact
+    /// so the ordinary loop can report the first warning or error with its trace.
+    fn map_binary_leaf(&self, callee: &Callee, input: &PhpArray) -> Option<PhpArray> {
+        use super::fast_leaf::BinaryLeaf;
+        use crate::calls::call_state::CallTarget;
+        use crate::classes::{Invocation, MethodBody};
+        use crate::closures::{ClosureOrigin, ClosureState};
+
+        if self.object_ids.has_due()
+            || self.debugger.is_some()
+            || self.count_instructions
+            || self.call_stack.depth() >= self.frame_limit
+            || input.len() > super::execution_loop::YIELD_AFTER_STEPS
+        {
+            return None;
+        }
+        let native;
+        let (function, captures) = match &callee.target {
+            CallTarget::User(function) => (*function, &[][..]),
+            CallTarget::Method { method, context } if context.invocation == Invocation::Method => {
+                let MethodBody::User(function) = method.body else {
+                    return None;
+                };
+                (function, &[][..])
+            }
+            CallTarget::Closure(closure) => {
+                native = closure.native.try_borrow().ok()?;
+                let closure = native.as_ref()?.downcast_ref::<ClosureState>()?;
+                if closure.origin != ClosureOrigin::Lexical {
+                    return None;
+                }
+                (closure.callee.user_function()?, closure.captures.as_slice())
+            }
+            _ => return None,
+        };
+        let facts = self.code.facts(function);
+        if facts.parameters != 1 || !facts.takes_value(0) {
+            return None;
+        }
+        let leaf = BinaryLeaf::of(facts)?;
+        let mut result = PhpArray::with_capacity(input.len());
+        for (key, argument) in input.iter() {
+            if facts.is_typed(0)
+                && !facts.parameter_masks[0].intersects(crate::types::own_type(argument))
+            {
+                return None;
+            }
+            let value = leaf.evaluate(|index| (index == 0).then_some(argument), captures)?;
+            result.insert(key, value);
+        }
+        Some(result)
     }
 
     /// Runs `array_map` over 1 or 2 arrays synchronously when the callback is a
