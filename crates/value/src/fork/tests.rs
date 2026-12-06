@@ -201,3 +201,42 @@ fn weak_handles_follow_copies() {
     let mut fork = Fork::new(&ids, &Natives);
     assert!(fork.weak(&gone).upgrade().is_none());
 }
+
+#[test]
+fn snapshot_slots_distinguish_objects_with_the_same_id() {
+    let ids = ObjectIds::new();
+    let first = object(&ids);
+    let second = object(&ids);
+    first.set(ArrayKey::str("peer"), Value::Object(second.clone()));
+    let mut capture = Fork::new(&ids, &Natives);
+    let first = capture.object(&first);
+    let second = capture.object(&second);
+    capture.drain();
+    let layout = capture.snapshot_layout(2);
+    let tracked = capture.finish_weak(2).unwrap();
+    assert!(
+        tracked[0]
+            .upgrade()
+            .is_some_and(|obj| Rc::ptr_eq(&obj, &first))
+    );
+    assert!(
+        tracked[1]
+            .upgrade()
+            .is_some_and(|obj| Rc::ptr_eq(&obj, &second))
+    );
+
+    let detached = Rc::new(Object::new(first.id, Rc::new(Node)));
+    let mut fork = Fork::with_layout(&ids, &Natives, 2, Some(&layout));
+    let detached_copy = fork.object(&detached);
+    let first_copy = fork.object(&first);
+    assert!(!Rc::ptr_eq(&detached_copy, &first_copy));
+    assert!(Rc::ptr_eq(&first_copy, &fork.object(&first)));
+    assert_eq!(fork.identity(first.identity()), Some(first_copy.identity()));
+    fork.drain();
+    let second_copy = as_object(&property(&first_copy, "peer"));
+    assert!(!Rc::ptr_eq(&second_copy, &second));
+    assert_eq!(
+        fork.identity(second.identity()),
+        Some(second_copy.identity())
+    );
+}

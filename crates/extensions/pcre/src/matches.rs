@@ -6,9 +6,11 @@
 //! // name and by number, and the trailing group 2, unmatched, is left out
 //! ```
 
-use crate::flags::{CaptureFlags, Order};
-use crate::scan::Captures;
-use phera_extension_api::{ArrayKey, NativeResult, PhpArray, Value, args};
+use crate::compile::Compiled;
+use crate::flags::CaptureFlags;
+use crate::scan::matched_groups;
+use pcre2::bytes::CaptureLocations;
+use phera_extension_api::{ArrayKey, NativeResult, PhpArray, StrRef, Value, args};
 
 /// A PHP list of `values`.
 pub(crate) fn list(values: impl IntoIterator<Item = Value>) -> Value {
@@ -28,9 +30,14 @@ pub(crate) fn assign(arguments: &[Value], index: usize, value: Value) {
 /// One group as PHP shows it: its text (`""`, or null with
 /// `PREG_UNMATCHED_AS_NULL`, when it did not take part), or with
 /// `PREG_OFFSET_CAPTURE` the pair `[text, offset]`, the offset -1 then.
-pub(crate) fn captured(subject: &[u8], span: Option<(usize, usize)>, flags: CaptureFlags) -> Value {
+pub(crate) fn captured(
+    subject: StrRef<'_>,
+    span: Option<(usize, usize)>,
+    flags: CaptureFlags,
+) -> Value {
     let value = match span {
-        Some((start, end)) => Value::from(&subject[start..end]),
+        Some((0, end)) if end == subject.len() => subject.to_value(),
+        Some((start, end)) => Value::from(&subject.as_bytes()[start..end]),
         None if flags.unmatched_null => Value::Null,
         None => Value::interned(b""),
     };
@@ -47,92 +54,78 @@ pub(crate) fn captured(subject: &[u8], span: Option<(usize, usize)>, flags: Capt
 /// One match: each group by number, and a named group by its name too.
 /// Trailing groups that did not take part are left out, unless
 /// `PREG_UNMATCHED_AS_NULL`.
-pub(crate) fn row(
-    subject: &[u8],
-    captures: &Captures,
-    names: &[Option<ArrayKey>],
+pub(crate) fn row_from_locations(
+    subject: StrRef<'_>,
+    locations: &CaptureLocations,
+    compiled: &Compiled,
     flags: CaptureFlags,
     mark: Option<&[u8]>,
 ) -> Value {
     let length = if flags.unmatched_null {
-        captures.len()
+        locations.len()
     } else {
-        captures
-            .iter()
-            .rposition(Option::is_some)
-            .map_or(0, |i| i + 1)
+        matched_groups(locations)
     };
-    let named = names[..length].iter().filter(|name| name.is_some()).count();
+    let names = &compiled.names[..length];
+    let named = if compiled.named_groups == 0 {
+        0
+    } else {
+        names.iter().flatten().count()
+    };
     if named == 0 && mark.is_none() {
-        // The usual match, groups by number only: a packed list, built in
-        // one go.
-        return list(
-            captures[..length]
-                .iter()
-                .map(|span| captured(subject, *span, flags)),
-        );
+        return list((0..length).map(|index| captured(subject, locations.get(index), flags)));
     }
-    let mut result = PhpArray::with_capacity(length + named + usize::from(mark.is_some()));
-    for (index, span) in captures.iter().take(length).enumerate() {
-        let value = captured(subject, *span, flags);
-        if let Some(key) = &names[index] {
+    let mut result = PhpArray::with_map_capacity(length + named + usize::from(mark.is_some()));
+    for (index, key) in names.iter().enumerate() {
+        let span = locations.get(index);
+        let value = captured(subject, span, flags);
+        if let Some(key) = key {
             // With /J two groups may share a name; one that did not take
             // part does not overwrite one that did.
             if span.is_some() || !result.contains_key(key) {
                 result.insert(key.clone(), value.clone());
             }
         }
-        result.insert(ArrayKey::Int(index as i64), value);
+        result.insert_int(index as i64, value);
     }
     if let Some(name) = mark {
-        result.insert(ArrayKey::str("MARK"), Value::from(name.to_vec()));
+        result.insert(ArrayKey::str("MARK"), Value::from(name));
     }
     Value::from(result)
 }
 
-/// `$matches` in the shape `order` asks for.
-pub(crate) fn table(
-    subject: &[u8],
-    rows: &[Captures],
-    marks: &[Option<&[u8]>],
-    names: &[Option<ArrayKey>],
+/// Pattern order transposes the capture spans into columns, including the
+/// empty columns when there were no matches.
+pub(crate) fn pattern_table(
+    subject: StrRef<'_>,
+    spans: &[Option<(usize, usize)>],
+    marks: &[(usize, &[u8])],
+    compiled: &Compiled,
     flags: CaptureFlags,
-    order: Order,
 ) -> Value {
-    match order {
-        Order::Set => list(rows.iter().enumerate().map(|(index, captures)| {
-            row(
-                subject,
-                captures,
-                names,
-                flags,
-                marks.get(index).copied().flatten(),
-            )
-        })),
-        Order::Pattern => {
-            let mut result = PhpArray::new();
-            for (index, name) in names.iter().enumerate() {
-                let column = list(rows.iter().map(|row| captured(subject, row[index], flags)));
-                if let Some(key) = name {
-                    result.insert(key.clone(), column.clone());
-                }
-                result.insert(ArrayKey::Int(index as i64), column);
-            }
-            if !marks.is_empty() {
-                let column: PhpArray = marks
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, mark)| {
-                        Some((ArrayKey::Int(index as i64), Value::from((*mark)?.to_vec())))
-                    })
-                    .collect();
-                if !column.is_empty() {
-                    result.insert(ArrayKey::str("MARK"), Value::from(column));
-                }
-            }
-            Value::from(result)
+    let names = &compiled.names;
+    let capacity = names.len() + compiled.named_groups + usize::from(!marks.is_empty());
+    let mut result = if compiled.named_groups == 0 && marks.is_empty() {
+        PhpArray::with_capacity(capacity)
+    } else {
+        PhpArray::with_map_capacity(capacity)
+    };
+    let rows = spans.chunks_exact(names.len());
+    for (index, name) in names.iter().enumerate() {
+        let column = list(rows.clone().map(|row| captured(subject, row[index], flags)));
+        if let Some(key) = name {
+            result.insert(key.clone(), column.clone());
         }
+        result.insert_int(index as i64, column);
     }
+    if !marks.is_empty() {
+        let column: PhpArray = marks
+            .iter()
+            .map(|&(index, mark)| (ArrayKey::Int(index as i64), Value::from(mark)))
+            .collect();
+        result.insert(ArrayKey::str("MARK"), Value::from(column));
+    }
+    Value::from(result)
 }
 
 /// Writes `$count` into the argument at `index` and returns `result`.

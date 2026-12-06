@@ -376,7 +376,10 @@ pub fn argument(
             index + 1,
             "encoding",
         ),
-        None => Ok(context.state().slot_or_default::<Settings>().internal),
+        None => Ok(context
+            .state()
+            .slot::<Settings>()
+            .map_or(Encoding::Utf8, |settings| settings.internal)),
     }
 }
 

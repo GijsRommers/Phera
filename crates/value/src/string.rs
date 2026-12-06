@@ -197,6 +197,26 @@ impl PhpString {
         }))
     }
 
+    /// Converts an ASCII string in a single backing buffer, inline when it
+    /// fits. The caller has already checked that a letter changes case.
+    pub fn from_ascii_case(bytes: &[u8], uppercase: bool) -> Self {
+        debug_assert!(bytes.is_ascii());
+        let mut bytes = Bytes::copied(bytes);
+        let slice = match &mut bytes {
+            Bytes::Inline { buffer, len } => &mut buffer[..usize::from(*len)],
+            Bytes::Heap(vec) => vec.as_mut_slice(),
+        };
+        if uppercase {
+            slice.make_ascii_uppercase();
+        } else {
+            slice.make_ascii_lowercase();
+        }
+        Self(Rc::new(StringData {
+            bytes,
+            text: Cell::new(Some(TextKind::Ascii)),
+        }))
+    }
+
     /// `left` followed by `right`, in one allocation when they fit inline.
     #[inline]
     pub fn concat(left: &[u8], right: &[u8]) -> Self {

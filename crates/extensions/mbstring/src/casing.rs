@@ -10,13 +10,13 @@
 
 use phera_extension_api::value::TextKind;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Registry, StrRef, Value,
-    args,
+    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpString, Registry,
+    StrRef, Value, args,
 };
 
 use crate::codec::decode;
 use crate::encoding::{self, Encoding};
-use crate::text::{decode_argument, encode_result, substring, text_value};
+use crate::text::{decode_argument, encode_result, substring};
 use crate::unicode::{self, Case};
 use crate::{ENCODING, STRING};
 
@@ -110,12 +110,15 @@ fn ascii_case(a: &[Value], upper: bool) -> Value {
     if !bytes.iter().any(changes) {
         return args::value(a, 0).clone();
     }
-    let changed = if upper {
-        bytes.to_ascii_uppercase()
-    } else {
-        bytes.to_ascii_lowercase()
-    };
-    text_value(&changed, TextKind::Ascii)
+    if let [byte] = bytes {
+        let changed = if upper {
+            byte.to_ascii_uppercase()
+        } else {
+            byte.to_ascii_lowercase()
+        };
+        return Value::from(&[changed][..]);
+    }
+    Value::String(PhpString::from_ascii_case(bytes, upper))
 }
 
 /// Changes the first character and copies the rest as it is, so invalid

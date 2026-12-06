@@ -74,6 +74,14 @@ impl PhpArray {
         }
     }
 
+    /// Reserves entries for a result that is known to need keyed storage.
+    pub fn with_map_capacity(capacity: usize) -> Self {
+        Self {
+            storage: Storage::Map(storage::OrderedMap::new(Vec::with_capacity(capacity))),
+            ..Self::default()
+        }
+    }
+
     /// Builds a packed list, reserving the caller's known length up front.
     pub fn from_values(values: impl IntoIterator<Item = Value>, capacity: usize) -> Self {
         let mut slots = Vec::with_capacity(capacity);

@@ -10,7 +10,9 @@ use crate::errors::Error;
 use crate::flags::{self, CaptureFlags, Order};
 use crate::scan::Scanner;
 use crate::{cache, errors, matches};
-use phera_extension_api::{Context, NativeError, NativeResult, PhpArray, Value, args};
+use phera_extension_api::{
+    Context, InternedStr, NativeError, NativeResult, PhpArray, StrRef, Value, args,
+};
 
 pub(crate) fn single(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     run(context, arguments, Function::Match)
@@ -79,7 +81,7 @@ fn run(context: &mut dyn Context, arguments: &[Value], function: Function) -> Na
     };
     let flags = args::int(arguments, 3).unwrap_or(0);
     let order = function.order(flags).inspect_err(|_| empty_matches())?;
-    let subject = args::bytes(arguments, 1);
+    let subject = args::string(arguments, 1).unwrap_or(StrRef::Interned(InternedStr::empty()));
     // A negative offset counts from the end, and stops at the start.
     let position = if offset < 0 {
         subject.len().saturating_sub(offset.unsigned_abs() as usize)
@@ -92,7 +94,7 @@ fn run(context: &mut dyn Context, arguments: &[Value], function: Function) -> Na
         return Ok(Value::Bool(false));
     }
     errors::set(context, Error::None);
-    let mut scanner = Scanner::new(&compiled, subject, position);
+    let mut scanner = Scanner::new(&compiled, subject.as_bytes(), position);
     if !captures_requested {
         let count = scanner.count_up_to(function.limit()).and_then(|count| {
             if function == Function::Match && arguments.len() < 3 {
@@ -109,19 +111,12 @@ fn run(context: &mut dyn Context, arguments: &[Value], function: Function) -> Na
         });
     }
     let capture_flags = CaptureFlags::parse(flags);
-    let names = &compiled.names;
+    let row = |locations: &pcre2::bytes::CaptureLocations, mark: Option<&[u8]>| {
+        matches::row_from_locations(subject, locations, &compiled, capture_flags, mark)
+    };
     let Some(order) = order else {
-        let result = match compiled.marks.as_deref() {
-            Some(probe) => scanner.next_marked(probe),
-            None => scanner
-                .next()
-                .map(|captures| captures.map(|captures| (captures, None))),
-        };
-        let (count, row) = match result {
-            Some(Ok((captures, mark))) => (
-                Value::Int(1),
-                matches::row(subject, &captures, names, capture_flags, mark),
-            ),
+        let (count, row) = match scanner.next_with_mark(row) {
+            Some(Ok(row)) => (Value::Int(1), row),
             None => (Value::Int(0), Value::from(PhpArray::new())),
             Some(Err(error)) => {
                 errors::set(context, error);
@@ -131,34 +126,52 @@ fn run(context: &mut dyn Context, arguments: &[Value], function: Function) -> Na
         matches::assign(arguments, 2, row);
         return Ok(count);
     };
-    let mut rows = Vec::new();
-    let mut marks = Vec::new();
-    let found = if let Some(probe) = compiled.marks.as_deref() {
-        std::iter::from_fn(|| scanner.next_marked(probe))
-            .take(function.limit())
-            .try_for_each(|found| {
-                let (captures, mark) = found?;
-                rows.push(captures);
-                marks.push(mark);
-                Ok(())
-            })
-    } else {
-        scanner
-            .by_ref()
-            .take(function.limit())
-            .try_for_each(|found| {
-                rows.push(found?);
-                Ok(())
-            })
+    let mut count = 0;
+    let mut error = None;
+    let table = match order {
+        Order::Set => matches::list(std::iter::from_fn(|| {
+            match scanner.next_with_mark(row)? {
+                Ok(row) => {
+                    count += 1;
+                    Some(row)
+                }
+                Err(failure) => {
+                    error = Some(failure);
+                    None
+                }
+            }
+        })),
+        Order::Pattern => {
+            // Store spans for all matches in one buffer for transposition.
+            let mut spans = Vec::new();
+            let mut marks = Vec::new();
+            while let Some(found) = scanner.next_with_mark(|locations, mark| {
+                spans.extend((0..locations.len()).map(|index| locations.get(index)));
+                mark
+            }) {
+                match found {
+                    Ok(mark) => {
+                        if let Some(mark) = mark {
+                            marks.push((count, mark));
+                        }
+                        count += 1;
+                    }
+                    Err(failure) => {
+                        error = Some(failure);
+                        break;
+                    }
+                }
+            }
+            matches::pattern_table(subject, &spans, &marks, &compiled, capture_flags)
+        }
     };
-    let result = match found {
-        Ok(()) => Value::Int(rows.len() as i64),
-        Err(error) => {
+    let result = match error {
+        Some(error) => {
             errors::set(context, error);
             Value::Bool(false)
         }
+        None => Value::Int(count as i64),
     };
-    let table = matches::table(subject, &rows, &marks, names, capture_flags, order);
     matches::assign(arguments, 2, table);
     Ok(result)
 }

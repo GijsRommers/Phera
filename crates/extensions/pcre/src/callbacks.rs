@@ -25,7 +25,7 @@ use std::rc::Rc;
 use crate::compile::Compiled;
 use crate::errors::Error;
 use crate::flags::CaptureFlags;
-use crate::scan::{self, Captures, Cursor};
+use crate::scan::Cursor;
 use crate::{cache, callable, errors, matches, replace};
 use phera_extension_api::value::to_php_string;
 use phera_extension_api::{
@@ -189,8 +189,6 @@ enum Subjects {
 struct Scan {
     compiled: Rc<Compiled>,
     cursor: Cursor,
-    /// The groups of the current match, the memory kept from one to the next.
-    captures: Captures,
     /// How many more matches `$limit` lets this pattern replace.
     left: usize,
     /// The subject with the matches so far replaced, up to `copied_to`;
@@ -451,7 +449,6 @@ impl Replacement {
         self.scan = Some(Scan {
             cursor: Cursor::new(&compiled, 0),
             compiled,
-            captures: Captures::new(),
             left: self.limit,
             output: None,
             copied_to: 0,
@@ -461,24 +458,27 @@ impl Replacement {
     }
 
     fn next_match(&mut self, context: &mut dyn Context) -> Option<LoopStep> {
-        let subject = text_bytes(&self.text);
         let scan = self.scan.as_mut()?;
+        let text = self.text.str_ref().expect("a scan has a string subject");
+        let subject = text.as_bytes();
         let found = if scan.left == 0 {
             None
         } else {
-            let Scan {
-                ref compiled,
-                ref mut cursor,
-                ref mut captures,
-                ..
-            } = *scan;
-            let marks = compiled.marks.as_deref();
-            cursor.next_with(compiled, subject, |locations, position, retry, span| {
-                scan::fill_captures(captures, locations);
-                marks.and_then(|marks| marks.find(subject, position, retry, span))
-            })
+            let compiled = &scan.compiled;
+            scan.cursor
+                .next_with(compiled, subject, |locations, position, retry, span| {
+                    scan.span = span;
+                    if self.abandoned {
+                        return Value::Null;
+                    }
+                    let mark = compiled
+                        .marks
+                        .as_deref()
+                        .and_then(|marks| marks.find(subject, position, retry, span));
+                    matches::row_from_locations(text, locations, compiled, self.flags, mark)
+                })
         };
-        let mark = match found {
+        let row = match found {
             None => {
                 self.finish_pattern();
                 return None;
@@ -488,7 +488,7 @@ impl Replacement {
                 self.finish_subject(Value::Null);
                 return None;
             }
-            Some(Ok(mark)) => mark,
+            Some(Ok(row)) => row,
         };
         self.count += 1;
         scan.left -= 1;
@@ -500,14 +500,6 @@ impl Replacement {
             self.finish_subject(Value::Null);
             return None;
         }
-        let row = matches::row(
-            subject,
-            &scan.captures,
-            &scan.compiled.names,
-            self.flags,
-            mark,
-        );
-        scan.span = scan.captures[0].expect("group 0 is the whole match");
         self.waiting = Waiting::Callback;
         Some(LoopStep::Call {
             callback: self.stages[self.stage].callback,

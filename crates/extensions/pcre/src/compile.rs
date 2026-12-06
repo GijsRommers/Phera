@@ -46,6 +46,7 @@ pub(crate) struct Compiled {
     /// The `$matches` key of each named group, by group number, made once
     /// here rather than for every match.
     pub names: Box<[Option<ArrayKey>]>,
+    pub named_groups: usize,
     pub marks: Option<Box<Marks>>,
     /// Whether the subject is UTF-8: `/u`, or `(*UTF)` in the pattern.
     pub utf: bool,
@@ -141,7 +142,7 @@ pub(crate) fn compile(bytes: &[u8], settings: Settings) -> Result<Compiled, Stri
             options.anchored,
         ))
     });
-    let names = regex
+    let names: Box<[_]> = regex
         .capture_names()
         .iter()
         .map(|name| {
@@ -151,6 +152,7 @@ pub(crate) fn compile(bytes: &[u8], settings: Settings) -> Result<Compiled, Stri
         .collect();
     Ok(Compiled {
         regex,
+        named_groups: names.iter().flatten().count(),
         names,
         marks,
         utf: options.utf || source.text[..startup].contains("(*UTF"),

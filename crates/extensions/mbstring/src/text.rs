@@ -58,8 +58,12 @@ const MB_STRLEN: &[Param] = &[STRING, ENCODING];
 /// `mb_strlen(string $string, ?string $encoding = null): int`
 fn mb_strlen(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 1, "mb_strlen")?;
-    // Counting reads the whole string anyway, so its kind is worth keeping.
-    let text = args::string(a, 0).map(StrRef::text);
+    let text = if encoding == Encoding::Utf8 {
+        // Counting reads the whole UTF-8 string anyway, so keep its kind.
+        args::string(a, 0).map(StrRef::text)
+    } else {
+        None
+    };
     Ok(Value::Int(
         count_characters(args::bytes(a, 0), text, encoding) as i64,
     ))
@@ -128,23 +132,29 @@ fn mb_substr(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 3, "mb_substr")?;
     let start = args::int(a, 1).unwrap_or(0);
     let length = args::int(a, 2);
-    let string = args::value(a, 0);
-    let bytes = args::bytes(a, 0);
-    let text = args::string(a, 0).and_then(|string| {
-        string
-            .known_text()
-            .or_else(|| whole_scan_pays(bytes.len(), start, length).then(|| string.text()))
-    });
+    let string = args::string(a, 0);
+    let bytes = string.map_or(&[][..], StrRef::as_bytes);
+    let text = if encoding == Encoding::Utf8 {
+        string.and_then(|string| {
+            string
+                .known_text()
+                .or_else(|| whole_scan_pays(bytes.len(), start, length).then(|| string.text()))
+        })
+    } else {
+        None
+    };
     let substring = substring_of(ctx, bytes, text, start, length, encoding);
-    if matches!(substring, Cow::Borrowed(slice) if slice.len() == bytes.len())
-        && matches!(string, Value::String(_) | Value::InternedStr(_))
-    {
-        // The whole string: the argument itself, without a copy.
-        return Ok(string.clone());
-    }
-    Ok(match (substring, text) {
-        // A slice of ASCII is ASCII, and valid UTF-8 is cut at characters.
-        (Cow::Borrowed(slice), Some(text)) if encoding == Encoding::Utf8 && text.is_utf8() => {
+    Ok(match (substring, string) {
+        (Cow::Borrowed(slice), Some(string)) if slice.len() == bytes.len() => string.to_value(),
+        // Borrowing a UTF-8 slice means its character boundaries were checked.
+        (Cow::Borrowed(slice), _) if encoding == Encoding::Utf8 => {
+            let text = text.unwrap_or_else(|| {
+                if slice.is_ascii() {
+                    TextKind::Ascii
+                } else {
+                    TextKind::Utf8
+                }
+            });
             text_value(slice, text)
         }
         (Cow::Borrowed(slice), _) => Value::from(slice),

@@ -3272,6 +3272,7 @@ dependencies = [
  "base64 0.23.1",
  "encoding_rs",
  "iconv-native",
+ "memchr",
  "phera-ext-process",
  "phera-extension-api",
  "tokio",
@@ -3332,6 +3333,7 @@ dependencies = [
  "pcre2-sys",
  "phera-ext-standard",
  "phera-extension-api",
+ "smallvec",
 ]
 
 [[package]]
