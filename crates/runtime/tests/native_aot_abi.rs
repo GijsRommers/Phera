@@ -17,9 +17,11 @@ use phera_bytecode::{
 use phera_extension_api::NativeError;
 use phera_extension_api::testing::oracle::{find_php, php_version_id};
 use phera_runtime::Runtime;
-use phera_runtime::image::{compile_bytes_for_target, runtime_abi_hash};
+use phera_runtime::image::{compile_bytes_for_target, native_abi, runtime_abi_hash};
 use phera_value::Value;
-use phera_vm::native_aot::{CompiledBodyPair, CompiledExit, NativeAotCtx, NativeAotRegistry};
+use phera_vm::native_aot::{
+    CompiledBodyPair, CompiledExit, NativeAbi, NativeAotCtx, NativeAotRegistry,
+};
 
 /// The unguarded and guarded instance of one generic test body.
 macro_rules! pair {
@@ -282,33 +284,37 @@ echo $c->bump(3), "\n";
         if resume == 0 {
             CALLER_CALLS.fetch_add(1, Ordering::Relaxed);
             // Prepare argument for sum_to($n) from Reg(0) into sum_args.
-            if let Some(exit) = ctx.move_reg(sum_args, Reg(0)).into_exit(0) {
+            if let Some(exit) = ctx.move_reg(0, sum_args, Reg(0)).err() {
                 return exit;
             }
-            if let Some(exit) = ctx.call_direct(
-                sum_ip,
-                FunctionId(SUM_FN_ID.load(Ordering::Relaxed)),
-                sum_args,
-                1,
-                false,
-                sum_dst,
-            ) {
+            if let Some(exit) = ctx
+                .call_direct(
+                    sum_ip,
+                    FunctionId(SUM_FN_ID.load(Ordering::Relaxed)),
+                    (sum_args, 1),
+                    false,
+                    sum_dst,
+                )
+                .err()
+            {
                 return exit;
             }
         }
         if resume == 0 || resume == sum_ip + 1 {
             // Move sum_dst into helper_args and call helper($s).
-            if let Some(exit) = ctx.move_reg(helper_args, sum_dst).into_exit(helper_ip) {
+            if let Some(exit) = ctx.move_reg(helper_ip, helper_args, sum_dst).err() {
                 return exit;
             }
-            if let Some(exit) = ctx.call_direct(
-                helper_ip,
-                FunctionId(HELPER_FN_ID.load(Ordering::Relaxed)),
-                helper_args,
-                1,
-                false,
-                helper_dst,
-            ) {
+            if let Some(exit) = ctx
+                .call_direct(
+                    helper_ip,
+                    FunctionId(HELPER_FN_ID.load(Ordering::Relaxed)),
+                    (helper_args, 1),
+                    false,
+                    helper_dst,
+                )
+                .err()
+            {
                 return exit;
             }
         }
@@ -331,10 +337,10 @@ echo $c->bump(3), "\n";
         if resume == 0 {
             BUMP_CALLS.fetch_add(1, Ordering::Relaxed);
             let recv = Reg(BUMP_METHOD_RECV.load(Ordering::Relaxed) as u16);
-            if let Some(exit) = ctx.fetch_this(recv).into_exit(0) {
+            if let Some(exit) = ctx.fetch_this(0, recv).err() {
                 return exit;
             }
-            if let Some(exit) = ctx.call_method(m_ip, m_site, m_dst) {
+            if let Some(exit) = ctx.call_method(m_ip, m_site, m_dst).err() {
                 return exit;
             }
         }
@@ -344,32 +350,32 @@ echo $c->bump(3), "\n";
             // Read $this->count into tmp, add $by (Reg(0)) and $extra (m_dst),
             // write back via assign_prop, then read back and return.
             if let Some(exit) = ctx
-                .fetch_prop(tmp, Reg(0), prop_path, FetchMode::Read, true)
-                .into_exit(m_ip + 1)
+                .fetch_prop_at(m_ip + 1, (tmp, Reg(0)), prop_path, FetchMode::Read, true)
+                .err()
             {
                 return exit;
             }
             if let Some(exit) = ctx
-                .binary_op(BinaryOp::Add, tmp, tmp, Reg(0))
-                .into_exit(m_ip + 1)
+                .binary_op(m_ip + 1, BinaryOp::Add, tmp, tmp, Reg(0))
+                .err()
             {
                 return exit;
             }
             if let Some(exit) = ctx
-                .binary_op(BinaryOp::Add, tmp, tmp, m_dst)
-                .into_exit(m_ip + 1)
+                .binary_op(m_ip + 1, BinaryOp::Add, tmp, tmp, m_dst)
+                .err()
             {
                 return exit;
             }
             if let Some(exit) = ctx
-                .assign_prop(Reg(0), tmp, prop_path, true)
-                .into_exit(m_ip + 1)
+                .assign_prop_at(m_ip + 1, (Reg(0), tmp), prop_path, true)
+                .err()
             {
                 return exit;
             }
             if let Some(exit) = ctx
-                .fetch_prop(tmp, Reg(0), prop_path, FetchMode::Read, true)
-                .into_exit(m_ip + 1)
+                .fetch_prop_at(m_ip + 1, (tmp, Reg(0)), prop_path, FetchMode::Read, true)
+                .err()
             {
                 return exit;
             }
@@ -380,7 +386,7 @@ echo $c->bump(3), "\n";
 
     let hash = blake2b_128(php.as_bytes());
     let reg = Arc::new(
-        NativeAotRegistry::new(runtime_abi_hash())
+        NativeAotRegistry::new(native_abi())
             .with_fn(hash, sum_ord, pair!(compiled_sum_to))
             .with_fn(hash, helper_ord, pair!(compiled_helper))
             .with_fn(hash, caller_ord, pair!(compiled_caller))
@@ -452,8 +458,8 @@ echo "\nres=", $r, "\n";
             ENTER_COUNT.fetch_add(1, Ordering::Relaxed);
             // Compute $x = $a + $b in compiled Rust into echo_src (which is $x).
             if let Some(exit) = ctx
-                .binary_op(BinaryOp::Add, echo_src, Reg(0), Reg(1))
-                .into_exit(0)
+                .binary_op(0, BinaryOp::Add, echo_src, Reg(0), Reg(1))
+                .err()
             {
                 return exit;
             }
@@ -464,8 +470,8 @@ echo "\nres=", $r, "\n";
             // Cleanly resumed back into compiled body right after Echo!
             RESUMED_AFTER_ECHO.fetch_add(1, Ordering::Relaxed);
             if let Some(exit) = ctx
-                .binary_int(BinaryOp::Multiply, echo_src, echo_src, 10)
-                .into_exit(resume)
+                .binary_int(resume, BinaryOp::Multiply, echo_src, echo_src, 10)
+                .err()
             {
                 return exit;
             }
@@ -474,7 +480,7 @@ echo "\nres=", $r, "\n";
         CompiledExit::Interpret { ip: resume }
     }
 
-    let reg = Arc::new(NativeAotRegistry::new(runtime_abi_hash()).with_fn(
+    let reg = Arc::new(NativeAotRegistry::new(native_abi()).with_fn(
         blake2b_128(php.as_bytes()),
         ord,
         pair!(compiled_compute),
@@ -586,7 +592,7 @@ echo $res, "\n";
         CompiledExit::Interpret { ip: resume }
     }
 
-    let reg = Arc::new(NativeAotRegistry::new(runtime_abi_hash()).with_fn(
+    let reg = Arc::new(NativeAotRegistry::new(native_abi()).with_fn(
         blake2b_128(php.as_bytes()),
         ord,
         pair!(compiled_drop_in_order),
@@ -725,14 +731,16 @@ try {
         if resume == 0 {
             MIDDLE_ENTERS.fetch_add(1, Ordering::Relaxed);
             // Push real frame for boom() with caller ip published at call_ip + 1!
-            if let Some(exit) = ctx.call_direct(
-                call_ip,
-                FunctionId(MIDDLE_BOOM_FN_ID.load(Ordering::Relaxed)),
-                Reg(0),
-                0,
-                false,
-                Reg(MIDDLE_CALL_DST.load(Ordering::Relaxed) as u16),
-            ) {
+            if let Some(exit) = ctx
+                .call_direct(
+                    call_ip,
+                    FunctionId(MIDDLE_BOOM_FN_ID.load(Ordering::Relaxed)),
+                    (Reg(0), 0),
+                    false,
+                    Reg(MIDDLE_CALL_DST.load(Ordering::Relaxed) as u16),
+                )
+                .err()
+            {
                 return exit;
             }
             return CompiledExit::Interpret { ip: call_ip + 1 };
@@ -773,7 +781,7 @@ try {
 
     let hash = blake2b_128(php.as_bytes());
     let reg = Arc::new(
-        NativeAotRegistry::new(runtime_abi_hash())
+        NativeAotRegistry::new(native_abi())
             .with_fn(hash, middle_ord, pair!(compiled_middle))
             .with_fn(hash, throws_ord, pair!(compiled_throws))
             .with_fn(hash, staged_ord, pair!(compiled_staged)),
@@ -913,8 +921,8 @@ echo sleep_and_add(4), ":", outer_async(6), "\n";
             SLEEP_ADD_ENTERS.fetch_add(1, Ordering::Relaxed);
             // $y (Reg(1)) = $x (Reg(0)) * 10
             if let Some(exit) = ctx
-                .binary_int(BinaryOp::Multiply, Reg(1), Reg(0), 10)
-                .into_exit(0)
+                .binary_int(0, BinaryOp::Multiply, Reg(1), Reg(0), 10)
+                .err()
             {
                 return exit;
             }
@@ -927,8 +935,8 @@ echo sleep_and_add(4), ":", outer_async(6), "\n";
             // Resumed AFTER Tokio awaited `usleep(1000)`!
             SLEEP_ADD_RESUMES.fetch_add(1, Ordering::Relaxed);
             if let Some(exit) = ctx
-                .binary_int(BinaryOp::Add, Reg(1), Reg(1), 7)
-                .into_exit(resume)
+                .binary_int(resume, BinaryOp::Add, Reg(1), Reg(1), 7)
+                .err()
             {
                 return exit;
             }
@@ -947,17 +955,19 @@ echo sleep_and_add(4), ":", outer_async(6), "\n";
         let dst = Reg(OUTER_CALL_DST.load(Ordering::Relaxed) as u16);
         if resume == 0 {
             OUTER_ENTERS.fetch_add(1, Ordering::Relaxed);
-            if let Some(exit) = ctx.move_reg(args, Reg(0)).into_exit(0) {
+            if let Some(exit) = ctx.move_reg(0, args, Reg(0)).err() {
                 return exit;
             }
-            if let Some(exit) = ctx.call_direct(
-                call_ip,
-                FunctionId(OUTER_CALLEE_ID.load(Ordering::Relaxed)),
-                args,
-                1,
-                false,
-                dst,
-            ) {
+            if let Some(exit) = ctx
+                .call_direct(
+                    call_ip,
+                    FunctionId(OUTER_CALLEE_ID.load(Ordering::Relaxed)),
+                    (args, 1),
+                    false,
+                    dst,
+                )
+                .err()
+            {
                 return exit;
             }
         }
@@ -965,8 +975,8 @@ echo sleep_and_add(4), ":", outer_async(6), "\n";
             // Resumed AFTER interpreted callee awaited `usleep(1000)` and returned!
             OUTER_RESUMES.fetch_add(1, Ordering::Relaxed);
             if let Some(exit) = ctx
-                .binary_int(BinaryOp::Multiply, dst, dst, 2)
-                .into_exit(resume)
+                .binary_int(resume, BinaryOp::Multiply, dst, dst, 2)
+                .err()
             {
                 return exit;
             }
@@ -977,7 +987,7 @@ echo sleep_and_add(4), ":", outer_async(6), "\n";
 
     let hash = blake2b_128(php.as_bytes());
     let reg = Arc::new(
-        NativeAotRegistry::new(runtime_abi_hash())
+        NativeAotRegistry::new(native_abi())
             .with_fn(hash, sleep_ord, pair!(compiled_sleep_and_add))
             .with_fn(hash, outer_ord, pair!(compiled_outer_async)),
     );
@@ -1030,7 +1040,7 @@ fn source_hash_mismatch_abi_mismatch_and_phb_image_binding() {
 
     // (a) Source-hash mismatch: modifying 1 byte of the source safely falls back
     //     to the interpreter without ever invoking the compiled body.
-    let reg_v1 = Arc::new(NativeAotRegistry::new(runtime_abi_hash()).with_fn(
+    let reg_v1 = Arc::new(NativeAotRegistry::new(native_abi()).with_fn(
         hash_v1,
         answer_ord,
         pair!(compiled_answer_sentinel),
@@ -1052,11 +1062,13 @@ fn source_hash_mismatch_abi_mismatch_and_phb_image_binding() {
     // (b) Stale runtime ABI hash is rejected by try_with_native_registry and
     //     ignored safely by with_native_registry.
     SENTINEL_RUNS.store(0, Ordering::Relaxed);
-    let stale_reg = Arc::new(NativeAotRegistry::new([0xDE; 16]).with_fn(
-        hash_v1,
-        answer_ord,
-        pair!(compiled_answer_sentinel),
-    ));
+    let stale_reg = Arc::new(
+        NativeAotRegistry::new(NativeAbi {
+            cli: [0xDE; 16],
+            web: [0xDE; 16],
+        })
+        .with_fn(hash_v1, answer_ord, pair!(compiled_answer_sentinel)),
+    );
     assert!(
         Runtime::new()
             .try_with_native_registry(stale_reg.clone())
@@ -1128,7 +1140,7 @@ fn source_hash_mismatch_abi_mismatch_and_phb_image_binding() {
     .expect("encode image");
 
     let image = AotImage::from_bytes(image_bytes.into(), Some(abi)).expect("open image");
-    let reg_img = Arc::new(NativeAotRegistry::new(abi).with_fn(
+    let reg_img = Arc::new(NativeAotRegistry::new(native_abi()).with_fn(
         hash_v1,
         answer_ord,
         pair!(compiled_answer_image),
@@ -1203,12 +1215,15 @@ echo spin_sum(200), "\n";
             if i > n {
                 return CompiledExit::Return(Some(Reg(1)));
             }
-            if let Some(exit) = ctx.assign_op(BinaryOp::Add, Reg(1), Reg(2)).into_exit(0) {
+            if let Some(exit) = ctx
+                .assign_op(0, BinaryOp::Add, (Reg(1), Reg(2)), false)
+                .err()
+            {
                 return exit;
             }
             if let Some(exit) = ctx
-                .inc_dec_local(IncDec::PreIncrement, Reg(3), Reg(2))
-                .into_exit(0)
+                .inc_dec_local(0, IncDec::PreIncrement, Reg(3), Reg(2))
+                .err()
             {
                 return exit;
             }
@@ -1225,7 +1240,7 @@ echo spin_sum(200), "\n";
         }
     }
 
-    let reg = Arc::new(NativeAotRegistry::new(runtime_abi_hash()).with_fn(
+    let reg = Arc::new(NativeAotRegistry::new(native_abi()).with_fn(
         blake2b_128(php.as_bytes()),
         ord,
         pair!(compiled_spin_sum),

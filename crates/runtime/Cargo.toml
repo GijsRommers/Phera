@@ -71,6 +71,7 @@ tokio.workspace = true
 tempfile.workspace = true
 memchr.workspace = true
 blake2b_simd.workspace = true
+xxhash-rust.workspace = true
 
 [dev-dependencies]
 rcgen.workspace = true

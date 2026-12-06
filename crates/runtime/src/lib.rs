@@ -303,25 +303,23 @@ impl Runtime {
     /// Attaches an AOT-compiled native Rust function registry to all VMs
     /// created by this runtime and its web workers.
     ///
-    /// Verifies `registry.runtime_abi_hash()` against this runtime's exact
-    /// ABI hash; a mismatched (stale) registry is ignored so stale compiled
-    /// code can never execute. Use [`Self::try_with_native_registry`] to
+    /// A VM takes the registry only when the registry's ABI hash for that
+    /// VM's built-in inventory (CLI or web) matches this runtime's, so stale
+    /// compiled code can never execute, and a CLI process never loads the web
+    /// inventory to check it. Use [`Self::try_with_native_registry`] to
     /// surface a mismatch as an explicit error.
     pub fn with_native_registry(mut self, registry: Arc<NativeAotRegistry>) -> Self {
-        if registry.matches_abi(crate::image::runtime_abi_hash()) {
-            self.native_registry = Some(registry);
-        }
+        self.native_registry = Some(registry);
         self
     }
 
     /// Fallible variant of [`Self::with_native_registry`] that returns an error
-    /// if `registry`'s runtime ABI hash does not match this runtime.
+    /// unless `registry` matches both of this runtime's built-in inventories.
     pub fn try_with_native_registry(
         mut self,
         registry: Arc<NativeAotRegistry>,
     ) -> Result<Self, RuntimeError> {
-        let expected = crate::image::runtime_abi_hash();
-        if !registry.matches_abi(expected) {
+        if registry.abi() != crate::image::native_abi() {
             return Err(RuntimeError::Internal(
                 "native AOT registry runtime ABI hash mismatch".into(),
             ));
@@ -843,7 +841,13 @@ impl Runtime {
     fn new_vm(&self, native: &NativeTables, sapi: Sapi, environment: Rc<PhpArray>) -> Vm {
         let mut vm = Vm::with_native_tables(native);
         if let Some(native_registry) = &self.native_registry {
-            vm.set_native_registry(native_registry.clone());
+            let target = match sapi {
+                Sapi::Cli => phera_aot::ImageTarget::Cli,
+                Sapi::Web => phera_aot::ImageTarget::Web,
+            };
+            if crate::image::native_abi_matches(native_registry, target) {
+                vm.set_native_registry(native_registry.clone());
+            }
         }
         vm.set_websocket_sink(self.websocket_sink.clone());
         *vm.state_mut().get_or_default::<Sapi>() = sapi;

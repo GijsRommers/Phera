@@ -287,8 +287,13 @@ impl Vm {
             // make one due, and the loop is the plain one (see
             // `crate::destructors`). Making such an object leaves the loop,
             // so the next batch is guarded.
-            let exit = if self.code.has_compiled_bodies() {
-                machine.run_compiled(self.object_ids.has_due(), count_instructions)
+            let guarded = self.object_ids.has_due();
+            // Generated crates carry unguarded bodies only: the guarded loop
+            // then interprets, and need not look for compiled bodies.
+            let exit = if self.code.has_compiled_bodies()
+                && (!guarded || self.code.has_guarded_bodies())
+            {
+                machine.run_compiled(guarded, count_instructions)
             } else if count_instructions {
                 machine.run_counted(self.object_ids.has_due())
             } else if self.object_ids.has_due() {
@@ -862,7 +867,9 @@ impl<'a> Machine<'a> {
             let Some(body) = self.code.compiled_body(position.frame.function) else {
                 return Ok(position);
             };
-            if !GUARDED && body.yields_to_fast_tier(self.code.facts(position.frame.function)) {
+            if !body.has_form::<GUARDED>()
+                || (!GUARDED && body.yields_to_fast_tier(self.code.facts(position.frame.function)))
+            {
                 return Ok(position);
             }
             let exit = body.run::<GUARDED>(self, position.frame, 0, position.ip as u32);

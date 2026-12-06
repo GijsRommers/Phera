@@ -133,14 +133,14 @@ pub(crate) fn store<const GUARDED: bool, S: crate::calls::registers::Slots + ?Si
 /// can be.
 #[cold]
 #[inline(never)]
-fn replace(slot: &mut Option<Value>, value: Value) -> ScalarStep {
+pub(crate) fn replace(slot: &mut Option<Value>, value: Value) -> ScalarStep {
     write_releasing(slot, Some(value))
 }
 
 /// Empties a register, unless dropping what it holds could free an object.
 #[cold]
 #[inline(never)]
-fn clear(slot: &mut Option<Value>) -> ScalarStep {
+pub(crate) fn clear(slot: &mut Option<Value>) -> ScalarStep {
     write_releasing(slot, None)
 }
 
@@ -213,7 +213,7 @@ pub(crate) fn frees_on_drop(slot: &Option<Value>) -> bool {
 
 /// Builtins with no coercion can read the local directly.
 #[inline(never)]
-fn builtin_step<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
+pub(crate) fn builtin_step<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
     operation: phera_bytecode::BuiltinUnary,
     destination: Reg,
     source: Reg,
@@ -236,7 +236,7 @@ fn builtin_step<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>
 /// float there, and `% 0` throws there. `%` by -1 is 0 in PHP (and would
 /// overflow in Rust for the smallest integer).
 #[inline(always)]
-fn integer_arithmetic(operator: BinaryOp, left: i64, right: i64) -> Option<i64> {
+pub(crate) fn integer_arithmetic(operator: BinaryOp, left: i64, right: i64) -> Option<i64> {
     match operator {
         BinaryOp::Add => left.checked_add(right),
         BinaryOp::Subtract => left.checked_sub(right),
@@ -604,7 +604,7 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots
 /// Only integer comparisons have a direct boolean result; other operations use
 /// fast_binary so overflow, float results and PHP coercion keep their old paths.
 #[inline(always)]
-fn integer_condition(operator: BinaryOp, left: i64, right: i64) -> Option<bool> {
+pub(crate) fn integer_condition(operator: BinaryOp, left: i64, right: i64) -> Option<bool> {
     Some(match operator {
         BinaryOp::Less => left < right,
         BinaryOp::LessEqual => left <= right,
@@ -717,7 +717,7 @@ fn binary_branch_step<
 /// and a value that owns nothing is never identical to a string, array,
 /// object, resource or reference.
 #[inline(always)]
-fn identity_condition(left: &Value, right: &Value) -> Option<bool> {
+pub(crate) fn identity_condition(left: &Value, right: &Value) -> Option<bool> {
     let owns_nothing = |value: &Value| {
         matches!(
             value,

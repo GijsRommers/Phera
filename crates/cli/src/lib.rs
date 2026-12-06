@@ -17,6 +17,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use arguments::Command;
+use phera_aot::ImageTarget;
 use phera_vm::native_aot::NativeAotRegistry;
 
 /// Runs the `phera` CLI with an optional process-linked [`NativeAotRegistry`].
@@ -24,8 +25,17 @@ use phera_vm::native_aot::NativeAotRegistry;
 /// Generated native binaries simply call
 /// `phera_cli::main_with_native(Some(generated::registry()))`.
 pub fn main_with_native(registry: Option<Arc<NativeAotRegistry>>) -> ExitCode {
-    if let Some(ref reg) = registry
-        && !reg.matches_abi(phera_runtime::image::runtime_abi_hash())
+    let command = arguments::parse(std::env::args().skip(1));
+    // Only the commands that run PHP check the registry, and each against the
+    // one built-in inventory it runs with: loading and fingerprinting an
+    // inventory costs about a millisecond and a half at startup.
+    let target = match &command {
+        Ok(Command::Run { .. }) => Some(ImageTarget::Cli),
+        Ok(Command::Serve(_)) => Some(ImageTarget::Web),
+        _ => None,
+    };
+    if let (Some(reg), Some(target)) = (&registry, target)
+        && !phera_runtime::image::native_abi_matches(reg, target)
     {
         eprintln!(
             "Native AOT registry ABI mismatch: binary was compiled for a different Phera runtime ABI; rebuild with `phera build --native`."
@@ -33,7 +43,7 @@ pub fn main_with_native(registry: Option<Arc<NativeAotRegistry>>) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    match arguments::parse(std::env::args().skip(1)) {
+    match command {
         Ok(Command::Run {
             debug,
             image,

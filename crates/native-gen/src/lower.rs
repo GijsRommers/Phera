@@ -23,9 +23,14 @@
 //! Only a backward jump (a loop) goes round an outer `'dispatch: loop` through the
 //! `match` again; that is the one place `state` changes.
 //!
-//! `G` is the guard of `Machine::run`: the body is instantiated once for the
-//! loop without destructors (`G == false`, every destructor check folds away)
-//! and once for the guarded loop.
+//! Every instruction is one call of an out-of-line `NativeAotCtx` helper and
+//! one test of its answer, so a PHP function's machine code stays a row of
+//! short calls rather than a copy of the interpreter's handlers.
+//!
+//! `G` is the guard of `Machine::run`. Generated crates instantiate the
+//! body for the loop without destructors (`G == false`, every destructor
+//! check folds away); the guarded form is only built on request
+//! (`--emit-guarded`), and otherwise the guarded loop interprets.
 
 use std::fmt::Write as _;
 
@@ -301,14 +306,6 @@ impl Emitter<'_> {
         self.out.push('\n');
     }
 
-    /// `expr` answers a [`StepOutcome`](phera_vm::native_aot::StepOutcome).
-    fn outcome(&mut self, ip: u32, expr: &str) -> Flow {
-        self.line(&format!(
-            "if let Some(exit) = {expr}.into_exit({ip}) {{ return exit; }}"
-        ));
-        Flow::Continues
-    }
-
     /// `expr` answers whether a destructor became due.
     fn destructors(&mut self, ip: u32, expr: &str) -> Flow {
         self.line(&format!(
@@ -321,12 +318,6 @@ impl Emitter<'_> {
     /// `expr` answers `Result<(), CompiledExit>`, continuing at `ip + 1`.
     fn plain(&mut self, expr: &str) -> Flow {
         self.line(&format!("if let Err(exit) = {expr} {{ return exit; }}"));
-        Flow::Continues
-    }
-
-    /// `expr` answers `Option<CompiledExit>`, continuing at `ip + 1` on `None`.
-    fn optional_exit(&mut self, expr: &str) -> Flow {
-        self.line(&format!("if let Some(exit) = {expr} {{ return exit; }}"));
         Flow::Continues
     }
 
@@ -352,16 +343,13 @@ impl Emitter<'_> {
         Flow::Continues
     }
 
-    /// A conditional jump: `expr` answers `Option<bool>`, `None` leaving the
-    /// instruction to the interpreter.
+    /// A conditional jump: `expr` answers `Result<bool, CompiledExit>`.
     fn conditional(&mut self, ip: u32, expr: &str, jump_when: bool, target: u32) -> Flow {
         let goto = self.goto(ip, target);
         self.line(&format!("match {expr} {{"));
-        self.line(&format!("    Some({jump_when}) => {{ {goto} }}"));
-        self.line(&format!("    Some({}) => {{}}", !jump_when));
-        self.line(&format!(
-            "    None => return CompiledExit::Interpret {{ ip: {ip} }},"
-        ));
+        self.line(&format!("    Ok({jump_when}) => {{ {goto} }}"));
+        self.line(&format!("    Ok({}) => {{}}", !jump_when));
+        self.line("    Err(exit) => return exit,");
         self.line("}");
         Flow::Continues
     }
@@ -387,100 +375,114 @@ impl Emitter<'_> {
                 self.destructors(ip, &format!("ctx.load_bool(Reg({}), {value})", dst.0))
             }
             I::LoadNull { dst } => self.destructors(ip, &format!("ctx.load_null(Reg({}))", dst.0)),
-            I::LoadConst { dst, constant } => self.outcome(
-                ip,
-                &format!("ctx.load_const(Reg({}), ConstId({}))", dst.0, constant.0),
-            ),
-            I::AssignConst { local, constant } => self.outcome(
-                ip,
-                &format!(
-                    "ctx.assign_const(Reg({}), ConstId({}))",
-                    local.0, constant.0
-                ),
-            ),
-            I::Move { dst, src } => {
-                self.outcome(ip, &format!("ctx.move_reg(Reg({}), Reg({}))", dst.0, src.0))
-            }
-            I::Assign { local, src } => self.outcome(
-                ip,
-                &format!("ctx.assign_reg(Reg({}), Reg({}))", local.0, src.0),
-            ),
-            I::AssignTake { local, src } => self.outcome(
-                ip,
-                &format!("ctx.assign_take(Reg({}), Reg({}))", local.0, src.0),
-            ),
+            I::LoadConst { dst, constant } => self.plain(&format!(
+                "ctx.load_const({ip}, Reg({}), ConstId({}))",
+                dst.0, constant.0
+            )),
+            I::AssignConst { local, constant } => self.plain(&format!(
+                "ctx.assign_const({ip}, Reg({}), ConstId({}))",
+                local.0, constant.0
+            )),
+            I::Move { dst, src } => self.plain(&format!(
+                "ctx.move_reg({ip}, Reg({}), Reg({}))",
+                dst.0, src.0
+            )),
+            I::Assign { local, src } => self.plain(&format!(
+                "ctx.assign_reg({ip}, Reg({}), Reg({}))",
+                local.0, src.0
+            )),
+            I::AssignTake { local, src } => self.plain(&format!(
+                "ctx.assign_take({ip}, Reg({}), Reg({}))",
+                local.0, src.0
+            )),
             I::Clear { reg } => self.destructors(ip, &format!("ctx.clear_reg(Reg({}))", reg.0)),
             I::UnsetLocal { local } => {
-                self.outcome(ip, &format!("ctx.unset_local(Reg({}))", local.0))
+                self.plain(&format!("ctx.unset_local({ip}, Reg({}))", local.0))
             }
-            I::FetchThis { dst } => self.outcome(ip, &format!("ctx.fetch_this(Reg({}))", dst.0)),
-            I::ThisOrNull { dst } => self.outcome(ip, &format!("ctx.this_or_null(Reg({}))", dst.0)),
+            I::FetchThis { dst } => self.plain(&format!("ctx.fetch_this({ip}, Reg({}))", dst.0)),
+            I::ThisOrNull { dst } => self.plain(&format!("ctx.this_or_null({ip}, Reg({}))", dst.0)),
 
             // ---- Scalar & value operators ----------------------------------
-            I::Binary { op, dst, lhs, rhs } => self.outcome(
-                ip,
-                &format!(
-                    "ctx.binary_op({}, Reg({}), Reg({}), Reg({}))",
-                    fmt_binary_op(op),
-                    dst.0,
-                    lhs.0,
-                    rhs.0
-                ),
-            ),
-            I::BinaryInt { op, dst, lhs, rhs } => self.outcome(
-                ip,
-                &format!(
-                    "ctx.binary_int({}, Reg({}), Reg({}), {rhs}i32)",
-                    fmt_binary_op(op),
-                    dst.0,
-                    lhs.0
-                ),
-            ),
-            I::AssignOp { op, local, src } => self.outcome(
-                ip,
-                &format!(
-                    "ctx.assign_op({}, Reg({}), Reg({}))",
-                    fmt_binary_op(op),
-                    local.0,
-                    src.0
-                ),
-            ),
-            I::AssignOpTake { op, local, src } => self.outcome(
-                ip,
-                &format!(
-                    "ctx.assign_op_take({}, Reg({}), Reg({}))",
-                    fmt_binary_op(op),
-                    local.0,
-                    src.0
-                ),
-            ),
-            I::Unary { op, dst, src } => self.outcome(
-                ip,
-                &format!(
-                    "ctx.unary_op({}, Reg({}), Reg({}))",
-                    fmt_unary_op(op),
-                    dst.0,
-                    src.0
-                ),
-            ),
-            I::Cast { to, dst, src } => self.outcome(
-                ip,
-                &format!(
-                    "ctx.cast({}, Reg({}), Reg({}))",
-                    fmt_cast_kind(to),
-                    dst.0,
-                    src.0
-                ),
-            ),
-            I::IncDecLocal { mode, dst, local } => self.outcome(
-                ip,
-                &format!(
-                    "ctx.inc_dec_local({}, Reg({}), Reg({}))",
-                    fmt_inc_dec(mode),
-                    dst.0,
-                    local.0
-                ),
-            ),
+            I::Binary {
+                op: BinaryOp::Concat,
+                dst,
+                lhs,
+                rhs,
+            } => self.plain(&format!(
+                "ctx.concat({ip}, Reg({}), Reg({}), Reg({}))",
+                dst.0, lhs.0, rhs.0
+            )),
+            I::Binary {
+                op: op @ (BinaryOp::Identical | BinaryOp::NotIdentical),
+                dst,
+                lhs,
+                rhs,
+            } => self.plain(&format!(
+                "ctx.identical({ip}, Reg({}), (Reg({}), Reg({})), {})",
+                dst.0,
+                lhs.0,
+                rhs.0,
+                op == BinaryOp::NotIdentical
+            )),
+            I::Binary { op, dst, lhs, rhs } => self.plain(&format!(
+                "ctx.binary_op({ip}, {}, Reg({}), Reg({}), Reg({}))",
+                fmt_binary_op(op),
+                dst.0,
+                lhs.0,
+                rhs.0
+            )),
+            I::BinaryInt { op, dst, lhs, rhs } => self.plain(&format!(
+                "ctx.binary_int({ip}, {}, Reg({}), Reg({}), {rhs}i32)",
+                fmt_binary_op(op),
+                dst.0,
+                lhs.0
+            )),
+            I::AssignOp {
+                op: BinaryOp::Concat,
+                local,
+                src,
+            } => self.plain(&format!(
+                "ctx.assign_concat({ip}, Reg({}), Reg({}), false)",
+                local.0, src.0
+            )),
+            I::AssignOpTake {
+                op: BinaryOp::Concat,
+                local,
+                src,
+            } => self.plain(&format!(
+                "ctx.assign_concat({ip}, Reg({}), Reg({}), true)",
+                local.0, src.0
+            )),
+            I::AssignOp { op, local, src } => self.plain(&format!(
+                "ctx.assign_op({ip}, {}, (Reg({}), Reg({})), false)",
+                fmt_binary_op(op),
+                local.0,
+                src.0
+            )),
+            I::AssignOpTake { op, local, src } => self.plain(&format!(
+                "ctx.assign_op({ip}, {}, (Reg({}), Reg({})), true)",
+                fmt_binary_op(op),
+                local.0,
+                src.0
+            )),
+            I::Unary { op, dst, src } => self.plain(&format!(
+                "ctx.unary_op({ip}, {}, Reg({}), Reg({}))",
+                fmt_unary_op(op),
+                dst.0,
+                src.0
+            )),
+            I::Cast { to, dst, src } => self.plain(&format!(
+                "ctx.cast({ip}, {}, Reg({}), Reg({}))",
+                fmt_cast_kind(to),
+                dst.0,
+                src.0
+            )),
+            I::IncDecLocal { mode, dst, local } => self.plain(&format!(
+                "ctx.inc_dec_local({ip}, {}, Reg({}), Reg({}))",
+                fmt_inc_dec(mode),
+                dst.0,
+                local.0
+            )),
 
             // ---- Control flow & fused branches -----------------------------
             I::Jump { target } => self.jump(ip, target.0),
@@ -490,32 +492,32 @@ impl Emitter<'_> {
                 target,
             } => {
                 self.line(&format!(
-                    "if !ctx.inc_local(Reg({}), {delta}i8) {{ return CompiledExit::Interpret {{ ip: {ip} }}; }}",
+                    "if let Err(exit) = ctx.inc_local({ip}, Reg({}), {delta}i8) {{ return exit; }}",
                     local.0
                 ));
                 self.jump(ip, target.0)
             }
             I::JumpIf { condition, target } => self.conditional(
                 ip,
-                &format!("ctx.is_truthy(Reg({}))", condition.0),
+                &format!("ctx.is_truthy({ip}, Reg({}))", condition.0),
                 true,
                 target.0,
             ),
             I::JumpIfNot { condition, target } => self.conditional(
                 ip,
-                &format!("ctx.is_truthy(Reg({}))", condition.0),
+                &format!("ctx.is_truthy({ip}, Reg({}))", condition.0),
                 false,
                 target.0,
             ),
             I::JumpIfNull { value, target } => self.conditional(
                 ip,
-                &format!("ctx.is_null(Reg({}))", value.0),
+                &format!("ctx.is_null({ip}, Reg({}))", value.0),
                 true,
                 target.0,
             ),
             I::JumpIfNotNull { value, target } => self.conditional(
                 ip,
-                &format!("ctx.is_null(Reg({}))", value.0),
+                &format!("ctx.is_null({ip}, Reg({}))", value.0),
                 false,
                 target.0,
             ),
@@ -527,7 +529,7 @@ impl Emitter<'_> {
             } => self.conditional(
                 ip,
                 &format!(
-                    "ctx.compare_branch({}, Reg({}), Reg({}))",
+                    "ctx.compare_branch({ip}, {}, Reg({}), Reg({}))",
                     fmt_binary_op(op),
                     lhs.0,
                     rhs.0
@@ -543,7 +545,7 @@ impl Emitter<'_> {
             } => self.conditional(
                 ip,
                 &format!(
-                    "ctx.compare_branch({}, Reg({}), Reg({}))",
+                    "ctx.compare_branch({ip}, {}, Reg({}), Reg({}))",
                     fmt_binary_op(op),
                     lhs.0,
                     rhs.0
@@ -559,7 +561,7 @@ impl Emitter<'_> {
             } => self.conditional(
                 ip,
                 &format!(
-                    "ctx.compare_int_branch({}, Reg({}), {rhs}i32)",
+                    "ctx.compare_int_branch({ip}, {}, Reg({}), {rhs}i32)",
                     fmt_binary_op(op),
                     lhs.0
                 ),
@@ -574,7 +576,7 @@ impl Emitter<'_> {
             } => self.conditional(
                 ip,
                 &format!(
-                    "ctx.compare_int_branch({}, Reg({}), {rhs}i32)",
+                    "ctx.compare_int_branch({ip}, {}, Reg({}), {rhs}i32)",
                     fmt_binary_op(op),
                     lhs.0
                 ),
@@ -584,7 +586,7 @@ impl Emitter<'_> {
             I::InstanceOfBranch { src, class, target } => self.branching(
                 ip,
                 &format!(
-                    "ctx.instance_of_branch({ip}, Reg({}), SymbolId({}), Target({}), false)",
+                    "ctx.instance_of_branch({ip}, (Reg({}), SymbolId({})), Target({}), false)",
                     src.0, class.0, target.0
                 ),
                 &[target.0],
@@ -592,7 +594,7 @@ impl Emitter<'_> {
             I::InstanceOfBranchIf { src, class, target } => self.branching(
                 ip,
                 &format!(
-                    "ctx.instance_of_branch({ip}, Reg({}), SymbolId({}), Target({}), true)",
+                    "ctx.instance_of_branch({ip}, (Reg({}), SymbolId({})), Target({}), true)",
                     src.0, class.0, target.0
                 ),
                 &[target.0],
@@ -624,48 +626,34 @@ impl Emitter<'_> {
 
             // ---- Arrays & unary built-ins ------------------------------------
             I::NewArray { dst, capacity } => {
-                self.outcome(ip, &format!("ctx.new_array(Reg({}), {capacity})", dst.0))
+                self.plain(&format!("ctx.new_array({ip}, Reg({}), {capacity})", dst.0))
             }
-            I::ArrayPush { array, src } => self.outcome(
-                ip,
-                &format!("ctx.array_push(Reg({}), Reg({}))", array.0, src.0),
-            ),
-            I::ArraySet { array, key, src } => self.outcome(
-                ip,
-                &format!(
-                    "ctx.array_set(Reg({}), Reg({}), Reg({}))",
-                    array.0, key.0, src.0
-                ),
-            ),
-            I::AppendLocal { local, src } => self.outcome(
-                ip,
-                &format!("ctx.append_local(Reg({}), Reg({}))", local.0, src.0),
-            ),
-            I::ArrayKeyExists { dst, key, array } => self.outcome(
-                ip,
-                &format!(
-                    "ctx.array_key_exists(Reg({}), Reg({}), Reg({}))",
-                    dst.0, key.0, array.0
-                ),
-            ),
-            I::BuiltinUnary { op, dst, src } => self.outcome(
-                ip,
-                &format!(
-                    "ctx.builtin_unary({}, Reg({}), Reg({}))",
+            I::ArrayPush { array, src } => self.plain(&format!(
+                "ctx.array_push({ip}, Reg({}), Reg({}))",
+                array.0, src.0
+            )),
+            I::ArraySet { array, key, src } => self.plain(&format!(
+                "ctx.array_set({ip}, Reg({}), Reg({}), Reg({}))",
+                array.0, key.0, src.0
+            )),
+            I::AppendLocal { local, src } => self.plain(&format!(
+                "ctx.append_local({ip}, Reg({}), Reg({}))",
+                local.0, src.0
+            )),
+            I::ArrayKeyExists { dst, key, array } => self.plain(&format!(
+                "ctx.array_key_exists({ip}, Reg({}), Reg({}), Reg({}))",
+                dst.0, key.0, array.0
+            )),
+            // A namespaced built-in runs behind its `GuardBuiltin`, as the
+            // plain one does.
+            I::BuiltinUnary { op, dst, src } | I::NamespacedBuiltin { op, dst, src } => {
+                self.plain(&format!(
+                    "ctx.builtin_unary({ip}, {}, Reg({}), Reg({}))",
                     fmt_builtin_unary(op),
                     dst.0,
                     src.0
-                ),
-            ),
-            I::NamespacedBuiltin { op, dst, src } => self.outcome(
-                ip,
-                &format!(
-                    "ctx.namespaced_builtin({}, Reg({}), Reg({}))",
-                    fmt_builtin_unary(op),
-                    dst.0,
-                    src.0
-                ),
-            ),
+                ))
+            }
             I::FetchIndex {
                 dst,
                 base,
@@ -673,7 +661,7 @@ impl Emitter<'_> {
                 path,
                 mode,
             } => self.plain(&format!(
-                "ctx.fetch_index_at({ip}, Reg({}), Reg({}), Reg({}), PathId({}), {})",
+                "ctx.fetch_index_at({ip}, Reg({}), (Reg({}), Reg({})), PathId({}), {})",
                 dst.0,
                 base.0,
                 index.0,
@@ -689,7 +677,7 @@ impl Emitter<'_> {
                 mode,
                 is_this,
             } => self.plain(&format!(
-                "ctx.fetch_prop_at({ip}, Reg({}), Reg({}), PathId({}), {}, {is_this})",
+                "ctx.fetch_prop_at({ip}, (Reg({}), Reg({})), PathId({}), {}, {is_this})",
                 dst.0,
                 object.0,
                 path.0,
@@ -701,7 +689,7 @@ impl Emitter<'_> {
                 path,
                 is_this,
             } => self.plain(&format!(
-                "ctx.assign_prop_at({ip}, Reg({}), Reg({}), PathId({}), {is_this})",
+                "ctx.assign_prop_at({ip}, (Reg({}), Reg({})), PathId({}), {is_this})",
                 object.0, src.0, path.0
             )),
             I::IncDecProp {
@@ -711,7 +699,7 @@ impl Emitter<'_> {
                 mode,
                 is_this,
             } => self.plain(&format!(
-                "ctx.inc_dec_prop_at({ip}, {}, Reg({}), Reg({}), PathId({}), {is_this})",
+                "ctx.inc_dec_prop_at({ip}, {}, (Reg({}), Reg({})), PathId({}), {is_this})",
                 fmt_inc_dec(mode),
                 dst.0,
                 object.0,
@@ -817,7 +805,7 @@ impl Emitter<'_> {
             } => self.branching(
                 ip,
                 &format!(
-                    "ctx.iter_next_keyed({ip}, IterId({}), Reg({}), Reg({}), Target({}))",
+                    "ctx.iter_next_keyed({ip}, IterId({}), (Reg({}), Reg({})), Target({}))",
                     iter.0, key.0, value.0, end.0
                 ),
                 &[end.0],
@@ -883,7 +871,7 @@ impl Emitter<'_> {
             } => self.branching(
                 ip,
                 &format!(
-                    "ctx.init_static_call({ip}, SymbolId({}), SymbolId({}), {})",
+                    "ctx.init_static_call({ip}, (SymbolId({}), SymbolId({})), {})",
                     class.0,
                     method.0,
                     fmt_class_binding(binding)
@@ -902,7 +890,7 @@ impl Emitter<'_> {
             } => self.branching(
                 ip,
                 &format!(
-                    "ctx.static_call({ip}, Reg({}), Reg({}), {})",
+                    "ctx.static_call({ip}, (Reg({}), Reg({})), {})",
                     class.0,
                     method.0,
                     fmt_class_binding(binding)
@@ -928,7 +916,7 @@ impl Emitter<'_> {
                 dst,
                 result,
             } => self.plain(&format!(
-                "ctx.call_native_direct({ip}, SymbolId({}), Reg({}), {count}, Reg({}), {})",
+                "ctx.call_native_direct({ip}, SymbolId({}), (Reg({}), {count}), Reg({}), {})",
                 function.0,
                 args.0,
                 dst.0,
@@ -945,16 +933,16 @@ impl Emitter<'_> {
                 // `FunctionId(k)` is the unit's function `k`, ordinal `k + 1`.
                 let ordinal = function.0 + 1;
                 if self.compiled.binary_search(&ordinal).is_ok() {
-                    self.optional_exit(&format!(
-                        "ctx.call_direct_compiled({ip}, FunctionId({}), Reg({}), {count}, {by_copy}, Reg({}), {}::<G>)",
+                    self.plain(&format!(
+                        "ctx.call_direct_compiled({ip}, FunctionId({}), (Reg({}), {count}), ({by_copy}, Reg({})), {}::<G>)",
                         function.0,
                         args.0,
                         dst.0,
                         rust_name(self.unit_index, ordinal)
                     ))
                 } else {
-                    self.optional_exit(&format!(
-                        "ctx.call_direct({ip}, FunctionId({}), Reg({}), {count}, {by_copy}, Reg({}))",
+                    self.plain(&format!(
+                        "ctx.call_direct({ip}, FunctionId({}), (Reg({}), {count}), {by_copy}, Reg({}))",
                         function.0, args.0, dst.0
                     ))
                 }
@@ -975,11 +963,22 @@ impl Emitter<'_> {
                 )
             }
 
+            // ---- References and globals ----------------------------------------
+            I::MakeReference { dst, path } => self.plain(&format!(
+                "ctx.make_reference({ip}, Reg({}), PathId({}))",
+                dst.0, path.0
+            )),
+            I::BindGlobal { local, name } => self.plain(&format!(
+                "ctx.bind_global({ip}, Reg({}), NameId({}))",
+                local.0, name.0
+            )),
+
             // ---- Exact fallback for every remaining instruction ----------------
+            // What is left only the VM's general handler runs (it may await
+            // a native, include a file, throw): the interpreter takes over.
             _ => {
                 self.stats.fallback_instructions += 1;
-                self.line(&format!("ctx.publish_ip({ip});"));
-                self.line(&format!("return CompiledExit::Interpret {{ ip: {ip} }};"));
+                self.line(&format!("return ctx.interpret_at({ip});"));
                 return Flow::Leaves;
             }
         };

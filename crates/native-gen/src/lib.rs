@@ -21,6 +21,7 @@ use std::path::Path;
 
 use phera_aot::{AotImage, ImageTarget};
 use phera_bytecode::CompiledUnit;
+pub use phera_vm::native_aot::NativeAbi;
 
 pub use cfg::{BasicBlock, partition_blocks};
 pub use eligibility::{
@@ -130,7 +131,7 @@ pub struct NativeGenStats {
 /// Complete output of [`generate_units`].
 #[derive(Debug, Clone)]
 pub struct GeneratedNativeCode {
-    pub runtime_abi_hash: [u8; 16],
+    pub abi: NativeAbi,
     pub units: Vec<LoweredUnit>,
     pub mod_rs: String,
     pub stats: NativeGenStats,
@@ -140,7 +141,7 @@ pub struct GeneratedNativeCode {
 /// compiled PHP units.
 pub fn generate_units(
     units: &[&CompiledUnit],
-    runtime_abi_hash: [u8; 16],
+    abi: NativeAbi,
     filter: &HotFilter,
 ) -> GeneratedNativeCode {
     let mut seen_hashes = BTreeSet::new();
@@ -195,9 +196,9 @@ pub fn generate_units(
         lowered_units.push(lowered);
     }
 
-    let mod_rs = render_generated_mod(runtime_abi_hash, &lowered_units);
+    let mod_rs = render_generated_mod(abi, &lowered_units, false);
     GeneratedNativeCode {
-        runtime_abi_hash,
+        abi,
         units: lowered_units,
         mod_rs,
         stats,
@@ -205,10 +206,11 @@ pub fn generate_units(
 }
 
 /// Decodes units for `target` from an [`AotImage`] (`.phb`) and generates
-/// deterministic safe-Rust native AOT modules.
+/// deterministic safe-Rust native AOT modules for a runtime with `abi`.
 pub fn generate_from_image(
     image: &AotImage,
     target: ImageTarget,
+    abi: NativeAbi,
     filter: &HotFilter,
 ) -> Result<GeneratedNativeCode, String> {
     let mut decoded = Vec::new();
@@ -225,11 +227,7 @@ pub fn generate_from_image(
         }
     }
     let refs: Vec<&CompiledUnit> = decoded.iter().map(std::sync::Arc::as_ref).collect();
-    Ok(generate_units(
-        &refs,
-        image.header().runtime_abi_hash,
-        filter,
-    ))
+    Ok(generate_units(&refs, abi, filter))
 }
 
 /// Generates and writes a complete standalone Cargo crate to `output_dir`.
@@ -237,11 +235,11 @@ pub fn emit_crate(
     output_dir: &Path,
     config: &CrateEmitConfig,
     units: &[&CompiledUnit],
-    runtime_abi_hash: [u8; 16],
+    abi: NativeAbi,
     filter: &HotFilter,
 ) -> Result<GeneratedNativeCode, String> {
-    let generated = generate_units(units, runtime_abi_hash, filter);
-    project::write_crate_dir(output_dir, config, runtime_abi_hash, &generated.units)?;
+    let generated = generate_units(units, abi, filter);
+    project::write_crate_dir(output_dir, config, abi, &generated.units)?;
     Ok(generated)
 }
 

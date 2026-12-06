@@ -30,6 +30,8 @@ Options:
   --hot FILE                              JSON filter limiting native compilation to listed (source_hash, ordinal) functions
   --native-lto thin|fat|off               release LTO mode for the generated binary (default: fat;
                                           also accepted as --lto)
+  --emit-guarded                          also compile each function for the guarded loop (live
+                                          objects with destructors); by default that loop interprets
   --mode hybrid|strict                    build mode (default: hybrid)
   --entry PATH                            entrypoint PHP script (repeatable)
   --include GLOB                          extra PHP files/globs to include (repeatable)
@@ -76,6 +78,7 @@ pub(crate) struct BuildOptions {
     pub native: bool,
     pub native_out: Option<PathBuf>,
     pub emit_rust_only: bool,
+    pub emit_guarded: bool,
     pub hot_filter: Option<PathBuf>,
     pub native_lto: NativeLto,
 }
@@ -99,6 +102,7 @@ impl BuildOptions {
             native: false,
             native_out: None,
             emit_rust_only: false,
+            emit_guarded: false,
             hot_filter: None,
             native_lto: NativeLto::default(),
         };
@@ -119,6 +123,10 @@ impl BuildOptions {
                 "--emit-rust-only" => {
                     options.native = true;
                     options.emit_rust_only = true;
+                }
+                "--emit-guarded" => {
+                    options.native = true;
+                    options.emit_guarded = true;
                 }
                 "--hot" => {
                     let value = arguments.next().ok_or("--hot needs a JSON file path.")?;
@@ -437,13 +445,14 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         let workspace_root = find_phera_workspace_root()?;
         let mut emit_cfg = CrateEmitConfig::new(workspace_root);
         emit_cfg.lto = options.native_lto;
+        emit_cfg.emit_guarded = options.emit_guarded;
         let unit_refs: Vec<&phera_bytecode::CompiledUnit> =
             native_units.iter().map(Arc::as_ref).collect();
         let generated = emit_crate(
             &native_out,
             &emit_cfg,
             &unit_refs,
-            phera_runtime::image::runtime_abi_hash(),
+            phera_runtime::image::native_abi(),
             &hot_filter,
         )?;
         eprintln!(
@@ -959,6 +968,7 @@ mod tests {
                 "/tmp/hot.json",
                 "--lto",
                 "thin",
+                "--emit-guarded",
                 "benchmarks/bench-objects.php",
             ]
             .into_iter()
@@ -970,6 +980,7 @@ mod tests {
         assert_eq!(opts.native_out, Some(PathBuf::from("/tmp/native-out")));
         assert_eq!(opts.hot_filter, Some(PathBuf::from("/tmp/hot.json")));
         assert_eq!(opts.native_lto, NativeLto::Thin);
+        assert!(opts.emit_guarded);
         assert_eq!(opts.path, PathBuf::from("benchmarks/bench-objects.php"));
     }
 }
