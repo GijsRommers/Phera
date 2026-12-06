@@ -5,7 +5,8 @@ use std::sync::Arc;
 use phera_ext_core::Core;
 use phera_extension_api::{
     ClassEntry, ConstantValue, Context, Extension, FunctionEntry, LocalFuture, MethodEntry,
-    NativeError, NativeResult, PhpArray, PropertyEntry, Registry, Value, Visibility,
+    NativeError, NativeResult, Param, ParamType, PhpArray, PropertyEntry, Registry, Value,
+    Visibility,
 };
 use phera_vm::Vm;
 
@@ -231,6 +232,37 @@ try { (new Driver)->fail(); } catch (DriverException $error) {
     .await;
     assert_eq!(status, 0, "{output}");
     assert_eq!(output, "string(5) \"42P01\"\nstring(5) \"42P01\"\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn static_style_instance_calls_use_the_direct_native_handler() {
+    const PARAMS: &[Param] = &[Param::new("value", ParamType::Int)];
+    const METHODS: &[MethodEntry] =
+        &[
+            MethodEntry::public("report", PARAMS, |_, _, _| Ok(Value::from("ordinary")))
+                .with_direct(|object, _| Some(Value::from(object.class.name()))),
+        ];
+    let mut registry = registry();
+    registry.class(ClassEntry {
+        methods: METHODS,
+        ..ClassEntry::class("DirectNativeBase")
+    });
+    let (status, output) = run(
+        registry,
+        r#"<?php
+class DirectNativeChild extends DirectNativeBase {
+    public function viaParent($value) { return parent::report($value); }
+    public function viaName($value) { return DirectNativeBase::report($value); }
+}
+$child = new DirectNativeChild();
+echo $child->viaParent(1), "\n";
+echo $child->viaName(2), "\n";
+echo $child->viaParent('3'), "\n";
+"#,
+    )
+    .await;
+    assert_eq!(status, 0, "{output}");
+    assert_eq!(output, "DirectNativeChild\nDirectNativeChild\nordinary\n");
 }
 
 /// Wrapping a native failure preserves its string code and identity in getPrevious() chains.

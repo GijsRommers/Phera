@@ -262,7 +262,8 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
                 let target = reflected_class(o.as_ref())?;
                 crate::attribute::class_attributes(c, &target.info, &a).await
             })
-        }),
+        })
+        .with_direct(direct_no_attributes),
         MethodEntry::public("__toString", &[], |_, o, _| {
             data(o, |r| {
                 Value::from(format!(
@@ -420,6 +421,17 @@ pub(crate) fn split(name: &str) -> (&str, &str) {
     class_name.rfind('\\').map_or(("", name), |separator| {
         (&name[..separator], &name[separator + 1..])
     })
+}
+
+#[inline(never)]
+fn direct_no_attributes(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    if !crate::attribute::accepts_empty_filter(arguments) {
+        return None;
+    }
+    let native = object.native.try_borrow().ok()?;
+    let reflection = native.as_ref()?.downcast_ref::<ReflectedClass>()?;
+    crate::attribute::class_has_no_attributes(&reflection.info)
+        .then(|| Value::from(PhpArray::new()))
 }
 
 fn direct(

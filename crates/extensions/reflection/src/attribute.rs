@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{
-    AttributeInfo, AttributeTarget, AttributeValue, builtin_flags, target_names,
+    AttributeInfo, AttributeTarget, AttributeValue, ClassInfo, builtin_flags, target_names,
 };
 use phera_extension_api::{
     ArrayKey, ClassEntry, ConstantValue, Context, LocalFuture, MethodEntry, NativeError,
@@ -78,32 +78,51 @@ fn attribute(this: Option<&Rc<Object>>) -> Result<ReflectedAttribute, NativeErro
 
 pub(crate) async fn class_attributes(
     context: &mut dyn Context,
-    class: &phera_extension_api::reflection::ClassInfo,
+    class: &ClassInfo,
     args: &[Value],
 ) -> NativeResult {
-    if class.name == "stdClass" {
+    if let Some((name, flags)) = class_marker(class) {
         let marker = AttributeInfo {
             validation_error: None,
             site: None,
-            name: "AllowDynamicProperties".into(),
+            name: name.into(),
             target: AttributeTarget::Class,
-            arguments: Vec::new(),
-        };
-        return list(context, &[Rc::new(marker)], args, "ReflectionClass").await;
-    }
-    if let Some(flags) =
-        builtin_flags(&class.name).filter(|_| class.extension.as_deref() == Some("Core"))
-    {
-        let marker = AttributeInfo {
-            validation_error: None,
-            site: None,
-            name: "Attribute".into(),
-            target: AttributeTarget::Class,
-            arguments: vec![(None, AttributeValue::Literal(Value::Int(flags)))],
+            arguments: flags
+                .into_iter()
+                .map(|flags| (None, AttributeValue::Literal(Value::Int(flags))))
+                .collect(),
         };
         return list(context, &[Rc::new(marker)], args, "ReflectionClass").await;
     }
     list(context, &class.attributes, args, "ReflectionClass").await
+}
+
+fn class_marker(class: &ClassInfo) -> Option<(&'static str, Option<i64>)> {
+    if class.name == "stdClass" {
+        return Some(("AllowDynamicProperties", None));
+    }
+    if class.extension.as_deref() == Some("Core") {
+        return builtin_flags(&class.name).map(|flags| ("Attribute", Some(flags)));
+    }
+    None
+}
+
+pub(crate) fn class_has_no_attributes(class: &ClassInfo) -> bool {
+    class.attributes.is_empty() && class_marker(class).is_none()
+}
+
+/// A named `IS_INSTANCEOF` filter always looks up the class, even for an
+/// empty list. The lookup may autoload the class or throw.
+pub(crate) fn accepts_empty_filter(arguments: &[Option<Value>]) -> bool {
+    matches!(
+        arguments,
+        [] | [Some(Value::InternedStr(_) | Value::String(_) | Value::Null)]
+            | [
+                Some(Value::InternedStr(_) | Value::String(_) | Value::Null),
+                Some(Value::Int(0))
+            ]
+            | [Some(Value::Null), Some(Value::Int(INSTANCEOF))]
+    )
 }
 
 pub(crate) async fn list(

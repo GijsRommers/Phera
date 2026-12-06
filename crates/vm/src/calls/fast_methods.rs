@@ -31,7 +31,7 @@ use crate::calls::php_windows::push_php_call;
 use crate::calls::prepared_call::CallKind;
 use crate::calls::window_context::WindowContext;
 use crate::classes::method_table::{MethodExtra, MethodKind, PackedMethod};
-use crate::classes::{Class, ClassIndex, ClassTable, MethodBody};
+use crate::classes::{Class, ClassIndex, ClassTable, Invocation, MethodBody, MethodContext};
 use crate::code_table::{FunctionIndex, FunctionShape, NameKey};
 use crate::function_facts::FunctionLeaf;
 use crate::unit_caches::{
@@ -1410,7 +1410,7 @@ impl Machine<'_> {
 
     /// `InitStaticCall` of `self::`, `parent::`, `static::` or a named class,
     /// to a static method, or to an instance method of the running object
-    /// through `self::`, `parent::` or `static::`.
+    /// through a relative or compatible named class.
     #[inline(never)]
     pub(super) fn prepare_static<const GUARDED: bool>(
         &mut self,
@@ -1558,6 +1558,23 @@ impl Machine<'_> {
                 None => Step::Slow,
             };
         }
+        if packed.kind() == MethodKind::Native {
+            let Some(extra) = table.extra(packed) else {
+                return Step::Slow;
+            };
+            let MethodBody::Native(entry) = &extra.method.body else {
+                return Step::Slow;
+            };
+            if entry.direct.is_none() {
+                return Step::Slow;
+            }
+            let Some(context) =
+                self.direct_static_context((class_ref, scope), (packed, extra), binding)
+            else {
+                return Step::Slow;
+            };
+            return self.prepare_direct_method(position, context, extra.method.clone(), *entry);
+        }
         let Some(target_function) = packed.user_function() else {
             return Step::Slow;
         };
@@ -1616,6 +1633,39 @@ impl Machine<'_> {
             (false, _) => Some(class_index),
         };
         self.prepare_php_method::<GUARDED>(position, target_function, receiver, called)
+    }
+
+    /// Static syntax selects the named method but may borrow the caller's `$this`.
+    #[inline(never)]
+    fn direct_static_context(
+        &self,
+        (class, caller_scope): (&Class, Option<&Rc<Class>>),
+        (packed, extra): (PackedMethod, &MethodExtra),
+        binding: ClassBinding,
+    ) -> Option<MethodContext> {
+        if packed.is_static()
+            || packed.is_abstract()
+            || !may_call(packed, caller_scope, self.classes)
+        {
+            return None;
+        }
+        let caller = self.current_context()?;
+        let receiver = caller.this()?;
+        let receiver_class = receiver.class.as_any().downcast_ref::<Class>()?;
+        if !receiver_class.derives_from_index(class.index)
+            || (self.classes.has_lazy_objects && receiver.lazy().is_some())
+        {
+            return None;
+        }
+        Some(MethodContext {
+            receiver: Some(receiver.clone()),
+            scope: extra.scope.upgrade()?,
+            called: match binding {
+                ClassBinding::Forward => receiver_class.identity.upgrade()?,
+                ClassBinding::Explicit => class.identity.upgrade()?,
+            },
+            invocation: Invocation::Method,
+        })
     }
 
     /// `StaticCall` (`$class::$method(...)`): handles public static PHP methods

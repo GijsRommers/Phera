@@ -5,7 +5,7 @@ use std::rc::Rc;
 use phera_extension_api::reflection::{MemberInfo, MemberKind};
 use phera_extension_api::{
     ArrayKey, ClassEntry, ConstantValue, Context, LocalFuture, MethodEntry, NativeResult, Object,
-    Param, ParamType, PropertyEntry, PropertyType, Registry, Value, Visibility, args,
+    Param, ParamType, PhpArray, PropertyEntry, PropertyType, Registry, Value, Visibility, args,
 };
 
 use crate::class::{NAME_PROPERTY, load_target_class, loaded_target_class, reflect_class};
@@ -74,7 +74,8 @@ pub(crate) fn register(registry: &mut Registry) {
                 MethodEntry::public_async("getDeclaringClass", &[], declaring),
                 MethodEntry::public_async("getAttributes", crate::attribute::FILTER, |c, o, a| {
                     attributes(c, o, a, "ReflectionClassConstant")
-                }),
+                })
+                .with_direct(direct_no_attributes),
                 MethodEntry::public("__toString", &[], |_, o, _| {
                     data(o, |m| {
                         Value::from(format!("Constant [ {}::{} ]\n", m.class, m.name))
@@ -87,6 +88,20 @@ pub(crate) fn register(registry: &mut Registry) {
         ..ClassEntry::class("ReflectionClassConstant")
     });
     crate::property::register(registry);
+}
+
+/// `getAttributes()` of a property or class constant with no attributes.
+#[inline(never)]
+pub(crate) fn direct_no_attributes(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    if !crate::attribute::accepts_empty_filter(arguments) {
+        return None;
+    }
+    let native = object.native.try_borrow().ok()?;
+    let member = native.as_ref()?.downcast_ref::<Rc<MemberInfo>>()?;
+    member
+        .attributes
+        .is_empty()
+        .then(|| Value::from(PhpArray::new()))
 }
 
 pub(crate) fn construct(
