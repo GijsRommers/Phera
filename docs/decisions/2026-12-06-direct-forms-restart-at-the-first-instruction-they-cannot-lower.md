@@ -90,7 +90,7 @@ case.
 - **Laravel 13 direct-form coverage** (501 hot compiled functions, 1,317,734 weighted calls):
   - **A7**: 39 / 501 functions (135,149 calls = **10.26%** of compiled calls)
   - **A8**: **217 / 501 functions (716,126 calls = 54.35% of compiled calls — 5.30× coverage)**, including `Carbon\Traits\Converter::rawFormat` (80,652 calls), `Carbon\Unit::toName` (55,836), `PreventsCircularRecursion::getRecursionCache` (27,918), `HasAttributes::getCasts` (26,060), `Illuminate\Support\enum_value` (20,006), and `Carbon\FactoryImmutable::getDefaultInstance` (18,688).
-- **CLI microbenchmarks (`phera build --native --lto fat` vs same-commit interpreter)**:
+- **CLI microbenchmarks (native AOT with fat LTO vs same-commit interpreter)**:
   - `bench-framework-patterns.php`: **5,931.7M → 3,809.9M instructions (−35.77%)**
   - `bench-calls.php`: **4,388.4M → 3,645.6M instructions (−16.93%)**
   - `zend-bench.php`: **1,535.0M → 1,525.0M instructions (−0.65%; 0.43× PHP 8.5's 3,547.4M)**

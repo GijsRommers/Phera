@@ -10,7 +10,7 @@ pub(crate) const USAGE: &str = "\
 Usage:
   phera [run] [--debug] [--image FILE] [ENV OPTIONS] [-d NAME=VALUE] <file.php> [arguments...]
                                           run a script (or a script inside an AOT image)
-  phera build [OPTIONS] [PATH]            compile a project into a .phb AOT image (see build --help)
+  phera build [OPTIONS] [PATH]            compile a native AOT executable (see build --help)
   phera serve [OPTIONS] [PATH]            serve PATH (a directory, or one
                                           script that answers every request)
     --image FILE                          serve pre-compiled bytecode from a .phb image
@@ -225,7 +225,10 @@ impl ServeOptions {
     }
 }
 
-pub(crate) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, String> {
+pub(crate) fn parse(
+    arguments: impl Iterator<Item = String>,
+    has_embedded_image: bool,
+) -> Result<Command, String> {
     let mut arguments = arguments.peekable();
     let mut files = FileSelection::Automatic;
     let mut ini = Vec::new();
@@ -233,7 +236,7 @@ pub(crate) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
     let mut image = None;
     leading_options(&mut arguments, &mut files, &mut ini, &mut debug, &mut image)?;
     match arguments.peek().map(String::as_str) {
-        None if image.is_some() => Ok(Command::Run {
+        None if image.is_some() || has_embedded_image => Ok(Command::Run {
             debug,
             image,
             script: String::new(),
@@ -313,7 +316,7 @@ pub(crate) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
             let arguments: Vec<String> = arguments.collect();
             let script = match arguments.first().cloned() {
                 Some(script) => script,
-                None if image.is_some() => String::new(),
+                None if image.is_some() || has_embedded_image => String::new(),
                 None => return Err("No script given.".into()),
             };
             Ok(Command::Run {
@@ -687,6 +690,7 @@ mod tests {
             ]
             .into_iter()
             .map(str::to_owned),
+            false,
         )
         .expect("parse serve");
         let Command::Serve(options) = cmd else {
@@ -722,6 +726,7 @@ mod tests {
             ]
             .into_iter()
             .map(str::to_owned),
+            false,
         )
         .expect("parse serve");
         let Command::Serve(options) = cmd else {

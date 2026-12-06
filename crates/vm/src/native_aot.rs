@@ -99,7 +99,7 @@ impl CompiledBodyPair {
         }
     }
 
-    /// [`Self::lowered`] with a guarded body too (`phera build --native
+    /// [`Self::lowered`] with a guarded body too (`phera build
     /// --emit-guarded`).
     pub const fn lowered_with_guarded(
         unguarded: CompiledBody<false>,

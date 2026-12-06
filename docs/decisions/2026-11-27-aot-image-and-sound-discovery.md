@@ -4,7 +4,7 @@ Date: 2026-11-27
 
 ## Context
 
-Earlier design work (2026-11-23, at Breakthrough 7) proposed closed-world whole-program analysis, typed bytecode specialization, and pre-compiled `.phb` production images (`phera build`). Since then, `main` has landed Breakthroughs 8–13 (exception-safe `optimize.rs`, `UnitMetadata` process-wide `NameKey`/`PropKey` tables, VM & `CodeTable` recycling via `rollback_to_snapshot`, `PackedProp` property tables, `CallMethod`/`StaticCallCache`, `CallNativeDirect` + `GuardBuiltin`), and Breakthrough 14 (PR #242) introduces `crates/vm/src/fast_tier/` as Phera's 100% safe-Rust compact Tier-2 unboxed register VM (`ScalarLoop`, `ListLoop`, `IntRecFunc`).
+Earlier design work (2026-11-23, at Breakthrough 7) proposed closed-world whole-program analysis, typed bytecode specialization, and pre-compiled `.phb` production images (`phera build --bytecode`). Since then, `main` has landed Breakthroughs 8–13 (exception-safe `optimize.rs`, `UnitMetadata` process-wide `NameKey`/`PropKey` tables, VM & `CodeTable` recycling via `rollback_to_snapshot`, `PackedProp` property tables, `CallMethod`/`StaticCallCache`, `CallNativeDirect` + `GuardBuiltin`), and Breakthrough 14 (PR #242) introduces `crates/vm/src/fast_tier/` as Phera's 100% safe-Rust compact Tier-2 unboxed register VM (`ScalarLoop`, `ListLoop`, `IntRecFunc`).
 
 ## Decisions
 
@@ -34,5 +34,5 @@ Earlier design work (2026-11-23, at Breakthrough 7) proposed closed-world whole-
 
 ## Consequences
 
-- Phase 1 / PR 1 lands `crates/bytecode/src/facts.rs`, `crates/analyzer/src/sound/`, `crates/aot`, `crates/runtime/src/image.rs` + `CodeCache` image loading, `crates/vm/src/{eval.rs,class_alias.rs}` `ImageSeal` checks, and `phera build` / `phera serve --image` / `phera run --image` with zero merge conflicts against PR #242 (`fast_tier`) and zero hot-path overhead when no image is loaded.
+- Phase 1 / PR 1 lands `crates/bytecode/src/facts.rs`, `crates/analyzer/src/sound/`, `crates/aot`, `crates/runtime/src/image.rs` + `CodeCache` image loading, `crates/vm/src/{eval.rs,class_alias.rs}` `ImageSeal` checks, and `phera build --bytecode` / `phera serve --image` / `phera run --image` with zero merge conflicts against PR #242 (`fast_tier`) and zero hot-path overhead when no image is loaded.
 - Cold startup on pre-built projects skips lexing, parsing, and compiling PHP source files. Strict images can serve pre-compiled bytecode even when PHP source files are removed from disk (note: PHP filesystem calls like `file_exists`/`is_file`/`realpath` still query the OS filesystem, so stripped deployments require classmap-authoritative autoloading or static includes, and images are bound to their OS and canonical project root).

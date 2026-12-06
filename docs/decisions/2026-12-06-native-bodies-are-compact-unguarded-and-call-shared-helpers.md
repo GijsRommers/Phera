@@ -8,10 +8,9 @@
 
 - **Only the unguarded form is compiled by default.**
   `CompiledBodyPair { unguarded, guarded: Option<CompiledBody<true>>,
-  defers_to_fast_tier }`. `phera build --native` emits
-  `CompiledBodyPair::lowered(f::<false>)`; `--emit-guarded` (which implies
-  `--native`) also emits the guarded instance
-  (`CompiledBodyPair::lowered_with_guarded`). While the guarded loop runs (a
+  defers_to_fast_tier }`. `phera build` emits
+  `CompiledBodyPair::lowered(f::<false>)`. With `--emit-guarded`, it also emits
+  the guarded instance (`CompiledBodyPair::lowered_with_guarded`). While the guarded loop runs (a
   live object has a destructor) a function without a guarded body runs in
   the interpreter: `CompiledBodyPair::run::<true>` returns
   `CompiledExit::Interpret` at the resume point, `nested_body` does not run
@@ -70,7 +69,7 @@ fingerprinted both built-in inventories.
 
 ## Measurements
 
-Apple M-series laptop, release builds, `phera build --native --lto fat` of
+Apple M-series laptop, native AOT release builds with fat LTO of
 the nine `benchmarks/bench-*.php` scripts (plus a 50-arm `switch` probe,
 left out of the totals).
 

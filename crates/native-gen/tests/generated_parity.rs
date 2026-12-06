@@ -7,7 +7,7 @@
 //! bodies: compiled-to-compiled calls, recursion past the native depth
 //! bound, exceptions, `debug_backtrace()`, the guarded loop's destructor
 //! order and dynamic scope. The fixtures register both forms of every
-//! body (as `phera build --native --emit-guarded` does); a test also runs
+//! body (as `phera build --emit-guarded` does); a test also runs
 //! the destructor fixture with unguarded bodies only, the default, where
 //! the guarded loop interprets.
 //!

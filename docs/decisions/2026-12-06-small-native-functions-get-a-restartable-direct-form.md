@@ -75,7 +75,7 @@ removes both for the small getters, predicates and helpers that framework
 code calls most, without any new mechanism for exceptions or traces: a
 form that cannot finish unseen does not start the visible part.
 
-Release builds on an M-series Mac, `phera build --native --lto fat` of the
+Release builds on an M-series Mac, native AOT with fat LTO of the
 nine `benchmarks/bench-*.php` scripts plus the 50-arm `switch` probe and
 the cross-file OOP benchmark (Laravel-style `Model` getters across four
 files). Median of 9 runs, runners interleaved per round, the machine shared

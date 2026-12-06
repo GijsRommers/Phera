@@ -47,7 +47,7 @@
   under the interpreter. Functions with more than 1,024 basic blocks are
   skipped (`TooManyBlocks`), so the generated `match` stays a size rustc
   compiles quickly.
-- **`--lto fat` is the default** for `phera build --native` (with
+- **`--lto fat` is the default** for `phera build` (with
   `codegen-units = 1`); `--lto` is accepted as a short form of
   `--native-lto`.
 - **Tests run generated code.** `crates/native-gen/tests/generated_parity.rs`

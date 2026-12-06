@@ -13,19 +13,41 @@ mod run;
 mod serve;
 mod upgrade;
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use arguments::Command;
-use phera_aot::ImageTarget;
+use phera_aot::AotImage;
+pub use phera_aot::ImageTarget;
 use phera_vm::native_aot::NativeAotRegistry;
 
 /// Runs the `phera` CLI with an optional process-linked [`NativeAotRegistry`].
 ///
-/// Generated native binaries simply call
-/// `phera_cli::main_with_native(Some(generated::registry()))`.
+/// Use this entry point for registries linked without a bytecode image.
 pub fn main_with_native(registry: Option<Arc<NativeAotRegistry>>) -> ExitCode {
-    let command = arguments::parse(std::env::args().skip(1));
+    dispatch(registry, None, None)
+}
+
+/// Runs a native AOT executable with its embedded bytecode and target-specific registry.
+pub fn main_with_embedded_image(
+    registry: Arc<NativeAotRegistry>,
+    image: &'static [u8],
+    compiled_for: ImageTarget,
+) -> ExitCode {
+    dispatch(Some(registry), Some(image), Some(compiled_for))
+}
+
+fn dispatch(
+    registry: Option<Arc<NativeAotRegistry>>,
+    embedded: Option<&'static [u8]>,
+    compiled_for: Option<ImageTarget>,
+) -> ExitCode {
+    let registry = LinkedRegistry {
+        registry,
+        compiled_for,
+    };
+    let command = arguments::parse(std::env::args().skip(1), embedded.is_some());
     // Only the commands that run PHP check the registry, and each against the
     // one built-in inventory it runs with: loading and fingerprinting an
     // inventory costs about a millisecond and a half at startup.
@@ -34,11 +56,12 @@ pub fn main_with_native(registry: Option<Arc<NativeAotRegistry>>) -> ExitCode {
         Ok(Command::Serve(_)) => Some(ImageTarget::Web),
         _ => None,
     };
-    if let (Some(reg), Some(target)) = (&registry, target)
+    if let Some(target) = target
+        && let Some(reg) = registry.for_target(target)
         && !phera_runtime::image::native_abi_matches(reg, target)
     {
         eprintln!(
-            "Native AOT registry ABI mismatch: binary was compiled for a different Phera runtime ABI; rebuild with `phera build --native`."
+            "Native AOT registry ABI mismatch: binary was compiled for a different Phera runtime ABI; rebuild with `phera build`."
         );
         return ExitCode::FAILURE;
     }
@@ -57,12 +80,12 @@ pub fn main_with_native(registry: Option<Arc<NativeAotRegistry>>) -> ExitCode {
             files,
             ini,
             debug,
-            image.as_deref(),
+            ImageSource::new(image.as_deref(), embedded),
             registry,
         ),
         Ok(Command::Build(options)) => build::run(*options),
         Ok(Command::Dump { script }) => run::dump(&script),
-        Ok(Command::Serve(options)) => serve::serve(*options, registry),
+        Ok(Command::Serve(options)) => serve::serve(*options, registry, embedded),
         Ok(Command::Help(help)) => {
             print!("{help}");
             ExitCode::SUCCESS
@@ -80,5 +103,73 @@ pub fn main_with_native(registry: Option<Arc<NativeAotRegistry>>) -> ExitCode {
             eprintln!("{message}\n\n{}", arguments::USAGE);
             ExitCode::from(2)
         }
+    }
+}
+
+struct LinkedRegistry {
+    registry: Option<Arc<NativeAotRegistry>>,
+    compiled_for: Option<ImageTarget>,
+}
+
+impl LinkedRegistry {
+    fn for_target(&self, target: ImageTarget) -> Option<&Arc<NativeAotRegistry>> {
+        // An image can carry both inventories. Native bodies can only run
+        // with the inventory they were lowered against.
+        if self.compiled_for.is_none() || self.compiled_for == Some(target) {
+            self.registry.as_ref()
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ImageSource<'a> {
+    File(&'a Path),
+    Embedded(&'static [u8]),
+    None,
+}
+
+impl<'a> ImageSource<'a> {
+    fn new(path: Option<&'a Path>, embedded: Option<&'static [u8]>) -> Self {
+        match (path, embedded) {
+            (Some(path), _) => Self::File(path),
+            (None, Some(bytes)) => Self::Embedded(bytes),
+            (None, None) => Self::None,
+        }
+    }
+
+    fn load(self, target: ImageTarget) -> Result<Option<Arc<AotImage>>, String> {
+        let (image, label) = match self {
+            Self::File(path) => (
+                phera_runtime::image::open_image(path),
+                path.display().to_string(),
+            ),
+            Self::Embedded(bytes) => (
+                AotImage::from_static_bytes(bytes, Some(phera_runtime::image::runtime_abi_hash())),
+                "embedded in this executable".to_owned(),
+            ),
+            Self::None => return Ok(None),
+        };
+        let rebuild = match self {
+            Self::File(_) => "phera build --bytecode",
+            _ => "phera build",
+        };
+        let image = image.map_err(|error| format!("Cannot open image {label}: {error}"))?;
+        let (has_target, name) = match target {
+            ImageTarget::Cli => (image.manifest().has_cli, "cli"),
+            ImageTarget::Web => (image.manifest().has_web, "web"),
+        };
+        if !has_target && image.mode() == phera_bytecode::facts::BuildMode::Strict {
+            return Err(format!(
+                "Image {label} has no {} units. Rebuild with `{rebuild} --target {name}` or `--target both`.",
+                if target == ImageTarget::Cli {
+                    "CLI"
+                } else {
+                    "web"
+                }
+            ));
+        }
+        Ok(Some(image))
     }
 }

@@ -1,4 +1,4 @@
-//! CLI integration tests for `phera build --native --emit-rust-only`.
+//! CLI integration tests for `phera build --emit-rust-only`.
 
 use std::fs;
 use std::process::Command;
@@ -33,14 +33,13 @@ echo $a->total, "\n";
     let output = Command::new(phera_bin())
         .args([
             "build",
-            "--native",
             "--emit-rust-only",
             "--native-out",
             out_dir.to_str().unwrap(),
             script.to_str().unwrap(),
         ])
         .output()
-        .expect("run phera build --native --emit-rust-only");
+        .expect("run phera build --emit-rust-only");
     assert!(
         output.status.success(),
         "phera build failed:\nstdout: {}\nstderr: {}",
@@ -55,7 +54,14 @@ echo $a->total, "\n";
 
     assert!(cargo_toml.contains("unsafe_code = \"forbid\""));
     assert!(main_rs.contains("#![forbid(unsafe_code)]"));
-    assert!(main_rs.contains("phera_cli::main_with_native(Some(generated::registry()))"));
+    assert!(main_rs.contains("phera_cli::main_with_embedded_image("));
+    assert!(main_rs.contains("include_bytes!(\"app.phb\")"));
+    assert!(main_rs.contains("phera_cli::ImageTarget::Cli"));
+    let image =
+        phera_aot::AotImage::open(&out_dir.join("src/app.phb"), None).expect("embedded image");
+    assert!(image.manifest().has_cli);
+    assert!(!image.manifest().has_web);
+    assert!(image.find_relative("app.php").is_some());
     assert!(mod_rs.contains("pub fn registry() -> Arc<NativeAotRegistry>"));
     assert!(u0_rs.contains("pub fn phera_aot_u0_f0"));
     assert!(u0_rs.contains("pub fn phera_aot_u0_f1"));
@@ -92,7 +98,6 @@ echo hot_fn(20), ":", cold_fn(20), "\n";
     let output = Command::new(phera_bin())
         .args([
             "build",
-            "--native",
             "--emit-rust-only",
             "--native-out",
             out_dir.to_str().unwrap(),
@@ -103,7 +108,7 @@ echo hot_fn(20), ":", cold_fn(20), "\n";
             dir.path().to_str().unwrap(),
         ])
         .output()
-        .expect("run phera build --native --hot");
+        .expect("run phera build --hot");
     assert!(
         output.status.success(),
         "phera build --hot failed:\nstdout: {}\nstderr: {}",
@@ -118,4 +123,93 @@ echo hot_fn(20), ":", cold_fn(20), "\n";
     assert!(!mod_rs.contains("phera_aot_u0_f2"));
     assert!(u0_rs.contains("// PHP: hot_fn"));
     assert!(!u0_rs.contains("// PHP: cold_fn"));
+}
+
+#[test]
+fn build_rejects_removed_flag_and_bytecode_conflicts() {
+    for flags in [
+        &["--native"][..],
+        &["--bytecode", "--emit-rust-only"],
+        &["--bytecode", "--native-out", "crate"],
+        &["--bytecode", "--lto", "fat"],
+        &["--native-lto", "off", "--bytecode"],
+        &["--bytecode", "--hot", "hot.json"],
+        &["--bytecode", "--emit-guarded"],
+        &["--emit-rust-only", "-o", "app"],
+    ] {
+        let output = Command::new(phera_bin())
+            .arg("build")
+            .args(flags)
+            .output()
+            .expect("run build");
+        assert_eq!(output.status.code(), Some(2), "{flags:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let expected = if flags == ["--native"] {
+            "Unknown build option: --native"
+        } else if flags.contains(&"--bytecode") {
+            "cannot be used with --bytecode"
+        } else {
+            "--output cannot be used with --emit-rust-only"
+        };
+        assert!(stderr.contains(expected), "{flags:?}: {stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn default_build_installs_executable_at_default_or_explicit_output() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("index.php"), "<?php echo 42;").expect("write script");
+
+    // Exercise the default link and install path without a nested optimized build.
+    let cargo = dir.path().join("test-cargo");
+    fs::write(
+        &cargo,
+        r#"#!/bin/sh
+set -eu
+[ "$1" = build ]
+[ "$2" = --release ]
+[ "$3" = --manifest-path ]
+[ -s "$(dirname "$4")/src/app.phb" ]
+[ "$5" = --target-dir ]
+mkdir -p "$6/release"
+printf '#!/bin/sh\necho linked\n' > "$6/release/phera-app"
+chmod 755 "$6/release/phera-app"
+"#,
+    )
+    .expect("write test cargo");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755))
+        .expect("make test cargo executable");
+
+    for (flags, relative_path) in [
+        (&[][..], "var/phera/app"),
+        (&["--output", "dist/my-app"][..], "dist/my-app"),
+    ] {
+        let path = dir.path().join(relative_path);
+        let output = Command::new(phera_bin())
+            .current_dir(dir.path())
+            .env("CARGO", &cargo)
+            .env_remove("CARGO_TARGET_DIR")
+            .arg("build")
+            .args(flags)
+            .output()
+            .expect("build native");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            path.canonicalize().unwrap().to_str().unwrap()
+        );
+        let application = Command::new(path)
+            .output()
+            .expect("run installed executable");
+        assert!(application.status.success());
+        assert_eq!(application.stdout, b"linked\n");
+    }
+    assert!(!dir.path().join("var/phera/app.phb").exists());
 }
