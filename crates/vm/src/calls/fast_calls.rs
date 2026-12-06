@@ -712,7 +712,7 @@ impl Machine<'_> {
     /// for `float $x` stays in the loop). `false`, with `value` untouched, for
     /// anything else.
     #[inline(never)]
-    pub(super) fn accepts_on_second_look(
+    pub(crate) fn accepts_on_second_look(
         &self,
         function: FunctionIndex,
         index: usize,
@@ -747,7 +747,7 @@ impl Machine<'_> {
     /// value: no declared type, or a built-in type the value has. Class types
     /// are checked directly in [`Self::accepts_on_second_look`].
     #[inline(always)]
-    pub(super) fn accepts_argument(
+    pub(crate) fn accepts_argument(
         &self,
         function: FunctionIndex,
         index: usize,

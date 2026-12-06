@@ -58,7 +58,7 @@ thread_local! {
 /// register.
 #[cold]
 #[inline(never)]
-fn release(value: Option<Value>) {
+pub(super) fn release(value: Option<Value>) {
     drop(value);
 }
 

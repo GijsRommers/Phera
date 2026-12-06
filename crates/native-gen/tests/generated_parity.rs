@@ -41,6 +41,11 @@ mod parity_destructors;
 #[path = "fixtures/parity_dispatch.rs"]
 mod parity_dispatch;
 
+#[rustfmt::skip]
+#[allow(clippy::all, unused)]
+#[path = "fixtures/parity_direct.rs"]
+mod parity_direct;
+
 /// Two files whose bodies call each other's: `u0` is parity_cross.php,
 /// `u1` parity_cross_lib.php.
 #[rustfmt::skip]
@@ -214,6 +219,11 @@ fn dispatch_fixture_is_current() {
 }
 
 #[test]
+fn direct_fixture_is_current() {
+    check_fixture_is_current("parity_direct", true);
+}
+
+#[test]
 fn cross_fixture_is_current() {
     let units = generated_units(&["parity_cross", "parity_cross_lib"]);
     for (index, (expected, functions)) in units.iter().enumerate() {
@@ -310,6 +320,70 @@ fn guarded_loop_interprets_without_guarded_bodies() {
     let out = assert_parity("parity_destructors", &unguarded);
     assert!(
         out.contains("drop first\nreplaced\ndrop second\nunset done"),
+        "{out}"
+    );
+}
+
+#[test]
+fn direct_forms_are_generated_and_called() {
+    let (direct, _) = generated_fixture("parity_direct");
+    // Small functions get a direct form, called from canonical bodies and
+    // from each other.
+    for name in [
+        "fib",
+        "add",
+        "label",
+        "Shape::get",
+        "Shape::enabled",
+        "Square::parentName",
+    ] {
+        assert!(
+            direct.contains(&format!("// PHP: {name} (direct form)")),
+            "{name} has no direct form\n{direct}"
+        );
+    }
+    assert!(
+        direct.contains("ctx.direct_method(f, MethodSiteId("),
+        "{direct}"
+    );
+    assert!(direct.contains("ctx.direct_static(f, "), "{direct}");
+    assert!(
+        direct.contains("ctx.direct_function(f, FunctionId("),
+        "{direct}"
+    );
+    assert!(direct.contains("return ctx.direct_entered("), "{direct}");
+    // `run` echoes and makes objects: no direct form.
+    assert!(!direct.contains("// PHP: run (direct form)"), "{direct}");
+    // `$this->label()` reaches a subclass, not the abstract declaration.
+    assert!(
+        !direct.contains("// PHP: Named::title (direct form)"),
+        "{direct}"
+    );
+    assert!(direct.contains("static RESTARTS_U0_F"), "{direct}");
+    assert!(
+        direct.contains("// PHP: Keyed::keyType (direct form)"),
+        "{direct}"
+    );
+}
+
+#[test]
+fn direct_forms_restart_exactly_and_match_php() {
+    let out = assert_parity("parity_direct", parity_direct::ENTRIES);
+    assert!(out.starts_with("6765\n5 2.5 7\nfloat(7)\n"), "{out}");
+    assert!(
+        out.contains("DivisionByZeroError: Modulo by zero line 23"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  intdiv_like:21\n  divide:25\n  outer_divide:103\n  run:150\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("\n300\nfloat(9.223372036854776E+18)\n42\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("first\ndrop first\nsecond\ndrop second\ndone\n"),
         "{out}"
     );
 }

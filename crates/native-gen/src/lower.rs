@@ -35,12 +35,14 @@
 use std::fmt::Write as _;
 
 use phera_bytecode::{
-    BinaryOp, BuiltinUnary, CallResult, CastKind, ClassBinding, CompiledUnit, Constant, FetchMode,
-    FinallyEntry, Function, IncDec, Instruction, UnaryOp,
+    BinaryOp, BuiltinUnary, CallResult, CastKind, ClassBinding, CompiledUnit, FetchMode,
+    FinallyEntry, Function, IncDec, Instruction, Reg, UnaryOp,
 };
 
 use crate::cfg::partition_blocks;
+use crate::direct_lower::{self, DirectSet};
 use crate::index::{BodyRef, CallTargets, ProjectIndex};
+use crate::switches;
 
 /// The `phera_bytecode` names a generated module may use, with the text that
 /// shows a use: the module imports exactly the names its code mentions.
@@ -77,6 +79,10 @@ pub struct LoweredUnitStats {
     pub known_calls: usize,
     /// `switch` statements dispatched with one `match`.
     pub switches: usize,
+    /// Functions that also got a direct form (Rust locals, Rust calls).
+    pub direct_functions: usize,
+    /// Calls from canonical bodies that try a callee's direct form first.
+    pub direct_calls: usize,
 }
 
 /// One lowered function ready to register in `NativeAotRegistry`.
@@ -113,6 +119,7 @@ pub fn lower_unit(
     unit: &CompiledUnit,
     selected: &[(u32, &Function)],
     index: &ProjectIndex,
+    direct: &DirectSet,
 ) -> LoweredUnit {
     let module_name = format!("u{unit_index}");
     let mut bodies = String::new();
@@ -137,14 +144,26 @@ pub fn lower_unit(
                 unit,
                 compiled: &compiled,
                 targets: &targets,
+                direct,
             },
-            &rust_name,
+            (ordinal, &rust_name),
             func,
         );
+        if direct
+            .get(BodyRef {
+                unit: unit_index,
+                ordinal,
+            })
+            .is_some()
+        {
+            direct_lower::lower_direct(&mut bodies, (unit_index, unit), (ordinal, func), direct);
+            stats.direct_functions += 1;
+        }
         stats.lowered_instructions += fn_stats.lowered_instructions;
         stats.fallback_instructions += fn_stats.fallback_instructions;
         stats.known_calls += fn_stats.known_calls;
         stats.switches += fn_stats.switches;
+        stats.direct_calls += fn_stats.direct_calls;
         functions.push(LoweredFunction {
             ordinal,
             rust_name,
@@ -173,6 +192,24 @@ pub fn lower_unit(
             let _ = writeln!(rust_source, "use phera_bytecode::{{{}}};", many.join(", "));
         }
     }
+    let direct_names: Vec<&str> = [
+        ("self", "direct::"),
+        ("DirectFn", "DirectFn"),
+        ("DirectThis", "DirectThis::"),
+        ("Restarts", "Restarts::new()"),
+        ("Value", "Option<Value>"),
+    ]
+    .iter()
+    .filter(|(_, marker)| bodies.contains(marker))
+    .map(|&(name, _)| name)
+    .collect();
+    if !direct_names.is_empty() {
+        let _ = writeln!(
+            rust_source,
+            "use phera_vm::native_aot::direct::{{{}}};",
+            direct_names.join(", ")
+        );
+    }
     let _ = writeln!(
         rust_source,
         "use phera_vm::native_aot::{{CompiledExit, NativeAotCtx}};\n"
@@ -199,12 +236,14 @@ struct FunctionContext<'a> {
     compiled: &'a [u32],
     /// The body each call of the function is expected to reach.
     targets: &'a CallTargets,
+    /// The functions of the build with a direct form.
+    direct: &'a DirectSet,
 }
 
 fn lower_function(
     out: &mut String,
     context: FunctionContext<'_>,
-    rust_name: &str,
+    (ordinal, rust_name): (u32, &str),
     function: &Function,
 ) -> LoweredUnitStats {
     let blocks = partition_blocks(function);
@@ -265,6 +304,39 @@ fn lower_function(
         out,
         "pub fn {rust_name}<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {{"
     );
+    let own = BodyRef {
+        unit: context.unit_index,
+        ordinal,
+    };
+    if let Some(shape) = context.direct.get(own) {
+        // Entered with a frame: the direct form computes the result first,
+        // and the canonical code runs from the start when it restarts.
+        let _ = writeln!(out, "    if !G && resume == 0 {{");
+        let _ = writeln!(out, "        let depth = ctx.direct_depth();");
+        let _ = writeln!(out, "        let f = ctx.direct_here();");
+        let _ = writeln!(out, "        let this = ctx.direct_this();");
+        let args: Vec<String> = (0..shape.params)
+            .map(|index| format!("ctx.direct_copy(Reg({index}))"))
+            .collect();
+        let call = direct_lower::call_expr(
+            own,
+            shape,
+            context.unit_index,
+            ("f", "this.as_ref()"),
+            &args,
+        );
+        let _ = writeln!(out, "        let value = {call};");
+        let _ = writeln!(
+            out,
+            "        if let Some(this) = this {{ direct::discard(this); }}"
+        );
+        let _ = writeln!(
+            out,
+            "        if let Some(value) = value {{ return ctx.direct_entered({}, value); }}",
+            insts.len().saturating_sub(1)
+        );
+        let _ = writeln!(out, "    }}");
+    }
     if emitter.uses_loop {
         let _ = writeln!(out, "    let mut state = resume;");
         let _ = writeln!(out, "    'dispatch: loop {{");
@@ -434,58 +506,20 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Where a `switch` goes when no case matched: the `Jump` after its
-    /// comparisons.
-    fn switch_default(&self, after: usize) -> Option<u32> {
-        match self.function.instructions.get(after) {
-            Some(&Instruction::Jump { target }) => Some(target.0),
-            _ => None,
-        }
-    }
-
-    /// `switch ($op) { case 0: ... case 1: ... }`: a run of
-    /// `BinaryIntBranchIf ==` on one register. An integer subject equals
-    /// an integer case exactly when the two are the same number.
+    /// `switch ($op) { case 0: ... }` (see [`switches::int_switch`]).
     fn int_switch(&mut self, ip: u32) -> bool {
-        use Instruction as I;
-        let function = self.function;
-        let insts = &function.instructions;
-        let at = ip as usize;
-        let I::BinaryIntBranchIf {
-            op: BinaryOp::Equal,
-            lhs: subject,
-            ..
-        } = insts[at]
-        else {
+        let Some(switch) = switches::int_switch(self.function, ip) else {
             return false;
         };
-        let same = |inst: &Instruction| matches!(*inst, I::BinaryIntBranchIf { op: BinaryOp::Equal, lhs, .. } if lhs == subject);
-        if at > 0 && same(&insts[at - 1]) {
-            return false;
-        }
-        let cases: Vec<(i32, u32)> = insts[at..]
-            .iter()
-            .take_while(|inst| same(inst))
-            .filter_map(|inst| match *inst {
-                I::BinaryIntBranchIf { rhs, target, .. } => Some((rhs, target.0)),
-                _ => None,
-            })
-            .collect();
-        if cases.len() < MIN_SWITCH_CASES {
-            return false;
-        }
-        let default = self.switch_default(at + cases.len());
-        self.line(&format!("match ctx.switch_int(Reg({})) {{", subject.0));
-        let mut seen = Vec::with_capacity(cases.len());
-        for (value, target) in cases {
-            if seen.contains(&value) {
-                continue;
-            }
-            seen.push(value);
+        self.line(&format!(
+            "match ctx.switch_int(Reg({})) {{",
+            switch.subject.0
+        ));
+        for (value, target) in switch.cases {
             let goto = self.goto(ip, target);
             self.line(&format!("    Some({value}) => {{ {goto} }}"));
         }
-        if let Some(default) = default {
+        if let Some(default) = switch.default {
             let goto = self.goto(ip, default);
             self.line(&format!("    Some(_) => {{ {goto} }}"));
         }
@@ -494,109 +528,53 @@ impl<'a> Emitter<'a> {
         true
     }
 
-    /// `switch ($name) { case 'year': ... }`: a run of `LoadConst $t,
-    /// 'case'; BinaryBranchIf == $subject, $t`, emitted at its first
-    /// comparison. When no case is a numeric string, a string subject
-    /// equals a case exactly when their bytes are the same (PHP compares
-    /// two strings as numbers only when both are numeric). The `match`
-    /// leaves `$t` holding the case the interpreter's last comparison
-    /// loaded.
+    /// `switch ($name) { case 'year': ... }` (see
+    /// [`switches::string_switch`]), emitted at its first comparison. The
+    /// `match` leaves the case register holding the case the interpreter's
+    /// last comparison loaded.
     fn string_switch(&mut self, ip: u32) -> bool {
-        use Instruction as I;
-        let function = self.function;
-        let insts = &function.instructions;
-        let at = ip as usize;
-        let I::BinaryBranchIf {
-            op: BinaryOp::Equal,
-            lhs: subject,
-            rhs: temp,
-            ..
-        } = insts[at]
-        else {
+        let Some(switch) = switches::string_switch(self.context.unit, self.function, ip, |at| {
+            self.is_block_start(at)
+        }) else {
             return false;
         };
-        // The case's load runs right before this comparison, in its block.
-        if at == 0 || subject == temp || self.is_block_start(ip) {
-            return false;
-        }
-        let pair = |load: usize| match (insts.get(load), insts.get(load + 1)) {
-            (
-                Some(&I::LoadConst { dst, constant }),
-                Some(&I::BinaryBranchIf {
-                    op: BinaryOp::Equal,
-                    lhs,
-                    rhs,
-                    target,
-                }),
-            ) if dst == temp && lhs == subject && rhs == temp => Some((constant, target.0)),
-            _ => None,
-        };
-        if at >= 3 && pair(at - 3).is_some() {
-            return false;
-        }
-        let mut cases = Vec::new();
-        let mut load = at - 1;
-        while let Some((constant, target)) = pair(load) {
-            let Some(bytes) = self.case_string(constant.index()) else {
-                return false;
-            };
-            cases.push((load as u32, constant.0, bytes, target));
-            load += 2;
-        }
-        if cases.len() < MIN_SWITCH_CASES {
-            return false;
-        }
-        let default = self.switch_default(load);
-
         let none = u32::MAX;
-        let otherwise = if default.is_some() {
-            cases.len() as u32
+        let otherwise = if switch.default.is_some() {
+            switch.cases.len() as u32
         } else {
             none
         };
         self.line(&format!(
             "let arm = match ctx.switch_str(Reg({})) {{",
-            subject.0
+            switch.subject.0
         ));
-        let mut seen: Vec<&[u8]> = Vec::with_capacity(cases.len());
-        for (arm, (_, _, bytes, _)) in cases.iter().enumerate() {
-            if seen.contains(bytes) {
-                continue;
-            }
-            seen.push(bytes);
+        for (arm, case) in switch.cases.iter().enumerate() {
             self.line(&format!(
                 "    Some({}) => {arm}u32,",
-                fmt_byte_string(bytes)
+                fmt_byte_string(case.bytes)
             ));
         }
         self.line(&format!("    Some(_) => {otherwise},"));
         self.line(&format!("    None => {none},"));
         self.line("};");
         self.line("match arm {");
-        let last = cases.len() - 1;
-        let mut emitted: Vec<&[u8]> = Vec::with_capacity(cases.len());
-        for (arm, &(load_ip, constant, bytes, target)) in cases.iter().enumerate() {
-            // A repeated case is never chosen: the first one wins.
-            if emitted.contains(&bytes) {
-                continue;
-            }
-            emitted.push(bytes);
-            let goto = self.goto(ip, target);
+        let temp = switch.temp.0;
+        for (arm, case) in switch.cases.iter().enumerate() {
+            let goto = self.goto(ip, case.target);
             if arm == 0 {
                 self.line(&format!("    0 => {{ {goto} }}"));
             } else {
                 self.line(&format!(
-                    "    {arm} => {{ if let Err(exit) = ctx.load_const({load_ip}, Reg({}), ConstId({constant})) {{ return exit; }} {goto} }}",
-                    temp.0
+                    "    {arm} => {{ if let Err(exit) = ctx.load_const({}, Reg({temp}), ConstId({})) {{ return exit; }} {goto} }}",
+                    case.load_ip, case.constant
                 ));
             }
         }
-        if let Some(default) = default {
-            let (load_ip, constant, _, _) = cases[last];
+        if let Some(default) = switch.default {
+            let (load_ip, constant) = switch.last_load;
             let goto = self.goto(ip, default);
             self.line(&format!(
-                "    {otherwise} => {{ if let Err(exit) = ctx.load_const({load_ip}, Reg({}), ConstId({constant})) {{ return exit; }} {goto} }}",
-                temp.0
+                "    {otherwise} => {{ if let Err(exit) = ctx.load_const({load_ip}, Reg({temp}), ConstId({constant})) {{ return exit; }} {goto} }}"
             ));
         }
         self.line("    _ => {}");
@@ -604,20 +582,255 @@ impl<'a> Emitter<'a> {
         true
     }
 
-    /// The bytes of string literal `constant` when it is a case a `match`
-    /// may compare byte for byte: not a numeric string. Conservatively,
-    /// after leading whitespace it must not start like a number.
-    fn case_string(&self, constant: usize) -> Option<&'a [u8]> {
-        let Some(Constant::String(bytes)) = self.context.unit.constants.get(constant) else {
-            return None;
-        };
-        let first = bytes
-            .iter()
-            .find(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c));
-        match first {
-            Some(byte) if byte.is_ascii_digit() || matches!(byte, b'+' | b'-' | b'.') => None,
-            _ => Some(bytes),
+    /// The direct form of a call's expected callee, if it has one.
+    fn direct_callee(&self, call: u32) -> Option<(BodyRef, &'a direct_lower::DirectShape)> {
+        let callee = self.context.targets.at(call)?;
+        Some((callee, self.context.direct.get(callee)?))
+    }
+
+    /// Writes the attempt of a direct call before a canonical one: `setup`
+    /// binds `g` (the callee) and the `a{i}` arguments, or leaves with
+    /// `break 'direct None`; on success `finish` runs, the result goes into
+    /// `dst` and the code continues with `then`.
+    fn direct_attempt(
+        &mut self,
+        ip: u32,
+        (callee, shape): (BodyRef, &direct_lower::DirectShape),
+        (setup, this, argc): (&[String], &str, usize),
+        (finish, dst, then): (&[String], Reg, &str),
+    ) {
+        let args: Vec<String> = (0..argc.min(shape.params))
+            .map(|index| format!("Some(a{index})"))
+            .collect();
+        let call =
+            direct_lower::call_expr(callee, shape, self.context.unit_index, ("g", this), &args);
+        self.line("if !G {");
+        self.line("    let depth = ctx.direct_depth();");
+        self.line("    let f = ctx.direct_here();");
+        self.line("    let direct = 'direct: {");
+        for line in setup {
+            self.line(&format!("        {line}"));
         }
+        self.line(&format!("        {call}"));
+        self.line("    };");
+        self.line("    if let Some(value) = direct {");
+        for line in finish {
+            self.line(&format!("        {line}"));
+        }
+        self.line(&format!(
+            "        if let Err(exit) = ctx.direct_result({ip}, Reg({}), value) {{ return exit; }}",
+            dst.0
+        ));
+        self.line(&format!("        {then}"));
+        self.line("    }");
+        self.line("}");
+        self.stats.direct_calls += 1;
+    }
+
+    /// `CallMethod` of a method with a direct form: tried first.
+    fn direct_method_call(&mut self, ip: u32, site_index: usize, dst: Reg) {
+        let Some(target) = self.direct_callee(ip) else {
+            return;
+        };
+        let Some(&site) = self.function.method_sites.get(site_index) else {
+            return;
+        };
+        let Some(arguments) = self.function.site_arguments.get(site.argument_range()) else {
+            return;
+        };
+        let argc = arguments.len();
+        let expected = direct_lower::expected_body(target.0, self.context.unit_index);
+        let mut setup = vec![
+            format!(
+                "let Some(receiver) = ctx.direct_copy(Reg({})) else {{ break 'direct None }};",
+                site.receiver.0
+            ),
+            format!(
+                "let Some(g) = ctx.direct_method(f, MethodSiteId({site_index}), &receiver, {argc}, {expected}) else {{ direct::discard(receiver); break 'direct None }};"
+            ),
+        ];
+        for (index, argument) in arguments.iter().enumerate().take(target.1.params) {
+            setup.push(format!(
+                "let Some(a{index}) = ctx.direct_copy(Reg({})) else {{ direct::discard(receiver); break 'direct None }};",
+                argument.register().0
+            ));
+        }
+        setup.push("let value =".to_owned());
+        let mut finish = Vec::new();
+        if site.receiver_taken {
+            finish.push(format!("ctx.direct_consume(Reg({}));", site.receiver.0));
+        }
+        let then = self.goto(ip, site.after.0);
+        // The call text follows `let value =`; the receiver is let go after.
+        self.direct_attempt_with_tail(
+            ip,
+            target,
+            (&setup, "Some(&receiver)", argc),
+            (&finish, dst, &then),
+            "direct::discard(receiver); value",
+        );
+    }
+
+    /// [`Self::direct_attempt`] whose call's value is bound by the last
+    /// setup line and answered by `tail`.
+    fn direct_attempt_with_tail(
+        &mut self,
+        ip: u32,
+        target: (BodyRef, &direct_lower::DirectShape),
+        (setup, this, argc): (&[String], &str, usize),
+        (finish, dst, then): (&[String], Reg, &str),
+        tail: &str,
+    ) {
+        let (callee, shape) = target;
+        let args: Vec<String> = (0..argc.min(shape.params))
+            .map(|index| format!("Some(a{index})"))
+            .collect();
+        let call =
+            direct_lower::call_expr(callee, shape, self.context.unit_index, ("g", this), &args);
+        let mut setup = setup.to_vec();
+        if let Some(last) = setup.last_mut() {
+            last.push_str(&format!(" {call};"));
+        }
+        setup.push(tail.to_owned());
+        self.direct_attempt_raw(ip, &setup, (finish, dst, then));
+    }
+
+    /// Writes a direct attempt whose `'direct` block is `body`.
+    fn direct_attempt_raw(
+        &mut self,
+        ip: u32,
+        body: &[String],
+        (finish, dst, then): (&[String], Reg, &str),
+    ) {
+        self.line("if !G {");
+        self.line("    let depth = ctx.direct_depth();");
+        self.line("    let f = ctx.direct_here();");
+        self.line("    let direct = 'direct: {");
+        for line in body {
+            self.line(&format!("        {line}"));
+        }
+        self.line("    };");
+        self.line("    if let Some(value) = direct {");
+        for line in finish {
+            self.line(&format!("        {line}"));
+        }
+        self.line(&format!(
+            "        if let Err(exit) = ctx.direct_result({ip}, Reg({}), value) {{ return exit; }}",
+            dst.0
+        ));
+        self.line(&format!("        {then}"));
+        self.line("    }");
+        self.line("}");
+        self.stats.direct_calls += 1;
+    }
+
+    /// `CallDirect` of a function with a direct form: tried first, inside
+    /// a block `'c{ip}` that the canonical call closes. Answers whether it
+    /// opened that block.
+    fn direct_unit_call(
+        &mut self,
+        ip: u32,
+        (function, args, count): (u32, Reg, u16),
+        (by_copy, dst): (bool, Reg),
+    ) -> bool {
+        let callee = BodyRef {
+            unit: self.context.unit_index,
+            ordinal: function + 1,
+        };
+        let Some(shape) = self.context.direct.get(callee) else {
+            return false;
+        };
+        let expected = direct_lower::expected_body(callee, self.context.unit_index);
+        let argc = count as usize;
+        let mut setup = vec![format!(
+            "let Some(g) = ctx.direct_function(f, FunctionId({function}), {count}, {expected}) else {{ break 'direct None }};"
+        )];
+        for index in 0..argc.min(shape.params) {
+            setup.push(format!(
+                "let Some(a{index}) = ctx.direct_copy(Reg({})) else {{ break 'direct None }};",
+                args.0 + index as u16
+            ));
+        }
+        let finish: Vec<String> = if by_copy {
+            Vec::new()
+        } else {
+            (0..count)
+                .map(|offset| format!("ctx.direct_consume(Reg({}));", args.0 + offset))
+                .collect()
+        };
+        self.line(&format!("'c{ip}: {{"));
+        let then = format!("break 'c{ip};");
+        self.direct_attempt(
+            ip,
+            (callee, shape),
+            (&setup, "None", argc),
+            (&finish, dst, &then),
+        );
+        true
+    }
+
+    /// `InitStaticCall` followed only by sends and its `Call`, of a method
+    /// with a direct form: tried first, continuing after the `Call`.
+    fn direct_static_call(&mut self, ip: u32) {
+        use Instruction as I;
+        let insts = &self.function.instructions;
+        let mut call = ip as usize + 1;
+        while matches!(
+            insts.get(call),
+            Some(
+                I::SendLocal { .. }
+                    | I::SendValue { .. }
+                    | I::SendTake { .. }
+                    | I::SendConst { .. }
+            )
+        ) {
+            call += 1;
+        }
+        let Some(&I::Call { dst, .. }) = insts.get(call) else {
+            return;
+        };
+        let call = call as u32;
+        let Some(target) = self.direct_callee(call) else {
+            return;
+        };
+        let argc = (call - ip - 1) as usize;
+        let expected = direct_lower::expected_body(target.0, self.context.unit_index);
+        let mut setup = vec![
+            format!(
+                "let Some((g, how)) = ctx.direct_static(f, {ip}, {argc}, {expected}) else {{ break 'direct None }};"
+            ),
+            "let this = match how { DirectThis::None => None, DirectThis::Caller => match ctx.direct_this() { Some(this) => Some(this), None => break 'direct None } };".to_owned(),
+        ];
+        let mut finish = Vec::new();
+        for (index, at) in (ip + 1..call).enumerate() {
+            let value = match insts[at as usize] {
+                I::SendLocal { local: src } | I::SendValue { src, .. } => {
+                    format!("ctx.direct_copy(Reg({}))", src.0)
+                }
+                I::SendTake { src, .. } => {
+                    finish.push(format!("ctx.direct_consume(Reg({}));", src.0));
+                    format!("ctx.direct_copy(Reg({}))", src.0)
+                }
+                I::SendConst { constant } => {
+                    format!("ctx.direct_const(f, ConstId({}))", constant.0)
+                }
+                _ => return,
+            };
+            if index < target.1.params {
+                setup.push(format!(
+                    "let Some(a{index}) = {value} else {{ if let Some(this) = this {{ direct::discard(this); }} break 'direct None }};"
+                ));
+            }
+        }
+        setup.push("let value =".to_owned());
+        let then = self.goto(ip, call + 1);
+        self.direct_attempt_with_tail(
+            ip,
+            target,
+            (&setup, "this.as_ref()", argc),
+            (&finish, dst, &then),
+            "if let Some(this) = this { direct::discard(this); } value",
+        );
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1128,16 +1341,19 @@ impl<'a> Emitter<'a> {
                 class,
                 method,
                 binding,
-            } => self.branching(
-                ip,
-                &format!(
-                    "ctx.init_static_call({ip}, (SymbolId({}), SymbolId({})), {})",
-                    class.0,
-                    method.0,
-                    fmt_class_binding(binding)
-                ),
-                &[ip + 2, ip + 3],
-            ),
+            } => {
+                self.direct_static_call(ip);
+                self.branching(
+                    ip,
+                    &format!(
+                        "ctx.init_static_call({ip}, (SymbolId({}), SymbolId({})), {})",
+                        class.0,
+                        method.0,
+                        fmt_class_binding(binding)
+                    ),
+                    &[ip + 2, ip + 3],
+                )
+            }
             I::InitDynamicCall { callee } => self.branching(
                 ip,
                 &format!("ctx.init_dynamic_call({ip}, Reg({}))", callee.0),
@@ -1202,7 +1418,8 @@ impl<'a> Emitter<'a> {
             } => {
                 // `FunctionId(k)` is the unit's function `k`, ordinal `k + 1`.
                 let ordinal = function.0 + 1;
-                if self.context.compiled.binary_search(&ordinal).is_ok() {
+                let direct = self.direct_unit_call(ip, (function.0, args, count), (by_copy, dst));
+                let flow = if self.context.compiled.binary_search(&ordinal).is_ok() {
                     self.plain(&format!(
                         "ctx.call_direct_compiled({ip}, FunctionId({}), (Reg({}), {count}), ({by_copy}, Reg({})), {}::<G>)",
                         function.0,
@@ -1215,7 +1432,11 @@ impl<'a> Emitter<'a> {
                         "ctx.call_direct({ip}, FunctionId({}), (Reg({}), {count}), {by_copy}, Reg({}))",
                         function.0, args.0, dst.0
                     ))
+                };
+                if direct {
+                    self.line("}");
                 }
+                flow
             }
             I::CallMethod { site, dst, .. } => {
                 let after = self
@@ -1223,6 +1444,7 @@ impl<'a> Emitter<'a> {
                     .method_sites
                     .get(site.index())
                     .map(|site| site.after.0);
+                self.direct_method_call(ip, site.index(), dst);
                 let call = match self.context.targets.at(ip) {
                     Some(callee) => {
                         self.stats.known_calls += 1;
@@ -1268,11 +1490,8 @@ impl<'a> Emitter<'a> {
     }
 }
 
-/// Fewer cases than this run as the comparisons they are.
-const MIN_SWITCH_CASES: usize = 4;
-
 /// `bytes` as a Rust byte string literal.
-fn fmt_byte_string(bytes: &[u8]) -> String {
+pub(crate) fn fmt_byte_string(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() + 3);
     out.push_str("b\"");
     for &byte in bytes {
