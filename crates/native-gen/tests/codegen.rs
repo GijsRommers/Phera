@@ -1,0 +1,361 @@
+//! Unit and codegen tests for `phera-native-gen`.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use phera_aot::{
+    AotImage, FileFlags, ImageFileEntry, ImageInput, ImageManifest, ImageTarget, blake2b_128,
+    encode_image,
+};
+use phera_bytecode::facts::{BuildMode, DynamicAudit};
+use phera_native_gen::{
+    CrateEmitConfig, HotFilter, SkipReason, check_eligibility, emit_crate, generate_from_image,
+    generate_units, partition_blocks,
+};
+use phera_runtime::image::{compile_bytes_for_target, runtime_abi_hash};
+
+fn compile_cli(source: &str, name: &str) -> Arc<phera_bytecode::CompiledUnit> {
+    Arc::new(
+        compile_bytes_for_target(source.as_bytes(), name, ImageTarget::Cli)
+            .expect("compile PHP unit"),
+    )
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+#[test]
+fn eligibility_skips_generators_byref_observes_args_and_non_main_dynamic_scope() {
+    let php = r#"<?php
+function plain(int $x): int { return $x + 1; }
+function gen(): Generator { yield 1; }
+function &byref(array &$a) { return $a[0]; }
+function uses_args(): int { return func_num_args(); }
+function uses_extract(array $a): int { extract($a); return 1; }
+echo plain(41);
+"#;
+    let unit = compile_cli(php, "elig.php");
+    // {main} (ordinal 0) is eligible despite top-level `dynamic_scope == true`.
+    assert_eq!(check_eligibility(&unit.main, 0), Ok(()));
+
+    let find = |name: &str| {
+        let idx = unit
+            .functions
+            .iter()
+            .position(|f| f.name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("missing function {name}"));
+        ((idx + 1) as u32, &unit.functions[idx])
+    };
+
+    let (ord, f) = find("plain");
+    assert_eq!(check_eligibility(f, ord), Ok(()));
+
+    let (ord, f) = find("gen");
+    assert_eq!(check_eligibility(f, ord), Err(SkipReason::Generator));
+
+    let (ord, f) = find("byref");
+    assert_eq!(check_eligibility(f, ord), Err(SkipReason::ReturnsReference));
+
+    let (ord, f) = find("uses_args");
+    assert_eq!(
+        check_eligibility(f, ord),
+        Err(SkipReason::ObservesArguments)
+    );
+
+    let (ord, f) = find("uses_extract");
+    assert_eq!(check_eligibility(f, ord), Err(SkipReason::DynamicScope));
+
+    let generated = generate_units(&[unit.as_ref()], runtime_abi_hash(), &HotFilter::All);
+    assert_eq!(generated.stats.units_emitted, 1);
+    assert_eq!(generated.stats.functions_compiled, 2); // {main} + plain
+    assert_eq!(generated.stats.functions_skipped_ineligible, 4);
+}
+
+#[test]
+fn hot_filter_parses_json_and_limits_emitted_functions() {
+    let php = r#"<?php
+function f1(int $x): int { return $x + 1; }
+function f2(int $x): int { return $x * 2; }
+echo f1(1), f2(2);
+"#;
+    let unit = compile_cli(php, "hot.php");
+    let hash = unit.source_hash.expect("source_hash");
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+
+    // Array form
+    let json_array = format!(r#"[{{"source_hash": "{hex}", "ordinal": 2}}]"#);
+    let filter = HotFilter::from_json_str(&json_array).expect("parse array filter");
+    assert_eq!(filter, HotFilter::Only(BTreeSet::from([(hash, 2u32)])));
+
+    // Object form with alternate key names
+    let json_obj = format!(r#"{{"functions": [{{"unit_hash": "0x{hex}", "fn_ordinal": 2}}]}}"#);
+    let filter_obj = HotFilter::from_json_str(&json_obj).expect("parse object filter");
+    assert_eq!(filter_obj, filter);
+
+    let generated = generate_units(&[unit.as_ref()], runtime_abi_hash(), &filter);
+    assert_eq!(generated.stats.functions_compiled, 1);
+    assert_eq!(generated.stats.functions_skipped_filtered, 2);
+    assert_eq!(generated.units[0].functions.len(), 1);
+    assert_eq!(generated.units[0].functions[0].ordinal, 2);
+    assert_eq!(generated.units[0].functions[0].rust_name, "phera_aot_u0_f2");
+}
+
+#[test]
+fn codegen_is_deterministic_and_forbids_unsafe() {
+    let php = r#"<?php
+class Boxed {
+    public int $v = 0;
+    public function add(int $n): int {
+        $this->v += $n;
+        return $this->v;
+    }
+}
+function run(int $n): int {
+    $b = new Boxed();
+    $s = 0;
+    for ($i = 0; $i < $n; $i++) {
+        $s += $b->add($i);
+    }
+    return $s;
+}
+echo run(10);
+"#;
+    let unit = compile_cli(php, "det.php");
+    let abi = runtime_abi_hash();
+    let g1 = generate_units(&[unit.as_ref()], abi, &HotFilter::All);
+    let g2 = generate_units(&[unit.as_ref()], abi, &HotFilter::All);
+
+    assert_eq!(g1.mod_rs, g2.mod_rs);
+    assert_eq!(g1.units.len(), 1);
+    assert_eq!(g1.units[0].rust_source, g2.units[0].rust_source);
+    assert!(!g1.mod_rs.contains("unsafe"));
+    assert!(!g1.units[0].rust_source.contains("unsafe"));
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = CrateEmitConfig::new(workspace_root());
+    emit_crate(dir.path(), &cfg, &[unit.as_ref()], abi, &HotFilter::All).expect("emit crate");
+
+    let cargo_toml = std::fs::read_to_string(dir.path().join("Cargo.toml")).unwrap();
+    let main_rs = std::fs::read_to_string(dir.path().join("src/main.rs")).unwrap();
+    let mod_rs = std::fs::read_to_string(dir.path().join("src/generated/mod.rs")).unwrap();
+    let u0_rs = std::fs::read_to_string(dir.path().join("src/generated/u0.rs")).unwrap();
+
+    assert!(cargo_toml.contains("unsafe_code = \"forbid\""));
+    assert!(main_rs.starts_with("#![forbid(unsafe_code)]"));
+    assert!(main_rs.contains("phera_cli::main_with_native(Some(generated::registry()))"));
+    assert!(mod_rs.contains("pub fn registry() -> Arc<NativeAotRegistry>"));
+    assert!(u0_rs.contains("pub fn phera_aot_u0_f"));
+}
+
+#[test]
+fn cfg_includes_try_catch_finally_and_method_site_after_blocks() {
+    let php = r#"<?php
+class Worker {
+    public function work(int $x): int {
+        if ($x === 0) {
+            throw new RuntimeException("zero");
+        }
+        return $x * 2;
+    }
+}
+function run(Worker $w, int $x): int {
+    $res = 0;
+    try {
+        $res = $w->work($x);
+    } catch (RuntimeException $e) {
+        $res = -1;
+    } finally {
+        $res += 10;
+    }
+    return $res;
+}
+"#;
+    let unit = compile_cli(php, "exc.php");
+    let run_fn = unit
+        .functions
+        .iter()
+        .find(|f| f.name == "run")
+        .expect("run function");
+    assert!(!run_fn.handlers.is_empty());
+
+    let blocks = partition_blocks(run_fn);
+    let starts: BTreeSet<u32> = blocks.iter().map(|b| b.start).collect();
+    assert!(starts.contains(&0));
+    for h in &run_fn.handlers {
+        if let Some(catch) = h.catch {
+            assert!(starts.contains(&catch.0), "missing catch block {}", catch.0);
+        }
+        if let Some(finally) = h.finally {
+            assert!(
+                starts.contains(&finally.0),
+                "missing finally block {}",
+                finally.0
+            );
+        }
+    }
+    for site in &run_fn.method_sites {
+        assert!(
+            starts.contains(&site.after.0),
+            "missing method_site.after block {}",
+            site.after.0
+        );
+    }
+}
+
+#[test]
+fn generates_from_encoded_aot_image() {
+    let php = r#"<?php
+function fib(int $n): int {
+    if ($n < 2) return $n;
+    return fib($n - 1) + fib($n - 2);
+}
+echo fib(10);
+"#;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("fib.php");
+    std::fs::write(&script, php).expect("write");
+    let canonical = script.canonicalize().expect("canonical");
+    let unit = compile_cli(php, &canonical.to_string_lossy());
+    let hash = blake2b_128(php.as_bytes());
+    let abi = runtime_abi_hash();
+
+    let input = ImageInput {
+        runtime_abi_hash: abi,
+        manifest: ImageManifest {
+            project_root: dir
+                .path()
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            mode: BuildMode::Hybrid,
+            has_web: false,
+            has_cli: true,
+            allow: Vec::new(),
+            framework: None,
+            entries: vec!["fib.php".to_owned()],
+            include_globs: Vec::new(),
+            exclude_globs: Vec::new(),
+            include_dev: true,
+        },
+        files: vec![ImageFileEntry {
+            relative_path: "fib.php".to_owned(),
+            canonical_path: canonical.to_string_lossy().into_owned(),
+            unit_web: None,
+            unit_cli: Some(0),
+            source_len: php.len() as u64,
+            source_hash: hash,
+            flags: FileFlags::ENTRY,
+        }],
+        classmap: Vec::new(),
+        units: vec![unit],
+        program_facts: None,
+        audit: DynamicAudit::default(),
+    };
+    let encoded = encode_image(&input).expect("encode image");
+    let image = AotImage::from_bytes(encoded.into(), Some(abi)).expect("open image");
+
+    let generated = generate_from_image(&image, ImageTarget::Cli, &HotFilter::All)
+        .expect("generate from image");
+    assert_eq!(generated.stats.units_emitted, 1);
+    assert_eq!(generated.stats.functions_compiled, 2); // {main} + fib
+    assert!(generated.mod_rs.contains("u0::phera_aot_u0_f1"));
+}
+
+#[test]
+fn lowers_benchmark_suite_with_high_instruction_coverage() {
+    let bench_dir = workspace_root().join("benchmarks");
+    let scripts = [
+        "bench-fib.php",
+        "bench-objects.php",
+        "bench-methods.php",
+        "bench-properties.php",
+        "bench-calls.php",
+        "bench-framework-patterns.php",
+    ];
+    let mut compiled = Vec::new();
+    for name in scripts {
+        let path = bench_dir.join(name);
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let unit = compile_bytes_for_target(&bytes, &path.to_string_lossy(), ImageTarget::Cli)
+            .unwrap_or_else(|e| panic!("compile {name}: {}", e.message));
+        compiled.push(unit);
+    }
+    let refs: Vec<&phera_bytecode::CompiledUnit> = compiled.iter().collect();
+    let generated = generate_units(&refs, runtime_abi_hash(), &HotFilter::All);
+
+    assert_eq!(generated.stats.units_emitted, scripts.len());
+    assert!(generated.stats.functions_compiled >= 20);
+    let total = generated.stats.lowered_instructions + generated.stats.fallback_instructions;
+    assert!(total > 0);
+    let coverage = (generated.stats.lowered_instructions * 100) / total;
+    assert!(
+        coverage >= 85,
+        "expected >=85% lowered ops across benchmark suite, got {coverage}% ({}/{})",
+        generated.stats.lowered_instructions,
+        total
+    );
+}
+
+#[test]
+fn init_static_and_dynamic_calls_emit_branching_vm_step_and_skip_blocks() {
+    let php = r#"<?php
+class Util {
+    public static function leaf(): int { return 7; }
+    public function caller(): int {
+        return self::leaf() + 1;
+    }
+}
+$f = static fn(int $x): int => $x + 1;
+echo (new Util())->caller() + $f(5);
+"#;
+    let unit = compile_cli(php, "static_skip.php");
+    let caller = unit
+        .functions
+        .iter()
+        .find(|f| f.name.ends_with("caller"))
+        .expect("caller method");
+    for func in [caller, &unit.main] {
+        let blocks = partition_blocks(func);
+        let starts: BTreeSet<u32> = blocks.iter().map(|b| b.start).collect();
+        for (ip, inst) in func.instructions.iter().enumerate() {
+            if matches!(
+                inst,
+                phera_bytecode::Instruction::InitStaticCall { .. }
+                    | phera_bytecode::Instruction::InitDynamicCall { .. }
+            ) {
+                if ip + 2 < func.instructions.len() {
+                    assert!(
+                        starts.contains(&((ip + 2) as u32)),
+                        "missing skip block {} after {:?}",
+                        ip + 2,
+                        inst
+                    );
+                }
+                if ip + 3 < func.instructions.len() {
+                    assert!(
+                        starts.contains(&((ip + 3) as u32)),
+                        "missing 2-op skip block {} after {:?}",
+                        ip + 3,
+                        inst
+                    );
+                }
+            }
+        }
+    }
+
+    let generated = generate_units(&[unit.as_ref()], runtime_abi_hash(), &HotFilter::All);
+    let src = &generated.units[0].rust_source;
+    assert!(
+        src.contains("match ctx.vm_step(")
+            && src.contains("Instruction::InitStaticCall")
+            && src.contains("if next !="),
+        "expected branching vm_step for InitStaticCall:\n{src}"
+    );
+}
