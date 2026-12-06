@@ -156,6 +156,10 @@ jobs:
       # Fail on missing prerequisites instead of silently skipping the PDO suites.
       - name: Verify PHP version, extensions and database connections
         run: make ci-prerequisites
+      # The php-src tests in tests/phpt/selected.txt are not in the repository.
+      - name: Fetch the php-src tests
+        if: matrix.part.key != 'mbstring'
+        run: make upstream
       - name: Test against real PHP
         run: |
           if [ "${{ matrix.part.key }}" = rest ]; then

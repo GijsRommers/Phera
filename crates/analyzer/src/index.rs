@@ -340,8 +340,4 @@ impl Index {
         }
         false
     }
-
-    pub fn public_visibility() -> Visibility {
-        Visibility::Public
-    }
 }

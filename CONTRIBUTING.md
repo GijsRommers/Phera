@@ -33,6 +33,9 @@ comparison scripts through it against both databases. It is part of the gate.
 
 Individual checks are `make fmt-check`, `make lint`, `make safe-rust` and
 `make test`. `make test` alone does not provision or verify prerequisites.
+It does fetch the php-src tests it runs into `tests/upstream/` (`make upstream`:
+once, about 10 MB, from GitHub or from the checkout `PHP_SRC` names); a plain
+`cargo test` does not, and says so.
 
 If claiming a speed improvement, follow
 [Measure inside the process](benchmarks/README.md#measure-inside-the-process).

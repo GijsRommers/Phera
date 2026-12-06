@@ -13,6 +13,8 @@ use support::Matrix;
 #[test]
 fn full_streams_match_php() {
     let root = phera_phpt::tests_dir();
+    // The php-src tests are fetched, not checked in: fail when they are absent.
+    phera_phpt::selected_tests().unwrap();
     let mut files = 0;
     let mut matrix = Matrix::new("tokenizer-corpus");
     for file in phera_phpt::find_phpt_files(&root) {

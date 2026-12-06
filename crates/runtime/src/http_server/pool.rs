@@ -88,11 +88,6 @@ pub struct WorkerRouter {
 }
 
 impl WorkerRouter {
-    #[inline]
-    pub fn is_active(&self) -> bool {
-        self.pool.borrow().is_some()
-    }
-
     /// Quick in-memory check whether `(method, path)` matches a route or
     /// should be answered directly by the router (avoiding `to_runtime` /
     /// `spawn_blocking` when a hybrid route does not match).
@@ -121,12 +116,6 @@ enum Target {
 }
 
 impl WebWorker {
-    /// Whether this worker has a booted `Phera\Http\Router`.
-    #[inline]
-    pub fn has_router(&self) -> bool {
-        self.router.is_active()
-    }
-
     /// Whether the worker's router will answer `(method, path)` (always `true`
     /// in standalone router mode; `true` only on match/405/fallback in hybrid mode).
     #[inline]

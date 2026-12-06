@@ -1028,8 +1028,11 @@ Real PHP is the oracle at every layer.
 
 php-src has about 23,700 `.phpt` tests. `tests/phpt/sweep.sh` runs whole
 directories of them, from the PHP 8.5.12 tag, with real PHP and with Phera,
-and copies every test that passes on both into `tests/upstream/`, where it
-becomes part of `make phpt` and so of every pull request's checks. A test
+and adds every test that passes on both to `tests/phpt/selected.txt`, where it
+becomes part of `make phpt` and so of every pull request's checks. The tests
+themselves stay in php-src: `tests/phpt/fetch-upstream.sh` fetches the selected
+ones, at the commit of that tag, into `tests/upstream/`; only the few that
+were changed for Phera are kept in this repository. A test
 that real PHP 8.5.12 does not pass under the runner (it needs a section the
 runner does not implement, or an extension that is not loaded) is never
 taken. The list only grows: a selected test that stops passing is a
