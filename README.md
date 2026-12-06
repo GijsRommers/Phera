@@ -701,6 +701,27 @@ An HTTPS mirror can set `PHERA_RELEASE_BASE_URL` for both commands. Serve
 `SHA256SUMS` under `download/<tag>/`, for example `download/v0.1.0/`.
 The upgrader expects the mirror to serve these files directly.
 
+### Docker
+
+Releases publish `ghcr.io/gijsrommers/phera` for `linux/amd64` and
+`linux/arm64`: a slim runtime image that runs `phera serve public` on port
+8080 as a non-root user, and a `-sdk` variant for build stages.
+
+```dockerfile
+FROM ghcr.io/gijsrommers/phera:latest-sdk AS build
+WORKDIR /app
+COPY composer.json composer.lock ./
+RUN phera install --locked --no-dev --no-scripts
+COPY . .
+RUN phera dump-autoload -o --no-dev
+
+FROM ghcr.io/gijsrommers/phera:latest
+COPY --from=build --chown=phera:phera /app /app
+```
+
+[docs/docker.md](docs/docker.md) covers the tags, signals and logging, and
+complete Dockerfiles for a `Phera\Http\Router` API, Laravel and Symfony.
+
 ## ⏩ Boot once, fork every request
 
 `phera serve` can boot an application once per worker thread, before the
