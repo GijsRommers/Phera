@@ -23,7 +23,7 @@ use super::ForkCopy;
 use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::magic_dispatch::MagicCall;
 use crate::classes::MethodContext;
-use crate::closures::ClosureState;
+use crate::closures::{ClosureOrigin, ClosureState};
 
 impl ForkCopy for MethodContext {
     fn fork_copy(&self, fork: &mut Fork<'_>) -> Self {
@@ -86,8 +86,16 @@ impl ForkCopy for ClosureState {
         });
         ClosureState {
             origin: self.origin,
-            callee: self.callee.fork_copy(fork),
-            captures: self.captures.fork_copy(fork),
+            callee: if self.origin == ClosureOrigin::Lexical {
+                Rc::clone(&self.callee)
+            } else {
+                Rc::new(self.callee.fork_copy(fork))
+            },
+            captures: self
+                .captures
+                .iter()
+                .map(|value| value.fork_copy(fork))
+                .collect(),
             context: self.context.fork_copy(fork),
             binding: self.binding,
             statics,

@@ -25,7 +25,7 @@ impl PartialEq for ArrayKey {
             (Self::Int(a), Self::Int(b)) => a == b,
             (Self::Interned(a), Self::Interned(b)) => std::ptr::eq(*a, *b),
             (Self::Interned(a), Self::String(b)) | (Self::String(b), Self::Interned(a)) => {
-                a.as_bytes() == b.as_bytes()
+                b.eq_interned(a)
             }
             (Self::String(a), Self::String(b)) => a == b,
             _ => false,
@@ -81,6 +81,29 @@ impl ArrayKey {
     pub fn interned_str(bytes: &[u8]) -> Self {
         match InternedStr::try_intern(bytes) {
             Some(s) => ArrayKey::Interned(s),
+            None => ArrayKey::String(PhpString::from(bytes)),
+        }
+    }
+
+    /// The key as a PHP value, a string kept as it is (no copy for an
+    /// interned one): the `$name` that `__get($name)` receives.
+    #[inline]
+    pub fn to_name_value(&self) -> Value {
+        match self {
+            Self::Int(index) => Value::from(index.to_string()),
+            Self::Interned(name) => Value::InternedStr(name),
+            Self::String(name) => Value::String(name.clone()),
+        }
+    }
+
+    /// The key of a property named `bytes` that the class does not
+    /// declare: interned when the name is interned already (a name the
+    /// code spells out), else an owned string. Never interns, as the name
+    /// may come from a request.
+    #[inline(never)]
+    pub fn property_name(bytes: &[u8]) -> Self {
+        match InternedStr::find(bytes) {
+            Some(name) => ArrayKey::Interned(name),
             None => ArrayKey::String(PhpString::from(bytes)),
         }
     }

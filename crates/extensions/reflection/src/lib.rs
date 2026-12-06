@@ -136,7 +136,18 @@ fn bind<T: Any>(object: &Object, name: Option<&str>, value: T) -> NativeResult {
 /// Install native state and a PHP string, for example the name of `new ReflectionClass(Foo::class)`.
 fn bind_value<T: Any>(object: &Object, name: Option<Value>, value: T) -> NativeResult {
     if let Some(name) = name {
-        object.set(ArrayKey::str("name"), name);
+        object.update(|properties| {
+            if properties
+                .layout()
+                .and_then(|layout| layout.keys().first())
+                .and_then(ArrayKey::as_str_bytes)
+                == Some(b"name")
+            {
+                properties.set_slot(0, name);
+            } else {
+                properties.insert(ArrayKey::str("name"), name);
+            }
+        });
     }
     *object
         .native
@@ -157,6 +168,31 @@ fn allocate<T: Any>(
         return Err(NativeError::error("Reflection object allocation failed"));
     };
     bind(object, name, state)?;
+    Ok(value)
+}
+
+fn allocate_reflector<T: Any>(
+    context: &mut dyn Context,
+    kind: phera_extension_api::reflection::ReflectorKind,
+    names: &[Value],
+    state: T,
+) -> NativeResult {
+    if let Some(object) = engine(context)?.reflect_allocate(kind, names) {
+        bind_value(&object, None, state)?;
+        return Ok(Value::Object(object));
+    }
+    let class = match kind {
+        phera_extension_api::reflection::ReflectorKind::Property => "ReflectionProperty",
+        phera_extension_api::reflection::ReflectorKind::Attribute => "ReflectionAttribute",
+    };
+    let value = context.create_object(class, PhpArray::new())?;
+    let Value::Object(object) = &value else {
+        return Err(NativeError::error("Reflection object allocation failed"));
+    };
+    bind_value(object, names.first().cloned(), state)?;
+    if let Some(class) = names.get(1) {
+        object.set(ArrayKey::str("class"), class.clone());
+    }
     Ok(value)
 }
 

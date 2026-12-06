@@ -78,7 +78,7 @@ impl Vm {
                 && !matches!(usage, CallableUse::FirstClass)
                 && !bound_function
             {
-                return Ok(state.callee.clone());
+                return Ok((*state.callee).clone());
             }
             Ok(Callee {
                 argument_binding: crate::calls::callback_binding::ArgumentBinding::Caller,
@@ -201,7 +201,7 @@ impl Vm {
             _ => self
                 .classes
                 .get(qualifier)
-                .filter(|parent| class.is_a(&parent.name)),
+                .filter(|parent| class.derives_from_index(parent.index)),
         };
         let Some(target) = target else {
             return self.prepare_array_callback(class, receiver, name, usage);

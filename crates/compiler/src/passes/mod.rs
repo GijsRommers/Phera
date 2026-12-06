@@ -13,5 +13,8 @@ pub(crate) mod register_mapping;
 pub(crate) mod takes;
 
 mod clear_flow;
+mod clear_sets;
 mod object_liveness;
 mod operand_regs;
+
+pub use operand_regs::visit as register_operands;

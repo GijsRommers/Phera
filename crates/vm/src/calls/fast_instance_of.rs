@@ -5,26 +5,23 @@
 //! if ($this instanceof Model) { ... }        // InstanceOf, a parent class
 //! ```
 //!
-//! The class the name means is the request's class for the name's key
-//! (`ClassTable::by_key`), or the running code's class for `self`,
-//! `static` and `parent`. The answer follows the object's linked ancestry
-//! by pointer: its class, its parents and the interfaces each one
-//! implements. No name is hashed or lowercased.
+//! An absolute name links to a request class index through the unit's symbol
+//! table. Relative names take their identity from the running code's scope.
+//! Membership uses the object's flat transitive ancestry.
 //!
 //! A name that means no class of the request (`$entity instanceof Proxy`
 //! where no proxy class was ever loaded) answers `false`, as PHP does
 //! without autoloading. The loop leaves the instruction to the VM
 //! ([`Step::Slow`]) when the operand is undefined or a
-//! PHP reference, when the object's class is not a linked class, and when
-//! the interfaces to walk do not fit the walk's fixed stack, and in the
-//! guarded loop (some object has a destructor due).
+//! PHP reference, when the object's class is not a linked class, or when
+//! the guarded loop has a destructor due.
 
 use phera_bytecode::name_keys::{key_parent, key_self};
 use phera_bytecode::{Reg, SymbolId, Target};
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::classes::Class;
+use crate::classes::{Class, ClassIndex};
 use crate::fast::{ScalarStep, store};
 
 impl Machine<'_> {
@@ -83,29 +80,19 @@ impl Machine<'_> {
             return None;
         }
         let slot = position.frame.base() + source.index();
-        let key = self.code.unit_symbol_key(position.frame.function, symbol);
         match self.registers.window(slot, 1) {
             [Some(Value::Object(object))] => {
                 let class = object.class.as_any().downcast_ref::<Class>()?;
-                // A relative name is told apart by its key, so that the
-                // class table is not asked for it: no class has the name.
-                let target = if !key.is_relative() {
-                    match self.classes.by_key(key) {
-                        Some(target) => target,
-                        // A name no class of this request has: nothing is
-                        // an instance of it, and `instanceof` never
-                        // autoloads.
-                        None => return Some(false),
-                    }
-                } else if key == key_self() {
-                    self.caller_scope(position)?
-                } else if key == key_parent() {
-                    self.caller_scope(position)?.parent.as_ref()?
+                let function = position.frame.function;
+                let target = if let Some(target) =
+                    self.code
+                        .unit_symbol_class_index(function, symbol, self.classes)
+                {
+                    target
                 } else {
-                    let called = self.current_context()?.called()?;
-                    return class.derives_from(&called);
+                    self.relative_instance_target(position, symbol)?
                 };
-                class.derives_from(target)
+                Some(target.is_valid() && class.derives_from_index(target))
             }
             // An undefined variable warns, which the VM does.
             [Some(Value::Reference(_))] | [None] | [] => None,
@@ -113,6 +100,65 @@ impl Machine<'_> {
             // (`self` outside a class raises nothing here).
             [Some(_)] => Some(false),
             _ => None,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn relative_instance_target(
+        &self,
+        position: Position,
+        symbol: SymbolId,
+    ) -> Option<crate::classes::ClassIndex> {
+        let key = self.code.unit_symbol_key(position.frame.function, symbol);
+        Some(if key.is_relative() {
+            if key == key_self() {
+                self.caller_scope(position)?.index
+            } else if key == key_parent() {
+                self.caller_scope(position)?.parent.as_ref()?.index
+            } else {
+                self.current_context()?.called()?.index
+            }
+        } else {
+            // Unknown absolute names never autoload. Missing relative
+            // scopes go to the VM to report the appropriate error.
+            crate::classes::ClassIndex::INVALID
+        })
+    }
+}
+
+impl Machine<'_> {
+    /// `$value instanceof Name` of a direct form (`crate::native_aot::direct`)
+    /// running as `function`, whose class scope is `scope` and called class
+    /// `called`: the answer [`Self::instance_of`] gives, or `None` where it
+    /// goes to the VM.
+    pub(crate) fn direct_instance_of(
+        &self,
+        function: crate::code_table::FunctionIndex,
+        symbol: SymbolId,
+        value: &Value,
+        (scope, called): (Option<ClassIndex>, Option<ClassIndex>),
+    ) -> Option<bool> {
+        match value {
+            Value::Object(object) => {
+                let class = object.class.as_any().downcast_ref::<Class>()?;
+                let key = self.code.unit_symbol_key(function, symbol);
+                let target = if !key.is_relative() {
+                    match self.classes.by_key(key) {
+                        Some(target) => target.index,
+                        None => return Some(false),
+                    }
+                } else if key == key_self() {
+                    scope?
+                } else if key == key_parent() {
+                    self.classes.class(scope?).parent.as_ref()?.index
+                } else {
+                    called?
+                };
+                Some(class.derives_from_index(target))
+            }
+            Value::Reference(_) => None,
+            _ => Some(false),
         }
     }
 }

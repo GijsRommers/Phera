@@ -30,7 +30,7 @@ impl ConstantValue {
             ConstantValue::Int(value) => Value::Int(*value),
             ConstantValue::Float(value) => Value::Float(*value),
             ConstantValue::String(value) => Value::interned(value.as_bytes()),
-            ConstantValue::EmptyArray => Value::from(phera_value::PhpArray::new()),
+            ConstantValue::EmptyArray => Value::empty_array(),
         }
     }
 }
@@ -93,10 +93,10 @@ struct Registration {
     function_ids: HashMap<String, crate::NativeId>,
     /// Only calls already holding a first-argument object need to check this table.
     object_handlers: HashMap<&'static str, crate::AsyncFn>,
-    sync_selectors: HashMap<&'static str, crate::SyncSelector>,
+    sync_selectors: HashMap<&'static str, crate::Selector>,
     /// The same selectors by function number, next to `functions`, so that
     /// a call finds its function's selector without hashing the name.
-    function_sync_selectors: Vec<Option<crate::SyncSelector>>,
+    function_sync_selectors: Vec<Option<crate::Selector>>,
     /// The few functions whose callbacks can run on the VM's frame stack
     /// (`callback_loop`), by function number: a short list, scanned.
     callback_loops: Vec<(crate::NativeId, crate::CallbackLoopFn)>,
@@ -539,6 +539,16 @@ impl Registry {
 
     /// An async function can select a synchronous handler for an exact shape.
     pub fn register_sync_selector(&mut self, name: &'static str, selector: crate::SyncSelector) {
+        self.register_selector(name, crate::Selector::Full(selector));
+    }
+
+    /// [`Registry::register_sync_selector`] for a body that needs only a
+    /// [`crate::NativeEnv`], which the interpreter loop can run itself.
+    pub fn register_lean_selector(&mut self, name: &'static str, selector: crate::LeanSelector) {
+        self.register_selector(name, crate::Selector::Lean(selector));
+    }
+
+    fn register_selector(&mut self, name: &'static str, selector: crate::Selector) {
         let entries = self.entries_mut();
         entries.sync_selectors.insert(name, selector);
         if let Some(id) = entries.function_ids.get(&name.to_ascii_lowercase())
@@ -548,14 +558,14 @@ impl Registry {
         }
     }
 
-    pub fn sync_selector(&self, name: &str) -> Option<crate::SyncSelector> {
+    pub fn sync_selector(&self, name: &str) -> Option<crate::Selector> {
         let entries = self.entries();
         entries.sync_selectors.get(name).copied()
     }
 
     /// [`Registry::sync_selector`] of the function numbered `id`.
     #[inline]
-    pub fn sync_selector_at(&self, id: crate::NativeId) -> Option<crate::SyncSelector> {
+    pub fn sync_selector_at(&self, id: crate::NativeId) -> Option<crate::Selector> {
         let entries = self.entries();
         entries
             .function_sync_selectors
@@ -630,6 +640,20 @@ impl Registry {
                 .constants
                 .get(name)
                 .map(|constant| (name.as_str(), constant.module))
+        })
+    }
+
+    /// Every constant with its value and deprecation note, in registration
+    /// order (the order is deterministic, so callers need not sort).
+    pub fn constant_entries_in_order(
+        &self,
+    ) -> impl Iterator<Item = (&str, &ConstantValue, Option<&'static str>)> {
+        let entries = self.entries();
+        entries.constant_order.iter().filter_map(|name| {
+            entries
+                .constants
+                .get(name)
+                .map(|constant| (name.as_str(), &constant.value, constant.deprecated))
         })
     }
 

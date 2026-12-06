@@ -8,6 +8,9 @@ use phera_value::{ArrayKey, InternedStr, PhpArray, Value};
 use crate::{Vm, calls::frame::FrameView};
 
 mod arguments;
+mod deferred;
+
+pub(crate) use deferred::DeferredTrace;
 
 pub(crate) use arguments::{TraceArguments, materialize_trace_arguments, snapshot_arguments};
 

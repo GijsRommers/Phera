@@ -4,19 +4,19 @@ use phera_bytecode::Type;
 use phera_value::Value;
 
 use crate::Vm;
-use crate::classes::ClassTable;
+use crate::classes::{Class, ClassTable};
 use crate::code_table::{CodeTable, FunctionIndex};
 
 const RESOLVED_MULTI: u32 = u32::MAX;
 const RESOLVED_SELF: u32 = u32::MAX - 1;
 const RESOLVED_STATIC: u32 = u32::MAX - 2;
-const RESOLVED_SLOW: u32 = u32::MAX - 3;
+const RESOLVED_PARENT: u32 = u32::MAX - 3;
+const RESOLVED_SLOW: u32 = u32::MAX - 4;
 
 /// Direct check for absolute class, union (`A|B`), intersection (`A&B`), and
 /// `self`/`static` declarations using a flat per-`TypeId` resolved-`ClassIndex`
-/// cache and precomputed flat `Class::ancestor_indices`. DNF declarations
-/// (`(A&B)|C`), `parent`, and class aliases return `false` so callers can fall
-/// back to [`Vm::matches_class_type`].
+/// cache and precomputed ancestry. DNF declarations (`(A&B)|C`) and unions
+/// with relative members use [`Vm::matches_class_type`].
 #[inline]
 pub(crate) fn fast_class_type_matches(
     code: &CodeTable,
@@ -57,7 +57,7 @@ pub(crate) fn fast_class_type_matches_class(
     classes: &ClassTable,
     function: FunctionIndex,
     declaration: phera_bytecode::TypeId,
-    class: &crate::classes::Class,
+    class: &Class,
     called: Option<crate::classes::ClassIndex>,
 ) -> bool {
     let cache = code.cache(function);
@@ -72,15 +72,10 @@ pub(crate) fn fast_class_type_matches_class(
                     .derives_from_index(crate::classes::ClassIndex::from_number(cached - 1));
             }
             return match cached {
-                RESOLVED_SELF => code
-                    .facts(function)
-                    .class
-                    .is_some_and(|scope| class.derives_from_index(scope)),
-                RESOLVED_STATIC => called.is_some_and(|target| class.derives_from_index(target)),
                 RESOLVED_MULTI => {
                     fast_class_type_matches_multi(code, classes, function, idx, class)
                 }
-                _ => false,
+                _ => matches_relative(code, classes, function, class, called, cached),
             };
         }
     }
@@ -94,7 +89,7 @@ fn fast_class_type_matches_cold(
     classes: &ClassTable,
     function: FunctionIndex,
     idx: usize,
-    class: &crate::classes::Class,
+    class: &Class,
     called: Option<crate::classes::ClassIndex>,
 ) -> bool {
     let cache = code.cache(function);
@@ -112,19 +107,13 @@ fn fast_class_type_matches_cold(
         let tag = match bare {
             "self" => RESOLVED_SELF,
             "static" => RESOLVED_STATIC,
+            "parent" => RESOLVED_PARENT,
             _ => RESOLVED_SLOW,
         };
         if let Some(cell) = cells.get(idx) {
             cell.set(tag);
         }
-        return match tag {
-            RESOLVED_SELF => code
-                .facts(function)
-                .class
-                .is_some_and(|scope| class.derives_from_index(scope)),
-            RESOLVED_STATIC => called.is_some_and(|target| class.derives_from_index(target)),
-            _ => false,
-        };
+        return matches_relative(code, classes, function, class, called, tag);
     }
     if ty.classes.is_empty() || ty.display.contains('(') {
         if let Some(cell) = cells.get(idx) {
@@ -136,17 +125,40 @@ fn fast_class_type_matches_cold(
         let Some(target) = classes.by_key(code.unit_name_key(function, ty.classes[0])) else {
             return false;
         };
+        let target = target.index;
         if let Some(cell) = cells.get(idx)
-            && target.index.number() < RESOLVED_SLOW - 1
+            && target.number() < RESOLVED_SLOW - 1
         {
-            cell.set(target.index.number() + 1);
+            cell.set(target.number() + 1);
         }
-        return class.derives_from_index(target.index);
+        return class.derives_from_index(target);
     }
     if let Some(cell) = cells.get(idx) {
         cell.set(RESOLVED_MULTI);
     }
     fast_class_type_matches_multi(code, classes, function, idx, class)
+}
+
+#[inline]
+fn matches_relative(
+    code: &CodeTable,
+    classes: &ClassTable,
+    function: FunctionIndex,
+    class: &Class,
+    called: Option<crate::classes::ClassIndex>,
+    tag: u32,
+) -> bool {
+    let target = match tag {
+        RESOLVED_SELF => code.facts(function).class(),
+        RESOLVED_STATIC => called,
+        RESOLVED_PARENT => code
+            .facts(function)
+            .class()
+            .and_then(|scope| classes.class(scope).parent.as_ref())
+            .map(|parent| parent.index),
+        _ => None,
+    };
+    target.is_some_and(|target| class.derives_from_index(target))
 }
 
 #[inline(never)]
@@ -155,16 +167,15 @@ fn fast_class_type_matches_multi(
     classes: &ClassTable,
     function: FunctionIndex,
     idx: usize,
-    class: &crate::classes::Class,
+    class: &Class,
 ) -> bool {
     let unit = code.unit(function);
     let Some(ty) = unit.types.get(idx) else {
         return false;
     };
     let check = |name: &phera_bytecode::NameId| {
-        classes
-            .by_key(code.unit_name_key(function, *name))
-            .is_some_and(|target| class.derives_from_index(target.index))
+        code.unit_type_class_index(function, *name, classes)
+            .is_some_and(|target| class.derives_from_index(target))
     };
     if ty.intersection {
         ty.classes.iter().all(check)
@@ -174,9 +185,8 @@ fn fast_class_type_matches_multi(
 }
 
 impl Vm {
-    /// Checks an object against a compiled declaration directly via `NameKey`
-    /// and `Class::derives_from`, falling back to [`Self::matches_class_type`]
-    /// for relative keywords, DNF types, class aliases, and deep hierarchies.
+    /// Checks an object against the compiled type's linked class indices.
+    /// General declaration shapes use [`Self::matches_class_type`].
     #[inline]
     pub(crate) fn matches_declared_class_type(
         &self,
@@ -199,27 +209,35 @@ impl Vm {
         let Value::Object(object) = &*value.deref() else {
             return false;
         };
-        let Some(class) = object
-            .class
-            .as_any()
-            .downcast_ref::<crate::classes::Class>()
-        else {
+        let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
             return false;
         };
         let context = self.current().and_then(|frame| frame.method());
-        let context = context.as_ref();
+        self.matches_class_declaration(
+            class,
+            declaration,
+            context.as_ref().map(|context| context.scope.as_ref()),
+            context.as_ref().map(|context| context.called.as_ref()),
+        )
+    }
+
+    /// Class alternatives in a declaration that has no compiled type link
+    /// (for example a property's type), including relative and DNF types.
+    pub(crate) fn matches_class_declaration(
+        &self,
+        class: &Class,
+        declaration: &Type,
+        scope: Option<&Class>,
+        called: Option<&Class>,
+    ) -> bool {
         let matches = |name: &str| {
             let resolved = match name.trim_matches(['(', ')']) {
-                "self" => context.map(|context| context.scope.name.as_str()),
-                "static" => context.map(|context| context.called.name.as_str()),
-                "parent" => context
-                    .and_then(|context| context.scope.parent.as_ref())
-                    .map(|parent| parent.name.as_str()),
-                name => Some(name),
+                "self" => scope,
+                "static" => called,
+                "parent" => scope.and_then(|scope| scope.parent.as_deref()),
+                name => self.classes.get_ref(name).map(std::rc::Rc::as_ref),
             };
-            resolved.is_some_and(|name| {
-                class.matches_declaration(name) || self.alias_matches(class, name)
-            })
+            resolved.is_some_and(|target| class.derives_from_index(target.index))
         };
         let names = declaration.display.trim_start_matches('?').split('|');
         names

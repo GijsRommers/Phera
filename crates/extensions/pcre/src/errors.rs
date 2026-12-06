@@ -11,7 +11,7 @@ use pcre2_sys::{
     PCRE2_ERROR_BADUTFOFFSET, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_JIT_STACKLIMIT,
     PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_UTF8_ERR1, PCRE2_ERROR_UTF8_ERR21,
 };
-use phera_extension_api::{Context, NativeResult, Value};
+use phera_extension_api::{NativeEnv, NativeResult, Value};
 
 /// The values of PHP's `PREG_*_ERROR` constants.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,17 +60,17 @@ impl From<pcre2::Error> for Error {
 }
 
 /// Records the error of the current call.
-pub(crate) fn set(context: &mut dyn Context, error: Error) {
+pub(crate) fn set(context: &mut dyn NativeEnv, error: Error) {
     *context.state().slot_or_default::<Error>() = error;
 }
 
-pub(crate) fn last(context: &mut dyn Context, _: &[Value]) -> NativeResult {
+pub(crate) fn last(context: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::Int(
         *context.state().slot_or_default::<Error>() as i64
     ))
 }
 
-pub(crate) fn message(context: &mut dyn Context, _: &[Value]) -> NativeResult {
+pub(crate) fn message(context: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::from(
         context.state().slot_or_default::<Error>().message(),
     ))

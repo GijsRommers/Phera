@@ -380,3 +380,36 @@ fn hostile_requests_do_not_get_source_wrong_framing_or_a_filled_post() {
         (200, "2 POST".to_string())
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn hot_profiles_flush_on_sigint_and_sigterm_after_all_workers_finish() {
+    use rustix::process::{Pid, Signal, kill_process};
+
+    for (name, signal, workers) in [("hot-int", Signal::INT, 1), ("hot-term", Signal::TERM, 2)] {
+        let source = "<?php function handle() { echo 'count me'; } handle(); handle();";
+        let mut server = Served::start_in(
+            name,
+            workers,
+            &[("index.php", source)],
+            ".",
+            &["--record-hot", "profile.json"],
+        );
+        let profile = server.root.join("profile.json");
+        for _ in 0..6 {
+            assert_eq!(server.get("/"), (200, "count mecount me".to_owned()));
+        }
+        assert!(!profile.exists());
+        kill_process(Pid::from_raw(server.process.id() as i32).unwrap(), signal).unwrap();
+        assert!(server.process.wait().unwrap().success());
+        let result: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(profile).unwrap()).unwrap();
+        assert_eq!(result["total_calls"], 18);
+        let functions = result["functions"].as_array().unwrap();
+        assert_eq!(functions.len(), 2);
+        assert_eq!(functions[0]["name"], "handle");
+        assert_eq!(functions[0]["calls"], 12);
+        assert_eq!(functions[1]["name"], "{main}");
+        assert_eq!(functions[1]["calls"], 6);
+    }
+}

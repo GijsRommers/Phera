@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 
 use super::ArrayKey;
 use crate::intern::InternedStr;
+use crate::string::PhpString;
 use crate::value::Value;
 
 /// A map with at most this many slots finds a key by comparing it with each
@@ -35,16 +36,21 @@ pub(crate) fn hash_str_bytes(bytes: &[u8]) -> u64 {
 }
 
 #[inline]
-pub(super) fn hash_int_key(key: i64) -> u64 {
+pub(crate) fn hash_string_key(bytes: &[u8]) -> u32 {
+    string_index_hash(hash_str_bytes(bytes))
+}
+
+#[inline]
+pub(crate) fn hash_int_key(key: i64) -> u64 {
     array_hasher().hash_one(key)
 }
 
 #[inline]
-fn hash_array_key(key: &ArrayKey) -> u64 {
+fn hash_array_key(key: &ArrayKey) -> u32 {
     match key {
-        ArrayKey::Int(i) => hash_int_key(*i),
+        ArrayKey::Int(i) => short_hash(hash_int_key(*i)),
         ArrayKey::Interned(s) => s.array_hash(),
-        ArrayKey::String(s) => hash_str_bytes(s.as_bytes()),
+        ArrayKey::String(s) => s.array_hash(),
     }
 }
 
@@ -136,6 +142,12 @@ impl Slot {
 #[inline(always)]
 fn short_hash(hash: u64) -> u32 {
     (hash >> 32) as u32
+}
+
+/// String caches reserve zero for an uncomputed hash.
+#[inline(always)]
+pub(crate) fn string_index_hash(hash: u64) -> u32 {
+    short_hash(hash).max(1)
 }
 
 #[inline(always)]
@@ -282,11 +294,27 @@ impl OrderedMap {
                 entry.value.is_some()
                     && match &entry.key {
                         ArrayKey::Interned(k) => std::ptr::eq(*k, key),
-                        ArrayKey::String(k) => k.as_bytes() == key.as_bytes(),
+                        ArrayKey::String(k) => k.eq_interned(key),
                         ArrayKey::Int(_) => false,
                     }
             }),
             Some(index) => index.find_interned(&self.entries, key),
+        }
+    }
+
+    /// Position of the live entry with non-numeric dynamic string key `key`.
+    #[inline]
+    pub fn find_str(&self, key: &PhpString) -> Option<usize> {
+        match &self.index {
+            None => self.entries.iter().position(|entry| {
+                entry.value.is_some()
+                    && match &entry.key {
+                        ArrayKey::Interned(k) => key.eq_interned(k),
+                        ArrayKey::String(k) => k == key,
+                        ArrayKey::Int(_) => false,
+                    }
+            }),
+            Some(index) => index.find_str(&self.entries, key.as_bytes(), key.array_hash()),
         }
     }
 
@@ -302,7 +330,7 @@ impl OrderedMap {
                         ArrayKey::Int(_) => false,
                     }
             }),
-            Some(index) => index.find_str_bytes(&self.entries, bytes),
+            Some(index) => index.find_str(&self.entries, bytes, hash_string_key(bytes)),
         }
     }
 
@@ -336,7 +364,7 @@ impl OrderedMap {
                 Ok(None)
             }
             Some(table) => {
-                let short = short_hash(hash_array_key(&key));
+                let short = hash_array_key(&key);
                 let entries = &mut self.entries;
                 match table.positions.entry(
                     spread(short),
@@ -389,7 +417,7 @@ impl OrderedMap {
                 None
             }
             Some(index) => {
-                let short = short_hash(hash_array_key(&key));
+                let short = hash_array_key(&key);
                 let entries = &mut self.entries;
                 match index.positions.entry(
                     spread(short),
@@ -451,10 +479,10 @@ impl OrderedMap {
         self.remove_at(position).1
     }
 
-    /// Unsets the live entry with non-numeric string key bytes `bytes`.
+    /// Unsets the live entry with non-numeric dynamic string key `key`.
     #[inline]
-    pub fn remove_str_bytes(&mut self, bytes: &[u8]) -> Option<Value> {
-        let position = self.find_str_bytes(bytes)?;
+    pub fn remove_str(&mut self, key: &PhpString) -> Option<Value> {
+        let position = self.find_str(key)?;
         self.remove_at(position).1
     }
 
@@ -496,7 +524,7 @@ impl Index {
 
     #[inline]
     fn find(&self, entries: &[Entry], key: &ArrayKey) -> Option<usize> {
-        let short = short_hash(hash_array_key(key));
+        let short = hash_array_key(key);
         self.positions
             .find(spread(short), |slot| {
                 slot.hash == short && entries[slot.position()].key == *key
@@ -517,7 +545,7 @@ impl Index {
 
     #[inline]
     fn find_interned(&self, entries: &[Entry], key: &'static InternedStr) -> Option<usize> {
-        let short = short_hash(key.array_hash());
+        let short = key.array_hash();
         self.positions
             .find(spread(short), |slot| {
                 slot.hash == short
@@ -531,8 +559,7 @@ impl Index {
     }
 
     #[inline]
-    fn find_str_bytes(&self, entries: &[Entry], bytes: &[u8]) -> Option<usize> {
-        let short = short_hash(hash_str_bytes(bytes));
+    fn find_str(&self, entries: &[Entry], bytes: &[u8], short: u32) -> Option<usize> {
         self.positions
             .find(spread(short), |slot| {
                 slot.hash == short
@@ -546,7 +573,7 @@ impl Index {
     }
 
     fn insert(&mut self, entries: &[Entry], position: usize) {
-        let short = short_hash(hash_array_key(&entries[position].key));
+        let short = hash_array_key(&entries[position].key);
         self.positions
             .insert_unique(spread(short), Slot::new(position, short), |slot| {
                 slot.table_hash()
@@ -555,7 +582,7 @@ impl Index {
 
     /// Drops the key from the index and returns where its entry is.
     fn remove(&mut self, entries: &[Entry], key: &ArrayKey) -> Option<usize> {
-        let short = short_hash(hash_array_key(key));
+        let short = hash_array_key(key);
         let (slot, _) = self
             .positions
             .find_entry(spread(short), |slot| {
@@ -569,7 +596,7 @@ impl Index {
     /// Drops the live entry at `position` from the index. It compares
     /// positions, not keys, which is cheaper.
     fn remove_position(&mut self, entries: &[Entry], position: usize) {
-        let short = short_hash(hash_array_key(&entries[position].key));
+        let short = hash_array_key(&entries[position].key);
         self.positions
             .find_entry(spread(short), |slot| slot.position() == position)
             .expect("every live entry is in the index")

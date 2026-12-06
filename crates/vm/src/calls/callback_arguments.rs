@@ -43,7 +43,7 @@ impl Vm {
         let mut call = *self.call_stack.top_call()?;
         let base = call.base();
         let (param_len, window_size) = {
-            let view = CallView::new(&self.code, call, self.call_stack.top_details());
+            let view = CallView::on(&self.code, call, &self.call_stack);
             let slots = view.slots();
             let param_len = view.parameters().len();
             (param_len, slots.slot(param_len) - base)
@@ -60,8 +60,7 @@ impl Vm {
         if array.is_list() && !call.flags.contains(CallFlags::NAMED) {
             let end_index = call.sent as usize + array.len();
             self.registers.grow_to(slot_for(end_index - 1) + 1);
-            let parameters =
-                CallView::new(&self.code, call, self.call_stack.top_details()).parameters();
+            let parameters = CallView::on(&self.code, call, &self.call_stack).parameters();
             for value in array.values() {
                 let index = call.sent as usize;
                 let mut value = value.clone();
@@ -103,7 +102,7 @@ impl Vm {
                 ArrayKey::Int(_) => (call.sent as usize, false, false, None),
                 ArrayKey::Interned(name) => {
                     let bytes = name.as_bytes();
-                    let view = CallView::new(&self.code, call, self.call_stack.top_details());
+                    let view = CallView::on(&self.code, call, &self.call_stack);
                     let parameters = view.parameters();
                     if let Some(pos) = parameters.position_of(bytes) {
                         let slot = slot_for(pos);
@@ -120,9 +119,9 @@ impl Vm {
                         }
                         (pos, false, true, None)
                     } else if let Some(var_idx) = parameters.variadic() {
-                        if view.details.is_some_and(|details| {
-                            details
-                                .extra_named
+                        if view.named.is_some_and(|named| {
+                            named
+                                .extra
                                 .iter()
                                 .any(|(_, existing)| existing.as_bytes() == bytes)
                         }) {
@@ -146,7 +145,7 @@ impl Vm {
                 }
                 ArrayKey::String(name) => {
                     let bytes = name.as_bytes();
-                    let view = CallView::new(&self.code, call, self.call_stack.top_details());
+                    let view = CallView::on(&self.code, call, &self.call_stack);
                     let parameters = view.parameters();
                     if let Some(pos) = parameters.position_of(bytes) {
                         let slot = slot_for(pos);
@@ -163,11 +162,8 @@ impl Vm {
                         }
                         (pos, false, true, None)
                     } else if let Some(var_idx) = parameters.variadic() {
-                        if view.details.is_some_and(|details| {
-                            details
-                                .extra_named
-                                .iter()
-                                .any(|(_, existing)| existing == &name)
+                        if view.named.is_some_and(|named| {
+                            named.extra.iter().any(|(_, existing)| existing == &name)
                         }) {
                             return Err(NativeError::error(format!(
                                 "Named parameter ${} overwrites previous argument",
@@ -185,8 +181,7 @@ impl Vm {
             };
             let mut value = value.clone();
             {
-                let parameters =
-                    CallView::new(&self.code, call, self.call_stack.top_details()).parameters();
+                let parameters = CallView::on(&self.code, call, &self.call_stack).parameters();
                 if let Some(declaration) = parameters
                     .receiving(index)
                     .and_then(|parameter| parameters.ty(parameter))
@@ -217,10 +212,10 @@ impl Vm {
             *self.call_stack.top_call_mut()? = call;
             if let Some(extra_name) = named_extra {
                 self.call_stack
-                    .top_details_mut()?
-                    .extra_named
+                    .top_named_mut()?
+                    .extra
                     .push((index, extra_name));
-                call.flags.insert(CallFlags::DETAILS);
+                call.flags.insert(CallFlags::NAMED_ENTRY);
             }
         }
         Ok(())

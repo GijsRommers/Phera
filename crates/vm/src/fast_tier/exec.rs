@@ -550,16 +550,11 @@ fn new_array_helper(
     heap: &mut Vec<Option<Value>>,
     free_heap: &mut Vec<u32>,
 ) -> bool {
-    let array = if cap > 0 {
-        PhpArray::with_capacity(cap as usize)
-    } else {
-        PhpArray::new()
-    };
     write_heap(
         t,
         v,
         dst,
-        Value::Array(Rc::new(array)),
+        crate::arrays::new_array(cap as u16),
         local_count,
         has_heap,
         heap,
@@ -1734,7 +1729,7 @@ pub(crate) fn run_fast(
         && matches!(entry_frame.kind(), CallKind::Function | CallKind::Method)
         && entry_frame.destination().is_some()
         && !entry_frame.has_extras()
-        && code.facts(entry_frame.function).local.is_some()
+        && code.facts(entry_frame.function).local().is_some()
         && !stack.has_calls_from(entry_frame.start());
 
     // Ultra-fast direct entry for pure-`i64` self-recursion (`fibo_r`, `Ack`)!
@@ -1764,7 +1759,7 @@ pub(crate) fn run_fast(
     // a yield materialised the kernel's frames) goes back into the kernel.
     if entry_fast_ip != 0
         && let Some(ref int_rec) = entry_fast.int_rec
-        && code.facts(entry_frame.function).local.is_some()
+        && code.facts(entry_frame.function).local().is_some()
         && let Some(exit) = crate::fast_tier::int_rec::resume_int_rec(
             int_rec,
             stack,

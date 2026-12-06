@@ -27,10 +27,11 @@ pub(crate) fn result_discarded(caller: &[Instruction], ip: usize, destination: R
         .iter()
         .skip(ip)
         .map_while(|instruction| match instruction {
-            Instruction::Clear { reg } => Some(*reg),
+            Instruction::Clear { reg } => Some(*reg == destination),
+            Instruction::ClearSet { registers } => Some(registers.contains(destination)),
             _ => None,
         })
-        .any(|register| register == destination)
+        .any(|cleared| cleared)
 }
 
 /// Whether dropping `value` could free an object (and so run a

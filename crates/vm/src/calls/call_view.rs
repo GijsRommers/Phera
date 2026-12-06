@@ -16,7 +16,7 @@ use phera_extension_api::NativeError;
 use crate::calls::call_stack::CallStack;
 use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::prepared_call::{
-    CallDetails, CallFlags, Parameters, PreparedCall, PreparedCallee,
+    CallFlags, NamedArguments, Parameters, PreparedCall, PreparedCallee,
 };
 use crate::code_table::CodeTable;
 
@@ -24,7 +24,10 @@ use crate::code_table::CodeTable;
 #[derive(Clone, Copy)]
 pub(crate) struct CallView<'a> {
     pub(crate) call: PreparedCall,
-    pub(crate) details: Option<&'a CallDetails>,
+    /// The description of a general callee.
+    callee: Option<&'a Callee>,
+    /// The call's named arguments, if it has an entry for them.
+    pub(crate) named: Option<&'a NamedArguments>,
     code: &'a CodeTable,
 }
 
@@ -50,24 +53,38 @@ impl ArgumentSlots {
 impl<'a> CallView<'a> {
     /// The innermost prepared call.
     pub(crate) fn top(code: &'a CodeTable, stack: &'a CallStack) -> Result<Self, NativeError> {
-        Ok(Self::new(code, *stack.top_call()?, stack.top_details()))
+        Ok(Self::on(code, *stack.top_call()?, stack))
     }
 
+    /// `call` with the side entries of the innermost prepared call, which
+    /// it is (perhaps changed and not yet written back).
+    pub(crate) fn on(code: &'a CodeTable, call: PreparedCall, stack: &'a CallStack) -> Self {
+        Self::new(code, call, stack.top_callee(), stack.top_named())
+    }
+
+    /// `call` with its callee's description and named arguments.
     pub(crate) fn new(
         code: &'a CodeTable,
         call: PreparedCall,
-        details: Option<&'a CallDetails>,
+        callee: Option<&'a Callee>,
+        named: Option<&'a NamedArguments>,
     ) -> Self {
         Self {
             call,
-            details,
+            callee,
+            named,
             code,
         }
     }
 
     /// The description of a general callee.
     pub(crate) fn callee(&self) -> Option<&'a Callee> {
-        self.details?.callee.as_ref()
+        self.callee
+    }
+
+    /// The parameter name the next `Send` is for, if it is named.
+    pub(crate) fn next_name(&self) -> Option<&'a phera_value::PhpString> {
+        self.named?.next.as_ref()
     }
 
     /// The callee's parameters.
@@ -137,7 +154,7 @@ impl<'a> CallView<'a> {
     /// argument its parameter's (or past the last for a variadic one).
     pub(crate) fn argument_index(&self) -> Result<usize, NativeError> {
         let sent = self.call.sent as usize;
-        let Some(name) = self.details.and_then(|details| details.named.as_ref()) else {
+        let Some(name) = self.next_name() else {
             return Ok(sent);
         };
         let parameters = self.parameters();

@@ -7,8 +7,7 @@
 
 use phera_bytecode::{Instruction, Reg, SymbolId, TypeMask};
 use phera_extension_api::{
-    FunctionEntry, NativeError, NativeFn, Param, ParamType, PropertyViewRequest, SyncFn,
-    SyncSelector,
+    FunctionEntry, NativeError, NativeFn, NativeId, Param, ParamType, PropertyViewRequest, SyncBody,
 };
 use phera_value::Value;
 
@@ -65,11 +64,12 @@ pub(crate) enum PureNative {
     ArrayLast,
     ArrayKeyFirst,
     ArrayKeyLast,
+    IsNumeric,
 }
 
 impl PureNative {
     /// Every pure built-in, in declaration order: `ALL[n] as u8 == n`.
-    const ALL: [Self; 41] = [
+    const ALL: [Self; 42] = [
         Self::StrStartsWith,
         Self::StrEndsWith,
         Self::StrContains,
@@ -111,6 +111,7 @@ impl PureNative {
         Self::ArrayLast,
         Self::ArrayKeyFirst,
         Self::ArrayKeyLast,
+        Self::IsNumeric,
     ];
 
     /// The pure built-in whose discriminant is `index`.
@@ -151,6 +152,7 @@ impl PureNative {
             "is_string" => Self::IsString,
             "is_array" => Self::IsArray,
             "is_iterable" => Self::IsIterable,
+            "is_numeric" => Self::IsNumeric,
             "strtolower" => Self::Strtolower,
             "ucfirst" => Self::Ucfirst,
             "lcfirst" => Self::Lcfirst,
@@ -166,35 +168,52 @@ impl PureNative {
     }
 }
 
-/// The registry signature reduced to the checks needed by a positional call.
+/// The registry signature reduced to the checks needed by a positional call,
+/// small enough to be copied out of its cell on every call (20 bytes): the
+/// handler and the name are read from the registry by [`NativeLink::id`],
+/// a flat list, only when the call runs.
 #[derive(Clone, Copy)]
 pub(crate) struct NativeLink {
-    handler: Handler,
-    name: &'static str,
-    pub(crate) min: usize,
-    pub(crate) max: usize,
+    /// The function's number in the registry.
+    pub(crate) id: NativeId,
     masks: [TypeMask; 4],
+    pub(crate) min: u8,
+    pub(crate) max: u8,
     /// Bit `n`: parameter `n` takes a variable by reference, which the call
     /// passes as the reference `MakeReference` made (see
     /// [`accepts_with_references`]).
     references: u8,
+    pub(crate) body: LinkBody,
     object_handler: bool,
     pub(crate) pure: Option<PureNative>,
 }
 
-#[derive(Clone, Copy)]
-enum Handler {
-    Sync(SyncFn),
-    Select(SyncSelector),
+/// Where a linked native function's synchronous body comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkBody {
+    /// Its own handler, which needs the whole VM ([`NativeFn::Sync`]).
+    Full,
+    /// Its own handler, a [`phera_extension_api::LeanFn`] the interpreter
+    /// loop can run itself.
+    Lean,
+    /// The body its selector picks for the arguments' shape.
+    Select,
 }
 
 impl NativeLink {
     fn new(entry: FunctionEntry, registry: &phera_extension_api::Registry) -> Option<Self> {
-        let handler = match entry.handler {
-            NativeFn::Sync(handler) => Handler::Sync(handler),
+        let body = match entry.handler {
+            NativeFn::Sync(_) => LinkBody::Full,
+            NativeFn::Lean(_) => LinkBody::Lean,
             NativeFn::DeprecatedSync(_) | NativeFn::DeprecatedAsync(_) => return None,
-            NativeFn::Async(_) => Handler::Select(registry.sync_selector(entry.name)?),
+            NativeFn::Async(_) => {
+                registry.sync_selector(entry.name)?;
+                LinkBody::Select
+            }
         };
+        if entry.id == NativeId::NONE {
+            return None;
+        }
         let mut masks = [TypeMask::default(); 4];
         let mut references = 0u8;
         // A sync handler or selector can validate a positional window containing
@@ -222,23 +241,30 @@ impl NativeLink {
             }
             *mask = exact_types(&parameter);
         }
+        let max = if variadic.is_some() {
+            masks.len()
+        } else {
+            entry.params.len().min(masks.len())
+        };
         Some(Self {
-            handler,
-            name: entry.name,
-            min: entry.min_args(),
-            max: if variadic.is_some() {
-                masks.len()
-            } else {
-                entry.params.len().min(masks.len())
-            },
+            id: entry.id,
             masks,
+            min: u8::try_from(entry.min_args()).ok()?,
+            max: max as u8,
             references,
+            body,
             object_handler: registry.object_handler(entry.name).is_some(),
             pure: PureNative::for_name(entry.name),
         })
     }
 
-    fn accepts(&self, values: &[Option<Value>]) -> bool {
+    /// Whether `count` arguments are in the range this link takes.
+    #[inline(always)]
+    pub(crate) fn takes(&self, count: usize) -> bool {
+        count >= usize::from(self.min) && count <= usize::from(self.max)
+    }
+
+    pub(crate) fn accepts(&self, values: &[Option<Value>]) -> bool {
         values
             .iter()
             .zip(self.masks)
@@ -255,11 +281,19 @@ impl NativeLink {
             && (!self.object_handler || !matches!(values.first(), Some(Some(Value::Object(_)))))
     }
 
-    fn select_handler(&self, values: &[Option<Value>]) -> Option<SyncFn> {
-        match self.handler {
-            Handler::Sync(handler) => Some(handler),
-            Handler::Select(selector) => selector(values),
-        }
+    /// The synchronous body for these arguments, and the function's name.
+    #[inline]
+    pub(crate) fn select_body(
+        &self,
+        registry: &phera_extension_api::Registry,
+        values: &[Option<Value>],
+    ) -> Option<(SyncBody, &'static str)> {
+        let entry = registry.function_at(self.id)?;
+        let body = match self.body {
+            LinkBody::Full | LinkBody::Lean => entry.handler.sync_body()?,
+            LinkBody::Select => registry.sync_selector_at(self.id)?.select(values)?,
+        };
+        Some((body, entry.name))
     }
 }
 
@@ -295,16 +329,15 @@ impl Vm {
         }
         let values = self.registers.window(base, count);
         if let Some(link) = link
-            && count >= link.min
-            && count <= link.max
+            && link.takes(count)
             && values.len() == count
             && link.accepts(values)
-            && let Some(handler) = link.select_handler(values)
+            && let Some((handler, name)) = link.select_body(&self.registry, values)
         {
             if count == 1 {
                 let argument = self.registers.take(base);
                 return self.invoke_sync_function(
-                    link.name,
+                    name,
                     handler,
                     std::slice::from_ref(&argument),
                     destination,
@@ -316,7 +349,7 @@ impl Vm {
                 *argument = self.registers.take(base + offset);
             }
             return self.invoke_sync_function(
-                link.name,
+                name,
                 handler,
                 &arguments[..count],
                 destination,
@@ -338,7 +371,8 @@ impl Vm {
         let LinkedFunction::Other(callee) = self.linked_function(symbol)? else {
             return Err(internal_error!("direct native target"));
         };
-        if let CallTarget::Native(entry) = callee.target
+        if let CallTarget::Native(id) = callee.target
+            && let Some(entry) = self.registry.function_at(id).copied()
             && let Some(frame) = self.call_stack.current()
         {
             let cache = self.code.cache(frame.function);
@@ -409,10 +443,11 @@ impl Vm {
     ) -> Option<BatchExit> {
         let plain = call.is_plain()
             && call.sent == 1
+            && self.call_stack.top_callee().is_some()
             && self
                 .call_stack
-                .top_details()
-                .is_some_and(|details| details.named.is_none() && details.extra_named.is_empty());
+                .top_named()
+                .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty);
         let id = match self.registers.window(call.base(), 1) {
             [Some(Value::Object(object))] if plain => object.id,
             _ => return Some(BatchExit::NativeCall(destination)),
@@ -432,13 +467,10 @@ impl Vm {
         destination: Reg,
     ) -> Result<Option<BatchExit>, NativeError> {
         let call = *self.call_stack.top_call()?;
-        let Some(details) = self.call_stack.top_details() else {
+        let Some(callee) = self.call_stack.top_callee() else {
             return Ok(Some(BatchExit::NativeCall(destination)));
         };
-        let Some(callee) = &details.callee else {
-            return Ok(Some(BatchExit::NativeCall(destination)));
-        };
-        let CallTarget::Native(entry) = callee.target else {
+        let CallTarget::Native(id) = callee.target else {
             return match callee.target {
                 CallTarget::Method { .. } => self.call_sync_native_method(call, destination),
                 // Its callbacks run on the frame stack (`calls::native_loops`).
@@ -520,10 +552,18 @@ impl Vm {
                 _ => Ok(Some(BatchExit::NativeCall(destination))),
             };
         };
+        let entry = self.native_entry(id)?;
         let binding = callee.argument_binding;
         let count = call.sent as usize;
         let handler = match self.sync_window_handler(entry, &call) {
-            Some(handler) if details.named.is_none() => handler,
+            Some(handler)
+                if self
+                    .call_stack
+                    .top_named()
+                    .is_none_or(|named| named.next.is_none()) =>
+            {
+                handler
+            }
             _ => return self.call_waiting_native(entry, destination),
         };
 
@@ -591,11 +631,11 @@ impl Vm {
         &self,
         entry: FunctionEntry,
         call: &PreparedCall,
-    ) -> Option<SyncFn> {
+    ) -> Option<SyncBody> {
         // An asynchronous function without a selector is decided before its
         // arguments are looked at.
         let select = match entry.handler {
-            NativeFn::Sync(_) => None,
+            NativeFn::Sync(_) | NativeFn::Lean(_) => None,
             NativeFn::Async(_) => Some(self.registry.sync_selector_at(entry.id)?),
             NativeFn::DeprecatedSync(_) | NativeFn::DeprecatedAsync(_) => return None,
         };
@@ -603,10 +643,9 @@ impl Vm {
         if !call.is_plain() || !self.accepts_native_window(entry, call.base(), count) {
             return None;
         }
-        match (entry.handler, select) {
-            (NativeFn::Sync(handler), _) => Some(handler),
-            (_, Some(select)) => select(self.registers.window(call.base(), count)),
-            _ => None,
+        match select {
+            None => entry.handler.sync_body(),
+            Some(select) => select.select(self.registers.window(call.base(), count)),
         }
     }
 
@@ -616,24 +655,38 @@ impl Vm {
     #[inline]
     fn accepts_native_window(&self, entry: FunctionEntry, base: usize, count: usize) -> bool {
         let slots = self.registers.window(base, count);
-        slots.len() == count
-            && accepts_with_references(entry.params, slots)
-            && (!matches!(slots.first(), Some(Some(Value::Object(_))))
-                || self.registry.object_handler(entry.name).is_none())
+        slots.len() == count && accepts_lean_window(&self.registry, entry, slots)
     }
 
     pub(crate) fn invoke_sync_function(
         &mut self,
         name: &'static str,
-        handler: SyncFn,
+        handler: SyncBody,
         arguments: &[Value],
         destination: Reg,
         binding: ArgumentBinding,
     ) -> Result<Option<BatchExit>, NativeError> {
+        self.invoke_sync_with(name, arguments, destination, binding, |vm, arguments| {
+            handler.call(vm, arguments)
+        })
+    }
+
+    /// [`Vm::invoke_sync_function`] for a body given as a closure: the
+    /// function's own, or the replay of a lean call the interpreter loop
+    /// ran (see `calls::lean_natives`), so that both publish the same way.
+    #[inline(always)]
+    pub(crate) fn invoke_sync_with(
+        &mut self,
+        name: &'static str,
+        arguments: &[Value],
+        destination: Reg,
+        binding: ArgumentBinding,
+        body: impl FnOnce(&mut Vm, &[Value]) -> phera_extension_api::NativeResult,
+    ) -> Result<Option<BatchExit>, NativeError> {
         let previous_class = self.native_called_class.take();
         let previous_view = self.native_view_depth.replace(self.call_stack.depth());
         let pending = self.error_handlers.pending.len();
-        let result = handler(self, arguments);
+        let result = body(self, arguments);
         self.native_view_depth = previous_view;
         self.native_called_class = previous_class;
         if binding.has_native_frame() && pending != self.error_handlers.pending.len() {
@@ -698,6 +751,20 @@ impl Vm {
     }
 }
 
+/// Whether the arguments in `slots` are what the parameters of `entry` take
+/// as they are (see [`accepts_with_references`]), and none is an object
+/// that the function's object handler would take instead.
+#[inline]
+pub(crate) fn accepts_lean_window(
+    registry: &phera_extension_api::Registry,
+    entry: FunctionEntry,
+    slots: &[Option<Value>],
+) -> bool {
+    accepts_with_references(entry.params, slots)
+        && (!matches!(slots.first(), Some(Some(Value::Object(_))))
+            || registry.object_handler(entry.name).is_none())
+}
+
 /// What [`accepts`](super::native_signature::accepts) takes, and also a
 /// variable passed to a by-reference parameter, as in
 /// `preg_match($pattern, $subject, $matches)`: the send has made `$matches` a reference already (an undefined
@@ -751,7 +818,14 @@ fn accepts_with_references(parameters: &[Param], slots: &[Option<Value>]) -> boo
 
 #[cfg(test)]
 mod tests {
-    use super::PureNative;
+    use super::{NativeLink, PureNative};
+
+    /// A call site copies its link out of its cell on every call: it must
+    /// stay a few words (it was 72 bytes with the handler and the name).
+    #[test]
+    fn native_links_stay_small() {
+        assert!(std::mem::size_of::<Option<NativeLink>>() <= 24);
+    }
 
     /// `from_index` inverts the discriminant, which `call_prepared_native`
     /// keeps in a byte.

@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use phera_ext_http::Sapi;
 use phera_extension_api::{Context, Object, Value};
 use phera_vm::{Snapshot, Vm};
 
@@ -158,9 +157,7 @@ impl WebWorker {
         if !explicit && !unit_references_http_router(&unit) {
             return RouteBootReport::NotARouter;
         }
-        let mut vm = self
-            .runtime
-            .new_vm(&self.native, Sapi::Web, self.environment.clone());
+        let mut vm = self.runtime.new_web_vm(self);
         vm.set_local_loader(code);
         crate::http::define_boot_superglobals(
             &mut vm,

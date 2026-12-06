@@ -18,13 +18,108 @@ use std::rc::Rc;
 use phera_bytecode::{ConstId, Reg, SymbolId};
 use phera_value::{NoDiagnostics, PhpArray, Value, power_of_two_digits};
 
+use phera_extension_api::{NativeFn, SyncBody};
+
+use crate::calls::call_state::CallTarget;
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::calls::sync_native::PureNative;
+use crate::calls::lean_natives::LEAN_ARGUMENTS;
+use crate::calls::prepared_call::{CallFlags, PreparedCall};
+use crate::calls::sync_native::{LinkBody, NativeLink, PureNative, accepts_lean_window};
+use crate::classes::Class;
 use crate::fast::{ScalarStep, store};
 
 const DEFAULT_TRIM_BYTES: &[u8] = b" \n\r\t\x0b\0";
 
 impl Machine<'_> {
+    #[inline(never)]
+    pub(super) fn finish_general_call(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        call: PreparedCall,
+    ) -> Step {
+        if call.flags.contains(CallFlags::DIRECT_NATIVE) {
+            return self.finish_direct_method(position, destination, call);
+        }
+        if call.flags.contains(CallFlags::CLASS_QUERY)
+            && let Some(step) = self.class_query_in_loop(position, destination, call)
+        {
+            return step;
+        }
+        let Some(result) = self.general_native_answer(call) else {
+            return Step::Slow;
+        };
+        self.stack.pop_plain();
+        self.registers.truncate(call.start());
+        self.registers
+            .put(position.frame.base() + destination.index(), result);
+        if self.spend_work() {
+            self.publish(position.ip);
+            return Step::Yield;
+        }
+        Step::Done(position.ip)
+    }
+
+    fn general_native_answer(&self, call: PreparedCall) -> Option<Value> {
+        use crate::class_intrinsics::ClassFunction;
+        use crate::intrinsics::Intrinsic;
+
+        if !call.is_plain() {
+            return None;
+        }
+        if self
+            .stack
+            .top_named()
+            .is_some_and(|named| !named.is_empty())
+        {
+            return None;
+        }
+        let count = call.sent as usize;
+        let window = self.registers.window(call.base(), count);
+        match self.stack.top_callee()?.target {
+            CallTarget::Intrinsic(Intrinsic::Class(ClassFunction::ClassUses)) => {
+                let first = match window {
+                    [Some(first)] | [Some(first), Some(Value::Bool(_))] => first,
+                    _ => return None,
+                };
+                Some(crate::class_listings::class_uses(self.loaded_class(first)?))
+            }
+            CallTarget::Intrinsic(Intrinsic::Class(ClassFunction::MethodExists)) => {
+                let [Some(first), Some(name)] = window else {
+                    return None;
+                };
+                let class = self.loaded_class(first)?;
+                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+                let mut buffer = [0; 64];
+                let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
+                Some(Value::Bool(crate::class_member_queries::method_exists(
+                    class,
+                    first.is_object(),
+                    lower,
+                )))
+            }
+            CallTarget::Native(id) => match self.registry.function_at(id)?.name {
+                "array_keys" => eval_pure_native(PureNative::ArrayKeys, window),
+                "in_array" => eval_pure_native(PureNative::InArray, window),
+                "is_numeric" => eval_pure_native(PureNative::IsNumeric, window),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Only resolve classes already present in the request. A miss may
+    /// autoload a class or emit a warning through the general intrinsic.
+    fn loaded_class<'a>(&'a self, value: &'a Value) -> Option<&'a Class> {
+        match value {
+            Value::Object(object) => object.class.as_any().downcast_ref::<Class>(),
+            name => self
+                .classes
+                .get_ref(std::str::from_utf8(name.as_str_bytes()?).ok()?)
+                .map(Rc::as_ref),
+        }
+    }
+
     /// `CallNativeDirect` of a pure built-in already linked in the unit cache.
     #[inline(never)]
     pub(super) fn call_native_direct<const GUARDED: bool>(
@@ -43,15 +138,15 @@ impl Machine<'_> {
         else {
             return Step::Slow;
         };
-        let Some(pure) = link.pure else {
-            return Step::Slow;
-        };
         let count = usize::from(count);
-        if count < link.min || count > link.max {
+        if !link.takes(count) {
             return Step::Slow;
         }
         let base = position.frame.base();
         let arg_base = base + args.index();
+        let Some(pure) = link.pure else {
+            return self.lean_direct::<GUARDED>(position, link, (arg_base, count), destination);
+        };
         let values = self.registers.window(arg_base, count);
         if values.len() != count {
             return Step::Slow;
@@ -75,6 +170,100 @@ impl Machine<'_> {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
+    }
+
+    /// `CallNativeDirect` of a lean native function (see
+    /// `calls::lean_natives`) on arguments its parameters take as they are.
+    #[inline(never)]
+    fn lean_direct<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        link: NativeLink,
+        (arg_base, count): (usize, usize),
+        destination: Reg,
+    ) -> Step {
+        if link.body == LinkBody::Full || !self.runs_lean() {
+            return Step::Slow;
+        }
+        let values = self.registers.window(arg_base, count);
+        if values.len() != count || !link.accepts(values) {
+            return Step::Slow;
+        }
+        let Some((SyncBody::Lean(body), name)) = link.select_body(self.registry, values) else {
+            return Step::Slow;
+        };
+        if self
+            .registers
+            .window(position.frame.base() + destination.index(), 1)
+            .is_empty()
+        {
+            return Step::Slow;
+        }
+        // `CallNativeDirect` owns its argument registers: the values move
+        // to the call, as in `Vm::call_native_direct`.
+        let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
+        for (offset, argument) in arguments[..count].iter_mut().enumerate() {
+            *argument = self.registers.take(arg_base + offset);
+        }
+        self.run_lean::<GUARDED>(position, (body, name), (arguments, count), destination)
+    }
+
+    /// `Call` of a lean native function prepared by `InitCall` on arguments
+    /// its parameters take as they are (see `Vm::call_lean_native`).
+    #[inline(never)]
+    fn lean_prepared<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        call: crate::calls::prepared_call::PreparedCall,
+        id: phera_extension_api::NativeId,
+    ) -> Option<Step> {
+        if !self.runs_lean() || !call.is_plain() {
+            return None;
+        }
+        let entry = self.registry.function_at(id)?;
+        let count = call.sent as usize;
+        if count > LEAN_ARGUMENTS
+            || count < entry.min_args()
+            || entry.max_args().is_some_and(|max| count > max)
+        {
+            return None;
+        }
+        let values = self.registers.window(call.base(), count);
+        if values.len() != count
+            || !accepts_lean_window(self.registry, *entry, values)
+            || self
+                .registers
+                .window(position.frame.base() + destination.index(), 1)
+                .is_empty()
+        {
+            return None;
+        }
+        let body = match entry.handler {
+            NativeFn::Lean(body) => body,
+            NativeFn::Async(_) => match self.registry.sync_selector_at(id)?.select(values)? {
+                SyncBody::Lean(body) => body,
+                SyncBody::Full(_) => return None,
+            },
+            _ => return None,
+        };
+        let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
+        for (argument, slot) in arguments
+            .iter_mut()
+            .zip(self.registers.window_mut(call.base(), count))
+        {
+            if let Some(value) = slot.take() {
+                *argument = value;
+            }
+        }
+        self.stack.pop_plain();
+        self.registers.truncate(call.start());
+        Some(self.run_lean::<GUARDED>(
+            position,
+            (body, entry.name),
+            (arguments, count),
+            destination,
+        ))
     }
 
     /// `Call` of a native function prepared by `InitCall` (an unqualified
@@ -101,6 +290,11 @@ impl Machine<'_> {
             }
             answer => answer,
         };
+        if answer == 1
+            && let Some(step) = self.lean_prepared::<GUARDED>(position, destination, call, id)
+        {
+            return step;
+        }
         if call.is_plain()
             && let Some(pure) = prepared_pure(answer)
             && let Some(entry) = self.registry.function_at(id)
@@ -147,7 +341,7 @@ impl Machine<'_> {
                 }
             }
         }
-        self.finish_direct_method(position, destination, call)
+        Step::Slow
     }
 
     /// `InLiteralArray`: `in_array($needle, ['a', 'b', ...], $strict)` in the loop.
@@ -172,24 +366,9 @@ impl Machine<'_> {
                 return Step::Slow;
             };
             let needle_val = needle_slot.deref();
-            match &*needle_val {
-                Value::InternedStr(needle) => values.values().any(|value| match value {
-                    Value::InternedStr(other) => {
-                        std::ptr::eq(*other, *needle) || other.as_bytes() == needle.as_bytes()
-                    }
-                    Value::String(other) => other.as_bytes() == needle.as_bytes(),
-                    _ => false,
-                }),
-                Value::String(needle) => values.values().any(|value| {
-                    value
-                        .as_str_bytes()
-                        .is_some_and(|other| other == needle.as_bytes())
-                }),
-                Value::Int(needle) if strict => values
-                    .values()
-                    .any(|value| matches!(value, Value::Int(value) if value == needle)),
-                _ if strict => false,
-                _ => return Step::Slow,
+            match literal_contains(values, &needle_val, strict) {
+                Some(found) => found,
+                None => return Step::Slow,
             }
         };
         let slots = self.registers.tail_mut(base);
@@ -197,6 +376,61 @@ impl Machine<'_> {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
+    }
+}
+
+/// Whether the literal array `values` (`in_array($x, [...])`) holds
+/// `needle`, as [`Machine::in_literal_array`] answers it; `None` for a
+/// loose comparison it leaves to the VM.
+#[inline]
+pub(crate) fn literal_contains(values: &PhpArray, needle: &Value, strict: bool) -> Option<bool> {
+    Some(match needle {
+        Value::InternedStr(needle) => values.values().any(|value| match value {
+            Value::InternedStr(other) => {
+                std::ptr::eq(*other, *needle) || other.as_bytes() == needle.as_bytes()
+            }
+            Value::String(other) => other.as_bytes() == needle.as_bytes(),
+            _ => false,
+        }),
+        Value::String(needle) => values.values().any(|value| {
+            value
+                .as_str_bytes()
+                .is_some_and(|other| other == needle.as_bytes())
+        }),
+        Value::Int(needle) if strict => values
+            .values()
+            .any(|value| matches!(value, Value::Int(value) if value == needle)),
+        _ if strict => false,
+        _ => return None,
+    })
+}
+
+impl Machine<'_> {
+    /// `CallNativeDirect` of symbol `symbol` of `function`'s file from a
+    /// direct form (`crate::native_aot::direct`), with the arguments
+    /// `values`: the pure built-in's answer, as
+    /// [`Self::call_native_direct`] computes it, or `None` (not linked in
+    /// this request yet, not a pure built-in, arguments it leaves to the
+    /// call).
+    #[inline(never)]
+    pub(crate) fn direct_pure_native(
+        &self,
+        function: crate::code_table::FunctionIndex,
+        symbol: SymbolId,
+        values: &[Option<Value>],
+    ) -> Option<Value> {
+        let link = self
+            .code
+            .cache(function)
+            .direct_natives
+            .get()?
+            .get(symbol.index())?
+            .get()?;
+        let pure = link.pure?;
+        if !link.takes(values.len()) {
+            return None;
+        }
+        eval_pure_native(pure, values)
     }
 }
 
@@ -317,39 +551,7 @@ fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value>
         PureNative::Trim => eval_trim(values, true, true),
         PureNative::Ltrim => eval_trim(values, true, false),
         PureNative::Rtrim => eval_trim(values, false, true),
-        PureNative::InArray => {
-            let [
-                Some(needle),
-                Some(Value::Array(haystack)),
-                Some(Value::Bool(true)),
-            ] = values
-            else {
-                return None;
-            };
-            if needle.is_reference() {
-                return None;
-            }
-            let found = match needle {
-                Value::InternedStr(n) => haystack.values().any(|v| match &*v.deref() {
-                    Value::InternedStr(o) => std::ptr::eq(*o, *n) || o.as_bytes() == n.as_bytes(),
-                    Value::String(o) => o.as_bytes() == n.as_bytes(),
-                    _ => false,
-                }),
-                Value::String(n) => haystack
-                    .values()
-                    .any(|v| v.deref().as_str_bytes() == Some(n.as_bytes())),
-                Value::Int(n) => haystack
-                    .values()
-                    .any(|v| matches!(&*v.deref(), Value::Int(o) if o == n)),
-                _ => haystack.values().any(|v| {
-                    matches!(
-                        phera_value::strict_equals(needle, &v.deref(), &mut NoDiagnostics),
-                        Ok(Value::Bool(true))
-                    )
-                }),
-            };
-            Some(Value::Bool(found))
-        }
+        PureNative::InArray => in_array(values),
         PureNative::ArrayKeyExists => {
             let [Some(key), Some(Value::Array(array))] = values else {
                 return None;
@@ -481,20 +683,21 @@ fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value>
             let [Some(Value::Array(array))] = values else {
                 return None;
             };
-            let keys = PhpArray::from_values(
-                array.keys().map(|key| match key {
-                    phera_value::ArrayKey::Int(i) => Value::Int(i),
-                    phera_value::ArrayKey::Interned(s) => Value::InternedStr(s),
-                    phera_value::ArrayKey::String(s) => Value::String(s),
-                }),
+            if array.is_empty() {
+                return Some(Value::empty_array());
+            }
+            Some(Value::from(PhpArray::from_values(
+                array.keys().map(Value::from),
                 array.len(),
-            );
-            Some(Value::Array(Rc::new(keys)))
+            )))
         }
         PureNative::ArrayValues => {
             let [Some(Value::Array(array))] = values else {
                 return None;
             };
+            if array.is_empty() {
+                return Some(Value::empty_array());
+            }
             if array.is_list() && !array.values().any(Value::is_reference) {
                 return Some(Value::Array(array.clone()));
             }
@@ -609,6 +812,17 @@ fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value>
             [Some(_)] => Some(Value::Bool(false)),
             _ => None,
         },
+        PureNative::IsNumeric => {
+            let [Some(value)] = values else { return None };
+            let numeric = match value {
+                Value::Int(_) | Value::Float(_) => true,
+                Value::InternedStr(string) => phera_value::is_numeric(string.as_bytes()),
+                Value::String(string) => phera_value::is_numeric(string.as_bytes()),
+                Value::Reference(_) => return None,
+                _ => false,
+            };
+            Some(Value::Bool(numeric))
+        }
         PureNative::ArrayFirst | PureNative::ArrayLast => {
             let [Some(Value::Array(array))] = values else {
                 return None;
@@ -634,6 +848,56 @@ fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value>
             Some(end.map_or(Value::Null, |(key, _)| Value::from(key)))
         }
     }
+}
+
+/// Exact argument types are already known. Loose comparisons involving an
+/// object or two arrays can invoke PHP code, so leave those pairs to the
+/// general handler. Search in order so an earlier match wins over a later
+/// comparison that could run PHP code or raise an error.
+#[inline(never)]
+fn in_array(values: &[Option<Value>]) -> Option<Value> {
+    let (needle, haystack, strict) = match values {
+        [Some(needle), Some(Value::Array(haystack))] => (needle, haystack, false),
+        [
+            Some(needle),
+            Some(Value::Array(haystack)),
+            Some(Value::Bool(strict)),
+        ] => (needle, haystack, *strict),
+        _ => return None,
+    };
+    if needle.is_reference() || (!strict && needle.is_object()) {
+        return None;
+    }
+    let needle_bytes = needle.as_str_bytes();
+    for candidate in haystack.values() {
+        let candidate = candidate.try_deref().ok()?;
+        let equal = if let (Some(left), Some(right)) = (needle_bytes, candidate.as_str_bytes()) {
+            left == right
+                || (!strict
+                    && left.first().is_some_and(|byte| *byte <= b'9')
+                    && right.first().is_some_and(|byte| *byte <= b'9')
+                    && phera_value::smart_strcmp(left, right) == 0)
+        } else if strict {
+            matches!(
+                phera_value::strict_equals(needle, &candidate, &mut NoDiagnostics).ok()?,
+                Value::Bool(true)
+            )
+        } else {
+            if candidate.is_object()
+                || matches!((needle, &*candidate), (Value::Array(_), Value::Array(_)))
+            {
+                return None;
+            }
+            matches!(
+                phera_value::loose_equals(needle, &candidate, &mut NoDiagnostics).ok()?,
+                Value::Bool(true)
+            )
+        };
+        if equal {
+            return Some(Value::Bool(true));
+        }
+    }
+    Some(Value::Bool(false))
 }
 
 /// The longest `str_repeat` result answered in the loop.

@@ -12,8 +12,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, Value, args,
-    prepare_call,
+    Context, FunctionEntry, LocalFuture, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    Value, args, prepare_call,
 };
 
 use crate::engines::{self, Engine};
@@ -144,17 +144,17 @@ fn rand(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 }
 
 /// `mt_getrandmax(): int`
-const MT_GETRANDMAX: FunctionEntry = FunctionEntry::sync("mt_getrandmax", &[], getrandmax);
+const MT_GETRANDMAX: FunctionEntry = FunctionEntry::lean("mt_getrandmax", &[], getrandmax);
 
 /// `getrandmax(): int`, the same.
-const GETRANDMAX: FunctionEntry = FunctionEntry::sync("getrandmax", &[], getrandmax);
+const GETRANDMAX: FunctionEntry = FunctionEntry::lean("getrandmax", &[], getrandmax);
 
-fn getrandmax(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn getrandmax(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::Int(MT_RAND_MAX))
 }
 
 /// `random_int(int $min, int $max): int`, from the operating system.
-const RANDOM_INT: FunctionEntry = FunctionEntry::sync(
+const RANDOM_INT: FunctionEntry = FunctionEntry::lean(
     "random_int",
     &[
         Param::new("min", ParamType::Int),
@@ -163,7 +163,7 @@ const RANDOM_INT: FunctionEntry = FunctionEntry::sync(
     random_int,
 );
 
-fn random_int(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn random_int(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let min = args::int(arguments, 0).unwrap_or_default();
     let max = args::int(arguments, 1).unwrap_or_default();
     if min > max {
@@ -189,13 +189,13 @@ pub fn zeroed(length: usize) -> Result<Vec<u8>, NativeError> {
 }
 
 /// `random_bytes(int $length): string`, from the operating system.
-const RANDOM_BYTES: FunctionEntry = FunctionEntry::sync(
+const RANDOM_BYTES: FunctionEntry = FunctionEntry::lean(
     "random_bytes",
     &[Param::new("length", ParamType::Int)],
     random_bytes,
 );
 
-fn random_bytes(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn random_bytes(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let length = args::int(arguments, 0).unwrap_or_default();
     if length < 1 {
         return Err(NativeError::value_error(

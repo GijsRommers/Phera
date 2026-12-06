@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{
-    ClassSelector, MemberInfo, MemberKind, Members, PropertyRead,
+    ClassSelector, MemberInfo, MemberKind, Members, PropertyRead, ReflectorKind,
 };
 use phera_extension_api::{
     ArrayKey, ConstantValue, Context, MethodEntry, NativeResult, Object, Param, ParamType,
@@ -262,6 +262,9 @@ pub(crate) fn member_object(
     member: Rc<MemberInfo>,
     kind: MemberKind,
 ) -> NativeResult {
+    if matches!(kind, MemberKind::Property) {
+        return property_object(context, member);
+    }
     if matches!(kind, MemberKind::Method) {
         // By its place in the class's member list, which the VM answers
         // without looking the method up by name.
@@ -274,16 +277,27 @@ pub(crate) fn member_object(
         };
         return crate::function::make(context, target);
     }
-    let class = match kind {
-        MemberKind::Method => "ReflectionMethod",
-        MemberKind::Property => "ReflectionProperty",
-        MemberKind::Constant => "ReflectionClassConstant",
-    };
-    let value = allocate(context, class, Some(&member.name), member.clone())?;
+    let value = allocate(
+        context,
+        "ReflectionClassConstant",
+        Some(&member.name),
+        member.clone(),
+    )?;
     if let Value::Object(object) = &value {
         object.set(ArrayKey::str("class"), Value::from(member.class.as_str()));
     }
     Ok(value)
+}
+
+fn property_object(context: &mut dyn Context, member: Rc<MemberInfo>) -> NativeResult {
+    if let Some(names) = &member.property_names {
+        return crate::allocate_reflector(context, ReflectorKind::Property, names, member.clone());
+    }
+    let names = [
+        Value::from(member.name.as_str()),
+        Value::from(member.class.as_str()),
+    ];
+    crate::allocate_reflector(context, ReflectorKind::Property, &names, member)
 }
 
 fn property_values(

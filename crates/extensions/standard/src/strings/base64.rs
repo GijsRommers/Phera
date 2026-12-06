@@ -1,7 +1,7 @@
 //! Base64: `base64_encode("hi")` is `"aGk="`.
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::buffer;
@@ -16,13 +16,13 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 /// base64_encode("hi");  // "aGk="
 /// base64_encode("hi!"); // "aGkh"
 /// ```
-const BASE64_ENCODE: FunctionEntry = FunctionEntry::sync(
+const BASE64_ENCODE: FunctionEntry = FunctionEntry::lean(
     "base64_encode",
     &[Param::new("string", ParamType::String)],
     base64_encode,
 );
 
-fn base64_encode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn base64_encode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::from(encode(args::bytes(arguments, 0))?))
 }
 
@@ -64,7 +64,7 @@ pub fn encode(string: &[u8]) -> Result<Vec<u8>, NativeError> {
 /// base64_decode("a G k");       // "hi"
 /// base64_decode("aG*k", true);  // false
 /// ```
-const BASE64_DECODE: FunctionEntry = FunctionEntry::sync(
+const BASE64_DECODE: FunctionEntry = FunctionEntry::lean(
     "base64_decode",
     &[
         Param::new("string", ParamType::String),
@@ -73,7 +73,7 @@ const BASE64_DECODE: FunctionEntry = FunctionEntry::sync(
     base64_decode,
 );
 
-fn base64_decode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn base64_decode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let strict = args::bool(arguments, 1).unwrap_or(false);
     Ok(decode(string, strict)?.map_or(Value::Bool(false), Value::from))

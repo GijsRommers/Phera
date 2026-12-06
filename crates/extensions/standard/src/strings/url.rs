@@ -2,7 +2,7 @@
 //!
 //! These work on bytes: a UTF-8 `é` is two bytes and becomes `%C3%A9`.
 
-use phera_extension_api::{Context, FunctionEntry, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
 
 use super::buffer;
 
@@ -27,13 +27,13 @@ pub(super) fn hex_digit(byte: u8) -> Option<u8> {
 /// ```php
 /// urlencode("a b&c~"); // "a+b%26c%7E"
 /// ```
-const URLENCODE: FunctionEntry = FunctionEntry::sync(
+const URLENCODE: FunctionEntry = FunctionEntry::lean(
     "urlencode",
     &[Param::new("string", ParamType::String)],
     urlencode,
 );
 
-fn urlencode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn urlencode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     encode(args::bytes(arguments, 0), Encoding::Form)
 }
 
@@ -42,13 +42,13 @@ fn urlencode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// rawurlencode("a b&c~"); // "a%20b%26c~"
 /// ```
-const RAWURLENCODE: FunctionEntry = FunctionEntry::sync(
+const RAWURLENCODE: FunctionEntry = FunctionEntry::lean(
     "rawurlencode",
     &[Param::new("string", ParamType::String)],
     rawurlencode,
 );
 
-fn rawurlencode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn rawurlencode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     encode(args::bytes(arguments, 0), Encoding::Raw)
 }
 
@@ -59,13 +59,13 @@ fn rawurlencode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// urldecode("a+b%26c%zz"); // "a b&c%zz"
 /// ```
-const URLDECODE: FunctionEntry = FunctionEntry::sync(
+const URLDECODE: FunctionEntry = FunctionEntry::lean(
     "urldecode",
     &[Param::new("string", ParamType::String)],
     urldecode,
 );
 
-fn urldecode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn urldecode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     decode(args::bytes(arguments, 0), Encoding::Form)
 }
 
@@ -74,13 +74,13 @@ fn urldecode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// rawurldecode("a+b%20c"); // "a+b c"
 /// ```
-const RAWURLDECODE: FunctionEntry = FunctionEntry::sync(
+const RAWURLDECODE: FunctionEntry = FunctionEntry::lean(
     "rawurldecode",
     &[Param::new("string", ParamType::String)],
     rawurldecode,
 );
 
-fn rawurldecode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn rawurldecode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     decode(args::bytes(arguments, 0), Encoding::Raw)
 }
 

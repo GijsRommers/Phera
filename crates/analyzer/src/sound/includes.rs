@@ -140,6 +140,11 @@ impl<'a> Tracer<'a> {
                 self.set(dst, None);
             }
             Instruction::Clear { reg } => self.set(reg, None),
+            Instruction::ClearSet { registers } => {
+                for register in registers.iter() {
+                    self.set(register, None);
+                }
+            }
             Instruction::Move { dst, src } => self.set(dst, self.get(src)),
             Instruction::Assign { local, src } => self.set(local, self.get(src)),
             Instruction::AssignTake { local, src } => {

@@ -7,7 +7,7 @@ use phera_bytecode::Instruction;
 use phera_extension_api::NativeError;
 
 use crate::Vm;
-use crate::fast::{ScalarStep, array_index_step, scalar_step};
+use crate::fast::{ScalarStep, array_index_step, clear_set, scalar_step};
 
 use super::{BatchExit, Machine, Position, Step, YIELD_AFTER_STEPS};
 
@@ -43,6 +43,7 @@ impl Vm {
             class_states: &self.class_states,
             enum_cases: &self.enum_cases,
             globals: &self.globals,
+            static_variables: &self.static_variables,
             constant_epoch,
             property_references: &self.property_references,
             finally_stack: &mut self.finally_stack,
@@ -52,12 +53,30 @@ impl Vm {
             prop_sites: None,
             method_sites: None,
             pending_error: None,
+            state: &mut self.state,
+            ini_overrides: &self.ini_overrides,
+            // The debugger's step leaves native calls to the VM.
+            lean: false,
         };
         let progress = machine.debug_step(instruction)?;
         *work = machine.work;
         self.executed_instructions += 1;
         match progress {
             Progress::Advanced => Ok(None),
+            // A lean native call ran and raised something
+            // (`calls::lean_natives`).
+            Progress::Yield
+                if matches!(
+                    self.call_stack.handed_back,
+                    Some(super::HandedBack::Lean(_))
+                ) =>
+            {
+                let Some(super::HandedBack::Lean(replay)) = self.call_stack.handed_back.take()
+                else {
+                    return Err(internal_error!("lean replay"));
+                };
+                self.replay_lean(*replay)
+            }
             Progress::Yield => {
                 self.check_execution_time()?;
                 Ok(Some(BatchExit::Yield))
@@ -88,6 +107,9 @@ impl Machine<'_> {
                     mode,
                     ..
                 } => array_index_step::<true, _>(dst, base, index, mode, slots),
+                Instruction::ClearSet { registers } => {
+                    clear_set::<true, _>(registers, slots, &mut ip)
+                }
                 _ => ScalarStep::Fallback,
             },
             complete => complete,
@@ -104,7 +126,13 @@ impl Machine<'_> {
             return Ok(Progress::Advanced);
         }
         let mut work = self.work;
-        let stepped = self.step::<true>(&instruction, Position { frame, ip }, &mut work);
+        let facts = self.code.facts(frame.function);
+        let position = Position { frame, ip };
+        let stepped = if self.code.records_hot() {
+            self.step_with_hot::<true, true>(&instruction, position, facts, &mut work)
+        } else {
+            self.step::<true, false>(&instruction, position, facts, &mut work)
+        };
         self.work = work;
         Ok(match stepped {
             Step::Done(ip) => {

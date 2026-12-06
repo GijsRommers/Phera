@@ -18,9 +18,8 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use foldhash::HashSet;
 use phera_bytecode::CompiledUnit;
-use phera_value::Value;
+use phera_value::{SnapshotLayout, Value};
 
 use super::SnapshotMode;
 use crate::Vm;
@@ -104,17 +103,15 @@ pub struct Snapshot {
     /// Warm `CodeTable` and `ClassTable::local` tables returned by clean
     /// finished forks of this snapshot.
     pub(crate) recycled: Rc<RefCell<Vec<RecycledTables>>>,
-    /// Addresses of `Rc<PhpArray>`s in `frozen` proven transitively free of
-    /// objects, references, and resources.
-    pub(crate) pure_arrays: HashSet<usize>,
+    pub(crate) layout: SnapshotLayout,
 }
 
 impl Snapshot {
-    pub(crate) fn new(frozen: Vm, pure_arrays: HashSet<usize>) -> Self {
+    pub(crate) fn new(frozen: Vm, layout: SnapshotLayout) -> Self {
         Self {
             frozen,
             recycled: Rc::new(RefCell::new(Vec::new())),
-            pure_arrays,
+            layout,
         }
     }
 }
@@ -216,10 +213,10 @@ impl Vm {
     /// Freezes the current idle VM state into a [`Snapshot`] that can be
     /// forked into isolated persistent instances.
     pub fn freeze_snapshot(&self) -> Result<Snapshot, String> {
-        let (frozen, pure_arrays) = self
+        let (frozen, layout) = self
             .fork_vm_for_snapshot()
             .map_err(|refusal| format!("{}: {}", refusal.class, refusal.reason))?;
-        Ok(Snapshot::new(frozen, pure_arrays))
+        Ok(Snapshot::new(frozen, layout))
     }
 
     /// Invokes a PHP callable directly on this VM (used by persistent router
@@ -261,7 +258,7 @@ impl Snapshot {
             user_functions: self.frozen.function_table.user_len(),
         };
         self.frozen
-            .fork_vm_with(recycled, Some(&self.pure_arrays), Some(recycle))
+            .fork_vm_with(recycled, Some(&self.layout), Some(recycle))
             .map(|(vm, _)| vm)
             .map_err(|refusal| format!("{}: {}", refusal.class, refusal.reason))
     }
@@ -307,7 +304,6 @@ mod tests {
         let BootOutcome::Snapshot(snapshot) = boot.boot(unit).await else {
             panic!("expected snapshot");
         };
-        assert!(!snapshot.pure_arrays.is_empty());
         assert_eq!(snapshot.recycled.borrow().len(), 0);
 
         let mut first = snapshot.fork().unwrap();

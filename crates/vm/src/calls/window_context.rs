@@ -62,7 +62,7 @@ impl<'a> WindowContext<'a> {
     #[inline]
     pub(crate) fn scope_index(&self) -> Option<ClassIndex> {
         match self.kind {
-            CallKind::Method | CallKind::Constructor => self.code.facts(self.function).class,
+            CallKind::Method | CallKind::Constructor => self.code.facts(self.function).class(),
             CallKind::Closure => closure_context(self.closure()?, |context| context.scope.index),
             CallKind::Function => None,
         }

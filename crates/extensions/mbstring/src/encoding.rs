@@ -10,7 +10,7 @@
 //! PHP 8.5 knows 79 encodings; Phera supports the 48 below. Every one of them
 //! exists in PHP with the same aliases and MIME name, which a test checks.
 
-use phera_extension_api::{Context, NativeError, Value, args};
+use phera_extension_api::{NativeEnv, NativeError, Value, args};
 
 use crate::state::Settings;
 
@@ -362,7 +362,7 @@ fn single(table: &'static [u8; 1024]) -> Family {
 /// The encoding named by the optional argument at `index`, or the request's
 /// internal encoding when it is left out or null.
 pub fn argument(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     arguments: &[Value],
     index: usize,
     function: &str,
@@ -376,14 +376,17 @@ pub fn argument(
             index + 1,
             "encoding",
         ),
-        None => Ok(context.state().slot_or_default::<Settings>().internal),
+        None => Ok(context
+            .state()
+            .slot::<Settings>()
+            .map_or(Encoding::Utf8, |settings| settings.internal)),
     }
 }
 
 /// The encoding `name` given for argument `number`, with the deprecation PHP
 /// raises for a transfer encoding.
 pub fn named(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     name: &str,
     function: &str,
     number: usize,
@@ -416,7 +419,7 @@ pub fn resolve(
 /// mb_strlen('a', 'base64');   // nothing: the same name, ignoring case
 /// ```
 pub fn deprecate_transfer(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     name: &str,
     encoding: Encoding,
     function: &str,

@@ -192,8 +192,7 @@ fn protected_visible(scope: ClassIndex, owner: u32, classes: &ClassTable) -> boo
     let Some(owner_class) = classes.by_number(owner) else {
         return false;
     };
-    scope_class.derives_from(owner_class) == Some(true)
-        || owner_class.derives_from(scope_class) == Some(true)
+    scope_class.is_related_to(owner_class)
 }
 
 /// Compact 8-byte `Copy` rule mapping a class-typed property slot to its
@@ -421,7 +420,7 @@ impl PropertyTable {
         let derives = |&key: &NameKey| {
             classes
                 .by_key(key)
-                .is_some_and(|target| object_class.derives_from(target) == Some(true))
+                .is_some_and(|target| object_class.derives_from_index(target.index))
         };
         if rule.flags & 1 != 0 {
             keys.iter().all(derives)

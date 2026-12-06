@@ -12,7 +12,7 @@
 
 use std::rc::Rc;
 
-use phera_extension_api::FunctionEntry;
+use phera_extension_api::NativeId;
 
 /// A signature and target resolved once for a symbol in this request.
 #[derive(Clone)]
@@ -22,6 +22,12 @@ pub(crate) struct Callee {
     pub(crate) parameters: Rc<[ParameterSpec]>,
     pub(crate) target: CallTarget,
 }
+
+// A general call pushes its callee onto the callee stack and takes it off
+// again (`CallStack::push_call`, `CallStack::pop_call`), so the record is
+// kept to what a call reads: no native entry inline, no named arguments.
+const _: () = assert!(std::mem::size_of::<CallTarget>() <= 40);
+const _: () = assert!(std::mem::size_of::<Callee>() <= 80);
 
 /// Named argument routing and PHP parameter binding modifiers.
 #[derive(Clone)]
@@ -46,7 +52,9 @@ pub(crate) enum CallTarget {
     Magic(Rc<super::magic_dispatch::MagicCall>),
     /// A declared PHP function.
     User(crate::code_table::FunctionIndex),
-    Native(FunctionEntry),
+    /// A registered native function, by its number in the registry
+    /// (`Registry::function_at`): four bytes, where the entry itself is 56.
+    Native(NativeId),
     Intrinsic(crate::intrinsics::Intrinsic),
 }
 

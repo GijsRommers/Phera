@@ -6,7 +6,7 @@
 //! them into a work list instead.
 
 use super::PhpArray;
-use super::storage::Storage;
+use super::storage::{SCAN_LIMIT, Storage};
 use crate::destruction::Destruction;
 use crate::value::Value;
 use std::rc::Rc;
@@ -129,17 +129,18 @@ fn is_inert(value: &Value) -> bool {
 
 impl Drop for PhpArray {
     fn drop(&mut self) {
+        let nested = |value: &Option<Value>| {
+            matches!(
+                value,
+                Some(Value::Array(_) | Value::Object(_) | Value::Reference(_))
+            )
+        };
         match &self.storage {
-            Storage::List(values) if values.is_empty() => {}
-            // Small property maps can use ordinary field drop if their entries cannot nest.
+            // A bounded scan lets Rust drop small arrays with no recursive values.
+            Storage::List(values) if values.len() <= SCAN_LIMIT && !values.iter().any(nested) => {}
             Storage::Map(map)
-                if map.index.is_none()
-                    && !map.entries.iter().any(|entry| {
-                        matches!(
-                            entry.value,
-                            Some(Value::Array(_) | Value::Object(_) | Value::Reference(_))
-                        )
-                    }) => {}
+                if map.index.is_none() && !map.entries.iter().any(|entry| nested(&entry.value)) => {
+            }
             _ => self.release_storage(),
         }
     }

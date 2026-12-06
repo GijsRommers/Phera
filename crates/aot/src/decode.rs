@@ -46,16 +46,18 @@ enum Backing {
     #[cfg(not(unix))]
     File(std::sync::Mutex<File>),
     Bytes(Arc<[u8]>),
+    StaticBytes(&'static [u8]),
 }
 
 impl Backing {
     fn read_exact_at(&self, offset: u64, len: usize) -> Result<Vec<u8>, ImageError> {
-        let mut buf = vec![0u8; len];
-        match self {
+        let bytes = match self {
             #[cfg(unix)]
             Self::File(file) => {
                 use std::os::unix::fs::FileExt;
+                let mut buf = vec![0; len];
                 file.read_exact_at(&mut buf, offset)?;
+                return Ok(buf);
             }
             #[cfg(not(unix))]
             Self::File(file) => {
@@ -64,21 +66,22 @@ impl Backing {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.seek(std::io::SeekFrom::Start(offset))?;
+                let mut buf = vec![0; len];
                 guard.read_exact(&mut buf)?;
+                return Ok(buf);
             }
-            Self::Bytes(bytes) => {
-                let start = usize::try_from(offset)
-                    .map_err(|_| ImageError::Corrupt("offset exceeds usize".into()))?;
-                let end = start
-                    .checked_add(len)
-                    .ok_or_else(|| ImageError::Corrupt("range overflow".into()))?;
-                let slice = bytes
-                    .get(start..end)
-                    .ok_or_else(|| ImageError::Corrupt("slice out of bounds".into()))?;
-                buf.copy_from_slice(slice);
-            }
-        }
-        Ok(buf)
+            Self::Bytes(bytes) => bytes.as_ref(),
+            Self::StaticBytes(bytes) => bytes,
+        };
+        let start = usize::try_from(offset)
+            .map_err(|_| ImageError::Corrupt("offset exceeds usize".into()))?;
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| ImageError::Corrupt("range overflow".into()))?;
+        let slice = bytes
+            .get(start..end)
+            .ok_or_else(|| ImageError::Corrupt("slice out of bounds".into()))?;
+        Ok(slice.to_vec())
     }
 }
 
@@ -121,6 +124,14 @@ impl AotImage {
     ) -> Result<Arc<Self>, ImageError> {
         let backing = Backing::Bytes(bytes.clone());
         Self::from_verified_bytes(&bytes, backing, expected_abi_hash)
+    }
+
+    /// Opens an image embedded in an executable without copying its backing bytes.
+    pub fn from_static_bytes(
+        bytes: &'static [u8],
+        expected_abi_hash: Option<[u8; 16]>,
+    ) -> Result<Arc<Self>, ImageError> {
+        Self::from_verified_bytes(bytes, Backing::StaticBytes(bytes), expected_abi_hash)
     }
 
     fn from_verified_bytes(

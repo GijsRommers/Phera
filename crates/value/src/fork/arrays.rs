@@ -17,7 +17,7 @@
 //! parent, and each distinct array (by address) is handled once, so arrays
 //! that share storage still share it in the fork.
 
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use super::Fork;
 use crate::array::PhpArray;
@@ -32,7 +32,7 @@ struct Visit {
 impl Visit {
     fn new(
         array: Rc<PhpArray>,
-        pure: Option<&foldhash::HashSet<usize>>,
+        pure: Option<&foldhash::HashMap<usize, Weak<PhpArray>>>,
         done: &foldhash::HashMap<usize, Rc<PhpArray>>,
     ) -> Self {
         let children = array
@@ -40,7 +40,7 @@ impl Visit {
             .filter_map(|value| match value {
                 Value::Array(child) => {
                     let addr = address(child);
-                    if pure.is_some_and(|set| set.contains(&addr)) || done.contains_key(&addr) {
+                    if pure.is_some_and(|set| set.contains_key(&addr)) || done.contains_key(&addr) {
                         None
                     } else {
                         Some(child.clone())
@@ -59,7 +59,7 @@ impl Fork<'_> {
     pub fn array(&mut self, root: &Rc<PhpArray>) -> Rc<PhpArray> {
         let root_addr = address(root);
         let pure = self.pure_arrays;
-        if pure.is_some_and(|set| set.contains(&root_addr)) {
+        if pure.is_some_and(|set| set.contains_key(&root_addr)) {
             return root.clone();
         }
         if let Some(done) = self.arrays.get(&root_addr) {
@@ -71,7 +71,7 @@ impl Fork<'_> {
             match value {
                 Value::Array(child) => {
                     let child_addr = address(child);
-                    if pure.is_some_and(|set| set.contains(&child_addr)) {
+                    if pure.is_some_and(|set| set.contains_key(&child_addr)) {
                         continue;
                     }
                     if let Some(done) = self.arrays.get(&child_addr) {
@@ -109,7 +109,7 @@ impl Fork<'_> {
         while let Some(visit) = stack.last_mut() {
             if let Some(child) = visit.children.pop() {
                 let child_addr = address(&child);
-                if !pure.is_some_and(|set| set.contains(&child_addr))
+                if !pure.is_some_and(|set| set.contains_key(&child_addr))
                     && !self.arrays.contains_key(&child_addr)
                 {
                     stack.push(Visit::new(child, pure, &self.arrays));

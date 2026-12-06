@@ -93,7 +93,7 @@ impl Vm {
         mut result: Value,
     ) -> NativeResult {
         let Some((property, ty)) = slot
-            .and_then(|key| class.defaults.iter().find(|property| property.key == *key))
+            .and_then(|key| class.default_keyed(key, |_| true))
             .and_then(|property| property.ty.as_ref().map(|ty| (property, ty)))
         else {
             return Ok(result);
@@ -145,9 +145,7 @@ impl Vm {
             .downcast_ref::<Class>()
             .is_some_and(|class| {
                 class
-                    .defaults
-                    .iter()
-                    .find(|property| property.key == *key)
+                    .default_keyed(key, |_| true)
                     .and_then(|property| property.ty.as_ref())
                     .is_some_and(|ty| {
                         self.needs_string_coercion(value, ty, crate::types::TypeChecking::Coerce)
@@ -166,7 +164,7 @@ impl Vm {
                 .class
                 .as_any()
                 .downcast_ref::<Class>()
-                .and_then(|class| class.defaults.iter().find(|property| property.key == *key))
+                .and_then(|class| class.default_keyed(key, |_| true))
                 .filter(|property| property.is_readonly)
             {
                 self.check_readonly_property_write(

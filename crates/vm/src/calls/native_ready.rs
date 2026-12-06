@@ -53,7 +53,9 @@ impl Vm {
         if !matches!(entry.handler, NativeMethod::Window(_))
             || packed.visibility() != Visibility::Public
             || packed.is_static()
-            || frame.scope().is_some_and(|scope| class.is_a(&scope.name))
+            || frame
+                .scope()
+                .is_some_and(|scope| class.derives_from_index(scope.index))
         {
             return false;
         }
@@ -97,8 +99,8 @@ impl Vm {
             || call.sent != 0
             || self
                 .call_stack
-                .top_details()
-                .is_some_and(|details| details.named.is_some())
+                .top_named()
+                .is_some_and(|named| named.next.is_some())
         {
             return Ok(false);
         }
@@ -115,12 +117,7 @@ impl Vm {
         if !call.is_plain() {
             return Ok(None);
         }
-        let Some(target) = self
-            .call_stack
-            .top_details()
-            .and_then(|details| details.callee.as_ref())
-            .map(|callee| &callee.target)
-        else {
+        let Some(target) = self.call_stack.top_callee().map(|callee| &callee.target) else {
             return Ok(None);
         };
         let CallTarget::Method { method, context } = target else {

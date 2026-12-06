@@ -223,7 +223,7 @@ fn same_loader(left: &RegisteredLoader, right: &Callee, original: &Value) -> boo
                 }
         }
         (CallTarget::User(left), CallTarget::User(right)) => left == right,
-        (CallTarget::Native(left), CallTarget::Native(right)) => left.name == right.name,
+        (CallTarget::Native(left), CallTarget::Native(right)) => left == right,
         (CallTarget::Intrinsic(_), CallTarget::Intrinsic(_)) => left.callee.name == right.name,
         _ => false,
     }

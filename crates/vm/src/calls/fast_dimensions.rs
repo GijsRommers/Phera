@@ -24,7 +24,7 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn fetch_index<const GUARDED: bool>(
         &mut self,
-        instruction: phera_bytecode::Instruction,
+        instruction: &phera_bytecode::Instruction,
         position: Position,
         (destination, base, index, mode): (Reg, Reg, Reg, phera_bytecode::FetchMode),
     ) -> Step {

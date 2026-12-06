@@ -9,15 +9,21 @@ use std::sync::{Arc, LazyLock};
 use phera_aot::{AotImage, ImageError, ImageTarget};
 use phera_bytecode::CompiledUnit;
 use phera_extension_api::{ConstantValue, NativeFn, Registry};
+use phera_vm::native_aot::{NativeAbi, NativeAotRegistry};
 
 use crate::cache::{FileMode, compile_unit_with_registry};
 use crate::native_registry;
 
+static CLI_FINGERPRINT: LazyLock<[u8; 16]> =
+    LazyLock::new(|| registry_fingerprint(&native_registry::cli()));
+static WEB_FINGERPRINT: LazyLock<[u8; 16]> =
+    LazyLock::new(|| registry_fingerprint(&native_registry::web()));
+
 static COMBINED_ABI_HASH: LazyLock<[u8; 16]> = LazyLock::new(|| {
     let mut state = blake2b_simd::Params::new().hash_length(16).to_state();
     state.update(b"phera-runtime-registries-v1\0");
-    state.update(&registry_fingerprint(&native_registry::web()));
-    state.update(&registry_fingerprint(&native_registry::cli()));
+    state.update(&*WEB_FINGERPRINT);
+    state.update(&*CLI_FINGERPRINT);
     let mut combined = [0u8; 16];
     combined.copy_from_slice(state.finalize().as_bytes());
     phera_aot::runtime_abi_hash(combined)
@@ -25,106 +31,141 @@ static COMBINED_ABI_HASH: LazyLock<[u8; 16]> = LazyLock::new(|| {
 
 /// Computes a deterministic 16-byte fingerprint of one [`Registry`]'s exact
 /// extension modules, function signatures/handler kinds, classes, and constants.
+///
+/// Every entry is visited in registration order, which is deterministic and is
+/// also the order native ids are handed out in, so a reordering is an ABI change
+/// as well. The fields are written into one byte buffer and hashed once: a
+/// native binary computes this at startup, where thousands of tiny hash
+/// updates after sorting cost more than a millisecond.
 pub fn registry_fingerprint(registry: &Registry) -> [u8; 16] {
-    let mut state = blake2b_simd::Params::new().hash_length(16).to_state();
-    state.update(b"phera-registry-v1\0");
-    state.update(phera_extension_api::PHP_VERSION.as_bytes());
-    state.update(b"\0");
+    let mut out = Fingerprint(Vec::with_capacity(256 * 1024));
+    out.bytes(b"phera-registry-v2\0");
+    out.text(phera_extension_api::PHP_VERSION);
 
-    let mut extensions: Vec<&str> = registry.extensions().collect();
-    extensions.sort_unstable();
-    state.update(&(extensions.len() as u32).to_le_bytes());
-    for ext in extensions {
-        state.update(ext.as_bytes());
-        state.update(b"\0");
+    out.count(registry.extensions().count());
+    for ext in registry.extensions() {
+        out.text(ext);
     }
 
-    let mut functions: Vec<_> = registry.functions().collect();
-    functions.sort_by(|a, b| a.name.cmp(b.name));
-    state.update(&(functions.len() as u32).to_le_bytes());
-    for func in functions {
-        state.update(func.name.as_bytes());
-        state.update(b"\0");
+    out.count(registry.functions().count());
+    for func in registry.functions() {
+        out.text(func.name);
         let handler_tag: u8 = match func.handler {
             NativeFn::Sync(_) => 0,
             NativeFn::Async(_) => 1,
             NativeFn::DeprecatedSync(_) => 2,
             NativeFn::DeprecatedAsync(_) => 3,
+            NativeFn::Lean(_) => 4,
         };
-        state.update(&[
+        out.bytes(&[
             handler_tag,
             u8::from(registry.sync_selector(func.name).is_some()),
         ]);
-        state.update(&(func.params.len() as u32).to_le_bytes());
+        out.count(func.params.len());
         for param in func.params {
-            state.update(param.name.as_bytes());
-            state.update(b"\0");
-            state.update(param.ty.name().as_bytes());
-            state.update(b"\0");
+            out.text(param.name);
+            out.text(param.ty.name());
             let flags = u8::from(param.by_ref)
                 | (u8::from(param.variadic) << 1)
                 | (u8::from(param.optional) << 2)
                 | (u8::from(param.nullable) << 3);
-            state.update(&[flags]);
+            out.bytes(&[flags]);
         }
     }
 
-    let mut classes: Vec<_> = registry.classes().collect();
-    classes.sort_by(|a, b| a.name.cmp(b.name));
-    state.update(&(classes.len() as u32).to_le_bytes());
-    for class in classes {
-        state.update(class.name.as_bytes());
-        state.update(b"\0");
-        state.update(class.parent.unwrap_or("").as_bytes());
-        state.update(b"\0");
-        state.update(&(class.interfaces.len() as u32).to_le_bytes());
+    out.count(registry.classes().count());
+    for class in registry.classes() {
+        out.text(class.name);
+        out.text(class.parent.unwrap_or(""));
+        out.count(class.interfaces.len());
         for iface in class.interfaces {
-            state.update(iface.as_bytes());
-            state.update(b"\0");
+            out.text(iface);
         }
     }
 
-    let mut constants: Vec<_> = registry.constant_entries().collect();
-    constants.sort_by(|a, b| a.0.cmp(b.0));
-    state.update(&(constants.len() as u32).to_le_bytes());
-    for (name, value, deprecated) in constants {
-        state.update(name.as_bytes());
-        state.update(b"\0");
-        state.update(&[u8::from(deprecated.is_some())]);
+    out.count(registry.constant_entries_in_order().count());
+    for (name, value, deprecated) in registry.constant_entries_in_order() {
+        out.text(name);
+        out.bytes(&[u8::from(deprecated.is_some())]);
         match value {
-            ConstantValue::Null => {
-                state.update(&[0]);
-            }
-            ConstantValue::Bool(v) => {
-                state.update(&[1, u8::from(*v)]);
-            }
+            ConstantValue::Null => out.bytes(&[0]),
+            ConstantValue::Bool(v) => out.bytes(&[1, u8::from(*v)]),
             ConstantValue::Int(v) => {
-                state.update(&[2]);
-                state.update(&v.to_le_bytes());
+                out.bytes(&[2]);
+                out.bytes(&v.to_le_bytes());
             }
             ConstantValue::Float(v) => {
-                state.update(&[3]);
-                state.update(&v.to_bits().to_le_bytes());
+                out.bytes(&[3]);
+                out.bytes(&v.to_bits().to_le_bytes());
             }
             ConstantValue::String(s) => {
-                state.update(&[4]);
-                state.update(s.as_bytes());
-                state.update(b"\0");
+                out.bytes(&[4]);
+                out.text(s);
             }
-            ConstantValue::EmptyArray => {
-                state.update(&[5]);
-            }
+            ConstantValue::EmptyArray => out.bytes(&[5]),
         }
     }
 
-    let mut out = [0u8; 16];
-    out.copy_from_slice(state.finalize().as_bytes());
-    out
+    // The fingerprint only has to tell registries apart, not resist an
+    // attacker, so a fast 128-bit hash does: blake2b took 0.3 ms here.
+    xxhash_rust::xxh3::xxh3_128(&out.0).to_le_bytes()
+}
+
+/// The byte buffer [`registry_fingerprint`] hashes in one go.
+struct Fingerprint(Vec<u8>);
+
+impl Fingerprint {
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
+    /// A string followed by a NUL, so neighbouring strings cannot run together.
+    fn text(&mut self, text: &str) {
+        self.0.extend_from_slice(text.as_bytes());
+        self.0.push(0);
+    }
+
+    fn count(&mut self, count: usize) {
+        self.0.extend_from_slice(&(count as u32).to_le_bytes());
+    }
 }
 
 /// The runtime ABI hash expected by this Phera binary for `.phb` images.
 pub fn runtime_abi_hash() -> [u8; 16] {
     *COMBINED_ABI_HASH
+}
+
+/// The runtime ABI hash of one built-in inventory, which a native registry
+/// must carry for `target` ([`NativeAbi`]). Only that inventory is loaded and
+/// fingerprinted, once per process.
+pub fn native_abi_hash(target: ImageTarget) -> [u8; 16] {
+    static CLI: LazyLock<[u8; 16]> =
+        LazyLock::new(|| phera_aot::runtime_abi_hash(*CLI_FINGERPRINT));
+    static WEB: LazyLock<[u8; 16]> =
+        LazyLock::new(|| phera_aot::runtime_abi_hash(*WEB_FINGERPRINT));
+    match target {
+        ImageTarget::Cli => *CLI,
+        ImageTarget::Web => *WEB,
+    }
+}
+
+/// Both inventories' ABI hashes, which `phera build` writes into the
+/// generated registry.
+pub fn native_abi() -> NativeAbi {
+    NativeAbi {
+        cli: native_abi_hash(ImageTarget::Cli),
+        web: native_abi_hash(ImageTarget::Web),
+    }
+}
+
+/// Whether `registry` was generated against this runtime's `target` inventory.
+pub fn native_abi_matches(registry: &NativeAotRegistry, target: ImageTarget) -> bool {
+    let abi = registry.abi();
+    let expected = match target {
+        ImageTarget::Cli => abi.cli,
+        ImageTarget::Web => abi.web,
+    };
+    expected == native_abi_hash(target)
 }
 
 /// Opens and ABI-verifies a `.phb` image from disk against this binary's runtime.

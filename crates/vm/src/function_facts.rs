@@ -8,15 +8,22 @@
 //! `int` and parameter 1 `float` (one bit each, and the type's built-in
 //! mask for a one-bit check of an argument), parameter 2 by reference, the
 //! return type `float`, how many registers a frame needs. It is made once,
-//! when the file is loaded, and read on every call, so it is kept small.
-//! It also holds the function's instructions, shared with the compiled
-//! file, so that a call or a return reaches them from here.
+//! when the file is loaded, and read on every call, so it is kept to one
+//! aligned 64-byte record ([`FunctionFacts`]). It also holds the function's
+//! instructions, shared with the compiled file, so that a call or a return
+//! reaches them from here.
+//!
+//! What only a typed argument check or a by-reference send reads (each
+//! parameter's built-in type mask, the by-reference bits) is kept in a
+//! parallel record ([`ColdFacts`]) at the same number in the code table, so
+//! that it does not crowd the line every call reads.
 
 use std::sync::Arc;
 
 pub(crate) use phera_bytecode::FunctionShape;
 use phera_bytecode::{Code, FunctionSignature, TypeMask};
 
+use crate::classes::ClassIndex;
 use crate::code_table::{FunctionIndex, UnitIndex};
 
 /// Tier-2 eligibility classification computed once at unit load time.
@@ -79,17 +86,26 @@ pub(crate) enum FunctionLeaf {
     ReturnParam(u8),
     /// `[FetchProp { dst, path, mode: Read, is_this: true }, Return { src }]` with `dst == src`
     ReturnThisProp(phera_bytecode::PathId),
+    /// One scalar binary operation over parameters or closure captures.
+    ReturnBinary(
+        phera_bytecode::BinaryOp,
+        phera_bytecode::Reg,
+        phera_bytecode::Reg,
+    ),
 }
 
 /// What a call needs to know about the function it enters, read on every
-/// call, so it is kept small and next to nothing else.
+/// call: one 64-byte record, aligned so that it is one cache line's worth
+/// and never straddles two. What fewer calls read is in [`ColdFacts`].
 #[derive(Clone)]
+#[repr(align(64))]
 pub(crate) struct FunctionFacts {
     /// The function's instructions, which the interpreter loop runs.
     pub(crate) instructions: Code,
     pub(crate) unit: UnitIndex,
-    /// `None` for a file's top-level code, else its number within the file.
-    pub(crate) local: Option<u32>,
+    /// The function's number within its file, [`Self::NO_LOCAL`] for the
+    /// file's top-level code (see [`FunctionFacts::local`]).
+    local: u32,
     /// The file's top-level code, from which `CallDirect` counts.
     pub(crate) unit_first: FunctionIndex,
     pub(crate) registers: u16,
@@ -101,10 +117,6 @@ pub(crate) struct FunctionFacts {
     /// One bit per parameter that takes a reference or is variadic (the
     /// first 64): a `Send` to it is not a plain copy.
     special: u64,
-    /// One bit per parameter that takes a reference (the first 64).
-    by_reference: u64,
-    /// The declared built-in types of each parameter, for the one-bit check.
-    pub(crate) parameter_masks: Arc<[TypeMask]>,
     /// The declared return type's built-in types, when there is a return type.
     pub(crate) return_mask: Option<TypeMask>,
     pub(crate) shape: FunctionShape,
@@ -120,12 +132,35 @@ pub(crate) struct FunctionFacts {
     pub(crate) fast_disabled: std::cell::Cell<bool>,
     /// Leaf-body shape computed once at unit load time.
     pub(crate) leaf: FunctionLeaf,
-    /// The class that declares this function as a method: a method frame's
-    /// class scope.
-    pub(crate) class: Option<crate::classes::ClassIndex>,
+    /// The class that declares this function as a method (a method frame's
+    /// class scope), [`ClassIndex::INVALID`] for none (see
+    /// [`FunctionFacts::class`]).
+    class: ClassIndex,
+}
+
+const _: () = assert!(std::mem::size_of::<FunctionFacts>() == 64);
+
+/// What a call reads about the function it enters only for some arguments:
+/// kept at the same number as the [`FunctionFacts`], in a table of its own.
+#[derive(Clone)]
+pub(crate) struct ColdFacts {
+    /// The declared built-in types of each parameter, for the one-bit check.
+    pub(crate) parameter_masks: Arc<[TypeMask]>,
+    /// One bit per parameter that takes a reference (the first 64).
+    by_reference: u64,
+}
+
+impl ColdFacts {
+    /// Whether parameter `index` is declared, by reference and not variadic.
+    /// Asked only after [`FunctionFacts::takes_value`] said no.
+    pub(crate) fn takes_reference(&self, facts: &FunctionFacts, index: usize) -> bool {
+        index < facts.parameters as usize && index < 64 && self.by_reference & (1 << index) != 0
+    }
 }
 
 impl FunctionFacts {
+    const NO_LOCAL: u32 = u32::MAX;
+
     pub(crate) const CALL_PLAIN: u8 = 1 << 0;
     pub(crate) const CALL_UNTYPED: u8 = 1 << 1;
     pub(crate) const CALL_FAST_RETURN: u8 = 1 << 2;
@@ -152,9 +187,24 @@ impl FunctionFacts {
         index < 64 && self.typed & (1 << index) != 0
     }
 
-    /// Whether parameter `index` is declared, by reference and not variadic.
-    pub(crate) fn takes_reference(&self, index: usize) -> bool {
-        index < self.parameters as usize && index < 64 && self.by_reference & (1 << index) != 0
+    /// `None` for a file's top-level code, else the function's number
+    /// within the file.
+    #[inline(always)]
+    pub(crate) fn local(&self) -> Option<u32> {
+        (self.local != Self::NO_LOCAL).then_some(self.local)
+    }
+
+    /// The class that declares this function as a method: a method frame's
+    /// class scope.
+    #[inline(always)]
+    pub(crate) fn class(&self) -> Option<ClassIndex> {
+        self.class.is_valid().then_some(self.class)
+    }
+
+    /// Makes this function a method of `class`.
+    pub(crate) fn set_class(&mut self, class: ClassIndex) {
+        debug_assert!(class.is_valid());
+        self.class = class;
     }
 
     /// Whether every declared parameter takes a copy of its argument (none
@@ -172,7 +222,7 @@ impl FunctionFacts {
 
     /// The facts at a number of a function the request has not loaded: no
     /// unit, no code. They are never run (see `crate::code_table::CodeTable`).
-    pub(crate) fn placeholder() -> Self {
+    pub(crate) fn placeholder() -> (Self, ColdFacts) {
         Self::bind(
             (UnitIndex(u32::MAX), FunctionIndex(u32::MAX), None),
             FunctionSignature {
@@ -194,7 +244,7 @@ impl FunctionFacts {
         (unit, unit_first, local): (UnitIndex, FunctionIndex, Option<u32>),
         signature: FunctionSignature,
         instructions: Code,
-    ) -> Self {
+    ) -> (Self, ColdFacts) {
         let mut call_flags = 0u8;
         if signature.shape == FunctionShape::Plain {
             call_flags |= Self::CALL_PLAIN;
@@ -249,30 +299,36 @@ impl FunctionFacts {
                     },
                     I::Return { src },
                 ] if dst == src => FunctionLeaf::ReturnThisProp(*path),
+                [I::Binary { op, dst, lhs, rhs }, I::Return { src }] if dst == src => {
+                    FunctionLeaf::ReturnBinary(*op, *lhs, *rhs)
+                }
                 _ => FunctionLeaf::None,
             }
         } else {
             FunctionLeaf::None
         };
-        Self {
+        let hot = Self {
             instructions,
             unit,
-            local,
+            local: local.unwrap_or(Self::NO_LOCAL),
             unit_first,
             registers: signature.registers,
             parameters: signature.parameters,
             required: signature.required,
             typed: signature.typed,
             special: signature.special,
-            by_reference: signature.by_reference,
-            parameter_masks: signature.parameter_masks,
             return_mask: signature.return_mask,
             shape: signature.shape,
             call_flags,
             fast_candidate: FastCandidate::None,
             fast_disabled: std::cell::Cell::new(false),
             leaf,
-            class: None,
-        }
+            class: ClassIndex::INVALID,
+        };
+        let cold = ColdFacts {
+            parameter_masks: signature.parameter_masks,
+            by_reference: signature.by_reference,
+        };
+        (hot, cold)
     }
 }

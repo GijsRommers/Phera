@@ -4,6 +4,7 @@ resolver = "3"
 members = [
     "crates/cli",
     "crates/aot",
+    "crates/native-gen",
     "crates/packages",
     "crates/dotenv",
     "crates/analyzer",
@@ -73,6 +74,7 @@ phera-source = { path = "crates/source" }
 phera-value = { path = "crates/value" }
 phera-bytecode = { path = "crates/bytecode" }
 phera-aot = { path = "crates/aot" }
+phera-native-gen = { path = "crates/native-gen" }
 phera-compiler = { path = "crates/compiler" }
 phera-vm = { path = "crates/vm" }
 phera-runtime = { path = "crates/runtime" }

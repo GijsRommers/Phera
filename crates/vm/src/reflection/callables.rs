@@ -81,7 +81,7 @@ impl Vm {
                         ))
                     })?;
                     self.classes.for_object(object)
-                        .filter(|actual| actual.is_a(&scope.name))
+                        .filter(|actual| actual.derives_from_index(scope.index))
                         .ok_or_else(|| exception("Given object is not an instance of the class this method was declared in"))?
                 };
                 self.reflection_callee(called, scope, method, receiver)

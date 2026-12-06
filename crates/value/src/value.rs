@@ -53,6 +53,11 @@ impl std::ops::Deref for ValueRef<'_> {
 }
 
 impl Value {
+    #[inline]
+    pub fn empty_array() -> Self {
+        Self::Array(PhpArray::empty_rc())
+    }
+
     /// Constructs an interned string value when `bytes` fits within the
     /// process-wide interner cap, falling back to an owned `PhpString`.
     #[inline]

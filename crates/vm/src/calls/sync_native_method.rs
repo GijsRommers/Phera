@@ -28,14 +28,12 @@ impl Vm {
         destination: Reg,
     ) -> Result<Option<BatchExit>, NativeError> {
         let fallback = Ok(Some(BatchExit::NativeCall(destination)));
-        let Some(details) = self.call_stack.top_details() else {
-            return fallback;
-        };
         let Some(CallTarget::Method { method, context }) =
-            details.callee.as_ref().map(|callee| &callee.target)
+            self.call_stack.top_callee().map(|callee| &callee.target)
         else {
             return fallback;
         };
+        let named = self.call_stack.top_named();
         let MethodBody::Native(entry) = method.body else {
             return fallback;
         };
@@ -56,7 +54,7 @@ impl Vm {
                     .is_some_and(|object| object.lazy().is_some()))
             || entry.preparation.is_some()
             || !call.is_plain()
-            || details.named.is_some()
+            || named.is_some_and(|named| named.next.is_some())
             || count > 4
             || slots.len() != count
             || !super::native_signature::accepts(entry.params, slots)
@@ -73,7 +71,6 @@ impl Vm {
                     target: CallTarget::Method { method, context },
                 }),
             named,
-            extra_named,
         }) = details
         else {
             return Err(internal_error!("native method target"));
@@ -129,7 +126,6 @@ impl Vm {
                     called: called.or(lent),
                     invocation,
                     named,
-                    extra_named,
                 };
                 Err(self.restore_native_method_call(call, taken, &arguments[..count], error))
             }
@@ -154,14 +150,12 @@ impl Vm {
         ready: phera_extension_api::ReadyMethod,
     ) -> Result<Option<BatchExit>, NativeError> {
         let fallback = Ok(Some(BatchExit::NativeCall(destination)));
-        let Some(details) = self.call_stack.top_details() else {
-            return fallback;
-        };
         let Some(CallTarget::Method { method, context }) =
-            details.callee.as_ref().map(|callee| &callee.target)
+            self.call_stack.top_callee().map(|callee| &callee.target)
         else {
             return fallback;
         };
+        let named = self.call_stack.top_named();
         let MethodBody::Native(entry) = method.body else {
             return fallback;
         };
@@ -171,8 +165,7 @@ impl Vm {
             return fallback;
         };
         if !call.is_plain()
-            || details.named.is_some()
-            || !details.extra_named.is_empty()
+            || named.is_some_and(|named| !named.is_empty())
             || (self.classes.has_lazy_objects && receiver.lazy().is_some())
             || count > 2
             || slots.len() != count
@@ -246,7 +239,6 @@ impl Vm {
             called,
             invocation,
             named,
-            extra_named,
         } = taken;
         // A native method's receiver travels in its context; a window that
         // also keeps `$this` below its first register gets it back there.
@@ -272,7 +264,6 @@ impl Vm {
                 },
             }),
             named,
-            extra_named,
         };
         self.restore_native_call((call, Some(details)), [this, None], arguments);
         error
@@ -292,6 +283,5 @@ struct TakenMethodCall {
     /// `None` while a static method's class is lent to the handler.
     called: Option<std::rc::Rc<crate::classes::Class>>,
     invocation: Invocation,
-    named: Option<phera_value::PhpString>,
-    extra_named: Vec<(usize, phera_value::PhpString)>,
+    named: super::prepared_call::NamedArguments,
 }

@@ -58,6 +58,7 @@ pub use phera_aot::{AotImage, ImageTarget};
 pub use phera_ext_http::ResponseHead;
 pub use phera_extension_api::web_log::flush as flush_web_log;
 pub use phera_extension_api::websocket::{WebSocketEvent, WebSocketEventOutcome, WebSocketSink};
+use phera_vm::hot_profile::{HotProfileSink, HotProfileWorker};
 pub use phera_vm::native_aot::NativeAotRegistry;
 pub use phera_vm::{DebugConfig, DebugTimeLimit, OutputSink};
 pub use preload::PreloadSummary;
@@ -109,6 +110,7 @@ pub struct Runtime {
     image: Option<Arc<phera_aot::AotImage>>,
     /// Optional native AOT compiled Rust function registry.
     native_registry: Option<Arc<NativeAotRegistry>>,
+    hot_profile: Option<HotProfileSink>,
 }
 
 /// A web worker links the process's native definitions once on its own
@@ -131,6 +133,7 @@ pub struct WebWorker {
     active_requests: Option<Rc<tokio::sync::Semaphore>>,
     /// Optional booted `Phera\Http\Router` persistent VM pool for this worker.
     router: Rc<http_server::WorkerRouter>,
+    hot_profile: Option<Rc<HotProfileWorker>>,
 }
 
 impl WebWorker {
@@ -280,6 +283,7 @@ impl Runtime {
             max_concurrent_requests_per_worker: default_max_concurrent_requests_per_worker(),
             image: None,
             native_registry: None,
+            hot_profile: None,
         }
     }
 
@@ -303,25 +307,23 @@ impl Runtime {
     /// Attaches an AOT-compiled native Rust function registry to all VMs
     /// created by this runtime and its web workers.
     ///
-    /// Verifies `registry.runtime_abi_hash()` against this runtime's exact
-    /// ABI hash; a mismatched (stale) registry is ignored so stale compiled
-    /// code can never execute. Use [`Self::try_with_native_registry`] to
+    /// A VM takes the registry only when the registry's ABI hash for that
+    /// VM's built-in inventory (CLI or web) matches this runtime's, so stale
+    /// compiled code can never execute, and a CLI process never loads the web
+    /// inventory to check it. Use [`Self::try_with_native_registry`] to
     /// surface a mismatch as an explicit error.
     pub fn with_native_registry(mut self, registry: Arc<NativeAotRegistry>) -> Self {
-        if registry.matches_abi(crate::image::runtime_abi_hash()) {
-            self.native_registry = Some(registry);
-        }
+        self.native_registry = Some(registry);
         self
     }
 
     /// Fallible variant of [`Self::with_native_registry`] that returns an error
-    /// if `registry`'s runtime ABI hash does not match this runtime.
+    /// unless `registry` matches both of this runtime's built-in inventories.
     pub fn try_with_native_registry(
         mut self,
         registry: Arc<NativeAotRegistry>,
     ) -> Result<Self, RuntimeError> {
-        let expected = crate::image::runtime_abi_hash();
-        if !registry.matches_abi(expected) {
+        if registry.abi() != crate::image::native_abi() {
             return Err(RuntimeError::Internal(
                 "native AOT registry runtime ABI hash mismatch".into(),
             ));
@@ -505,6 +507,7 @@ impl Runtime {
                 .max_concurrent_requests_per_worker
                 .map(|limit| Rc::new(tokio::sync::Semaphore::new(limit))),
             router: Default::default(),
+            hot_profile: self.hot_profile.as_ref().map(HotProfileSink::worker),
         }
     }
 
@@ -814,12 +817,30 @@ impl Runtime {
         Ok(unit.to_string())
     }
 
+    /// Collect function entry counts across CLI and web executions.
+    pub fn with_hot_profile(mut self, sink: HotProfileSink) -> Self {
+        self.hot_profile = Some(sink);
+        self
+    }
+
     fn new_cli_vm(&self) -> Vm {
-        self.new_vm(
+        let mut vm = self.new_vm(
             &NativeTables::new(self.registry.clone()),
             Sapi::Cli,
             self.inherited_environment(),
-        )
+        );
+        if let Some(profile) = &self.hot_profile {
+            vm.set_hot_profile(profile.worker());
+        }
+        vm
+    }
+
+    fn new_web_vm(&self, worker: &WebWorker) -> Vm {
+        let mut vm = self.new_vm(&worker.native, Sapi::Web, worker.environment.clone());
+        if let Some(profile) = &worker.hot_profile {
+            vm.set_hot_profile(profile.clone());
+        }
+        vm
     }
 
     /// Render compilation failure with the CLI request's startup settings.
@@ -835,7 +856,7 @@ impl Runtime {
 
     /// A request VM that runs its script from the top.
     fn new_classic_vm(&self, worker: &WebWorker) -> Vm {
-        let mut vm = self.new_vm(&worker.native, Sapi::Web, worker.environment.clone());
+        let mut vm = self.new_web_vm(worker);
         vm.set_snapshot_mode(phera_vm::SnapshotMode::Classic);
         vm
     }
@@ -843,7 +864,13 @@ impl Runtime {
     fn new_vm(&self, native: &NativeTables, sapi: Sapi, environment: Rc<PhpArray>) -> Vm {
         let mut vm = Vm::with_native_tables(native);
         if let Some(native_registry) = &self.native_registry {
-            vm.set_native_registry(native_registry.clone());
+            let target = match sapi {
+                Sapi::Cli => phera_aot::ImageTarget::Cli,
+                Sapi::Web => phera_aot::ImageTarget::Web,
+            };
+            if crate::image::native_abi_matches(native_registry, target) {
+                vm.set_native_registry(native_registry.clone());
+            }
         }
         vm.set_websocket_sink(self.websocket_sink.clone());
         *vm.state_mut().get_or_default::<Sapi>() = sapi;

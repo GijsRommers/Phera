@@ -93,6 +93,7 @@ echo make_greeting($argv[1] ?? 'World'), "\n";
     let build = Command::new(phera_bin())
         .args([
             "build",
+            "--bytecode",
             "--mode",
             "strict",
             "--target",
@@ -163,7 +164,15 @@ try {
     let image_path = root.join("app.phb");
     // Without --allow eval, strict build fails at build time.
     let rejected = Command::new(phera_bin())
-        .args(["build", "--mode", "strict", "--entry", "index.php", "-o"])
+        .args([
+            "build",
+            "--bytecode",
+            "--mode",
+            "strict",
+            "--entry",
+            "index.php",
+            "-o",
+        ])
         .arg(&image_path)
         .arg(root)
         .output()
@@ -182,6 +191,7 @@ try {
     let allowed = Command::new(phera_bin())
         .args([
             "build",
+            "--bytecode",
             "--mode",
             "strict",
             "--target",
@@ -242,7 +252,7 @@ entries = ["public/index.php"]
 
     // Build using `[build]` from phera.toml.
     let build = Command::new(phera_bin())
-        .args(["build", "--verify"])
+        .args(["build", "--bytecode", "--verify"])
         .arg(root)
         .output()
         .expect("build from phera.toml");
@@ -293,6 +303,7 @@ fn dev_mode_ignores_image_and_hybrid_recompiles_edited_source() {
     let build = Command::new(phera_bin())
         .args([
             "build",
+            "--bytecode",
             "--mode",
             "hybrid",
             "--entry",
@@ -401,6 +412,7 @@ fn composer_psr4_and_autoload_files_discovery_and_audit_only() {
         !root.join("var/phera/app.phb").exists(),
         "--audit-only must not write an image"
     );
+    assert!(!root.join("var/phera/native").exists());
     let report = String::from_utf8_lossy(&audit.stdout);
     assert!(
         report.contains("files") || report.contains("Files"),
@@ -436,6 +448,7 @@ try {
     let direct_rejected = Command::new(phera_bin())
         .args([
             "build",
+            "--bytecode",
             "--mode",
             "strict",
             "--target",
@@ -462,6 +475,7 @@ try {
     let sealed_build = Command::new(phera_bin())
         .args([
             "build",
+            "--bytecode",
             "--mode",
             "strict",
             "--target",
@@ -500,6 +514,7 @@ try {
     let allowed_build = Command::new(phera_bin())
         .args([
             "build",
+            "--bytecode",
             "--mode",
             "strict",
             "--target",
@@ -593,6 +608,7 @@ echo 'a=' . ($a === false ? 'false' : $a)
     let build = Command::new(phera_bin())
         .args([
             "build",
+            "--bytecode",
             "--mode",
             "strict",
             "--target",
@@ -668,6 +684,7 @@ fn serve_image_blocks_backslash_docroot_escape_and_hidden_scripts() {
     let build = Command::new(phera_bin())
         .args([
             "build",
+            "--bytecode",
             "--mode",
             "strict",
             "--target",
@@ -742,6 +759,7 @@ fn strict_image_refuses_debug_and_rejects_wrong_target_and_unknown_toml_key() {
     let build_web = Command::new(phera_bin())
         .args([
             "build",
+            "--bytecode",
             "--mode",
             "strict",
             "--target",
@@ -775,6 +793,7 @@ fn strict_image_refuses_debug_and_rejects_wrong_target_and_unknown_toml_key() {
     let build_cli = Command::new(phera_bin())
         .args([
             "build",
+            "--bytecode",
             "--mode",
             "strict",
             "--target",
@@ -853,6 +872,7 @@ fn hybrid_cli_recompiles_edited_files_and_relative_includes_match_php() {
     let build = Command::new(phera_bin())
         .args([
             "build",
+            "--bytecode",
             "--mode",
             "hybrid",
             "--target",
@@ -944,7 +964,7 @@ fn serve_never_exposes_phb_image_as_static_file() {
 
     // Default output path: var/phera/app.phb (inside docroot when serving `.`).
     let build_default = Command::new(phera_bin())
-        .args(["build", "--mode", "strict"])
+        .args(["build", "--bytecode", "--mode", "strict"])
         .arg(root)
         .output()
         .expect("build default phb");
@@ -959,7 +979,7 @@ fn serve_never_exposes_phb_image_as_static_file() {
     // Also build a custom-extension image inside docroot to test explicit exclusion.
     let custom_img = root.join("var/custom.img");
     let build_custom = Command::new(phera_bin())
-        .args(["build", "--mode", "strict", "-o"])
+        .args(["build", "--bytecode", "--mode", "strict", "-o"])
         .arg(&custom_img)
         .arg(root)
         .output()
@@ -998,4 +1018,26 @@ fn serve_never_exposes_phb_image_as_static_file() {
         custom_resp.contains("404 Not Found") && !custom_resp.contains("probe-secret-7731"),
         "leaked custom image: {custom_resp}"
     );
+}
+
+#[test]
+fn bytecode_build_uses_default_image_path_without_cargo() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_file(&root.join("index.php"), "<?php echo 42;");
+
+    let output = Command::new(phera_bin())
+        .current_dir(root)
+        .env("CARGO", root.join("missing-cargo"))
+        .env("PHERA_WORKSPACE_ROOT", root.join("missing-workspace"))
+        .args(["build", "--bytecode", "--target", "cli", "--verify"])
+        .output()
+        .expect("run bytecode build");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(root.join("var/phera/app.phb").is_file());
+    assert!(!root.join("var/phera/native").exists());
 }

@@ -3,7 +3,7 @@
 use crate::calls::execution_loop::BatchExit;
 use phera_bytecode::{BinaryOp, CastKind, IncDec, Instruction, Reg, UnaryOp};
 use phera_extension_api::{Context, NativeError, PropertyPurpose};
-use phera_value::{StringComparisonStep, Value, to_php_string};
+use phera_value::{StringComparisonStep, Value, to_string_value};
 
 use crate::integer_arithmetic::{OverflowOperation, overflow_value};
 use crate::string_comparison::{
@@ -174,102 +174,29 @@ impl Vm {
 
     /// Append directly to strings, including referenced strings, to retain amortized growth.
     pub(crate) fn assign_concat(&mut self, local: Reg, source: Reg) -> Result<bool, NativeError> {
-        // Fast path: when source is already a plain string and distinct from local,
-        // avoid allocating a temporary `PhpString` via `to_php_string`.
-        if local != source {
-            let frame = self.current();
-            if let Some(frame) = frame {
-                let slots = frame.slots(&self.registers);
-                let src_is_plain = matches!(
-                    slots.get(source.index()),
-                    Some(Some(Value::InternedStr(_) | Value::String(_)))
-                );
-                let dst_is_plain = matches!(
-                    slots.get(local.index()),
-                    Some(Some(Value::InternedStr(_) | Value::String(_)))
-                );
-                if src_is_plain && dst_is_plain {
-                    let base = frame.base();
-                    let slots = self.registers.tail_mut(base);
-                    if let Some(Some(src_val)) = slots.get(source.index()) {
-                        let interned: Option<&'static [u8]> = match src_val {
-                            Value::InternedStr(s) => Some(s.as_bytes()),
-                            _ => None,
-                        };
-                        if let Some(bytes) = interned {
-                            if let Some(Some(target)) = slots.get_mut(local.index()) {
-                                match target {
-                                    Value::InternedStr(existing) => {
-                                        let mut owned = existing.to_php_string();
-                                        owned.push_bytes(bytes);
-                                        *target = Value::String(owned);
-                                        return Ok(true);
-                                    }
-                                    Value::String(existing) => {
-                                        existing.push_bytes(bytes);
-                                        return Ok(true);
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        } else if let Value::String(src_str) = src_val {
-                            let src_cloned = src_str.clone();
-                            if let Some(Some(target)) = slots.get_mut(local.index()) {
-                                match target {
-                                    Value::InternedStr(existing) => {
-                                        let mut owned = existing.to_php_string();
-                                        owned.push_bytes(src_cloned.as_bytes());
-                                        *target = Value::String(owned);
-                                        return Ok(true);
-                                    }
-                                    Value::String(existing) => {
-                                        existing.push_bytes(src_cloned.as_bytes());
-                                        return Ok(true);
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        use crate::fast_values::{assign_concat_plain, assign_concat_strings};
+
+        if let Some(frame) = self.current()
+            && assign_concat_plain(self.registers.tail_mut(frame.base()), local, source)
+                == crate::fast::ScalarStep::Complete
+        {
+            return Ok(true);
         }
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
-        let source = to_php_string(&diagnostics.vm.operand(source), &mut diagnostics.buffer)?;
+        let source = to_string_value(&diagnostics.vm.operand(source), &mut diagnostics.buffer)?;
         let target = diagnostics
             .vm
             .current_slot_mut(local)
             .and_then(Option::as_mut);
         let changed = match target {
-            Some(Value::InternedStr(existing)) => {
-                let mut owned = existing.to_php_string();
-                owned.push_bytes(source.as_bytes());
-                *target.expect("matched Some") = Value::String(owned);
-                true
-            }
-            Some(Value::String(target)) => {
-                target.push_bytes(source.as_bytes());
-                true
-            }
             Some(Value::Reference(reference)) => {
                 let mut target = reference
                     .try_borrow_mut()
                     .map_err(|_| internal_error!("borrowed string"))?;
-                match &mut *target {
-                    Value::InternedStr(existing) => {
-                        let mut owned = existing.to_php_string();
-                        owned.push_bytes(source.as_bytes());
-                        *target = Value::String(owned);
-                        true
-                    }
-                    Value::String(target) => {
-                        target.push_bytes(source.as_bytes());
-                        true
-                    }
-                    _ => false,
-                }
+                assign_concat_strings(&mut target, &source)
             }
-            _ => false,
+            Some(target) => assign_concat_strings(target, &source),
+            None => false,
         };
         drop(diagnostics);
         Ok(changed)
@@ -674,6 +601,12 @@ impl Vm {
             .and_then(Option::as_ref)
             .is_some_and(Value::is_reference);
         if operator != phera_bytecode::BinaryOp::Concat && !reference {
+            if operator == BinaryOp::Add
+                && let Some(frame) = self.current()
+                && assign_array_union(self.registers.tail_mut(frame.base()), local, source)
+            {
+                return Ok(None);
+            }
             return self.execute_binary(operator, local, local, source);
         }
         if operator == BinaryOp::Concat {
@@ -733,4 +666,26 @@ impl Vm {
         self.set(destination, value?);
         Ok(())
     }
+}
+
+/// Array `+=` extends the left array in place when it has a single owner.
+/// A shared left side separates before the merge, just as on an element write.
+#[inline(never)]
+fn assign_array_union(slots: &mut [Option<Value>], local: Reg, source: Reg) -> bool {
+    if local == source {
+        return matches!(slots.get(local.index()), Some(Some(Value::Array(_))));
+    }
+    let Ok([Some(Value::Array(left)), Some(right)]) =
+        slots.get_disjoint_mut([local.index(), source.index()])
+    else {
+        return false;
+    };
+    let right = right.deref();
+    let Value::Array(right) = &*right else {
+        return false;
+    };
+    if !std::rc::Rc::ptr_eq(left, right) {
+        std::rc::Rc::make_mut(left).merge_missing(right);
+    }
+    true
 }

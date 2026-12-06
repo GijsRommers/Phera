@@ -2,7 +2,7 @@
 
 use phera_ast as ast;
 
-use crate::ir::{Instruction, Place, Target};
+use crate::ir::{Constant, Instruction, Place, Target};
 use crate::{CompileError, Compiler};
 
 impl Compiler<'_> {
@@ -114,23 +114,35 @@ impl Compiler<'_> {
                     },
                     line,
                 );
-                let src = self.compile_expression(default)?;
-                self.emit(
-                    Instruction::Write {
-                        place: Place {
-                            base: param,
-                            scope: crate::ir::PlaceScope::Local,
-                            path: vec![],
-                        },
-                        source: src,
-                    },
-                    line,
-                );
-                if let Some(declaration_type) = self
+                let decl = self
                     .function
                     .parameters
                     .get(index)
-                    .and_then(|parameter| parameter.declaration_type.clone())
+                    .and_then(|parameter| parameter.declaration_type.clone());
+                let literal = crate::constant(default);
+                let fits = literal.as_ref().is_some_and(|literal| {
+                    decl.as_deref().is_none_or(|ty| literal_fits(literal, ty))
+                });
+                if let Some(literal) = literal {
+                    // The preceding check established that the parameter slot
+                    // is empty, so loading into it needs no assignment.
+                    self.load_literal(param, literal, self.lines.line(default.span.start));
+                } else {
+                    let src = self.compile_expression(default)?;
+                    self.emit(
+                        Instruction::Write {
+                            place: Place {
+                                base: param,
+                                scope: crate::ir::PlaceScope::Local,
+                                path: vec![],
+                            },
+                            source: src,
+                        },
+                        line,
+                    );
+                }
+                if let Some(declaration_type) = decl
+                    && !fits
                 {
                     self.emit(
                         Instruction::Check {
@@ -145,4 +157,30 @@ impl Compiler<'_> {
         }
         Ok(())
     }
+}
+
+/// Only omit checks when the literal already has the declared primitive type.
+/// A widening (for example an integer default for a float) still runs CheckType.
+fn literal_fits(literal: &Constant, declaration: &str) -> bool {
+    let exact = match literal {
+        Constant::Null => {
+            return declaration.starts_with('?')
+                || declaration
+                    .split('|')
+                    .any(|ty| matches!(ty, "null" | "mixed"));
+        }
+        Constant::Bool(value) => {
+            return declaration.trim_start_matches('?').split('|').any(|ty| {
+                matches!(ty, "bool" | "mixed") || ty == if *value { "true" } else { "false" }
+            });
+        }
+        Constant::Int(_) => "int",
+        Constant::Float(_) => "float",
+        Constant::Bytes(_) => "string",
+        Constant::EmptyArray | Constant::Array(_) => "array",
+    };
+    declaration
+        .trim_start_matches('?')
+        .split('|')
+        .any(|ty| ty == exact || ty == "mixed")
 }

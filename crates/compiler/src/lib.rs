@@ -19,6 +19,7 @@ mod temporaries;
 mod tests;
 
 pub use compile_error::CompileError;
+pub use passes::register_operands;
 pub use reflection_initializer::{CompiledInitializer, compile_reflection_initializer};
 
 use context::{Compiler, Loop};

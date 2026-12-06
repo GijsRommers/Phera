@@ -117,20 +117,24 @@ impl Vm {
             return;
         };
         let (base, end) = (frame.base(), frame.end());
-        let iterators: Vec<_> = frame
-            .function()
-            .instructions
-            .iter()
-            .enumerate()
-            .filter_map(|(start, instruction)| {
-                let (iterator, end) = match instruction {
-                    Instruction::IterNext { iter, end, .. }
-                    | Instruction::IterNextKeyed { iter, end, .. } => (*iter, *end),
-                    _ => return None,
-                };
-                (!(start <= target && target < end.index())).then_some(iterator)
-            })
-            .collect();
+        let iterators: Vec<_> = if frame.extras.iterators.is_empty() {
+            Vec::new()
+        } else {
+            frame
+                .function()
+                .instructions
+                .iter()
+                .enumerate()
+                .filter_map(|(start, instruction)| {
+                    let (iterator, end) = match instruction {
+                        Instruction::IterNext { iter, end, .. }
+                        | Instruction::IterNextKeyed { iter, end, .. } => (*iter, *end),
+                        _ => return None,
+                    };
+                    (!(start <= target && target < end.index())).then_some(iterator)
+                })
+                .collect()
+        };
         self.abandon_calls_unconstructed(end);
         self.closure_captures.retain(|capture| capture.base < base);
         self.registers.truncate(end);

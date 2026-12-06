@@ -43,7 +43,9 @@ impl Compiler<'_> {
         }
         let (resolved, fallback) = self.resolve(name, NameKind::Function);
         let global = fallback.as_deref().unwrap_or(&resolved);
-        let Some((operator, argument)) = self.guarded_operation(global, arguments) else {
+        // The value form owns the argument cleanup for calls and branches.
+        // Use it for complex arguments before branching on their result.
+        let Some((operator, argument)) = self.guarded_operation(global, arguments, false) else {
             return Ok(None);
         };
         if operator != BuiltinUnary::TypeCheck(TypeMask::NULL) {

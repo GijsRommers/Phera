@@ -198,6 +198,7 @@ fn is_breakable(instruction: Instruction) -> bool {
         Instruction::AttributeDiagnostics
             | Instruction::Nop
             | Instruction::Clear { .. }
+            | Instruction::ClearSet { .. }
             | Instruction::CheckType { .. }
             | Instruction::ReceiveDefault { .. }
             | Instruction::GeneratorStart

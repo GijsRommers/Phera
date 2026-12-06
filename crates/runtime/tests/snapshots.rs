@@ -805,6 +805,51 @@ async fn class_aliases_are_each_requests_own() {
     );
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn recycled_forks_relink_class_operands_and_types_after_an_alias() {
+    let source = r#"<?php
+        interface Marker {}
+        class Alpha extends Exception implements Marker { const LABEL = 'alpha'; }
+        class Beta extends Exception implements Marker { const LABEL = 'beta'; }
+        class Holder { public (Named&Marker)|stdClass $value; }
+        function known(object $value): bool { return $value instanceof Named; }
+        function typed(Named&Marker $value): Named { return $value; }
+        function caught(Exception $value): string {
+            try { throw $value; }
+            catch (Named) { return Named::LABEL; }
+            catch (Exception) { return 'other'; }
+        }
+        Phera\snapshot();
+        $alpha = new Alpha();
+        $beta = new Beta();
+        echo (int) known($alpha), (int) known($beta), ':';
+        if (isset($_GET['to'])) {
+            class_alias($_GET['to'], 'Named');
+            $holder = new Holder();
+            $holder->value = typed(new Named());
+            echo get_class($holder->value), ':';
+        }
+        echo (int) known($alpha), (int) known($beta), ':', caught($alpha), '/', caught($beta);
+    "#;
+    let answers = boot_and_answer(
+        "class-links",
+        source,
+        &["/?to=Alpha", "/", "/?to=Beta", "/", "/?to=Alpha"],
+    )
+    .await
+    .expect("snapshot and requests");
+    assert_eq!(
+        answers,
+        [
+            "00:Alpha:10:alpha/other",
+            "00:00:other/other",
+            "00:Beta:01:other/beta",
+            "00:00:other/other",
+            "00:Alpha:10:alpha/other",
+        ]
+    );
+}
+
 /// Class names ignore case in static references (`new POST`), in strings a
 /// script builds, and across requests that share the class.
 #[tokio::test(flavor = "current_thread")]

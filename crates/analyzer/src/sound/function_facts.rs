@@ -445,10 +445,13 @@ impl<'a> LocalScan<'a> {
             | Instruction::SendTake { .. }
             | Instruction::SendConst { .. }
             | Instruction::SendUserCallback { .. } => self.send(None),
-            Instruction::SendSpread { .. } => match self.calls.last_mut() {
-                Some(call) => call.spread = true,
-                None => self.calls_are_bracketed = false,
-            },
+            Instruction::SendSpread { src } => {
+                self.reference(src);
+                match self.calls.last_mut() {
+                    Some(call) => call.spread = true,
+                    None => self.calls_are_bracketed = false,
+                }
+            }
             Instruction::Call { .. } | Instruction::MakeCallable { .. } => self.close_call(),
             _ => {}
         }

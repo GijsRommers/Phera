@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use foldhash::{HashMap, HashMapExt};
+use smallvec::SmallVec;
 
 use phera_bytecode::{CaptureKind, ClosureBinding, FunctionId, Reg};
 use phera_extension_api::NativeError;
@@ -27,11 +28,13 @@ pub(crate) enum ClosureOrigin {
     Callable,
 }
 
+pub(crate) type ClosureCaptures = SmallVec<[Option<Value>; 4]>;
+
 /// Each object owns its static cells independently of other evaluations of the same expression.
 pub(crate) struct ClosureState {
     pub(crate) origin: ClosureOrigin,
-    pub(crate) callee: Callee,
-    pub(crate) captures: Vec<Option<Value>>,
+    pub(crate) callee: Rc<Callee>,
+    pub(crate) captures: ClosureCaptures,
     pub(crate) context: Option<MethodContext>,
     pub(crate) binding: ClosureBinding,
     pub(crate) statics: Option<Rc<RefCell<HashMap<u16, Value>>>>,
@@ -67,6 +70,7 @@ impl Vm {
     }
 
     /// Code and signature are immutable; only the captured PHP values belong to this request.
+    #[inline(never)]
     pub(crate) fn make_closure(
         &mut self,
         destination: Reg,
@@ -85,20 +89,22 @@ impl Vm {
         let capture_count = body.captures as usize;
         let statics = (!body.statics.is_empty()).then(|| Rc::new(RefCell::new(HashMap::new())));
         let context = self.closure_context(binding);
-        let callee = self.cached_closure_callee(frame.cache(), function, index);
-        let first_capture = self
-            .closure_captures
-            .len()
-            .checked_sub(capture_count)
-            .ok_or_else(|| internal_error!("capture count"))?;
-        let captures = if capture_count == 0 {
-            Vec::new()
-        } else {
-            self.closure_captures
-                .drain(first_capture..)
-                .map(|capture| capture.value)
-                .collect()
-        };
+        let callee = frame.cache().closure_signature(function.index(), || {
+            Rc::new(closure_callee(&self.code, index))
+        });
+        let mut captures = ClosureCaptures::with_capacity(capture_count);
+        if capture_count != 0 {
+            let first_capture = self
+                .closure_captures
+                .len()
+                .checked_sub(capture_count)
+                .ok_or_else(|| internal_error!("capture count"))?;
+            captures.extend(
+                self.closure_captures
+                    .drain(first_capture..)
+                    .map(|capture| capture.value),
+            );
+        }
         let state = ClosureState {
             origin: ClosureOrigin::Lexical,
             callee,
@@ -110,27 +116,6 @@ impl Vm {
         let object = self.allocate_closure(state)?;
         self.set(destination, Value::Object(object));
         Ok(())
-    }
-
-    /// Every evaluation of one closure expression shares immutable argument metadata.
-    fn cached_closure_callee(
-        &self,
-        cache: &crate::unit_caches::UnitCache,
-        local: FunctionId,
-        function: FunctionIndex,
-    ) -> Callee {
-        let mut signatures = cache.closure_signatures.borrow_mut();
-        let index = local.index();
-        if signatures.len() <= index {
-            signatures.resize_with(index + 1, || None);
-        }
-        signatures[index]
-            .get_or_insert_with(|| {
-                cache
-                    .base_closure_signature(index)
-                    .unwrap_or_else(|| closure_callee(&self.code, function))
-            })
-            .clone()
     }
 
     /// A static closure keeps private class access while deliberately omitting the receiver.
@@ -152,7 +137,9 @@ impl Vm {
             .classes
             .closure_class()
             .ok_or_else(|| internal_error!("Closure class"))?;
-        let object = self.classes.allocate(class);
+        let object = self
+            .classes
+            .allocate_with_properties(class, phera_value::Properties::default());
         *object.native.borrow_mut() = Some(Box::new(state));
         Ok(object)
     }
@@ -174,12 +161,16 @@ pub(crate) fn captured_values(object: &phera_value::Object) -> Vec<Value> {
 impl ClosureState {
     /// PHP clone and bind copy the current static values into independent reference cells.
     pub(crate) fn duplicate(&self) -> Self {
-        let mut callee = self.callee.clone();
-        if let CallTarget::Magic(target) = &mut callee.target {
-            // Each closure owns its magic receiver once, including when
-            // several copies are examined by the cycle collector.
-            *target = Rc::new((**target).clone());
-        }
+        let callee = if self.origin == ClosureOrigin::Lexical {
+            Rc::clone(&self.callee)
+        } else {
+            let mut callee = (*self.callee).clone();
+            if let CallTarget::Magic(target) = &mut callee.target {
+                // Each closure owns its magic receiver for cycle collection.
+                *target = Rc::new((**target).clone());
+            }
+            Rc::new(callee)
+        };
         let statics = self.statics.as_ref().map(|statics| {
             let copied = statics
                 .borrow()
@@ -222,7 +213,10 @@ impl Vm {
 }
 
 /// The callee of a closure's body; captured values stay in each closure object.
-fn closure_callee(code: &crate::code_table::CodeTable, function: FunctionIndex) -> Callee {
+pub(super) fn closure_callee(
+    code: &crate::code_table::CodeTable,
+    function: FunctionIndex,
+) -> Callee {
     let unit = code.unit(function);
     let body = code.function(function);
     let parameters: Vec<ParameterSpec> = body

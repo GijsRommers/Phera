@@ -21,7 +21,7 @@ use crate::errors::{self, Error};
 use crate::settings::{self, Settings};
 use foldhash::fast::RandomState;
 use hashbrown::HashTable;
-use phera_extension_api::{Context, InternedStr, Value};
+use phera_extension_api::{InternedStr, NativeEnv, Value};
 use std::cell::RefCell;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -88,7 +88,7 @@ impl Cache {
 /// The compiled pattern, or `None` after PHP's warning for a pattern that
 /// does not compile (which also sets `PREG_INTERNAL_ERROR`).
 pub(crate) fn get(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     function: &str,
     pattern: &[u8],
 ) -> Option<Rc<Compiled>> {
@@ -99,7 +99,7 @@ pub(crate) fn get(
 /// [`get`] for a pattern argument as it was passed: a literal is found by
 /// its address.
 pub(crate) fn get_value(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     function: &str,
     pattern: &Value,
 ) -> Option<Rc<Compiled>> {
@@ -115,7 +115,7 @@ pub(crate) fn get_value(
 }
 
 fn compiled_or_warn(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     function: &str,
     found: Result<Rc<Compiled>, String>,
 ) -> Option<Rc<Compiled>> {

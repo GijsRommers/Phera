@@ -6,8 +6,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use phera_ext_standard::Standard;
 use phera_extension_api::testing::TestContext;
 use phera_extension_api::{
-    Context, Diagnostics, Extension, LocalFuture, NativeError, NativeFn, NativeResult, Registry,
-    RequestState, Value, prepare_arguments,
+    Context, Diagnostics, Extension, LocalFuture, NativeEnv, NativeError, NativeFn, NativeResult,
+    Registry, RequestState, Value, prepare_arguments,
 };
 
 pub struct Harness {
@@ -79,6 +79,7 @@ impl Harness {
                 NativeFn::Sync(handler) | NativeFn::DeprecatedSync(handler) => {
                     handler(self, &arguments)
                 }
+                NativeFn::Lean(handler) => handler(self, &arguments),
                 NativeFn::Async(handler) | NativeFn::DeprecatedAsync(handler) => {
                     handler(self, arguments).await
                 }
@@ -90,15 +91,6 @@ impl Harness {
 impl Context for Harness {
     fn write(&mut self, bytes: &[u8]) {
         self.base.write(bytes);
-    }
-    fn diagnostics(&mut self) -> &mut dyn Diagnostics {
-        &mut self.base.diagnostics
-    }
-    fn state(&mut self) -> &mut RequestState {
-        &mut self.base.state
-    }
-    fn strict_types(&self) -> bool {
-        self.base.strict_types
     }
     fn create_object(
         &mut self,
@@ -211,6 +203,22 @@ impl Context for Harness {
             }
         })
     }
+}
+
+impl phera_extension_api::NativeEnv for Harness {
+    fn diagnostics(&mut self) -> &mut dyn Diagnostics {
+        &mut self.base.diagnostics
+    }
+
+    fn state(&mut self) -> &mut RequestState {
+        &mut self.base.state
+    }
+
+    fn strict_types(&self) -> bool {
+        self.base.strict_types
+    }
+
+    phera_extension_api::native_env_without_ini!();
 }
 
 pub const PHP_CALLBACKS: &str = r#"

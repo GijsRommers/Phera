@@ -55,6 +55,77 @@ impl IniOverrides {
     }
 }
 
+/// Reads the request's INI settings: the registry's catalog, the request's
+/// overrides, and the web server's defaults for diagnostics.
+#[derive(Clone, Copy)]
+pub(crate) struct IniView<'a> {
+    registry: &'a phera_extension_api::Registry,
+    overrides: &'a IniOverrides,
+    /// `Some(dev)` while a web request is served (see
+    /// `diagnostic_output::web_default`).
+    web_dev: Option<bool>,
+}
+
+impl<'a> IniView<'a> {
+    pub(crate) fn new(
+        registry: &'a phera_extension_api::Registry,
+        overrides: &'a IniOverrides,
+        web_dev: Option<bool>,
+    ) -> Self {
+        Self {
+            registry,
+            overrides,
+            web_dev,
+        }
+    }
+
+    pub(crate) fn float_precision(self) -> i32 {
+        self.overrides.precision.unwrap_or(14)
+    }
+
+    pub(crate) fn serialization_precision(self) -> i32 {
+        self.overrides.serialization_precision.unwrap_or(-1)
+    }
+
+    pub(crate) fn get(self, name: &[u8]) -> Option<PhpString> {
+        let (slot, entry) = self.registry.ini_entry(name)?;
+        Some(self.local(slot, entry).unwrap_or_default())
+    }
+
+    pub(crate) fn value(self, name: &[u8]) -> Option<PhpString> {
+        let (slot, entry) = self.registry.ini_entry(name)?;
+        self.local(slot, entry)
+    }
+
+    fn local(self, slot: usize, entry: &IniDefinition) -> Option<PhpString> {
+        if entry.name == "error_reporting"
+            && let Some(level) = self.overrides.reporting_number
+        {
+            return Some(level.to_string().into());
+        }
+        self.overrides
+            .get(slot)
+            .cloned()
+            .or_else(|| self.default(slot, entry))
+    }
+
+    fn default(self, slot: usize, entry: &IniDefinition) -> Option<PhpString> {
+        self.overrides
+            .startup
+            .get(slot)
+            .and_then(Clone::clone)
+            .or_else(|| {
+                if self.overrides.web_execution_time && entry.name == "max_execution_time" {
+                    Some("30".into())
+                } else {
+                    crate::diagnostic_output::web_default(self.web_dev, entry.name)
+                        .or(entry.default.as_deref())
+                        .map(PhpString::from)
+                }
+            })
+    }
+}
+
 impl Vm {
     /// The web SAPI changes the default without allocating an INI override table.
     pub fn use_web_execution_time(&mut self) {
@@ -86,11 +157,11 @@ impl Vm {
     }
 
     pub(crate) fn float_precision(&self) -> i32 {
-        self.ini_overrides.precision.unwrap_or(14)
+        self.ini_view().float_precision()
     }
 
     pub(crate) fn serialization_precision(&self) -> i32 {
-        self.ini_overrides.serialization_precision.unwrap_or(-1)
+        self.ini_view().serialization_precision()
     }
 
     pub(crate) fn assertions_disabled(&self) -> bool {
@@ -98,13 +169,11 @@ impl Vm {
     }
 
     pub(crate) fn ini_get(&self, name: &[u8]) -> Option<PhpString> {
-        let (slot, entry) = self.registry.ini_entry(name)?;
-        Some(self.ini_local(slot, entry).unwrap_or_default())
+        self.ini_view().get(name)
     }
 
     pub(crate) fn ini_value(&self, name: &[u8]) -> Option<PhpString> {
-        let (slot, entry) = self.registry.ini_entry(name)?;
-        self.ini_local(slot, entry)
+        self.ini_view().value(name)
     }
 
     /// Directives with a null default can be explicitly set to the empty string.
@@ -113,32 +182,23 @@ impl Vm {
         self.ini_overrides.get(slot)
     }
 
-    fn ini_local(&self, slot: usize, entry: &IniDefinition) -> Option<PhpString> {
-        if entry.name == "error_reporting"
-            && let Some(level) = self.ini_overrides.reporting_number
-        {
-            return Some(level.to_string().into());
+    /// The request's settings as a native function reads them, borrowing
+    /// only the parts of the VM they live in, so that the interpreter loop
+    /// can hold them next to the registers (see `calls::lean_natives`).
+    pub(crate) fn ini_view(&self) -> IniView<'_> {
+        IniView {
+            registry: &self.registry,
+            overrides: &self.ini_overrides,
+            web_dev: self.web_diagnostics_dev(),
         }
-        self.ini_overrides
-            .get(slot)
-            .cloned()
-            .or_else(|| self.ini_default(slot, entry))
+    }
+
+    fn ini_local(&self, slot: usize, entry: &IniDefinition) -> Option<PhpString> {
+        self.ini_view().local(slot, entry)
     }
 
     fn ini_default(&self, slot: usize, entry: &IniDefinition) -> Option<PhpString> {
-        self.ini_overrides
-            .startup
-            .get(slot)
-            .and_then(Clone::clone)
-            .or_else(|| {
-                if self.ini_overrides.web_execution_time && entry.name == "max_execution_time" {
-                    Some("30".into())
-                } else {
-                    self.web_diagnostic_default(entry.name)
-                        .or(entry.default.as_deref())
-                        .map(PhpString::from)
-                }
-            })
+        self.ini_view().default(slot, entry)
     }
 
     pub(crate) fn ini_set(

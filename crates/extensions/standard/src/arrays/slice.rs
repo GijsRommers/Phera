@@ -1,7 +1,7 @@
 //! `array_slice([1, 2, 3, 4], 1, 2)` is `[2, 3]`; `array_reverse` too.
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeResult, Param, ParamType, PhpArray, Value, args,
+    FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value, args,
 };
 
 use super::{IntegerKeys, append_entry};
@@ -22,7 +22,7 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[ARRAY_SLICE, ARRAY_REVERSE];
 /// array_slice([1, 2, 3, 4], -2, null, true);    // [2 => 3, 3 => 4]
 /// array_slice(["a" => 1, 5 => 2], 0);           // ["a" => 1, 0 => 2]
 /// ```
-const ARRAY_SLICE: FunctionEntry = FunctionEntry::sync(
+const ARRAY_SLICE: FunctionEntry = FunctionEntry::lean(
     "array_slice",
     &[
         Param::new("array", ParamType::Array),
@@ -33,7 +33,7 @@ const ARRAY_SLICE: FunctionEntry = FunctionEntry::sync(
     array_slice,
 );
 
-fn array_slice(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_slice(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let array = required_array(arguments, 0);
     let offset = args::int(arguments, 1).unwrap_or_default();
     let range = clamped_range(array.len(), offset, args::int(arguments, 2));
@@ -55,7 +55,7 @@ fn array_slice(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// array_reverse([1, 2, "x" => 3]);       // ["x" => 3, 0 => 2, 1 => 1]
 /// array_reverse([1, 2], true);           // [1 => 2, 0 => 1]
 /// ```
-const ARRAY_REVERSE: FunctionEntry = FunctionEntry::sync(
+const ARRAY_REVERSE: FunctionEntry = FunctionEntry::lean(
     "array_reverse",
     &[
         Param::new("array", ParamType::Array),
@@ -64,7 +64,7 @@ const ARRAY_REVERSE: FunctionEntry = FunctionEntry::sync(
     array_reverse,
 );
 
-fn array_reverse(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_reverse(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let array = required_array(arguments, 0);
     let keys = IntegerKeys::preserve_if(args::bool(arguments, 1).unwrap_or(false));
     // PhpArray::iter() cannot run backwards, so the entries are collected

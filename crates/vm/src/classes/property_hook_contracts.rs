@@ -161,7 +161,7 @@ impl Vm {
             if self
                 .code
                 .facts(hook.function)
-                .class
+                .class()
                 .and_then(|index| self.classes.numbered(index.number()))
                 .is_some_and(|owner| owner.name != property.declaring)
             {

@@ -9,6 +9,7 @@ license.workspace = true
 phera-extension-api.workspace = true
 foldhash.workspace = true
 hashbrown.workspace = true
+smallvec.workspace = true
 pcre2.workspace = true
 # Pins the bundled engine version. Only its error-code constants are used;
 # this crate calls no function of the sys API.

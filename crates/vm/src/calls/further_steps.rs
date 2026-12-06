@@ -2,14 +2,13 @@
 //!
 //! ```php
 //! if ($user->name === 'admin') { ... }   // Fetch $user->name, Binary ===
-//! $parts[] = trim($line);                 // InitCall of a linked function
 //! ```
 //!
 //! `Machine::step` takes the instructions that need only the loop's
 //! borrowed state and that are as frequent as calls and returns. The ones
 //! here are frequent in framework code but rarer in tight loops: plain
 //! value operators (`crate::fast_values`), declared property reads and
-//! writes (`fast_properties`), calls by name (`fast_named_calls`), class
+//! writes (`fast_properties`), class
 //! names (`fast_class_names`), `instanceof` (`fast_instance_of`), `foreach` start and end
 //! (`fast_foreach`). They
 //! are reached through this one function, kept out of line, because every
@@ -18,7 +17,9 @@
 //! them). Each answers [`Step::Slow`], having changed nothing, when its
 //! case is not the plain one, and the VM runs the instruction.
 
-use phera_bytecode::{FetchMode, Instruction, NameId, PathBase, PathId, Reg, SymbolId};
+use phera_bytecode::{
+    FetchMode, IncDec, Instruction, NameId, PathBase, PathId, Reg, StaticId, SymbolId, Target,
+};
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
@@ -34,10 +35,10 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn further_step<const GUARDED: bool>(
         &mut self,
-        instruction: Instruction,
+        instruction: &Instruction,
         position: Position,
     ) -> Step {
-        match instruction {
+        match *instruction {
             // An object with ArrayAccess first, then an array.
             Instruction::FetchIndex {
                 dst,
@@ -46,10 +47,10 @@ impl Machine<'_> {
                 mode: FetchMode::Read,
                 ..
             } => match self.fetch_native_dimension(position, dst, base, index) {
-                Step::Slow => self.value_step::<GUARDED>(&instruction, position),
+                Step::Slow => self.value_step::<GUARDED>(instruction, position),
                 done => done,
             },
-            Instruction::FetchIndex { .. } => self.value_step::<GUARDED>(&instruction, position),
+            Instruction::FetchIndex { .. } => self.value_step::<GUARDED>(instruction, position),
             Instruction::InLiteralArray {
                 dst,
                 needle,
@@ -104,50 +105,18 @@ impl Machine<'_> {
             // Declared property first (disjoint from `[Index]`/`[Append]` dimensions),
             // then ArrayAccess dimensions, then plain array element writes.
             Instruction::AssignPath { path, src } => {
-                match self.assign_property::<GUARDED>(position, path, (src, None)) {
-                    Step::Slow => {
-                        let written = if self.classes.has_dimensions {
-                            self.write_dimension_path(position, path, src)
-                        } else {
-                            Step::Slow
-                        };
-                        match written {
-                            Step::Slow => {
-                                self.assign_element::<GUARDED>(position, path, (src, None))
-                            }
-                            done => done,
-                        }
-                    }
-                    done => done,
-                }
+                self.assign_path_step::<GUARDED>(position, path, src)
             }
-            // Only arrays are written here, so an `ArrayAccess` object on
-            // the path is left to the VM as well.
             Instruction::AssignPathFromLocal { path, src, dst } => {
-                match self.assign_property::<GUARDED>(position, path, (src, Some(dst))) {
-                    Step::Slow => self.assign_element::<GUARDED>(position, path, (src, Some(dst))),
-                    done => done,
-                }
+                self.assign_path_from_local_step::<GUARDED>(position, (path, src, dst))
             }
             Instruction::AssignOpPath { op, dst, path, src } => {
                 self.assign_operation::<GUARDED>(position, (op, dst), path, src)
             }
             Instruction::IncDecPath { mode, dst, path } => {
-                match self.increment_property::<GUARDED>(position, (mode, dst), path) {
-                    Step::Slow => self.increment_element::<GUARDED>(position, (mode, dst), path),
-                    done => done,
-                }
+                self.inc_dec_path_step::<GUARDED>(position, (mode, dst), path)
             }
-            // An array element first, then a native `ArrayAccess` one.
-            Instruction::UnsetPath { path } => {
-                match self.unset_element::<GUARDED>(position, path) {
-                    Step::Slow if self.classes.has_dimensions => {
-                        self.unset_dimension_path(position, path)
-                    }
-                    done => done,
-                }
-            }
-            Instruction::InitCall { function } => self.prepare_named_call(position, function),
+            Instruction::UnsetPath { path } => self.unset_path_step::<GUARDED>(position, path),
             Instruction::FetchNamedClassConstant { dst, class, name } => {
                 self.fetch_named_class_constant::<GUARDED>(position, dst, (class, name))
             }
@@ -167,6 +136,7 @@ impl Machine<'_> {
                 self.fetch_class_name::<GUARDED>(position, dst, class)
             }
             Instruction::SendPath { path } => self.send_path_value(position, path),
+            Instruction::SendSpread { src } => self.send_array_spread(position, src),
             Instruction::MakeReference { dst, path } => {
                 self.make_local_reference(position, dst, path)
             }
@@ -185,6 +155,124 @@ impl Machine<'_> {
             }
             _ => Step::Slow,
         }
+    }
+
+    /// `AssignPath`: a declared property first (disjoint from `[Index]` and
+    /// `[Append]` dimensions), then `ArrayAccess` dimensions, then plain
+    /// array element writes.
+    #[inline(always)]
+    pub(super) fn assign_path_step<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        path: PathId,
+        src: Reg,
+    ) -> Step {
+        match self.assign_property::<GUARDED>(position, path, (src, None)) {
+            Step::Slow => {
+                let written = if self.classes.has_dimensions {
+                    self.write_dimension_path(position, path, src)
+                } else {
+                    Step::Slow
+                };
+                match written {
+                    Step::Slow => self.assign_element::<GUARDED>(position, path, (src, None)),
+                    done => done,
+                }
+            }
+            done => done,
+        }
+    }
+
+    /// `AssignPathFromLocal`: only arrays are written here, so an
+    /// `ArrayAccess` object on the path is left to the VM as well.
+    #[inline(always)]
+    pub(super) fn assign_path_from_local_step<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (path, src, dst): (PathId, Reg, Reg),
+    ) -> Step {
+        match self.assign_property::<GUARDED>(position, path, (src, Some(dst))) {
+            Step::Slow => self.assign_element::<GUARDED>(position, path, (src, Some(dst))),
+            done => done,
+        }
+    }
+
+    /// `IncDecPath`: a declared property first, then an array element.
+    #[inline(always)]
+    pub(super) fn inc_dec_path_step<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (mode, dst): (IncDec, Reg),
+        path: PathId,
+    ) -> Step {
+        match self.increment_property::<GUARDED>(position, (mode, dst), path) {
+            Step::Slow => self.increment_element::<GUARDED>(position, (mode, dst), path),
+            done => done,
+        }
+    }
+
+    /// `UnsetPath`: an array element first, then a native `ArrayAccess` one.
+    #[inline(always)]
+    pub(super) fn unset_path_step<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        path: PathId,
+    ) -> Step {
+        match self.unset_element::<GUARDED>(position, path) {
+            Step::Slow if self.classes.has_dimensions => self.unset_dimension_path(position, path),
+            done => done,
+        }
+    }
+
+    pub(super) fn bind_initialized_static<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        local: Reg,
+        variable: StaticId,
+        initialized: Target,
+    ) -> Step {
+        let Some(value) = self.initialized_static(position, variable) else {
+            return Step::Slow;
+        };
+        self.store_quiet::<GUARDED>(
+            Position {
+                ip: initialized.index(),
+                ..position
+            },
+            local,
+            value,
+        )
+    }
+
+    fn initialized_static(&self, position: Position, variable: StaticId) -> Option<Value> {
+        use crate::calls::prepared_call::CallKind;
+        use crate::closures::{ClosureOrigin, ClosureState};
+        use crate::references::StaticKey;
+
+        if position.frame.kind() == CallKind::Closure {
+            let native = self
+                .current_context()?
+                .closure()?
+                .native
+                .try_borrow()
+                .ok()?;
+            let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
+            if state.origin == ClosureOrigin::Lexical {
+                return state
+                    .statics
+                    .as_ref()?
+                    .try_borrow()
+                    .ok()?
+                    .get(&variable.0)
+                    .cloned();
+            }
+        }
+        self.static_variables
+            .get(&StaticKey {
+                function: position.frame.function,
+                variable: variable.0,
+            })
+            .cloned()
     }
 
     /// A quiet read of a plain variable (`$value ?? $default`): its value,
@@ -215,7 +303,7 @@ impl Machine<'_> {
     /// `FetchConstant` of a scalar constant this site already read, while
     /// no constant has been defined since (see
     /// [`crate::unit_caches::CachedConstant`]).
-    fn fetch_known_constant<const GUARDED: bool>(
+    pub(super) fn fetch_known_constant<const GUARDED: bool>(
         &mut self,
         position: Position,
         destination: Reg,
@@ -236,7 +324,7 @@ impl Machine<'_> {
     /// the same entry of the globals table) and already a PHP reference:
     /// the local becomes another handle on it. The first binding, which
     /// makes the reference, is the VM's.
-    fn bind_known_global<const GUARDED: bool>(
+    pub(super) fn bind_known_global<const GUARDED: bool>(
         &mut self,
         position: Position,
         local: Reg,
@@ -276,7 +364,10 @@ impl Machine<'_> {
                 let Some(name) = names.get(name.index()) else {
                     return Step::Slow;
                 };
-                match self.globals.reference_at(index as usize, name.as_bytes()) {
+                match self
+                    .globals
+                    .reference_at(index as usize, name.text.as_bytes())
+                {
                     Some(cell) => cell,
                     None => return Step::Slow,
                 }

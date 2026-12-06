@@ -9,50 +9,49 @@ file golden.php
 
 function {main} (9 registers, dynamic scope)
   r0 = $error
-  site#0 = r0->name#1([]), after @30
-  handler#0 = Handler { start: @0, end: @6, catch: Some(@7), finally: None, exception: r4, cleanup: [r5] }
-  handler#1 = Handler { start: @0, end: @16, catch: None, finally: Some(@18), exception: r3, cleanup: [r5, r7] }
-  handler#2 = Handler { start: @0, end: @22, catch: Some(@23), finally: None, exception: r2, cleanup: [r3, r4, r5, r7] }
-  handler#3 = Handler { start: @0, end: @34, catch: None, finally: Some(@36), exception: r1, cleanup: [r3, r4, r5, r7, r8] }
+  site#0 = r0->name#1([]), after @29
+  handler#0 = Handler { start: @0, end: @5, catch: Some(@6), finally: None, exception: r4, cleanup: [r5] }
+  handler#1 = Handler { start: @0, end: @15, catch: None, finally: Some(@17), exception: r3, cleanup: [r5, r7] }
+  handler#2 = Handler { start: @0, end: @21, catch: Some(@22), finally: None, exception: r2, cleanup: [r3, r4, r5, r7] }
+  handler#3 = Handler { start: @0, end: @33, catch: None, finally: Some(@35), exception: r1, cleanup: [r3, r4, r5, r7, r8] }
   0000  line 1    New { class: symbol#0 }
   0001  line 1    SendConst { constant: const#0 }
   0002  line 1    Call { dst: r5, result: Used }
   0003  line 1    Throw { source: r5 }
-  0004  line 1    Clear { reg: r5 }
-  0005  line 1    Clear { reg: r6 }
-  0006  line 1    Jump { target: @16 }
-  0007  line 1    InstanceOf { dst: r5, src: r4, class: symbol#1 }
-  0008  line 1    JumpIf { condition: r5, target: @10 }
-  0009  line 1    Jump { target: @15 }
-  0010  line 1    AssignTake { local: r0, src: r4 }
-  0011  line 1    LoadConst { dst: r7, constant: const#1 }
-  0012  line 1    Echo { src: r7 }
-  0013  line 1    Clear { reg: r7 }
-  0014  line 1    Jump { target: @16 }
-  0015  line 1    Throw { source: r4 }
-  0016  line 1    FinallyCall { state: r3, target: @18, reason: Fallthrough }
-  0017  line 1    Jump { target: @22 }
-  0018  line 1    LoadConst { dst: r7, constant: const#2 }
-  0019  line 1    Echo { src: r7 }
-  0020  line 1    Clear { reg: r7 }
-  0021  line 1    FinallyReturn { state: r3 }
-  0022  line 1    Jump { target: @34 }
-  0023  line 1    InstanceOf { dst: r7, src: r2, class: symbol#2 }
-  0024  line 1    JumpIf { condition: r7, target: @26 }
-  0025  line 1    Jump { target: @33 }
-  0026  line 1    AssignTake { local: r0, src: r2 }
-  0027  line 1    CallMethod { site: site#0, dst: r8, result: Used }
-  0028  line 1    InitMethodCall { receiver: r0, method: name#1 }
-  0029  line 1    Call { dst: r8, result: Used }
-  0030  line 1    Echo { src: r8 }
-  0031  line 1    Clear { reg: r8 }
-  0032  line 1    Jump { target: @34 }
-  0033  line 1    Throw { source: r2 }
-  0034  line 1    FinallyCall { state: r1, target: @36, reason: Fallthrough }
-  0035  line 1    Jump { target: @40 }
-  0036  line 1    LoadConst { dst: r8, constant: const#3 }
-  0037  line 1    Echo { src: r8 }
-  0038  line 1    Clear { reg: r8 }
-  0039  line 1    FinallyReturn { state: r1 }
-  0040  line 1    LoadInt { dst: r8, value: 1 }
-  0041  line 1    Return { src: r8 }
+  0004  line 1    ClearSet { registers: [r5, r6] }
+  0005  line 1    Jump { target: @15 }
+  0006  line 1    InstanceOf { dst: r5, src: r4, class: symbol#1 }
+  0007  line 1    JumpIf { condition: r5, target: @9 }
+  0008  line 1    Jump { target: @14 }
+  0009  line 1    AssignTake { local: r0, src: r4 }
+  0010  line 1    LoadConst { dst: r7, constant: const#1 }
+  0011  line 1    Echo { src: r7 }
+  0012  line 1    Clear { reg: r7 }
+  0013  line 1    Jump { target: @15 }
+  0014  line 1    Throw { source: r4 }
+  0015  line 1    FinallyCall { state: r3, target: @17, reason: Fallthrough }
+  0016  line 1    Jump { target: @21 }
+  0017  line 1    LoadConst { dst: r7, constant: const#2 }
+  0018  line 1    Echo { src: r7 }
+  0019  line 1    Clear { reg: r7 }
+  0020  line 1    FinallyReturn { state: r3 }
+  0021  line 1    Jump { target: @33 }
+  0022  line 1    InstanceOf { dst: r7, src: r2, class: symbol#2 }
+  0023  line 1    JumpIf { condition: r7, target: @25 }
+  0024  line 1    Jump { target: @32 }
+  0025  line 1    AssignTake { local: r0, src: r2 }
+  0026  line 1    CallMethod { site: site#0, dst: r8, result: Used }
+  0027  line 1    InitMethodCall { receiver: r0, method: name#1 }
+  0028  line 1    Call { dst: r8, result: Used }
+  0029  line 1    Echo { src: r8 }
+  0030  line 1    Clear { reg: r8 }
+  0031  line 1    Jump { target: @33 }
+  0032  line 1    Throw { source: r2 }
+  0033  line 1    FinallyCall { state: r1, target: @35, reason: Fallthrough }
+  0034  line 1    Jump { target: @39 }
+  0035  line 1    LoadConst { dst: r8, constant: const#3 }
+  0036  line 1    Echo { src: r8 }
+  0037  line 1    Clear { reg: r8 }
+  0038  line 1    FinallyReturn { state: r1 }
+  0039  line 1    LoadInt { dst: r8, value: 1 }
+  0040  line 1    Return { src: r8 }

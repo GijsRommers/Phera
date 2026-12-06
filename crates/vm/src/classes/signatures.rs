@@ -362,9 +362,7 @@ impl Vm {
         if target == "callable" && source == "Closure" {
             return true;
         }
-        if let Some(class) = self.class_for_inheritance(source)
-            && (target == "object" || self.class_matches(&class, target))
-        {
+        if self.linked_atomic_subtype(source, target) {
             return true;
         }
         let mut pending = crate::inline_stack::InlineStack::new();
@@ -377,10 +375,7 @@ impl Vm {
             if name.eq_ignore_ascii_case(target) {
                 return true;
             }
-            if name != source
-                && let Some(class) = self.class_for_inheritance(name)
-                && (target == "object" || self.class_matches(&class, target))
-            {
+            if name != source && self.linked_atomic_subtype(name, target) {
                 return true;
             }
             if let Some((owner_unit, class)) = self.variance_declaration(
@@ -403,6 +398,18 @@ impl Vm {
             }
         }
         false
+    }
+
+    fn linked_atomic_subtype(&self, source: &str, target: &str) -> bool {
+        self.class_for_inheritance(source).is_some_and(|source| {
+            // An autoloaded child can already carry the ancestry of a parent
+            // whose variance check is still completing, before publication.
+            target == "object"
+                || self.classes.get_ref(target).map_or_else(
+                    || source.is_a(target),
+                    |target| source.derives_from_index(target.index),
+                )
+        })
     }
 
     /// Relative declaration types refer to the method's declaring class, including ancestors.

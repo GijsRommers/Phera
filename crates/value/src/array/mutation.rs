@@ -57,6 +57,15 @@ impl DistinctEntries {
 }
 
 impl PhpArray {
+    /// Appends keys present only in `source`, in that array's iteration order.
+    pub fn merge_missing(&mut self, source: &Self) {
+        for (key, value) in source.iter() {
+            if !self.contains_key(&key) {
+                self.insert(key, value.clone());
+            }
+        }
+    }
+
     /// Builds an ordered array from entries whose keys are already distinct.
     /// Callers must validate that property before using this constructor.
     pub fn try_from_distinct<E>(
@@ -279,7 +288,8 @@ impl PhpArray {
                     self.storage.as_map(list_start).append(key, value);
                 }
             }
-            Storage::List(values) if key == ArrayKey::Int(list_key(list_start, values.len())) => {
+            Storage::List(values) if matches!(key, ArrayKey::Int(index) if index == list_key(list_start, values.len())) =>
+            {
                 values.push(Some(value));
             }
             storage => {
@@ -484,7 +494,7 @@ impl PhpArray {
         }
         let value = match &mut self.storage {
             Storage::List(_) => return None,
-            Storage::Map(map) => map.remove_str_bytes(key.as_bytes())?,
+            Storage::Map(map) => map.remove_str(key)?,
         };
         self.dead += 1;
         Some(value)

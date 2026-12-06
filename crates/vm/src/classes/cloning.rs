@@ -242,7 +242,7 @@ impl Vm {
             if prototype.visibility == phera_bytecode::Visibility::Private {
                 break;
             }
-            if caller.is_some_and(|caller| caller.is_a(&prototype.declaring)) {
+            if caller.is_some_and(|caller| self.class_matches(caller, &prototype.declaring)) {
                 return Ok(());
             }
             class = ancestor.parent.clone();

@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use phera_value::{PhpArray, Value};
+use phera_value::Value;
 
 const STUBS: &str = include_str!("../data/native-parameters.tsv");
 
@@ -128,7 +128,7 @@ impl StubDefault {
         match self {
             Self::Null => Some(Value::Null),
             Self::Bool(value) => Some(Value::Bool(value)),
-            Self::EmptyArray => Some(Value::from(PhpArray::new())),
+            Self::EmptyArray => Some(Value::empty_array()),
             Self::Int(number) => Some(Value::Int(number)),
             Self::Float(number) => Some(Value::Float(number)),
             Self::Bytes(hex) => {

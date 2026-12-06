@@ -51,6 +51,23 @@ impl NativeFork for VmNatives<'_> {
         Ok(phera_value::Resource::new(resource.id, resource.kind, copy))
     }
 
+    fn fork_native_payload(
+        &self,
+        object: &Object,
+        state: &dyn Any,
+        fork: &mut Fork<'_>,
+    ) -> Result<Option<Box<dyn Any>>, String> {
+        if let Some(keys) = crate::reference_holders::bound_properties(state) {
+            if keys.is_empty() {
+                return Ok(None);
+            }
+            let address = std::ptr::from_ref(object) as usize;
+            self.rebind.borrow_mut().push((address, keys));
+            return Ok(Some(crate::reference_holders::empty_bookkeeping()));
+        }
+        self.fork_native(object, state, fork).map(Some)
+    }
+
     fn fork_native(
         &self,
         object: &Object,
@@ -69,11 +86,6 @@ impl NativeFork for VmNatives<'_> {
         }
         if let Some(fiber) = crate::fibers::fork_fiber(state, fork) {
             return fiber;
-        }
-        if let Some(keys) = crate::reference_holders::bound_properties(state) {
-            let address = std::ptr::from_ref(object) as usize;
-            self.rebind.borrow_mut().push((address, keys));
-            return Ok(crate::reference_holders::empty_bookkeeping());
         }
         let hook = object
             .class

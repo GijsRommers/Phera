@@ -8,7 +8,7 @@
 use std::cmp::Ordering;
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::CaseSensitivity;
@@ -45,7 +45,7 @@ fn prefix(string: &[u8], length: usize) -> &[u8] {
 /// strcmp("a", "c");     // -2
 /// strcmp("ab", "abcd"); // -1
 /// ```
-const STRCMP: FunctionEntry = FunctionEntry::sync(
+const STRCMP: FunctionEntry = FunctionEntry::lean(
     "strcmp",
     &[
         Param::new("string1", ParamType::String),
@@ -54,7 +54,7 @@ const STRCMP: FunctionEntry = FunctionEntry::sync(
     strcmp,
 );
 
-fn strcmp(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strcmp(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let (left, right) = (args::bytes(arguments, 0), args::bytes(arguments, 1));
     Ok(compare(left, right, CaseSensitivity::Sensitive))
 }
@@ -64,7 +64,7 @@ fn strcmp(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// strcasecmp("HELLO", "hello"); // 0
 /// ```
-const STRCASECMP: FunctionEntry = FunctionEntry::sync(
+const STRCASECMP: FunctionEntry = FunctionEntry::lean(
     "strcasecmp",
     &[
         Param::new("string1", ParamType::String),
@@ -73,7 +73,7 @@ const STRCASECMP: FunctionEntry = FunctionEntry::sync(
     strcasecmp,
 );
 
-fn strcasecmp(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strcasecmp(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let (left, right) = (args::bytes(arguments, 0), args::bytes(arguments, 1));
     Ok(compare(left, right, CaseSensitivity::Insensitive))
 }
@@ -85,7 +85,7 @@ fn strcasecmp(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// strncmp("apple", "apricot", 2); // 0
 /// strncmp("a", "b", -1);          // ValueError
 /// ```
-const STRNCMP: FunctionEntry = FunctionEntry::sync(
+const STRNCMP: FunctionEntry = FunctionEntry::lean(
     "strncmp",
     &[
         Param::new("string1", ParamType::String),
@@ -95,7 +95,7 @@ const STRNCMP: FunctionEntry = FunctionEntry::sync(
     strncmp,
 );
 
-fn strncmp(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strncmp(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     compare_prefixes(arguments, "strncmp", CaseSensitivity::Sensitive)
 }
 
@@ -104,7 +104,7 @@ fn strncmp(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// strncasecmp("Hello", "help", 3); // 0
 /// ```
-const STRNCASECMP: FunctionEntry = FunctionEntry::sync(
+const STRNCASECMP: FunctionEntry = FunctionEntry::lean(
     "strncasecmp",
     &[
         Param::new("string1", ParamType::String),
@@ -114,7 +114,7 @@ const STRNCASECMP: FunctionEntry = FunctionEntry::sync(
     strncasecmp,
 );
 
-fn strncasecmp(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strncasecmp(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     compare_prefixes(arguments, "strncasecmp", CaseSensitivity::Insensitive)
 }
 
@@ -141,7 +141,7 @@ fn compare_prefixes(arguments: &[Value], function: &str, case: CaseSensitivity) 
 /// substr_compare("Hello", "ello", 1);    // 0
 /// substr_compare("Hello", "LL", -3, 2, true); // 0
 /// ```
-const SUBSTR_COMPARE: FunctionEntry = FunctionEntry::sync(
+const SUBSTR_COMPARE: FunctionEntry = FunctionEntry::lean(
     "substr_compare",
     &[
         Param::new("haystack", ParamType::String),
@@ -153,7 +153,7 @@ const SUBSTR_COMPARE: FunctionEntry = FunctionEntry::sync(
     substr_compare,
 );
 
-fn substr_compare(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn substr_compare(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let haystack = args::bytes(arguments, 0);
     let needle = args::bytes(arguments, 1);
     let offset = args::int(arguments, 2).unwrap_or_default();

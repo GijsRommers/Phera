@@ -59,8 +59,10 @@ impl Vm {
                 None => self.new_named_object(&self.class_symbol(symbol)?),
             };
         }
-        let key = self.code.unit_symbol_key(frame.frame.function, symbol);
-        let class = match self.classes.by_key(key) {
+        let class = match self
+            .code
+            .unit_symbol_class(frame.frame.function, symbol, &self.classes)
+        {
             Some(class) => class.clone(),
             None => self
                 .classes
@@ -233,8 +235,10 @@ impl Vm {
         let frame = self
             .current()
             .ok_or_else(|| internal_error!("class symbol"))?;
-        let key = self.code.unit_symbol_key(frame.frame.function, symbol);
-        if let Some(class) = self.classes.by_key(key) {
+        if let Some(class) =
+            self.code
+                .unit_symbol_class(frame.frame.function, symbol, &self.classes)
+        {
             return Ok(Some(class.clone()));
         }
         let written = &frame
@@ -316,7 +320,7 @@ impl Vm {
             phera_bytecode::TRAIT_CLASS_NAME => self
                 .code
                 .facts(frame.frame.function)
-                .class
+                .class()
                 .map(|class| self.classes.class(class))
                 .or_else(|| frame.scope())
                 .cloned(),

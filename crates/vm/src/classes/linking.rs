@@ -600,16 +600,13 @@ impl Vm {
             origin: super::class::ClassOrigin::User,
             identity: identity.clone(),
             ancestors: super::class::ancestor_names(&parent, &interfaces),
-            ancestor_indices: super::class::ancestor_indices(&parent, &interfaces),
+            ancestry: super::class::ClassAncestry::linked(index, parent.as_deref(), &interfaces),
             name_value: phera_value::Value::interned(name.as_bytes()),
             name: name.clone(),
             has_native_layout: parent.as_ref().is_some_and(|class| class.has_native_layout),
             parent,
             interfaces,
-            traits: traits
-                .into_iter()
-                .map(|used_trait| used_trait.name.clone())
-                .collect(),
+            traits,
             enum_info,
             kind: declaration.kind,
             is_abstract: declaration.is_abstract,

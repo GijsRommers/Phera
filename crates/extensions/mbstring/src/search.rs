@@ -237,6 +237,15 @@ fn find(
         }
     };
     let position = offset_of(haystack, offset)?;
+    if ascii && !reverse {
+        let remaining = &haystack[position..];
+        let found = match needle {
+            [] => Some(0),
+            [byte] => memchr::memchr(*byte, remaining),
+            _ => memchr::memmem::find(remaining, needle),
+        };
+        return Some(found.map(|index| position + index));
+    }
     let (from, end) = if reverse && offset < 0 {
         let extra = offset_of(&haystack[position..], count(needle) as i64)
             .unwrap_or(haystack.len() - position);

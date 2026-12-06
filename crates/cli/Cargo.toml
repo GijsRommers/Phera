@@ -17,6 +17,7 @@ path = "src/main.rs"
 phera-packages.workspace = true
 phera-dotenv.workspace = true
 phera-aot.workspace = true
+phera-native-gen.workspace = true
 phera-bytecode.workspace = true
 phera-analyzer.workspace = true
 phera-vm.workspace = true

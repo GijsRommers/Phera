@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use digest::DynDigest;
 use phera_extension_api::{
-    ClassEntry, ClassHooks, ClassKind, Context, FunctionEntry, MethodEntry, NativeClone,
+    ClassEntry, ClassHooks, ClassKind, Context, FunctionEntry, MethodEntry, NativeClone, NativeEnv,
     NativeError, NativeResult, Object, Param, ParamType, PhpArray, Value, Visibility, args,
 };
 
@@ -218,7 +218,7 @@ fn hash_init(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 }
 
 /// `hash_update(HashContext $context, string $data): true`
-const HASH_UPDATE: FunctionEntry = FunctionEntry::sync(
+const HASH_UPDATE: FunctionEntry = FunctionEntry::lean(
     "hash_update",
     &[
         Param::new("context", ParamType::Mixed),
@@ -227,7 +227,7 @@ const HASH_UPDATE: FunctionEntry = FunctionEntry::sync(
     hash_update,
 );
 
-fn hash_update(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn hash_update(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let object = hash_context(arguments, "hash_update")?;
     let mut native = object.native.borrow_mut();
     state_mut(&mut native, "hash_update")?.update(args::bytes(arguments, 1));
@@ -236,7 +236,7 @@ fn hash_update(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 
 /// `hash_final(HashContext $context, bool $binary = false): string`, which
 /// finalizes the context.
-const HASH_FINAL: FunctionEntry = FunctionEntry::sync(
+const HASH_FINAL: FunctionEntry = FunctionEntry::lean(
     "hash_final",
     &[
         Param::new("context", ParamType::Mixed),
@@ -245,7 +245,7 @@ const HASH_FINAL: FunctionEntry = FunctionEntry::sync(
     hash_final,
 );
 
-fn hash_final(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn hash_final(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let object = hash_context(arguments, "hash_final")?;
     let state = take_state(object, "hash_final")?;
     Ok(output(
@@ -271,7 +271,7 @@ fn hash_copy(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 ///
 /// Phera has no stream resources yet, so every call fails the way PHP
 /// fails for a `$stream` that is not one.
-const HASH_UPDATE_STREAM: FunctionEntry = FunctionEntry::sync(
+const HASH_UPDATE_STREAM: FunctionEntry = FunctionEntry::lean(
     "hash_update_stream",
     &[
         Param::new("context", ParamType::Mixed),
@@ -281,7 +281,7 @@ const HASH_UPDATE_STREAM: FunctionEntry = FunctionEntry::sync(
     hash_update_stream,
 );
 
-fn hash_update_stream(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn hash_update_stream(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     hash_context(arguments, "hash_update_stream")?;
     Err(NativeError::type_error(format!(
         "hash_update_stream(): Argument #2 ($stream) must be of type resource, {} given",

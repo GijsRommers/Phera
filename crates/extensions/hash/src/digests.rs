@@ -10,7 +10,8 @@
 
 use digest::Digest;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray, Value, args,
+    Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray,
+    Value, args,
 };
 use subtle::ConstantTimeEq;
 
@@ -72,7 +73,7 @@ fn hash(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 }
 
 /// `hash_hmac(string $algo, string $data, string $key, bool $binary = false): string`
-const HASH_HMAC: FunctionEntry = FunctionEntry::sync(
+const HASH_HMAC: FunctionEntry = FunctionEntry::lean(
     "hash_hmac",
     &[
         Param::new("algo", ParamType::String),
@@ -83,7 +84,7 @@ const HASH_HMAC: FunctionEntry = FunctionEntry::sync(
     hash_hmac,
 );
 
-fn hash_hmac(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn hash_hmac(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let algorithm = options::cryptographic_algorithm(args::bytes(arguments, 0), "hash_hmac")?;
     let hmac = Hmac::new(algorithm, args::bytes(arguments, 2));
     let digest = hmac.sign(args::bytes(arguments, 1));
@@ -91,16 +92,16 @@ fn hash_hmac(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 }
 
 /// `hash_algos(): array`, all sixty names.
-const HASH_ALGOS: FunctionEntry = FunctionEntry::sync("hash_algos", &[], hash_algos);
+const HASH_ALGOS: FunctionEntry = FunctionEntry::lean("hash_algos", &[], hash_algos);
 
-fn hash_algos(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn hash_algos(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     list(ALGORITHMS.iter().map(|&(name, _)| name))
 }
 
 /// `hash_hmac_algos(): array`, the cryptographic algorithms only.
-const HASH_HMAC_ALGOS: FunctionEntry = FunctionEntry::sync("hash_hmac_algos", &[], hash_hmac_algos);
+const HASH_HMAC_ALGOS: FunctionEntry = FunctionEntry::lean("hash_hmac_algos", &[], hash_hmac_algos);
 
-fn hash_hmac_algos(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn hash_hmac_algos(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     let cryptographic = ALGORITHMS
         .iter()
         .filter(|(_, algorithm)| algorithm.block_size().is_some());
@@ -120,7 +121,7 @@ fn list(names: impl Iterator<Item = &'static str>) -> NativeResult {
 /// PHP declares both parameters as strings but never converts them: an int
 /// is a `TypeError` even without `strict_types`, so they are taken as
 /// `mixed` and checked here.
-const HASH_EQUALS: FunctionEntry = FunctionEntry::sync(
+const HASH_EQUALS: FunctionEntry = FunctionEntry::lean(
     "hash_equals",
     &[
         Param::new("known_string", ParamType::Mixed),
@@ -129,7 +130,7 @@ const HASH_EQUALS: FunctionEntry = FunctionEntry::sync(
     hash_equals,
 );
 
-fn hash_equals(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn hash_equals(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     for (index, name) in ["known_string", "user_string"].into_iter().enumerate() {
         let value = &arguments[index];
         if !value.is_string() {
@@ -148,7 +149,7 @@ fn hash_equals(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// `md5(string $string, bool $binary = false): string`. It and `sha1()`
 /// name their algorithm, so they call it directly instead of through
 /// `Algorithm`'s dispatch.
-const MD5: FunctionEntry = FunctionEntry::sync(
+const MD5: FunctionEntry = FunctionEntry::lean(
     "md5",
     &[
         Param::new("string", ParamType::String),
@@ -157,13 +158,13 @@ const MD5: FunctionEntry = FunctionEntry::sync(
     md5,
 );
 
-fn md5(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn md5(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let digest = md5::Md5::digest(args::bytes(arguments, 0));
     Ok(output(digest, args::bool(arguments, 1).unwrap_or(false)))
 }
 
 /// `sha1(string $string, bool $binary = false): string`
-const SHA1: FunctionEntry = FunctionEntry::sync(
+const SHA1: FunctionEntry = FunctionEntry::lean(
     "sha1",
     &[
         Param::new("string", ParamType::String),
@@ -172,7 +173,7 @@ const SHA1: FunctionEntry = FunctionEntry::sync(
     sha1,
 );
 
-fn sha1(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn sha1(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let digest = sha1::Sha1::digest(args::bytes(arguments, 0));
     Ok(output(digest, args::bool(arguments, 1).unwrap_or(false)))
 }

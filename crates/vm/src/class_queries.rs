@@ -151,10 +151,11 @@ impl Vm {
         let count = call.sent as usize;
         if !call.is_plain()
             || !counts.contains(&count)
+            || self.call_stack.top_callee().is_none()
             || !self
                 .call_stack
-                .top_details()
-                .is_some_and(|details| details.named.is_none() && details.extra_named.is_empty())
+                .top_named()
+                .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty)
         {
             return None;
         }

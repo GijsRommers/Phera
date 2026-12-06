@@ -54,7 +54,7 @@ impl Vm {
             if let Some(bound) = &state.context {
                 context = bound.clone();
             }
-            state.callee = Callee {
+            state.callee = Rc::new(Callee {
                 argument_binding: state.callee.argument_binding,
                 name: state.callee.name.clone(),
                 parameters: state.callee.parameters.clone(),
@@ -62,7 +62,7 @@ impl Vm {
                     method: method.clone(),
                     context,
                 },
-            };
+            });
         }
         Ok(Some(state))
     }
@@ -158,7 +158,7 @@ impl Vm {
                 && !self
                     .classes
                     .for_object(receiver)
-                    .is_some_and(|class| class.is_a(&original.name))
+                    .is_some_and(|class| class.derives_from_index(original.index))
             {
                 return Some(format!(
                     "Cannot bind method {}() to object of class {}",

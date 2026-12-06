@@ -3,7 +3,7 @@
 //! levenshtein.c and soundex.c.
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::{buffer, check_size};
@@ -21,7 +21,7 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[SIMILAR_TEXT, LEVENSHTEIN, SOUN
 /// ```php
 /// similar_text("World", "Word", $percent); // 4, and $percent is 88.88…
 /// ```
-const SIMILAR_TEXT: FunctionEntry = FunctionEntry::sync(
+const SIMILAR_TEXT: FunctionEntry = FunctionEntry::lean(
     "similar_text",
     &[
         Param::new("string1", ParamType::String),
@@ -31,7 +31,7 @@ const SIMILAR_TEXT: FunctionEntry = FunctionEntry::sync(
     similar_text,
 );
 
-fn similar_text(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn similar_text(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let first = args::bytes(arguments, 0);
     let second = args::bytes(arguments, 1);
     // php_similar_char recurses into both sides; a stack of pairs still to
@@ -107,7 +107,7 @@ fn longest_common_substring(left: &[u8], right: &[u8]) -> Option<CommonSubstring
 /// levenshtein("kitten", "sitting");          // 3
 /// levenshtein("kitten", "sitting", 1, 5, 1); // 5: two replacements cost more than inserting and deleting
 /// ```
-const LEVENSHTEIN: FunctionEntry = FunctionEntry::sync(
+const LEVENSHTEIN: FunctionEntry = FunctionEntry::lean(
     "levenshtein",
     &[
         Param::new("string1", ParamType::String),
@@ -119,7 +119,7 @@ const LEVENSHTEIN: FunctionEntry = FunctionEntry::sync(
     levenshtein,
 );
 
-fn levenshtein(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn levenshtein(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let mut left = args::bytes(arguments, 0);
     let mut right = args::bytes(arguments, 1);
     let insert = args::int(arguments, 2).unwrap_or(1);
@@ -172,13 +172,13 @@ fn levenshtein(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// soundex("Robert"); // "R163"
 /// soundex("Rupert"); // "R163"
 /// ```
-const SOUNDEX: FunctionEntry = FunctionEntry::sync(
+const SOUNDEX: FunctionEntry = FunctionEntry::lean(
     "soundex",
     &[Param::new("string", ParamType::String)],
     soundex,
 );
 
-fn soundex(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn soundex(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     /// The digit of each letter from A to Z; 0 is a vowel or ignored letter.
     const CODES: &[u8; 26] = b"01230120022455012623010202";
     let mut result = buffer(4)?;

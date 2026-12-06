@@ -33,7 +33,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use phera_bytecode::{BinaryOp, CastKind, FetchMode, Instruction, Reg, Target, UnaryOp};
-use phera_value::{ArrayKey, Diagnostics, PhpArray, Value, to_bool};
+use phera_value::{ArrayKey, Diagnostics, PhpArray, StrRef, Value, to_bool};
 
 use crate::fast::{ScalarStep, store};
 
@@ -91,6 +91,10 @@ fn cast_to_int(operand: Option<&Option<Value>>) -> Option<Value> {
 /// Runs `instruction` if it is one of the cases above; `Fallback`, with
 /// nothing changed, for anything else. Inlined into its one caller,
 /// `Machine::value_step`, which is out of line.
+///
+/// Each case is its own function, so that native AOT code
+/// (`crate::native_aot`), which knows its instruction already, calls the
+/// case without building an `Instruction` or passing this `match`.
 #[inline(always)]
 pub(crate) fn value_step<const GUARDED: bool>(
     instruction: &Instruction,
@@ -99,98 +103,16 @@ pub(crate) fn value_step<const GUARDED: bool>(
 ) -> ScalarStep {
     match *instruction {
         Instruction::Binary { op, dst, lhs, rhs } => {
-            if op == BinaryOp::Concat && dst == lhs && concat_in_place(slots, lhs, rhs) {
-                return ScalarStep::Complete;
-            }
-            let (Some(Some(left)), Some(Some(right))) =
-                (slots.get(lhs.index()), slots.get(rhs.index()))
-            else {
-                return ScalarStep::Fallback;
-            };
-            let left = left.deref();
-            let right = right.deref();
-            let result = plain_binary(op, &left, &right);
-            drop(left);
-            drop(right);
-            match result {
-                Some(value) => store::<GUARDED, _>(slots, dst, value),
-                None => ScalarStep::Fallback,
-            }
+            binary_value::<GUARDED>(slots, op, dst, (lhs, rhs))
         }
         Instruction::BinaryInt { op, dst, lhs, rhs } => {
-            let Some(Some(left)) = slots.get(lhs.index()) else {
-                return ScalarStep::Fallback;
-            };
-            let left = left.deref();
-            let right = Value::Int(i64::from(rhs));
-            let result = plain_binary(op, &left, &right);
-            drop(left);
-            match result {
-                Some(value) => store::<GUARDED, _>(slots, dst, value),
-                None => ScalarStep::Fallback,
-            }
+            binary_int_value::<GUARDED>(slots, op, dst, (lhs, rhs))
         }
-        Instruction::AssignOp {
-            op: BinaryOp::Concat,
-            local,
-            src,
-        } if local != src => assign_concat_plain(slots, local, src),
-        Instruction::AssignOpTake {
-            op: BinaryOp::Concat,
-            local,
-            src,
-        } if local != src => {
-            if GUARDED
-                && slots
-                    .get(src.index())
-                    .is_some_and(crate::fast::owns_heap_values)
-            {
-                return ScalarStep::Fallback;
-            }
-            let step = assign_concat_plain(slots, local, src);
-            if step != ScalarStep::Fallback
-                && let Some(slot) = slots.get_mut(src.index())
-            {
-                *slot = None;
-            }
-            step
+        Instruction::AssignOp { op, local, src } => {
+            assign_op_value::<GUARDED>(slots, op, local, src, false)
         }
-        Instruction::AssignOp { op, local, src } | Instruction::AssignOpTake { op, local, src }
-            if op != BinaryOp::Concat =>
-        {
-            let taking = matches!(instruction, Instruction::AssignOpTake { .. });
-            if taking
-                && GUARDED
-                && slots
-                    .get(src.index())
-                    .is_some_and(crate::fast::owns_heap_values)
-            {
-                return ScalarStep::Fallback;
-            }
-            let (Some(Some(left)), Some(Some(right))) =
-                (slots.get(local.index()), slots.get(src.index()))
-            else {
-                return ScalarStep::Fallback;
-            };
-            if left.is_reference() {
-                return ScalarStep::Fallback;
-            }
-            let right = right.deref();
-            let result = plain_binary(op, left, &right);
-            drop(right);
-            match result {
-                Some(value) => {
-                    let step = store::<GUARDED, _>(slots, local, value);
-                    if taking
-                        && step != ScalarStep::Fallback
-                        && let Some(slot) = slots.get_mut(src.index())
-                    {
-                        *slot = None;
-                    }
-                    step
-                }
-                None => ScalarStep::Fallback,
-            }
+        Instruction::AssignOpTake { op, local, src } => {
+            assign_op_value::<GUARDED>(slots, op, local, src, true)
         }
         Instruction::BinaryBranch {
             op,
@@ -240,72 +162,14 @@ pub(crate) fn value_step<const GUARDED: bool>(
             };
             branch_on_binary::<true>(op, &left.deref(), &Value::Int(i64::from(rhs)), target, ip)
         }
-        Instruction::Unary { op, dst, src } => {
-            let Some(Some(value)) = slots.get(src.index()) else {
-                return ScalarStep::Fallback;
-            };
-            let result = quiet_unary(op, &value.deref());
-            match result {
-                Some(value) => store::<GUARDED, _>(slots, dst, value),
-                None => ScalarStep::Fallback,
-            }
-        }
-        Instruction::Cast {
-            to: CastKind::String,
-            dst,
-            src,
-        } => match cast_to_string(slots.get(src.index())) {
-            Some(text) => store::<GUARDED, _>(slots, dst, text),
-            None => ScalarStep::Fallback,
-        },
-        Instruction::Cast {
-            to: CastKind::Int,
-            dst,
-            src,
-        } => match slots.get(src.index()) {
-            Some(Some(Value::Float(value)))
-                if value.is_finite()
-                    && *value >= -9223372036854775808.0
-                    && *value < 9223372036854775808.0 =>
-            {
-                let value = *value as i64;
-                store::<GUARDED, _>(slots, dst, Value::Int(value))
-            }
-            other => match cast_to_int(other) {
-                Some(value) => store::<GUARDED, _>(slots, dst, value),
-                None => ScalarStep::Fallback,
-            },
-        },
-        Instruction::Cast {
-            to: CastKind::Bool,
-            dst,
-            src,
-        } => match cast_to_bool(slots.get(src.index())) {
-            Some(value) => store::<GUARDED, _>(slots, dst, value),
-            None => ScalarStep::Fallback,
-        },
-        Instruction::Cast {
-            to: CastKind::Float,
-            dst,
-            src,
-        } => match slots.get(src.index()) {
-            Some(Some(Value::Int(value))) => {
-                let value = *value as f64;
-                store::<GUARDED, _>(slots, dst, Value::Float(value))
-            }
-            _ => ScalarStep::Fallback,
-        },
+        Instruction::Unary { op, dst, src } => unary_value::<GUARDED>(slots, op, dst, src),
+        Instruction::Cast { to, dst, src } => cast_value::<GUARDED>(slots, to, dst, src),
         Instruction::JumpIfNull { value, target } => jump_on_null(slots, value, target, true, ip),
         Instruction::JumpIfNotNull { value, target } => {
             jump_on_null(slots, value, target, false, ip)
         }
         Instruction::NewArray { dst, capacity } => {
-            let array = if capacity > 0 {
-                PhpArray::with_capacity(capacity as usize)
-            } else {
-                PhpArray::new()
-            };
-            store::<GUARDED, _>(slots, dst, Value::Array(Rc::new(array)))
+            store::<GUARDED, _>(slots, dst, crate::arrays::new_array(capacity))
         }
         Instruction::ArraySet { array, key, src } => array_set(slots, array, key, src),
         Instruction::ArrayPush { array, src } => array_push(slots, array, src),
@@ -318,65 +182,206 @@ pub(crate) fn value_step<const GUARDED: bool>(
             index,
             mode,
             ..
-        } => {
-            let element = array_element(slots, base, index, mode);
-            match element {
-                Some(value) => store::<GUARDED, _>(slots, dst, value),
-                None => ScalarStep::Fallback,
-            }
-        }
+        } => fetch_index_value::<GUARDED>(slots, dst, (base, index), mode),
         _ => ScalarStep::Fallback,
+    }
+}
+
+/// `Binary`: `$left . $right`, `$a === $b`, `$x + $y` on plain values.
+#[inline(always)]
+pub(crate) fn binary_value<const GUARDED: bool>(
+    slots: &mut [Option<Value>],
+    op: BinaryOp,
+    dst: Reg,
+    (lhs, rhs): (Reg, Reg),
+) -> ScalarStep {
+    if op == BinaryOp::Concat && dst == lhs && concat_in_place(slots, lhs, rhs) {
+        return ScalarStep::Complete;
+    }
+    let (Some(Some(left)), Some(Some(right))) = (slots.get(lhs.index()), slots.get(rhs.index()))
+    else {
+        return ScalarStep::Fallback;
+    };
+    let left = left.deref();
+    let right = right.deref();
+    let result = plain_binary(op, &left, &right);
+    drop(left);
+    drop(right);
+    match result {
+        Some(value) => store::<GUARDED, _>(slots, dst, value),
+        None => ScalarStep::Fallback,
+    }
+}
+
+/// `BinaryInt`: a binary operator with an integer literal on the right.
+#[inline(always)]
+pub(crate) fn binary_int_value<const GUARDED: bool>(
+    slots: &mut [Option<Value>],
+    op: BinaryOp,
+    dst: Reg,
+    (lhs, rhs): (Reg, i32),
+) -> ScalarStep {
+    let Some(Some(left)) = slots.get(lhs.index()) else {
+        return ScalarStep::Fallback;
+    };
+    let left = left.deref();
+    let right = Value::Int(i64::from(rhs));
+    let result = plain_binary(op, &left, &right);
+    drop(left);
+    match result {
+        Some(value) => store::<GUARDED, _>(slots, dst, value),
+        None => ScalarStep::Fallback,
+    }
+}
+
+/// `AssignOp` (`taking == false`) or `AssignOpTake`: `$local <op>= $src`,
+/// the latter also emptying the dead temporary `src`.
+#[inline(always)]
+pub(crate) fn assign_op_value<const GUARDED: bool>(
+    slots: &mut [Option<Value>],
+    op: BinaryOp,
+    local: Reg,
+    src: Reg,
+    taking: bool,
+) -> ScalarStep {
+    if local == src && op == BinaryOp::Concat {
+        return ScalarStep::Fallback;
+    }
+    if taking
+        && GUARDED
+        && slots
+            .get(src.index())
+            .is_some_and(crate::fast::owns_heap_values)
+    {
+        return ScalarStep::Fallback;
+    }
+    let step = if op == BinaryOp::Concat {
+        assign_concat_plain(slots, local, src)
+    } else {
+        let (Some(Some(left)), Some(Some(right))) =
+            (slots.get(local.index()), slots.get(src.index()))
+        else {
+            return ScalarStep::Fallback;
+        };
+        if left.is_reference() {
+            return ScalarStep::Fallback;
+        }
+        let right = right.deref();
+        let result = plain_binary(op, left, &right);
+        drop(right);
+        match result {
+            Some(value) => store::<GUARDED, _>(slots, local, value),
+            None => return ScalarStep::Fallback,
+        }
+    };
+    if taking
+        && step != ScalarStep::Fallback
+        && let Some(slot) = slots.get_mut(src.index())
+    {
+        *slot = None;
+    }
+    step
+}
+
+/// `Unary`: `!$x`, `-$x`, `~$x`, `+$x` on a plain value.
+#[inline(always)]
+pub(crate) fn unary_value<const GUARDED: bool>(
+    slots: &mut [Option<Value>],
+    op: UnaryOp,
+    dst: Reg,
+    src: Reg,
+) -> ScalarStep {
+    let Some(Some(value)) = slots.get(src.index()) else {
+        return ScalarStep::Fallback;
+    };
+    let result = quiet_unary(op, &value.deref());
+    match result {
+        Some(value) => store::<GUARDED, _>(slots, dst, value),
+        None => ScalarStep::Fallback,
+    }
+}
+
+/// `Cast` to a string, an integer, a boolean or a float, where the
+/// conversion raises nothing.
+#[inline(always)]
+pub(crate) fn cast_value<const GUARDED: bool>(
+    slots: &mut [Option<Value>],
+    to: CastKind,
+    dst: Reg,
+    src: Reg,
+) -> ScalarStep {
+    let value = match to {
+        CastKind::String => cast_to_string(slots.get(src.index())),
+        CastKind::Int => match slots.get(src.index()) {
+            Some(Some(Value::Float(value)))
+                if value.is_finite()
+                    && *value >= -9223372036854775808.0
+                    && *value < 9223372036854775808.0 =>
+            {
+                Some(Value::Int(*value as i64))
+            }
+            other => cast_to_int(other),
+        },
+        CastKind::Bool => cast_to_bool(slots.get(src.index())),
+        CastKind::Float => match slots.get(src.index()) {
+            Some(Some(Value::Int(value))) => Some(Value::Float(*value as f64)),
+            _ => None,
+        },
+        _ => None,
+    };
+    match value {
+        Some(value) => store::<GUARDED, _>(slots, dst, value),
+        None => ScalarStep::Fallback,
+    }
+}
+
+/// `FetchIndex` of an array element or string offset by an integer or
+/// string key.
+#[inline(always)]
+pub(crate) fn fetch_index_value<const GUARDED: bool>(
+    slots: &mut [Option<Value>],
+    dst: Reg,
+    (base, index): (Reg, Reg),
+    mode: FetchMode,
+) -> ScalarStep {
+    let element = array_element(slots, base, index, mode);
+    match element {
+        Some(value) => store::<GUARDED, _>(slots, dst, value),
+        None => ScalarStep::Fallback,
     }
 }
 
 /// `$local .= $src` in-place for plain non-reference strings without leaving
 /// `Machine::run` or allocating a temporary string copy of `$src`.
 #[inline(always)]
-fn assign_concat_plain(slots: &mut [Option<Value>], local: Reg, src: Reg) -> ScalarStep {
-    let interned: Option<&'static [u8]> = match slots.get(src.index()) {
-        Some(Some(Value::InternedStr(s))) => Some(s.as_bytes()),
-        Some(Some(Value::String(_))) => None,
-        _ => return ScalarStep::Fallback,
+pub(crate) fn assign_concat_plain(slots: &mut [Option<Value>], local: Reg, src: Reg) -> ScalarStep {
+    let Ok([Some(target), Some(source)]) = slots.get_disjoint_mut([local.index(), src.index()])
+    else {
+        return ScalarStep::Fallback;
     };
-    if let Some(bytes) = interned {
-        match slots.get_mut(local.index()) {
-            Some(Some(slot @ Value::InternedStr(_))) => {
-                let Value::InternedStr(existing) = *slot else {
-                    unreachable!()
-                };
-                let mut owned = existing.to_php_string();
-                owned.push_bytes(bytes);
-                *slot = Value::String(owned);
-                ScalarStep::Complete
-            }
-            Some(Some(Value::String(existing))) => {
-                existing.push_bytes(bytes);
-                ScalarStep::Complete
-            }
-            _ => ScalarStep::Fallback,
-        }
+    if assign_concat_strings(target, source) {
+        ScalarStep::Complete
     } else {
-        let Some(Some(Value::String(src_str))) = slots.get(src.index()) else {
-            return ScalarStep::Fallback;
-        };
-        let src_cloned = src_str.clone();
-        match slots.get_mut(local.index()) {
-            Some(Some(slot @ Value::InternedStr(_))) => {
-                let Value::InternedStr(existing) = *slot else {
-                    unreachable!()
-                };
-                let mut owned = existing.to_php_string();
-                owned.push_bytes(src_cloned.as_bytes());
-                *slot = Value::String(owned);
-                ScalarStep::Complete
-            }
-            Some(Some(Value::String(existing))) => {
-                existing.push_bytes(src_cloned.as_bytes());
-                ScalarStep::Complete
-            }
-            _ => ScalarStep::Fallback,
+        ScalarStep::Fallback
+    }
+}
+
+/// Appends a string, keeping the existing storage for an empty right side
+/// and sharing the right side for an empty left side.
+pub(crate) fn assign_concat_strings(target: &mut Value, source: &Value) -> bool {
+    let (Some(left), Some(right)) = (target.as_str_bytes(), source.as_str_bytes()) else {
+        return false;
+    };
+    if left.is_empty() {
+        *target = source.clone();
+    } else if !right.is_empty() {
+        if let Value::String(text) = target {
+            text.push_bytes(right);
+        } else {
+            *target = Value::String(phera_value::PhpString::concat(left, right));
         }
     }
+    true
 }
 
 /// `Binary Concat` whose result replaces its left operand, as string
@@ -390,10 +395,13 @@ fn assign_concat_plain(slots: &mut [Option<Value>], local: Reg, src: Reg) -> Sca
 /// A string on the left gets the right operand's bytes (a string's, or an
 /// integer's digits) appended where it is, instead of a new string for
 /// every piece. `false`, with nothing changed, for any other operands.
-fn concat_in_place(slots: &mut [Option<Value>], target: Reg, operand: Reg) -> bool {
+pub(crate) fn concat_in_place(slots: &mut [Option<Value>], target: Reg, operand: Reg) -> bool {
     let Ok([Some(target), Some(operand)]) =
         slots.get_disjoint_mut([target.index(), operand.index()])
     else {
+        return false;
+    };
+    let Some(left) = target.as_str_bytes() else {
         return false;
     };
     let (more, number): (&[u8], Option<i64>) = match operand {
@@ -402,6 +410,18 @@ fn concat_in_place(slots: &mut [Option<Value>], target: Reg, operand: Reg) -> bo
         Value::Int(number) => (&[], Some(*number)),
         _ => return false,
     };
+    if left.is_empty() {
+        *target = if number.is_some() {
+            phera_value::to_string_value(operand, &mut phera_value::NoDiagnostics)
+                .expect("integer converts to string")
+        } else {
+            operand.clone()
+        };
+        return true;
+    }
+    if number.is_none() && more.is_empty() {
+        return true;
+    }
     let extra = if number.is_some() { 20 } else { more.len() };
     let write = |buffer: &mut Vec<u8>| match number {
         Some(number) => phera_value::push_integer(buffer, number),
@@ -424,7 +444,7 @@ fn concat_in_place(slots: &mut [Option<Value>], target: Reg, operand: Reg) -> bo
 /// `ArraySet`: `$array[$key] = $src` during array literal construction when
 /// `array` is an array, `key` is an integer or string, and `src` is defined.
 #[inline(always)]
-fn array_set(slots: &mut [Option<Value>], array: Reg, key: Reg, src: Reg) -> ScalarStep {
+pub(crate) fn array_set(slots: &mut [Option<Value>], array: Reg, key: Reg, src: Reg) -> ScalarStep {
     let array_key = match slots.get(key.index()) {
         Some(Some(Value::Int(integer))) => ArrayKey::Int(*integer),
         Some(Some(Value::InternedStr(string))) => match string.numeric_key() {
@@ -448,7 +468,7 @@ fn array_set(slots: &mut [Option<Value>], array: Reg, key: Reg, src: Reg) -> Sca
 /// `ArrayPush`: `$array[] = $src` during array literal construction when
 /// `array` is an array and `src` is defined.
 #[inline(always)]
-fn array_push(slots: &mut [Option<Value>], array: Reg, src: Reg) -> ScalarStep {
+pub(crate) fn array_push(slots: &mut [Option<Value>], array: Reg, src: Reg) -> ScalarStep {
     let Some(Some(source)) = slots.get(src.index()) else {
         return ScalarStep::Fallback;
     };
@@ -462,9 +482,25 @@ fn array_push(slots: &mut [Option<Value>], array: Reg, src: Reg) -> ScalarStep {
     }
 }
 
+/// `array_key_exists($key, $array)` of an array and an integer, boolean or
+/// string key; `None` for anything else, which the call answers.
+#[inline]
+pub(crate) fn key_exists(key: &Value, array: &Value) -> Option<bool> {
+    let Value::Array(array) = array else {
+        return None;
+    };
+    Some(match key {
+        Value::Int(integer) => array.get_int(*integer).is_some(),
+        Value::Bool(boolean) => array.get_int(i64::from(*boolean)).is_some(),
+        Value::InternedStr(string) => array.contains_interned(string),
+        Value::String(string) => array.get_str(string).is_some(),
+        _ => return None,
+    })
+}
+
 /// `ArrayKeyExists`: `array_key_exists($key, $array)` for an array and plain key.
 #[inline(always)]
-fn array_key_exists<const GUARDED: bool>(
+pub(crate) fn array_key_exists<const GUARDED: bool>(
     slots: &mut [Option<Value>],
     dst: Reg,
     key: Reg,
@@ -476,17 +512,9 @@ fn array_key_exists<const GUARDED: bool>(
         else {
             return ScalarStep::Fallback;
         };
-        let array_ref = array_val.deref();
-        let Value::Array(array) = &*array_ref else {
-            return ScalarStep::Fallback;
-        };
-        let key_ref = key_val.deref();
-        match &*key_ref {
-            Value::Int(integer) => array.get_int(*integer).is_some(),
-            Value::Bool(boolean) => array.get_int(i64::from(*boolean)).is_some(),
-            Value::InternedStr(string) => array.contains_interned(string),
-            Value::String(string) => array.get_str(string).is_some(),
-            _ => return ScalarStep::Fallback,
+        match key_exists(&key_val.deref(), &array_val.deref()) {
+            Some(found) => found,
+            None => return ScalarStep::Fallback,
         }
     };
     store::<GUARDED, _>(slots, dst, Value::Bool(found))
@@ -610,7 +638,7 @@ fn is_plain(value: &Value) -> bool {
 /// concatenation of strings and integers, or else the general operator
 /// with a silent sink. One dispatch on the operator, then on the operands.
 #[inline(always)]
-fn plain_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
+pub(crate) fn plain_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
     match op {
         BinaryOp::Identical | BinaryOp::NotIdentical | BinaryOp::Equal | BinaryOp::NotEqual => {
             if let Some(equal) = string_comparison(op, left, right) {
@@ -660,7 +688,7 @@ pub(crate) fn quiet_binary(operator: BinaryOp, left: &Value, right: &Value) -> O
 
 /// A unary operator on a plain value, if it raises nothing. `!` takes an
 /// array too: it only asks whether the array is empty.
-fn quiet_unary(operator: UnaryOp, value: &Value) -> Option<Value> {
+pub(crate) fn quiet_unary(operator: UnaryOp, value: &Value) -> Option<Value> {
     if operator == UnaryOp::Not && matches!(value, Value::Array(_)) {
         return Some(Value::Bool(!to_bool(value)));
     }
@@ -719,17 +747,11 @@ fn string_comparison(op: BinaryOp, left: &Value, right: &Value) -> Option<bool> 
         BinaryOp::NotEqual => (false, true),
         _ => return None,
     };
-    let (left, right) = match (left, right) {
-        (Value::InternedStr(a), Value::InternedStr(b)) if std::ptr::eq(*a, *b) => {
-            return Some(equal);
-        }
-        (Value::InternedStr(a), Value::InternedStr(b)) => (a.as_bytes(), b.as_bytes()),
-        (Value::InternedStr(a), Value::String(b)) => (a.as_bytes(), b.as_bytes()),
-        (Value::String(a), Value::InternedStr(b)) => (a.as_bytes(), b.as_bytes()),
-        (Value::String(a), Value::String(b)) => (a.as_bytes(), b.as_bytes()),
-        _ => return None,
-    };
-    if loose && may_be_numeric(left) && may_be_numeric(right) {
+    let (left, right) = (left.str_ref()?, right.str_ref()?);
+    if matches!((left, right), (StrRef::Interned(a), StrRef::Interned(b)) if std::ptr::eq(a, b)) {
+        return Some(equal);
+    }
+    if loose && may_be_numeric(left.as_bytes()) && may_be_numeric(right.as_bytes()) {
         return None;
     }
     Some((left == right) == equal)
@@ -754,19 +776,23 @@ fn branch_on_binary<const WHEN: bool>(
     target: Target,
     ip: &mut usize,
 ) -> ScalarStep {
-    if let Some(holds) = string_comparison(op, left, right) {
-        if holds == WHEN {
-            *ip = target.index();
-        }
-        return ScalarStep::Complete;
-    }
-    match numeric_or_quiet_binary(op, left, right) {
-        Some(value) => {
-            if to_bool(&value) == WHEN {
+    match binary_condition(op, left, right) {
+        Some(holds) => {
+            if holds == WHEN {
                 *ip = target.index();
             }
             ScalarStep::Complete
         }
         None => ScalarStep::Fallback,
     }
+}
+
+/// Whether `left <op> right` holds, for a comparison the value tier
+/// decides without a diagnostic; `None` for the general handler.
+#[inline(always)]
+pub(crate) fn binary_condition(op: BinaryOp, left: &Value, right: &Value) -> Option<bool> {
+    if let Some(holds) = string_comparison(op, left, right) {
+        return Some(holds);
+    }
+    numeric_or_quiet_binary(op, left, right).map(|value| to_bool(&value))
 }

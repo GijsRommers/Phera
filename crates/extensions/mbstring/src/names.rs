@@ -7,13 +7,14 @@
 //! ```
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeResult, Param, ParamType, PhpArray, Registry, Value, args,
+    Context, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Registry, Value,
+    args,
 };
 
 use crate::encoding::{self, Encoding};
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_list_encodings",
         &[],
         mb_list_encodings,
@@ -42,7 +43,7 @@ pub fn list(values: impl IntoIterator<Item = Value>) -> Value {
 }
 
 /// `mb_list_encodings(): array`
-fn mb_list_encodings(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn mb_list_encodings(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(list(
         Encoding::ALL
             .iter()

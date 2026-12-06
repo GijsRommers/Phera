@@ -31,7 +31,7 @@ async fn matching_entries(context: &mut dyn Context, arguments: &[Value]) -> Nat
     if let Some(array) = args::array(arguments, 1) {
         for (key, value) in array.iter() {
             let subject = context.stringify(value).await?;
-            match Scanner::new(&compiled, subject.as_bytes(), 0).next() {
+            match Scanner::new(&compiled, subject.as_bytes(), 0).next_with(|_, _, _, _| ()) {
                 Some(Err(error)) => {
                     errors::set(context, error);
                     break;

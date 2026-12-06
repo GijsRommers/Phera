@@ -1,7 +1,7 @@
 //! Array construction and match/interpolation expression lowering.
 
 use phera_ast as ast;
-use phera_bytecode::{ConstantKey, Reg};
+use phera_bytecode::{ConstantKey, Reg, UNRESERVED_ARRAY_CAPACITY};
 use phera_source::{CompileDiagnostic, CompileDiagnosticKind};
 use phera_value::ArrayKey;
 
@@ -67,12 +67,13 @@ impl Compiler<'_> {
             return self.literal(value, line);
         }
         let dst = self.allocate_register()?;
-        let list_capacity =
-            if !items.is_empty() && items.iter().all(|item| item.key.is_none() && !item.spread) {
-                items.len().min(u16::MAX as usize) as u16
-            } else {
-                0
-            };
+        let list_capacity = if items.is_empty() {
+            0
+        } else if items.iter().all(|item| item.key.is_none() && !item.spread) {
+            items.len().min(usize::from(UNRESERVED_ARRAY_CAPACITY - 1)) as u16
+        } else {
+            UNRESERVED_ARRAY_CAPACITY
+        };
         self.emit(Instruction::Array(dst, list_capacity), line);
         for item in items {
             let mark = self.mark_temporaries();

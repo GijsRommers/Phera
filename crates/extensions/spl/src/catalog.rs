@@ -5,7 +5,7 @@
 //! ```
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeResult, PhpArray, Registry, Value,
+    ArrayKey, FunctionEntry, NativeEnv, NativeResult, PhpArray, Registry, Value,
 };
 
 const CLASSES: &[&str] = &[
@@ -66,7 +66,7 @@ const CLASSES: &[&str] = &[
     "UnexpectedValueException",
 ];
 
-fn classes(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn classes(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::from(
         CLASSES
             .iter()
@@ -76,5 +76,5 @@ fn classes(_: &mut dyn Context, _: &[Value]) -> NativeResult {
 }
 
 pub(crate) fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync("spl_classes", &[], classes));
+    registry.function(FunctionEntry::lean("spl_classes", &[], classes));
 }

@@ -198,7 +198,7 @@ impl Vm {
                 .map(Value::Object)
                 .unwrap_or_default();
         }
-        if self.code.facts(frame.function).local.is_none() {
+        if self.code.facts(frame.function).local().is_none() {
             // Includes may move their frame while copying locals back to the caller.
             self.finish_include_scope()?;
             frame = self

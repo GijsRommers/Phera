@@ -4,10 +4,10 @@ use std::cmp::Ordering;
 
 use phera_extension_api::Value;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, args,
 };
 
-pub(crate) const ENTRY: FunctionEntry = FunctionEntry::sync(
+pub(crate) const ENTRY: FunctionEntry = FunctionEntry::lean(
     "version_compare",
     &[
         Param::new("version1", ParamType::String),
@@ -19,7 +19,7 @@ pub(crate) const ENTRY: FunctionEntry = FunctionEntry::sync(
     version_compare,
 );
 
-fn version_compare(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn version_compare(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let left = args::string(arguments, 0);
     let right = args::string(arguments, 1);
     let comparison = compare(

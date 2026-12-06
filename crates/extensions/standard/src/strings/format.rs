@@ -6,8 +6,8 @@
 use std::borrow::Cow;
 
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, Registry,
-    Value, args, write_after_diagnostics,
+    Context, FunctionEntry, LocalFuture, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    Registry, Value, args, write_after_diagnostics,
 };
 
 mod parser;
@@ -18,15 +18,9 @@ use self::render::Formatter;
 pub use self::render::render;
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.register_sync_selector("sprintf", |slots| {
+    registry.register_lean_selector("sprintf", |slots| {
         scalar_arguments(slots).then_some(|context, arguments| {
-            format_sync(
-                context,
-                arguments,
-                "sprintf",
-                Values::Arguments,
-                Destination::Return,
-            )
+            format_lean(context, arguments, "sprintf", Values::Arguments)
         })
     });
     registry.register_sync_selector("printf", |slots| {
@@ -45,15 +39,9 @@ pub(super) fn register(registry: &mut Registry) {
             )
         })
     });
-    registry.register_sync_selector("vsprintf", |slots| {
+    registry.register_lean_selector("vsprintf", |slots| {
         scalar_array(slots).then_some(|context, arguments| {
-            format_sync(
-                context,
-                arguments,
-                "vsprintf",
-                Values::Array,
-                Destination::Return,
-            )
+            format_lean(context, arguments, "vsprintf", Values::Array)
         })
     });
     registry.register_sync_selector("vprintf", |slots| {
@@ -242,6 +230,25 @@ fn format_sync(
         ));
     }
     Ok(destination.finish(context, formatter.result))
+}
+
+/// `format_sync` for a function that returns the string (`sprintf`,
+/// `vsprintf`): its scalar values need nothing of the runtime but the
+/// diagnostics, so it is a lean body.
+fn format_lean(
+    context: &mut dyn NativeEnv,
+    arguments: &[Value],
+    function: &str,
+    source: Values,
+) -> NativeResult {
+    let values = format_values(arguments, source);
+    let mut formatter = Formatter::new(args::bytes(arguments, 0), &values)?;
+    if formatter.advance(context, function, source)?.is_some() {
+        return Err(NativeError::error(
+            "Object conversion requires the native call frame",
+        ));
+    }
+    Ok(Value::from(formatter.result))
 }
 
 async fn format(

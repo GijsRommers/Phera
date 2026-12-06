@@ -92,7 +92,8 @@ those constructs.
 | Command | What it does |
 | --- | --- |
 | `phera file.php` | Runs a script (pass `--image app.phb` to run from an AOT image) |
-| `phera build [PATH]` | Discovers, audits, and compiles a project into a `.phb` AOT production image |
+| `phera build [PATH]` | Builds a native AOT executable with an embedded bytecode image |
+| `phera build --bytecode [PATH]` | Writes a `.phb` image for `phera run --image` or `phera serve --image` without invoking Cargo |
 | `phera serve public` | Serves a directory over HTTP: one process, one worker thread per core, many requests per thread (pass `--image app.phb` to serve pre-compiled bytecode) |
 | `phera new shop` | Starts a project: a small JSON application, or Symfony's or Laravel's official one |
 | `phera check src` | Type-checks PHP and PHPDoc at levels 0–10 (`--level max`) and reads PHPStan baselines |
@@ -100,6 +101,10 @@ those constructs.
 | `phera install` | Installs dependencies from `composer.lock` or resolves `composer.json` |
 | `phera upgrade` | Updates Phera. Use `--check` to see the available version or `--version X` to install a specific release |
 | `phera --dump file.php` | Prints the compiled bytecode |
+
+Native builds write `var/phera/app` (`app.exe` on Windows). Run `phera build script.php` to build a CLI script, then launch the executable to run its embedded entrypoint. Directory builds target the web by default. From the project root, run `var/phera/app serve public` for a project with a `public/` document root. Use `--target cli` for a CLI project or `--target both` to include CLI bytecode alongside the native web build.
+
+Bytecode-only builds write `var/phera/app.phb`. In either mode, `-o FILE` (or `[build].output` in `phera.toml`) selects the output, with relative paths resolved from the project root. Native builds require Cargo, Rust, and the Phera workspace sources. Set `PHERA_WORKSPACE_ROOT` if Phera cannot find those sources. Use `--lto thin` for a faster build or `--emit-rust-only` to generate the crate and its image without linking. Use `--emit-guarded` to compile the native bodies used when live objects have destructors.
 
 The checker recognizes Doctrine ORM mapping attributes as property reads
 and writes, including generated identifiers and associations. It also

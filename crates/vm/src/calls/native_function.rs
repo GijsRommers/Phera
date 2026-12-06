@@ -3,7 +3,7 @@
 use super::callback_binding::{ArgumentBinding, ArgumentOrigin};
 use super::native_frames::NativeFrame;
 use crate::Vm;
-use phera_extension_api::{FunctionEntry, NativeError, NativeFn, NativeResult};
+use phera_extension_api::{FunctionEntry, NativeError, NativeFn, NativeResult, SyncBody};
 use phera_value::Value;
 
 /// How far [`Vm::native_entry_sync`] took a native call.
@@ -165,8 +165,15 @@ impl Vm {
         }
         match entry.handler {
             NativeFn::Sync(handler) | NativeFn::DeprecatedSync(handler) => NativeEntry::Finished(
-                self.run_sync_native(entry, handler, arguments, binding, traced),
+                self.run_sync_native(entry, SyncBody::Full(handler), arguments, binding, traced),
             ),
+            NativeFn::Lean(handler) => NativeEntry::Finished(self.run_sync_native(
+                entry,
+                SyncBody::Lean(handler),
+                arguments,
+                binding,
+                traced,
+            )),
             NativeFn::Async(handler) | NativeFn::DeprecatedAsync(handler) => {
                 NativeEntry::Asynchronous(handler, arguments)
             }
@@ -177,13 +184,13 @@ impl Vm {
     fn run_sync_native(
         &mut self,
         entry: FunctionEntry,
-        handler: phera_extension_api::SyncFn,
+        handler: SyncBody,
         arguments: Vec<Value>,
         binding: ArgumentBinding,
         traced: bool,
     ) -> NativeResult {
         let start = self.error_handlers.pending.len();
-        let result = handler(self, &arguments);
+        let result = handler.call(self, &arguments);
         // A synchronous body runs no PHP, so everything queued since
         // `start` is its own.
         if traced && self.error_handlers.pending.len() > start {

@@ -10,30 +10,30 @@
 
 use phera_extension_api::value::TextKind;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Registry, StrRef, Value,
-    args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpString, Registry,
+    StrRef, Value, args,
 };
 
 use crate::codec::decode;
 use crate::encoding::{self, Encoding};
-use crate::text::{decode_argument, encode_result, substring, text_value};
+use crate::text::{decode_argument, encode_result, substring};
 use crate::unicode::{self, Case};
 use crate::{ENCODING, STRING};
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_strtoupper",
         ONE_STRING,
         mb_strtoupper,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_strtolower",
         ONE_STRING,
         mb_strtolower,
     ));
-    registry.function(FunctionEntry::sync("mb_ucfirst", ONE_STRING, mb_ucfirst));
-    registry.function(FunctionEntry::sync("mb_lcfirst", ONE_STRING, mb_lcfirst));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean("mb_ucfirst", ONE_STRING, mb_ucfirst));
+    registry.function(FunctionEntry::lean("mb_lcfirst", ONE_STRING, mb_lcfirst));
+    registry.function(FunctionEntry::lean(
         "mb_convert_case",
         MB_CONVERT_CASE,
         mb_convert_case,
@@ -43,29 +43,29 @@ pub fn register(registry: &mut Registry) {
 const ONE_STRING: &[Param] = &[STRING, ENCODING];
 
 /// `mb_strtoupper(string $string, ?string $encoding = null): string`
-fn mb_strtoupper(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_strtoupper(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     change_case(ctx, a, "mb_strtoupper", Case::Upper)
 }
 
 /// `mb_strtolower(string $string, ?string $encoding = null): string`
-fn mb_strtolower(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_strtolower(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     change_case(ctx, a, "mb_strtolower", Case::Lower)
 }
 
 /// `mb_ucfirst(string $string, ?string $encoding = null): string`
-fn mb_ucfirst(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_ucfirst(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     change_first(ctx, a, "mb_ucfirst", Case::Title)
 }
 
 /// `mb_lcfirst(string $string, ?string $encoding = null): string`
-fn mb_lcfirst(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_lcfirst(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     change_first(ctx, a, "mb_lcfirst", Case::Lower)
 }
 
 const MB_CONVERT_CASE: &[Param] = &[STRING, Param::new("mode", ParamType::Int), ENCODING];
 
 /// `mb_convert_case(string $string, int $mode, ?string $encoding = null): string`
-fn mb_convert_case(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_convert_case(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let case = Case::from_mode(args::int(a, 1).unwrap_or(0)).ok_or_else(|| {
         NativeError::value_error(
             "mb_convert_case(): Argument #2 ($mode) must be one of the MB_CASE_* constants",
@@ -79,7 +79,7 @@ fn mb_convert_case(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     )))
 }
 
-fn change_case(ctx: &mut dyn Context, a: &[Value], function: &str, case: Case) -> NativeResult {
+fn change_case(ctx: &mut dyn NativeEnv, a: &[Value], function: &str, case: Case) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 1, function)?;
     if encoding == Encoding::Utf8 && args::string(a, 0).map(StrRef::text) == Some(TextKind::Ascii) {
         return Ok(ascii_case(a, case == Case::Upper));
@@ -110,17 +110,20 @@ fn ascii_case(a: &[Value], upper: bool) -> Value {
     if !bytes.iter().any(changes) {
         return args::value(a, 0).clone();
     }
-    let changed = if upper {
-        bytes.to_ascii_uppercase()
-    } else {
-        bytes.to_ascii_lowercase()
-    };
-    text_value(&changed, TextKind::Ascii)
+    if let [byte] = bytes {
+        let changed = if upper {
+            byte.to_ascii_uppercase()
+        } else {
+            byte.to_ascii_lowercase()
+        };
+        return Value::from(&[changed][..]);
+    }
+    Value::String(PhpString::from_ascii_case(bytes, upper))
 }
 
 /// Changes the first character and copies the rest as it is, so invalid
 /// bytes after it survive.
-fn change_first(ctx: &mut dyn Context, a: &[Value], function: &str, case: Case) -> NativeResult {
+fn change_first(ctx: &mut dyn NativeEnv, a: &[Value], function: &str, case: Case) -> NativeResult {
     let (points, encoding) = decode_argument(ctx, a, 1, function)?;
     let bytes = args::bytes(a, 0);
     if let Some(quirk) = uuencode_quirk(&points, encoding, bytes) {

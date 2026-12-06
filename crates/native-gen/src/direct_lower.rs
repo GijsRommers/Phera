@@ -1,0 +1,1868 @@
+//! The direct form of small PHP functions: Rust locals, Rust arguments,
+//! a Rust return value (see `phera_vm::native_aot::direct`).
+//!
+//! ```text
+//! pub fn fast_u0_f3<const G: bool>(ctx, f: DirectFn, this: Option<&Value>,
+//!                                  called: DirectClass, depth: u32,
+//!                                  a0: Option<Value>) -> Option<Value> {
+//!     let mut r0: Option<Value> = a0;          // $key, a Rust local
+//!     let mut r4: Option<Value> = None;
+//!     let mut it0 = Iter::new();               // a `foreach` over an array
+//!     'b6: {
+//!         // block 0
+//!         let v = ctx.direct_elements(f, PathId(0), this?, &[r3.as_ref()?], true)?;
+//!         direct::set(&mut r4, v);
+//!         if !direct::type_check(TypeMask(32), r4.as_ref()?)? { break 'b6; }
+//!         'l9: loop { ... continue 'l9; }
+//!         return None;                         // `new Foo` here: a restart
+//!     }
+//!     // block 6
+//!     return Some(r1.take()?);
+//! }
+//! ```
+//!
+//! A function gets a direct form when the code it runs on some path from
+//! its start to a `return` is code this module lowers to Rust that PHP
+//! cannot observe (see the VM module for why that is exact): moves,
+//! operators that raise nothing, forward branches, `foreach` over arrays,
+//! reads of `$this`, properties, static properties, array elements,
+//! constants and class names, `instanceof`, the pure built-ins, calls of
+//! other functions with a direct form, returns. Every `?` and `return None`
+//! in the generated code is a *restart*: the caller makes the same call the
+//! canonical way. Any other instruction the form can reach is one too: the
+//! form has changed nothing anybody can see by then, so stopping there is
+//! as exact as stopping before a warning (`$cache ??= new Cache()` restarts
+//! the one time it creates the cache).
+//!
+//! Which functions qualify depends on their callees, so it is decided for
+//! the whole build at once ([`DirectSet::build`]): a call of a function
+//! without a direct form is a restart too, and a function stays in the set
+//! while some path from its start reaches a `return` without a restart.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+
+use phera_bytecode::{
+    ArgumentLayout, BinaryOp, BuiltinUnary, CastKind, CompiledUnit, Constant, FetchMode, Function,
+    IncDec, Instruction, PathBase, Reg, Step as PathStep, UnaryOp,
+};
+
+use crate::index::{BodyRef, CallTargets};
+use crate::lower::{fmt_builtin_unary, fmt_byte_string};
+use crate::switches;
+
+/// Most parameters a function with a direct form takes: each is one Rust
+/// argument.
+pub(crate) const MAX_DIRECT_PARAMS: usize = 6;
+
+/// Most registers of a function with a direct form: each is one Rust local.
+pub(crate) const MAX_DIRECT_REGISTERS: u16 = 64;
+
+/// Most scopes (forward-jump targets and `foreach` loops) of a function
+/// with a direct form: each is one nested labeled block or loop.
+pub(crate) const MAX_DIRECT_BLOCKS: usize = 64;
+
+/// Most array keys after a property in one path read (`$this->a[$k][$l]`).
+const MAX_PATH_KEYS: usize = 4;
+
+/// The Rust name of the direct form of function `ordinal` of unit `unit`.
+pub(crate) fn fast_name(unit: usize, ordinal: u32) -> String {
+    format!("fast_u{unit}_f{ordinal}")
+}
+
+/// The restart tally of a function's direct form (`direct::Restarts`): a
+/// form that restarts on most calls, or once recursed deeper than the Rust
+/// stack allows, turns itself off and the canonical body runs alone.
+fn restarts_name(unit: usize, ordinal: u32) -> String {
+    format!("RESTARTS_U{unit}_F{ordinal}")
+}
+
+/// A path from the module of unit `from` to item `name` of unit `unit`.
+fn item_path(unit: usize, from: usize, name: &str) -> String {
+    if unit == from {
+        name.to_owned()
+    } else {
+        format!("super::u{unit}::{name}")
+    }
+}
+
+/// Where the direct form goes after one instruction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Edges {
+    /// The instruction restarts: nothing the form lowers.
+    Restart,
+    /// The instruction returns.
+    Return,
+    /// The instruction runs, then control goes to one of these positions
+    /// (`ip + 1` when it falls through).
+    Next(Vec<u32>),
+}
+
+/// A static call (`self::f()`, `Foo::f()`, `static::f()`) or a call of a
+/// function by name (`enum_value($x)`): its `InitStaticCall` or `InitCall`,
+/// how many arguments it sends, and how the callee is found.
+#[derive(Debug, Clone, Copy)]
+struct StaticCall {
+    init: u32,
+    argc: usize,
+    /// `static::f()`: late static binding.
+    late: bool,
+    /// `f()`: the function's symbol.
+    named: Option<u32>,
+    /// `parent::format()` of a method no PHP class of the build declares
+    /// (a native one): the class and method symbols.
+    native: Option<(u32, u32)>,
+}
+
+/// One scope of the generated Rust: a labeled block that a forward jump
+/// leaves (closing before its target), or the loop of a `foreach` (from
+/// its `IterNext` to the jump back to it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Scope {
+    open: u32,
+    close: u32,
+    /// `None` for a block, `Some(())` for a loop.
+    looping: bool,
+    /// The block's target or the loop's head.
+    label: u32,
+}
+
+/// How a direct form is laid out, once its callees are known.
+#[derive(Debug, Default, Clone)]
+struct Layout {
+    /// Bitset of the instructions the form can run.
+    live: Vec<u64>,
+    /// Calls of functions without a direct form: restarts.
+    dead_calls: BTreeSet<u32>,
+    scopes: Vec<Scope>,
+    /// Positions some jump goes to.
+    targets: BTreeSet<u32>,
+    /// Instructions computing a boolean that only the branch right after
+    /// them reads: the branch tests the Rust `bool`, and no local holds it.
+    fused: BTreeSet<u32>,
+}
+
+impl Layout {
+    fn is_live(&self, ip: u32) -> bool {
+        bit(&self.live, ip as usize)
+    }
+}
+
+fn bit(bits: &[u64], index: usize) -> bool {
+    bits.get(index / 64)
+        .is_some_and(|word| word & (1 << (index % 64)) != 0)
+}
+
+fn set_bit(bits: &mut [u64], index: usize) {
+    if let Some(word) = bits.get_mut(index / 64) {
+        *word |= 1 << (index % 64);
+    }
+}
+
+/// What a function's direct form calls and how its instructions fit
+/// together.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct DirectShape {
+    /// Declared parameters: the Rust arguments of the direct form.
+    pub(crate) params: usize,
+    /// The position of each call (`CallMethod`, `CallDirect`, or the `Call`
+    /// of a static call) and the body it calls.
+    calls: BTreeMap<u32, BodyRef>,
+    /// For each `Send`: the `InitStaticCall` it sends to, and which argument
+    /// it is.
+    sends: HashMap<u32, (u32, usize)>,
+    /// For each `Call` of a static call: the call.
+    statics: HashMap<u32, StaticCall>,
+    /// Where control goes after each instruction.
+    graph: Vec<Edges>,
+    /// The first comparison of each `switch` the form dispatches with one
+    /// `match`, with the positions that `match` jumps to.
+    switches: BTreeMap<u32, Vec<u32>>,
+    /// Every position some instruction of the function jumps to: what the
+    /// `switch` finders take for block starts.
+    jump_targets: BTreeSet<u32>,
+    layout: Layout,
+}
+
+/// Whether `inst` is the head of a `foreach` loop, the only instruction a
+/// direct form jumps back to.
+fn is_loop_head(inst: Instruction) -> bool {
+    matches!(
+        inst,
+        Instruction::IterNext { .. } | Instruction::IterNextKeyed { .. }
+    )
+}
+
+/// Whether function `function` (ordinal `ordinal` of `unit`, its calls
+/// expected to reach `targets`) could have a direct form, whatever its
+/// callees: `None` when it cannot (a generator, references, a loop other
+/// than `foreach`...).
+pub(crate) fn analyze(
+    unit_index: usize,
+    unit: &CompiledUnit,
+    function: &Function,
+    ordinal: u32,
+    targets: &CallTargets,
+) -> Option<DirectShape> {
+    let plain = ordinal != 0
+        && !function.is_generator
+        && !function.returns_reference
+        && !function.dynamic_scope
+        && !function.observes_arguments
+        && function.captures == 0
+        && function.statics.is_empty()
+        && function.registers <= MAX_DIRECT_REGISTERS
+        && !function.name.starts_with('{')
+        && function.argument_layout == ArgumentLayout::Fixed
+        && function.parameters.len() <= MAX_DIRECT_PARAMS
+        && function
+            .parameters
+            .iter()
+            .all(|parameter| !parameter.by_reference && !parameter.variadic);
+    if !plain || function.instructions.is_empty() {
+        return None;
+    }
+
+    use Instruction as I;
+    let insts = &function.instructions;
+    let len = insts.len();
+    let mut shape = DirectShape {
+        params: function.parameters.len(),
+        ..DirectShape::default()
+    };
+    let constant = |id: usize| unit.constants.get(id).is_some();
+
+    // Static calls and calls by name: `InitStaticCall` / `InitCall`, only
+    // sends, then its `Call`.
+    // By `InitStaticCall` / `InitCall`: its `Call`, and the call with
+    // `init` and `argc` still to fill in.
+    let mut groups: HashMap<u32, (u32, StaticCall)> = HashMap::new();
+    for (ip, inst) in insts.iter().enumerate() {
+        let (late, named, native) = match *inst {
+            I::InitStaticCall { class, method, .. } => {
+                let Some(symbol) = unit.symbols.get(class.index()) else {
+                    continue;
+                };
+                let written = symbol.name.trim_start_matches('\\');
+                let late = written.eq_ignore_ascii_case("static");
+                let own =
+                    written.eq_ignore_ascii_case("parent") || written.eq_ignore_ascii_case("self");
+                (late, None, own.then_some((class.0, method.0)))
+            }
+            I::InitCall { function } => (false, Some(function.0), None),
+            _ => continue,
+        };
+        let mut call = ip + 1;
+        while matches!(
+            insts.get(call),
+            Some(
+                I::SendLocal { .. }
+                    | I::SendValue { .. }
+                    | I::SendTake { .. }
+                    | I::SendConst { .. }
+                    | I::SendPath { .. }
+            )
+        ) {
+            call += 1;
+        }
+        if matches!(insts.get(call), Some(I::Call { .. })) {
+            let group = StaticCall {
+                init: ip as u32,
+                argc: call - ip - 1,
+                late,
+                named,
+                native,
+            };
+            groups.insert(ip as u32, (call as u32, group));
+        }
+    }
+
+    let mut graph = Vec::with_capacity(len);
+    for (ip, &inst) in insts.iter().enumerate() {
+        let at = ip as u32;
+        let next = at + 1;
+        let edges = match inst {
+            I::Nop
+            | I::LoadInt { .. }
+            | I::LoadBool { .. }
+            | I::LoadNull { .. }
+            | I::Move { .. }
+            | I::Assign { .. }
+            | I::AssignTake { .. }
+            | I::Clear { .. }
+            | I::ClearSet { .. }
+            | I::Binary { .. }
+            | I::BinaryInt { .. }
+            | I::AssignOp { .. }
+            | I::AssignOpTake { .. }
+            | I::Unary { .. }
+            | I::IncDecLocal { .. }
+            | I::FetchThis { .. }
+            | I::ThisOrNull { .. }
+            | I::CheckType { .. }
+            | I::GuardBuiltin { .. }
+            | I::ArrayKeyExists { .. }
+            | I::InLiteralArray { .. }
+            | I::InstanceOf { .. }
+            | I::FetchConstant { .. }
+            | I::FetchClassName { .. }
+            | I::FetchNamedClassConstant { .. }
+            | I::FetchClassConstant { .. }
+            | I::IterStart { .. }
+            | I::IterEnd { .. }
+            | I::CallNativeDirect { .. } => Edges::Next(vec![next]),
+            I::BuiltinUnary { op, .. } | I::NamespacedBuiltin { op, .. }
+                if op != BuiltinUnary::Defined =>
+            {
+                Edges::Next(vec![next])
+            }
+            I::Return { .. } | I::ReturnNull => Edges::Return,
+            I::Cast { to, .. } if to != CastKind::Array && to != CastKind::Object => {
+                Edges::Next(vec![next])
+            }
+            I::LoadConst { constant: id, .. } | I::AssignConst { constant: id, .. }
+                if constant(id.index()) =>
+            {
+                Edges::Next(vec![next])
+            }
+            I::Jump { target } => Edges::Next(vec![target.0]),
+            I::JumpIf { target, .. }
+            | I::JumpIfNot { target, .. }
+            | I::JumpIfNull { target, .. }
+            | I::JumpIfNotNull { target, .. }
+            | I::BinaryBranch { target, .. }
+            | I::BinaryBranchIf { target, .. }
+            | I::BinaryIntBranch { target, .. }
+            | I::BinaryIntBranchIf { target, .. }
+            | I::InstanceOfBranch { target, .. }
+            | I::InstanceOfBranchIf { target, .. } => Edges::Next(vec![next, target.0]),
+            I::IterNext { end, .. } | I::IterNextKeyed { end, .. } => {
+                Edges::Next(vec![next, end.0])
+            }
+            I::ReceiveDefault { param, passed } if param.index() < shape.params => {
+                Edges::Next(vec![next, passed.0])
+            }
+            I::FetchProp { mode, .. } | I::FetchIndex { mode, .. }
+                if mode != FetchMode::Destructure =>
+            {
+                Edges::Next(vec![next])
+            }
+            I::Fetch { path, mode, .. }
+                if mode != FetchMode::Destructure && path_read(function, path.index()) =>
+            {
+                Edges::Next(vec![next])
+            }
+            I::CallMethod { site, .. } => {
+                match (function.method_sites.get(site.index()), targets.at(at)) {
+                    (Some(site), Some(callee)) => {
+                        shape.calls.insert(at, callee);
+                        Edges::Next(vec![site.after.0])
+                    }
+                    _ => Edges::Restart,
+                }
+            }
+            I::CallDirect {
+                function: callee, ..
+            } => match callee.0.checked_add(1) {
+                Some(ordinal) => {
+                    shape.calls.insert(
+                        at,
+                        BodyRef {
+                            unit: unit_index,
+                            ordinal,
+                        },
+                    );
+                    Edges::Next(vec![next])
+                }
+                None => Edges::Restart,
+            },
+            I::InitStaticCall { .. } | I::InitCall { .. } => match groups.get(&at) {
+                Some(&(call, group)) => {
+                    let callee = targets.at(call);
+                    let native = group.native;
+                    // A native method is called only when no PHP method
+                    // was found: the direct handler checks the rest.
+                    let native = if callee.is_none() { native } else { None };
+                    if callee.is_none() && native.is_none() {
+                        Edges::Restart
+                    } else {
+                        for (index, send) in (at + 1..call).enumerate() {
+                            shape.sends.insert(send, (at, index));
+                        }
+                        if let Some(callee) = callee {
+                            shape.calls.insert(call, callee);
+                        }
+                        shape.statics.insert(call, StaticCall { native, ..group });
+                        Edges::Next(vec![next])
+                    }
+                }
+                None => Edges::Restart,
+            },
+            I::SendLocal { .. } | I::SendValue { .. } | I::SendTake { .. } => {
+                Edges::Next(vec![next])
+            }
+            I::SendConst { constant: id } if constant(id.index()) => Edges::Next(vec![next]),
+            I::SendPath { path } if path_read(function, path.index()) => Edges::Next(vec![next]),
+            I::Call { .. } => Edges::Next(vec![next]),
+            // A loop other than `foreach` could run for ever: no direct form.
+            I::IncLocalJump { .. } => return None,
+            _ => Edges::Restart,
+        };
+        graph.push(edges);
+    }
+    // Sends and calls that belong to no static call this form makes (their
+    // `InitStaticCall` restarts) are never reached; any other is a restart.
+    for (ip, inst) in insts.iter().enumerate() {
+        let at = ip as u32;
+        let orphan = match inst {
+            I::SendLocal { .. }
+            | I::SendValue { .. }
+            | I::SendTake { .. }
+            | I::SendConst { .. }
+            | I::SendPath { .. } => !shape.sends.contains_key(&at),
+            I::Call { .. } => !shape.statics.contains_key(&at),
+            _ => false,
+        };
+        if orphan {
+            graph[ip] = Edges::Restart;
+        }
+    }
+
+    for (ip, edges) in graph.iter().enumerate() {
+        let Edges::Next(next) = edges else {
+            continue;
+        };
+        for &target in next {
+            let target = target as usize;
+            if target == ip + 1 {
+                // Falling off the end restarts.
+                continue;
+            }
+            if target >= len || (target <= ip && !is_loop_head(insts[target])) {
+                return None;
+            }
+            shape.jump_targets.insert(target as u32);
+        }
+    }
+    for (ip, inst) in insts.iter().enumerate() {
+        if let Some(target) = crate::cfg::branch_target(function, *inst) {
+            shape.jump_targets.insert(target as u32);
+        }
+        let at = ip as u32;
+        if !matches!(inst, I::BinaryIntBranchIf { .. } | I::BinaryBranchIf { .. }) {
+            continue;
+        }
+        let jumps = if let Some(switch) = switches::int_switch(function, at) {
+            let mut jumps: Vec<u32> = switch.cases.iter().map(|&(_, target)| target).collect();
+            jumps.extend(switch.default);
+            jumps
+        } else {
+            let all = &shape.jump_targets;
+            match switches::string_switch(unit, function, at, |ip| all.contains(&ip)) {
+                Some(switch) => {
+                    let mut jumps: Vec<u32> = switch.cases.iter().map(|case| case.target).collect();
+                    jumps.extend(switch.default);
+                    jumps
+                }
+                None => continue,
+            }
+        };
+        if jumps
+            .iter()
+            .any(|&target| target <= at || target as usize >= len)
+        {
+            return None;
+        }
+        shape.switches.insert(at, jumps);
+    }
+    shape.graph = graph;
+    Some(shape)
+}
+
+/// A path the direct form reads: `$this->a` / `$obj->a` followed by up to
+/// [`MAX_PATH_KEYS`] keys, `$local[$k]...`, or a named static property
+/// (`self::$cache[$k]`).
+fn path_read(function: &Function, path: usize) -> bool {
+    let Some(path) = function.paths.get(path) else {
+        return false;
+    };
+    let keys = match (path.base, path.steps.as_slice()) {
+        (PathBase::This { .. } | PathBase::Register(_), [PathStep::Property(_), keys @ ..]) => keys,
+        (PathBase::Register(_) | PathBase::NamedStaticProperty { .. }, keys) => keys,
+        (PathBase::This { .. }, []) => &[],
+        _ => return false,
+    };
+    keys.len() <= MAX_PATH_KEYS && keys.iter().all(|step| matches!(step, PathStep::Index(_)))
+}
+
+impl DirectShape {
+    /// The layout of the form when the calls `dead` restart: `None` when no
+    /// path from the start reaches a `return` without a restart, or when
+    /// the jumps do not nest into blocks and loops.
+    fn plan(&self, function: &Function, dead: BTreeSet<u32>) -> Option<Layout> {
+        let len = self.graph.len();
+        let words = len.div_ceil(64);
+        let mut live = vec![0u64; words];
+        let mut returns = false;
+        let mut stack = vec![0u32];
+        set_bit(&mut live, 0);
+        let mut edges: Vec<(u32, u32)> = Vec::new();
+        while let Some(ip) = stack.pop() {
+            if dead.contains(&ip) {
+                continue;
+            }
+            let next: &[u32] = match &self.graph[ip as usize] {
+                Edges::Restart => continue,
+                Edges::Return => {
+                    returns = true;
+                    continue;
+                }
+                Edges::Next(next) => next,
+            };
+            let switch = self.switches.get(&ip).map(Vec::as_slice).unwrap_or(&[]);
+            for &target in next.iter().chain(switch) {
+                if target != ip + 1 {
+                    edges.push((ip, target));
+                }
+                if (target as usize) < len && !bit(&live, target as usize) {
+                    set_bit(&mut live, target as usize);
+                    stack.push(target);
+                }
+            }
+        }
+        if !returns {
+            return None;
+        }
+
+        // Blocks open before the first jump that leaves them; a loop runs
+        // from its head to the last jump back to it.
+        let mut blocks: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut loops: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut targets = BTreeSet::new();
+        for &(source, target) in &edges {
+            targets.insert(target);
+            if target > source {
+                let open = blocks.entry(target).or_insert(source);
+                *open = (*open).min(source);
+            } else {
+                let last = loops.entry(target).or_insert(source);
+                *last = (*last).max(source);
+            }
+        }
+        let loops: Vec<(u32, u32)> = loops
+            .into_iter()
+            .map(|(head, last)| (head, last + 1))
+            .collect();
+        // Make the scopes nest: a block that starts inside another scope
+        // and ends after it opens before that scope instead.
+        loop {
+            let mut changed = false;
+            let spans: Vec<(u32, u32)> = blocks
+                .iter()
+                .map(|(&close, &open)| (open, close))
+                .chain(loops.iter().copied())
+                .collect();
+            for (&close, open) in blocks.iter_mut() {
+                for &(start, end) in &spans {
+                    if start < *open && *open < end && end < close {
+                        *open = start;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for (&close, &open) in &blocks {
+            for &(start, end) in &loops {
+                // A jump into the middle of a loop.
+                if open < start && start < close && close < end {
+                    return None;
+                }
+            }
+        }
+        for (index, &(start, end)) in loops.iter().enumerate() {
+            for &(other_start, other_end) in &loops[index + 1..] {
+                if (start < other_start && other_start < end && end < other_end)
+                    || (other_start < start && start < other_end && other_end < end)
+                {
+                    return None;
+                }
+            }
+        }
+        let mut scopes: Vec<Scope> = blocks
+            .iter()
+            .map(|(&close, &open)| Scope {
+                open,
+                close,
+                looping: false,
+                label: close,
+            })
+            .chain(loops.iter().map(|&(head, end)| Scope {
+                open: head,
+                close: end,
+                looping: true,
+                label: head,
+            }))
+            .collect();
+        if scopes.len() > MAX_DIRECT_BLOCKS {
+            return None;
+        }
+        // Outer scopes first: earlier start, then later end, then a block
+        // before a loop with the same span (a `foreach`'s exit block).
+        scopes.sort_by_key(|scope| (scope.open, std::cmp::Reverse(scope.close), scope.looping));
+
+        let mut layout = Layout {
+            live,
+            dead_calls: dead,
+            scopes,
+            targets,
+            fused: BTreeSet::new(),
+        };
+        layout.fused = self.fusable(function, &layout);
+        Some(layout)
+    }
+
+    /// The instructions computing a boolean that only the `JumpIf` /
+    /// `JumpIfNot` right after them reads.
+    fn fusable(&self, function: &Function, layout: &Layout) -> BTreeSet<u32> {
+        use Instruction as I;
+        let insts = &function.instructions;
+        let mut candidates: BTreeMap<u32, Reg> = BTreeMap::new();
+        for (ip, &inst) in insts.iter().enumerate() {
+            let at = ip as u32;
+            if !layout.is_live(at)
+                || !layout.is_live(at + 1)
+                || layout.targets.contains(&(at + 1))
+                || self.graph[ip] != Edges::Next(vec![at + 1])
+            {
+                continue;
+            }
+            let Some(dst) = bool_def(inst) else {
+                continue;
+            };
+            if let Some(&(I::JumpIf { condition, .. } | I::JumpIfNot { condition, .. })) =
+                insts.get(ip + 1)
+                && condition == dst
+            {
+                candidates.insert(at, dst);
+            }
+        }
+        if candidates.is_empty() {
+            return BTreeSet::new();
+        }
+        // Registers read anywhere else in the form.
+        let mut read = vec![0u64; (function.registers as usize).div_ceil(64) + 1];
+        let mut known = true;
+        for (ip, &inst) in insts.iter().enumerate() {
+            let at = ip as u32;
+            if !layout.is_live(at)
+                || candidates.contains_key(&at)
+                || (at > 0 && candidates.contains_key(&(at - 1)))
+            {
+                continue;
+            }
+            let mut mark = |reg: Reg| set_bit(&mut read, reg.index());
+            match inst {
+                I::CallMethod { site, .. } => {
+                    let Some(site) = function.method_sites.get(site.index()) else {
+                        known = false;
+                        break;
+                    };
+                    mark(site.receiver);
+                    for argument in function
+                        .site_arguments
+                        .get(site.argument_range())
+                        .unwrap_or_default()
+                    {
+                        mark(argument.register());
+                    }
+                }
+                I::SendTake { src, .. } => mark(src),
+                I::SendConst { .. } => {}
+                I::NamespacedBuiltin { src, .. } => mark(src),
+                _ => {
+                    if !phera_compiler::register_operands(function, inst, &mut mark, |_| {}) {
+                        known = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if !known {
+            return BTreeSet::new();
+        }
+        candidates
+            .into_iter()
+            .filter(|&(_, dst)| !bit(&read, dst.index()))
+            .map(|(at, _)| at)
+            .collect()
+    }
+}
+
+/// The register an instruction writes a boolean into, for the ones whose
+/// boolean a direct form can test without a local.
+fn bool_def(inst: Instruction) -> Option<Reg> {
+    use Instruction as I;
+    match inst {
+        I::BuiltinUnary {
+            op: BuiltinUnary::TypeCheck(_),
+            dst,
+            ..
+        }
+        | I::NamespacedBuiltin {
+            op: BuiltinUnary::TypeCheck(_),
+            dst,
+            ..
+        }
+        | I::InstanceOf { dst, .. }
+        | I::ArrayKeyExists { dst, .. }
+        | I::InLiteralArray { dst, .. }
+        | I::Unary {
+            op: UnaryOp::Not,
+            dst,
+            ..
+        } => Some(dst),
+        I::Binary { op, dst, .. } | I::BinaryInt { op, dst, .. } if is_comparison(op) => Some(dst),
+        _ => None,
+    }
+}
+
+fn is_comparison(op: BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::Equal
+            | BinaryOp::NotEqual
+            | BinaryOp::Identical
+            | BinaryOp::NotIdentical
+            | BinaryOp::Less
+            | BinaryOp::LessEqual
+            | BinaryOp::Greater
+            | BinaryOp::GreaterEqual
+    )
+}
+
+/// The functions of a build that get a direct form.
+#[derive(Debug, Default)]
+pub(crate) struct DirectSet {
+    shapes: HashMap<(usize, u32), DirectShape>,
+}
+
+impl DirectSet {
+    /// Keeps, of the functions that qualify on their own (`shapes`, each
+    /// with its function), those that still reach a `return` without a
+    /// restart when calls of functions outside the set restart.
+    pub(crate) fn build(mut shapes: HashMap<(usize, u32), (DirectShape, &Function)>) -> Self {
+        loop {
+            let mut dropped = Vec::new();
+            for (&key, (shape, function)) in &shapes {
+                let dead = dead_calls(shape, &shapes);
+                if shape.plan(function, dead).is_none() {
+                    dropped.push(key);
+                }
+            }
+            if dropped.is_empty() {
+                break;
+            }
+            for key in dropped {
+                shapes.remove(&key);
+            }
+        }
+        let layouts: Vec<((usize, u32), Layout)> = shapes
+            .iter()
+            .filter_map(|(&key, (shape, function))| {
+                let dead = dead_calls(shape, &shapes);
+                Some((key, shape.plan(function, dead)?))
+            })
+            .collect();
+        let mut shapes: HashMap<(usize, u32), DirectShape> = shapes
+            .into_iter()
+            .map(|(key, (shape, _))| (key, shape))
+            .collect();
+        for (key, layout) in layouts {
+            if let Some(shape) = shapes.get_mut(&key) {
+                shape.layout = layout;
+            }
+        }
+        Self { shapes }
+    }
+
+    /// The shape of `body`'s direct form, if it has one.
+    pub(crate) fn get(&self, body: BodyRef) -> Option<&DirectShape> {
+        self.shapes.get(&(body.unit, body.ordinal))
+    }
+}
+
+/// The calls of `shape` whose callee has no direct form in `shapes`.
+fn dead_calls<T>(shape: &DirectShape, shapes: &HashMap<(usize, u32), T>) -> BTreeSet<u32> {
+    shape
+        .calls
+        .iter()
+        .filter(|(_, callee)| !shapes.contains_key(&(callee.unit, callee.ordinal)))
+        .map(|(&ip, _)| ip)
+        .collect()
+}
+
+/// The text of the call of `callee`'s direct form from a canonical body of
+/// unit `from`: the arguments are the expressions `args` (each evaluating
+/// to an `Option<Value>`), `this` an `Option<&Value>` expression, `called`
+/// a `DirectClass` one.
+pub(crate) fn call_expr(
+    callee: BodyRef,
+    shape: &DirectShape,
+    from: usize,
+    (function, this, called): (&str, &str, &str),
+    args: &[String],
+) -> String {
+    let fast = item_path(callee.unit, from, &fast_name(callee.unit, callee.ordinal));
+    let mut text = format!("{fast}::<G>(ctx, {function}, {this}, {called}, depth");
+    for index in 0..shape.params {
+        match args.get(index) {
+            Some(arg) => {
+                let _ = write!(text, ", {arg}");
+            }
+            None => text.push_str(", None"),
+        }
+    }
+    text.push(')');
+    text
+}
+
+/// The canonical body that `callee`'s direct form is generated next to,
+/// named from unit `from`: what a direct call checks the callee runs.
+pub(crate) fn expected_body(callee: BodyRef, from: usize) -> String {
+    format!("{}::<false>", callee.path_from(from))
+}
+
+/// Whether the static call whose `Call` is at `call` binds late
+/// (`static::f()`), for a canonical body's direct attempt.
+pub(crate) fn binds_late(unit: &CompiledUnit, function: &Function, init: u32) -> bool {
+    match function.instructions.get(init as usize) {
+        Some(&Instruction::InitStaticCall { class, .. }) => {
+            unit.symbols.get(class.index()).is_some_and(|symbol| {
+                symbol
+                    .name
+                    .trim_start_matches('\\')
+                    .eq_ignore_ascii_case("static")
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Writes the direct form of function `ordinal` of unit `unit_index`.
+pub(crate) fn lower_direct(
+    out: &mut String,
+    (unit_index, unit): (usize, &CompiledUnit),
+    (ordinal, function): (u32, &Function),
+    set: &DirectSet,
+) {
+    let body = BodyRef {
+        unit: unit_index,
+        ordinal,
+    };
+    let Some(shape) = set.get(body) else {
+        return;
+    };
+    let layout = &shape.layout;
+    let mut emitter = Direct {
+        out: String::new(),
+        unit_index,
+        unit,
+        function,
+        shape,
+        set,
+        used: vec![0; (function.registers as usize).div_ceil(64) + 1],
+        slots: Vec::new(),
+        iterators: BTreeSet::new(),
+        fused: None,
+    };
+    let insts = &function.instructions;
+    // Scope events: closings (innermost first) and openings (outermost
+    // first) before each position.
+    let mut opens: BTreeMap<u32, Vec<Scope>> = BTreeMap::new();
+    let mut closes: BTreeMap<u32, Vec<Scope>> = BTreeMap::new();
+    for &scope in &layout.scopes {
+        opens.entry(scope.open).or_default().push(scope);
+        closes.entry(scope.close).or_default().push(scope);
+    }
+    for list in closes.values_mut() {
+        // Scopes were sorted outermost first; close in reverse.
+        list.sort_by_key(|scope| {
+            (
+                std::cmp::Reverse(scope.open),
+                scope.close,
+                std::cmp::Reverse(scope.looping),
+            )
+        });
+    }
+    let mut ip = 0usize;
+    let mut skip = BTreeSet::new();
+    while ip <= insts.len() {
+        let at = ip as u32;
+        for scope in closes.get(&at).map(Vec::as_slice).unwrap_or(&[]) {
+            if scope.looping {
+                let _ = writeln!(emitter.out, "    break 'l{}; }}", scope.label);
+            } else {
+                let _ = writeln!(emitter.out, "    }}");
+            }
+        }
+        for scope in opens.get(&at).map(Vec::as_slice).unwrap_or(&[]) {
+            if scope.looping {
+                let _ = writeln!(emitter.out, "    'l{}: loop {{", scope.label);
+            } else {
+                let _ = writeln!(emitter.out, "    'b{}: {{", scope.label);
+            }
+        }
+        if ip == insts.len() {
+            break;
+        }
+        if !layout.is_live(at) || skip.contains(&at) {
+            ip += 1;
+            continue;
+        }
+        if matches!(shape.graph[ip], Edges::Restart) || layout.dead_calls.contains(&at) {
+            emitter.line("return None;");
+            ip += 1;
+            continue;
+        }
+        // `return <literal>` compiles to a load into a fresh register and
+        // a return of it; returning the literal itself keeps the register
+        // (and its drop at every other return) out of the Rust function.
+        if let Some((dst, value)) = emitter.literal(insts[ip])
+            && let Some(&Instruction::Return { src }) = insts.get(ip + 1)
+            && src == dst
+            && !layout.targets.contains(&(at + 1))
+            && !opens.contains_key(&(at + 1))
+            && !closes.contains_key(&(at + 1))
+        {
+            emitter.returning(&value);
+            skip.insert(at + 1);
+            ip += 1;
+            continue;
+        }
+        if let Instruction::CallMethod { site, .. } = insts[ip] {
+            emitter.call_method(at, site.index());
+        } else {
+            emitter.instruction(at, insts[ip]);
+        }
+        ip += 1;
+    }
+    // Falling off the end of the code is never expected.
+    let _ = writeln!(emitter.out, "    return None;");
+
+    let fast = fast_name(unit_index, ordinal);
+    let restarts = restarts_name(unit_index, ordinal);
+    let mut params = String::new();
+    let mut args = String::new();
+    for index in 0..shape.params {
+        let _ = write!(params, ", a{index}: Option<Value>");
+        let _ = write!(args, ", a{index}");
+    }
+    let signature = format!(
+        "<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32{params}) -> Option<Value>"
+    );
+    let _ = writeln!(out, "static {restarts}: Restarts = Restarts::new();\n");
+    let _ = writeln!(
+        out,
+        "// PHP: {} (direct form)",
+        function.name.replace(['\n', '\r'], " ")
+    );
+    let _ = writeln!(out, "pub fn {fast}{signature} {{");
+    let _ = writeln!(out, "    if G || {restarts}.off() {{ return None; }}");
+    let _ = writeln!(
+        out,
+        "    if !ctx.direct_room(depth) {{ {restarts}.give_up(); return None; }}"
+    );
+    let _ = writeln!(
+        out,
+        "    let value = {fast}_body::<G>(ctx, f, this, called, depth{args});"
+    );
+    let _ = writeln!(out, "    {restarts}.tally(value.is_some());");
+    let _ = writeln!(out, "    value");
+    let _ = writeln!(out, "}}\n");
+    let _ = writeln!(
+        out,
+        "#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]"
+    );
+    let _ = writeln!(out, "#[inline(always)]");
+    let _ = writeln!(out, "fn {fast}_body{signature} {{");
+    for (index, parameter) in function.parameters.iter().enumerate() {
+        let _ = writeln!(out, "    let mut r{index}: Option<Value> = a{index};");
+        if parameter.ty.is_some() {
+            let _ = writeln!(
+                out,
+                "    if let Some(value) = r{index}.as_mut() {{ if !ctx.direct_param(f, {index}, value) {{ return None; }} }}"
+            );
+        }
+    }
+    for register in shape.params..function.registers as usize {
+        if bit(&emitter.used, register) {
+            let _ = writeln!(out, "    let mut r{register}: Option<Value> = None;");
+        }
+    }
+    for (init, index) in &emitter.slots {
+        let _ = writeln!(out, "    let mut s{init}_{index}: Option<Value> = None;");
+    }
+    for iterator in &emitter.iterators {
+        let _ = writeln!(out, "    let mut it{iterator} = Iter::new();");
+    }
+    out.push_str(&emitter.out);
+    let _ = writeln!(out, "}}\n");
+}
+
+/// Writes the code of one direct form.
+struct Direct<'a> {
+    out: String,
+    unit_index: usize,
+    unit: &'a CompiledUnit,
+    function: &'a Function,
+    shape: &'a DirectShape,
+    set: &'a DirectSet,
+    /// Bitset of the registers the code mentions.
+    used: Vec<u64>,
+    /// The argument slots of static calls: `(InitStaticCall, argument)`.
+    slots: Vec<(u32, usize)>,
+    /// The `foreach` iterators the code mentions.
+    iterators: BTreeSet<u32>,
+    /// The boolean of a fused instruction, for the branch that follows it.
+    fused: Option<String>,
+}
+
+impl Direct<'_> {
+    fn line(&mut self, text: &str) {
+        self.out.push_str("    ");
+        self.out.push_str(text);
+        self.out.push('\n');
+    }
+
+    /// The local of register `reg`.
+    fn reg(&mut self, reg: Reg) -> String {
+        set_bit(&mut self.used, reg.index());
+        format!("r{}", reg.index())
+    }
+
+    /// The value register `reg` holds, borrowed (restart when unset: PHP
+    /// would warn).
+    fn read(&mut self, reg: Reg) -> String {
+        format!("{}.as_ref()?", self.reg(reg))
+    }
+
+    /// Writes the value of expression `value` into register `reg`.
+    fn write(&mut self, reg: Reg, value: &str) {
+        let local = self.reg(reg);
+        self.line(&format!(
+            "{{ let value = {value}; direct::set(&mut {local}, value); }}"
+        ));
+    }
+
+    /// The iterator local of `foreach` iterator `iter`.
+    fn iterator(&mut self, iter: u32) -> String {
+        self.iterators.insert(iter);
+        format!("it{iter}")
+    }
+
+    /// The jump from `from` to `target`: out of a block, or back to the
+    /// head of a loop.
+    fn goto(&self, from: u32, target: u32) -> String {
+        if target == from + 1 {
+            // The planner treats this edge as fallthrough and gives it no label.
+            String::new()
+        } else if target <= from {
+            format!("continue 'l{target};")
+        } else {
+            format!("break 'b{target};")
+        }
+    }
+
+    /// The register and value of an instruction that loads a literal.
+    fn literal(&self, inst: Instruction) -> Option<(Reg, String)> {
+        match inst {
+            Instruction::LoadInt { dst, value } => Some((dst, format!("Value::Int({value}i64)"))),
+            Instruction::LoadBool { dst, value } => Some((dst, format!("Value::Bool({value})"))),
+            Instruction::LoadNull { dst } => Some((dst, "Value::Null".to_owned())),
+            Instruction::LoadConst { dst, constant } => {
+                Some((dst, self.constant(constant.index())))
+            }
+            _ => None,
+        }
+    }
+
+    fn constant(&self, id: usize) -> String {
+        match self.unit.constants.get(id) {
+            Some(Constant::Null) => "Value::Null".to_owned(),
+            Some(Constant::Bool(value)) => format!("Value::Bool({value})"),
+            Some(Constant::Int(value)) => format!("Value::Int({value}i64)"),
+            Some(Constant::Float(value)) => {
+                format!("Value::Float(f64::from_bits({:#x}))", value.to_bits())
+            }
+            _ => format!("ctx.direct_const(f, ConstId({id}))?"),
+        }
+    }
+
+    fn returning(&mut self, value: &str) {
+        if self.function.return_type.is_some() {
+            self.line(&format!(
+                "{{ let mut value = {value}; if !ctx.direct_return(f, &mut value) {{ return None; }} return Some(value); }}"
+            ));
+        } else {
+            self.line(&format!("return Some({value});"));
+        }
+    }
+
+    /// The call of `callee`'s direct form with `this`, `called` and
+    /// arguments.
+    fn call(&self, callee: BodyRef, (this, called): (&str, &str), args: &[String]) -> String {
+        let Some(shape) = self.set.get(callee) else {
+            return "None::<Value>?".to_owned();
+        };
+        let fast = item_path(
+            callee.unit,
+            self.unit_index,
+            &fast_name(callee.unit, callee.ordinal),
+        );
+        let mut text = format!("{fast}::<G>(ctx, g, {this}, {called}, depth + 1");
+        for index in 0..shape.params {
+            match args.get(index) {
+                Some(arg) => {
+                    let _ = write!(text, ", Some({arg})");
+                }
+                None => text.push_str(", None"),
+            }
+        }
+        text.push_str(")?");
+        text
+    }
+
+    fn call_method(&mut self, ip: u32, site: usize) {
+        let function = self.function;
+        let site_id = site;
+        let site = function.method_sites[site];
+        let Some(&callee) = self.shape.calls.get(&ip) else {
+            self.line("return None;");
+            return;
+        };
+        let receiver = self.read(site.receiver);
+        let args: Vec<String> = function
+            .site_arguments
+            .get(site.argument_range())
+            .unwrap_or_default()
+            .iter()
+            .map(|argument| {
+                let read = self.read(argument.register());
+                format!("direct::copy({read})")
+            })
+            .collect();
+        let argc = args.len();
+        let expected = expected_body(callee, self.unit_index);
+        let call = self.call(callee, ("Some(receiver)", "DirectClass::NONE"), &args);
+        let dst = match function.instructions[ip as usize] {
+            Instruction::CallMethod { dst, .. } => dst,
+            _ => return,
+        };
+        let dst = self.reg(dst);
+        self.line(&format!(
+            "{{ let receiver = {receiver}; let g = ctx.direct_method(f, MethodSiteId({site_id}), receiver, {argc}, {expected})?; let value = {call}; direct::set(&mut {dst}, value); }}"
+        ));
+        if site.after.0 != ip + 1 {
+            let goto = self.goto(ip, site.after.0);
+            self.line(&goto);
+        }
+    }
+
+    /// Before the first comparison of a `switch` over literal cases, the
+    /// `match` the canonical body has too (see [`crate::switches`]). With a
+    /// default the `match` takes every integer (or string) subject and any
+    /// other restarts, so the comparisons below it are dead code; without
+    /// one they stay for the subjects it does not take.
+    fn switch(&mut self, ip: u32) {
+        if !self.shape.switches.contains_key(&ip) {
+            return;
+        }
+        if let Some(switch) = switches::int_switch(self.function, ip) {
+            let subject = self.reg(switch.subject);
+            self.line(&format!("match direct::switch_int(&{subject}) {{"));
+            for (value, target) in switch.cases {
+                let goto = self.goto(ip, target);
+                self.line(&format!("    Some({value}) => {{ {goto} }}"));
+            }
+            if let Some(default) = switch.default {
+                let goto = self.goto(ip, default);
+                self.line(&format!("    Some(_) => {{ {goto} }}"));
+                // Any other subject restarts: the comparisons below never
+                // run and leave the generated code.
+                self.line("    None => return None,");
+            } else {
+                self.line("    _ => {}");
+            }
+            self.line("}");
+            return;
+        }
+        let all = &self.shape.jump_targets;
+        let Some(switch) =
+            switches::string_switch(self.unit, self.function, ip, |at| all.contains(&at))
+        else {
+            return;
+        };
+        let subject = self.reg(switch.subject);
+        let temp = switch.temp;
+        self.line(&format!("match direct::switch_str(&{subject}) {{"));
+        // The first case's load already ran; another case leaves its own
+        // constant in the case register, as the comparisons would.
+        for (arm, case) in switch.cases.iter().enumerate() {
+            let goto = self.goto(ip, case.target);
+            let bytes = fmt_byte_string(case.bytes);
+            if arm == 0 {
+                self.line(&format!("    Some({bytes}) => {{ {goto} }}"));
+            } else {
+                let value = self.constant(case.constant as usize);
+                let local = self.reg(temp);
+                self.line(&format!(
+                    "    Some({bytes}) => {{ direct::set(&mut {local}, {value}); {goto} }}"
+                ));
+            }
+        }
+        if let Some(default) = switch.default {
+            let value = self.constant(switch.last_load.1 as usize);
+            let local = self.reg(temp);
+            let goto = self.goto(ip, default);
+            self.line(&format!(
+                "    Some(_) => {{ direct::set(&mut {local}, {value}); {goto} }}"
+            ));
+            self.line("    None => return None,");
+        } else {
+            self.line("    _ => {}");
+        }
+        self.line("}");
+    }
+
+    /// The Rust `bool` of an instruction that computes one (see
+    /// [`bool_def`]), restarting where the instruction would.
+    fn bool_expr(&mut self, inst: Instruction) -> Option<String> {
+        use Instruction as I;
+        Some(match inst {
+            I::BuiltinUnary {
+                op: BuiltinUnary::TypeCheck(mask),
+                src,
+                ..
+            }
+            | I::NamespacedBuiltin {
+                op: BuiltinUnary::TypeCheck(mask),
+                src,
+                ..
+            } => {
+                let src = self.read(src);
+                format!("direct::type_check(TypeMask({}), {src})?", mask.0)
+            }
+            I::InstanceOf { src, class, .. } => {
+                let src = self.read(src);
+                format!(
+                    "ctx.direct_instance_of(f, SymbolId({}), (this, called), {src})?",
+                    class.0
+                )
+            }
+            I::ArrayKeyExists { key, array, .. } => {
+                let (key, array) = (self.read(key), self.read(array));
+                format!("direct::key_exists({key}, {array})?")
+            }
+            I::InLiteralArray {
+                needle,
+                haystack,
+                strict,
+                ..
+            } => {
+                let needle = self.read(needle);
+                format!(
+                    "ctx.direct_in_literal(f, ConstId({}), {needle}, {strict})?",
+                    haystack.0
+                )
+            }
+            I::Unary {
+                op: UnaryOp::Not,
+                src,
+                ..
+            } => {
+                let src = self.read(src);
+                format!("!direct::truthy({src})")
+            }
+            I::Binary { op, lhs, rhs, .. } if is_comparison(op) => {
+                let (lhs, rhs) = (self.read(lhs), self.read(rhs));
+                format!("direct::holds({}, {lhs}, {rhs})?", fmt_binary_op(op))
+            }
+            I::BinaryInt { op, lhs, rhs, .. } if is_comparison(op) => {
+                let lhs = self.read(lhs);
+                format!(
+                    "direct::holds({}, {lhs}, &Value::Int({rhs}i64))?",
+                    fmt_binary_op(op)
+                )
+            }
+            _ => return None,
+        })
+    }
+
+    fn instruction(&mut self, ip: u32, inst: Instruction) {
+        use Instruction as I;
+        if self.shape.layout.fused.contains(&ip)
+            && let Some(test) = self.bool_expr(inst)
+        {
+            self.fused = Some(test);
+            return;
+        }
+        if matches!(inst, I::BinaryIntBranchIf { .. } | I::BinaryBranchIf { .. }) {
+            self.switch(ip);
+        }
+        if let Some(dst) = bool_def(inst)
+            && let Some(test) = self.bool_expr(inst)
+        {
+            self.write(dst, &format!("Value::Bool({test})"));
+            return;
+        }
+        match inst {
+            I::Nop => {}
+            I::LoadInt { dst, value } => self.write(dst, &format!("Value::Int({value}i64)")),
+            I::LoadBool { dst, value } => self.write(dst, &format!("Value::Bool({value})")),
+            I::LoadNull { dst } => self.write(dst, "Value::Null"),
+            I::LoadConst { dst, constant } => {
+                let value = self.constant(constant.index());
+                self.write(dst, &value);
+            }
+            I::AssignConst { local, constant } => {
+                let value = self.constant(constant.index());
+                self.write(local, &value);
+            }
+            I::Move { dst, src } => {
+                let src = self.read(src);
+                self.write(dst, &format!("direct::copy({src})"));
+            }
+            I::Assign { local, src } => {
+                let src = self.read(src);
+                self.write(local, &format!("direct::copy({src})"));
+            }
+            I::AssignTake { local, src } => {
+                let src = self.reg(src);
+                self.write(local, &format!("direct::take(&mut {src})?"));
+            }
+            I::ClearSet { registers } => {
+                for reg in registers.iter() {
+                    let reg = self.reg(reg);
+                    self.line(&format!("direct::clear(&mut {reg});"));
+                }
+            }
+            I::Clear { reg } => {
+                let reg = self.reg(reg);
+                self.line(&format!("direct::clear(&mut {reg});"));
+            }
+            I::Binary { op, dst, lhs, rhs } => {
+                let (lhs, rhs) = (self.read(lhs), self.read(rhs));
+                self.write(
+                    dst,
+                    &format!("direct::binary({}, {lhs}, {rhs})?", fmt_binary_op(op)),
+                );
+            }
+            I::BinaryInt { op, dst, lhs, rhs } => {
+                let lhs = self.read(lhs);
+                self.write(
+                    dst,
+                    &format!(
+                        "direct::binary({}, {lhs}, &Value::Int({rhs}i64))?",
+                        fmt_binary_op(op)
+                    ),
+                );
+            }
+            I::AssignOp { op, local, src } => {
+                let (lhs, rhs) = (self.read(local), self.read(src));
+                self.write(
+                    local,
+                    &format!("direct::binary({}, {lhs}, {rhs})?", fmt_binary_op(op)),
+                );
+            }
+            I::AssignOpTake { op, local, src } => {
+                let (lhs, rhs) = (self.read(local), self.read(src));
+                self.write(
+                    local,
+                    &format!("direct::binary({}, {lhs}, {rhs})?", fmt_binary_op(op)),
+                );
+                let src = self.reg(src);
+                self.line(&format!("direct::clear(&mut {src});"));
+            }
+            I::Unary { op, dst, src } => {
+                let src = self.read(src);
+                self.write(dst, &format!("direct::unary({}, {src})?", fmt_unary_op(op)));
+            }
+            I::Cast { to, dst, src } => {
+                let src = self.read(src);
+                self.write(dst, &format!("direct::cast({}, {src})?", fmt_cast_kind(to)));
+            }
+            I::IncDecLocal { mode, dst, local } => {
+                let local = self.reg(local);
+                self.write(
+                    dst,
+                    &format!("direct::inc_dec({}, &mut {local})?", fmt_inc_dec(mode)),
+                );
+            }
+            I::Jump { target } => {
+                let goto = self.goto(ip, target.0);
+                if !goto.is_empty() {
+                    self.line(&goto);
+                }
+            }
+            I::JumpIf { condition, target } | I::JumpIfNot { condition, target } => {
+                let test = match self.fused.take() {
+                    Some(test) => test,
+                    None => {
+                        let condition = self.read(condition);
+                        format!("direct::truthy({condition})")
+                    }
+                };
+                let test = if matches!(inst, I::JumpIfNot { .. }) {
+                    format!("!({test})")
+                } else {
+                    test
+                };
+                let goto = self.goto(ip, target.0);
+                self.line(&format!("if {test} {{ {goto} }}"));
+            }
+            I::JumpIfNull { value, target } | I::JumpIfNotNull { value, target } => {
+                let value_text = self.read(value);
+                let not = if matches!(inst, I::JumpIfNotNull { .. }) {
+                    "!"
+                } else {
+                    ""
+                };
+                let goto = self.goto(ip, target.0);
+                self.line(&format!(
+                    "if {not}direct::is_null({value_text}) {{ {goto} }}"
+                ));
+            }
+            I::BinaryBranch {
+                op,
+                lhs,
+                rhs,
+                target,
+            }
+            | I::BinaryBranchIf {
+                op,
+                lhs,
+                rhs,
+                target,
+            } => {
+                let (lhs, rhs) = (self.read(lhs), self.read(rhs));
+                let not = if matches!(inst, I::BinaryBranch { .. }) {
+                    "!"
+                } else {
+                    ""
+                };
+                let goto = self.goto(ip, target.0);
+                self.line(&format!(
+                    "if {not}direct::holds({}, {lhs}, {rhs})? {{ {goto} }}",
+                    fmt_binary_op(op)
+                ));
+            }
+            I::BinaryIntBranch {
+                op,
+                lhs,
+                rhs,
+                target,
+            }
+            | I::BinaryIntBranchIf {
+                op,
+                lhs,
+                rhs,
+                target,
+            } => {
+                let lhs = self.read(lhs);
+                let not = if matches!(inst, I::BinaryIntBranch { .. }) {
+                    "!"
+                } else {
+                    ""
+                };
+                let goto = self.goto(ip, target.0);
+                self.line(&format!(
+                    "if {not}direct::holds({}, {lhs}, &Value::Int({rhs}i64))? {{ {goto} }}",
+                    fmt_binary_op(op)
+                ));
+            }
+            I::InstanceOfBranch { src, class, target }
+            | I::InstanceOfBranchIf { src, class, target } => {
+                let src = self.read(src);
+                // `InstanceOfBranch` jumps when the answer is false.
+                let not = if matches!(inst, I::InstanceOfBranch { .. }) {
+                    "!"
+                } else {
+                    ""
+                };
+                let goto = self.goto(ip, target.0);
+                self.line(&format!(
+                    "if {not}ctx.direct_instance_of(f, SymbolId({}), (this, called), {src})? {{ {goto} }}",
+                    class.0
+                ));
+            }
+            I::ReceiveDefault { param, passed } => {
+                let param = self.reg(param);
+                let goto = self.goto(ip, passed.0);
+                self.line(&format!("if {param}.is_some() {{ {goto} }}"));
+            }
+            I::CheckType { local, ty } => {
+                let local = self.reg(local);
+                self.line(&format!(
+                    "if !ctx.direct_check_type(f, TypeId({}), {local}.as_mut()?) {{ return None; }}",
+                    ty.0
+                ));
+            }
+            I::Return { src } => {
+                let src = self.reg(src);
+                self.returning(&format!("direct::take(&mut {src})?"));
+            }
+            I::ReturnNull => self.returning("Value::Null"),
+            I::FetchThis { dst } => self.write(dst, "direct::copy(this?)"),
+            I::ThisOrNull { dst } => {
+                self.write(dst, "this.map_or(Value::Null, direct::copy)");
+            }
+            I::FetchProp {
+                dst,
+                object,
+                path,
+                is_this,
+                ..
+            } => {
+                let object = if is_this {
+                    "this?".to_owned()
+                } else {
+                    self.read(object)
+                };
+                self.write(
+                    dst,
+                    &format!("ctx.direct_prop(f, PathId({}), {object})?", path.0),
+                );
+            }
+            I::Fetch { dst, path, mode } => self.fetch(dst, path.index(), mode),
+            I::FetchIndex {
+                dst,
+                base,
+                index,
+                mode,
+                ..
+            } => {
+                let (base, index) = (self.read(base), self.read(index));
+                self.write(
+                    dst,
+                    &format!("direct::index({base}, {index}, {})?", fmt_fetch_mode(mode)),
+                );
+            }
+            I::GuardBuiltin { .. } => {
+                self.line(&format!(
+                    "if !ctx.direct_builtin(f, {ip}) {{ return None; }}"
+                ));
+            }
+            I::BuiltinUnary { op, dst, src } | I::NamespacedBuiltin { op, dst, src } => {
+                let src = self.read(src);
+                self.write(
+                    dst,
+                    &format!("direct::builtin({}, {src})?", fmt_builtin_unary(op)),
+                );
+            }
+            I::FetchConstant { dst, constant } => {
+                self.write(
+                    dst,
+                    &format!("ctx.direct_constant(f, SymbolId({}))?", constant.0),
+                );
+            }
+            I::FetchClassName { dst, class } => {
+                self.write(
+                    dst,
+                    &format!(
+                        "ctx.direct_class_name(f, SymbolId({}), (this, called))?",
+                        class.0
+                    ),
+                );
+            }
+            I::FetchNamedClassConstant { dst, class, name } => {
+                self.write(
+                    dst,
+                    &format!(
+                        "ctx.direct_class_constant(f, (SymbolId({}), NameId({})), (this, called))?",
+                        class.0, name.0
+                    ),
+                );
+            }
+            I::FetchClassConstant { dst, class, name } => {
+                let class = self.read(class);
+                self.write(
+                    dst,
+                    &format!(
+                        "ctx.direct_class_constant_of(f, {class}, NameId({}), (this, called))?",
+                        name.0
+                    ),
+                );
+            }
+            I::IterStart { iter, src, .. } => {
+                let src = self.read(src);
+                let iterator = self.iterator(u32::from(iter.0));
+                self.line(&format!("direct::iter_start(&mut {iterator}, {src})?;"));
+            }
+            I::IterNext { iter, value, end } => {
+                let iterator = self.iterator(u32::from(iter.0));
+                let value = self.reg(value);
+                let goto = self.goto(ip, end.0);
+                self.line(&format!(
+                    "if !direct::iter_next(&mut {iterator}, &mut {value})? {{ {goto} }}"
+                ));
+            }
+            I::IterNextKeyed {
+                iter,
+                key,
+                value,
+                end,
+            } => {
+                let iterator = self.iterator(u32::from(iter.0));
+                let (key, value) = (self.reg(key), self.reg(value));
+                let goto = self.goto(ip, end.0);
+                self.line(&format!(
+                    "if !direct::iter_next_keyed(&mut {iterator}, &mut {key}, &mut {value})? {{ {goto} }}"
+                ));
+            }
+            I::IterEnd { iter } => {
+                let iterator = self.iterator(u32::from(iter.0));
+                self.line(&format!("direct::iter_end(&mut {iterator});"));
+            }
+            I::CallNativeDirect {
+                function,
+                args,
+                count,
+                dst,
+                ..
+            } => {
+                // The call owns its argument temporaries, as in the VM.
+                let values: Vec<String> = (0..count)
+                    .map(|offset| {
+                        let reg = self.reg(Reg(args.0 + offset));
+                        format!("{reg}.take()")
+                    })
+                    .collect();
+                self.write(
+                    dst,
+                    &format!(
+                        "ctx.direct_native(f, SymbolId({}), &[{}])?",
+                        function.0,
+                        values.join(", ")
+                    ),
+                );
+            }
+            I::CallDirect {
+                function,
+                args,
+                count,
+                dst,
+                by_copy,
+                ..
+            } => self.call_direct(ip, (function.0, args, count), (by_copy, dst)),
+            I::InitStaticCall { .. } | I::InitCall { .. } => {}
+            I::SendPath { path } => match self.path_value(path.index(), FetchMode::Read) {
+                Some(value) => self.send(ip, &value),
+                None => self.line("return None;"),
+            },
+            I::SendLocal { local: src } | I::SendValue { src, .. } => {
+                let src = self.read(src);
+                self.send(ip, &format!("direct::copy({src})"));
+            }
+            I::SendTake { src, .. } => {
+                let src = self.reg(src);
+                self.send(ip, &format!("direct::take(&mut {src})?"));
+            }
+            I::SendConst { constant } => {
+                let value = self.constant(constant.index());
+                self.send(ip, &value);
+            }
+            I::Call { dst, .. } => self.call_static(ip, dst),
+            // Never reached: `analyze` makes such instructions restarts.
+            _ => self.line("return None;"),
+        }
+    }
+
+    fn fetch(&mut self, dst: Reg, path: usize, mode: FetchMode) {
+        match self.path_value(path, mode) {
+            Some(value) => self.write(dst, &value),
+            None => self.line("return None;"),
+        }
+    }
+
+    /// The value that `path` reads in `mode`, as an expression (restarting
+    /// where the read would warn or call PHP code); `None` for a path the
+    /// form does not read.
+    fn path_value(&mut self, path: usize, mode: FetchMode) -> Option<String> {
+        let path_body = self.function.paths.get(path)?;
+        let quiet = mode != FetchMode::Read;
+        match (path_body.base, path_body.steps.as_slice()) {
+            (PathBase::This { .. }, []) => return Some("direct::copy(this?)".to_owned()),
+            // `$local ?? ...`: an unset variable is null, silently.
+            (PathBase::Register(reg), []) => {
+                let local = self.reg(reg);
+                return Some(if quiet {
+                    format!("{local}.as_ref().map_or(Value::Null, direct::copy)")
+                } else {
+                    format!("direct::copy({local}.as_ref()?)")
+                });
+            }
+            _ => {}
+        }
+        let keys: Vec<String> = path_body
+            .steps
+            .iter()
+            .filter_map(|step| match *step {
+                PathStep::Index(reg) => Some(reg),
+                _ => None,
+            })
+            .map(|reg| self.read(reg))
+            .collect();
+        let base = match path_body.base {
+            PathBase::This { .. } => "this?".to_owned(),
+            PathBase::Register(reg) => self.read(reg),
+            PathBase::NamedStaticProperty { .. } => {
+                return Some(format!(
+                    "ctx.direct_static_prop(f, PathId({path}), (this, called), &[{}], {quiet})?",
+                    keys.join(", ")
+                ));
+            }
+            _ => return None,
+        };
+        Some(match path_body.steps.first() {
+            Some(PathStep::Property(_)) if keys.is_empty() => {
+                format!("ctx.direct_prop(f, PathId({path}), {base})?")
+            }
+            Some(PathStep::Property(_)) => format!(
+                "ctx.direct_elements(f, PathId({path}), {base}, &[{}], {quiet})?",
+                keys.join(", ")
+            ),
+            _ => {
+                let mode = fmt_fetch_mode(mode);
+                let mut value = format!("direct::index({base}, {}, {mode})?", keys.first()?);
+                for key in &keys[1..] {
+                    value = format!("direct::index(&{value}, {key}, {mode})?");
+                }
+                value
+            }
+        })
+    }
+
+    fn send(&mut self, ip: u32, value: &str) {
+        let Some(&(init, index)) = self.shape.sends.get(&ip) else {
+            self.line("return None;");
+            return;
+        };
+        if !self.slots.contains(&(init, index)) {
+            self.slots.push((init, index));
+        }
+        self.line(&format!("s{init}_{index} = Some({value});"));
+    }
+
+    fn call_static(&mut self, ip: u32, dst: Reg) {
+        let Some(&call) = self.shape.statics.get(&ip) else {
+            self.line("return None;");
+            return;
+        };
+        let StaticCall {
+            init,
+            argc,
+            late,
+            named,
+            native,
+        } = call;
+        if let Some((class, method)) = native {
+            let args: Vec<String> = (0..argc)
+                .map(|index| {
+                    if !self.slots.contains(&(init, index)) {
+                        self.slots.push((init, index));
+                    }
+                    format!("s{init}_{index}.take()")
+                })
+                .collect();
+            let dst = self.reg(dst);
+            self.line(&format!(
+                "{{ let value = ctx.direct_parent_native(f, (SymbolId({class}), SymbolId({method})), this, &[{}])?; direct::set(&mut {dst}, value); }}",
+                args.join(", ")
+            ));
+            return;
+        }
+        let Some(&callee) = self.shape.calls.get(&ip) else {
+            self.line("return None;");
+            return;
+        };
+        let args: Vec<String> = (0..argc)
+            .map(|index| {
+                if !self.slots.contains(&(init, index)) {
+                    self.slots.push((init, index));
+                }
+                format!("s{init}_{index}.take()?")
+            })
+            .collect();
+        let expected = expected_body(callee, self.unit_index);
+        let dst = self.reg(dst);
+        if let Some(symbol) = named {
+            let call = self.call(callee, ("None", "DirectClass::NONE"), &args);
+            self.line(&format!(
+                "{{ let g = ctx.direct_named(f, (SymbolId({symbol}), {init}), ({argc}, {expected}))?; let value = {call}; direct::set(&mut {dst}, value); }}"
+            ));
+            return;
+        }
+        let call = self.call(callee, ("this", "gc"), &args);
+        let find = if late {
+            "direct_late_static"
+        } else {
+            "direct_static"
+        };
+        self.line(&format!(
+            "{{ let (g, how, gc) = ctx.{find}(f, {init}, ({argc}, {expected}), this, called)?; let this = match how {{ DirectThis::None => None, DirectThis::Caller => Some(this?) }}; let value = {call}; direct::set(&mut {dst}, value); }}"
+        ));
+    }
+
+    fn call_direct(
+        &mut self,
+        ip: u32,
+        (function, args, count): (u32, Reg, u16),
+        (by_copy, dst): (bool, Reg),
+    ) {
+        let Some(&callee) = self.shape.calls.get(&ip) else {
+            self.line("return None;");
+            return;
+        };
+        let values: Vec<String> = (0..count)
+            .map(|offset| {
+                let reg = Reg(args.0 + offset);
+                if by_copy {
+                    let read = self.read(reg);
+                    format!("direct::copy({read})")
+                } else {
+                    let reg = self.reg(reg);
+                    format!("direct::take(&mut {reg})?")
+                }
+            })
+            .collect();
+        let expected = expected_body(callee, self.unit_index);
+        let call = self.call(callee, ("None", "DirectClass::NONE"), &values);
+        let dst = self.reg(dst);
+        self.line(&format!(
+            "{{ let g = ctx.direct_function(f, FunctionId({function}), {count}, {expected})?; let value = {call}; direct::set(&mut {dst}, value); }}"
+        ));
+    }
+}
+
+pub(crate) fn fmt_binary_op(op: BinaryOp) -> String {
+    format!("BinaryOp::{op:?}")
+}
+
+fn fmt_unary_op(op: UnaryOp) -> String {
+    format!("UnaryOp::{op:?}")
+}
+
+fn fmt_cast_kind(kind: CastKind) -> String {
+    format!("CastKind::{kind:?}")
+}
+
+fn fmt_inc_dec(mode: IncDec) -> String {
+    format!("IncDec::{mode:?}")
+}
+
+fn fmt_fetch_mode(mode: FetchMode) -> String {
+    format!("FetchMode::{mode:?}")
+}

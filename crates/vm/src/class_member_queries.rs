@@ -90,22 +90,26 @@ impl Vm {
                 // The method table is keyed by lowercase names; a name that
                 // does not fit the buffer falls back to the general handler.
                 let mut buffer = [0u8; 64];
-                let lower = lowercase64(name, &mut buffer)?;
-                class.methods.get(lower).is_some_and(|method| {
-                    method.visibility != Visibility::Private
-                        || method.declaring == class.name
-                        || first.is_object()
-                }) || (class.name == "Closure" && name.eq_ignore_ascii_case("__invoke"))
+                let lower = lowercase_method(name, &mut buffer)?;
+                method_exists(&class, first.is_object(), lower)
             }
         })
     }
 }
 
-/// The lowercased form of `name` in `buffer`, when it fits: method and
-/// property names are matched case-insensitively, and the general handler
-/// lowercases them into a `String` per call.
-fn lowercase64<'a>(name: &str, buffer: &'a mut [u8; 64]) -> Option<&'a str> {
+pub(crate) fn method_exists(class: &crate::classes::Class, object: bool, lower: &str) -> bool {
+    class.methods.get(lower).is_some_and(|method| {
+        method.visibility != Visibility::Private || method.declaring == class.name || object
+    }) || (class.name == "Closure" && lower == "__invoke")
+}
+
+/// Borrow an already lowercase method name, or lowercase it into the
+/// caller's stack buffer when it fits.
+pub(crate) fn lowercase_method<'a>(name: &'a str, buffer: &'a mut [u8; 64]) -> Option<&'a str> {
     let bytes = name.as_bytes();
+    if !bytes.iter().any(u8::is_ascii_uppercase) {
+        return Some(name);
+    }
     let slot = buffer.get_mut(..bytes.len())?;
     slot.copy_from_slice(bytes);
     slot.make_ascii_lowercase();

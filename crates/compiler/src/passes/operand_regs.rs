@@ -24,8 +24,10 @@ pub(crate) fn path_operand(instruction: Instruction) -> Option<PathId> {
     }
 }
 
-/// The registers `instruction` writes and reads.
-pub(super) fn visit(
+/// The registers `instruction` writes and reads. `false` for an instruction
+/// whose operands this does not know: a caller must then assume it reads
+/// and writes anything.
+pub fn visit(
     function: &Function,
     instruction: Instruction,
     mut read: impl FnMut(Reg),
@@ -93,9 +95,12 @@ pub(super) fn visit(
             read(src);
             with.into_iter().for_each(&mut read);
         }
-        I::InstanceOf { dst, src, .. } | I::BuiltinUnary { dst, src, .. } => ops!(w [dst]; r [src]),
+        I::InstanceOf { dst, src, .. }
+        | I::BuiltinUnary { dst, src, .. }
+        | I::NamespacedBuiltin { dst, src, .. } => ops!(w [dst]; r [src]),
         I::Move { dst, src } => ops!(w [dst]; r [src]),
         I::Clear { reg } | I::UnsetLocal { local: reg } => ops!(w [reg]; r []),
+        I::ClearSet { registers } => registers.iter().for_each(&mut write),
         I::Assign { local, src } => ops!(w [local]; r [src]),
         I::AssignOp { local, src, .. }
         | I::AssignOpTake { local, src, .. }

@@ -27,9 +27,21 @@ pub(super) struct Expression<'a> {
 impl<'a> Expression<'a> {
     /// The code of one expression; `locals` are the function's variables.
     /// One pass finds the variables the code writes.
-    pub(super) fn new(code: &'a [Instruction], locals: &HashSet<Reg>, clean_start: bool) -> Self {
-        let mut untouched = locals.clone();
+    pub(super) fn new(
+        code: &'a [Instruction],
+        locals: &HashSet<Reg>,
+        clean_start: bool,
+        clear_local_copies: bool,
+    ) -> Self {
+        let mut untouched = if clear_local_copies {
+            HashSet::new()
+        } else {
+            locals.clone()
+        };
         for instruction in code {
+            if untouched.is_empty() {
+                break;
+            }
             let mut mentioned = Vec::new();
             instruction.clone().map_registers(|register| {
                 mentioned.push(register);
@@ -169,8 +181,9 @@ fn jump_target(instruction: &Instruction) -> Option<usize> {
 /// one of the instructions that compute scalars.
 fn scalar_write(instruction: &Instruction, register: Reg) -> Option<bool> {
     match instruction {
-        // Every constant (`crate::ir::Constant`) is a scalar or `[]`.
+        // The unit owns constants independently of the temporary.
         Instruction::Load { destination, .. } if *destination == register => Some(true),
+        Instruction::Clear { register: cleared } if *cleared == register => Some(true),
         Instruction::Binary {
             destination,
             operator,

@@ -261,11 +261,9 @@ impl Vm {
             Visibility::Public => true,
             Visibility::Private => scope.is_some_and(|scope| scope.name == constant.declaring),
             Visibility::Protected => scope.is_some_and(|scope| {
-                scope.is_a(&constant.declaring)
-                    || self
-                        .classes
-                        .get(&constant.declaring)
-                        .is_some_and(|declaring| declaring.is_a(&scope.name))
+                self.classes
+                    .get_ref(&constant.declaring)
+                    .is_some_and(|declaring| scope.is_related_to(declaring))
             }),
         }
     }

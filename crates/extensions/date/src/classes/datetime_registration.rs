@@ -113,16 +113,19 @@ const DIFF: MethodEntry =
     MethodEntry::public("diff", &[TARGET, ABSOLUTE], interval_arithmetic::diff)
         .tentative_return("DateInterval");
 const FORMAT_DATE: MethodEntry = MethodEntry::public("format", &[FORMAT], datetime::format)
-    .with_direct(datetime::direct_format)
+    .with_reading_direct(datetime::direct_format)
     .tentative_return("string");
 const TIMEZONE: MethodEntry = MethodEntry::public("getTimezone", &[], datetime::timezone)
     .tentative_return("DateTimeZone|false");
-const OFFSET: MethodEntry =
-    MethodEntry::public("getOffset", &[], datetime::offset).tentative_return("int");
-const GET_TIMESTAMP: MethodEntry =
-    MethodEntry::public("getTimestamp", &[], datetime::timestamp).tentative_return("int");
-const GET_MICROS: MethodEntry =
-    MethodEntry::public("getMicrosecond", &[], datetime::micros).returning("int");
+const OFFSET: MethodEntry = MethodEntry::public("getOffset", &[], datetime::offset)
+    .with_direct(datetime::direct_offset)
+    .tentative_return("int");
+const GET_TIMESTAMP: MethodEntry = MethodEntry::public("getTimestamp", &[], datetime::timestamp)
+    .with_direct(datetime::direct_timestamp)
+    .tentative_return("int");
+const GET_MICROS: MethodEntry = MethodEntry::public("getMicrosecond", &[], datetime::micros)
+    .with_direct(datetime::direct_micros)
+    .returning("int");
 const LAST_ERRORS: MethodEntry = MethodEntry::public("getLastErrors", &[], factory::last_errors)
     .static_()
     .tentative_return("array|false");
