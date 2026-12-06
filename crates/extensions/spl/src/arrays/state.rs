@@ -213,8 +213,8 @@ pub(super) fn public(key: &ArrayKey) -> bool {
 
 pub(super) fn value_at(array: &PhpArray, position: usize) -> Value {
     array
-        .entry_at(position)
-        .map_or(Value::Null, |(_, value)| value.deref().clone())
+        .value_at(position)
+        .map_or(Value::Null, |value| value.deref().clone())
 }
 
 /// An `ArrayObject` or `ArrayIterator` in a fork: its array, or the object

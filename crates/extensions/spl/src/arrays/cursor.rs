@@ -33,11 +33,8 @@ fn visible_at(array: &PhpArray, mut slot: Option<usize>, properties: bool) -> Op
 
 fn index(array: &PhpArray, position: Position, properties: bool) -> Option<usize> {
     let index = match position {
-        Position::Initial => array.first_position(),
-        Position::Slot(index) => array
-            .entry_at(index)
-            .map(|_| index)
-            .or_else(|| array.next_position(index)),
+        Position::Initial => array.live_from(0),
+        Position::Slot(index) => array.live_from(index),
     };
     visible_at(array, index, properties)
 }
@@ -252,12 +249,18 @@ impl Cursor {
         position: Position,
         with_key: bool,
     ) -> Option<(usize, (Value, Option<Value>))> {
-        let mut slot = index(array, position, false)?;
-        if self.started {
-            slot = array.next_position(slot)?;
-        }
-        let (key, value) = array.entry_at(slot)?;
-        Some((slot, (value.deref().clone(), with_key.then(|| key.into()))))
+        let slot = if self.started {
+            array.next_position(index(array, position, false)?)?
+        } else {
+            index(array, position, false)?
+        };
+        let (value, key) = if with_key {
+            let (key, value) = array.entry_at(slot)?;
+            (value, Some(key.into()))
+        } else {
+            (array.value_at(slot)?, None)
+        };
+        Some((slot, (value.deref().clone(), key)))
     }
 }
 

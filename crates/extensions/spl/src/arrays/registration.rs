@@ -50,7 +50,9 @@ const COMMON: [Method; 20] = const {
         Method::public("offsetSet", &[KEY, VALUE], dimensions::offset_set).tentative_return("void"),
         Method::public("offsetUnset", &[KEY], dimensions::offset_unset).tentative_return("void"),
         Method::public_async("append", &[VALUE], methods::append).tentative_return("void"),
-        Method::public("getArrayCopy", &[], methods::get_array_copy).tentative_return("array"),
+        Method::public("getArrayCopy", &[], methods::get_array_copy)
+            .with_direct(methods::direct_array_copy)
+            .tentative_return("array"),
         Method::public("count", &[], methods::count)
             .with_direct(methods::direct_count)
             .tentative_return("int"),

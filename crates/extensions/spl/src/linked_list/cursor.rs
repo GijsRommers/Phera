@@ -82,6 +82,7 @@ pub(super) fn create(
         object,
         mode,
         position: Position::default(),
+        started: false,
     }))
 }
 
@@ -89,10 +90,12 @@ struct Cursor {
     object: Rc<Object>,
     mode: Mode,
     position: Position,
+    started: bool,
 }
 
 impl NativeIterator for Cursor {
     fn rewind(&mut self, _: &mut dyn Context) -> Result<(), NativeError> {
+        self.started = false;
         self.position = read(&self.object, |list| Position::rewind(list, self.mode.order))?;
         Ok(())
     }
@@ -103,10 +106,40 @@ impl NativeIterator for Cursor {
         read(&self.object, |list| self.position.locate(list).is_some())
     }
     fn current(&mut self, _: &mut dyn Context) -> NativeResult {
+        self.started = true;
         read(&self.object, |list| self.position.value(list))
     }
     fn key(&mut self, _: &mut dyn Context) -> NativeResult {
         Ok(Value::Int(self.position.key))
+    }
+
+    fn next_entry(&mut self, with_key: bool) -> Option<(Value, Option<Value>)> {
+        if matches!(self.mode.consumption, Consumption::Delete) {
+            return None;
+        }
+        let (position, value) = read(&self.object, |list| {
+            let slot = self.position.locate(list)?;
+            let (slot, key) = if self.started {
+                match self.mode.order {
+                    Order::Fifo => (slot + 1, self.position.key.saturating_add(1)),
+                    Order::Lifo => (slot.checked_sub(1)?, self.position.key.saturating_sub(1)),
+                }
+            } else {
+                (slot, self.position.key)
+            };
+            let entry = list.entries.get(slot)?;
+            Some((
+                Position {
+                    entry: Some((slot, entry.identity)),
+                    key,
+                },
+                entry.value.deref().clone(),
+            ))
+        })
+        .ok()??;
+        self.position = position;
+        self.started = true;
+        Some((value, with_key.then_some(Value::Int(position.key))))
     }
 }
 

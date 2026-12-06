@@ -12,7 +12,7 @@ use phera_extension_api::{
     value::{Diagnostics, OpError},
 };
 
-use super::{CLASS, Key, attach, hash, read};
+use super::{CLASS, attach, hash, read};
 use crate::{
     This,
     legacy::{self, PayloadKind, Writer},
@@ -40,7 +40,7 @@ fn debug(object: &Object) -> Result<PhpArray, NativeError> {
             .enumerate()
             .map(|(i, entry)| {
                 let pair: PhpArray = [
-                    (ArrayKey::str("obj"), entry.object.clone()),
+                    (ArrayKey::str("obj"), Value::Object(entry.object.clone())),
                     (ArrayKey::str("inf"), entry.info.clone()),
                 ]
                 .into_iter()
@@ -60,18 +60,9 @@ pub(super) fn view(
 ) -> Result<PhpArray, NativeError> {
     match purpose {
         PropertyPurpose::Debug => debug(object),
-        PropertyPurpose::Comparison => read(object, |data| {
-            data.entries
-                .iter()
-                .map(|(key, entry)| {
-                    let key = match key {
-                        Key::Handle(handle) => ArrayKey::Int(i64::from(*handle)),
-                        Key::Custom(hash) => ArrayKey::String(hash.clone()),
-                    };
-                    (key, entry.info.clone())
-                })
-                .collect()
-        }),
+        PropertyPurpose::Comparison => {
+            read(object, |data| data.entries.comparison_entries().collect())
+        }
         _ => Ok(object.to_array()),
     }
 }
@@ -85,7 +76,7 @@ pub(super) fn serialize(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> Nat
     let contents = read(object, |data| {
         data.entries
             .values()
-            .flat_map(|entry| [entry.object.clone(), entry.info.clone()])
+            .flat_map(|entry| [Value::Object(entry.object.clone()), entry.info.clone()])
             .enumerate()
             .map(|(index, value)| (ArrayKey::Int(index as i64), value))
             .collect::<PhpArray>()
@@ -146,7 +137,7 @@ pub(super) fn legacy_serialize(_: &mut dyn Context, this: This<'_>, _: &[Value])
     read(object, |data| {
         writer.value(Value::Int(data.entries.len() as i64))?;
         for entry in data.entries.values() {
-            writer.value(entry.object.clone())?;
+            writer.value(Value::Object(entry.object.clone()))?;
             writer.bytes(b",");
             writer.value(entry.info.clone())?;
             writer.bytes(b";");

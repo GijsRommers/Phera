@@ -31,8 +31,8 @@ fn current_object(object: &Object) -> NativeResult {
     read(object, |state| {
         state
             .entries
-            .get_index(state.slot)
-            .map(|(_, entry)| entry.object.clone())
+            .at(state.slot)
+            .map(|entry| Value::Object(entry.object.clone()))
     })?
     .ok_or_else(|| NativeError::throw("RuntimeException", "Called current() on invalid iterator"))
 }
@@ -82,8 +82,8 @@ impl NativeIterator for Cursor {
     fn next_entry(&mut self, with_key: bool) -> Option<(Value, Option<Value>)> {
         let result = update(&self.object, |storage| {
             let slot = storage.slot.saturating_add(usize::from(self.started));
-            let (_, entry) = storage.entries.get_index(slot)?;
-            let value = entry.object.clone();
+            let entry = storage.entries.at(slot)?;
+            let value = Value::Object(entry.object.clone());
             storage.slot = slot;
             storage.index = storage.index.saturating_add(i64::from(self.started));
             let key = with_key.then_some(Value::Int(storage.index));
@@ -139,14 +139,14 @@ pub(super) fn get_info(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> Nati
     read(receiver(this)?, |state| {
         state
             .entries
-            .get_index(state.slot)
-            .map_or(Value::Null, |(_, entry)| entry.info.deref().clone())
+            .at(state.slot)
+            .map_or(Value::Null, |entry| entry.info.deref().clone())
     })
 }
 
 pub(super) fn set_info(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> NativeResult {
     update(receiver(this)?, |state| {
-        if let Some((_, entry)) = state.entries.get_index_mut(state.slot) {
+        if let Some(entry) = state.entries.at_mut(state.slot) {
             entry.info = args::value(args, 0).deref().clone();
         }
         Value::Null
@@ -203,9 +203,7 @@ fn bulk<'a>(
             state.entries.values().cloned().collect::<Vec<_>>()
         })?;
         for entry in entries {
-            let Value::Object(item) = &entry.object else {
-                continue;
-            };
+            let item = &entry.object;
             match operation {
                 Bulk::Add => {
                     let key = hash(context, object, item).await?;
@@ -217,7 +215,7 @@ fn bulk<'a>(
                 }
                 Bulk::Keep => {
                     let other_key = hash(context, other, item).await?;
-                    if !read(other, |state| state.entries.contains_key(&other_key))? {
+                    if !read(other, |state| state.entries.get(&other_key).is_some())? {
                         let key = hash(context, object, item).await?;
                         detach(object, &key, false)?;
                     }

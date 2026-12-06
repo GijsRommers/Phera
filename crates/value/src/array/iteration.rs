@@ -145,7 +145,7 @@ impl PhpArray {
 
     /// Position of the first live slot at or after `start`.
     #[inline(always)]
-    pub(super) fn live_from(&self, start: usize) -> Option<usize> {
+    pub fn live_from(&self, start: usize) -> Option<usize> {
         // Without holes every slot is live; most arrays have none.
         if self.dead == 0 {
             return (start < self.storage.len()).then_some(start);
@@ -173,6 +173,15 @@ impl PhpArray {
                 let entry = map.entries.get(pos)?;
                 Some((entry.key.clone(), entry.value.as_ref()?))
             }
+        }
+    }
+
+    /// Fetches the value at a physical position without copying its key.
+    #[inline]
+    pub fn value_at(&self, pos: usize) -> Option<&Value> {
+        match &self.storage {
+            Storage::List(values) => values.get(pos)?.as_ref(),
+            Storage::Map(map) => map.entries.get(pos)?.value.as_ref(),
         }
     }
 
