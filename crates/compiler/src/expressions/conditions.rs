@@ -17,7 +17,7 @@
 use phera_ast as ast;
 use phera_bytecode::{FetchMode, Reg};
 
-use crate::ir::{Constant, Instruction, Target};
+use crate::ir::{Constant, Instruction, Target, Unary};
 use crate::{CompileError, Compiler, binary, constant};
 
 /// The comparison operators: their result is the boolean a branch tests.
@@ -54,6 +54,25 @@ impl Compiler<'_> {
         when: bool,
         line: usize,
     ) -> Result<Vec<usize>, CompileError> {
+        self.compile_condition_impl(expression, when, line, false)
+    }
+
+    pub(super) fn compile_consumed_condition(
+        &mut self,
+        expression: &ast::Expression,
+        when: bool,
+        line: usize,
+    ) -> Result<Vec<usize>, CompileError> {
+        self.compile_condition_impl(expression, when, line, true)
+    }
+
+    fn compile_condition_impl(
+        &mut self,
+        expression: &ast::Expression,
+        when: bool,
+        line: usize,
+        consume: bool,
+    ) -> Result<Vec<usize>, CompileError> {
         match &expression.kind {
             ast::ExpressionKind::Binary {
                 operator,
@@ -63,28 +82,29 @@ impl Compiler<'_> {
                 ast::BinaryOperator::And => {
                     if when {
                         // Jump when both operands hold: a false left one ends it.
-                        let left = self.compile_condition(left, false, line)?;
-                        let right = self.compile_condition(right, true, line)?;
+                        let left = self.compile_condition_impl(left, false, line, consume)?;
+                        let right = self.compile_condition_impl(right, true, line, consume)?;
                         let after = self.position();
                         for patch in left {
                             self.patch(patch, after);
                         }
                         Ok(right)
                     } else {
-                        let mut patches = self.compile_condition(left, false, line)?;
-                        patches.extend(self.compile_condition(right, false, line)?);
+                        let mut patches =
+                            self.compile_condition_impl(left, false, line, consume)?;
+                        patches.extend(self.compile_condition_impl(right, false, line, consume)?);
                         Ok(patches)
                     }
                 }
                 ast::BinaryOperator::Or => {
                     if when {
-                        let mut patches = self.compile_condition(left, true, line)?;
-                        patches.extend(self.compile_condition(right, true, line)?);
+                        let mut patches = self.compile_condition_impl(left, true, line, consume)?;
+                        patches.extend(self.compile_condition_impl(right, true, line, consume)?);
                         Ok(patches)
                     } else {
                         // Jump when neither holds: a true left one ends it.
-                        let left = self.compile_condition(left, true, line)?;
-                        let right = self.compile_condition(right, false, line)?;
+                        let left = self.compile_condition_impl(left, true, line, consume)?;
+                        let right = self.compile_condition_impl(right, false, line, consume)?;
                         let after = self.position();
                         for patch in left {
                             self.patch(patch, after);
@@ -93,7 +113,11 @@ impl Compiler<'_> {
                     }
                 }
                 ast::BinaryOperator::NullCoalesce => {
-                    self.compile_coalesce_condition(left, right, when, line)
+                    if consume {
+                        self.compile_value_condition(expression, when, line, true)
+                    } else {
+                        self.compile_coalesce_condition(left, right, when, line)
+                    }
                 }
                 operator
                     if is_comparison(*operator)
@@ -101,18 +125,18 @@ impl Compiler<'_> {
                 {
                     self.compile_comparison(*operator, left, right, when, line)
                 }
-                _ => self.compile_value_condition(expression, when, line),
+                _ => self.compile_value_condition(expression, when, line, consume),
             },
             ast::ExpressionKind::Unary {
                 operator: ast::UnaryOperator::Not,
                 operand,
-            } => self.compile_condition(operand, !when, line),
+            } => self.compile_condition_impl(operand, !when, line, consume),
             ast::ExpressionKind::InstanceOf { value, class } => {
                 self.compile_instanceof_condition(value, class, when, line)
             }
             ast::ExpressionKind::Isset(values) => self.compile_isset_condition(values, when, line),
             ast::ExpressionKind::Empty(value) => self.compile_empty_condition(value, when, line),
-            _ => self.compile_value_condition(expression, when, line),
+            _ => self.compile_value_condition(expression, when, line, consume),
         }
     }
 
@@ -123,6 +147,7 @@ impl Compiler<'_> {
         expression: &ast::Expression,
         when: bool,
         line: usize,
+        consume: bool,
     ) -> Result<Vec<usize>, CompileError> {
         if let Some(patches) = self.compile_builtin_condition(expression, when, line)? {
             return Ok(patches);
@@ -140,7 +165,27 @@ impl Compiler<'_> {
                 variable_line,
             )]);
         } else {
-            self.compile_expression(expression)?
+            let start = consume.then(|| self.temporaries_start());
+            let value = self.compile_expression(expression)?;
+            if let Some(start) = start {
+                let temporaries = self.temporaries_since(start);
+                let owning = self.owning_temporaries(&temporaries);
+                if owning.contains(&value) {
+                    // A boolean operand dies before the next operand runs.
+                    self.emit(
+                        Instruction::Unary {
+                            destination: value,
+                            operator: Unary::Bool,
+                            source: value,
+                        },
+                        line,
+                    );
+                }
+                for register in owning.into_iter().filter(|&register| register != value) {
+                    self.emit(Instruction::Clear { register }, line);
+                }
+            }
+            value
         };
         Ok(vec![self.emit(
             Instruction::Branch {

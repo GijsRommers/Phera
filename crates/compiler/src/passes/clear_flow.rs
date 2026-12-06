@@ -12,6 +12,7 @@ use phera_bytecode::{
 };
 
 use super::{
+    direct_operands::{self, PathCopies},
     operand_regs,
     optimize::{compact_nops, target},
 };
@@ -43,9 +44,10 @@ struct Block {
     handlers: Vec<usize>,
 }
 
-/// Remove only redundant releases. The existing operand folds run before this
-/// pass, and method-site formation runs after it.
+/// Fold adjacent copies and remove redundant releases using slot ownership.
+/// Method-site formation runs after this pass.
 pub(super) fn elide(function: &mut Function, constants: &[Constant], types: &[Type]) {
+    fold_adjacent(function, constants, types);
     let (clears, cleanups) = candidates(function, constants, types);
     let compact = !clears.is_empty();
     for offset in clears {
@@ -57,6 +59,64 @@ pub(super) fn elide(function: &mut Function, constants: &[Constant], types: &[Ty
             .retain(|register| !removed.contains(register));
     }
     if compact {
+        compact_nops(function);
+    }
+}
+
+fn fold_adjacent(function: &mut Function, constants: &[Constant], types: &[Type]) {
+    let locals = function.locals.len();
+    let mut has_path_copies = false;
+    let mut has_result_copies = false;
+    for pair in function.instructions.windows(2) {
+        has_path_copies |= matches!(pair[0], I::Move { dst, src }
+            if dst.index() >= locals && src.index() < locals)
+            && direct_operands::index_path(pair[1]).is_some();
+        has_result_copies |= matches!(pair[1], I::Move { src, .. } if src.index() >= locals);
+    }
+    if !has_result_copies && (!has_path_copies || function.dynamic_scope) {
+        return;
+    }
+    let (blocks, at) = blocks(function);
+    let (incoming, _) = ownership(function, constants, types, &blocks, &at);
+    let copies = has_path_copies
+        .then(|| PathCopies::analyze(function))
+        .flatten();
+    let mut changed = false;
+    for (block, incoming) in blocks.into_iter().zip(incoming) {
+        let Some(mut facts) = incoming else {
+            continue;
+        };
+        let mut run_start = block.instructions.start;
+        for ip in block.instructions.clone() {
+            let instruction = function.instructions[ip];
+            if let Some(copies) = &copies
+                && !matches!(instruction, I::Move { dst, src }
+                    if dst.index() >= locals && src.index() < locals && facts[dst.index()].owns_nothing())
+            {
+                changed |= copies.fold(function, run_start..ip);
+                run_start = ip + 1;
+            }
+            if ip + 1 < block.instructions.end
+                && let I::Move { dst, src } = function.instructions[ip + 1]
+                && src.index() >= locals
+                && facts[src.index()].owns_nothing()
+                && (facts[dst.index()].owns_nothing()
+                    || function.lines[ip] == function.lines[ip + 1])
+            {
+                // Fallible or callback-capable producers only write scratch
+                // destinations that cannot already own an observable value.
+                let allow_fallible = function.handlers.is_empty()
+                    && dst.index() >= locals
+                    && facts[dst.index()].owns_nothing();
+                if direct_operands::retarget(function, ip, src, dst, allow_fallible) {
+                    changed = true;
+                    run_start = ip + 1;
+                }
+            }
+            transfer(function, constants, &mut facts, function.instructions[ip]);
+        }
+    }
+    if changed {
         compact_nops(function);
     }
 }
@@ -505,6 +565,14 @@ fn transfer(function: &Function, constants: &[Constant], facts: &mut [Fact], ins
             _ => Scalar,
         }
     };
+    let incremented_scalar = match instruction {
+        I::IncDecLocal { local, .. } | I::IncLocalJump { local, .. }
+            if get(local).owns_nothing() =>
+        {
+            Some(local)
+        }
+        _ => None,
+    };
     let result = match instruction {
         I::Clear { reg } | I::UnsetLocal { local: reg } => Some((reg, Empty)),
         I::LoadConst { dst, constant } => Some((
@@ -547,6 +615,10 @@ fn transfer(function: &Function, constants: &[Constant], facts: &mut [Fact], ins
         I::NewArray { dst, .. } | I::FetchClassName { dst, .. } => Some((dst, NonObject)),
         I::Move { dst, src } => Some((dst, get(src).clamp(Scalar, Value))),
         I::Assign { local, src } if get(local) != Unknown => Some((local, get(src).max(Scalar))),
+        I::AssignOp { op, local, src } if get(local).owns_nothing() && get(src).owns_nothing() => {
+            Some((local, binary(op, Scalar, Scalar)))
+        }
+        I::IncDecLocal { dst, .. } if incremented_scalar.is_some() => Some((dst, Scalar)),
         I::Binary { dst, op, lhs, rhs } => Some((dst, binary(op, get(lhs), get(rhs)))),
         I::BinaryInt { dst, op, lhs, .. } => Some((dst, binary(op, get(lhs), Scalar))),
         I::Unary { dst, op, src } if op == UnaryOp::Not || get(src).owns_nothing() => {
@@ -593,6 +665,9 @@ fn transfer(function: &Function, constants: &[Constant], facts: &mut [Fact], ins
     }
     if let Some((reg, fact)) = result {
         facts[reg.index()] = fact;
+    }
+    if let Some(local) = incremented_scalar {
+        facts[local.index()] = Scalar;
     }
     if function.dynamic_scope {
         facts[..locals].fill(Unknown);

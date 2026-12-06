@@ -6,8 +6,8 @@
 //! with a newly appended path-table entry.
 
 use phera_bytecode::{
-    CompiledUnit, ConstId, Constant, Function, FunctionId, Instruction, NameId, Parameter, Reg,
-    Symbol, SymbolId, Type, TypeId, TypeMask,
+    CompiledUnit, ConstId, Constant, ConstantKey, Function, FunctionId, Instruction, NameId,
+    Parameter, Reg, Symbol, SymbolId, Type, TypeId, TypeMask,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -35,12 +35,47 @@ pub(crate) struct Tables<'a> {
 /// stay two constants and a NaN is found again.
 #[derive(PartialEq, Eq, Hash)]
 enum ConstantValue {
-    EmptyArray,
+    Array(Vec<(ConstantKey, ConstantValue)>),
     Null,
     Bool(bool),
     Int(i64),
     Float(u64),
     Bytes(Vec<u8>),
+}
+
+impl ConstantValue {
+    fn from_ir(constant: &ir::Constant) -> Self {
+        match constant {
+            ir::Constant::EmptyArray => Self::Array(vec![]),
+            ir::Constant::Array(entries) => Self::Array(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.clone(), Self::from_ir(value)))
+                    .collect(),
+            ),
+            ir::Constant::Null => Self::Null,
+            ir::Constant::Bool(value) => Self::Bool(*value),
+            ir::Constant::Int(value) => Self::Int(*value),
+            ir::Constant::Float(value) => Self::Float(value.to_bits()),
+            ir::Constant::Bytes(value) => Self::Bytes(value.clone()),
+        }
+    }
+
+    fn to_bytecode(&self) -> Constant {
+        match self {
+            Self::Array(entries) => Constant::Array(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.to_bytecode()))
+                    .collect(),
+            ),
+            Self::Null => Constant::Null,
+            Self::Bool(value) => Constant::Bool(*value),
+            Self::Int(value) => Constant::Int(*value),
+            Self::Float(value) => Constant::Float(f64::from_bits(*value)),
+            Self::Bytes(value) => Constant::String(value.clone()),
+        }
+    }
 }
 
 impl Tables<'_> {
@@ -68,27 +103,12 @@ impl Tables<'_> {
 
     /// Recognize literal values without evaluating arbitrary PHP expressions.
     pub(crate) fn constant(&mut self, constant: &ir::Constant) -> ConstId {
-        let key = match constant {
-            ir::Constant::EmptyArray => ConstantValue::EmptyArray,
-            ir::Constant::Null => ConstantValue::Null,
-            ir::Constant::Bool(value) => ConstantValue::Bool(*value),
-            ir::Constant::Int(value) => ConstantValue::Int(*value),
-            ir::Constant::Float(value) => ConstantValue::Float(value.to_bits()),
-            ir::Constant::Bytes(value) => ConstantValue::Bytes(value.clone()),
-        };
+        let key = ConstantValue::from_ir(constant);
         if let Some(&index) = self.constant_ids.get(&key) {
             return ConstId(index);
         }
-        let value = match constant {
-            ir::Constant::EmptyArray => Constant::Array(vec![]),
-            ir::Constant::Null => Constant::Null,
-            ir::Constant::Bool(value) => Constant::Bool(*value),
-            ir::Constant::Int(value) => Constant::Int(*value),
-            ir::Constant::Float(value) => Constant::Float(*value),
-            ir::Constant::Bytes(value) => Constant::String(value.clone()),
-        };
         let index = self.unit.constants.len() as u32;
-        self.unit.constants.push(value);
+        self.unit.constants.push(key.to_bytecode());
         self.constant_ids.insert(key, index);
         ConstId(index)
     }

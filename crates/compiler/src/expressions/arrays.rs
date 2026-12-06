@@ -1,11 +1,58 @@
 //! Array construction and match/interpolation expression lowering.
 
 use phera_ast as ast;
-use phera_bytecode::Reg;
+use phera_bytecode::{ConstantKey, Reg};
 use phera_source::{CompileDiagnostic, CompileDiagnosticKind};
+use phera_value::ArrayKey;
 
 use crate::ir::{Binary, Constant, Instruction};
 use crate::{CompileError, Compiler};
+
+/// Keep potentially diagnostic keys and appends on the ordinary runtime path.
+fn constant_array(items: &[ast::ArrayItem], depth: usize) -> Option<Constant> {
+    // The AOT decoder accepts constants at depths up to 256, including leaves.
+    if depth == 256 {
+        return None;
+    }
+    let mut entries = Vec::with_capacity(items.len());
+    let mut next = None;
+    let mut max_occupied = false;
+    for item in items {
+        if item.spread || item.by_reference {
+            return None;
+        }
+        let key = match &item.key {
+            None => ConstantKey::Next,
+            Some(key) => match crate::constant(key)? {
+                Constant::Int(key) => ConstantKey::Int(key),
+                Constant::Bytes(key) => match ArrayKey::from_string(key.as_slice().into()) {
+                    ArrayKey::Int(key) => ConstantKey::Int(key),
+                    _ => ConstantKey::String(key),
+                },
+                _ => return None,
+            },
+        };
+        if let Some(index) = match key {
+            ConstantKey::Next if max_occupied => return None,
+            ConstantKey::Next => Some(next.unwrap_or(0)),
+            ConstantKey::Int(index) => Some(index),
+            ConstantKey::String(_) => None,
+        } {
+            max_occupied |= index == i64::MAX;
+            if next.is_none_or(|next| index >= next) {
+                next = Some(index.saturating_add(1));
+            }
+        }
+        let value = match &item.value.kind {
+            ast::ExpressionKind::Array(items) if !items.is_empty() => {
+                constant_array(items, depth + 1)?
+            }
+            _ => crate::constant(&item.value)?,
+        };
+        entries.push((key, value));
+    }
+    Some(Constant::Array(entries))
+}
 
 impl Compiler<'_> {
     /// Evaluate each key before its value, retaining explicit reference elements.
@@ -14,6 +61,11 @@ impl Compiler<'_> {
         items: &[ast::ArrayItem],
         line: usize,
     ) -> Result<Reg, CompileError> {
+        if !items.is_empty()
+            && let Some(value) = constant_array(items, 0)
+        {
+            return self.literal(value, line);
+        }
         let dst = self.allocate_register()?;
         let list_capacity =
             if !items.is_empty() && items.iter().all(|item| item.key.is_none() && !item.spread) {

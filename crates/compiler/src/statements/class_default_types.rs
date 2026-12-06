@@ -26,7 +26,7 @@ impl Compiler<'_> {
             Some(Constant::Int(_)) => "int",
             Some(Constant::Float(_)) => "float",
             Some(Constant::Bytes(_)) => "string",
-            Some(Constant::EmptyArray) => "array",
+            Some(Constant::EmptyArray | Constant::Array(_)) => "array",
             None if matches!(expression.kind, ExpressionKind::Array(_)) => "array",
             None => return Ok(()),
         };

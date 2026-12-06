@@ -87,14 +87,7 @@ impl Compiler<'_> {
             ));
             self.release_temporaries(mark);
         }
-        let src = self.literal(Constant::Bool(true), line)?;
-        self.emit(
-            Instruction::Move {
-                destination: dst,
-                source: src,
-            },
-            line,
-        );
+        self.load_literal(dst, Constant::Bool(true), line);
         for jump in ends {
             self.patch(jump, self.position())
         }

@@ -3,7 +3,7 @@
 use phera_ast as ast;
 use phera_bytecode::Reg;
 
-use crate::ir::{Argument, Instruction, Target, Unary};
+use crate::ir::{Argument, Constant, Instruction, Target, Unary};
 use crate::{CompileError, Compiler};
 
 impl Compiler<'_> {
@@ -68,35 +68,30 @@ impl Compiler<'_> {
         } else {
             self.compile_expression(left)?
         };
-        let dst = self.allocate_register()?;
-        self.emit(
-            Instruction::Move {
-                destination: dst,
-                source: lhs,
-            },
-            line,
-        );
-        let jump = if *operator == ast::BinaryOperator::NullCoalesce {
-            let jump = self.emit(
-                Instruction::BranchNull {
-                    value: lhs,
-                    target: Target(0),
-                },
-                line,
-            );
-            let end = self.emit(Instruction::Jump(Target(0)), line);
-            self.patch(jump, self.position());
-            end
+        self.compile_short_circuit_step(*operator, lhs, right, line)
+    }
+
+    /// Evaluate one deferred chain operand without recursing down the left spine.
+    pub(super) fn compile_short_circuit_step(
+        &mut self,
+        operator: ast::BinaryOperator,
+        dst: Reg,
+        right: &ast::Expression,
+        line: usize,
+    ) -> Result<Reg, CompileError> {
+        let branch = if operator == ast::BinaryOperator::NullCoalesce {
+            Instruction::BranchNotNull {
+                value: dst,
+                target: Target(0),
+            }
         } else {
-            self.emit(
-                Instruction::Branch {
-                    value: lhs,
-                    target: Target(0),
-                    when: *operator == ast::BinaryOperator::Or,
-                },
-                line,
-            )
+            Instruction::Branch {
+                value: dst,
+                target: Target(0),
+                when: operator == ast::BinaryOperator::Or,
+            }
         };
+        let jump = self.emit(branch, line);
         let rhs = self.compile_expression(right)?;
         self.emit(
             Instruction::Move {
@@ -106,7 +101,7 @@ impl Compiler<'_> {
             line,
         );
         self.patch(jump, self.position());
-        if *operator != ast::BinaryOperator::NullCoalesce {
+        if operator != ast::BinaryOperator::NullCoalesce {
             self.emit(
                 Instruction::Unary {
                     destination: dst,
@@ -115,6 +110,22 @@ impl Compiler<'_> {
                 },
                 line,
             );
+        }
+        Ok(dst)
+    }
+
+    /// A boolean result uses the same short-circuit branches as a condition.
+    pub(super) fn compile_boolean_value(
+        &mut self,
+        expression: &ast::Expression,
+        short_circuit_value: bool,
+        line: usize,
+    ) -> Result<Reg, CompileError> {
+        let dst = self.literal(Constant::Bool(short_circuit_value), line)?;
+        let branches = self.compile_consumed_condition(expression, short_circuit_value, line)?;
+        self.load_literal(dst, Constant::Bool(!short_circuit_value), line);
+        for branch in branches {
+            self.patch(branch, self.position());
         }
         Ok(dst)
     }

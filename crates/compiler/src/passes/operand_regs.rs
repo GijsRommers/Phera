@@ -115,7 +115,8 @@ pub(super) fn visit(
             ops!(w [dst]; r [src])
         }
         I::IncDecPath { dst, .. } => ops!(w [dst]; r []),
-        I::UnsetPath { .. } | I::AssignPath { .. } | I::SendPath { .. } => ops!(w []; r []),
+        I::AssignPath { src, .. } => ops!(w []; r [src]),
+        I::UnsetPath { .. } | I::SendPath { .. } => ops!(w []; r []),
         I::MakeReference { dst, .. } => ops!(w [dst]; r []),
         I::BindReference { src, .. } => ops!(w [src]; r [src]),
         I::SendLocal { local } => ops!(w [local]; r [local]),

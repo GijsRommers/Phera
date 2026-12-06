@@ -100,18 +100,19 @@ impl Compiler<'_> {
                 | ast::ExpressionKind::Property { .. }
                 | ast::ExpressionKind::StaticProperty { .. }
         ) {
+            let start = self.temporaries_start();
+            let line = self.lines.line(expression.span.start);
             let place = self.readable_place(expression)?;
             if place
                 .path
                 .iter()
                 .any(|step| matches!(step, crate::ir::PathStep::Append))
             {
-                return Err(self.error(
-                    "Cannot use [] for reading",
-                    self.lines.line(expression.span.start),
-                ));
+                return Err(self.error("Cannot use [] for reading", line));
             }
-            self.emit_property_reads(place, mode, self.lines.line(expression.span.start))
+            let result = self.emit_property_reads(place, mode, line)?;
+            self.release_call_operands(start, result, line);
+            Ok(result)
         } else {
             self.compile_expression(expression)
         }

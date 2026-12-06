@@ -3,7 +3,7 @@
 use phera_ast as ast;
 use phera_bytecode::Reg;
 
-use crate::ir::{Argument, Constant, Instruction, Target, Unary};
+use crate::ir::{Argument, Constant, Instruction};
 use crate::{CompileError, Compiler, binary};
 /// One deferred right operand, retaining its operator and source location.
 struct BinaryStep<'ast> {
@@ -106,6 +106,23 @@ impl Compiler<'_> {
                     None => literal_truth(node),
                 })
                 .flatten();
+            // Keep the iterative path for very long left spines and for
+            // literal-led chains that can discard unreachable operands.
+            if known_truth.is_none()
+                && spine.len() < super::chains::LONG_CHAIN
+                && let Some(step) = spine.first()
+                && matches!(
+                    step.operator,
+                    ast::BinaryOperator::And | ast::BinaryOperator::Or
+                )
+                && bounded_boolean_tree(expression)
+            {
+                return self.compile_boolean_value(
+                    expression,
+                    step.operator == ast::BinaryOperator::Or,
+                    step.line,
+                );
+            }
             // A run of `false && ...` steps keeps one literal result.
             let mut decided = false;
             let mut first_local = if spine.last().is_some_and(|step| {
@@ -199,58 +216,6 @@ impl Compiler<'_> {
         self.compile_expression_node(expression)
     }
     /// Evaluate one deferred chain operand without recursing down the left spine.
-    fn compile_short_circuit_step(
-        &mut self,
-        operator: ast::BinaryOperator,
-        lhs: Reg,
-        right: &ast::Expression,
-        line: usize,
-    ) -> Result<Reg, CompileError> {
-        let dst = lhs;
-        let jump = if operator == ast::BinaryOperator::NullCoalesce {
-            let jump = self.emit(
-                Instruction::BranchNull {
-                    value: lhs,
-                    target: Target(0),
-                },
-                line,
-            );
-            let end = self.emit(Instruction::Jump(Target(0)), line);
-            self.patch(jump, self.position());
-            end
-        } else {
-            self.emit(
-                Instruction::Branch {
-                    value: lhs,
-                    target: Target(0),
-                    when: operator == ast::BinaryOperator::Or,
-                },
-                line,
-            )
-        };
-        let src = self.compile_expression(right)?;
-        self.emit(
-            Instruction::Move {
-                destination: dst,
-                source: src,
-            },
-            line,
-        );
-        self.patch(jump, self.position());
-        if operator != ast::BinaryOperator::NullCoalesce {
-            self.emit(
-                Instruction::Unary {
-                    destination: dst,
-                    operator: Unary::Bool,
-                    source: dst,
-                },
-                line,
-            );
-        }
-        Ok(dst)
-    }
-
-    /// Evaluate one deferred chain operand without recursing down the left spine.
     fn compile_pipe_step(
         &mut self,
         _operator: ast::BinaryOperator,
@@ -291,4 +256,41 @@ fn literal_truth(expression: &ast::Expression) -> Option<bool> {
         ast::ExpressionKind::Array(values) if values.is_empty() => Some(false),
         _ => None,
     }
+}
+
+/// A value expression can also have a long right spine under parentheses.
+/// Hand deep trees and literal short-circuits to the iterative value lowering.
+fn bounded_boolean_tree(expression: &ast::Expression) -> bool {
+    use ast::{BinaryOperator, ExpressionKind, UnaryOperator};
+    let mut pending = vec![expression];
+    let mut remaining = super::chains::LONG_CHAIN;
+    while let Some(node) = pending.pop() {
+        match &node.kind {
+            ExpressionKind::Binary {
+                operator,
+                left,
+                right,
+            } if matches!(operator, BinaryOperator::And | BinaryOperator::Or) => {
+                if matches!(
+                    (operator, literal_truth(left)),
+                    (BinaryOperator::And, Some(false)) | (BinaryOperator::Or, Some(true))
+                ) {
+                    return false;
+                }
+                pending.extend([left.as_ref(), right.as_ref()]);
+            }
+            ExpressionKind::Unary {
+                operator: UnaryOperator::Not,
+                operand,
+            } => {
+                pending.push(operand);
+            }
+            _ => continue,
+        }
+        remaining -= 1;
+        if remaining == 0 {
+            return false;
+        }
+    }
+    true
 }

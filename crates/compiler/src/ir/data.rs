@@ -9,6 +9,7 @@ pub struct Target(pub usize);
 #[derive(Debug, Clone, PartialEq)]
 pub enum Constant {
     EmptyArray,
+    Array(Vec<(phera_bytecode::ConstantKey, Constant)>),
     Null,
     Bool(bool),
     Int(i64),
