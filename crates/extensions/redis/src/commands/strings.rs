@@ -9,10 +9,7 @@ pub async fn build(
     b: &mut Builder<'_>,
 ) -> Result<bool, NativeError> {
     match name {
-        "get" | "getdel" | "getex" | "getwithmeta" => {
-            if name == "getwithmeta" {
-                b.command = redis::cmd("GET");
-            }
+        "getdel" | "getex" | "getwithmeta" => {
             b.key(&a[0]);
             if name == "getex" {
                 flags(b, a.get(1));
@@ -26,41 +23,7 @@ pub async fn build(
         "set" => {
             b.key(&a[0]);
             b.value(context, &a[1]).await?;
-            if let Some(Value::Array(options)) = a.get(2) {
-                for (key, value) in options.iter() {
-                    match key {
-                        phera_extension_api::ArrayKey::Int(_) => {
-                            let flag = string(value).to_uppercase();
-                            if flag == "GET" {
-                                b.shape = Shape::Value;
-                            }
-                            if matches!(flag.as_str(), "NX" | "XX" | "GET" | "KEEPTTL") {
-                                b.token(flag);
-                            }
-                        }
-                        phera_extension_api::ArrayKey::Interned(key) => {
-                            let flag = key.to_string_lossy().to_uppercase();
-                            if matches!(flag.as_str(), "EX" | "PX" | "EXAT" | "PXAT") {
-                                b.token(flag);
-                                b.arg(value);
-                            }
-                        }
-                        phera_extension_api::ArrayKey::String(key) => {
-                            let flag = key.to_string_lossy().to_uppercase();
-                            if matches!(flag.as_str(), "EX" | "PX" | "EXAT" | "PXAT") {
-                                b.token(flag);
-                                b.arg(value);
-                            }
-                        }
-                    }
-                }
-            } else if let Some(timeout) = a.get(2) {
-                let timeout = number(Some(timeout), 0.0) as i64;
-                if timeout > 0 {
-                    b.token("EX");
-                    b.token(timeout);
-                }
-            }
+            set_options(b, a.get(2));
         }
         "setex" | "psetex" => {
             b.key(&a[0]);
@@ -75,10 +38,6 @@ pub async fn build(
                 "setnx" | "delifeq" => Shape::Bool,
                 _ => Shape::Raw,
             };
-        }
-        "mget" => {
-            b.keys(a);
-            b.shape = Shape::Values;
         }
         "mset" | "msetnx" => {
             if let Some(values) = array(a.first()) {
@@ -95,11 +54,6 @@ pub async fn build(
             if name == "msetnx" {
                 b.shape = Shape::Bool;
             }
-        }
-        "incr" | "decr" => {
-            b.command = redis::cmd(if name == "incr" { "INCRBY" } else { "DECRBY" });
-            b.key(&a[0]);
-            b.token(number(a.get(1), 1.0) as i64);
         }
         "incrby" | "decrby" | "incrbyfloat" | "getrange" | "setrange" | "getbit" | "setbit" => {
             b.key(&a[0]);
@@ -144,9 +98,6 @@ pub async fn build(
             b.shape = Shape::Bool;
         }
         "del" | "delete" | "unlink" | "exists" | "touch" | "watch" => {
-            if name == "delete" {
-                b.command = redis::cmd("DEL");
-            }
             b.keys(a);
         }
         "rename" | "renamenx" | "copy" => {
@@ -181,6 +132,44 @@ pub async fn build(
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+pub(super) fn set_options(b: &mut Builder<'_>, options: Option<&Value>) {
+    if let Some(Value::Array(options)) = options {
+        for (key, value) in options.iter() {
+            match key {
+                phera_extension_api::ArrayKey::Int(_) => {
+                    let flag = string(value).to_uppercase();
+                    if flag == "GET" {
+                        b.shape = Shape::Value;
+                    }
+                    if matches!(flag.as_str(), "NX" | "XX" | "GET" | "KEEPTTL") {
+                        b.token(flag);
+                    }
+                }
+                phera_extension_api::ArrayKey::Interned(key) => {
+                    let flag = key.to_string_lossy().to_uppercase();
+                    if matches!(flag.as_str(), "EX" | "PX" | "EXAT" | "PXAT") {
+                        b.token(flag);
+                        b.arg(value);
+                    }
+                }
+                phera_extension_api::ArrayKey::String(key) => {
+                    let flag = key.to_string_lossy().to_uppercase();
+                    if matches!(flag.as_str(), "EX" | "PX" | "EXAT" | "PXAT") {
+                        b.token(flag);
+                        b.arg(value);
+                    }
+                }
+            }
+        }
+    } else if let Some(timeout) = options {
+        let timeout = number(Some(timeout), 0.0) as i64;
+        if timeout > 0 {
+            b.token("EX");
+            b.token(timeout);
+        }
+    }
 }
 
 /// `lcs($a, $b, ['idx' => true, 'minmatchlen' => 4])`: LEN, IDX and

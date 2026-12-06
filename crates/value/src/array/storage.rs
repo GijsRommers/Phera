@@ -229,6 +229,17 @@ impl Storage {
 }
 
 impl OrderedMap {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(capacity),
+            index: (capacity > SCAN_LIMIT).then(|| {
+                Box::new(Index {
+                    positions: HashTable::with_capacity(capacity),
+                })
+            }),
+        }
+    }
+
     #[inline]
     pub fn new(entries: Vec<Entry>) -> Self {
         // A small map, the usual kind, has no index: decided without a call.

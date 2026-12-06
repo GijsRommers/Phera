@@ -3,7 +3,7 @@
 use phera_extension_api::{MethodEntry, Param, ParamType};
 
 use crate::arguments;
-use crate::dispatch::dispatch;
+use crate::transaction::dispatch;
 
 /// `$redis->discard()`
 pub const DISCARD: MethodEntry =
@@ -26,7 +26,7 @@ pub const PIPELINE: MethodEntry =
 
 /// `$redis->unwatch()`
 pub const UNWATCH: MethodEntry =
-    MethodEntry::public_async("unwatch", &[], |c, o, a| dispatch("unwatch", c, o, a));
+    MethodEntry::public_async("unwatch", &[], command!(Server, "unwatch", "UNWATCH"));
 
 /// `$redis->watch(array|string $key, string ...$other_keys)`
 pub const WATCH: MethodEntry = MethodEntry::public_async(
@@ -37,7 +37,7 @@ pub const WATCH: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("watch", c, o, a),
+    command!(Strings, "watch", "WATCH"),
 )
 .with_preparation(|c, _, a| arguments::key_list("Redis::watch", WATCH_KEYS, c, a));
 /// How phpredis parses `watch()`: any value is a key.

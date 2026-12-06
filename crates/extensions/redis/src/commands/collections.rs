@@ -30,7 +30,6 @@ pub async fn build(
             b.args(&a[1..]);
         }
         "hget" | "hgetwithmeta" => {
-            b.command = redis::cmd("HGET");
             b.key(&a[0]);
             b.arg(&a[1]);
             b.shape = if name == "hgetwithmeta" {
@@ -42,15 +41,8 @@ pub async fn build(
         "hmget" => {
             b.key(&a[0]);
             b.args(&a[1..]);
-            b.shape = Shape::Fields(
-                array(a.get(1))
-                    .map(|a| a.iter().map(|(_, v)| string(v).into_bytes()).collect())
-                    .unwrap_or_default(),
-            );
-        }
-        "hgetall" => {
-            b.key(&a[0]);
-            b.shape = Shape::Pairs;
+            b.fields = field_names(a.get(1));
+            b.shape = Shape::Fields;
         }
         "hvals" => {
             b.key(&a[0]);
@@ -113,14 +105,16 @@ pub async fn build(
             b.key(&a[0]);
             fields(b, a.get(1));
             if name == "hgetdel" {
-                b.shape = field_shape(a.get(1));
+                b.fields = field_names(a.get(1));
+                b.shape = Shape::Fields;
             }
         }
         "hgetex" => {
             b.key(&a[0]);
             flags(b, a.get(2));
             fields(b, a.get(1));
-            b.shape = field_shape(a.get(1));
+            b.fields = field_names(a.get(1));
+            b.shape = Shape::Fields;
         }
         "lpush" | "rpush" | "lpushx" | "rpushx" | "sadd" | "srem" => {
             b.key(&a[0]);
@@ -129,7 +123,6 @@ pub async fn build(
             }
         }
         "saddarray" => {
-            b.command = redis::cmd("SADD");
             b.key(&a[0]);
             if let Some(values) = array(a.get(1)) {
                 for (_, value) in values.iter() {
@@ -263,10 +256,8 @@ fn fields(b: &mut Builder<'_>, value: Option<&Value>) {
     }
 }
 
-fn field_shape(value: Option<&Value>) -> Shape {
-    Shape::Fields(
-        array(value)
-            .map(|a| a.iter().map(|(_, v)| string(v).into_bytes()).collect())
-            .unwrap_or_default(),
-    )
+fn field_names(value: Option<&Value>) -> Vec<Vec<u8>> {
+    array(value)
+        .map(|a| a.iter().map(|(_, v)| string(v).into_bytes()).collect())
+        .unwrap_or_default()
 }

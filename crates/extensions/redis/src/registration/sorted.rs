@@ -3,7 +3,6 @@
 use phera_extension_api::{MethodEntry, MethodPreparation, Param, ParamType};
 
 use crate::arguments;
-use crate::dispatch::dispatch;
 
 /// `$redis->bzPopMax(array|string $key, string|int $timeout_or_key, mixed ...$extra_args)`
 pub const BZ_POP_MAX: MethodEntry = MethodEntry::public_async(
@@ -15,7 +14,7 @@ pub const BZ_POP_MAX: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("bzpopmax", c, o, a),
+    command!(Collections, "bzpopmax", "BZPOPMAX"),
 )
 .with_preparation(|c, _, a| arguments::key_list("Redis::bzPopMax", BZ_POP_MAX_KEYS, c, a));
 /// How phpredis parses `bzPopMax()`: any value is a key.
@@ -35,7 +34,7 @@ pub const BZ_POP_MIN: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("bzpopmin", c, o, a),
+    command!(Collections, "bzpopmin", "BZPOPMIN"),
 )
 .with_preparation(|c, _, a| arguments::key_list("Redis::bzPopMin", BZ_POP_MIN_KEYS, c, a));
 /// How phpredis parses `bzPopMin()`: any value is a key.
@@ -54,7 +53,7 @@ pub const BZMPOP: MethodEntry = MethodEntry::public_async(
         Param::new("from", ParamType::String),
         Param::new("count", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("bzmpop", c, o, a),
+    command!(Collections, "bzmpop", "BZMPOP"),
 );
 
 /// `$redis->zmpop(array $keys, string $from, int $count = 1)`
@@ -65,7 +64,7 @@ pub const ZMPOP: MethodEntry = MethodEntry::public_async(
         Param::new("from", ParamType::String),
         Param::new("count", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("zmpop", c, o, a),
+    command!(Collections, "zmpop", "ZMPOP"),
 );
 
 /// `$redis->zAdd(string $key, array|float $score_or_options, mixed ...$more_scores_and_mems)`
@@ -78,7 +77,7 @@ pub const Z_ADD: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("zadd", c, o, a),
+    command!(Sorted, "zadd", "ZADD"),
 )
 .with_preparation(|_, _, a| arguments::at_least("Redis::zAdd", 3, a));
 
@@ -86,7 +85,7 @@ pub const Z_ADD: MethodEntry = MethodEntry::public_async(
 pub const Z_CARD: MethodEntry = MethodEntry::public_async(
     "zCard",
     &[Param::new("key", ParamType::String)],
-    |c, o, a| dispatch("zcard", c, o, a),
+    command!(Sorted, "zcard", "ZCARD"),
 );
 
 /// `$redis->zCount(string $key, string|int $start, string|int $end)`
@@ -97,7 +96,7 @@ pub const Z_COUNT: MethodEntry = MethodEntry::public_async(
         Param::new("start", ParamType::IntOrString),
         Param::new("end", ParamType::IntOrString),
     ],
-    |c, o, a| dispatch("zcount", c, o, a),
+    command!(Sorted, "zcount", "ZCOUNT"),
 )
 .with_preparation(|c, _, a| arguments::parse_as("Redis::zCount", Z_COUNT_PARSED, c, a));
 
@@ -117,7 +116,7 @@ pub const Z_INCR_BY: MethodEntry = MethodEntry::public_async(
         Param::new("value", ParamType::Float),
         Param::new("member", ParamType::Mixed),
     ],
-    |c, o, a| dispatch("zincrby", c, o, a),
+    command!(Sorted, "zincrby", "ZINCRBY"),
 );
 
 /// `$redis->zLexCount(string $key, string $min, string $max)`
@@ -128,7 +127,7 @@ pub const Z_LEX_COUNT: MethodEntry = MethodEntry::public_async(
         Param::new("min", ParamType::String),
         Param::new("max", ParamType::String),
     ],
-    |c, o, a| dispatch("zlexcount", c, o, a),
+    command!(Sorted, "zlexcount", "ZLEXCOUNT"),
 );
 
 /// `$redis->zMscore(string $key, mixed $member, mixed ...$other_members)`
@@ -141,7 +140,7 @@ pub const Z_MSCORE: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("zmscore", c, o, a),
+    command!(Sorted, "zmscore", "ZMSCORE"),
 );
 
 /// `$redis->zPopMax(string $key, ?int $count = null)`
@@ -151,7 +150,7 @@ pub const Z_POP_MAX: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("count", ParamType::Int).nullable().optional(),
     ],
-    |c, o, a| dispatch("zpopmax", c, o, a),
+    command!(Sorted, "zpopmax", "ZPOPMAX"),
 )
 .with_preparation(|_, _, a| {
     arguments::not_empty("Redis::zPopMax", a)?;
@@ -165,7 +164,7 @@ pub const Z_POP_MIN: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("count", ParamType::Int).nullable().optional(),
     ],
-    |c, o, a| dispatch("zpopmin", c, o, a),
+    command!(Sorted, "zpopmin", "ZPOPMIN"),
 )
 .with_preparation(|_, _, a| {
     arguments::not_empty("Redis::zPopMin", a)?;
@@ -183,7 +182,7 @@ pub const Z_RANGE: MethodEntry = MethodEntry::public_async(
             .nullable()
             .optional(),
     ],
-    |c, o, a| dispatch("zrange", c, o, a),
+    command!(Sorted, "zrange", "ZRANGE"),
 );
 
 /// `$redis->zRangeByLex(string $key, string $min, string $max, int $offset = -1, int $count = -1)`
@@ -196,7 +195,7 @@ pub const Z_RANGE_BY_LEX: MethodEntry = MethodEntry::public_async(
         Param::new("offset", ParamType::Int).optional(),
         Param::new("count", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("zrangebylex", c, o, a),
+    command!(Sorted, "zrangebylex", "ZRANGEBYLEX"),
 )
 .with_preparation(|c, _, a| arguments::three_or_five("Redis::zRangeByLex", c, a));
 
@@ -209,7 +208,7 @@ pub const Z_RANGE_BY_SCORE: MethodEntry = MethodEntry::public_async(
         Param::new("end", ParamType::String),
         Param::new("options", ParamType::Array).optional(),
     ],
-    |c, o, a| dispatch("zrangebyscore", c, o, a),
+    command!(Sorted, "zrangebyscore", "ZRANGEBYSCORE"),
 );
 
 /// `$redis->zrangestore(string $dstkey, string $srckey, string $start, string $end, array|bool|null $options = null)`
@@ -224,7 +223,7 @@ pub const ZRANGESTORE: MethodEntry = MethodEntry::public_async(
             .nullable()
             .optional(),
     ],
-    |c, o, a| dispatch("zrangestore", c, o, a),
+    command!(Sorted, "zrangestore", "ZRANGESTORE"),
 );
 
 /// `$redis->zRandMember(string $key, ?array $options = null)`
@@ -236,7 +235,7 @@ pub const Z_RAND_MEMBER: MethodEntry = MethodEntry::public_async(
             .nullable()
             .optional(),
     ],
-    |c, o, a| dispatch("zrandmember", c, o, a),
+    command!(Sorted, "zrandmember", "ZRANDMEMBER"),
 );
 
 /// `$redis->zRank(string $key, mixed $member)`
@@ -246,7 +245,7 @@ pub const Z_RANK: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("member", ParamType::Mixed),
     ],
-    |c, o, a| dispatch("zrank", c, o, a),
+    command!(Sorted, "zrank", "ZRANK"),
 );
 
 /// `$redis->zRem(mixed $key, mixed $member, mixed ...$other_members)`
@@ -259,7 +258,7 @@ pub const Z_REM: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("zrem", c, o, a),
+    command!(Sorted, "zrem", "ZREM"),
 );
 
 /// `$redis->zRemRangeByLex(string $key, string $min, string $max)`
@@ -270,7 +269,7 @@ pub const Z_REM_RANGE_BY_LEX: MethodEntry = MethodEntry::public_async(
         Param::new("min", ParamType::String),
         Param::new("max", ParamType::String),
     ],
-    |c, o, a| dispatch("zremrangebylex", c, o, a),
+    command!(Sorted, "zremrangebylex", "ZREMRANGEBYLEX"),
 );
 
 /// `$redis->zRemRangeByRank(string $key, int $start, int $end)`
@@ -281,7 +280,7 @@ pub const Z_REM_RANGE_BY_RANK: MethodEntry = MethodEntry::public_async(
         Param::new("start", ParamType::Int),
         Param::new("end", ParamType::Int),
     ],
-    |c, o, a| dispatch("zremrangebyrank", c, o, a),
+    command!(Sorted, "zremrangebyrank", "ZREMRANGEBYRANK"),
 );
 
 /// `$redis->zRemRangeByScore(string $key, string $start, string $end)`
@@ -292,7 +291,7 @@ pub const Z_REM_RANGE_BY_SCORE: MethodEntry = MethodEntry::public_async(
         Param::new("start", ParamType::String),
         Param::new("end", ParamType::String),
     ],
-    |c, o, a| dispatch("zremrangebyscore", c, o, a),
+    command!(Sorted, "zremrangebyscore", "ZREMRANGEBYSCORE"),
 );
 
 /// `$redis->zRevRange(string $key, int $start, int $end, mixed $scores = null)`
@@ -304,7 +303,7 @@ pub const Z_REV_RANGE: MethodEntry = MethodEntry::public_async(
         Param::new("end", ParamType::Int),
         Param::new("scores", ParamType::Mixed).optional(),
     ],
-    |c, o, a| dispatch("zrevrange", c, o, a),
+    command!(Sorted, "zrevrange", "ZREVRANGE"),
 );
 
 /// `$redis->zRevRangeByLex(string $key, string $max, string $min, int $offset = -1, int $count = -1)`
@@ -317,7 +316,7 @@ pub const Z_REV_RANGE_BY_LEX: MethodEntry = MethodEntry::public_async(
         Param::new("offset", ParamType::Int).optional(),
         Param::new("count", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("zrevrangebylex", c, o, a),
+    command!(Sorted, "zrevrangebylex", "ZREVRANGEBYLEX"),
 )
 .with_preparation(|c, _, a| arguments::three_or_five("Redis::zRevRangeByLex", c, a));
 
@@ -330,7 +329,7 @@ pub const Z_REV_RANGE_BY_SCORE: MethodEntry = MethodEntry::public_async(
         Param::new("min", ParamType::String),
         Param::new("options", ParamType::ArrayOrBool).optional(),
     ],
-    |c, o, a| dispatch("zrevrangebyscore", c, o, a),
+    command!(Sorted, "zrevrangebyscore", "ZREVRANGEBYSCORE"),
 );
 
 /// `$redis->zRevRank(string $key, mixed $member)`
@@ -340,7 +339,7 @@ pub const Z_REV_RANK: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("member", ParamType::Mixed),
     ],
-    |c, o, a| dispatch("zrevrank", c, o, a),
+    command!(Sorted, "zrevrank", "ZREVRANK"),
 );
 
 /// `$redis->zScore(string $key, mixed $member)`
@@ -350,7 +349,7 @@ pub const Z_SCORE: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("member", ParamType::Mixed),
     ],
-    |c, o, a| dispatch("zscore", c, o, a),
+    command!(Sorted, "zscore", "ZSCORE"),
 );
 
 /// `$redis->zdiff(array $keys, ?array $options = null)`
@@ -362,7 +361,7 @@ pub const ZDIFF: MethodEntry = MethodEntry::public_async(
             .nullable()
             .optional(),
     ],
-    |c, o, a| dispatch("zdiff", c, o, a),
+    command!(Sorted, "zdiff", "ZDIFF"),
 );
 
 /// `$redis->zdiffstore(string $dst, array $keys)`
@@ -372,7 +371,7 @@ pub const ZDIFFSTORE: MethodEntry = MethodEntry::public_async(
         Param::new("dst", ParamType::String),
         Param::new("keys", ParamType::Array),
     ],
-    |c, o, a| dispatch("zdiffstore", c, o, a),
+    command!(Sorted, "zdiffstore", "ZDIFFSTORE"),
 );
 
 /// `$redis->zinter(array $keys, ?array $weights = null, ?array $options = null)`
@@ -387,7 +386,7 @@ pub const ZINTER: MethodEntry = MethodEntry::public_async(
             .nullable()
             .optional(),
     ],
-    |c, o, a| dispatch("zinter", c, o, a),
+    command!(Sorted, "zinter", "ZINTER"),
 );
 
 /// `$redis->zintercard(array $keys, int $limit = -1)`
@@ -397,7 +396,7 @@ pub const ZINTERCARD: MethodEntry = MethodEntry::public_async(
         Param::new("keys", ParamType::Array),
         Param::new("limit", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("zintercard", c, o, a),
+    command!(Sorted, "zintercard", "ZINTERCARD"),
 );
 
 /// `$redis->zinterstore(string $dst, array $keys, ?array $weights = null, ?string $aggregate = null)`
@@ -413,7 +412,7 @@ pub const ZINTERSTORE: MethodEntry = MethodEntry::public_async(
             .nullable()
             .optional(),
     ],
-    |c, o, a| dispatch("zinterstore", c, o, a),
+    command!(Sorted, "zinterstore", "ZINTERSTORE"),
 );
 
 /// `$redis->zunion(array $keys, ?array $weights = null, ?array $options = null)`
@@ -428,7 +427,7 @@ pub const ZUNION: MethodEntry = MethodEntry::public_async(
             .nullable()
             .optional(),
     ],
-    |c, o, a| dispatch("zunion", c, o, a),
+    command!(Sorted, "zunion", "ZUNION"),
 );
 
 /// `$redis->zunionstore(string $dst, array $keys, ?array $weights = null, ?string $aggregate = null)`
@@ -444,5 +443,5 @@ pub const ZUNIONSTORE: MethodEntry = MethodEntry::public_async(
             .nullable()
             .optional(),
     ],
-    |c, o, a| dispatch("zunionstore", c, o, a),
+    command!(Sorted, "zunionstore", "ZUNIONSTORE"),
 );

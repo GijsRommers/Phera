@@ -87,15 +87,16 @@ impl<C: Connection> Lease<C> {
 
     /// Poll a client future on the caller's runtime. Dropping it cancels the
     /// operation, so use this only when the client can recover independently.
-    pub async fn run_cancellable<T, F>(&self, operation: F) -> Result<T, String>
-    where
-        F: for<'c> FnOnce(&'c mut C) -> Operation<'c, T>,
-    {
+    /// The I/O handle lets the operation create timers even outside Tokio.
+    pub async fn run_cancellable<T>(
+        &self,
+        operation: impl AsyncFnOnce(&mut C, &Handle) -> T,
+    ) -> Result<T, String> {
         let mut connection = self.shared.connection.lock().await;
         let connection = connection
             .as_mut()
             .ok_or_else(|| "the connection was already returned to its pool".to_owned())?;
-        Ok(operation(connection).await)
+        Ok(operation(connection, &self.shared.runtime).await)
     }
 
     /// Starts work immediately on the I/O runtime. Dropping the returned

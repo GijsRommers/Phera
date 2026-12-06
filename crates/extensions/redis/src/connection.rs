@@ -102,60 +102,68 @@ impl Session {
             .ok_or_else(|| exception("Redis server went away"))
     }
     pub async fn ensure(&self) -> Result<Lease, NativeError> {
-        if self.lease.borrow().is_none() && self.enabled.get() {
-            // `enabled` is only set together with an endpoint.
-            let endpoint = self
-                .endpoint
-                .borrow()
-                .clone()
-                .ok_or_else(|| exception("Redis server went away"))?;
-            let lease = crate::pool::acquire(endpoint)
+        if let Some(lease) = self.lease.borrow().as_ref() {
+            return Ok(lease.clone());
+        }
+        Box::pin(self.reopen()).await
+    }
+
+    async fn reopen(&self) -> Result<Lease, NativeError> {
+        if !self.enabled.get() {
+            return Err(exception("Redis server went away"));
+        }
+        // `enabled` is only set together with an endpoint.
+        let endpoint = self
+            .endpoint
+            .borrow()
+            .clone()
+            .ok_or_else(|| exception("Redis server went away"))?;
+        let lease = crate::pool::acquire(endpoint)
+            .await
+            .map_err(|e| exception(system_message(&e)))?;
+        let auth = self.auth.borrow().clone();
+        let read_timeout = self.options.borrow().read_timeout;
+        if !matches!(auth, Value::Null) {
+            let mut command = redis::cmd("AUTH");
+            match auth {
+                Value::Array(values) => {
+                    for (_, v) in values.iter() {
+                        command.arg(string(v));
+                    }
+                }
+                _ => {
+                    command.arg(string(&auth));
+                }
+            }
+            let reply = lease
+                .query(command, read_timeout)
                 .await
                 .map_err(|e| exception(system_message(&e)))?;
-            let auth = self.auth.borrow().clone();
-            let read_timeout = self.options.borrow().read_timeout;
-            if !matches!(auth, Value::Null) {
-                let mut command = redis::cmd("AUTH");
-                match auth {
-                    Value::Array(values) => {
-                        for (_, v) in values.iter() {
-                            command.arg(string(v));
-                        }
-                    }
-                    _ => {
-                        command.arg(string(&auth));
-                    }
-                }
-                let reply = lease
-                    .query(command, read_timeout)
-                    .await
-                    .map_err(|e| exception(system_message(&e)))?;
-                if let redis::Value::ServerError(error) = reply {
-                    return Err(exception(format!(
-                        "{} {}",
-                        error.code(),
-                        error.details().unwrap_or_default()
-                    )));
-                }
+            if let redis::Value::ServerError(error) = reply {
+                return Err(exception(format!(
+                    "{} {}",
+                    error.code(),
+                    error.details().unwrap_or_default()
+                )));
             }
-            if self.database.get() != 0 {
-                let mut command = redis::cmd("SELECT");
-                command.arg(self.database.get());
-                let reply = lease
-                    .query(command, read_timeout)
-                    .await
-                    .map_err(|e| exception(system_message(&e)))?;
-                if let redis::Value::ServerError(error) = reply {
-                    return Err(exception(format!(
-                        "{} {}",
-                        error.code(),
-                        error.details().unwrap_or_default()
-                    )));
-                }
-            }
-            *self.lease.borrow_mut() = Some(lease);
         }
-        self.connected()
+        if self.database.get() != 0 {
+            let mut command = redis::cmd("SELECT");
+            command.arg(self.database.get());
+            let reply = lease
+                .query(command, read_timeout)
+                .await
+                .map_err(|e| exception(system_message(&e)))?;
+            if let redis::Value::ServerError(error) = reply {
+                return Err(exception(format!(
+                    "{} {}",
+                    error.code(),
+                    error.details().unwrap_or_default()
+                )));
+            }
+        }
+        *self.lease.borrow_mut() = Some(lease.clone());
+        Ok(lease)
     }
 
     pub async fn query(&self, command: redis::Cmd) -> Result<redis::Value, NativeError> {

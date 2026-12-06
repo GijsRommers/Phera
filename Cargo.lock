@@ -3393,6 +3393,7 @@ dependencies = [
  "phera-io-pool",
  "redis",
  "rustls",
+ "smallvec",
  "tempfile",
  "tokio",
  "tokio-rustls",

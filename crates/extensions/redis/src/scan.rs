@@ -20,7 +20,13 @@ pub async fn scan(name: &str, c: &mut dyn Context, s: &Session, a: &[Value]) -> 
     let mut cursor = number(Some(&initial), 0.0) as u64;
     let options = s.options.borrow().clone();
     loop {
-        let mut b = crate::commands::Builder::new(name, &options);
+        let verb = match name {
+            "hscan" => "HSCAN",
+            "sscan" => "SSCAN",
+            "zscan" => "ZSCAN",
+            _ => "SCAN",
+        };
+        let mut b = crate::commands::Builder::new(verb, a, &options);
         if offset > 0 {
             b.key(&a[0]);
         }
@@ -65,6 +71,6 @@ pub async fn scan(name: &str, c: &mut dyn Context, s: &Session, a: &[Value]) -> 
             "sscan" => Shape::Values,
             _ => Shape::Raw,
         };
-        return crate::reply::convert(c, &options, &shape, values).await;
+        return crate::reply::convert(c, &options.reply, shape, &[], values).await;
     }
 }

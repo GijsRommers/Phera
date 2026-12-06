@@ -6,7 +6,6 @@ pub fn build(name: &str, a: &[Value], b: &mut Builder<'_>) -> Result<bool, Nativ
     match name {
         "rawcommand" => {
             b.shape = Shape::Literal;
-            b.command = redis::cmd(&string(&a[0]));
             b.args(&a[1..]);
         }
         "eval" | "evalsha" | "eval_ro" | "evalsha_ro" => {

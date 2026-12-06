@@ -10,6 +10,7 @@ phera-extension-api.workspace = true
 phera-io-pool.workspace = true
 redis.workspace = true
 rustls.workspace = true
+smallvec.workspace = true
 tokio-rustls.workspace = true
 tokio.workspace = true
 

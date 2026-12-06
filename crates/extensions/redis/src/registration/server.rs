@@ -3,7 +3,7 @@
 use phera_extension_api::{MethodEntry, Param, ParamType};
 
 use crate::arguments;
-use crate::dispatch::dispatch;
+use crate::dispatch::dispatch_control;
 
 /// `$redis->acl(string $subcmd, string ...$args)`
 pub const ACL: MethodEntry = MethodEntry::public_async(
@@ -12,17 +12,19 @@ pub const ACL: MethodEntry = MethodEntry::public_async(
         Param::new("subcmd", ParamType::String),
         Param::new("args", ParamType::String).optional().variadic(),
     ],
-    |c, o, a| dispatch("acl", c, o, a),
+    command!(Server, "acl", "ACL"),
 );
 
 /// `$redis->bgSave()`
 pub const BG_SAVE: MethodEntry =
-    MethodEntry::public_async("bgSave", &[], |c, o, a| dispatch("bgsave", c, o, a));
+    MethodEntry::public_async("bgSave", &[], command!(Server, "bgsave", "BGSAVE"));
 
 /// `$redis->bgrewriteaof()`
-pub const BGREWRITEAOF: MethodEntry = MethodEntry::public_async("bgrewriteaof", &[], |c, o, a| {
-    dispatch("bgrewriteaof", c, o, a)
-});
+pub const BGREWRITEAOF: MethodEntry = MethodEntry::public_async(
+    "bgrewriteaof",
+    &[],
+    command!(Server, "bgrewriteaof", "BGREWRITEAOF"),
+);
 
 /// `$redis->waitaof(int $numlocal, int $numreplicas, int $timeout)`
 pub const WAITAOF: MethodEntry = MethodEntry::public_async(
@@ -32,7 +34,7 @@ pub const WAITAOF: MethodEntry = MethodEntry::public_async(
         Param::new("numreplicas", ParamType::Int),
         Param::new("timeout", ParamType::Int),
     ],
-    |c, o, a| dispatch("waitaof", c, o, a),
+    command!(Server, "waitaof", "WAITAOF"),
 );
 
 /// `$redis->client(string $opt, mixed ...$args)`
@@ -42,7 +44,7 @@ pub const CLIENT: MethodEntry = MethodEntry::public_async(
         Param::new("opt", ParamType::String),
         Param::new("args", ParamType::Mixed).optional().variadic(),
     ],
-    |c, o, a| dispatch("client", c, o, a),
+    command!(Server, "client", "CLIENT"),
 );
 
 /// `$redis->command(?string $opt = null, mixed ...$args)`
@@ -52,7 +54,7 @@ pub const COMMAND: MethodEntry = MethodEntry::public_async(
         Param::new("opt", ParamType::String).nullable().optional(),
         Param::new("args", ParamType::Mixed).optional().variadic(),
     ],
-    |c, o, a| dispatch("command", c, o, a),
+    command!(Server, "command", "COMMAND"),
 )
 .with_preparation(|c, _, a| arguments::object_not_null("Redis::command", COMMAND_PARSED, c, a));
 /// How phpredis parses `command()` when it is given an object.
@@ -71,25 +73,25 @@ pub const CONFIG: MethodEntry = MethodEntry::public_async(
             .optional(),
         Param::new("value", ParamType::String).nullable().optional(),
     ],
-    |c, o, a| dispatch("config", c, o, a),
+    command!(Server, "config", "CONFIG"),
 );
 
 /// `$redis->dbSize()`
 pub const DB_SIZE: MethodEntry =
-    MethodEntry::public_async("dbSize", &[], |c, o, a| dispatch("dbsize", c, o, a));
+    MethodEntry::public_async("dbSize", &[], command!(Server, "dbsize", "DBSIZE"));
 
 /// `$redis->debug(string $key)`
 pub const DEBUG: MethodEntry = MethodEntry::public_async(
     "debug",
     &[Param::new("key", ParamType::String)],
-    |c, o, a| dispatch("debug", c, o, a),
+    command!(Server, "debug", "DEBUG"),
 );
 
 /// `$redis->echo(string $str)`
 pub const ECHO: MethodEntry = MethodEntry::public_async(
     "echo",
     &[Param::new("str", ParamType::String)],
-    |c, o, a| dispatch("echo", c, o, a),
+    command!(Server, "echo", "ECHO"),
 );
 
 /// `$redis->eval(string $script, array $args = [], int $num_keys = 0)`
@@ -100,7 +102,7 @@ pub const EVAL: MethodEntry = MethodEntry::public_async(
         Param::new("args", ParamType::Array).optional(),
         Param::new("num_keys", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("eval", c, o, a),
+    command!(Server, "eval", "EVAL"),
 );
 
 /// `$redis->eval_ro(string $script_sha, array $args = [], int $num_keys = 0)`
@@ -111,7 +113,7 @@ pub const EVAL_RO: MethodEntry = MethodEntry::public_async(
         Param::new("args", ParamType::Array).optional(),
         Param::new("num_keys", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("eval_ro", c, o, a),
+    command!(Server, "eval_ro", "EVAL_RO"),
 );
 
 /// `$redis->evalsha(string $sha1, array $args = [], int $num_keys = 0)`
@@ -122,7 +124,7 @@ pub const EVALSHA: MethodEntry = MethodEntry::public_async(
         Param::new("args", ParamType::Array).optional(),
         Param::new("num_keys", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("evalsha", c, o, a),
+    command!(Server, "evalsha", "EVALSHA"),
 );
 
 /// `$redis->evalsha_ro(string $sha1, array $args = [], int $num_keys = 0)`
@@ -133,7 +135,7 @@ pub const EVALSHA_RO: MethodEntry = MethodEntry::public_async(
         Param::new("args", ParamType::Array).optional(),
         Param::new("num_keys", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("evalsha_ro", c, o, a),
+    command!(Server, "evalsha_ro", "EVALSHA_RO"),
 );
 
 /// `$redis->fcall(string $fn, array $keys = [], array $args = [])`
@@ -144,7 +146,7 @@ pub const FCALL: MethodEntry = MethodEntry::public_async(
         Param::new("keys", ParamType::Array).optional(),
         Param::new("args", ParamType::Array).optional(),
     ],
-    |c, o, a| dispatch("fcall", c, o, a),
+    command!(Server, "fcall", "FCALL"),
 );
 
 /// `$redis->fcall_ro(string $fn, array $keys = [], array $args = [])`
@@ -155,21 +157,21 @@ pub const FCALL_RO: MethodEntry = MethodEntry::public_async(
         Param::new("keys", ParamType::Array).optional(),
         Param::new("args", ParamType::Array).optional(),
     ],
-    |c, o, a| dispatch("fcall_ro", c, o, a),
+    command!(Server, "fcall_ro", "FCALL_RO"),
 );
 
 /// `$redis->flushAll(?bool $sync = null)`
 pub const FLUSH_ALL: MethodEntry = MethodEntry::public_async(
     "flushAll",
     &[Param::new("sync", ParamType::Bool).nullable().optional()],
-    |c, o, a| dispatch("flushall", c, o, a),
+    command!(Server, "flushall", "FLUSHALL"),
 );
 
 /// `$redis->flushDB(?bool $sync = null)`
 pub const FLUSH_DB: MethodEntry = MethodEntry::public_async(
     "flushDB",
     &[Param::new("sync", ParamType::Bool).nullable().optional()],
-    |c, o, a| dispatch("flushdb", c, o, a),
+    command!(Server, "flushdb", "FLUSHDB"),
 );
 
 /// `$redis->function(string $operation, mixed ...$args)`
@@ -179,7 +181,7 @@ pub const FUNCTION: MethodEntry = MethodEntry::public_async(
         Param::new("operation", ParamType::String),
         Param::new("args", ParamType::Mixed).optional().variadic(),
     ],
-    |c, o, a| dispatch("function", c, o, a),
+    command!(Server, "function", "FUNCTION"),
 );
 
 /// `$redis->info(string ...$sections)`
@@ -188,12 +190,12 @@ pub const INFO: MethodEntry = MethodEntry::public_async(
     &[Param::new("sections", ParamType::String)
         .optional()
         .variadic()],
-    |c, o, a| dispatch("info", c, o, a),
+    command!(Server, "info", "INFO"),
 );
 
 /// `$redis->lastSave()`
 pub const LAST_SAVE: MethodEntry =
-    MethodEntry::public_async("lastSave", &[], |c, o, a| dispatch("lastsave", c, o, a));
+    MethodEntry::public_async("lastSave", &[], command!(Server, "lastsave", "LASTSAVE"));
 
 /// `$redis->move(string $key, int $index)`
 pub const MOVE: MethodEntry = MethodEntry::public_async(
@@ -202,7 +204,7 @@ pub const MOVE: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("index", ParamType::Int),
     ],
-    |c, o, a| dispatch("move", c, o, a),
+    command!(Server, "move", "MOVE"),
 );
 
 /// `$redis->object(string $subcommand, string $key)`
@@ -212,7 +214,7 @@ pub const OBJECT: MethodEntry = MethodEntry::public_async(
         Param::new("subcommand", ParamType::String),
         Param::new("key", ParamType::String),
     ],
-    |c, o, a| dispatch("object", c, o, a),
+    command!(Server, "object", "OBJECT"),
 );
 
 /// `$redis->ping(?string $message = null)`
@@ -221,7 +223,7 @@ pub const PING: MethodEntry = MethodEntry::public_async(
     &[Param::new("message", ParamType::String)
         .nullable()
         .optional()],
-    |c, o, a| dispatch("ping", c, o, a),
+    command!(Server, "ping", "PING"),
 );
 
 /// `$redis->rawcommand(string $command, mixed ...$args)`
@@ -231,21 +233,21 @@ pub const RAWCOMMAND: MethodEntry = MethodEntry::public_async(
         Param::new("command", ParamType::String),
         Param::new("args", ParamType::Mixed).optional().variadic(),
     ],
-    |c, o, a| dispatch("rawcommand", c, o, a),
+    command!(Server, "rawcommand", ""),
 )
 .with_preparation(|c, _, a| arguments::raw_command("Redis::rawcommand", c, a));
 
 /// `$redis->reset()`
 pub const RESET: MethodEntry =
-    MethodEntry::public_async("reset", &[], |c, o, a| dispatch("reset", c, o, a));
+    MethodEntry::public_async("reset", &[], |c, o, a| dispatch_control("reset", c, o, a));
 
 /// `$redis->role()`
 pub const ROLE: MethodEntry =
-    MethodEntry::public_async("role", &[], |c, o, a| dispatch("role", c, o, a));
+    MethodEntry::public_async("role", &[], command!(Server, "role", "ROLE"));
 
 /// `$redis->save()`
 pub const SAVE: MethodEntry =
-    MethodEntry::public_async("save", &[], |c, o, a| dispatch("save", c, o, a));
+    MethodEntry::public_async("save", &[], command!(Server, "save", "SAVE"));
 
 /// `$redis->script(string $command, mixed ...$args)`
 pub const SCRIPT: MethodEntry = MethodEntry::public_async(
@@ -254,7 +256,7 @@ pub const SCRIPT: MethodEntry = MethodEntry::public_async(
         Param::new("command", ParamType::String),
         Param::new("args", ParamType::Mixed).optional().variadic(),
     ],
-    |c, o, a| dispatch("script", c, o, a),
+    command!(Server, "script", "SCRIPT"),
 )
 .with_preparation(|_, _, a| arguments::script(a));
 
@@ -265,7 +267,7 @@ pub const REPLICAOF: MethodEntry = MethodEntry::public_async(
         Param::new("host", ParamType::String).nullable().optional(),
         Param::new("port", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("replicaof", c, o, a),
+    command!(Server, "replicaof", "REPLICAOF"),
 )
 .with_preparation(|c, _, a| arguments::object_not_null("Redis::replicaof", REPLICAOF_PARSED, c, a));
 /// How phpredis parses `replicaof()` when it is given an object.
@@ -281,7 +283,7 @@ pub const SLOWLOG: MethodEntry = MethodEntry::public_async(
         Param::new("operation", ParamType::String),
         Param::new("length", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("slowlog", c, o, a),
+    command!(Server, "slowlog", "SLOWLOG"),
 );
 
 /// `$redis->swapdb(int $src, int $dst)`
@@ -291,12 +293,12 @@ pub const SWAPDB: MethodEntry = MethodEntry::public_async(
         Param::new("src", ParamType::Int),
         Param::new("dst", ParamType::Int),
     ],
-    |c, o, a| dispatch("swapdb", c, o, a),
+    command!(Server, "swapdb", "SWAPDB"),
 );
 
 /// `$redis->time()`
 pub const TIME: MethodEntry =
-    MethodEntry::public_async("time", &[], |c, o, a| dispatch("time", c, o, a));
+    MethodEntry::public_async("time", &[], command!(Server, "time", "TIME"));
 
 /// `$redis->wait(int $numreplicas, int $timeout)`
 pub const WAIT: MethodEntry = MethodEntry::public_async(
@@ -305,5 +307,5 @@ pub const WAIT: MethodEntry = MethodEntry::public_async(
         Param::new("numreplicas", ParamType::Int),
         Param::new("timeout", ParamType::Int),
     ],
-    |c, o, a| dispatch("wait", c, o, a),
+    command!(Server, "wait", "WAIT"),
 );

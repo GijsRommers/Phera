@@ -11,6 +11,23 @@
 //! Each module here holds one family's signatures, as phpredis declares them,
 //! with the code that implements them named in its first line.
 
+macro_rules! command {
+    ($family:ident, $name:literal, $verb:literal) => {
+        |context, object, arguments| {
+            crate::dispatch::dispatch_command(
+                crate::commands::Command {
+                    family: crate::commands::Family::$family,
+                    name: $name,
+                    verb: $verb,
+                },
+                context,
+                object,
+                arguments,
+            )
+        }
+    };
+}
+
 mod connection;
 mod constants;
 mod geo;
