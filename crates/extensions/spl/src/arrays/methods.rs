@@ -139,6 +139,14 @@ pub(super) fn get_array_copy(_: &mut dyn Context, this: This<'_>, _: &[Value]) -
     Ok(Value::Array(Target::of(receiver(this)?)?.copy()?))
 }
 
+pub(super) fn direct_array_copy(object: &Object, _: &[Option<Value>]) -> Option<Value> {
+    state::read(object, |state| match &state.storage {
+        Storage::Array(array) => Some(Value::Array(array.clone())),
+        _ => None,
+    })
+    .ok()?
+}
+
 pub(super) fn exchange_array(
     context: &mut dyn Context,
     this: This<'_>,

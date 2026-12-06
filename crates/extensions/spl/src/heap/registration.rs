@@ -36,7 +36,9 @@ const HOOKS: ClassHooks = ClassHooks {
 
 const COMMON: [Method; 14] = const {
     [
-        Method::public_async("extract", &[], heap::extract).tentative_return("mixed"),
+        Method::public_async("extract", &[], heap::extract)
+            .with_direct(heap::extract_direct)
+            .tentative_return("mixed"),
         Method::public("top", &[], heap::top).tentative_return("mixed"),
         Method::public("count", &[], heap::count).tentative_return("int"),
         Method::public("isEmpty", &[], heap::is_empty).tentative_return("bool"),
@@ -115,6 +117,7 @@ pub(crate) fn register(registry: &mut Registry) {
         methods: const {
             &with_common::<18, 4>([
                 Method::public_async("insert", &[VALUE, PRIORITY], heap::insert)
+                    .with_direct(heap::insert_direct)
                     .tentative_return("true"),
                 Method::public("compare", QUEUE_COMPARE, heap::compare_max).tentative_return("int"),
                 Method::public("setExtractFlags", &[FLAGS], heap::set_flags)

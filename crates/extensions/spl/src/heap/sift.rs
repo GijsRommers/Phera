@@ -7,7 +7,7 @@
 //! echo $queue->extract(); // first
 //! ```
 
-use std::{cmp::Ordering, rc::Rc};
+use std::{cmp::Ordering, convert::Infallible, rc::Rc};
 
 use phera_extension_api::{Context, NativeError, Object, Value, value};
 
@@ -86,11 +86,16 @@ impl Change {
         let change = match self {
             Self::Insert(entry) => {
                 let position = heap.items.len();
+                heap.non_integer_weights += usize::from(!matches!(entry.weight(), Value::Int(_)));
                 heap.items.push(entry);
                 (Sift::Up(position), None)
             }
             Self::Remove if heap.items.is_empty() => return Ok((Sift::Complete, None)),
-            Self::Remove => (Sift::ChooseChild(0), Some(heap.items.swap_remove(0))),
+            Self::Remove => {
+                let removed = heap.items.swap_remove(0);
+                heap.non_integer_weights -= usize::from(!matches!(removed.weight(), Value::Int(_)));
+                (Sift::ChooseChild(0), Some(removed))
+            }
         };
         heap.status = Status::Modifying;
         Ok(change)
@@ -129,21 +134,71 @@ pub(super) fn apply_native(
 ) -> Result<Option<Entry>, NativeError> {
     let reverse = object.class.is_instance_of("SplMinHeap");
     update(object, |heap| {
-        let (mut sift, removed) = change.begin(heap)?;
-        let result = (|| {
-            while let Some(pair) = sift.pair(heap.items.len()) {
-                let ordering = {
-                    let left = heap.items.get(pair.0).ok_or_else(missing)?.weight();
-                    let right = heap.items.get(pair.1).ok_or_else(missing)?.weight();
-                    native_order(context, left, right, reverse)?
-                };
-                sift = sift.ordered(&mut heap.items, pair, ordering)?;
-            }
-            Ok(removed)
-        })();
+        let (sift, removed) = change.begin(heap)?;
+        let result = sift_native(&mut heap.items, sift, |left, right| {
+            native_order(context, left, right, reverse)
+        });
         finish(heap, result.is_err());
-        result
+        result.map(|()| removed)
     })?
+}
+
+/// Native comparisons run with the entries already borrowed. Compare the
+/// right child first and favor the left on ties, as PHP does.
+fn sift_native<E>(
+    items: &mut [Entry],
+    sift: Sift,
+    mut order: impl FnMut(&Value, &Value) -> Result<Ordering, E>,
+) -> Result<(), E> {
+    match sift {
+        Sift::Up(mut slot) => {
+            while slot > 0 {
+                let parent = (slot - 1) / 2;
+                if !order(items[parent].weight(), items[slot].weight())?.is_lt() {
+                    break;
+                }
+                items.swap(parent, slot);
+                slot = parent;
+            }
+        }
+        Sift::ChooseChild(mut slot) => {
+            while slot < items.len() / 2 {
+                let left = 2 * slot + 1;
+                let right = left + 1;
+                let child = if right < items.len()
+                    && order(items[right].weight(), items[left].weight())?.is_gt()
+                {
+                    right
+                } else {
+                    left
+                };
+                if !order(items[slot].weight(), items[child].weight())?.is_lt() {
+                    break;
+                }
+                items.swap(slot, child);
+                slot = child;
+            }
+        }
+        Sift::Complete | Sift::Descend { .. } => {}
+    }
+    Ok(())
+}
+
+pub(super) fn apply_integers(heap: &mut Heap, change: Change) -> Option<Option<Entry>> {
+    if heap.non_integer_weights != 0
+        || matches!(&change, Change::Insert(entry) if !matches!(entry.weight(), Value::Int(_)))
+    {
+        return None;
+    }
+    let (sift, removed) = change.begin(heap).ok()?;
+    let Ok(()) = sift_native(&mut heap.items, sift, |left, right| {
+        let (Value::Int(left), Value::Int(right)) = (left, right) else {
+            unreachable!("integer heap must contain only integer weights");
+        };
+        Ok::<_, Infallible>(left.cmp(right))
+    });
+    finish(heap, false);
+    Some(removed)
 }
 
 pub(super) async fn apply(

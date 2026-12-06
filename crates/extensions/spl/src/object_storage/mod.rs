@@ -6,6 +6,8 @@
 //! ```
 
 mod dimensions;
+mod entries;
+mod handles;
 mod iteration;
 mod registration;
 mod views;
@@ -14,12 +16,12 @@ pub(crate) use registration::register;
 
 use std::rc::Rc;
 
-use indexmap::IndexMap;
 use phera_extension_api::{Context, NativeError, Object, PhpString, Value};
+
+use self::entries::Entries;
 
 const CLASS: &str = "SplObjectStorage";
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum Key {
     Handle(u32),
     Custom(PhpString),
@@ -27,13 +29,13 @@ enum Key {
 
 #[derive(Clone)]
 struct Entry {
-    object: Value,
+    object: Rc<Object>,
     info: Value,
 }
 
 #[derive(Clone, Default)]
 struct Storage {
-    entries: IndexMap<Key, Entry>,
+    entries: Entries,
     slot: usize,
     index: i64,
 }
@@ -61,34 +63,33 @@ async fn hash(
             vec![Value::Object(object.clone())],
         )
         .await?;
-    if let Some(string) = value.deref().to_php_string() {
+    if let Some(string) = value.to_php_string() {
         return Ok(Key::Custom(string));
     }
+    let returned = match &*value.deref() {
+        Value::Bool(value) => value.to_string(),
+        value => value.type_name(),
+    };
     Err(NativeError::type_error(format!(
-        "{}::getHash() must return a string",
+        "{}::getHash(): Return value must be of type string, {returned} returned",
         storage.class.name()
     )))
 }
 
 fn attach(storage: &Object, key: Key, object: Rc<Object>, info: Value) -> Result<(), NativeError> {
-    update(storage, |storage| match storage.entries.entry(key) {
-        indexmap::map::Entry::Occupied(mut entry) => entry.get_mut().info = info,
-        indexmap::map::Entry::Vacant(entry) => {
-            entry.insert(Entry {
-                object: Value::Object(object),
-                info,
-            });
-        }
-    })
+    update(storage, |storage| storage.entries.attach(key, object, info))
 }
 
 fn detach(storage: &Object, key: &Key, rewind: bool) -> Result<(), NativeError> {
     update(storage, |storage| {
-        let removed = storage.entries.shift_remove_full(key);
+        let removed = storage.entries.detach(key);
         if rewind {
             storage.slot = 0;
             storage.index = 0;
-        } else if removed.is_some_and(|(slot, _, _)| slot < storage.slot) {
+        } else if removed
+            .as_ref()
+            .is_some_and(|(slot, _)| *slot < storage.slot)
+        {
             storage.slot -= 1;
         }
     })
@@ -110,10 +111,10 @@ impl crate::native_state::ForkValues for Storage {
         &mut self,
         fork: &mut phera_extension_api::value::Fork<'_>,
     ) -> Result<(), String> {
-        for entry in self.entries.values_mut() {
-            crate::native_state::fork_value(&mut entry.object, fork);
+        self.entries.for_each_mut(|entry| {
+            entry.object = fork.object(&entry.object);
             crate::native_state::fork_value(&mut entry.info, fork);
-        }
+        });
         Ok(())
     }
 }

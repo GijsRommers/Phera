@@ -10,7 +10,7 @@ use phera_extension_api::{
     Context, LocalFuture, NativeDimensions, NativeError, NativeResult, Object, Value,
 };
 
-use super::{CLASS, Key, attach, detach, hash, read};
+use super::{CLASS, Key, attach, detach, hash, read, update};
 use crate::receiver;
 
 pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
@@ -19,21 +19,28 @@ pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
             let Value::Object(object) = offset else {
                 return None;
             };
-            lookup(storage, &Key::Handle(object.id)).ok()
+            read(storage, |data| {
+                data.entries
+                    .get_handle(object.id)
+                    .map(|entry| entry.info.deref().clone())
+            })
+            .ok()?
         },
         write: |storage, offset, info| {
             let Value::Object(object) = offset else {
                 return false;
             };
-            attach(
-                storage,
-                Key::Handle(object.id),
-                object.clone(),
-                info.deref().clone(),
-            )
+            update(storage, |data| {
+                data.entries.attach_handle(object, info.deref().clone())
+            })
             .is_ok()
         },
-        exists: None,
+        exists: Some(|storage, offset| {
+            let Value::Object(object) = offset else {
+                return None;
+            };
+            read(storage, |data| data.entries.get_handle(object.id).is_some()).ok()
+        }),
         unset: None,
         update: None,
     }),
@@ -79,7 +86,7 @@ fn lookup(storage: &Object, key: &Key) -> NativeResult {
 }
 
 fn contains(storage: &Object, key: &Key) -> Result<bool, NativeError> {
-    read(storage, |data| data.entries.contains_key(key))
+    read(storage, |data| data.entries.get(key).is_some())
 }
 
 #[derive(Clone, Copy)]

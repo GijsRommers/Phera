@@ -3485,6 +3485,7 @@ dependencies = [
 name = "phera-ext-spl"
 version = "0.1.0"
 dependencies = [
+ "foldhash",
  "indexmap",
  "phera-ext-pcre",
  "phera-ext-standard",

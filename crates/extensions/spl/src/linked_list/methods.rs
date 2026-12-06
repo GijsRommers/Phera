@@ -22,6 +22,7 @@ pub(super) fn push(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> Nativ
     push_value(receiver(this)?, arg(args, 0))
 }
 
+#[inline]
 fn push_value(object: &Object, value: Value) -> NativeResult {
     update(object, |list| {
         let entry = list.entry(value);
@@ -31,8 +32,11 @@ fn push_value(object: &Object, value: Value) -> NativeResult {
 }
 
 pub(super) fn push_direct(object: &Object, args: &[Option<Value>]) -> Option<Value> {
-    let value = args.first()?.as_ref()?.deref().clone();
-    push_value(object, value).ok()
+    // The VM only sends defined by-value operands to direct methods.
+    let [Some(value)] = args else {
+        return None;
+    };
+    push_value(object, value.clone()).ok()
 }
 
 pub(super) fn pop_direct(object: &Object, _: &[Option<Value>]) -> Option<Value> {
@@ -49,6 +53,7 @@ enum End {
     Back,
 }
 
+#[inline]
 fn take(object: &Object, end: End) -> Result<Option<Value>, NativeError> {
     let value = crate::native_state::update_present_state(object, |list: &mut List| {
         match end {

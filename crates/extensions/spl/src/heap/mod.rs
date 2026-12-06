@@ -86,6 +86,7 @@ enum Status {
 #[derive(Clone, Default)]
 struct Heap {
     items: Vec<Entry>,
+    non_integer_weights: usize,
     extract: Extract,
     status: Status,
 }

@@ -48,6 +48,37 @@ pub(super) fn extract(
     })
 }
 
+pub(super) fn insert_direct(object: &Object, args: &[Option<Value>]) -> Option<Value> {
+    let [Some(data), Some(Value::Int(priority))] = args else {
+        return None;
+    };
+    if object.class.name() != PRIORITY_QUEUE {
+        return None;
+    }
+    update(object, |heap| {
+        sift::apply_integers(
+            heap,
+            Change::Insert(Entry {
+                data: data.deref().clone(),
+                priority: Some(Value::Int(*priority)),
+            }),
+        )?;
+        Some(Value::Bool(true))
+    })
+    .ok()?
+}
+
+pub(super) fn extract_direct(object: &Object, _: &[Option<Value>]) -> Option<Value> {
+    if object.class.name() != PRIORITY_QUEUE {
+        return None;
+    }
+    crate::native_state::update_present_state(object, |heap: &mut super::Heap| {
+        let entry = sift::apply_integers(heap, Change::Remove)??;
+        Some(heap.extract.project(&entry))
+    })
+    .ok()??
+}
+
 enum Peek {
     Top,
     Current,
