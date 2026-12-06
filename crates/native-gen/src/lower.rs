@@ -194,8 +194,10 @@ pub fn lower_unit(
     }
     let direct_names: Vec<&str> = [
         ("self", "direct::"),
+        ("DirectClass", "DirectClass"),
         ("DirectFn", "DirectFn"),
         ("DirectThis", "DirectThis::"),
+        ("Iter", "Iter::new()"),
         ("Restarts", "Restarts::new()"),
         ("Value", "Option<Value>"),
     ]
@@ -315,6 +317,7 @@ fn lower_function(
         let _ = writeln!(out, "        let depth = ctx.direct_depth();");
         let _ = writeln!(out, "        let f = ctx.direct_here();");
         let _ = writeln!(out, "        let this = ctx.direct_this();");
+        let _ = writeln!(out, "        let called = ctx.direct_called();");
         let args: Vec<String> = (0..shape.params)
             .map(|index| format!("ctx.direct_copy(Reg({index}))"))
             .collect();
@@ -322,7 +325,7 @@ fn lower_function(
             own,
             shape,
             context.unit_index,
-            ("f", "this.as_ref()"),
+            ("f", "this.as_ref()", "called"),
             &args,
         );
         let _ = writeln!(out, "        let value = {call};");
@@ -596,14 +599,19 @@ impl<'a> Emitter<'a> {
         &mut self,
         ip: u32,
         (callee, shape): (BodyRef, &direct_lower::DirectShape),
-        (setup, this, argc): (&[String], &str, usize),
+        (setup, (this, called), argc): (&[String], (&str, &str), usize),
         (finish, dst, then): (&[String], Reg, &str),
     ) {
         let args: Vec<String> = (0..argc.min(shape.params))
             .map(|index| format!("Some(a{index})"))
             .collect();
-        let call =
-            direct_lower::call_expr(callee, shape, self.context.unit_index, ("g", this), &args);
+        let call = direct_lower::call_expr(
+            callee,
+            shape,
+            self.context.unit_index,
+            ("g", this, called),
+            &args,
+        );
         self.line("if !G {");
         self.line("    let depth = ctx.direct_depth();");
         self.line("    let f = ctx.direct_here();");
@@ -665,7 +673,7 @@ impl<'a> Emitter<'a> {
         self.direct_attempt_with_tail(
             ip,
             target,
-            (&setup, "Some(&receiver)", argc),
+            (&setup, ("Some(&receiver)", "DirectClass::NONE"), argc),
             (&finish, dst, &then),
             "direct::discard(receiver); value",
         );
@@ -677,7 +685,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ip: u32,
         target: (BodyRef, &direct_lower::DirectShape),
-        (setup, this, argc): (&[String], &str, usize),
+        (setup, (this, called), argc): (&[String], (&str, &str), usize),
         (finish, dst, then): (&[String], Reg, &str),
         tail: &str,
     ) {
@@ -685,8 +693,13 @@ impl<'a> Emitter<'a> {
         let args: Vec<String> = (0..argc.min(shape.params))
             .map(|index| format!("Some(a{index})"))
             .collect();
-        let call =
-            direct_lower::call_expr(callee, shape, self.context.unit_index, ("g", this), &args);
+        let call = direct_lower::call_expr(
+            callee,
+            shape,
+            self.context.unit_index,
+            ("g", this, called),
+            &args,
+        );
         let mut setup = setup.to_vec();
         if let Some(last) = setup.last_mut() {
             last.push_str(&format!(" {call};"));
@@ -763,7 +776,7 @@ impl<'a> Emitter<'a> {
         self.direct_attempt(
             ip,
             (callee, shape),
-            (&setup, "None", argc),
+            (&setup, ("None", "DirectClass::NONE"), argc),
             (&finish, dst, &then),
         );
         true
@@ -795,11 +808,18 @@ impl<'a> Emitter<'a> {
         };
         let argc = (call - ip - 1) as usize;
         let expected = direct_lower::expected_body(target.0, self.context.unit_index);
+        let find = if direct_lower::binds_late(self.context.unit, self.function, ip) {
+            "direct_late_static"
+        } else {
+            "direct_static"
+        };
         let mut setup = vec![
+            "let caller_this = ctx.direct_this();".to_owned(),
+            "let caller_called = ctx.direct_called();".to_owned(),
             format!(
-                "let Some((g, how)) = ctx.direct_static(f, {ip}, {argc}, {expected}) else {{ break 'direct None }};"
+                "let Some((g, how, gc)) = ctx.{find}(f, {ip}, ({argc}, {expected}), caller_this.as_ref(), caller_called) else {{ if let Some(this) = caller_this {{ direct::discard(this); }} break 'direct None }};"
             ),
-            "let this = match how { DirectThis::None => None, DirectThis::Caller => match ctx.direct_this() { Some(this) => Some(this), None => break 'direct None } };".to_owned(),
+            "let this = match how { DirectThis::None => { if let Some(this) = caller_this { direct::discard(this); } None } DirectThis::Caller => match caller_this { Some(this) => Some(this), None => break 'direct None } };".to_owned(),
         ];
         let mut finish = Vec::new();
         for (index, at) in (ip + 1..call).enumerate() {
@@ -827,7 +847,7 @@ impl<'a> Emitter<'a> {
         self.direct_attempt_with_tail(
             ip,
             target,
-            (&setup, "this.as_ref()", argc),
+            (&setup, ("this.as_ref()", "gc"), argc),
             (&finish, dst, &then),
             "if let Some(this) = this { direct::discard(this); } value",
         );
@@ -1604,7 +1624,7 @@ fn fmt_finally_entry(entry: FinallyEntry) -> &'static str {
     }
 }
 
-fn fmt_builtin_unary(op: BuiltinUnary) -> String {
+pub(crate) fn fmt_builtin_unary(op: BuiltinUnary) -> String {
     match op {
         BuiltinUnary::Strlen => "BuiltinUnary::Strlen".to_owned(),
         BuiltinUnary::Count => "BuiltinUnary::Count".to_owned(),

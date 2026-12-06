@@ -223,7 +223,7 @@ pub fn generate_units(
             if let Some(shape) =
                 direct_lower::analyze(unit_index, unit, function, ordinal, &targets)
             {
-                shapes.insert((unit_index, ordinal), shape);
+                shapes.insert((unit_index, ordinal), (shape, function));
             }
         }
     }

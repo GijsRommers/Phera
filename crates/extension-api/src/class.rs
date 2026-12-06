@@ -111,6 +111,10 @@ pub struct MethodEntry {
     pub preparation: Option<PrepareMethod>,
     pub ready: Option<ReadyMethod>,
     pub direct: Option<DirectMethod>,
+    /// The direct handler only reads (its receiver and arguments), so code
+    /// that may still start over after calling it (a native direct form)
+    /// can call it: `DateTime::format`, unlike `SplQueue::push`.
+    pub direct_reads_only: bool,
     pub visibility: Visibility,
     pub is_static: bool,
     pub uses_instance_receiver: bool,
@@ -142,6 +146,7 @@ impl MethodEntry {
             preparation: None,
             ready: None,
             direct: None,
+            direct_reads_only: false,
             visibility: Visibility::Public,
             is_static: false,
             uses_instance_receiver: false,
@@ -165,6 +170,7 @@ impl MethodEntry {
             preparation: None,
             ready: None,
             direct: None,
+            direct_reads_only: false,
             visibility: Visibility::Public,
             is_static: false,
             uses_instance_receiver: false,
@@ -185,6 +191,7 @@ impl MethodEntry {
             preparation: None,
             ready: None,
             direct: None,
+            direct_reads_only: false,
             visibility: Visibility::Public,
             is_static: false,
             uses_instance_receiver: false,
@@ -202,6 +209,7 @@ impl MethodEntry {
             preparation: None,
             ready: None,
             direct: None,
+            direct_reads_only: false,
             visibility: Visibility::Public,
             is_static: false,
             uses_instance_receiver: false,
@@ -222,6 +230,14 @@ impl MethodEntry {
 
     pub const fn with_direct(mut self, handler: DirectMethod) -> Self {
         self.direct = Some(handler);
+        self
+    }
+
+    /// [`Self::with_direct`] for a handler that only reads (see
+    /// [`Self::direct_reads_only`]).
+    pub const fn with_reading_direct(mut self, handler: DirectMethod) -> Self {
+        self.direct = Some(handler);
+        self.direct_reads_only = true;
         self
     }
 

@@ -489,6 +489,22 @@ pub(crate) fn array_push(slots: &mut [Option<Value>], array: Reg, src: Reg) -> S
     }
 }
 
+/// `array_key_exists($key, $array)` of an array and an integer, boolean or
+/// string key; `None` for anything else, which the call answers.
+#[inline]
+pub(crate) fn key_exists(key: &Value, array: &Value) -> Option<bool> {
+    let Value::Array(array) = array else {
+        return None;
+    };
+    Some(match key {
+        Value::Int(integer) => array.get_int(*integer).is_some(),
+        Value::Bool(boolean) => array.get_int(i64::from(*boolean)).is_some(),
+        Value::InternedStr(string) => array.contains_interned(string),
+        Value::String(string) => array.get_str(string).is_some(),
+        _ => return None,
+    })
+}
+
 /// `ArrayKeyExists`: `array_key_exists($key, $array)` for an array and plain key.
 #[inline(always)]
 pub(crate) fn array_key_exists<const GUARDED: bool>(
@@ -503,17 +519,9 @@ pub(crate) fn array_key_exists<const GUARDED: bool>(
         else {
             return ScalarStep::Fallback;
         };
-        let array_ref = array_val.deref();
-        let Value::Array(array) = &*array_ref else {
-            return ScalarStep::Fallback;
-        };
-        let key_ref = key_val.deref();
-        match &*key_ref {
-            Value::Int(integer) => array.get_int(*integer).is_some(),
-            Value::Bool(boolean) => array.get_int(i64::from(*boolean)).is_some(),
-            Value::InternedStr(string) => array.contains_interned(string),
-            Value::String(string) => array.get_str(string).is_some(),
-            _ => return ScalarStep::Fallback,
+        match key_exists(&key_val.deref(), &array_val.deref()) {
+            Some(found) => found,
+            None => return ScalarStep::Fallback,
         }
     };
     store::<GUARDED, _>(slots, dst, Value::Bool(found))

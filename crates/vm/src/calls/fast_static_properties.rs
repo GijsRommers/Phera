@@ -116,3 +116,52 @@ impl Machine<'_> {
         }
     }
 }
+
+impl Machine<'_> {
+    /// The value of the static property that path `path` of `function`
+    /// starts with (`Post::$count`, `self::$cache`, `static::$instance`),
+    /// for a direct form (`crate::native_aot::direct`) whose class scope is
+    /// `scope` and called class `called`: what [`Self::static_value`] reads
+    /// before the path's keys, or `None` where it goes to the VM (an
+    /// undeclared or invisible property, a slot not initialized yet).
+    pub(crate) fn direct_static_root(
+        &self,
+        function: crate::code_table::FunctionIndex,
+        path: PathId,
+        scope: Option<crate::classes::ClassIndex>,
+        called: Option<crate::classes::ClassIndex>,
+    ) -> Option<Value> {
+        let body = self.code.function(function).paths.get(path.index())?;
+        let PathBase::NamedStaticProperty { class, name, .. } = body.base else {
+            return None;
+        };
+        if body.steps.len() > MOST_KEYS {
+            return None;
+        }
+        let prop_key = self.code.unit_prop_key(function, name);
+        let key = self.code.unit_symbol_key(function, class);
+        let target: &crate::classes::Class = if !key.is_relative() {
+            self.classes.by_key(key)?
+        } else if key == key_self() {
+            self.classes.class(scope?)
+        } else if key == key_parent() {
+            self.classes.class(scope?).parent.as_deref()?
+        } else {
+            self.classes.class(called?)
+        };
+        let packed = target.static_prop_table().get(prop_key)?;
+        if !packed.visible_to(scope, self.classes) {
+            return None;
+        }
+        let storage = self.class_states.existing_slot(packed.slot())?;
+        if !storage.initialized.get() || !storage.value_initialized.get() {
+            return None;
+        }
+        let cell = storage.reference.try_borrow().ok()?;
+        let value = cell.try_borrow().ok()?;
+        if value.is_reference() {
+            return None;
+        }
+        Some(value.deref().clone())
+    }
+}
