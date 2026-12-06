@@ -445,8 +445,12 @@ pub fn to_php_string(v: &Value, diag: &mut dyn Diagnostics) -> Result<PhpString,
 pub fn to_string_value(v: &Value, diag: &mut dyn Diagnostics) -> Result<Value, OpError> {
     match &*v.deref() {
         Value::InternedStr(s) => Ok(Value::InternedStr(s)),
-        Value::Null => Ok(Value::InternedStr(crate::intern::InternedStr::empty())),
-        Value::Bool(false) => Ok(Value::InternedStr(crate::intern::InternedStr::empty())),
+        Value::String(s) => Ok(Value::String(s.clone())),
+        Value::Int(i @ 0..=9) => Ok(Value::InternedStr(crate::InternedStr::byte(
+            b'0' + *i as u8,
+        ))),
+        Value::Bool(true) => Ok(Value::InternedStr(crate::InternedStr::byte(b'1'))),
+        Value::Null | Value::Bool(false) => Ok(Value::InternedStr(crate::InternedStr::empty())),
         _ => to_php_string(v, diag).map(Value::String),
     }
 }

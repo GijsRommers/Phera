@@ -37,6 +37,9 @@ const ARRAY_VALUES: FunctionEntry = FunctionEntry::sync(
 
 fn array_values(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let array = required_array(arguments, 0);
+    if array.is_empty() {
+        return Ok(Value::empty_array());
+    }
     Ok(Value::from(PhpArray::from_values(
         array.values().cloned(),
         array.len(),
@@ -69,6 +72,9 @@ fn array_keys(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'
 async fn collect_keys(context: &mut dyn Context, arguments: Vec<Value>) -> NativeResult {
     let arguments = &arguments;
     let array = required_array(arguments, 0);
+    if array.is_empty() {
+        return Ok(Value::empty_array());
+    }
     let Some(filter) = arguments.get(1) else {
         return Ok(Value::from(PhpArray::from_values(
             array.keys().map(Value::from),

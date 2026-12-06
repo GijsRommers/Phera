@@ -41,8 +41,13 @@ pub use key::ArrayKey;
 pub(crate) use key::numeric_string_key;
 pub use mutation::{DistinctEntries, MapAddOutcome};
 use std::fmt;
+use std::rc::Rc;
 use storage::Storage;
 pub(crate) use storage::hash_str_bytes;
+
+thread_local! {
+    static EMPTY_ARRAY: Rc<PhpArray> = Rc::new(PhpArray::new());
+}
 
 #[derive(Default)]
 pub struct PhpArray {
@@ -65,6 +70,19 @@ pub struct PhpArray {
 impl PhpArray {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The pristine PHP empty array. A writer separates it through COW.
+    #[inline]
+    pub fn empty_rc() -> Rc<Self> {
+        EMPTY_ARRAY.with(Rc::clone)
+    }
+
+    pub fn is_shared_empty(&self) -> bool {
+        self.is_empty()
+            && EMPTY_ARRAY
+                .try_with(|empty| std::ptr::eq(self, empty.as_ref()))
+                .unwrap_or(false)
     }
 
     pub fn with_capacity(cap: usize) -> Self {

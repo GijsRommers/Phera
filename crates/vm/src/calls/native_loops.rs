@@ -96,16 +96,13 @@ impl NativeLoop {
         origin: ArgumentOrigin,
         extension: ExtensionLoop,
     ) -> Self {
-        thread_local! {
-            static NO_INPUT: Rc<PhpArray> = Rc::new(PhpArray::new());
-        }
         Self {
             depth,
             destination,
             kind: Kind::Stepped,
             callee,
             origin,
-            input: NO_INPUT.with(Rc::clone),
+            input: PhpArray::empty_rc(),
             position: None,
             second: None,
             key: ArrayKey::Int(0),
@@ -275,7 +272,7 @@ impl Vm {
         if empty {
             let result = match kind {
                 Kind::Reduce => carry,
-                Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::Array(Rc::new(PhpArray::new())),
+                Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::empty_array(),
                 Kind::Stepped => Value::Bool(true),
             };
             self.call_stack.recycle_native_arguments(arguments);

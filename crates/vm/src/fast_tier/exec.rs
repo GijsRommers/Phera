@@ -550,16 +550,11 @@ fn new_array_helper(
     heap: &mut Vec<Option<Value>>,
     free_heap: &mut Vec<u32>,
 ) -> bool {
-    let array = if cap > 0 {
-        PhpArray::with_capacity(cap as usize)
-    } else {
-        PhpArray::new()
-    };
     write_heap(
         t,
         v,
         dst,
-        Value::Array(Rc::new(array)),
+        crate::arrays::new_array(cap as u16),
         local_count,
         has_heap,
         heap,

@@ -9,13 +9,23 @@ use crate::value::Value;
 /// Adds two arrays PHP-style: the left operand wins on key conflicts, new
 /// right-hand keys are appended in order.
 fn array_union(a: &PhpArray, b: &PhpArray) -> Value {
-    let mut out = a.clone();
-    for (k, v) in b.iter() {
-        if !out.contains_key(&k) {
-            out.insert(k, v.clone());
-        }
+    // Merge into a pristine left array without growing its packed storage.
+    // Build a fresh array with the right entries, retaining their reference
+    // cells but starting at the first key and recomputing the next key.
+    if a.end_position() == 0
+        && a.next_free_index().is_none()
+        && let Some((0, slots)) = b.list_slots()
+        && !slots.is_empty()
+        && slots.len() == b.len()
+    {
+        return Value::from(PhpArray::from_values(
+            slots.iter().flatten().cloned(),
+            slots.len(),
+        ));
     }
-    Value::Array(std::rc::Rc::new(out))
+    let mut out = a.clone();
+    out.merge_missing(b);
+    Value::from(out)
 }
 
 /// `zend_operators.c`'s conversion-then-retry: one of the pair converts, so
@@ -238,9 +248,7 @@ pub fn modulo(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, Op
 }
 
 pub fn add(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
-    let a = deref_clone(a);
-    let b = deref_clone(b);
-    add_fast(&a, &b, "+", d)
+    add_fast(&a.deref(), &b.deref(), "+", d)
 }
 
 pub fn sub(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {

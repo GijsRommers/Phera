@@ -30,7 +30,7 @@ impl ConstantValue {
             ConstantValue::Int(value) => Value::Int(*value),
             ConstantValue::Float(value) => Value::Float(*value),
             ConstantValue::String(value) => Value::interned(value.as_bytes()),
-            ConstantValue::EmptyArray => Value::from(phera_value::PhpArray::new()),
+            ConstantValue::EmptyArray => Value::empty_array(),
         }
     }
 }

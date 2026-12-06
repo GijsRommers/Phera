@@ -31,7 +31,7 @@ pub(super) fn reflected_value(
         SourceValue::Int(value) => Value::Int(*value),
         SourceValue::Float(value) => Value::Float(f64::from_bits(*value)),
         SourceValue::String(value) => Value::interned(value),
-        SourceValue::EmptyArray => Value::from(phera_value::PhpArray::new()),
+        SourceValue::EmptyArray => Value::empty_array(),
         SourceValue::Expression(id) => {
             return AttributeValue::Expression(Initializer {
                 unit: unit.0,

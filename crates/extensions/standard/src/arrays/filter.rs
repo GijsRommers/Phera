@@ -26,8 +26,12 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
 }
 
 fn array_filter_truthy(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+    let array = required_array(arguments, 0);
+    if array.is_empty() {
+        return Ok(Value::empty_array());
+    }
     let mut result = PhpArray::new();
-    for (key, value) in required_array(arguments, 0).iter() {
+    for (key, value) in array.iter() {
         if cast_to_bool(&value.deref(), context.diagnostics()) {
             result.insert(key, value.clone());
         }
@@ -63,8 +67,12 @@ fn array_filter(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture
         let callback = args::value(&arguments, 1);
         check_callback_or_null("array_filter", callback)?;
         let mode = args::int(&arguments, 2).unwrap_or_default();
+        let array = required_array(&arguments, 0);
+        if array.is_empty() {
+            return Ok(Value::empty_array());
+        }
         let mut result = PhpArray::new();
-        for (key, value) in required_array(&arguments, 0).iter() {
+        for (key, value) in array.iter() {
             let verdict = if callback.is_null() {
                 value.deref().clone()
             } else {

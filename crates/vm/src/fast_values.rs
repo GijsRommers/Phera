@@ -300,12 +300,7 @@ pub(crate) fn value_step<const GUARDED: bool>(
             jump_on_null(slots, value, target, false, ip)
         }
         Instruction::NewArray { dst, capacity } => {
-            let array = if capacity > 0 {
-                PhpArray::with_capacity(capacity as usize)
-            } else {
-                PhpArray::new()
-            };
-            store::<GUARDED, _>(slots, dst, Value::Array(Rc::new(array)))
+            store::<GUARDED, _>(slots, dst, crate::arrays::new_array(capacity))
         }
         Instruction::ArraySet { array, key, src } => array_set(slots, array, key, src),
         Instruction::ArrayPush { array, src } => array_push(slots, array, src),
@@ -332,51 +327,34 @@ pub(crate) fn value_step<const GUARDED: bool>(
 /// `$local .= $src` in-place for plain non-reference strings without leaving
 /// `Machine::run` or allocating a temporary string copy of `$src`.
 #[inline(always)]
-fn assign_concat_plain(slots: &mut [Option<Value>], local: Reg, src: Reg) -> ScalarStep {
-    let interned: Option<&'static [u8]> = match slots.get(src.index()) {
-        Some(Some(Value::InternedStr(s))) => Some(s.as_bytes()),
-        Some(Some(Value::String(_))) => None,
-        _ => return ScalarStep::Fallback,
+pub(crate) fn assign_concat_plain(slots: &mut [Option<Value>], local: Reg, src: Reg) -> ScalarStep {
+    let Ok([Some(target), Some(source)]) = slots.get_disjoint_mut([local.index(), src.index()])
+    else {
+        return ScalarStep::Fallback;
     };
-    if let Some(bytes) = interned {
-        match slots.get_mut(local.index()) {
-            Some(Some(slot @ Value::InternedStr(_))) => {
-                let Value::InternedStr(existing) = *slot else {
-                    unreachable!()
-                };
-                let mut owned = existing.to_php_string();
-                owned.push_bytes(bytes);
-                *slot = Value::String(owned);
-                ScalarStep::Complete
-            }
-            Some(Some(Value::String(existing))) => {
-                existing.push_bytes(bytes);
-                ScalarStep::Complete
-            }
-            _ => ScalarStep::Fallback,
-        }
+    if assign_concat_strings(target, source) {
+        ScalarStep::Complete
     } else {
-        let Some(Some(Value::String(src_str))) = slots.get(src.index()) else {
-            return ScalarStep::Fallback;
-        };
-        let src_cloned = src_str.clone();
-        match slots.get_mut(local.index()) {
-            Some(Some(slot @ Value::InternedStr(_))) => {
-                let Value::InternedStr(existing) = *slot else {
-                    unreachable!()
-                };
-                let mut owned = existing.to_php_string();
-                owned.push_bytes(src_cloned.as_bytes());
-                *slot = Value::String(owned);
-                ScalarStep::Complete
-            }
-            Some(Some(Value::String(existing))) => {
-                existing.push_bytes(src_cloned.as_bytes());
-                ScalarStep::Complete
-            }
-            _ => ScalarStep::Fallback,
+        ScalarStep::Fallback
+    }
+}
+
+/// Appends a string, keeping the existing storage for an empty right side
+/// and sharing the right side for an empty left side.
+pub(crate) fn assign_concat_strings(target: &mut Value, source: &Value) -> bool {
+    let (Some(left), Some(right)) = (target.as_str_bytes(), source.as_str_bytes()) else {
+        return false;
+    };
+    if left.is_empty() {
+        *target = source.clone();
+    } else if !right.is_empty() {
+        if let Value::String(text) = target {
+            text.push_bytes(right);
+        } else {
+            *target = Value::String(phera_value::PhpString::concat(left, right));
         }
     }
+    true
 }
 
 /// `Binary Concat` whose result replaces its left operand, as string
@@ -396,12 +374,27 @@ fn concat_in_place(slots: &mut [Option<Value>], target: Reg, operand: Reg) -> bo
     else {
         return false;
     };
+    let Some(left) = target.as_str_bytes() else {
+        return false;
+    };
     let (more, number): (&[u8], Option<i64>) = match operand {
         Value::String(more) => (more.as_bytes(), None),
         Value::InternedStr(more) => (more.as_bytes(), None),
         Value::Int(number) => (&[], Some(*number)),
         _ => return false,
     };
+    if left.is_empty() {
+        *target = if number.is_some() {
+            phera_value::to_string_value(operand, &mut phera_value::NoDiagnostics)
+                .expect("integer converts to string")
+        } else {
+            operand.clone()
+        };
+        return true;
+    }
+    if number.is_none() && more.is_empty() {
+        return true;
+    }
     let extra = if number.is_some() { 20 } else { more.len() };
     let write = |buffer: &mut Vec<u8>| match number {
         Some(number) => phera_value::push_integer(buffer, number),

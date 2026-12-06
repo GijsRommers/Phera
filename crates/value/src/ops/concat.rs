@@ -17,10 +17,16 @@ pub fn concat(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, Op
     }
     // An integer is written into the result, not into a string of its own.
     if let (Some(left), Value::Int(number)) = (a.as_str_bytes(), b) {
+        if left.is_empty() {
+            return crate::convert::to_string_value(b, d);
+        }
         let (digits, at) = integer_digits(*number);
         return Ok(Value::String(PhpString::concat(left, &digits[at..])));
     }
     if let (Value::Int(number), Some(right)) = (a, b.as_str_bytes()) {
+        if right.is_empty() {
+            return crate::convert::to_string_value(a, d);
+        }
         let (digits, at) = integer_digits(*number);
         return Ok(Value::String(PhpString::concat(&digits[at..], right)));
     }

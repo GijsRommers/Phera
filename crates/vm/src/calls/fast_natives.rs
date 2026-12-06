@@ -481,6 +481,9 @@ fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value>
             let [Some(Value::Array(array))] = values else {
                 return None;
             };
+            if array.is_empty() {
+                return Some(Value::empty_array());
+            }
             let keys = PhpArray::from_values(
                 array.keys().map(|key| match key {
                     phera_value::ArrayKey::Int(i) => Value::Int(i),
@@ -495,6 +498,9 @@ fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value>
             let [Some(Value::Array(array))] = values else {
                 return None;
             };
+            if array.is_empty() {
+                return Some(Value::empty_array());
+            }
             if array.is_list() && !array.values().any(Value::is_reference) {
                 return Some(Value::Array(array.clone()));
             }

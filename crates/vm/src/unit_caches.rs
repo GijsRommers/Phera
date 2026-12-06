@@ -1064,6 +1064,7 @@ impl UnitCache {
 pub(crate) fn value(constant: &Constant) -> Value {
     match constant {
         Constant::Null => Value::Null,
+        Constant::Array(entries) if entries.is_empty() => Value::empty_array(),
         Constant::Array(entries) => {
             let mut array = PhpArray::new();
             for (key, constant) in entries {

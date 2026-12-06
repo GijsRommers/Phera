@@ -57,6 +57,15 @@ impl DistinctEntries {
 }
 
 impl PhpArray {
+    /// Appends keys present only in `source`, in that array's iteration order.
+    pub fn merge_missing(&mut self, source: &Self) {
+        for (key, value) in source.iter() {
+            if !self.contains_key(&key) {
+                self.insert(key, value.clone());
+            }
+        }
+    }
+
     /// Builds an ordered array from entries whose keys are already distinct.
     /// Callers must validate that property before using this constructor.
     pub fn try_from_distinct<E>(

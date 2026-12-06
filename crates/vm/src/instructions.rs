@@ -9,7 +9,7 @@
 
 use phera_bytecode::{Instruction, Reg};
 use phera_extension_api::NativeError;
-use phera_value::{PhpArray, Value};
+use phera_value::Value;
 
 use crate::Vm;
 use crate::arrays::ArrayWrite;
@@ -378,14 +378,7 @@ impl Vm {
                 function,
                 binding,
             } => self.make_closure(dst, function, binding)?,
-            I::NewArray { dst, capacity } => {
-                let array = if capacity > 0 {
-                    PhpArray::with_capacity(capacity as usize)
-                } else {
-                    PhpArray::new()
-                };
-                self.set(dst, Value::Array(array.into()))
-            }
+            I::NewArray { dst, capacity } => self.set(dst, crate::arrays::new_array(capacity)),
             I::ArrayPush { array, src } => {
                 self.array_write(array, None, src, ArrayWrite::Element)?;
             }

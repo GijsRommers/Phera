@@ -338,7 +338,9 @@ pub enum Instruction {
     },
 
     // ----- Building arrays ------------------------------------------------
-    /// `dst = []`, with room for `capacity` elements.
+    /// Begin an array literal. Zero requests the shared empty array,
+    /// `UNRESERVED_ARRAY_CAPACITY` starts a writable array without allocating
+    /// slots, and other values reserve packed slots.
     NewArray {
         dst: Reg,
         capacity: u16,
@@ -777,6 +779,9 @@ pub enum Instruction {
 // The interpreter copies one instruction per step. Keep them register-sized;
 // move anything bigger into a table.
 const _: () = assert!(std::mem::size_of::<Instruction>() <= 16);
+
+/// A keyed literal or unpack with no known packed capacity.
+pub const UNRESERVED_ARRAY_CAPACITY: u16 = u16::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryOp {
