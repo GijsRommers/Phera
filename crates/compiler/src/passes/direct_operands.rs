@@ -7,12 +7,13 @@
 //! Nops for later compaction. For example, Move(r1, r0); Return(r1) becomes
 //! Nop; Return(r0) when r0 is a local and r1 a temporary.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, ops::Range};
 
-use phera_bytecode::{Function, Instruction, PathBase, Reg};
+use phera_bytecode::{CaptureKind, FetchMode, Function, Instruction, PathBase, PathId, Reg, Step};
 
 use crate::passes::{
     integer_operands::dead_after,
+    operand_regs,
     optimize::{block_boundaries, target},
 };
 
@@ -95,24 +96,271 @@ pub(crate) fn optimize(function: &mut Function) {
                     && path_uses.get(path.index()).copied() == Some(1) =>
             {
                 if let Some(definition) = function.paths.get_mut(path.index())
-                    && definition
-                        .steps
-                        .iter()
-                        .any(|step| matches!(step, phera_bytecode::Step::Index(reg) if *reg == dst))
+                    && let [Step::Index(reg)] = definition.steps.as_mut_slice()
+                    && *reg == dst
                 {
-                    for step in &mut definition.steps {
-                        if let phera_bytecode::Step::Index(reg) = step
-                            && *reg == dst
-                        {
-                            *reg = src;
-                        }
-                    }
+                    *reg = src;
                     function.instructions[index - 1] = Instruction::Nop;
                 }
             }
             _ => {}
         }
     }
+}
+
+/// Facts that let a path read a named local in place of its snapshot.
+pub(super) struct PathCopies {
+    available: Vec<u64>,
+    uses: Vec<u32>,
+}
+
+pub(super) fn index_path(instruction: Instruction) -> Option<(PathId, Option<Reg>)> {
+    match instruction {
+        Instruction::FetchIndex { path, index, .. } => Some((path, Some(index))),
+        Instruction::Fetch { path, .. }
+        | Instruction::AssignPath { path, .. }
+        | Instruction::AssignOpPath { path, .. }
+        | Instruction::IncDecPath { path, .. }
+        | Instruction::UnsetPath { path } => Some((path, None)),
+        _ => None,
+    }
+}
+
+impl PathCopies {
+    pub(super) fn analyze(function: &Function) -> Option<Self> {
+        // Callbacks can reach every named local of a dynamic scope. In an
+        // ordinary function they can reach only the locals that escaped.
+        if function.dynamic_scope || function.paths.is_empty() || function.locals.is_empty() {
+            return None;
+        }
+        let aliases = aliased_locals(function);
+        let mut uses = vec![0; function.paths.len()];
+        for &instruction in function.instructions.iter() {
+            if let Some(path) = operand_regs::path_operand(instruction) {
+                uses[path.index()] += 1;
+            }
+        }
+        let mut available = definitely_defined_locals(function);
+        for mask in &mut available {
+            *mask &= !aliases;
+        }
+        Some(Self { available, uses })
+    }
+
+    pub(super) fn fold(&self, function: &mut Function, run: Range<usize>) -> bool {
+        if run.is_empty() {
+            return false;
+        }
+        let index = run.end;
+        let Some((path, explicit_index)) = index_path(function.instructions[index]) else {
+            return false;
+        };
+        if self.uses[path.index()] != 1 {
+            return false;
+        }
+        let mut changed = false;
+        for position in run.rev() {
+            let Instruction::Move { dst, src } = function.instructions[position] else {
+                break;
+            };
+            if dst.index() < function.locals.len()
+                || !local_is_defined(self.available[position], src)
+                || !index_only(function, index, path, dst, explicit_index)
+                || function.handlers.iter().any(|handler| {
+                    handler.start.index() <= index
+                        && index < handler.end.index()
+                        && !handler.cleanup.contains(&dst)
+                })
+                || !dead_after(function, index, dst)
+            {
+                continue;
+            }
+            for step in &mut function.paths[path.index()].steps {
+                if *step == Step::Index(dst) {
+                    *step = Step::Index(src);
+                }
+            }
+            if let Instruction::FetchIndex { index: key, .. } = &mut function.instructions[index]
+                && *key == dst
+            {
+                *key = src;
+            }
+            function.instructions[position] = Instruction::Nop;
+            changed = true;
+        }
+        changed
+    }
+}
+
+fn index_only(
+    function: &Function,
+    ip: usize,
+    path: PathId,
+    register: Reg,
+    explicit_index: Option<Reg>,
+) -> bool {
+    let indexes = function.paths[path.index()]
+        .steps
+        .iter()
+        .filter(|&&step| step == Step::Index(register))
+        .count();
+    if indexes == 0 {
+        return false;
+    }
+    let (mut reads, mut writes) = (0, false);
+    operand_regs::visit(
+        function,
+        function.instructions[ip],
+        |src| reads += usize::from(src == register),
+        |dst| writes |= dst == register,
+    ) && !writes
+        && reads == indexes + usize::from(explicit_index == Some(register))
+}
+
+fn aliased_locals(function: &Function) -> u64 {
+    let locals = function.locals.len().min(64);
+    let mut aliases = 0;
+    for (index, param) in function.parameters.iter().take(locals).enumerate() {
+        if param.by_reference {
+            aliases |= 1 << index;
+        }
+    }
+    for index in function.parameters.len()
+        ..locals.min(function.parameters.len() + usize::from(function.captures))
+    {
+        aliases |= 1 << index;
+    }
+    let by_ref_iter = function
+        .instructions
+        .iter()
+        .any(|i| matches!(i, Instruction::IterStartReference { .. }));
+    for &instruction in function.instructions.iter() {
+        let local = match instruction {
+            Instruction::BindGlobal { local, .. }
+            | Instruction::BindStatic { local, .. }
+            | Instruction::InitStatic { local, .. }
+            | Instruction::SendLocal { local }
+            | Instruction::Capture {
+                src: local,
+                kind: CaptureKind::Reference,
+            } => local,
+            Instruction::MakeReference { path, .. }
+            | Instruction::BindReference { path, .. }
+            | Instruction::SendPath { path }
+            | Instruction::IterStartReference { path, .. } => {
+                let PathBase::Register(local) = function.paths[path.index()].base else {
+                    continue;
+                };
+                local
+            }
+            Instruction::IterNext { value, .. } | Instruction::IterNextKeyed { value, .. }
+                if by_ref_iter =>
+            {
+                value
+            }
+            _ => continue,
+        };
+        aliases |= local_bit(local, locals);
+    }
+    aliases
+}
+
+/// Retarget producers whose result is a value. Reference-returning calls
+/// cannot be retargeted because the following Move reads through the cell.
+pub(super) fn retarget(
+    function: &mut Function,
+    ip: usize,
+    from: Reg,
+    to: Reg,
+    can_throw: bool,
+) -> bool {
+    use Instruction as I;
+
+    let instruction = function.instructions[ip];
+    let new = match instruction {
+        I::LoadInt { dst, value } if dst == from => I::LoadInt { dst: to, value },
+        I::LoadConst { dst, constant } if dst == from => I::LoadConst { dst: to, constant },
+        I::LoadNull { dst } if dst == from => I::LoadNull { dst: to },
+        I::LoadBool { dst, value } if dst == from => I::LoadBool { dst: to, value },
+        I::NewArray { dst, capacity } if dst == from => I::NewArray { dst: to, capacity },
+        I::Move { dst, src } if can_throw && dst == from => I::Move { dst: to, src },
+        I::Binary { dst, op, lhs, rhs } if can_throw && dst == from => I::Binary {
+            dst: to,
+            op,
+            lhs,
+            rhs,
+        },
+        I::BinaryInt { dst, op, lhs, rhs } if can_throw && dst == from => I::BinaryInt {
+            dst: to,
+            op,
+            lhs,
+            rhs,
+        },
+        I::Unary { dst, op, src } if can_throw && dst == from => I::Unary { dst: to, op, src },
+        I::IssetLocal { dst, local } if can_throw && dst == from => {
+            I::IssetLocal { dst: to, local }
+        }
+        I::Fetch { dst, path, mode }
+            if can_throw
+                && dst == from
+                && !function.paths[path.index()]
+                    .steps
+                    .iter()
+                    .any(|step| matches!(step, Step::Property(_) | Step::DynamicProperty(_))) =>
+        {
+            I::Fetch {
+                dst: to,
+                path,
+                mode,
+            }
+        }
+        I::FetchIndex {
+            dst,
+            base,
+            index,
+            path,
+            mode,
+        } if can_throw && dst == from => I::FetchIndex {
+            dst: to,
+            base,
+            index,
+            path,
+            mode,
+        },
+        I::FetchProp {
+            dst,
+            object,
+            path,
+            mode: FetchMode::Isset,
+            is_this,
+        } if can_throw && dst == from => I::FetchProp {
+            dst: to,
+            object,
+            path,
+            mode: FetchMode::Isset,
+            is_this,
+        },
+        I::BuiltinUnary { dst, op, src } if can_throw && dst == from => {
+            I::BuiltinUnary { dst: to, op, src }
+        }
+        _ => return false,
+    };
+    let mut aliases = false;
+    if from == to
+        || !operand_regs::visit(
+            function,
+            instruction,
+            |reg| aliases |= reg == from || reg == to,
+            |_| {},
+        )
+        || aliases
+        || !dead_after(function, ip + 1, from)
+    {
+        return false;
+    }
+    function.instructions[ip] = new;
+    function.instructions[ip + 1] = I::Nop;
+    true
 }
 
 #[inline]

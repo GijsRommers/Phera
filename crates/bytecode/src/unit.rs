@@ -64,7 +64,7 @@ pub enum Constant {
     Array(Vec<(ConstantKey, Constant)>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ConstantKey {
     /// No key was written: the next free integer.
     Next,

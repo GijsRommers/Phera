@@ -99,12 +99,10 @@ impl Compiler<'_> {
             Instruction::Branch {
                 value: condition,
                 target: Target(0),
-                when: false,
+                when: true,
             },
             line,
         );
-        let end = self.emit(Instruction::Jump(Target(0)), line);
-        self.patch(jump, self.position());
         let src = self.compile_expression(otherwise)?;
         self.emit(
             Instruction::Move {
@@ -113,7 +111,7 @@ impl Compiler<'_> {
             },
             line,
         );
-        self.patch(end, self.position());
+        self.patch(jump, self.position());
         Ok(dst)
     }
 

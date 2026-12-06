@@ -190,6 +190,91 @@ fn count(
 
 use phera_bytecode::{BinaryOp, Instruction};
 
+#[test]
+fn constant_arrays_are_interned_by_keys_and_float_bits() {
+    use phera_bytecode::{Constant, ConstantKey};
+
+    let unit = compile(
+        "<?php function f() { return [['0' => [-0.0], '01' => [0.0]], ['0' => [-0.0], '01' => [0.0]]]; }
+         function g() { return [['0' => [-0.0], '01' => [0.0]], ['0' => [-0.0], '01' => [0.0]]]; }
+         function h() { return [1.5 => 'must keep the deprecation']; }",
+        "arrays.php",
+    )
+    .expect("valid PHP");
+    let load = |name| {
+        let function = unit.functions.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(function.instructions.len(), 3);
+        let Instruction::LoadConst { constant, .. } = function.instructions[0] else {
+            panic!("expected a constant array load");
+        };
+        constant
+    };
+    let constant = load("f");
+    assert_eq!(constant, load("g"));
+    let Constant::Array(outer) = &unit.constants[constant.index()] else {
+        panic!("expected an array");
+    };
+    let Constant::Array(inner) = &outer[0].1 else {
+        panic!("expected a nested array");
+    };
+    assert_eq!(inner[0].0, ConstantKey::Int(0));
+    assert_eq!(inner[1].0, ConstantKey::String(b"01".to_vec()));
+    for (entry, expected) in inner.iter().zip([-0.0f64, 0.0]) {
+        let Constant::Array(values) = &entry.1 else {
+            panic!("expected a nested list");
+        };
+        let Constant::Float(value) = values[0].1 else {
+            panic!("expected a float");
+        };
+        assert_eq!(value.to_bits(), expected.to_bits());
+    }
+    let dynamic = unit.functions.iter().find(|f| f.name == "h").unwrap();
+    assert!(
+        dynamic
+            .instructions
+            .iter()
+            .any(|i| matches!(i, Instruction::ArraySet { .. }))
+    );
+}
+
+#[test]
+fn coalesce_path_uses_both_defined_index_locals() {
+    use phera_bytecode::Step;
+
+    let unit = compile(
+        "<?php class C { function get($group, $key) { return $this->items[$group][$key] ?? 42; } }",
+        "paths.php",
+    )
+    .expect("valid PHP");
+    let function = unit.functions.iter().find(|f| f.name == "C::get").unwrap();
+    let path = function
+        .instructions
+        .iter()
+        .find_map(|instruction| match instruction {
+            Instruction::Fetch { path, .. } => Some(path),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        function.paths[path.index()].steps[1..],
+        [Step::Index(Reg(0)), Step::Index(Reg(1))]
+    );
+    assert_eq!(
+        count(&function.instructions, |i| matches!(
+            i,
+            Instruction::JumpIfNotNull { .. }
+        )),
+        1
+    );
+    assert_eq!(
+        count(&function.instructions, |i| matches!(
+            i,
+            Instruction::Jump { .. } | Instruction::Move { .. }
+        )),
+        0
+    );
+}
+
 /// `if ($a === $b)` is one compare-and-branch, with no temporary boolean.
 #[test]
 fn identical_condition_is_one_binary_branch() {
