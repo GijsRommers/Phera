@@ -716,7 +716,7 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         };
         let mut work = self.machine.work;
         let step = if self.guarded {
-            self.machine.enter_direct::<true>(
+            self.machine.enter_direct::<true, false>(
                 caller,
                 unit_first,
                 function,
@@ -725,7 +725,7 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
                 &mut work,
             )
         } else {
-            self.machine.enter_direct::<false>(
+            self.machine.enter_direct::<false, false>(
                 caller,
                 unit_first,
                 function,
@@ -750,10 +750,10 @@ impl<'a, 'b> NativeAotCtx<'a, 'b> {
         let mut work = self.machine.work;
         let step = if self.guarded {
             self.machine
-                .call_method::<true>(caller, site, dst, &mut work)
+                .call_method::<true, false>(caller, site, dst, &mut work)
         } else {
             self.machine
-                .call_method::<false>(caller, site, dst, &mut work)
+                .call_method::<false, false>(caller, site, dst, &mut work)
         };
         self.machine.work = work;
         self.finish_call_step(ip, step)

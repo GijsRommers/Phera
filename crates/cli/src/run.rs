@@ -5,9 +5,11 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use phera_dotenv::{Environment, FileSelection};
+use phera_dotenv::Environment;
 use phera_runtime::{OutputSink, Runtime, RuntimeError};
 use phera_vm::native_aot::NativeAotRegistry;
+
+use crate::arguments::RunOptions;
 
 /// Writes a script's output to the terminal as it is produced, so a long
 /// running script shows progress.
@@ -28,14 +30,20 @@ impl OutputSink for Stdout {
 }
 
 pub(crate) fn script(
-    script: &str,
-    arguments: &[String],
-    files: FileSelection,
-    ini: Vec<(String, String)>,
-    debug: bool,
-    image_path: Option<&Path>,
+    options: RunOptions,
     native_registry: Option<Arc<NativeAotRegistry>>,
 ) -> ExitCode {
+    let RunOptions {
+        script,
+        arguments,
+        files,
+        ini,
+        debug,
+        image,
+        hot_profile,
+    } = options;
+    let script = script.as_str();
+    let image_path = image.as_deref();
     let loaded_image = match image_path {
         Some(path) => match phera_runtime::image::open_image(path) {
             Ok(image) => {
@@ -209,22 +217,34 @@ pub(crate) fn script(
     if let Some(debug_cfg) = debug {
         runtime = runtime.with_debug(debug_cfg);
     }
-    match runtime.run_file_blocking(&resolved_script, &resolved_args, Some(Box::new(Stdout))) {
+    if let Some(profile) = &hot_profile {
+        runtime = runtime.with_hot_profile(profile.sink.clone());
+    }
+    let result =
+        runtime.run_file_blocking(&resolved_script, &resolved_args, Some(Box::new(Stdout)));
+    if let Ok(result) = &result
+        && let Some(pending) = &result.pending_serve
+    {
+        let mut options = crate::arguments::ServeOptions::for_script(
+            std::path::PathBuf::from(resolved_script),
+            pending.addr,
+            pending.workers,
+            files,
+            ini,
+            debug_enabled,
+            image,
+        );
+        options.hot_profile = hot_profile;
+        return crate::serve::serve(options, native_registry);
+    }
+    if let Some(profile) = hot_profile
+        && let Err(error) = profile.write()
+    {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
+    match result {
         Ok(result) => {
-            if let Some(pending) = result.pending_serve {
-                return crate::serve::serve(
-                    crate::arguments::ServeOptions::for_script(
-                        std::path::PathBuf::from(resolved_script),
-                        pending.addr,
-                        pending.workers,
-                        files,
-                        ini,
-                        debug_enabled,
-                        image_path.map(Path::to_path_buf),
-                    ),
-                    native_registry,
-                );
-            }
             if std::env::var_os("PHERA_INSTRUCTION_COUNT").is_some() {
                 eprintln!("Executed instructions: {}", result.executed_instructions);
             }

@@ -279,6 +279,9 @@ pub(crate) fn serve(
         .without_web_processes(options.no_process)
         .without_class_warmup(!options.class_warmup)
         .with_websocket_sink(Arc::new(HubSink(ws_hub.clone())));
+    if let Some(profile) = &options.hot_profile {
+        runtime = runtime.with_hot_profile(profile.sink.clone());
+    }
     if let Some(image) = &image {
         runtime = runtime.with_image(image.clone());
     }
@@ -353,6 +356,12 @@ pub(crate) fn serve(
     );
     let result = server.run();
     phera_runtime::flush_web_log();
+    if let Some(profile) = options.hot_profile
+        && let Err(error) = profile.write()
+    {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

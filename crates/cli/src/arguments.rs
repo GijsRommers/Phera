@@ -1,5 +1,6 @@
 //! Parse commands and startup options, preserving everything after a script name as PHP argv.
 
+use crate::hot_profile::{HotOptions, HotOutput};
 use crate::new::{NewOptions, Template, template_keys};
 use phera_dotenv::FileSelection;
 use std::net::SocketAddr;
@@ -8,12 +9,19 @@ use std::time::Duration;
 
 pub(crate) const USAGE: &str = "\
 Usage:
-  phera [run] [--debug] [--image FILE] [ENV OPTIONS] [-d NAME=VALUE] <file.php> [arguments...]
+  phera [run] [OPTIONS] <file.php> [arguments...]
                                           run a script (or a script inside an AOT image)
+    --debug                               start a DBGp session
+    --image FILE                          run pre-compiled bytecode from a .phb image
+    --record-hot PATH                     write PHP function entry counts for native AOT
+    --hot-coverage PCT                    keep a prefix covering PCT% of calls (default 100)
+    ENV OPTIONS as below, and -d NAME=VALUE
   phera build [OPTIONS] [PATH]            compile a project into a .phb AOT image (see build --help)
   phera serve [OPTIONS] [PATH]            serve PATH (a directory, or one
                                           script that answers every request)
     --image FILE                          serve pre-compiled bytecode from a .phb image
+    --record-hot PATH                     write PHP function entry counts on shutdown
+    --hot-coverage PCT                    keep a prefix covering PCT% of calls (default 100)
     --listen ADDRESS                      default 127.0.0.1:8080, or
                                           0.0.0.0:$PORT when PORT is set
     --workers N                           default: one per CPU core
@@ -101,19 +109,9 @@ Usage:
 ENV OPTIONS: --env-file PATH (repeatable) or --no-env-file";
 
 pub(crate) enum Command {
-    Run {
-        debug: bool,
-        image: Option<PathBuf>,
-        files: FileSelection,
-        ini: Vec<(String, String)>,
-        script: String,
-        /// What the script sees as `$argv`: its own name first.
-        arguments: Vec<String>,
-    },
+    Run(RunOptions),
     Build(Box<crate::build::BuildOptions>),
-    Dump {
-        script: String,
-    },
+    Dump { script: String },
     Serve(Box<ServeOptions>),
     Packages(Vec<String>),
     Help(&'static str),
@@ -124,7 +122,19 @@ pub(crate) enum Command {
     Version,
 }
 
+pub(crate) struct RunOptions {
+    pub(crate) debug: bool,
+    pub(crate) image: Option<PathBuf>,
+    pub(crate) files: FileSelection,
+    pub(crate) ini: Vec<(String, String)>,
+    pub(crate) script: String,
+    /// What the script sees as `$argv`: its own name first.
+    pub(crate) arguments: Vec<String>,
+    pub(crate) hot_profile: Option<HotOutput>,
+}
+
 pub(crate) struct ServeOptions {
+    pub hot_profile: Option<HotOutput>,
     pub image: Option<PathBuf>,
     pub files: FileSelection,
     pub ini: Vec<(String, String)>,
@@ -189,6 +199,7 @@ impl ServeOptions {
         image: Option<PathBuf>,
     ) -> Self {
         ServeOptions {
+            hot_profile: None,
             image,
             files,
             ini,
@@ -231,16 +242,26 @@ pub(crate) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
     let mut ini = Vec::new();
     let mut debug = false;
     let mut image = None;
-    leading_options(&mut arguments, &mut files, &mut ini, &mut debug, &mut image)?;
-    match arguments.peek().map(String::as_str) {
-        None if image.is_some() => Ok(Command::Run {
+    let mut hot = HotOptions::default();
+    leading_options(
+        &mut arguments,
+        &mut files,
+        &mut ini,
+        &mut debug,
+        &mut image,
+        &mut hot,
+    )?;
+    let hot_requested = hot.is_set();
+    let command = match arguments.peek().map(String::as_str) {
+        None if image.is_some() => Ok(Command::Run(RunOptions {
             debug,
             image,
             script: String::new(),
             arguments: Vec::new(),
             files,
             ini,
-        }),
+            hot_profile: hot.finish()?,
+        })),
         None => Err("No script given.".to_string()),
         Some("--version") => Ok(Command::Version),
         Some("--help" | "-h") => Ok(Command::Help(USAGE)),
@@ -274,7 +295,7 @@ pub(crate) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
             if matches!(arguments.peek().map(String::as_str), Some("--help" | "-h")) {
                 return Ok(Command::Help(USAGE));
             }
-            parse_serve(arguments, files, ini, image)
+            parse_serve(arguments, files, ini, image, hot)
                 .map(Box::new)
                 .map(Command::Serve)
         }
@@ -297,6 +318,7 @@ pub(crate) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
             let named = arguments.next_if(|argument| argument == "run").is_some();
             if named
                 && !debug
+                && !hot.is_set()
                 && image.is_none()
                 && matches!(&files, FileSelection::Automatic)
                 && ini.is_empty()
@@ -309,23 +331,43 @@ pub(crate) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
                     .collect();
                 return Ok(Command::Packages(args));
             }
-            leading_options(&mut arguments, &mut files, &mut ini, &mut debug, &mut image)?;
+            leading_options(
+                &mut arguments,
+                &mut files,
+                &mut ini,
+                &mut debug,
+                &mut image,
+                &mut hot,
+            )?;
+            if matches!(arguments.peek().map(String::as_str), Some("--help" | "-h")) {
+                return Ok(Command::Help(USAGE));
+            }
             let arguments: Vec<String> = arguments.collect();
             let script = match arguments.first().cloned() {
                 Some(script) => script,
                 None if image.is_some() => String::new(),
                 None => return Err("No script given.".into()),
             };
-            Ok(Command::Run {
+            Ok(Command::Run(RunOptions {
                 debug,
                 image,
                 script,
                 arguments,
                 files,
                 ini,
-            })
+                hot_profile: hot.finish()?,
+            }))
         }
+    }?;
+    if hot_requested
+        && !matches!(
+            command,
+            Command::Run(_) | Command::Serve(_) | Command::Help(_)
+        )
+    {
+        return Err("Hot profiling is available for run and serve.".into());
     }
+    Ok(command)
 }
 
 fn command_with_help(
@@ -376,11 +418,18 @@ fn leading_options(
     ini: &mut Vec<(String, String)>,
     debug: &mut bool,
     image: &mut Option<PathBuf>,
+    hot: &mut HotOptions,
 ) -> Result<(), String> {
     while let Some(option) = arguments.next_if(|s| {
         matches!(
             s.as_str(),
-            "--env-file" | "--no-env-file" | "-d" | "--debug" | "--image"
+            "--env-file"
+                | "--no-env-file"
+                | "-d"
+                | "--debug"
+                | "--image"
+                | "--record-hot"
+                | "--hot-coverage"
         )
     }) {
         if option == "-d" {
@@ -390,6 +439,8 @@ fn leading_options(
         } else if option == "--image" {
             let path = arguments.next().ok_or("--image needs a .phb file path.")?;
             *image = Some(PathBuf::from(path));
+        } else if matches!(option.as_str(), "--record-hot" | "--hot-coverage") {
+            hot.parse(&option, arguments)?;
         } else {
             file_option(&option, arguments, files)?;
         }
@@ -434,8 +485,10 @@ fn parse_serve(
     files: FileSelection,
     ini: Vec<(String, String)>,
     image: Option<PathBuf>,
+    mut hot: HotOptions,
 ) -> Result<ServeOptions, String> {
     let mut options = ServeOptions {
+        hot_profile: None,
         image,
         files,
         ini,
@@ -471,6 +524,7 @@ fn parse_serve(
     };
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
+            "--record-hot" | "--hot-coverage" => hot.parse(&argument, &mut arguments)?,
             "--routes" => {
                 let value = arguments.next().ok_or("--routes needs a script path.")?;
                 options.routes = Some(PathBuf::from(value));
@@ -626,6 +680,7 @@ fn parse_serve(
             path => options.path = PathBuf::from(path),
         }
     }
+    options.hot_profile = hot.finish()?;
     Ok(options)
 }
 

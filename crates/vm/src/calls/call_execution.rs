@@ -28,6 +28,16 @@ pub(crate) enum CallEntry {
 }
 
 impl Vm {
+    /// Attach a worker recorder before executing PHP. Snapshot forks start with fresh counters.
+    pub fn set_hot_profile(&mut self, worker: Rc<crate::hot_profile::HotProfileWorker>) {
+        self.code.set_hot_profile(worker);
+    }
+
+    pub(crate) fn push_php_frame(&mut self, frame: Frame) {
+        self.code.record_hot_if_enabled(frame.function);
+        self.call_stack.push(frame);
+    }
+
     /// A resolved method with an exact positional argument list can create the
     /// running window directly. Other arguments need the ordinary binder.
     pub(crate) fn enter_exact_method(
@@ -57,7 +67,7 @@ impl Vm {
         if let Some(argument) = argument {
             self.registers.put(base, argument.clone());
         }
-        self.call_stack.push(Frame::of_kind(
+        self.push_php_frame(Frame::of_kind(
             function,
             CallKind::Method,
             base,
@@ -159,6 +169,9 @@ impl Vm {
             vm.bind_window(function, &call, slots, &extra_named)
         });
         let frame = Frame::of_kind(function, call.kind, call.base(), destination);
+        if result.is_ok() {
+            self.code.record_hot_if_enabled(function);
+        }
         self.call_stack.push(frame);
         if call.called.is_some() {
             self.call_stack.current_extras_mut().called = call.called;

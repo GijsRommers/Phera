@@ -116,6 +116,15 @@ pub(crate) struct CodeTable {
     /// Fast single-byte guard checked by `Machine::run`: false whenever no
     /// native AOT bodies are registered for this request.
     has_compiled_bodies: bool,
+    hot_recorder: Option<Box<std::cell::RefCell<crate::hot_profile::HotRecorder>>>,
+}
+
+impl Drop for CodeTable {
+    fn drop(&mut self) {
+        if self.records_hot() {
+            self.collect_hot();
+        }
+    }
 }
 
 impl Default for CodeTable {
@@ -149,7 +158,64 @@ impl CodeTable {
             native_registry: None,
             compiled_bodies: Vec::new(),
             has_compiled_bodies: false,
+            hot_recorder: None,
         }
+    }
+
+    pub(crate) fn set_hot_profile(
+        &mut self,
+        worker: std::rc::Rc<crate::hot_profile::HotProfileWorker>,
+    ) {
+        self.hot_recorder = Some(Box::new(std::cell::RefCell::new(
+            crate::hot_profile::HotRecorder::new(worker),
+        )));
+    }
+
+    pub(crate) fn records_hot(&self) -> bool {
+        self.hot_recorder.is_some()
+    }
+
+    #[cold]
+    pub(crate) fn record_hot(&self, function: FunctionIndex) {
+        self.hot_recorder
+            .as_ref()
+            .expect("profile enabled")
+            .borrow_mut()
+            .record(function);
+    }
+
+    pub(crate) fn record_hot_if_enabled(&self, function: FunctionIndex) {
+        if self.records_hot() {
+            self.record_hot(function);
+        }
+    }
+
+    #[cold]
+    fn collect_hot(&mut self) {
+        let Some(mut recorder) = self.hot_recorder.take() else {
+            return;
+        };
+        let recorder_mut = recorder.get_mut();
+        recorder_mut.worker.collect(|profile| {
+            for (index, calls) in recorder_mut.counts.drain(..).enumerate() {
+                if calls == 0 {
+                    continue;
+                }
+                let function = FunctionIndex(index as u32);
+                let unit = self.unit(function);
+                if let Some(source_hash) = unit.source_hash {
+                    let ordinal = self.local(function).map_or(0, |local| local as u32 + 1);
+                    profile.add(
+                        source_hash,
+                        ordinal,
+                        calls,
+                        &self.function(function).name,
+                        &unit.file,
+                    );
+                }
+            }
+        });
+        self.hot_recorder = Some(recorder);
     }
 
     /// Attaches a native AOT registry and binds any units already loaded.
@@ -330,6 +396,9 @@ impl CodeTable {
         trait_names: &std::rc::Rc<Vec<(u32, std::rc::Rc<str>)>>,
         clear_unit_caches: bool,
     ) {
+        if self.records_hot() {
+            self.collect_hot();
+        }
         if self.units.len() > units_len {
             for loaded in self.units.drain(units_len..) {
                 if let Some(metadata) = &loaded.unit.metadata {
@@ -387,6 +456,7 @@ impl CodeTable {
             native_registry: None,
             compiled_bodies: Vec::new(),
             has_compiled_bodies: false,
+            hot_recorder: None,
         }
     }
 
@@ -1024,6 +1094,11 @@ impl crate::snapshot::ForkCopy for CodeTable {
                 Vec::new()
             },
             has_compiled_bodies: self.has_compiled_bodies,
+            hot_recorder: self.hot_recorder.as_ref().map(|recorder| {
+                Box::new(std::cell::RefCell::new(
+                    crate::hot_profile::HotRecorder::new(recorder.borrow().worker.clone()),
+                ))
+            }),
         }
     }
 }

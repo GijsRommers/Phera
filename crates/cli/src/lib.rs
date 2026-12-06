@@ -6,6 +6,7 @@ mod arguments;
 mod build;
 mod check;
 mod debug_settings;
+mod hot_profile;
 mod lint;
 mod new;
 mod packages;
@@ -34,22 +35,7 @@ pub fn main_with_native(registry: Option<Arc<NativeAotRegistry>>) -> ExitCode {
     }
 
     match arguments::parse(std::env::args().skip(1)) {
-        Ok(Command::Run {
-            debug,
-            image,
-            script,
-            arguments,
-            files,
-            ini,
-        }) => run::script(
-            &script,
-            &arguments,
-            files,
-            ini,
-            debug,
-            image.as_deref(),
-            registry,
-        ),
+        Ok(Command::Run(options)) => run::script(options, registry),
         Ok(Command::Build(options)) => build::run(*options),
         Ok(Command::Dump { script }) => run::dump(&script),
         Ok(Command::Serve(options)) => serve::serve(*options, registry),

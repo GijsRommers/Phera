@@ -311,7 +311,8 @@ impl Vm {
             registers: &mut self.registers,
             frame_limit: self.frame_limit,
         };
-        if try_enter_direct_target(&mut env, &target, arguments).is_some() {
+        if let Some(frame) = try_enter_direct_target(&mut env, &target, arguments) {
+            self.code.record_hot_if_enabled(frame.function);
             return Ok(());
         }
         let Some(state) = self.call_stack.native_loops.last() else {

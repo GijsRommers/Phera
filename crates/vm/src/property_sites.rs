@@ -401,7 +401,7 @@ impl Vm {
             base,
             Some(destination),
         );
-        self.call_stack.push(frame);
+        self.push_php_frame(frame);
         self.call_stack.current_extras_mut().magic_guards = 1 + kept_guards;
         Ok(())
     }
@@ -472,7 +472,7 @@ impl Vm {
             None,
         );
         frame.discard_result();
-        self.call_stack.push(frame);
+        self.push_php_frame(frame);
         self.call_stack.current_extras_mut().magic_guards = 1;
         Ok(true)
     }

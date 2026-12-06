@@ -29,7 +29,7 @@ impl Machine<'_> {
     /// an argument that fails its type's bit test, the frame limit) takes the
     /// general path.
     #[inline(always)]
-    pub(crate) fn enter_direct<const GUARDED: bool>(
+    pub(crate) fn enter_direct<const GUARDED: bool, const HOT: bool>(
         &mut self,
         caller: Position,
         unit_first: FunctionIndex,
@@ -89,7 +89,7 @@ impl Machine<'_> {
             }
             return Step::Switched(Position { frame, ip: 0 });
         }
-        self.enter_direct_general::<GUARDED>(
+        self.enter_direct_general::<GUARDED, HOT>(
             caller,
             function,
             (from, base, size, count, by_copy),
@@ -99,7 +99,7 @@ impl Machine<'_> {
     }
 
     #[inline(never)]
-    fn enter_direct_general<const GUARDED: bool>(
+    fn enter_direct_general<const GUARDED: bool, const HOT: bool>(
         &mut self,
         caller: Position,
         function: FunctionIndex,
@@ -158,6 +158,9 @@ impl Machine<'_> {
             }
             self.registers
                 .put_fast(caller.frame.base() + destination.index(), Value::Null);
+            if HOT {
+                self.code.record_hot(function);
+            }
             *work += 1;
             if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
                 *work = 0;
@@ -201,7 +204,7 @@ impl Machine<'_> {
     /// return type's bit test: write the value (for a constructor, the new
     /// object) into the caller's register and empty the callee's.
     #[inline(always)]
-    pub(super) fn leave_plain<const GUARDED: bool>(
+    pub(super) fn leave_plain<const GUARDED: bool, const HOT: bool>(
         &mut self,
         frame: Frame,
         source: Option<Reg>,
@@ -242,7 +245,7 @@ impl Machine<'_> {
                         None => &Value::Null,
                     };
                     if !return_fits(mask, value) {
-                        return self.leave_plain_general::<GUARDED>(frame, source);
+                        return self.leave_plain_general::<GUARDED, HOT>(frame, source);
                     }
                 }
             }
@@ -273,11 +276,11 @@ impl Machine<'_> {
                 ip: caller.ip(),
             });
         }
-        self.leave_plain_general::<GUARDED>(frame, source)
+        self.leave_plain_general::<GUARDED, HOT>(frame, source)
     }
 
     #[inline(never)]
-    fn leave_plain_general<const GUARDED: bool>(
+    fn leave_plain_general<const GUARDED: bool, const HOT: bool>(
         &mut self,
         frame: Frame,
         source: Option<Reg>,
@@ -286,7 +289,7 @@ impl Machine<'_> {
             return if frame.discards_result() {
                 self.leave_discarded(frame, source)
             } else if frame.returns_to_native_loop() {
-                self.leave_to_native_loop::<GUARDED>(frame, source)
+                self.leave_to_native_loop::<GUARDED, HOT>(frame, source)
             } else if !GUARDED && self.stack.depth() == self.stop + 1 {
                 self.leave_to_native(frame, source)
             } else {
@@ -514,7 +517,7 @@ impl Machine<'_> {
     /// (`calls::native_loops`). The cases `leave_to_native` leaves to the
     /// VM stay with it here too.
     #[inline(never)]
-    fn leave_to_native_loop<const GUARDED: bool>(
+    fn leave_to_native_loop<const GUARDED: bool, const HOT: bool>(
         &mut self,
         frame: Frame,
         source: Option<Reg>,
@@ -564,6 +567,9 @@ impl Machine<'_> {
                 &mut value,
             )
         {
+            if HOT {
+                self.code.record_hot(next_frame.function);
+            }
             if self.spend_work() {
                 return Step::Yield;
             }

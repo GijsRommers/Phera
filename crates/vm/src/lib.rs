@@ -134,6 +134,7 @@ pub fn instruction_count_requested() -> bool {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *REQUESTED.get_or_init(|| std::env::var_os("PHERA_INSTRUCTION_COUNT").is_some())
 }
+pub mod hot_profile;
 mod iteration;
 mod iterator_instructions;
 mod iterators;
@@ -509,7 +510,7 @@ impl Vm {
         self.include_state.record_entry(main, unit.file.clone());
         let registers = unit.main.registers as usize;
         self.registers.grow_to(registers);
-        self.call_stack.push(Frame::new(main, 0, None));
+        self.push_php_frame(Frame::new(main, 0, None));
         for (index, name) in unit.main.locals.iter().enumerate() {
             if let Some(name) = unit.names.get(name.index()) {
                 self.globals.declare(name);
