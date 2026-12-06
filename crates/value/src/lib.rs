@@ -19,7 +19,7 @@ mod string;
 mod value;
 mod weak_object;
 
-pub use array::{ArrayKey, DistinctEntries, MapAddOutcome, PhpArray};
+pub use array::{ArrayKey, DistinctEntries, MapAddOutcome, PhpArray, numeric_string_key};
 pub use attachments::Attachment;
 pub use convert::{
     NumVal, NumericParse, cast_to_bool, is_numeric, parse_numeric, strtod_prefix, to_array,

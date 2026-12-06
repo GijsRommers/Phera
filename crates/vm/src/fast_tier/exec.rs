@@ -544,16 +544,16 @@ fn new_array_helper(
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     dst: usize,
-    cap: i32,
+    capacity_hint: i32,
     local_count: u8,
     has_heap: &mut bool,
     heap: &mut Vec<Option<Value>>,
     free_heap: &mut Vec<u32>,
 ) -> bool {
-    let array = if cap > 0 {
-        PhpArray::with_capacity(cap as usize)
+    let array = if capacity_hint < 0 {
+        PhpArray::with_map_capacity(!capacity_hint as usize)
     } else {
-        PhpArray::new()
+        PhpArray::with_capacity(capacity_hint as usize)
     };
     write_heap(
         t,

@@ -168,7 +168,7 @@ impl ArrayKey {
 /// leading zeros (`"05"`, `"-0"`), `+`, whitespace, and anything that does
 /// not fit in `i64` (`"9223372036854775808"` stays a string).
 #[inline]
-pub(crate) fn numeric_string_key(bytes: &[u8]) -> Option<i64> {
+pub fn numeric_string_key(bytes: &[u8]) -> Option<i64> {
     let (&first, rest) = bytes.split_first()?;
     // Most numeric keys are short positive numbers: at most 18 digits
     // cannot overflow `i64`, so the loop needs no range check.

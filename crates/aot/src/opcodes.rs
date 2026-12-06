@@ -394,9 +394,9 @@ opcode_table! {
         encode => |w| { w.x = encode_cast_kind(to); w.a = dst.0; w.b = src.0; },
         decode(w) => Ok(Instruction::Cast { to: decode_cast_kind(w.x)?, dst: Reg(w.a), src: Reg(w.b) }),
     },
-    56 => NewArray { dst, capacity } : "dst:R,capacity:u16" {
-        encode => |w| { w.a = dst.0; w.b = capacity; },
-        decode(w) => Ok(Instruction::NewArray { dst: Reg(w.a), capacity: w.b }),
+    56 => NewArray { dst, capacity, map } : "dst:R,capacity:u16,map:b" {
+        encode => |w| { w.a = dst.0; w.b = capacity; w.x = u8::from(map); },
+        decode(w) => Ok(Instruction::NewArray { dst: Reg(w.a), capacity: w.b, map: decode_bool(w.x, "NewArray::map")? }),
     },
     57 => ArrayPush { array, src } : "array:R,src:R" {
         encode => |w| { w.a = array.0; w.b = src.0; },

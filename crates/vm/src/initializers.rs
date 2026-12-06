@@ -3,7 +3,7 @@
 use crate::{Vm, code_table::FunctionIndex};
 use phera_bytecode::{Instruction, Reg};
 use phera_extension_api::{NativeError, NativeResult};
-use phera_value::{ArrayKey, PhpArray, Value};
+use phera_value::{ArrayKey, Value};
 use std::rc::Rc;
 
 /// Trait property defaults may consult constants from the class still being linked.
@@ -221,7 +221,9 @@ impl Vm {
                     dst,
                     crate::ops::unary(operator, &slot(slots, src), diagnostics)?,
                 ),
-                Instruction::NewArray { dst, .. } => (dst, Value::Array(Rc::new(PhpArray::new()))),
+                Instruction::NewArray { dst, capacity, map } => {
+                    (dst, crate::fast_values::new_array(capacity as usize, map))
+                }
                 Instruction::ArrayPush { array, src: value }
                 | Instruction::ArrayPushReference { array, src: value } => {
                     let value = slot(slots, value);

@@ -137,7 +137,7 @@ impl Machine<'_> {
         let found = object.with_properties(|properties| {
             properties.layout()?;
             Some(properties.slot(slot).map(|value| match value {
-                Value::Reference(_) => value.deref().clone(),
+                Value::Reference(_) => value.deref().fast_clone(),
                 other => crate::fast::duplicate(other),
             }))
         })??;
@@ -219,7 +219,11 @@ impl Machine<'_> {
             }
             let found = object.with_properties(|properties| {
                 properties.layout()?;
-                Some(properties.slot(packed.slot()).map(|v| v.deref().clone()))
+                Some(
+                    properties
+                        .slot(packed.slot())
+                        .map(|v| v.deref().fast_clone()),
+                )
             })??;
             return match found {
                 Some(value) => Some(value),
@@ -310,7 +314,7 @@ impl Machine<'_> {
         if current.is_reference() {
             return None;
         }
-        Some(current.clone())
+        Some(current.fast_clone())
     }
 
     /// Read a single-property or multi-step chained property/index path directly

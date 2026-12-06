@@ -69,7 +69,7 @@ impl Machine<'_> {
                     _ => return Step::Slow,
                 }
             };
-            self.registers.grow_to(base + size);
+            self.registers.extend_to(base + size);
             if by_copy {
                 self.registers.put_empty(base, value);
             } else {
@@ -166,7 +166,7 @@ impl Machine<'_> {
             }
             return Step::Done(caller.ip);
         }
-        self.registers.grow_to(base + size);
+        self.registers.extend_to(base + size);
         if by_copy {
             for index in 0..count {
                 let value = match self.registers.window(from + index, 1) {
@@ -501,7 +501,7 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        let value = value.clone();
+        let value = value.fast_clone();
         self.stack.pop_for_return();
         self.registers.release_frame(frame.start(), frame.base());
         self.stack.handed_back = Some(super::execution_loop::HandedBack::Native(value));
@@ -663,7 +663,7 @@ impl Machine<'_> {
             .registers
             .window(position.frame.base() + source.index(), 1)
         {
-            [Some(value)] => value.deref().clone(),
+            [Some(value)] => value.deref().fast_clone(),
             _ => return Step::Slow,
         };
         self.send_owned(position, value).unwrap_or(Step::Slow)

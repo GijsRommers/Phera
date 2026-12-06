@@ -338,10 +338,12 @@ pub enum Instruction {
     },
 
     // ----- Building arrays ------------------------------------------------
-    /// `dst = []`, with room for `capacity` elements.
+    /// `dst = []`, with room for `capacity` elements. The compiler can
+    /// select map storage when the literal is known to need it.
     NewArray {
         dst: Reg,
         capacity: u16,
+        map: bool,
     },
     /// `array[] = src`.
     ArrayPush {

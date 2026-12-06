@@ -37,6 +37,15 @@ use phera_value::{ArrayKey, Diagnostics, PhpArray, Value, to_bool};
 
 use crate::fast::{ScalarStep, store};
 
+pub(crate) fn new_array(capacity: usize, map: bool) -> Value {
+    let array = if map {
+        PhpArray::with_map_capacity(capacity)
+    } else {
+        PhpArray::with_capacity(capacity)
+    };
+    Value::Array(Rc::new(array))
+}
+
 /// `(string) $value` for an integer, a string, a boolean or null: the
 /// digits as PHP writes them, the string itself, `"1"` or `""`. Any other
 /// operand (a float follows the precision setting, an array warns, an
@@ -151,7 +160,7 @@ pub(crate) fn value_step<const GUARDED: bool>(
             if step != ScalarStep::Fallback
                 && let Some(slot) = slots.get_mut(src.index())
             {
-                *slot = None;
+                Value::fast_clear(slot);
             }
             step
         }
@@ -185,7 +194,7 @@ pub(crate) fn value_step<const GUARDED: bool>(
                         && step != ScalarStep::Fallback
                         && let Some(slot) = slots.get_mut(src.index())
                     {
-                        *slot = None;
+                        Value::fast_clear(slot);
                     }
                     step
                 }
@@ -299,13 +308,8 @@ pub(crate) fn value_step<const GUARDED: bool>(
         Instruction::JumpIfNotNull { value, target } => {
             jump_on_null(slots, value, target, false, ip)
         }
-        Instruction::NewArray { dst, capacity } => {
-            let array = if capacity > 0 {
-                PhpArray::with_capacity(capacity as usize)
-            } else {
-                PhpArray::new()
-            };
-            store::<GUARDED, _>(slots, dst, Value::Array(Rc::new(array)))
+        Instruction::NewArray { dst, capacity, map } => {
+            store::<GUARDED, _>(slots, dst, new_array(capacity as usize, map))
         }
         Instruction::ArraySet { array, key, src } => array_set(slots, array, key, src),
         Instruction::ArrayPush { array, src } => array_push(slots, array, src),
@@ -437,7 +441,7 @@ fn array_set(slots: &mut [Option<Value>], array: Reg, key: Reg, src: Reg) -> Sca
     let Some(Some(source)) = slots.get(src.index()) else {
         return ScalarStep::Fallback;
     };
-    let value = source.deref().clone();
+    let value = source.deref().fast_clone();
     let Some(Some(Value::Array(target))) = slots.get_mut(array.index()) else {
         return ScalarStep::Fallback;
     };
@@ -452,7 +456,7 @@ fn array_push(slots: &mut [Option<Value>], array: Reg, src: Reg) -> ScalarStep {
     let Some(Some(source)) = slots.get(src.index()) else {
         return ScalarStep::Fallback;
     };
-    let value = source.deref().clone();
+    let value = source.deref().fast_clone();
     let Some(Some(Value::Array(target))) = slots.get_mut(array.index()) else {
         return ScalarStep::Fallback;
     };
