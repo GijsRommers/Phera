@@ -31,7 +31,7 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
-fn eligibility_skips_generators_byref_observes_args_and_non_main_dynamic_scope() {
+fn eligibility_skips_generators_and_byref_returns_only() {
     let php = r#"<?php
 function plain(int $x): int { return $x + 1; }
 function gen(): Generator { yield 1; }
@@ -41,7 +41,6 @@ function uses_extract(array $a): int { extract($a); return 1; }
 echo plain(41);
 "#;
     let unit = compile_cli(php, "elig.php");
-    // {main} (ordinal 0) is eligible despite top-level `dynamic_scope == true`.
     assert_eq!(check_eligibility(&unit.main, 0), Ok(()));
 
     let find = |name: &str| {
@@ -62,19 +61,21 @@ echo plain(41);
     let (ord, f) = find("byref");
     assert_eq!(check_eligibility(f, ord), Err(SkipReason::ReturnsReference));
 
+    // A compiled body keeps the frame's argument window and its locals in
+    // the VM's registers, so `func_get_args()` and `extract()` read and write
+    // the same slots they do under the interpreter.
     let (ord, f) = find("uses_args");
-    assert_eq!(
-        check_eligibility(f, ord),
-        Err(SkipReason::ObservesArguments)
-    );
+    assert_eq!(check_eligibility(f, ord), Ok(()));
 
     let (ord, f) = find("uses_extract");
-    assert_eq!(check_eligibility(f, ord), Err(SkipReason::DynamicScope));
+    assert_eq!(check_eligibility(f, ord), Ok(()));
 
     let generated = generate_units(&[unit.as_ref()], runtime_abi_hash(), &HotFilter::All);
     assert_eq!(generated.stats.units_emitted, 1);
-    assert_eq!(generated.stats.functions_compiled, 2); // {main} + plain
-    assert_eq!(generated.stats.functions_skipped_ineligible, 4);
+    // {main}, plain, uses_args, uses_extract
+    assert_eq!(generated.stats.functions_compiled, 4);
+    // gen, byref
+    assert_eq!(generated.stats.functions_skipped_ineligible, 2);
 }
 
 #[test]
@@ -304,7 +305,7 @@ fn lowers_benchmark_suite_with_high_instruction_coverage() {
 }
 
 #[test]
-fn init_static_and_dynamic_calls_emit_branching_vm_step_and_skip_blocks() {
+fn init_static_and_dynamic_calls_emit_direct_helpers_and_skip_blocks() {
     let php = r#"<?php
 class Util {
     public static function leaf(): int { return 7; }
@@ -353,9 +354,45 @@ echo (new Util())->caller() + $f(5);
     let generated = generate_units(&[unit.as_ref()], runtime_abi_hash(), &HotFilter::All);
     let src = &generated.units[0].rust_source;
     assert!(
-        src.contains("match ctx.vm_step(")
-            && src.contains("Instruction::InitStaticCall")
-            && src.contains("if next !="),
-        "expected branching vm_step for InitStaticCall:\n{src}"
+        src.contains("match ctx.init_static_call(") && src.contains("break 'b"),
+        "expected a branching init_static_call helper:\n{src}"
     );
+    assert!(
+        !src.contains("vm_step"),
+        "generated code must not go through vm_step:\n{src}"
+    );
+}
+
+#[test]
+fn direct_calls_between_compiled_functions_and_const_guarded_bodies() {
+    let php = r#"<?php
+function leaf(int $x): int { return $x + 1; }
+function middle(int $x): int {
+    $s = 0;
+    for ($i = 0; $i < $x; $i++) {
+        $s += leaf($i);
+    }
+    return $s;
+}
+echo middle(10);
+"#;
+    let unit = compile_cli(php, "direct.php");
+    let generated = generate_units(&[unit.as_ref()], runtime_abi_hash(), &HotFilter::All);
+    let src = &generated.units[0].rust_source;
+    let leaf = generated.units[0]
+        .functions
+        .iter()
+        .find(|f| f.ordinal == 1)
+        .expect("leaf compiled");
+    assert!(
+        src.contains("call_direct_compiled(") && src.contains(&format!("{}::<G>", leaf.rust_name)),
+        "expected a direct Rust call to the compiled leaf:\n{src}"
+    );
+    assert!(src.contains("<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>"));
+    assert!(
+        src.contains("continue 'dispatch;"),
+        "loop back-edge:\n{src}"
+    );
+    assert!(generated.mod_rs.contains("CompiledBodyPair::lowered("));
+    assert!(generated.mod_rs.contains("::<false>") && generated.mod_rs.contains("::<true>"));
 }

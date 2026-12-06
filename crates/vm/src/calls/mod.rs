@@ -12,6 +12,7 @@
 //! Call turns the filled window into an activation; Return releases it. Named
 //! arguments, unpacking, native callbacks and exception unwinding use the same stack.
 
+mod aot_steps;
 pub(crate) mod argument_errors;
 mod argument_types;
 pub(crate) mod call_execution;

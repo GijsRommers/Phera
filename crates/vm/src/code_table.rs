@@ -112,7 +112,7 @@ pub(crate) struct CodeTable {
     native_registry: Option<Arc<crate::native_aot::NativeAotRegistry>>,
     /// Flat table of AOT-compiled native Rust bodies indexed by `FunctionIndex`.
     /// Stays empty when no loaded unit matches `native_registry`.
-    compiled_bodies: Vec<Option<crate::native_aot::CompiledBody>>,
+    compiled_bodies: Vec<Option<crate::native_aot::CompiledBodyPair>>,
     /// Fast single-byte guard checked by `Machine::run`: false whenever no
     /// native AOT bodies are registered for this request.
     has_compiled_bodies: bool,
@@ -187,7 +187,7 @@ impl CodeTable {
     pub(crate) fn compiled_body(
         &self,
         function: FunctionIndex,
-    ) -> Option<crate::native_aot::CompiledBody> {
+    ) -> Option<crate::native_aot::CompiledBodyPair> {
         self.compiled_bodies
             .get(function.index())
             .copied()
@@ -831,7 +831,14 @@ impl CodeTable {
             if idx >= self.functions.len() || self.functions[idx].unit.0 == u32::MAX {
                 continue;
             }
-            if self.has_compiled_bodies && self.compiled_body(func_idx).is_some() {
+            // A hand-written compiled body always runs, so Tier 2 never
+            // compiles its function. A lowered one leaves the function to
+            // Tier 2 when Tier 2 takes it.
+            if self.has_compiled_bodies
+                && self
+                    .compiled_body(func_idx)
+                    .is_some_and(|body| !body.defers_to_fast_tier)
+            {
                 let mut table = self.fast_tier.borrow_mut();
                 if table.len() <= idx {
                     table.resize(idx + 1, FastEntry::Unchecked);
