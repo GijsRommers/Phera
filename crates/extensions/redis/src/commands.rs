@@ -8,37 +8,71 @@ mod streams;
 mod strings;
 
 use crate::connection::{exception, string};
-use crate::options::Options;
+use crate::options::{Options, Serializer};
 use crate::reply::Shape;
 use phera_extension_api::{Context, NativeError, Value};
+use redis::RedisWrite;
+use std::io::Write;
 
 pub struct Plan {
     pub command: redis::Cmd,
     pub shape: Shape,
+    pub fields: Vec<Vec<u8>>,
 }
 
 pub struct Builder<'a> {
     pub command: redis::Cmd,
     pub shape: Shape,
+    pub fields: Vec<Vec<u8>>,
     pub options: &'a Options,
 }
 
 impl<'a> Builder<'a> {
-    pub fn new(name: &str, options: &'a Options) -> Self {
+    pub fn new(verb: &str, args: &[Value], options: &'a Options) -> Self {
+        let payload = args
+            .iter()
+            .filter_map(Value::as_str_bytes)
+            .map(<[u8]>::len)
+            .sum::<usize>();
+        let mut command = redis::Cmd::with_capacity(args.len() + 1, verb.len() + payload);
+        command.arg(verb);
         Self {
-            command: redis::cmd(&name.to_ascii_uppercase()),
+            command,
             shape: Shape::Raw,
+            fields: Vec::new(),
             options,
         }
     }
-    pub fn key(&mut self, value: &Value) {
-        let mut bytes = self.options.prefix.clone();
-        match value {
-            Value::InternedStr(s) => bytes.extend_from_slice(s.as_bytes()),
-            Value::String(s) => bytes.extend_from_slice(s.as_bytes()),
-            _ => bytes.extend_from_slice(string(value).as_bytes()),
+
+    fn finish(self) -> Plan {
+        Plan {
+            command: self.command,
+            shape: self.shape,
+            fields: self.fields,
         }
-        self.command.arg(bytes);
+    }
+
+    pub fn key(&mut self, value: &Value) {
+        if let Some(bytes) = value.as_str_bytes() {
+            self.key_bytes(bytes);
+        } else {
+            self.key_bytes(string(value).as_bytes());
+        }
+    }
+
+    fn key_bytes(&mut self, bytes: &[u8]) {
+        let prefix = &self.options.prefix;
+        if prefix.is_empty() {
+            self.command.write_arg(bytes);
+        } else {
+            self.command
+                .reserve_space_for_args([prefix.len() + bytes.len()]);
+            let mut arg = self.command.writer_for_next_arg();
+            arg.write_all(prefix)
+                .expect("writing to a Redis command is infallible");
+            arg.write_all(bytes)
+                .expect("writing to a Redis command is infallible");
+        }
     }
     pub fn arg(&mut self, value: &Value) {
         match value {
@@ -64,8 +98,13 @@ impl<'a> Builder<'a> {
         context: &mut dyn Context,
         value: &Value,
     ) -> Result<(), NativeError> {
-        self.command
-            .arg(crate::options::serialize(context, self.options, value).await?);
+        let serializer = self.options.reply.serializer;
+        if let (Serializer::None, Some(bytes)) = (serializer, value.as_str_bytes()) {
+            self.command.write_arg(bytes);
+        } else {
+            self.command
+                .arg(crate::options::serialize(context, serializer, value).await?);
+        }
         Ok(())
     }
     pub fn keys(&mut self, args: &[Value]) {
@@ -92,27 +131,101 @@ impl<'a> Builder<'a> {
     }
 }
 
-pub async fn build(
-    name: &str,
-    context: &mut dyn Context,
-    args: &[Value],
-    options: &Options,
-) -> Result<Plan, NativeError> {
-    let mut builder = Builder::new(name, options);
-    let found = strings::build(name, context, args, &mut builder).await?
-        || collections::build(name, context, args, &mut builder).await?
-        || sorted::build(name, context, args, &mut builder).await?
-        || streams::build(name, context, args, &mut builder).await?
-        || geo::build(name, args, &mut builder)?
-        || server::build(name, args, &mut builder)?
-        || sort::build(name, args, &mut builder);
-    if !found {
-        return Err(exception(format!("Redis::{name} is not implemented yet")));
+#[derive(Clone, Copy)]
+pub enum Family {
+    Get,
+    Set,
+    Mget,
+    Hgetall,
+    Increment,
+    Strings,
+    Collections,
+    Sorted,
+    Streams,
+    Geo,
+    Server,
+    Sort,
+}
+
+#[derive(Clone, Copy)]
+pub struct Command {
+    pub family: Family,
+    pub name: &'static str,
+    pub verb: &'static str,
+}
+
+impl Command {
+    pub fn build_ready(self, args: &[Value], options: &Options) -> Option<Plan> {
+        let mut builder = match self.family {
+            Family::Set if matches!(options.reply.serializer, Serializer::None) => {
+                let bytes = args[1].as_str_bytes()?;
+                let mut builder = Builder::new(self.verb, args, options);
+                builder.key(&args[0]);
+                builder.command.write_arg(bytes);
+                strings::set_options(&mut builder, args.get(2));
+                return Some(builder.finish());
+            }
+            Family::Get | Family::Mget | Family::Hgetall | Family::Increment => {
+                Builder::new(self.verb, args, options)
+            }
+            _ => return None,
+        };
+        match self.family {
+            Family::Get => {
+                builder.key(&args[0]);
+                builder.shape = Shape::Value;
+            }
+            Family::Mget => {
+                builder.keys(args);
+                builder.shape = Shape::Values;
+            }
+            Family::Hgetall => {
+                builder.key(&args[0]);
+                builder.shape = Shape::Pairs;
+            }
+            Family::Increment => {
+                builder.key(&args[0]);
+                builder.token(crate::connection::number(args.get(1), 1.0) as i64);
+            }
+            _ => unreachable!("only ready command families build a plan here"),
+        }
+        Some(builder.finish())
     }
-    Ok(Plan {
-        command: builder.command,
-        shape: builder.shape,
-    })
+
+    pub async fn build(
+        self,
+        context: &mut dyn Context,
+        args: &[Value],
+        options: &Options,
+    ) -> Result<Plan, NativeError> {
+        let name = self.name;
+        let verb = if name == "rawcommand" {
+            string(&args[0])
+        } else {
+            String::new()
+        };
+        let mut builder = Builder::new(
+            if verb.is_empty() { self.verb } else { &verb },
+            args,
+            options,
+        );
+        let found = match self.family {
+            Family::Set | Family::Strings => {
+                strings::build(name, context, args, &mut builder).await?
+            }
+            Family::Collections => collections::build(name, context, args, &mut builder).await?,
+            Family::Sorted => sorted::build(name, context, args, &mut builder).await?,
+            Family::Streams => streams::build(name, context, args, &mut builder).await?,
+            Family::Geo => geo::build(name, args, &mut builder)?,
+            Family::Server => server::build(name, args, &mut builder)?,
+            Family::Sort => sort::build(name, args, &mut builder),
+            _ => unreachable!("ready commands are built before starting the future"),
+        };
+        if !found {
+            return Err(exception(format!("Redis::{name} is not implemented yet")));
+        }
+        Ok(builder.finish())
+    }
 }
 
 pub fn array(value: Option<&Value>) -> Option<&phera_extension_api::PhpArray> {
@@ -123,18 +236,10 @@ pub fn array(value: Option<&Value>) -> Option<&phera_extension_api::PhpArray> {
 }
 
 pub fn option<'a>(value: Option<&'a Value>, name: &str) -> Option<&'a Value> {
-    array(value)?.iter().find_map(|(key, value)| match key {
-        phera_extension_api::ArrayKey::Interned(s)
-            if s.to_string_lossy().eq_ignore_ascii_case(name) =>
-        {
-            Some(value)
-        }
-        phera_extension_api::ArrayKey::String(s)
-            if s.to_string_lossy().eq_ignore_ascii_case(name) =>
-        {
-            Some(value)
-        }
-        _ => None,
+    array(value)?.iter().find_map(|(key, value)| {
+        key.as_str_bytes()
+            .filter(|bytes| bytes.eq_ignore_ascii_case(name.as_bytes()))
+            .map(|_| value)
     })
 }
 

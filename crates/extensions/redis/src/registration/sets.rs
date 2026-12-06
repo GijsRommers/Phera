@@ -3,7 +3,6 @@
 use phera_extension_api::{MethodEntry, MethodPreparation, Param, ParamType};
 
 use crate::arguments;
-use crate::dispatch::dispatch;
 
 /// `$redis->sAdd(string $key, mixed $value, mixed ...$other_values)`
 pub const S_ADD: MethodEntry = MethodEntry::public_async(
@@ -15,7 +14,7 @@ pub const S_ADD: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("sadd", c, o, a),
+    command!(Collections, "sadd", "SADD"),
 );
 
 /// `$redis->sAddArray(string $key, array $values)`
@@ -25,7 +24,7 @@ pub const S_ADD_ARRAY: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("values", ParamType::Array),
     ],
-    |c, o, a| dispatch("saddarray", c, o, a),
+    command!(Collections, "saddarray", "SADD"),
 );
 
 /// `$redis->sDiff(string $key, string ...$other_keys)`
@@ -37,7 +36,7 @@ pub const S_DIFF: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("sdiff", c, o, a),
+    command!(Collections, "sdiff", "SDIFF"),
 )
 .with_preparation(|c, _, a| arguments::key_list("Redis::sDiff", S_DIFF_KEYS, c, a));
 /// How phpredis parses `sDiff()`: any value is a key.
@@ -56,7 +55,7 @@ pub const S_DIFF_STORE: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("sdiffstore", c, o, a),
+    command!(Collections, "sdiffstore", "SDIFFSTORE"),
 )
 .with_preparation(|c, _, a| arguments::key_list("Redis::sDiffStore", S_DIFF_STORE_KEYS, c, a));
 /// How phpredis parses `sDiffStore()`: any value is a key.
@@ -75,7 +74,7 @@ pub const S_INTER: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("sinter", c, o, a),
+    command!(Collections, "sinter", "SINTER"),
 )
 .with_preparation(|c, _, a| arguments::key_list("Redis::sInter", S_INTER_KEYS, c, a));
 /// How phpredis parses `sInter()`: any value is a key.
@@ -91,7 +90,7 @@ pub const SINTERCARD: MethodEntry = MethodEntry::public_async(
         Param::new("keys", ParamType::Array),
         Param::new("limit", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("sintercard", c, o, a),
+    command!(Collections, "sintercard", "SINTERCARD"),
 );
 
 /// `$redis->sInterStore(array|string $key, string ...$other_keys)`
@@ -103,7 +102,7 @@ pub const S_INTER_STORE: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("sinterstore", c, o, a),
+    command!(Collections, "sinterstore", "SINTERSTORE"),
 )
 .with_preparation(|c, _, a| arguments::key_list("Redis::sInterStore", S_INTER_STORE_KEYS, c, a));
 /// How phpredis parses `sInterStore()`: any value is a key.
@@ -116,7 +115,7 @@ const S_INTER_STORE_KEYS: &[Param] = &[
 pub const S_MEMBERS: MethodEntry = MethodEntry::public_async(
     "sMembers",
     &[Param::new("key", ParamType::String)],
-    |c, o, a| dispatch("smembers", c, o, a),
+    command!(Collections, "smembers", "SMEMBERS"),
 );
 
 /// `$redis->sMisMember(string $key, string $member, string ...$other_members)`
@@ -129,7 +128,7 @@ pub const S_MIS_MEMBER: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("smismember", c, o, a),
+    command!(Collections, "smismember", "SMISMEMBER"),
 )
 .with_preparation(|c, _, a| arguments::parse_as("Redis::sMisMember", S_MIS_MEMBER_PARSED, c, a));
 /// How phpredis parses `sMisMember()`, which differs from its declaration.
@@ -147,7 +146,7 @@ pub const S_MOVE: MethodEntry = MethodEntry::public_async(
         Param::new("dst", ParamType::String),
         Param::new("value", ParamType::Mixed),
     ],
-    |c, o, a| dispatch("smove", c, o, a),
+    command!(Collections, "smove", "SMOVE"),
 );
 
 /// `$redis->sPop(string $key, int $count = 0)`
@@ -157,7 +156,7 @@ pub const S_POP: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("count", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("spop", c, o, a),
+    command!(Collections, "spop", "SPOP"),
 )
 .with_preparation(|_, _, a| {
     arguments::not_empty("Redis::sPop", a)?;
@@ -171,7 +170,7 @@ pub const S_RAND_MEMBER: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("count", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("srandmember", c, o, a),
+    command!(Collections, "srandmember", "SRANDMEMBER"),
 );
 
 /// `$redis->sUnion(string $key, string ...$other_keys)`
@@ -183,7 +182,7 @@ pub const S_UNION: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("sunion", c, o, a),
+    command!(Collections, "sunion", "SUNION"),
 )
 .with_preparation(|c, _, a| arguments::key_list("Redis::sUnion", S_UNION_KEYS, c, a));
 /// How phpredis parses `sUnion()`: any value is a key.
@@ -202,7 +201,7 @@ pub const S_UNION_STORE: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("sunionstore", c, o, a),
+    command!(Collections, "sunionstore", "SUNIONSTORE"),
 )
 .with_preparation(|c, _, a| arguments::key_list("Redis::sUnionStore", S_UNION_STORE_KEYS, c, a));
 /// How phpredis parses `sUnionStore()`: any value is a key.
@@ -216,7 +215,7 @@ const S_UNION_STORE_KEYS: &[Param] = &[
 pub const SCARD: MethodEntry = MethodEntry::public_async(
     "scard",
     &[Param::new("key", ParamType::String)],
-    |c, o, a| dispatch("scard", c, o, a),
+    command!(Collections, "scard", "SCARD"),
 );
 
 /// `$redis->sismember(string $key, mixed $value)`
@@ -226,7 +225,7 @@ pub const SISMEMBER: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("value", ParamType::Mixed),
     ],
-    |c, o, a| dispatch("sismember", c, o, a),
+    command!(Collections, "sismember", "SISMEMBER"),
 );
 
 /// `$redis->srem(string $key, mixed $value, mixed ...$other_values)`
@@ -239,5 +238,5 @@ pub const SREM: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("srem", c, o, a),
+    command!(Collections, "srem", "SREM"),
 );

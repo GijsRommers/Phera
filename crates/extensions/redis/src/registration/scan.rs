@@ -2,7 +2,7 @@
 
 use phera_extension_api::{MethodEntry, Param, ParamType};
 
-use crate::dispatch::dispatch;
+use crate::dispatch::dispatch_control;
 
 /// `$redis->hscan(string $key, string|int|null &$iterator, ?string $pattern = null, int $count = 0)`
 pub const HSCAN: MethodEntry = MethodEntry::public_async(
@@ -17,7 +17,7 @@ pub const HSCAN: MethodEntry = MethodEntry::public_async(
             .optional(),
         Param::new("count", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("hscan", c, o, a),
+    |c, o, a| dispatch_control("hscan", c, o, a),
 );
 
 /// `$redis->scan(string|int|null &$iterator, ?string $pattern = null, int $count = 0, ?string $type = null)`
@@ -33,7 +33,7 @@ pub const SCAN: MethodEntry = MethodEntry::public_async(
         Param::new("count", ParamType::Int).optional(),
         Param::new("type", ParamType::String).nullable().optional(),
     ],
-    |c, o, a| dispatch("scan", c, o, a),
+    |c, o, a| dispatch_control("scan", c, o, a),
 );
 
 /// `$redis->sscan(string $key, string|int|null &$iterator, ?string $pattern = null, int $count = 0)`
@@ -49,7 +49,7 @@ pub const SSCAN: MethodEntry = MethodEntry::public_async(
             .optional(),
         Param::new("count", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("sscan", c, o, a),
+    |c, o, a| dispatch_control("sscan", c, o, a),
 );
 
 /// `$redis->zscan(string $key, string|int|null &$iterator, ?string $pattern = null, int $count = 0)`
@@ -65,5 +65,5 @@ pub const ZSCAN: MethodEntry = MethodEntry::public_async(
             .optional(),
         Param::new("count", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("zscan", c, o, a),
+    |c, o, a| dispatch_control("zscan", c, o, a),
 );

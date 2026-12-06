@@ -1,17 +1,16 @@
 //! All network methods are async native calls; local object state never leaves the worker.
-use crate::connection::{exception, number, session};
+use crate::commands::{Command, Plan};
+use crate::connection::{Session, exception, number, session};
+use crate::options::ReplyOptions;
 use phera_extension_api::{Context, LocalFuture, NativeResult, Object, Value};
 use std::rc::Rc;
 
-pub fn dispatch<'a>(
+pub fn dispatch_control<'a>(
     name: &'static str,
     context: &'a mut dyn Context,
     this: Option<Rc<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
-    if let Some(result) = local(name, context, this.as_ref(), &arguments) {
-        return Box::pin(std::future::ready(result));
-    }
     Box::pin(async move {
         let object = this.ok_or_else(|| exception("Redis object is missing"))?;
         let session = session(&object);
@@ -25,7 +24,7 @@ pub fn dispatch<'a>(
                     .batch
                     .borrow()
                     .as_ref()
-                    .is_some_and(|b| b.transaction);
+                    .is_some_and(|b| b.is_transaction());
                 if transaction {
                     // phpredis discards MULTI but keeps its local mode until exec/discard.
                     session.query(redis::cmd("DISCARD")).await?;
@@ -64,15 +63,15 @@ pub fn dispatch<'a>(
                 return Ok(Value::Int(session.database.get()));
             }
             "_serialize" | "_pack" => {
-                let options = session.options.borrow().clone();
+                let serializer = session.options.borrow().reply.serializer;
                 return Ok(Value::from(
-                    crate::options::serialize(context, &options, &a[0]).await?,
+                    crate::options::serialize(context, serializer, &a[0]).await?,
                 ));
             }
             "_unserialize" | "_unpack" => {
-                let options = session.options.borrow().clone();
+                let serializer = session.options.borrow().reply.serializer;
                 if let Some(value) = a[0].as_str_bytes() {
-                    return crate::options::deserialize(context, &options, value.to_vec()).await;
+                    return crate::options::deserialize(context, serializer, value.to_vec()).await;
                 }
             }
             "auth" | "select" => {
@@ -107,16 +106,20 @@ pub fn dispatch<'a>(
                     .batch
                     .borrow()
                     .as_ref()
-                    .is_some_and(|batch| !batch.transaction);
+                    .is_some_and(|batch| !batch.is_transaction());
                 if !pipelining {
                     let reply = session.query(redis::cmd("RESET")).await?;
                     session.batch.borrow_mut().take();
                     session.database.set(0);
                     return Ok(Value::Bool(!matches!(reply, redis::Value::ServerError(_))));
                 }
-            }
-            "multi" | "pipeline" | "exec" | "discard" => {
-                return crate::transaction::control(name, context, &object, &session, a).await;
+                let options = session.options.borrow().reply;
+                let plan = Plan {
+                    command: redis::cmd("RESET"),
+                    shape: crate::reply::Shape::Raw,
+                    fields: Vec::new(),
+                };
+                return finish_plan(context, object, session, plan, options, false).await;
             }
             "scan" | "hscan" | "sscan" | "zscan" => {
                 return crate::scan::scan(name, context, &session, a).await;
@@ -129,18 +132,52 @@ pub fn dispatch<'a>(
             }
             _ => (),
         }
-        if name == "sintercard" && a.get(1).is_some_and(|v| number(Some(v), 0.0) < 0.0) {
+        Err(exception(format!("Redis::{name} is not implemented yet")))
+    })
+}
+
+pub fn dispatch_command<'a>(
+    command: Command,
+    context: &'a mut dyn Context,
+    this: Option<Rc<Object>>,
+    arguments: Vec<Value>,
+) -> LocalFuture<'a, NativeResult> {
+    let Some(object) = this else {
+        return Box::pin(std::future::ready(Err(exception(
+            "Redis object is missing",
+        ))));
+    };
+    let session = session(&object);
+    let options = {
+        let options = session.options.borrow();
+        if let Some(plan) = command.build_ready(&arguments, &options) {
+            let reply_options = options.reply;
+            drop(options);
+            return finish_plan(context, object, session, plan, reply_options, false);
+        }
+        options.clone()
+    };
+    Box::pin(async move {
+        if command.name == "sintercard"
+            && arguments.get(1).is_some_and(|v| number(Some(v), 0.0) < 0.0)
+        {
             context.warning("Redis::sintercard(): LIMIT cannot be negative".into());
             return Ok(Value::Bool(false));
         }
-        let options = session.options.borrow().clone();
-        if name == "rawcommand"
-            && a.first().is_some_and(|v| {
-                matches!(
-                    crate::connection::string(v).to_uppercase().as_str(),
-                    "SUBSCRIBE" | "PSUBSCRIBE" | "SSUBSCRIBE" | "MONITOR"
-                )
-            })
+        if command.name == "rawcommand"
+            && arguments
+                .first()
+                .and_then(Value::as_str_bytes)
+                .is_some_and(|verb| {
+                    [
+                        b"SUBSCRIBE".as_slice(),
+                        b"PSUBSCRIBE",
+                        b"SSUBSCRIBE",
+                        b"MONITOR",
+                    ]
+                    .iter()
+                    .any(|special| verb.eq_ignore_ascii_case(special))
+                })
         {
             session
                 .connected()?
@@ -148,39 +185,88 @@ pub fn dispatch<'a>(
                 .await
                 .map_err(|e| exception(e.to_string()))?;
         }
-        let plan = crate::commands::build(name, context, a, &options).await?;
-        if session.batch.borrow().is_some() {
-            return Ok(
-                if crate::transaction::queue(&session, plan, options).await? {
+        let plan = Box::pin(command.build(context, &arguments, &options)).await?;
+        finish_plan(
+            context,
+            object,
+            session,
+            plan,
+            options.reply,
+            command.name == "lpos",
+        )
+        .await
+    })
+}
+
+fn finish_plan<'a>(
+    context: &'a mut dyn Context,
+    object: Rc<Object>,
+    session: Rc<Session>,
+    plan: Plan,
+    options: ReplyOptions,
+    preserve_last_error: bool,
+) -> LocalFuture<'a, NativeResult> {
+    let mut batch = session.batch.borrow_mut();
+    if let Some(active) = batch.as_mut()
+        && !active.is_transaction()
+    {
+        active.push_pipeline(plan, options, None);
+        return Box::pin(std::future::ready(Ok(Value::Object(object))));
+    }
+    let in_multi = batch.is_some();
+    drop(batch);
+    send_plan(
+        context,
+        object,
+        session,
+        plan,
+        options,
+        in_multi,
+        preserve_last_error,
+    )
+}
+
+// Keep the socket and reply futures off the stack when just queuing a command.
+#[inline(never)]
+fn send_plan<'a>(
+    context: &'a mut dyn Context,
+    object: Rc<Object>,
+    session: Rc<Session>,
+    plan: Plan,
+    options: ReplyOptions,
+    in_multi: bool,
+    preserve_last_error: bool,
+) -> LocalFuture<'a, NativeResult> {
+    if in_multi {
+        return Box::pin(async move {
+            Ok(
+                if crate::transaction::queue_multi(&session, plan, options, None).await? {
                     Value::Object(object)
                 } else {
                     Value::Bool(false)
                 },
-            );
-        }
-        let previous_error = session.error.borrow().clone();
+            )
+        });
+    }
+    Box::pin(async move {
+        let previous_error = preserve_last_error.then(|| session.error.borrow().clone());
         let reply = session.query(plan.command).await?;
-        if name == "lpos" {
+        if let Some(previous_error) = previous_error {
             *session.error.borrow_mut() = previous_error;
         }
-        crate::reply::convert(context, &options, &plan.shape, reply).await
+        crate::reply::convert(context, &options, plan.shape, &plan.fields, reply).await
     })
 }
 
-/// The methods that only read or change the object's own state. They answer
-/// at once, without allocating the much larger future of a command; `None`
-/// for every other method.
-fn local(
-    name: &str,
+pub fn dispatch_local(
+    name: &'static str,
     context: &mut dyn Context,
     this: Option<&Rc<Object>>,
     a: &[Value],
-) -> Option<NativeResult> {
-    let Some(object) = this else {
-        return Some(Err(exception("Redis object is missing")));
-    };
+) -> NativeResult {
+    let object = this.ok_or_else(|| exception("Redis object is missing"))?;
     let session = session(object);
-    let result = match name {
+    match name {
         "__construct" => crate::constructor::construct(context, &session, a),
         "close" => {
             let connected = session.lease.borrow().is_some();
@@ -202,22 +288,20 @@ fn local(
         }
         "setoption" => crate::options::set(context, &session, number(a.first(), 0.0) as i64, &a[1]),
         "getoption" => crate::options::get(&session, number(a.first(), 0.0) as i64),
-        "getmode" => Ok(Value::Int(
-            session
-                .batch
-                .borrow()
-                .as_ref()
-                .map_or(0, |batch| if batch.transaction { 1 } else { 2 }),
-        )),
+        "getmode" => {
+            Ok(Value::Int(session.batch.borrow().as_ref().map_or(
+                0,
+                |batch| if batch.is_transaction() { 1 } else { 2 },
+            )))
+        }
         "_prefix" => {
-            let mut bytes = session.options.borrow().prefix.clone();
+            let mut bytes = session.options.borrow().prefix.to_vec();
             if let Some(value) = a[0].as_str_bytes() {
                 bytes.extend_from_slice(value);
             }
             Ok(Value::from(bytes))
         }
         "_compress" | "_uncompress" => Ok(a[0].clone()),
-        _ => return None,
-    };
-    Some(result)
+        _ => unreachable!("registered Redis local method"),
+    }
 }

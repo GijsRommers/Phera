@@ -54,7 +54,7 @@ pub async fn subscribe(
                     Value::String(s) => s.as_bytes().to_vec(),
                     _ => string(v).into_bytes(),
                 })
-                .map(|channel| [prefix.as_slice(), channel.as_slice()].concat())
+                .map(|channel| [prefix.as_ref(), channel.as_slice()].concat())
                 .collect()
         })
         .unwrap_or_default();
@@ -135,7 +135,7 @@ pub async fn unsubscribe(name: &str, s: &Session, a: &[Value]) -> NativeResult {
                 values
                     .iter()
                     .map(|(_, v)| {
-                        let mut channel = s.options.borrow().prefix.clone();
+                        let mut channel = s.options.borrow().prefix.to_vec();
                         if let Some(s) = v.as_str_bytes() {
                             channel.extend_from_slice(s);
                         } else {

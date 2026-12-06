@@ -3,7 +3,6 @@
 use phera_extension_api::{MethodEntry, Param, ParamType};
 
 use crate::arguments;
-use crate::dispatch::dispatch;
 
 /// `$redis->geoadd(string $key, float $lng, float $lat, string $member, mixed ...$other_triples_and_options)`
 pub const GEOADD: MethodEntry = MethodEntry::public_async(
@@ -17,7 +16,7 @@ pub const GEOADD: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("geoadd", c, o, a),
+    command!(Geo, "geoadd", "GEOADD"),
 )
 .with_preparation(|c, _, a| {
     arguments::not_empty("Redis::geoadd", a)?;
@@ -41,7 +40,7 @@ pub const GEODIST: MethodEntry = MethodEntry::public_async(
         Param::new("dst", ParamType::String),
         Param::new("unit", ParamType::String).nullable().optional(),
     ],
-    |c, o, a| dispatch("geodist", c, o, a),
+    command!(Geo, "geodist", "GEODIST"),
 );
 
 /// `$redis->geohash(string $key, string $member, string ...$other_members)`
@@ -54,7 +53,7 @@ pub const GEOHASH: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("geohash", c, o, a),
+    command!(Geo, "geohash", "GEOHASH"),
 );
 
 /// `$redis->geopos(string $key, string $member, string ...$other_members)`
@@ -67,7 +66,7 @@ pub const GEOPOS: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("geopos", c, o, a),
+    command!(Geo, "geopos", "GEOPOS"),
 );
 
 /// `$redis->georadius(string $key, float $lng, float $lat, float $radius, string $unit, array $options = [])`
@@ -81,7 +80,7 @@ pub const GEORADIUS: MethodEntry = MethodEntry::public_async(
         Param::new("unit", ParamType::String),
         Param::new("options", ParamType::Array).optional(),
     ],
-    |c, o, a| dispatch("georadius", c, o, a),
+    command!(Geo, "georadius", "GEORADIUS"),
 );
 
 /// `$redis->georadius_ro(string $key, float $lng, float $lat, float $radius, string $unit, array $options = [])`
@@ -95,7 +94,7 @@ pub const GEORADIUS_RO: MethodEntry = MethodEntry::public_async(
         Param::new("unit", ParamType::String),
         Param::new("options", ParamType::Array).optional(),
     ],
-    |c, o, a| dispatch("georadius_ro", c, o, a),
+    command!(Geo, "georadius_ro", "GEORADIUS_RO"),
 );
 
 /// `$redis->georadiusbymember(string $key, string $member, float $radius, string $unit, array $options = [])`
@@ -108,7 +107,7 @@ pub const GEORADIUSBYMEMBER: MethodEntry = MethodEntry::public_async(
         Param::new("unit", ParamType::String),
         Param::new("options", ParamType::Array).optional(),
     ],
-    |c, o, a| dispatch("georadiusbymember", c, o, a),
+    command!(Geo, "georadiusbymember", "GEORADIUSBYMEMBER"),
 );
 
 /// `$redis->georadiusbymember_ro(string $key, string $member, float $radius, string $unit, array $options = [])`
@@ -121,7 +120,7 @@ pub const GEORADIUSBYMEMBER_RO: MethodEntry = MethodEntry::public_async(
         Param::new("unit", ParamType::String),
         Param::new("options", ParamType::Array).optional(),
     ],
-    |c, o, a| dispatch("georadiusbymember_ro", c, o, a),
+    command!(Geo, "georadiusbymember_ro", "GEORADIUSBYMEMBER_RO"),
 );
 
 /// `$redis->geosearch(string $key, array|string $position, array|int|float $shape, string $unit, array $options = [])`
@@ -134,7 +133,7 @@ pub const GEOSEARCH: MethodEntry = MethodEntry::public_async(
         Param::new("unit", ParamType::String),
         Param::new("options", ParamType::Array).optional(),
     ],
-    |c, o, a| dispatch("geosearch", c, o, a),
+    command!(Geo, "geosearch", "GEOSEARCH"),
 );
 
 /// `$redis->geosearchstore(string $dst, string $src, array|string $position, array|int|float $shape, string $unit, array $options = [])`
@@ -148,5 +147,5 @@ pub const GEOSEARCHSTORE: MethodEntry = MethodEntry::public_async(
         Param::new("unit", ParamType::String),
         Param::new("options", ParamType::Array).optional(),
     ],
-    |c, o, a| dispatch("geosearchstore", c, o, a),
+    command!(Geo, "geosearchstore", "GEOSEARCHSTORE"),
 );

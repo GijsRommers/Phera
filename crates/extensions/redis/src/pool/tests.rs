@@ -94,6 +94,44 @@ async fn limit_and_killed_connection_replacement() {
     assert_ne!(id(&lease(&pool).await).await, retired);
 }
 
+#[tokio::test]
+async fn cancelled_blocking_command_retires_the_socket() {
+    let pool = isolated(1);
+    let first = lease(&pool).await;
+    let original = id(&first).await;
+    let observer = acquire(endpoint()).await.unwrap();
+    let mut command = redis::cmd("BLPOP");
+    command
+        .arg(format!("phera:pool:cancel:{}", std::process::id()))
+        .arg(0);
+    {
+        let blocking = first.query(command, 0.0);
+        tokio::pin!(blocking);
+        let wait_until_sent = timeout(Duration::from_secs(2), async {
+            loop {
+                let mut list = redis::cmd("CLIENT");
+                list.arg("LIST").arg("ID").arg(original);
+                let Value::BulkString(info) = observer.query(list, 2.0).await.unwrap() else {
+                    panic!("expected CLIENT LIST output");
+                };
+                if String::from_utf8_lossy(&info).contains("cmd=blpop") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        tokio::select! {
+            result = &mut blocking => panic!("blocking command returned {result:?}"),
+            result = wait_until_sent => result.expect("Redis received the blocking command"),
+        }
+    }
+    drop(first);
+    let next = timeout(Duration::from_secs(2), lease(&pool))
+        .await
+        .expect("cancellation releases the pool slot");
+    assert_ne!(id(&next).await, original);
+}
+
 #[test]
 fn connection_survives_its_opening_worker() {
     let connection = std::thread::spawn(|| {

@@ -170,6 +170,15 @@ impl Bytes {
 }
 
 impl PhpString {
+    /// Stores short data inline and takes ownership of a longer buffer.
+    pub fn from_compact_vec(bytes: Vec<u8>) -> Self {
+        if bytes.len() <= INLINE_CAPACITY {
+            Self::from(bytes.as_slice())
+        } else {
+            Self::from(bytes)
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

@@ -1,17 +1,77 @@
-//! MULTI and WATCH retain the object's exclusive lease; pipeline stores owned command plans.
+//! MULTI sends commands immediately; pipelines defer sending until EXEC.
 use crate::commands::Plan;
-use crate::connection::{Session, exception, number};
-use crate::options::Options;
-use phera_extension_api::{Context, NativeResult, Object, PhpArray, Value};
+use crate::connection::{Session, exception, number, session};
+use crate::options::ReplyOptions;
+use crate::reply::Shape;
+use phera_extension_api::{
+    Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value,
+};
 use std::rc::Rc;
 
-pub struct Batch {
-    pub transaction: bool,
-    pub commands: Vec<(Plan, Options)>,
-    pub databases: Vec<(usize, i64)>,
+struct ReplyMeta {
+    shape: Shape,
+    options: ReplyOptions,
 }
 
-pub async fn control(
+enum Mode {
+    Multi,
+    Pipeline(redis::Pipeline),
+}
+
+pub struct Batch {
+    mode: Mode,
+    replies: Vec<ReplyMeta>,
+    fields: Vec<(usize, Vec<Vec<u8>>)>,
+    databases: Vec<(usize, i64)>,
+}
+
+impl Batch {
+    pub fn is_transaction(&self) -> bool {
+        matches!(self.mode, Mode::Multi)
+    }
+
+    fn record(
+        &mut self,
+        shape: Shape,
+        fields: Vec<Vec<u8>>,
+        options: ReplyOptions,
+        db: Option<i64>,
+    ) {
+        let index = self.replies.len();
+        self.replies.push(ReplyMeta { shape, options });
+        if !fields.is_empty() {
+            self.fields.push((index, fields));
+        }
+        if let Some(db) = db {
+            self.databases.push((index, db));
+        }
+    }
+
+    /// The caller has already checked the mode before handing over the plan.
+    pub fn push_pipeline(&mut self, plan: Plan, options: ReplyOptions, db: Option<i64>) {
+        let Mode::Pipeline(pipeline) = &mut self.mode else {
+            unreachable!("only a pipeline stores unsent commands");
+        };
+        // redis-rs packs this pipeline into one frame when the driver takes it.
+        pipeline.add_command(plan.command);
+        self.record(plan.shape, plan.fields, options, db);
+    }
+}
+
+pub fn dispatch<'a>(
+    name: &'static str,
+    context: &'a mut dyn Context,
+    this: Option<Rc<Object>>,
+    arguments: Vec<Value>,
+) -> LocalFuture<'a, NativeResult> {
+    Box::pin(async move {
+        let object = this.ok_or_else(|| exception("Redis object is missing"))?;
+        let session = session(&object);
+        control(name, context, &object, &session, &arguments).await
+    })
+}
+
+async fn control(
     name: &str,
     c: &mut dyn Context,
     object: &Rc<Object>,
@@ -36,8 +96,13 @@ pub async fn control(
                 s.query(redis::cmd("MULTI")).await?;
             }
             *s.batch.borrow_mut() = Some(Batch {
-                transaction: mode == 1,
-                commands: Vec::new(),
+                mode: if mode == 1 {
+                    Mode::Multi
+                } else {
+                    Mode::Pipeline(redis::pipe())
+                },
+                replies: Vec::new(),
+                fields: Vec::new(),
                 databases: Vec::new(),
             });
             Ok(Value::Object(object.clone()))
@@ -45,7 +110,7 @@ pub async fn control(
         "discard" => {
             let batch = s.batch.borrow_mut().take();
             if let Some(batch) = batch {
-                if batch.transaction {
+                if batch.is_transaction() {
                     s.query(redis::cmd("DISCARD")).await?;
                 }
                 Ok(Value::Bool(true))
@@ -58,35 +123,30 @@ pub async fn control(
             let Some(batch) = batch else {
                 return Ok(Value::Bool(false));
             };
-            let mut result = PhpArray::new();
-            let replies = if batch.transaction {
-                let timeout = s.options.borrow().read_timeout;
-                let reply = s
-                    .connected()?
-                    .query(redis::cmd("EXEC"), timeout)
-                    .await
-                    .map_err(|e| exception(e.to_string()))?;
-                // phpredis keeps the original queue error when EXEC aborts.
-                if matches!(reply, redis::Value::Nil | redis::Value::ServerError(_)) {
-                    return Ok(Value::Bool(false));
+            let timeout = s.options.borrow().read_timeout;
+            let replies = match batch.mode {
+                Mode::Multi => {
+                    let reply = s
+                        .connected()?
+                        .query(redis::cmd("EXEC"), timeout)
+                        .await
+                        .map_err(|e| exception(e.to_string()))?;
+                    // phpredis keeps the original queue error when EXEC aborts.
+                    if matches!(reply, redis::Value::Nil | redis::Value::ServerError(_)) {
+                        return Ok(Value::Bool(false));
+                    }
+                    crate::reply::items(reply)
                 }
-                crate::reply::items(reply)
-            } else {
-                let commands = batch
-                    .commands
-                    .iter()
-                    .map(|(p, _)| p.command.clone())
-                    .collect();
-                let timeout = s.options.borrow().read_timeout;
-                s.connected()?
-                    .pipeline(commands, timeout)
+                Mode::Pipeline(pipeline) => s
+                    .connected()?
+                    .pipeline(&pipeline, timeout)
                     .await
-                    .map_err(|e| exception(e.to_string()))?
+                    .map_err(|e| exception(e.to_string()))?,
             };
+            let mut result = PhpArray::with_capacity(batch.replies.len().min(replies.len()));
             let mut effects = batch.databases.into_iter().peekable();
-            for (index, ((plan, options), reply)) in
-                batch.commands.into_iter().zip(replies).enumerate()
-            {
+            let mut fields = batch.fields.into_iter().peekable();
+            for (index, (meta, reply)) in batch.replies.into_iter().zip(replies).enumerate() {
                 if let redis::Value::ServerError(error) = &reply {
                     *s.error.borrow_mut() = Some(format!(
                         "{} {}",
@@ -99,7 +159,13 @@ pub async fn control(
                         s.database.set(db);
                     }
                 }
-                result.push(crate::reply::convert(c, &options, &plan.shape, reply).await?)?;
+                let fields = fields.next_if(|(queued, _)| *queued == index);
+                let fields = fields
+                    .as_ref()
+                    .map_or(&[][..], |(_, fields)| fields.as_slice());
+                result.push(
+                    crate::reply::convert(c, &meta.options, meta.shape, fields, reply).await?,
+                )?;
             }
             Ok(Value::from(result))
         }
@@ -109,32 +175,28 @@ pub async fn control(
     }
 }
 
-pub async fn queue(
+pub async fn queue_multi(
     s: &Session,
     plan: Plan,
-    options: Options,
-) -> Result<bool, phera_extension_api::NativeError> {
-    let transaction = s.batch.borrow().as_ref().is_some_and(|b| b.transaction);
-    if transaction
-        && matches!(
-            s.query(plan.command.clone()).await?,
-            redis::Value::ServerError(_)
-        )
-    {
+    options: ReplyOptions,
+    db: Option<i64>,
+) -> Result<bool, NativeError> {
+    let Plan {
+        command,
+        shape,
+        fields,
+    } = plan;
+    if matches!(s.query(command).await?, redis::Value::ServerError(_)) {
         return Ok(false);
     }
     if let Some(batch) = s.batch.borrow_mut().as_mut() {
-        batch.commands.push((plan, options));
+        batch.record(shape, fields, options, db);
     }
     Ok(true)
 }
 
-pub async fn queue_state(
-    name: &str,
-    s: &Session,
-    value: &Value,
-) -> Result<bool, phera_extension_api::NativeError> {
-    let mut command = redis::cmd(&name.to_uppercase());
+pub async fn queue_state(name: &str, s: &Session, value: &Value) -> Result<bool, NativeError> {
+    let mut command = redis::cmd(if name == "select" { "SELECT" } else { "AUTH" });
     let effect = if name == "select" {
         let db = number(Some(value), 0.0) as i64;
         command.arg(db);
@@ -152,21 +214,17 @@ pub async fn queue_state(
         }
         None
     };
-    let options = s.options.borrow().clone();
-    let queued = queue(
-        s,
-        Plan {
-            command,
-            shape: crate::reply::Shape::Raw,
-        },
-        options,
-    )
-    .await?;
-    if queued
-        && let Some(db) = effect
-        && let Some(batch) = s.batch.borrow_mut().as_mut()
+    let options = s.options.borrow().reply;
+    let plan = Plan {
+        command,
+        shape: Shape::Raw,
+        fields: Vec::new(),
+    };
+    if let Some(batch) = s.batch.borrow_mut().as_mut()
+        && !batch.is_transaction()
     {
-        batch.databases.push((batch.commands.len() - 1, db));
+        batch.push_pipeline(plan, options, effect);
+        return Ok(true);
     }
-    Ok(queued)
+    queue_multi(s, plan, options, effect).await
 }

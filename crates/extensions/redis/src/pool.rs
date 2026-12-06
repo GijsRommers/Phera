@@ -23,8 +23,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use phera_io_pool::{AcquireError, IoRuntime, Options, Pool};
-use redis::aio::ConnectionLike;
-use redis::{Cmd, RedisError, RedisResult, Value};
+use redis::{Cmd, Pipeline, RedisError, RedisResult, Value};
 use tokio::runtime::Handle;
 use tokio::time::timeout;
 
@@ -63,37 +62,43 @@ impl Lease {
     /// seconds.
     pub async fn query(&self, command: Cmd, read_timeout: f64) -> RedisResult<Value> {
         self.0
-            .run(move |socket| {
-                Box::pin(async move {
-                    let reply =
-                        within(read_timeout, socket.connection.req_packed_command(&command)).await;
-                    socket.retire_on_io_error(reply)
-                })
+            .run_cancellable(async |socket, runtime| {
+                socket
+                    .request(async |connection| {
+                        within(
+                            read_timeout,
+                            runtime,
+                            connection.send_packed_command(&command),
+                        )
+                        .await
+                    })
+                    .await
             })
             .await
             .map_err(error)?
     }
 
     /// Sends the commands of a pipeline together and waits for all replies.
-    pub async fn pipeline(&self, commands: Vec<Cmd>, read_timeout: f64) -> RedisResult<Vec<Value>> {
-        if commands.is_empty() {
+    pub async fn pipeline(
+        &self,
+        pipeline: &Pipeline,
+        read_timeout: f64,
+    ) -> RedisResult<Vec<Value>> {
+        if pipeline.is_empty() {
             return Ok(Vec::new());
         }
         self.0
-            .run(move |socket| {
-                Box::pin(async move {
-                    let mut pipeline = redis::pipe();
-                    for command in commands {
-                        pipeline.add_command(command);
-                    }
-                    let count = pipeline.len();
-                    let replies = within(
-                        read_timeout,
-                        socket.connection.req_packed_commands(&pipeline, 0, count),
-                    )
-                    .await;
-                    socket.retire_on_io_error(replies)
-                })
+            .run_cancellable(async |socket, runtime| {
+                socket
+                    .request(async |connection| {
+                        within(
+                            read_timeout,
+                            runtime,
+                            connection.send_packed_commands(pipeline, 0, pipeline.len()),
+                        )
+                        .await
+                    })
+                    .await
             })
             .await
             .map_err(error)?
@@ -104,18 +109,25 @@ impl Lease {
     /// request socket.
     pub async fn retire(&self) -> RedisResult<()> {
         self.0
-            .run(|socket| Box::pin(async move { socket.reusable = false }))
+            .run_cancellable(async |socket, _| socket.reusable = false)
             .await
             .map_err(error)
     }
 }
 
 /// phpredis's read timeout: at most `seconds` for a reply; 0 waits for ever.
-async fn within<T>(seconds: f64, reply: impl Future<Output = RedisResult<T>>) -> RedisResult<T> {
+async fn within<T>(
+    seconds: f64,
+    runtime: &Handle,
+    reply: impl Future<Output = RedisResult<T>>,
+) -> RedisResult<T> {
     if seconds > 0.0 {
-        timeout(Duration::from_secs_f64(seconds), reply)
-            .await
-            .map_err(error)?
+        let duration = Duration::try_from_secs_f64(seconds).map_err(error)?;
+        let reply = {
+            let _entered = runtime.enter();
+            timeout(duration, reply)
+        };
+        reply.await.map_err(error)?
     } else {
         reply.await
     }

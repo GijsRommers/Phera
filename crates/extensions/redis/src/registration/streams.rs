@@ -3,7 +3,6 @@
 use phera_extension_api::{MethodEntry, Param, ParamType};
 
 use crate::arguments;
-use crate::dispatch::dispatch;
 
 /// `$redis->xack(string $key, string $group, array $ids)`
 pub const XACK: MethodEntry = MethodEntry::public_async(
@@ -13,7 +12,7 @@ pub const XACK: MethodEntry = MethodEntry::public_async(
         Param::new("group", ParamType::String),
         Param::new("ids", ParamType::Array),
     ],
-    |c, o, a| dispatch("xack", c, o, a),
+    command!(Streams, "xack", "XACK"),
 );
 
 /// `$redis->xadd(string $key, string $id, array $values, int $maxlen = 0, bool $approx = false, bool $nomkstream = false)`
@@ -27,7 +26,7 @@ pub const XADD: MethodEntry = MethodEntry::public_async(
         Param::new("approx", ParamType::Bool).optional(),
         Param::new("nomkstream", ParamType::Bool).optional(),
     ],
-    |c, o, a| dispatch("xadd", c, o, a),
+    command!(Streams, "xadd", "XADD"),
 );
 
 /// `$redis->xautoclaim(string $key, string $group, string $consumer, int $min_idle, string $start, int $count = -1, bool $justid = false)`
@@ -42,7 +41,7 @@ pub const XAUTOCLAIM: MethodEntry = MethodEntry::public_async(
         Param::new("count", ParamType::Int).optional(),
         Param::new("justid", ParamType::Bool).optional(),
     ],
-    |c, o, a| dispatch("xautoclaim", c, o, a),
+    command!(Streams, "xautoclaim", "XAUTOCLAIM"),
 );
 
 /// `$redis->xclaim(string $key, string $group, string $consumer, int $min_idle, array $ids, array $options)`
@@ -56,7 +55,7 @@ pub const XCLAIM: MethodEntry = MethodEntry::public_async(
         Param::new("ids", ParamType::Array),
         Param::new("options", ParamType::Array),
     ],
-    |c, o, a| dispatch("xclaim", c, o, a),
+    command!(Streams, "xclaim", "XCLAIM"),
 )
 .with_preparation(|c, _, a| arguments::parse_as("Redis::xclaim", XCLAIM_PARSED, c, a));
 /// How phpredis parses `xclaim()`, which differs from its declaration.
@@ -76,7 +75,7 @@ pub const XDEL: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("ids", ParamType::Array),
     ],
-    |c, o, a| dispatch("xdel", c, o, a),
+    command!(Streams, "xdel", "XDEL"),
 );
 
 /// `$redis->xgroup(string $operation, ?string $key = null, ?string $group = null, ?string $id_or_consumer = null, bool $mkstream = false, int $entries_read = -2)`
@@ -92,7 +91,7 @@ pub const XGROUP: MethodEntry = MethodEntry::public_async(
         Param::new("mkstream", ParamType::Bool).optional(),
         Param::new("entries_read", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("xgroup", c, o, a),
+    command!(Streams, "xgroup", "XGROUP"),
 );
 
 /// `$redis->xinfo(string $operation, ?string $arg1 = null, ?string $arg2 = null, int $count = -1)`
@@ -104,14 +103,14 @@ pub const XINFO: MethodEntry = MethodEntry::public_async(
         Param::new("arg2", ParamType::String).nullable().optional(),
         Param::new("count", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("xinfo", c, o, a),
+    command!(Streams, "xinfo", "XINFO"),
 );
 
 /// `$redis->xlen(string $key)`
 pub const XLEN: MethodEntry = MethodEntry::public_async(
     "xlen",
     &[Param::new("key", ParamType::String)],
-    |c, o, a| dispatch("xlen", c, o, a),
+    command!(Streams, "xlen", "XLEN"),
 );
 
 /// `$redis->xpending(string $key, string $group, ?string $start = null, ?string $end = null, int $count = -1, ?string $consumer = null)`
@@ -127,7 +126,7 @@ pub const XPENDING: MethodEntry = MethodEntry::public_async(
             .nullable()
             .optional(),
     ],
-    |c, o, a| dispatch("xpending", c, o, a),
+    command!(Streams, "xpending", "XPENDING"),
 );
 
 /// `$redis->xrange(string $key, string $start, string $end, int $count = -1)`
@@ -139,7 +138,7 @@ pub const XRANGE: MethodEntry = MethodEntry::public_async(
         Param::new("end", ParamType::String),
         Param::new("count", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("xrange", c, o, a),
+    command!(Streams, "xrange", "XRANGE"),
 );
 
 /// `$redis->xread(array $streams, int $count = -1, int $block = -1)`
@@ -150,7 +149,7 @@ pub const XREAD: MethodEntry = MethodEntry::public_async(
         Param::new("count", ParamType::Int).optional(),
         Param::new("block", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("xread", c, o, a),
+    command!(Streams, "xread", "XREAD"),
 );
 
 /// `$redis->xreadgroup(string $group, string $consumer, array $streams, int $count = 1, int $block = 1)`
@@ -163,7 +162,7 @@ pub const XREADGROUP: MethodEntry = MethodEntry::public_async(
         Param::new("count", ParamType::Int).optional(),
         Param::new("block", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("xreadgroup", c, o, a),
+    command!(Streams, "xreadgroup", "XREADGROUP"),
 );
 
 /// `$redis->xrevrange(string $key, string $end, string $start, int $count = -1)`
@@ -175,7 +174,7 @@ pub const XREVRANGE: MethodEntry = MethodEntry::public_async(
         Param::new("start", ParamType::String),
         Param::new("count", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("xrevrange", c, o, a),
+    command!(Streams, "xrevrange", "XREVRANGE"),
 );
 
 /// `$redis->xtrim(string $key, string $threshold, bool $approx = false, bool $minid = false, int $limit = -1)`
@@ -188,5 +187,5 @@ pub const XTRIM: MethodEntry = MethodEntry::public_async(
         Param::new("minid", ParamType::Bool).optional(),
         Param::new("limit", ParamType::Int).optional(),
     ],
-    |c, o, a| dispatch("xtrim", c, o, a),
+    command!(Streams, "xtrim", "XTRIM"),
 );

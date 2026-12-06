@@ -3,7 +3,6 @@
 use phera_extension_api::{MethodEntry, Param, ParamType};
 
 use crate::arguments;
-use crate::dispatch::dispatch;
 
 /// `$redis->hDel(string $key, string $field, string ...$other_fields)`
 pub const H_DEL: MethodEntry = MethodEntry::public_async(
@@ -15,7 +14,7 @@ pub const H_DEL: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("hdel", c, o, a),
+    command!(Collections, "hdel", "HDEL"),
 );
 
 /// `$redis->hExists(string $key, string $field)`
@@ -25,7 +24,7 @@ pub const H_EXISTS: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("field", ParamType::String),
     ],
-    |c, o, a| dispatch("hexists", c, o, a),
+    command!(Collections, "hexists", "HEXISTS"),
 );
 
 /// `$redis->hGet(string $key, string $member)`
@@ -35,14 +34,14 @@ pub const H_GET: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("member", ParamType::String),
     ],
-    |c, o, a| dispatch("hget", c, o, a),
+    command!(Collections, "hget", "HGET"),
 );
 
 /// `$redis->hGetAll(string $key)`
 pub const H_GET_ALL: MethodEntry = MethodEntry::public_async(
     "hGetAll",
     &[Param::new("key", ParamType::String)],
-    |c, o, a| dispatch("hgetall", c, o, a),
+    command!(Hgetall, "hgetall", "HGETALL"),
 );
 
 /// `$redis->hGetWithMeta(string $key, string $member)`
@@ -52,7 +51,7 @@ pub const H_GET_WITH_META: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("member", ParamType::String),
     ],
-    |c, o, a| dispatch("hgetwithmeta", c, o, a),
+    command!(Collections, "hgetwithmeta", "HGET"),
 );
 
 /// `$redis->hIncrBy(string $key, string $field, int $value)`
@@ -63,7 +62,7 @@ pub const H_INCR_BY: MethodEntry = MethodEntry::public_async(
         Param::new("field", ParamType::String),
         Param::new("value", ParamType::Int),
     ],
-    |c, o, a| dispatch("hincrby", c, o, a),
+    command!(Collections, "hincrby", "HINCRBY"),
 );
 
 /// `$redis->hIncrByFloat(string $key, string $field, float $value)`
@@ -74,21 +73,21 @@ pub const H_INCR_BY_FLOAT: MethodEntry = MethodEntry::public_async(
         Param::new("field", ParamType::String),
         Param::new("value", ParamType::Float),
     ],
-    |c, o, a| dispatch("hincrbyfloat", c, o, a),
+    command!(Collections, "hincrbyfloat", "HINCRBYFLOAT"),
 );
 
 /// `$redis->hKeys(string $key)`
 pub const H_KEYS: MethodEntry = MethodEntry::public_async(
     "hKeys",
     &[Param::new("key", ParamType::String)],
-    |c, o, a| dispatch("hkeys", c, o, a),
+    command!(Collections, "hkeys", "HKEYS"),
 );
 
 /// `$redis->hLen(string $key)`
 pub const H_LEN: MethodEntry = MethodEntry::public_async(
     "hLen",
     &[Param::new("key", ParamType::String)],
-    |c, o, a| dispatch("hlen", c, o, a),
+    command!(Collections, "hlen", "HLEN"),
 );
 
 /// `$redis->hMget(string $key, array $fields)`
@@ -98,7 +97,7 @@ pub const H_MGET: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("fields", ParamType::Array),
     ],
-    |c, o, a| dispatch("hmget", c, o, a),
+    command!(Collections, "hmget", "HMGET"),
 );
 
 /// `$redis->hgetex(string $key, array $fields, array|string|null $expiry = null)`
@@ -111,7 +110,7 @@ pub const HGETEX: MethodEntry = MethodEntry::public_async(
             .nullable()
             .optional(),
     ],
-    |c, o, a| dispatch("hgetex", c, o, a),
+    command!(Collections, "hgetex", "HGETEX"),
 );
 
 /// `$redis->hsetex(string $key, array $fields, ?array $expiry = null)`
@@ -122,7 +121,7 @@ pub const HSETEX: MethodEntry = MethodEntry::public_async(
         Param::new("fields", ParamType::Array),
         Param::new("expiry", ParamType::Array).nullable().optional(),
     ],
-    |c, o, a| dispatch("hsetex", c, o, a),
+    command!(Collections, "hsetex", "HSETEX"),
 );
 
 /// `$redis->hgetdel(string $key, array $fields)`
@@ -132,7 +131,7 @@ pub const HGETDEL: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("fields", ParamType::Array),
     ],
-    |c, o, a| dispatch("hgetdel", c, o, a),
+    command!(Collections, "hgetdel", "HGETDEL"),
 );
 
 /// `$redis->hMset(string $key, array $fieldvals)`
@@ -142,7 +141,7 @@ pub const H_MSET: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("fieldvals", ParamType::Array),
     ],
-    |c, o, a| dispatch("hmset", c, o, a),
+    command!(Collections, "hmset", "HMSET"),
 );
 
 /// `$redis->hRandField(string $key, ?array $options = null)`
@@ -154,7 +153,7 @@ pub const H_RAND_FIELD: MethodEntry = MethodEntry::public_async(
             .nullable()
             .optional(),
     ],
-    |c, o, a| dispatch("hrandfield", c, o, a),
+    command!(Collections, "hrandfield", "HRANDFIELD"),
 );
 
 /// `$redis->hSet(string $key, mixed ...$fields_and_vals)`
@@ -166,7 +165,7 @@ pub const H_SET: MethodEntry = MethodEntry::public_async(
             .optional()
             .variadic(),
     ],
-    |c, o, a| dispatch("hset", c, o, a),
+    command!(Collections, "hset", "HSET"),
 )
 .with_preparation(|_, _, a| arguments::at_least("Redis::hSet", 2, a));
 
@@ -178,7 +177,7 @@ pub const H_SET_NX: MethodEntry = MethodEntry::public_async(
         Param::new("field", ParamType::String),
         Param::new("value", ParamType::Mixed),
     ],
-    |c, o, a| dispatch("hsetnx", c, o, a),
+    command!(Collections, "hsetnx", "HSETNX"),
 );
 
 /// `$redis->hStrLen(string $key, string $field)`
@@ -188,14 +187,14 @@ pub const H_STR_LEN: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("field", ParamType::String),
     ],
-    |c, o, a| dispatch("hstrlen", c, o, a),
+    command!(Collections, "hstrlen", "HSTRLEN"),
 );
 
 /// `$redis->hVals(string $key)`
 pub const H_VALS: MethodEntry = MethodEntry::public_async(
     "hVals",
     &[Param::new("key", ParamType::String)],
-    |c, o, a| dispatch("hvals", c, o, a),
+    command!(Collections, "hvals", "HVALS"),
 );
 
 /// `$redis->hexpire(string $key, int $ttl, array $fields, ?string $mode = null)`
@@ -207,7 +206,7 @@ pub const HEXPIRE: MethodEntry = MethodEntry::public_async(
         Param::new("fields", ParamType::Array),
         Param::new("mode", ParamType::String).nullable().optional(),
     ],
-    |c, o, a| dispatch("hexpire", c, o, a),
+    command!(Collections, "hexpire", "HEXPIRE"),
 );
 
 /// `$redis->hpexpire(string $key, int $ttl, array $fields, ?string $mode = null)`
@@ -219,7 +218,7 @@ pub const HPEXPIRE: MethodEntry = MethodEntry::public_async(
         Param::new("fields", ParamType::Array),
         Param::new("mode", ParamType::String).nullable().optional(),
     ],
-    |c, o, a| dispatch("hpexpire", c, o, a),
+    command!(Collections, "hpexpire", "HPEXPIRE"),
 );
 
 /// `$redis->hexpireat(string $key, int $time, array $fields, ?string $mode = null)`
@@ -231,7 +230,7 @@ pub const HEXPIREAT: MethodEntry = MethodEntry::public_async(
         Param::new("fields", ParamType::Array),
         Param::new("mode", ParamType::String).nullable().optional(),
     ],
-    |c, o, a| dispatch("hexpireat", c, o, a),
+    command!(Collections, "hexpireat", "HEXPIREAT"),
 );
 
 /// `$redis->hpexpireat(string $key, int $mstime, array $fields, ?string $mode = null)`
@@ -243,7 +242,7 @@ pub const HPEXPIREAT: MethodEntry = MethodEntry::public_async(
         Param::new("fields", ParamType::Array),
         Param::new("mode", ParamType::String).nullable().optional(),
     ],
-    |c, o, a| dispatch("hpexpireat", c, o, a),
+    command!(Collections, "hpexpireat", "HPEXPIREAT"),
 );
 
 /// `$redis->httl(string $key, array $fields)`
@@ -253,7 +252,7 @@ pub const HTTL: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("fields", ParamType::Array),
     ],
-    |c, o, a| dispatch("httl", c, o, a),
+    command!(Collections, "httl", "HTTL"),
 );
 
 /// `$redis->hpttl(string $key, array $fields)`
@@ -263,7 +262,7 @@ pub const HPTTL: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("fields", ParamType::Array),
     ],
-    |c, o, a| dispatch("hpttl", c, o, a),
+    command!(Collections, "hpttl", "HPTTL"),
 );
 
 /// `$redis->hexpiretime(string $key, array $fields)`
@@ -273,7 +272,7 @@ pub const HEXPIRETIME: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("fields", ParamType::Array),
     ],
-    |c, o, a| dispatch("hexpiretime", c, o, a),
+    command!(Collections, "hexpiretime", "HEXPIRETIME"),
 );
 
 /// `$redis->hpexpiretime(string $key, array $fields)`
@@ -283,7 +282,7 @@ pub const HPEXPIRETIME: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("fields", ParamType::Array),
     ],
-    |c, o, a| dispatch("hpexpiretime", c, o, a),
+    command!(Collections, "hpexpiretime", "HPEXPIRETIME"),
 );
 
 /// `$redis->hpersist(string $key, array $fields)`
@@ -293,5 +292,5 @@ pub const HPERSIST: MethodEntry = MethodEntry::public_async(
         Param::new("key", ParamType::String),
         Param::new("fields", ParamType::Array),
     ],
-    |c, o, a| dispatch("hpersist", c, o, a),
+    command!(Collections, "hpersist", "HPERSIST"),
 );

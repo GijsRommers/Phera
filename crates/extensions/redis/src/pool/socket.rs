@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use futures_util::future::select_ok;
 use redis::aio::MultiplexedConnection;
+use redis::io::tcp::TcpSettings;
 use redis::{
     AsyncConnectionConfig, Client, ConnectionAddr, ErrorKind, IntoConnectionInfo,
     RedisConnectionInfo, RedisError, RedisResult, Value,
@@ -38,7 +39,11 @@ impl Endpoint {
             ConnectionAddr::Tcp(self.host.trim_start_matches("tcp://").to_owned(), self.port)
         };
         let info = ("127.0.0.1", 6379).into_connection_info()?;
-        Client::open(info.set_addr(addr).set_redis_settings(settings))
+        Client::open(
+            info.set_addr(addr)
+                .set_redis_settings(settings)
+                .set_tcp_settings(TcpSettings::default().set_nodelay(true)),
+        )
     }
 
     pub async fn open(
@@ -86,9 +91,9 @@ async fn open_tls(
         let connector = connector.clone();
         let name = name.clone();
         Box::pin(async move {
-            connector
-                .connect(name, TcpStream::connect(address).await?)
-                .await
+            let stream = TcpStream::connect(address).await?;
+            stream.set_nodelay(true)?;
+            connector.connect(name, stream).await
         })
     }))
     .await?;
@@ -146,12 +151,15 @@ impl Socket {
         }
     }
 
-    /// After an I/O error the socket may be half way through a reply, so it
-    /// must not be lent again.
-    pub fn retire_on_io_error<T>(&mut self, result: RedisResult<T>) -> RedisResult<T> {
-        if result.as_ref().is_err_and(RedisError::is_io_error) {
-            self.reusable = false;
-        }
+    pub async fn request<T>(
+        &mut self,
+        send: impl AsyncFnOnce(&mut MultiplexedConnection) -> RedisResult<T>,
+    ) -> RedisResult<T> {
+        // The driver drains cancelled replies in order. Retire on cancellation
+        // anyway: the abandoned command may block or change Redis session state.
+        let reusable = std::mem::replace(&mut self.reusable, false);
+        let result = send(&mut self.connection).await;
+        self.reusable = reusable && !result.as_ref().is_err_and(RedisError::is_io_error);
         result
     }
 }
