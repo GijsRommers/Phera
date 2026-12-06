@@ -3,6 +3,7 @@
 use phera_ast as ast;
 use phera_bytecode::Reg;
 use phera_source::{CompileDiagnostic, CompileDiagnosticKind};
+use phera_value::numeric_string_key;
 
 use crate::ir::{Binary, Constant, Instruction};
 use crate::{CompileError, Compiler};
@@ -15,13 +16,19 @@ impl Compiler<'_> {
         line: usize,
     ) -> Result<Reg, CompileError> {
         let dst = self.allocate_register()?;
-        let list_capacity =
-            if !items.is_empty() && items.iter().all(|item| item.key.is_none() && !item.spread) {
-                items.len().min(u16::MAX as usize) as u16
-            } else {
-                0
-            };
-        self.emit(Instruction::Array(dst, list_capacity), line);
+        let packed = items.iter().all(|item| item.key.is_none() && !item.spread);
+        let map = !packed && literal_needs_map(items);
+        let capacity = if packed {
+            items.len()
+        } else if map {
+            items.iter().filter(|item| !item.spread).count()
+        } else {
+            0
+        };
+        self.emit(
+            Instruction::Array(dst, capacity.min(u16::MAX as usize) as u16, map),
+            line,
+        );
         for item in items {
             let mark = self.mark_temporaries();
             let local_key = item
@@ -71,6 +78,39 @@ impl Compiler<'_> {
         }
         Ok(dst)
     }
+}
+
+/// Follow consecutive integer keys until a computed key or spread makes
+/// their positions unknown. A literal string key can still prove that the
+/// array needs a map after that point.
+fn literal_needs_map(items: &[ast::ArrayItem]) -> bool {
+    let mut packed = Some(0..0);
+    for item in items {
+        let key = match item.key.as_ref().map(|key| &key.kind) {
+            Some(ast::ExpressionKind::Literal(ast::Literal::String(bytes))) => {
+                let Some(key) = numeric_string_key(bytes) else {
+                    return true;
+                };
+                Some(key)
+            }
+            Some(ast::ExpressionKind::Literal(ast::Literal::Int(key))) => Some(*key),
+            Some(ast::ExpressionKind::Literal(ast::Literal::Bool(key))) => Some(i64::from(*key)),
+            None if !item.spread => packed.as_ref().map(|keys| keys.end),
+            _ => None,
+        };
+        let (Some(key), Some(keys)) = (key, &mut packed) else {
+            packed = None;
+            continue;
+        };
+        if keys.is_empty() && i32::try_from(key).is_ok() {
+            *keys = key..key + 1;
+        } else if key == keys.end {
+            keys.end += 1;
+        } else if !keys.contains(&key) {
+            return true;
+        }
+    }
+    false
 }
 
 impl Compiler<'_> {

@@ -129,12 +129,17 @@ impl Registers {
     /// Make the slots below `end` part of the stack. They are empty already.
     #[inline(always)]
     pub(crate) fn grow_to(&mut self, end: usize) {
-        if self.top < end {
-            if self.slots.len() < end {
-                self.grow_backing(end);
-            }
-            self.top = end;
+        self.extend_to(end.max(self.top));
+    }
+
+    /// Extend a window whose end was computed relative to the current top.
+    #[inline(always)]
+    pub(crate) fn extend_to(&mut self, end: usize) {
+        debug_assert!(end >= self.top);
+        if self.slots.len() < end {
+            self.grow_backing(end);
         }
+        self.top = end;
     }
 
     #[cold]
@@ -160,9 +165,7 @@ impl Registers {
     pub(crate) fn truncate(&mut self, base: usize) {
         if base < self.top {
             for slot in &mut self.slots[base..self.top] {
-                if slot.is_some() {
-                    crate::fast::write_slot(slot, None);
-                }
+                Value::fast_clear(slot);
             }
             self.top = base;
         }
@@ -174,26 +177,29 @@ impl Registers {
     #[inline(always)]
     pub(crate) fn truncate_after_take_zero(&mut self, start: usize, base: usize) {
         if self.top == base + 1 {
-            if start + 1 == base {
-                // Method frames hold `$this` (`Value::Object(Rc<Object>)`) at
-                // `start`; taking and dropping the `Rc` directly avoids calling
-                // out-of-line `drop_in_place::<Option<Value>>` on every return.
-                if let Some(slot) = self.slots.get_mut(start) {
-                    match slot.take() {
-                        Some(Value::Object(object)) => drop(object),
-                        other => drop(other),
-                    }
-                }
-            } else if start < base {
-                for slot in &mut self.slots[start..base] {
-                    if slot.is_some() {
-                        *slot = None;
-                    }
-                }
+            if start == base {
+                self.top = start;
+                return;
             }
-            self.top = start;
-        } else {
-            self.truncate(start);
+            if start + 1 == base {
+                // Method frames hold `$this` at `start`. Release its handle
+                // directly, without invoking the general value drop glue.
+                match self.slots[start].take() {
+                    Some(Value::Object(object)) => drop(object),
+                    other => drop(other),
+                }
+                self.top = start;
+                return;
+            }
+        }
+        self.truncate(start);
+    }
+
+    /// Keep a modest slab between requests and release unusually large stacks.
+    pub(crate) fn reset(&mut self) {
+        self.truncate(0);
+        if self.slots.capacity() > 4096 {
+            self.slots = Vec::new();
         }
     }
 
@@ -314,7 +320,7 @@ impl Registers {
     }
 
     /// Store a return value into a caller destination slot without inline drop
-    /// glue when the destination is empty or already holds an integer.
+    /// glue when the destination is empty or holds an inline value.
     #[inline(always)]
     pub(crate) fn put_fast(&mut self, index: usize, value: Value) {
         match (&mut self.slots[index], value) {
@@ -327,7 +333,7 @@ impl Registers {
     #[cold]
     #[inline(never)]
     fn put_replace(slot: &mut Option<Value>, value: Value) {
-        *slot = Some(value);
+        Value::fast_replace(slot, Some(value));
     }
 
     /// Bounded slices keep callers separate from unfinished callees.

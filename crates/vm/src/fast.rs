@@ -37,24 +37,10 @@ fn integer_at<S: crate::calls::registers::Slots + ?Sized>(slots: &S, register: R
     }
 }
 
-/// A copy of a value read by a simple instruction. The same as
-/// `Value::clone`, written out so that it is always inlined into the loop:
-/// with two copies of the loop (see `execution_loop`), the derived `clone`
-/// has enough callers that the compiler stops inlining it.
+/// A copy of a value read by a simple instruction.
 #[inline(always)]
 pub(crate) fn duplicate(value: &Value) -> Value {
-    match value {
-        Value::Null => Value::Null,
-        Value::Bool(boolean) => Value::Bool(*boolean),
-        Value::Int(integer) => Value::Int(*integer),
-        Value::Float(float) => Value::Float(*float),
-        Value::InternedStr(string) => Value::InternedStr(string),
-        Value::String(string) => Value::String(string.clone()),
-        Value::Array(array) => Value::Array(array.clone()),
-        Value::Object(object) => Value::Object(object.clone()),
-        Value::Resource(resource) => Value::Resource(resource.clone()),
-        Value::Reference(cell) => Value::Reference(cell.clone()),
-    }
+    value.fast_clone()
 }
 
 /// Stores an integer result.
@@ -82,7 +68,7 @@ pub(crate) fn store_integer<const GUARDED: bool, S: crate::calls::registers::Slo
             // a loop; saying so keeps its test first in the compiled code
             // (measured: two instructions per store otherwise).
             unlikely();
-            write_slot(slot, Some(Value::Int(integer)));
+            Value::fast_replace(slot, Some(Value::Int(integer)));
         }
         None => return ScalarStep::Fallback,
     }
@@ -104,7 +90,7 @@ fn overwrite_integer<S: crate::calls::registers::Slots + ?Sized>(
 ) -> ScalarStep {
     match slots.slot_mut(register) {
         Some(Some(Value::Int(target))) => *target = integer,
-        Some(slot) => write_slot(slot, Some(Value::Int(integer))),
+        Some(slot) => Value::fast_replace(slot, Some(Value::Int(integer))),
         None => return ScalarStep::Fallback,
     }
     ScalarStep::Complete
@@ -120,7 +106,7 @@ pub(crate) fn store<const GUARDED: bool, S: crate::calls::registers::Slots + ?Si
     match slots.slot_mut(register) {
         Some(slot) if GUARDED && owns_heap_values(slot) => replace(slot, value),
         Some(slot) => {
-            write_slot(slot, Some(value));
+            Value::fast_replace(slot, Some(value));
             ScalarStep::Complete
         }
         None => ScalarStep::Fallback,
@@ -156,33 +142,6 @@ fn write_releasing(slot: &mut Option<Value>, value: Option<Value>) -> ScalarStep
         ScalarStep::Released
     } else {
         ScalarStep::Complete
-    }
-}
-
-/// Whether a register is empty or holds a value that owns no memory (null,
-/// a boolean, a number or an interned string), so that overwriting it
-/// releases nothing.
-#[inline(always)]
-pub(crate) fn holds_plain(slot: &Option<Value>) -> bool {
-    matches!(
-        slot,
-        None | Some(
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::InternedStr(_)
-        )
-    )
-}
-
-/// Writes `value` into a register. A register that is empty or holds a value
-/// with nothing on the heap is overwritten without a call; otherwise the old
-/// value is released as usual. A plain `*slot = Some(value)` calls the drop
-/// glue of `Option<Value>` on every write, even over an integer.
-#[inline(always)]
-pub(crate) fn write_slot(slot: &mut Option<Value>, value: Option<Value>) {
-    if holds_plain(slot) {
-        // Nothing to release: the old value owns no memory.
-        std::mem::forget(std::mem::replace(slot, value));
-    } else {
-        *slot = value;
     }
 }
 
@@ -584,7 +543,7 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots
                     )
                 }) =>
             {
-                *slot = None;
+                Value::fast_clear(slot);
                 ScalarStep::Complete
             }
             _ => ScalarStep::Fallback,
@@ -592,7 +551,7 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots
         Instruction::Clear { reg: register } => match slots.slot_mut(register) {
             Some(slot) if GUARDED && owns_heap_values(slot) => clear(slot),
             Some(slot) => {
-                write_slot(slot, None);
+                Value::fast_clear(slot);
                 ScalarStep::Complete
             }
             None => ScalarStep::Fallback,

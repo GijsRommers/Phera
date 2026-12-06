@@ -53,6 +53,70 @@ impl std::ops::Deref for ValueRef<'_> {
 }
 
 impl Value {
+    /// An inline value has no owner to release. Keep these variants before
+    /// the heap variants so this match compiles to a single tag comparison.
+    #[inline(always)]
+    pub fn is_inline_scalar(&self) -> bool {
+        matches!(
+            self,
+            Self::Null | Self::Bool(_) | Self::Int(_) | Self::Float(_) | Self::InternedStr(_)
+        )
+    }
+
+    /// Copy an inline value directly and keep reference counting out of the
+    /// caller's hot path.
+    #[inline(always)]
+    pub fn fast_clone(&self) -> Self {
+        match self {
+            Self::Null => Self::Null,
+            Self::Bool(value) => Self::Bool(*value),
+            Self::Int(value) => Self::Int(*value),
+            Self::Float(value) => Self::Float(*value),
+            Self::InternedStr(value) => Self::InternedStr(value),
+            _ => self.clone_heap(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn clone_heap(&self) -> Self {
+        self.clone()
+    }
+
+    /// Replace a slot without calling drop glue for the empty and inline cases.
+    #[inline(always)]
+    pub fn fast_replace(slot: &mut Option<Self>, value: Option<Self>) {
+        if slot.as_ref().is_none_or(Self::is_inline_scalar) {
+            std::mem::forget(std::mem::replace(slot, value));
+        } else {
+            Self::replace_heap(slot, value);
+        }
+    }
+
+    /// Clear a live stack slot. An undefined slot needs no write.
+    #[inline(always)]
+    pub fn fast_clear(slot: &mut Option<Self>) {
+        if let Some(value) = slot.as_ref() {
+            if value.is_inline_scalar() {
+                std::mem::forget(slot.take());
+            } else {
+                Self::drop_heap(slot);
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn replace_heap(slot: &mut Option<Self>, value: Option<Self>) {
+        *slot = value;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drop_heap(slot: &mut Option<Self>) {
+        *slot = None;
+    }
+
     /// Constructs an interned string value when `bytes` fits within the
     /// process-wide interner cap, falling back to an owned `PhpString`.
     #[inline]

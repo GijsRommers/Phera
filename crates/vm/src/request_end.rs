@@ -123,7 +123,7 @@ impl Vm {
         // 4. Everything still alive is freed without its destructor.
         drop(self.classes.ids().close());
         self.call_stack.clear();
-        self.registers.truncate(0);
+        self.registers.reset();
     }
 
     /// A fatal error: PHP marks every object alive as destructed, and those

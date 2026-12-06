@@ -404,7 +404,7 @@ impl Machine<'_> {
                                 let start = self.registers.len();
                                 let first = start + CallKind::Method.prefix();
                                 let window = (registers.max(u16::from(parameters)) as usize).max(1);
-                                self.registers.grow_to(first + window);
+                                self.registers.extend_to(first + window);
                                 self.registers.put_empty(start, Value::Object(object));
                                 self.publish(site.after.index());
                                 let mut frame = Frame::of_kind(
@@ -472,7 +472,7 @@ impl Machine<'_> {
                                     let first = start + CallKind::Method.prefix();
                                     let window =
                                         (registers.max(u16::from(parameters)) as usize).max(1);
-                                    self.registers.grow_to(first + window);
+                                    self.registers.extend_to(first + window);
                                     self.registers.put_empty(start, Value::Object(object));
                                     self.registers.put_empty(first, arg_value);
                                     self.publish(site.after.index());
@@ -1008,7 +1008,7 @@ impl Machine<'_> {
         // All passed: each goes where `send` would put it, by value.
         for (index, argument) in arguments.iter().enumerate() {
             let value = match self.registers.window(base + argument.register().index(), 1) {
-                [Some(value)] => value.deref().clone(),
+                [Some(value)] => value.deref().fast_clone(),
                 _ => return Step::Done(sends.ip),
             };
             self.registers.put(call.base() + index, value);
@@ -1062,7 +1062,7 @@ impl Machine<'_> {
         let start = self.registers.len();
         let first = start + CallKind::Method.prefix();
         let window = (facts.registers.max(facts.parameters) as usize).max(1);
-        self.registers.grow_to(first + window);
+        self.registers.extend_to(first + window);
         self.registers.put_empty(start, Value::Object(object));
         if facts.shape != FunctionShape::Plain
             || count < facts.required as usize
@@ -1241,7 +1241,7 @@ impl Machine<'_> {
         let start = self.registers.len();
         let first = start + CallKind::Method.prefix();
         let window = (facts.registers.max(facts.parameters) as usize).max(1);
-        self.registers.grow_to(first + window);
+        self.registers.extend_to(first + window);
         self.registers.put(start, Value::Object(object));
         self.registers.put(first, Value::String(method_name));
         self.registers
@@ -1877,7 +1877,7 @@ impl Machine<'_> {
             let start = self.registers.len();
             let first = start + CallKind::Method.prefix();
             let window = (facts.registers.max(facts.parameters) as usize).max(1);
-            self.registers.grow_to(first + window);
+            self.registers.extend_to(first + window);
             if let Some(value) = this {
                 self.registers.put_empty(start, value);
             }

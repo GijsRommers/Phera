@@ -386,8 +386,8 @@ pub enum Instruction {
     Exit(Reg),
     /// Enter or leave PHP error suppression; emits BeginSilence or EndSilence.
     Suppress(bool),
-    /// Construct an empty array with an optional initial list capacity; emits NewArray.
-    Array(Reg, u16),
+    /// Construct an empty array with a capacity hint and a map storage flag.
+    Array(Reg, u16, bool),
     /// Insert, append, reference-bind, or unpack an array entry.
     ArrayPush {
         array: Reg,

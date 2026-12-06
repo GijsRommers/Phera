@@ -422,7 +422,7 @@ function gen(array $items): \Generator {
     #[test]
     fn golden_opcode_schema_fingerprint_catches_accidental_drift() {
         // Explicit opcode schema digest for the current 124-opcode ISA v1 table.
-        // Update intentionally ONLY when adding new permanent opcode entries.
+        // Update intentionally when changing the permanent opcode schema.
         let digest = blake2b_128(opcodes::schema_description().as_bytes());
         assert_eq!(
             opcodes::encode_instruction(Instruction::Nop),
@@ -443,8 +443,8 @@ function gen(array $items): \Generator {
         let encoded = opcodes::encode_instruction(inst);
         assert_eq!(opcodes::decode_instruction(&encoded).unwrap(), inst);
         const EXPECTED_SCHEMA_DIGEST: [u8; 16] = [
-            0x60, 0x90, 0x78, 0x88, 0x7b, 0x78, 0x52, 0x8e, 0xa1, 0x3c, 0xa8, 0x1c, 0x10, 0x0e,
-            0x42, 0xb3,
+            0x06, 0xae, 0x1b, 0x5f, 0x15, 0x1c, 0x12, 0xf8, 0xea, 0xc2, 0xe6, 0xbc, 0xa4, 0xca,
+            0xd7, 0xad,
         ];
         assert_eq!(digest, EXPECTED_SCHEMA_DIGEST);
     }

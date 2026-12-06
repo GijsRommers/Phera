@@ -664,14 +664,12 @@ fn lower_body(
                 ));
                 bc_ip.push(i as u32);
             }
-            I::NewArray { dst, capacity } => {
-                ops.push(FastOp::new(
-                    Op::NewArray,
-                    dst.0 as u8,
-                    0,
-                    0,
-                    i32::from(capacity),
-                ));
+            I::NewArray { dst, capacity, map } => {
+                // Negative immediates complement the map capacity, so the
+                // interpreter still passes a single operand to allocation.
+                let capacity = i32::from(capacity);
+                let hint = if map { !capacity } else { capacity };
+                ops.push(FastOp::new(Op::NewArray, dst.0 as u8, 0, 0, hint));
                 bc_ip.push(i as u32);
             }
             I::Move { dst, src } => {

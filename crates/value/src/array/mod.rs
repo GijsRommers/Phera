@@ -38,7 +38,7 @@ mod tests;
 use crate::value::Value;
 pub(crate) use drop::push_owners;
 pub use key::ArrayKey;
-pub(crate) use key::numeric_string_key;
+pub use key::numeric_string_key;
 pub use mutation::{DistinctEntries, MapAddOutcome};
 use std::fmt;
 use storage::Storage;
@@ -70,6 +70,15 @@ impl PhpArray {
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             storage: Storage::List(Vec::with_capacity(cap)),
+            ..Self::default()
+        }
+    }
+
+    /// Builds an empty ordered map with space for a known number of entries.
+    /// Small maps scan their entries and need no hash index.
+    pub fn with_map_capacity(capacity: usize) -> Self {
+        Self {
+            storage: Storage::Map(storage::OrderedMap::new(Vec::with_capacity(capacity))),
             ..Self::default()
         }
     }
