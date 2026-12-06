@@ -127,7 +127,7 @@ pub(crate) struct Machine<'a> {
     executed: u64,
     /// The depth at which the function that native code called returns.
     pub(super) stop: usize,
-    pub(super) frame_limit: usize,
+    pub(crate) frame_limit: usize,
     /// The request's object ids, which say whether a destructor is due.
     pub(crate) ids: &'a phera_value::ObjectIds,
     /// The native functions, for the parameters of a lean native call.

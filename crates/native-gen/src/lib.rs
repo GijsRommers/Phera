@@ -11,10 +11,12 @@
 //! guaranteeing 100% PHP 8.5 parity across every PHP program.
 
 mod cfg;
+mod direct_lower;
 mod eligibility;
 mod index;
 mod lower;
 mod project;
+mod switches;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -25,7 +27,8 @@ use phera_bytecode::{CompiledUnit, Function};
 pub use phera_vm::native_aot::NativeAbi;
 
 pub use cfg::{BasicBlock, partition_blocks};
-use index::{IndexedUnit, ProjectIndex};
+use direct_lower::DirectSet;
+use index::{BodyRef, CallTargets, IndexedUnit, ProjectIndex};
 
 pub use eligibility::{
     MAX_NATIVE_BLOCKS, MAX_NATIVE_REGISTERS, SkipReason, check_eligibility, is_eligible,
@@ -134,6 +137,11 @@ pub struct NativeGenStats {
     pub known_calls: usize,
     /// `switch` statements dispatched with one `match`.
     pub switches: usize,
+    /// Functions that also got a direct form: Rust locals on the Rust
+    /// stack, Rust arguments, a Rust return value.
+    pub direct_functions: usize,
+    /// Calls that try their callee's direct form first.
+    pub direct_calls: usize,
 }
 
 /// Complete output of [`generate_units`].
@@ -202,15 +210,36 @@ pub fn generate_units(
         .collect();
     let index = ProjectIndex::build(&indexed);
 
+    // Which functions also get a direct form: those that qualify on their
+    // own and whose callees all have one too.
+    let mut shapes = std::collections::HashMap::new();
+    for (unit_index, (unit, _, selected)) in emitted.iter().enumerate() {
+        for &(ordinal, function) in selected {
+            let body = BodyRef {
+                unit: unit_index,
+                ordinal,
+            };
+            let targets = CallTargets::find(&index, unit, function, index.class_of(body));
+            if let Some(shape) =
+                direct_lower::analyze(unit_index, unit, function, ordinal, &targets)
+            {
+                shapes.insert((unit_index, ordinal), shape);
+            }
+        }
+    }
+    let direct = DirectSet::build(shapes);
+
     let mut lowered_units = Vec::with_capacity(emitted.len());
     for (unit_index, (unit, source_hash, selected)) in emitted.iter().enumerate() {
-        let lowered = lower::lower_unit(unit_index, *source_hash, unit, selected, &index);
+        let lowered = lower::lower_unit(unit_index, *source_hash, unit, selected, &index, &direct);
         stats.units_emitted += 1;
         stats.functions_compiled += lowered.functions.len();
         stats.lowered_instructions += lowered.stats.lowered_instructions;
         stats.fallback_instructions += lowered.stats.fallback_instructions;
         stats.known_calls += lowered.stats.known_calls;
         stats.switches += lowered.stats.switches;
+        stats.direct_functions += lowered.stats.direct_functions;
+        stats.direct_calls += lowered.stats.direct_calls;
         lowered_units.push(lowered);
     }
 

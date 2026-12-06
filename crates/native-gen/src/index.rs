@@ -164,7 +164,13 @@ impl ProjectIndex {
                     continue;
                 };
                 let name = name.to_ascii_lowercase();
-                let found = body(method.function);
+                // An abstract method is never what a call runs: its class
+                // has no body for the name, and a subclass's method is.
+                let found = if method.is_abstract {
+                    None
+                } else {
+                    body(method.function)
+                };
                 if let Some(found) = found {
                     Unique::add(&mut self.methods_by_name, name.clone(), found);
                     self.method_classes

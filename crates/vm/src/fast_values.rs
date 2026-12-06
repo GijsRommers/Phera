@@ -637,7 +637,7 @@ fn is_plain(value: &Value) -> bool {
 /// concatenation of strings and integers, or else the general operator
 /// with a silent sink. One dispatch on the operator, then on the operands.
 #[inline(always)]
-fn plain_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
+pub(crate) fn plain_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
     match op {
         BinaryOp::Identical | BinaryOp::NotIdentical | BinaryOp::Equal | BinaryOp::NotEqual => {
             if let Some(equal) = string_comparison(op, left, right) {

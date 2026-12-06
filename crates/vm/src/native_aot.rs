@@ -29,6 +29,7 @@ use crate::calls::execution_loop::{Machine, Position, Step, YIELD_AFTER_STEPS as
 use crate::calls::frame::Frame;
 use crate::function_facts::{FastCandidate, FunctionFacts};
 
+pub mod direct;
 mod values;
 mod vm_ops;
 

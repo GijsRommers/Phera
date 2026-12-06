@@ -2,6 +2,7 @@
 //! Do not edit by hand.
 
 use phera_bytecode::{BinaryOp, CallResult, ClassBinding, ConstId, FetchMode, FunctionId, MethodSiteId, NameId, PathId, Reg, SymbolId};
+use phera_vm::native_aot::direct::{self, DirectFn, DirectThis, Restarts, Value};
 use phera_vm::native_aot::{CompiledExit, NativeAotCtx};
 
 // PHP: {main}
@@ -161,7 +162,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.interpret_at(3);
     }
     if ctx.load_int(Reg(3), 0i64) { return CompiledExit::Destructors { ip: 5 }; }
+    'c5: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f1::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(5, Reg(0), value) { return exit; }
+            break 'c5;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(5, FunctionId(0), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f1::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(6, Reg(0)) { return exit; }
     }
@@ -171,7 +188,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 11 }; }
     if ctx.load_int(Reg(3), 1i64) { return CompiledExit::Destructors { ip: 12 }; }
+    'c12: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f1::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(12, Reg(0), value) { return exit; }
+            break 'c12;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(12, FunctionId(0), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f1::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(13, Reg(0)) { return exit; }
     }
@@ -181,7 +214,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 18 }; }
     if ctx.load_int(Reg(3), -2i64) { return CompiledExit::Destructors { ip: 19 }; }
+    'c19: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f1::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(19, Reg(0), value) { return exit; }
+            break 'c19;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(19, FunctionId(0), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f1::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(20, Reg(0)) { return exit; }
     }
@@ -191,7 +240,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 25 }; }
     if ctx.load_int(Reg(3), 3i64) { return CompiledExit::Destructors { ip: 26 }; }
+    'c26: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f1::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(26, Reg(0), value) { return exit; }
+            break 'c26;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(26, FunctionId(0), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f1::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(27, Reg(0)) { return exit; }
     }
@@ -201,7 +266,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 32 }; }
     if ctx.load_int(Reg(3), 40i64) { return CompiledExit::Destructors { ip: 33 }; }
+    'c33: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f1::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(33, Reg(0), value) { return exit; }
+            break 'c33;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(33, FunctionId(0), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f1::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(34, Reg(0)) { return exit; }
     }
@@ -211,7 +292,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 39 }; }
     if ctx.load_int(Reg(3), 7i64) { return CompiledExit::Destructors { ip: 40 }; }
+    'c40: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f1::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(40, Reg(0), value) { return exit; }
+            break 'c40;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(40, FunctionId(0), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f1::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(41, Reg(0)) { return exit; }
     }
@@ -221,37 +318,133 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 46 }; }
     if let Err(exit) = ctx.load_const(46, Reg(3), ConstId(2)) { return exit; }
+    'c47: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(1), 1, phera_aot_u0_f2::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f2::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(47, Reg(0), value) { return exit; }
+            break 'c47;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(47, FunctionId(1), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f2::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(48, Reg(0)) { return exit; }
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 50 }; }
     if let Err(exit) = ctx.load_const(50, Reg(3), ConstId(3)) { return exit; }
+    'c51: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(1), 1, phera_aot_u0_f2::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f2::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(51, Reg(0), value) { return exit; }
+            break 'c51;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(51, FunctionId(1), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f2::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(52, Reg(0)) { return exit; }
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 54 }; }
     if let Err(exit) = ctx.load_const(54, Reg(3), ConstId(4)) { return exit; }
+    'c55: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(1), 1, phera_aot_u0_f2::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f2::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(55, Reg(0), value) { return exit; }
+            break 'c55;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(55, FunctionId(1), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f2::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(56, Reg(0)) { return exit; }
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 58 }; }
     if let Err(exit) = ctx.load_const(58, Reg(3), ConstId(5)) { return exit; }
+    'c59: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(1), 1, phera_aot_u0_f2::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f2::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(59, Reg(0), value) { return exit; }
+            break 'c59;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(59, FunctionId(1), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f2::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(60, Reg(0)) { return exit; }
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 62 }; }
     if let Err(exit) = ctx.load_const(62, Reg(3), ConstId(6)) { return exit; }
+    'c63: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(1), 1, phera_aot_u0_f2::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f2::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(63, Reg(0), value) { return exit; }
+            break 'c63;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(63, FunctionId(1), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f2::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(64, Reg(0)) { return exit; }
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 66 }; }
     if let Err(exit) = ctx.load_const(66, Reg(3), ConstId(7)) { return exit; }
+    'c67: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(1), 1, phera_aot_u0_f2::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f2::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(67, Reg(0), value) { return exit; }
+            break 'c67;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(67, FunctionId(1), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f2::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(68, Reg(0)) { return exit; }
     }
@@ -261,31 +454,111 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 73 }; }
     if ctx.load_null(Reg(3)) { return CompiledExit::Destructors { ip: 74 }; }
+    'c74: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(1), 1, phera_aot_u0_f2::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f2::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(74, Reg(0), value) { return exit; }
+            break 'c74;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(74, FunctionId(1), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f2::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(75, Reg(0)) { return exit; }
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 77 }; }
     if ctx.load_bool(Reg(3), true) { return CompiledExit::Destructors { ip: 78 }; }
+    'c78: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(1), 1, phera_aot_u0_f2::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f2::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(78, Reg(0), value) { return exit; }
+            break 'c78;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(78, FunctionId(1), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f2::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(79, Reg(0)) { return exit; }
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 81 }; }
     if ctx.load_int(Reg(3), 0i64) { return CompiledExit::Destructors { ip: 82 }; }
+    'c82: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(1), 1, phera_aot_u0_f2::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f2::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(82, Reg(0), value) { return exit; }
+            break 'c82;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(82, FunctionId(1), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f2::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(83, Reg(0)) { return exit; }
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 85 }; }
     if let Err(exit) = ctx.load_const(85, Reg(3), ConstId(10)) { return exit; }
+    'c86: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(1), 1, phera_aot_u0_f2::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f2::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(86, Reg(0), value) { return exit; }
+            break 'c86;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(86, FunctionId(1), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f2::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(87, Reg(0)) { return exit; }
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 89 }; }
     if let Err(exit) = ctx.load_const(89, Reg(3), ConstId(11)) { return exit; }
+    'c90: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(1), 1, phera_aot_u0_f2::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f2::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(90, Reg(0), value) { return exit; }
+            break 'c90;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(90, FunctionId(1), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f2::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(91, Reg(0)) { return exit; }
     }
@@ -295,7 +568,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 96 }; }
     if let Err(exit) = ctx.load_const(96, Reg(3), ConstId(12)) { return exit; }
+    'c97: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(2), 1, phera_aot_u0_f3::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f3::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(97, Reg(0), value) { return exit; }
+            break 'c97;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(97, FunctionId(2), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f3::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(98, Reg(0)) { return exit; }
     }
@@ -305,7 +594,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 103 }; }
     if let Err(exit) = ctx.load_const(103, Reg(3), ConstId(13)) { return exit; }
+    'c104: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(2), 1, phera_aot_u0_f3::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f3::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(104, Reg(0), value) { return exit; }
+            break 'c104;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(104, FunctionId(2), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f3::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(105, Reg(0)) { return exit; }
     }
@@ -315,7 +620,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 110 }; }
     if ctx.load_int(Reg(3), 10i64) { return CompiledExit::Destructors { ip: 111 }; }
+    'c111: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(2), 1, phera_aot_u0_f3::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f3::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(111, Reg(0), value) { return exit; }
+            break 'c111;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(111, FunctionId(2), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f3::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(112, Reg(0)) { return exit; }
     }
@@ -325,7 +646,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 117 }; }
     if let Err(exit) = ctx.load_const(117, Reg(3), ConstId(14)) { return exit; }
+    'c118: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(2), 1, phera_aot_u0_f3::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f3::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(118, Reg(0), value) { return exit; }
+            break 'c118;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(118, FunctionId(2), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f3::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(119, Reg(0)) { return exit; }
     }
@@ -335,7 +672,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 124 }; }
     if let Err(exit) = ctx.load_const(124, Reg(3), ConstId(15)) { return exit; }
+    'c125: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(2), 1, phera_aot_u0_f3::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f3::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(125, Reg(0), value) { return exit; }
+            break 'c125;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(125, FunctionId(2), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f3::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(126, Reg(0)) { return exit; }
     }
@@ -345,7 +698,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 131 }; }
     if let Err(exit) = ctx.load_const(131, Reg(3), ConstId(16)) { return exit; }
+    'c132: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(3), 1, phera_aot_u0_f4::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f4::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(132, Reg(0), value) { return exit; }
+            break 'c132;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(132, FunctionId(3), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f4::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(133, Reg(0)) { return exit; }
     }
@@ -355,7 +724,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 138 }; }
     if let Err(exit) = ctx.load_const(138, Reg(3), ConstId(17)) { return exit; }
+    'c139: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(3), 1, phera_aot_u0_f4::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f4::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(139, Reg(0), value) { return exit; }
+            break 'c139;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(139, FunctionId(3), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f4::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(140, Reg(0)) { return exit; }
     }
@@ -365,7 +750,23 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 145 }; }
     if let Err(exit) = ctx.load_const(145, Reg(3), ConstId(18)) { return exit; }
+    'c146: {
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(g) = ctx.direct_function(f, FunctionId(3), 1, phera_aot_u0_f4::<false>) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            fast_u0_f4::<G>(ctx, g, None, depth, Some(a0))
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
+            if let Err(exit) = ctx.direct_result(146, Reg(0), value) { return exit; }
+            break 'c146;
+        }
+    }
     if let Err(exit) = ctx.call_direct_compiled(146, FunctionId(3), (Reg(3), 1), (false, Reg(0)), phera_aot_u0_f4::<G>) { return exit; }
+    }
     }
     if let Err(exit) = ctx.echo(147, Reg(0)) { return exit; }
     }
@@ -670,6 +1071,14 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
 
 // PHP: op_name
 pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
+    if !G && resume == 0 {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let this = ctx.direct_this();
+        let value = fast_u0_f1::<G>(ctx, f, this.as_ref(), depth, ctx.direct_copy(Reg(0)));
+        if let Some(this) = this { direct::discard(this); }
+        if let Some(value) = value { return ctx.direct_entered(22, value); }
+    }
     'b22: {    'b20: {    'b18: {    'b16: {    'b14: {    'b12: {    'b10: {    'b8: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -750,8 +1159,69 @@ pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(22, None);
 }
 
+static RESTARTS_U0_F1: Restarts = Restarts::new();
+
+// PHP: op_name (direct form)
+pub fn fast_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32, a0: Option<Value>) -> Option<Value> {
+    if G || RESTARTS_U0_F1.off() { return None; }
+    if !ctx.direct_room(depth) { RESTARTS_U0_F1.give_up(); return None; }
+    let value = fast_u0_f1_body::<G>(ctx, f, this, depth, a0);
+    RESTARTS_U0_F1.tally(value.is_some());
+    value
+}
+
+#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]
+#[inline(always)]
+fn fast_u0_f1_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32, a0: Option<Value>) -> Option<Value> {
+    let mut r0: Option<Value> = a0;
+    if let Some(value) = r0.as_mut() { if !ctx.direct_param(f, 0, value) { return None; } }
+    let mut r1: Option<Value> = None;
+    'b20: { 'b18: { 'b16: { 'b14: { 'b12: { 'b10: { 'b8: { 
+    { let value = direct::copy(r0.as_ref()?); direct::set(&mut r1, value); }
+    match direct::switch_int(&r1) {
+        Some(0) => { break 'b8; }
+        Some(1) => { break 'b10; }
+        Some(-2) => { break 'b12; }
+        Some(3) => { break 'b14; }
+        Some(40) => { break 'b18; }
+        Some(_) => { break 'b20; }
+        None => return None,
+    }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, &Value::Int(0i64))? { break 'b8; }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, &Value::Int(1i64))? { break 'b10; }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, &Value::Int(-2i64))? { break 'b12; }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, &Value::Int(3i64))? { break 'b14; }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, &Value::Int(1i64))? { break 'b16; }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, &Value::Int(40i64))? { break 'b18; }
+    break 'b20;
+    }
+    { let mut value = ctx.direct_const(f, ConstId(21))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = ctx.direct_const(f, ConstId(22))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = ctx.direct_const(f, ConstId(23))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = ctx.direct_const(f, ConstId(24))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = ctx.direct_const(f, ConstId(25))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = ctx.direct_const(f, ConstId(26))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = ctx.direct_const(f, ConstId(27))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    { let mut value = Value::Null; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    return None;
+}
+
 // PHP: unit_of
 pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
+    if !G && resume == 0 {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let this = ctx.direct_this();
+        let value = fast_u0_f2::<G>(ctx, f, this.as_ref(), depth, ctx.direct_copy(Reg(0)));
+        if let Some(this) = this { direct::discard(this); }
+        if let Some(value) = value { return ctx.direct_entered(28, value); }
+    }
     'b28: {    'b26: {    'b24: {    'b22: {    'b20: {    'b18: {    'b16: {    'b14: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -774,7 +1244,7 @@ pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         Some(b"day") => 2u32,
         Some(b"a\"b\\c\x0a") => 3u32,
         Some(b"") => 4u32,
-        Some(_) => 6,
+        Some(_) => 5,
         None => 4294967295,
     };
     match arm {
@@ -783,7 +1253,7 @@ pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         2 => { if let Err(exit) = ctx.load_const(5, Reg(2), ConstId(4)) { return exit; } break 'b18; }
         3 => { if let Err(exit) = ctx.load_const(7, Reg(2), ConstId(5)) { return exit; } break 'b20; }
         4 => { if let Err(exit) = ctx.load_const(9, Reg(2), ConstId(6)) { return exit; } break 'b22; }
-        6 => { if let Err(exit) = ctx.load_const(11, Reg(2), ConstId(4)) { return exit; } break 'b26; }
+        5 => { if let Err(exit) = ctx.load_const(11, Reg(2), ConstId(4)) { return exit; } break 'b26; }
         _ => {}
     }
     match ctx.compare_branch(2, BinaryOp::Equal, Reg(1), Reg(2)) {
@@ -847,8 +1317,76 @@ pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(28, None);
 }
 
+static RESTARTS_U0_F2: Restarts = Restarts::new();
+
+// PHP: unit_of (direct form)
+pub fn fast_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32, a0: Option<Value>) -> Option<Value> {
+    if G || RESTARTS_U0_F2.off() { return None; }
+    if !ctx.direct_room(depth) { RESTARTS_U0_F2.give_up(); return None; }
+    let value = fast_u0_f2_body::<G>(ctx, f, this, depth, a0);
+    RESTARTS_U0_F2.tally(value.is_some());
+    value
+}
+
+#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]
+#[inline(always)]
+fn fast_u0_f2_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32, a0: Option<Value>) -> Option<Value> {
+    let mut r0: Option<Value> = a0;
+    if let Some(value) = r0.as_mut() { if !ctx.direct_param(f, 0, value) { return None; } }
+    let mut r1: Option<Value> = None;
+    let mut r2: Option<Value> = None;
+    'b26: { 'b24: { 'b22: { 'b20: { 'b18: { 'b16: { 'b14: { 
+    { let value = direct::copy(r0.as_ref()?); direct::set(&mut r1, value); }
+    { let value = ctx.direct_const(f, ConstId(2))?; direct::set(&mut r2, value); }
+    match direct::switch_str(&r1) {
+        Some(b"year") => { break 'b14; }
+        Some(b"month") => { direct::set(&mut r2, ctx.direct_const(f, ConstId(3))?); break 'b16; }
+        Some(b"day") => { direct::set(&mut r2, ctx.direct_const(f, ConstId(4))?); break 'b18; }
+        Some(b"a\"b\\c\x0a") => { direct::set(&mut r2, ctx.direct_const(f, ConstId(5))?); break 'b20; }
+        Some(b"") => { direct::set(&mut r2, ctx.direct_const(f, ConstId(6))?); break 'b22; }
+        Some(_) => { direct::set(&mut r2, ctx.direct_const(f, ConstId(4))?); break 'b26; }
+        None => return None,
+    }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b14; }
+    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r2, value); }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b16; }
+    { let value = ctx.direct_const(f, ConstId(4))?; direct::set(&mut r2, value); }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b18; }
+    { let value = ctx.direct_const(f, ConstId(5))?; direct::set(&mut r2, value); }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b20; }
+    { let value = ctx.direct_const(f, ConstId(6))?; direct::set(&mut r2, value); }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b22; }
+    { let value = ctx.direct_const(f, ConstId(4))?; direct::set(&mut r2, value); }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b24; }
+    break 'b26;
+    }
+    { let mut value = Value::Int(1i64); if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = Value::Int(2i64); if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = Value::Int(3i64); if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = Value::Int(4i64); if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = Value::Int(5i64); if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = Value::Int(6i64); if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = Value::Int(0i64); if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    { let mut value = Value::Null; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    return None;
+}
+
 // PHP: numeric_case
 pub fn phera_aot_u0_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
+    if !G && resume == 0 {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let this = ctx.direct_this();
+        let value = fast_u0_f3::<G>(ctx, f, this.as_ref(), depth, ctx.direct_copy(Reg(0)));
+        if let Some(this) = this { direct::discard(this); }
+        if let Some(value) = value { return ctx.direct_entered(20, value); }
+    }
     'b20: {    'b18: {    'b16: {    'b14: {    'b12: {    'b10: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -906,8 +1444,59 @@ pub fn phera_aot_u0_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(20, None);
 }
 
+static RESTARTS_U0_F3: Restarts = Restarts::new();
+
+// PHP: numeric_case (direct form)
+pub fn fast_u0_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32, a0: Option<Value>) -> Option<Value> {
+    if G || RESTARTS_U0_F3.off() { return None; }
+    if !ctx.direct_room(depth) { RESTARTS_U0_F3.give_up(); return None; }
+    let value = fast_u0_f3_body::<G>(ctx, f, this, depth, a0);
+    RESTARTS_U0_F3.tally(value.is_some());
+    value
+}
+
+#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]
+#[inline(always)]
+fn fast_u0_f3_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32, a0: Option<Value>) -> Option<Value> {
+    let mut r0: Option<Value> = a0;
+    if let Some(value) = r0.as_mut() { if !ctx.direct_param(f, 0, value) { return None; } }
+    let mut r1: Option<Value> = None;
+    let mut r2: Option<Value> = None;
+    'b18: { 'b16: { 'b14: { 'b12: { 'b10: { 
+    { let value = direct::copy(r0.as_ref()?); direct::set(&mut r1, value); }
+    { let value = ctx.direct_const(f, ConstId(28))?; direct::set(&mut r2, value); }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b10; }
+    { let value = ctx.direct_const(f, ConstId(14))?; direct::set(&mut r2, value); }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b12; }
+    { let value = ctx.direct_const(f, ConstId(29))?; direct::set(&mut r2, value); }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b14; }
+    { let value = ctx.direct_const(f, ConstId(13))?; direct::set(&mut r2, value); }
+    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b16; }
+    break 'b18;
+    }
+    { let mut value = ctx.direct_const(f, ConstId(28))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = ctx.direct_const(f, ConstId(14))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = ctx.direct_const(f, ConstId(29))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = ctx.direct_const(f, ConstId(30))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let mut value = ctx.direct_const(f, ConstId(31))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    { let mut value = Value::Null; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    return None;
+}
+
 // PHP: no_default
 pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
+    if !G && resume == 0 {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let this = ctx.direct_this();
+        let value = fast_u0_f4::<G>(ctx, f, this.as_ref(), depth, ctx.direct_copy(Reg(0)));
+        if let Some(this) = this { direct::discard(this); }
+        if let Some(value) = value { return ctx.direct_entered(28, value); }
+    }
     'b28: {    'b25: {    'b21: {    'b17: {    'b13: {    'b11: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -989,6 +1578,72 @@ pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(28, None);
 }
 
+static RESTARTS_U0_F4: Restarts = Restarts::new();
+
+// PHP: no_default (direct form)
+pub fn fast_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32, a0: Option<Value>) -> Option<Value> {
+    if G || RESTARTS_U0_F4.off() { return None; }
+    if !ctx.direct_room(depth) { RESTARTS_U0_F4.give_up(); return None; }
+    let value = fast_u0_f4_body::<G>(ctx, f, this, depth, a0);
+    RESTARTS_U0_F4.tally(value.is_some());
+    value
+}
+
+#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]
+#[inline(always)]
+fn fast_u0_f4_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32, a0: Option<Value>) -> Option<Value> {
+    let mut r0: Option<Value> = a0;
+    if let Some(value) = r0.as_mut() { if !ctx.direct_param(f, 0, value) { return None; } }
+    let mut r1: Option<Value> = None;
+    let mut r3: Option<Value> = None;
+    let mut r4: Option<Value> = None;
+    let mut r5: Option<Value> = None;
+    'b25: { 'b21: { 'b17: { 'b13: { 'b11: { 
+    { let value = ctx.direct_const(f, ConstId(32))?; direct::set(&mut r1, value); }
+    { let value = direct::copy(r0.as_ref()?); direct::set(&mut r3, value); }
+    { let value = ctx.direct_const(f, ConstId(16))?; direct::set(&mut r4, value); }
+    match direct::switch_str(&r3) {
+        Some(b"a") => { break 'b11; }
+        Some(b"b") => { direct::set(&mut r4, ctx.direct_const(f, ConstId(33))?); break 'b13; }
+        Some(b"c") => { direct::set(&mut r4, ctx.direct_const(f, ConstId(17))?); break 'b17; }
+        Some(b"d") => { direct::set(&mut r4, ctx.direct_const(f, ConstId(34))?); break 'b21; }
+        Some(_) => { direct::set(&mut r4, ctx.direct_const(f, ConstId(34))?); break 'b25; }
+        None => return None,
+    }
+    if direct::holds(BinaryOp::Equal, r3.as_ref()?, r4.as_ref()?)? { break 'b11; }
+    { let value = ctx.direct_const(f, ConstId(33))?; direct::set(&mut r4, value); }
+    if direct::holds(BinaryOp::Equal, r3.as_ref()?, r4.as_ref()?)? { break 'b13; }
+    { let value = ctx.direct_const(f, ConstId(17))?; direct::set(&mut r4, value); }
+    if direct::holds(BinaryOp::Equal, r3.as_ref()?, r4.as_ref()?)? { break 'b17; }
+    { let value = ctx.direct_const(f, ConstId(34))?; direct::set(&mut r4, value); }
+    if direct::holds(BinaryOp::Equal, r3.as_ref()?, r4.as_ref()?)? { break 'b21; }
+    break 'b25;
+    }
+    { let value = ctx.direct_const(f, ConstId(35))?; direct::set(&mut r4, value); }
+    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r4.as_ref()?)?; direct::set(&mut r1, value); }
+    }
+    { let value = ctx.direct_const(f, ConstId(36))?; direct::set(&mut r4, value); }
+    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r4.as_ref()?)?; direct::set(&mut r1, value); }
+    direct::clear(&mut r3);
+    break 'b25;
+    }
+    { let value = ctx.direct_const(f, ConstId(37))?; direct::set(&mut r4, value); }
+    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r4.as_ref()?)?; direct::set(&mut r1, value); }
+    direct::clear(&mut r3);
+    break 'b25;
+    }
+    { let value = ctx.direct_const(f, ConstId(38))?; direct::set(&mut r4, value); }
+    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r4.as_ref()?)?; direct::set(&mut r1, value); }
+    direct::clear(&mut r3);
+    break 'b25;
+    }
+    { let value = ctx.direct_const(f, ConstId(39))?; direct::set(&mut r5, value); }
+    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r5.as_ref()?)?; direct::set(&mut r4, value); }
+    { let mut value = direct::take(&mut r4)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    { let mut value = Value::Null; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    return None;
+}
+
 // PHP: {initializer}
 pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     'b0: {
@@ -1003,6 +1658,14 @@ pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
 
 // PHP: Model::getKeyName
 pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
+    if !G && resume == 0 {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let this = ctx.direct_this();
+        let value = fast_u0_f6::<G>(ctx, f, this.as_ref(), depth);
+        if let Some(this) = this { direct::discard(this); }
+        if let Some(value) = value { return ctx.direct_entered(2, value); }
+    }
     'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1018,8 +1681,38 @@ pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(2, None);
 }
 
+static RESTARTS_U0_F6: Restarts = Restarts::new();
+
+// PHP: Model::getKeyName (direct form)
+pub fn fast_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32) -> Option<Value> {
+    if G || RESTARTS_U0_F6.off() { return None; }
+    if !ctx.direct_room(depth) { RESTARTS_U0_F6.give_up(); return None; }
+    let value = fast_u0_f6_body::<G>(ctx, f, this, depth);
+    RESTARTS_U0_F6.tally(value.is_some());
+    value
+}
+
+#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]
+#[inline(always)]
+fn fast_u0_f6_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32) -> Option<Value> {
+    let mut r1: Option<Value> = None;
+    
+    { let value = ctx.direct_prop(f, PathId(0), this?)?; direct::set(&mut r1, value); }
+    { let mut value = direct::take(&mut r1)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    { let mut value = Value::Null; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    return None;
+}
+
 // PHP: Model::qualified
 pub fn phera_aot_u0_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
+    if !G && resume == 0 {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let this = ctx.direct_this();
+        let value = fast_u0_f7::<G>(ctx, f, this.as_ref(), depth);
+        if let Some(this) = this { direct::discard(this); }
+        if let Some(value) = value { return ctx.direct_entered(8, value); }
+    }
     'b8: {    'b6: {    'b5: {    'b4: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1033,6 +1726,21 @@ pub fn phera_aot_u0_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if let Err(exit) = ctx.load_const(0, Reg(0), ConstId(41)) { return exit; }
     if let Err(exit) = ctx.fetch_this(1, Reg(1)) { return exit; }
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(receiver) = ctx.direct_copy(Reg(1)) else { break 'direct None };
+            let Some(g) = ctx.direct_method(f, MethodSiteId(0), &receiver, 0, phera_aot_u0_f6::<false>) else { direct::discard(receiver); break 'direct None };
+            let value = fast_u0_f6::<G>(ctx, g, Some(&receiver), depth);
+            direct::discard(receiver); value
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(1));
+            if let Err(exit) = ctx.direct_result(2, Reg(2), value) { return exit; }
+            break 'b6;
+        }
+    }
     match ctx.call_method_known(2, MethodSiteId(0), Reg(2), phera_aot_u0_f6::<G>) {
         Ok(3) => {}
         Ok(6) => { break 'b6; }
@@ -1055,6 +1763,35 @@ pub fn phera_aot_u0_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(7, Some(Reg(0)));
     }
     return ctx.return_at(8, None);
+}
+
+static RESTARTS_U0_F7: Restarts = Restarts::new();
+
+// PHP: Model::qualified (direct form)
+pub fn fast_u0_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32) -> Option<Value> {
+    if G || RESTARTS_U0_F7.off() { return None; }
+    if !ctx.direct_room(depth) { RESTARTS_U0_F7.give_up(); return None; }
+    let value = fast_u0_f7_body::<G>(ctx, f, this, depth);
+    RESTARTS_U0_F7.tally(value.is_some());
+    value
+}
+
+#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]
+#[inline(always)]
+fn fast_u0_f7_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32) -> Option<Value> {
+    let mut r0: Option<Value> = None;
+    let mut r1: Option<Value> = None;
+    let mut r2: Option<Value> = None;
+    'b6: { 
+    { let value = ctx.direct_const(f, ConstId(41))?; direct::set(&mut r0, value); }
+    { let value = direct::copy(this?); direct::set(&mut r1, value); }
+    { let receiver = r1.as_ref()?; let g = ctx.direct_method(f, MethodSiteId(0), receiver, 0, phera_aot_u0_f6::<false>)?; let value = fast_u0_f6::<G>(ctx, g, Some(receiver), depth + 1)?; direct::set(&mut r2, value); }
+    break 'b6;
+    }
+    { let value = direct::binary(BinaryOp::Concat, r0.as_ref()?, r2.as_ref()?)?; direct::set(&mut r0, value); }
+    { let mut value = direct::take(&mut r0)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    { let mut value = Value::Null; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    return None;
 }
 
 // PHP: Model::make
@@ -1094,6 +1831,20 @@ pub fn phera_aot_u0_f9<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some((g, how)) = ctx.direct_static(f, 0, 0, phera_aot_u0_f10::<false>) else { break 'direct None };
+            let this = match how { DirectThis::None => None, DirectThis::Caller => match ctx.direct_this() { Some(this) => Some(this), None => break 'direct None } };
+            let value = fast_u0_f10::<G>(ctx, g, this.as_ref(), depth);
+            if let Some(this) = this { direct::discard(this); } value
+        };
+        if let Some(value) = direct {
+            if let Err(exit) = ctx.direct_result(0, Reg(0), value) { return exit; }
+            break 'b2;
+        }
+    }
     match ctx.init_static_call(0, (SymbolId(12), SymbolId(13)), ClassBinding::Forward) {
         Ok(1) => {}
         Ok(2) => { break 'b2; }
@@ -1114,6 +1865,14 @@ pub fn phera_aot_u0_f9<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
 
 // PHP: Model::prefix
 pub fn phera_aot_u0_f10<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
+    if !G && resume == 0 {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let this = ctx.direct_this();
+        let value = fast_u0_f10::<G>(ctx, f, this.as_ref(), depth);
+        if let Some(this) = this { direct::discard(this); }
+        if let Some(value) = value { return ctx.direct_entered(2, value); }
+    }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1125,6 +1884,26 @@ pub fn phera_aot_u0_f10<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(1, Some(Reg(0)));
     }
     return ctx.return_at(2, None);
+}
+
+static RESTARTS_U0_F10: Restarts = Restarts::new();
+
+// PHP: Model::prefix (direct form)
+pub fn fast_u0_f10<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32) -> Option<Value> {
+    if G || RESTARTS_U0_F10.off() { return None; }
+    if !ctx.direct_room(depth) { RESTARTS_U0_F10.give_up(); return None; }
+    let value = fast_u0_f10_body::<G>(ctx, f, this, depth);
+    RESTARTS_U0_F10.tally(value.is_some());
+    value
+}
+
+#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]
+#[inline(always)]
+fn fast_u0_f10_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32) -> Option<Value> {
+    
+    { let mut value = ctx.direct_const(f, ConstId(42))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    { let mut value = Value::Null; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    return None;
 }
 
 // PHP: Model::describe
@@ -1144,6 +1923,21 @@ pub fn phera_aot_u0_f11<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.load_const(1, Reg(1), ConstId(43)) { return exit; }
     if let Err(exit) = ctx.concat(2, Reg(0), Reg(0), Reg(1)) { return exit; }
     if let Err(exit) = ctx.fetch_this(3, Reg(1)) { return exit; }
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(receiver) = ctx.direct_copy(Reg(1)) else { break 'direct None };
+            let Some(g) = ctx.direct_method(f, MethodSiteId(0), &receiver, 0, phera_aot_u0_f12::<false>) else { direct::discard(receiver); break 'direct None };
+            let value = fast_u0_f12::<G>(ctx, g, Some(&receiver), depth);
+            direct::discard(receiver); value
+        };
+        if let Some(value) = direct {
+            ctx.direct_consume(Reg(1));
+            if let Err(exit) = ctx.direct_result(4, Reg(2), value) { return exit; }
+            break 'b8;
+        }
+    }
     match ctx.call_method_known(4, MethodSiteId(0), Reg(2), phera_aot_u0_f12::<G>) {
         Ok(5) => {}
         Ok(8) => { break 'b8; }
@@ -1170,6 +1964,14 @@ pub fn phera_aot_u0_f11<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
 
 // PHP: Model::kind
 pub fn phera_aot_u0_f12<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
+    if !G && resume == 0 {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let this = ctx.direct_this();
+        let value = fast_u0_f12::<G>(ctx, f, this.as_ref(), depth);
+        if let Some(this) = this { direct::discard(this); }
+        if let Some(value) = value { return ctx.direct_entered(2, value); }
+    }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1181,6 +1983,26 @@ pub fn phera_aot_u0_f12<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(1, Some(Reg(0)));
     }
     return ctx.return_at(2, None);
+}
+
+static RESTARTS_U0_F12: Restarts = Restarts::new();
+
+// PHP: Model::kind (direct form)
+pub fn fast_u0_f12<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32) -> Option<Value> {
+    if G || RESTARTS_U0_F12.off() { return None; }
+    if !ctx.direct_room(depth) { RESTARTS_U0_F12.give_up(); return None; }
+    let value = fast_u0_f12_body::<G>(ctx, f, this, depth);
+    RESTARTS_U0_F12.tally(value.is_some());
+    value
+}
+
+#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]
+#[inline(always)]
+fn fast_u0_f12_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32) -> Option<Value> {
+    
+    { let mut value = ctx.direct_const(f, ConstId(44))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    { let mut value = Value::Null; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    return None;
 }
 
 // PHP: Model::fail
@@ -1473,6 +2295,14 @@ pub fn phera_aot_u0_f18<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
 
 // PHP: User::kind
 pub fn phera_aot_u0_f19<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
+    if !G && resume == 0 {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let this = ctx.direct_this();
+        let value = fast_u0_f19::<G>(ctx, f, this.as_ref(), depth);
+        if let Some(this) = this { direct::discard(this); }
+        if let Some(value) = value { return ctx.direct_entered(2, value); }
+    }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1486,8 +2316,36 @@ pub fn phera_aot_u0_f19<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(2, None);
 }
 
+static RESTARTS_U0_F19: Restarts = Restarts::new();
+
+// PHP: User::kind (direct form)
+pub fn fast_u0_f19<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32) -> Option<Value> {
+    if G || RESTARTS_U0_F19.off() { return None; }
+    if !ctx.direct_room(depth) { RESTARTS_U0_F19.give_up(); return None; }
+    let value = fast_u0_f19_body::<G>(ctx, f, this, depth);
+    RESTARTS_U0_F19.tally(value.is_some());
+    value
+}
+
+#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]
+#[inline(always)]
+fn fast_u0_f19_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32) -> Option<Value> {
+    
+    { let mut value = ctx.direct_const(f, ConstId(53))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    { let mut value = Value::Null; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    return None;
+}
+
 // PHP: User::qualified
 pub fn phera_aot_u0_f20<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
+    if !G && resume == 0 {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let this = ctx.direct_this();
+        let value = fast_u0_f20::<G>(ctx, f, this.as_ref(), depth);
+        if let Some(this) = this { direct::discard(this); }
+        if let Some(value) = value { return ctx.direct_entered(5, value); }
+    }
     'b5: {    'b4: {    'b3: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1499,6 +2357,20 @@ pub fn phera_aot_u0_f20<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     }
     if let Err(exit) = ctx.load_const(0, Reg(0), ConstId(54)) { return exit; }
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some((g, how)) = ctx.direct_static(f, 1, 0, phera_aot_u0_f7::<false>) else { break 'direct None };
+            let this = match how { DirectThis::None => None, DirectThis::Caller => match ctx.direct_this() { Some(this) => Some(this), None => break 'direct None } };
+            let value = fast_u0_f7::<G>(ctx, g, this.as_ref(), depth);
+            if let Some(this) = this { direct::discard(this); } value
+        };
+        if let Some(value) = direct {
+            if let Err(exit) = ctx.direct_result(1, Reg(1), value) { return exit; }
+            break 'b3;
+        }
+    }
     match ctx.init_static_call(1, (SymbolId(16), SymbolId(17)), ClassBinding::Forward) {
         Ok(2) => {}
         Ok(3) => { break 'b3; }
@@ -1514,6 +2386,31 @@ pub fn phera_aot_u0_f20<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(4, Some(Reg(0)));
     }
     return ctx.return_at(5, None);
+}
+
+static RESTARTS_U0_F20: Restarts = Restarts::new();
+
+// PHP: User::qualified (direct form)
+pub fn fast_u0_f20<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32) -> Option<Value> {
+    if G || RESTARTS_U0_F20.off() { return None; }
+    if !ctx.direct_room(depth) { RESTARTS_U0_F20.give_up(); return None; }
+    let value = fast_u0_f20_body::<G>(ctx, f, this, depth);
+    RESTARTS_U0_F20.tally(value.is_some());
+    value
+}
+
+#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]
+#[inline(always)]
+fn fast_u0_f20_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, depth: u32) -> Option<Value> {
+    let mut r0: Option<Value> = None;
+    let mut r1: Option<Value> = None;
+    
+    { let value = ctx.direct_const(f, ConstId(54))?; direct::set(&mut r0, value); }
+    { let (g, how) = ctx.direct_static(f, 1, 0, phera_aot_u0_f7::<false>)?; let this = match how { DirectThis::None => None, DirectThis::Caller => Some(this?) }; let value = fast_u0_f7::<G>(ctx, g, this, depth + 1)?; direct::set(&mut r1, value); }
+    { let value = direct::binary(BinaryOp::Concat, r0.as_ref()?, r1.as_ref()?)?; direct::set(&mut r0, value); }
+    { let mut value = direct::take(&mut r0)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    { let mut value = Value::Null; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    return None;
 }
 
 // PHP: Magic::__call
@@ -1617,6 +2514,20 @@ pub fn phera_aot_u0_f24<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         16 => break 'b16,
         _ => return CompiledExit::Interpret { ip: resume },
     }
+    }
+    if !G {
+        let depth = ctx.direct_depth();
+        let f = ctx.direct_here();
+        let direct = 'direct: {
+            let Some(receiver) = ctx.direct_copy(Reg(0)) else { break 'direct None };
+            let Some(g) = ctx.direct_method(f, MethodSiteId(0), &receiver, 0, phera_aot_u0_f6::<false>) else { direct::discard(receiver); break 'direct None };
+            let value = fast_u0_f6::<G>(ctx, g, Some(&receiver), depth);
+            direct::discard(receiver); value
+        };
+        if let Some(value) = direct {
+            if let Err(exit) = ctx.direct_result(0, Reg(1), value) { return exit; }
+            break 'b3;
+        }
     }
     match ctx.call_method_known(0, MethodSiteId(0), Reg(1), phera_aot_u0_f6::<G>) {
         Ok(1) => {}
