@@ -584,9 +584,7 @@ impl<'a> Machine<'a> {
                     }
                 }
                 Step::Slow => {
-                    if COUNT {
-                        return self.counted_slow(non_simple, ip, work, executed);
-                    }
+                    self.executed += executed;
                     self.work = work;
                     self.publish(ip);
                     return LoopExit::Slow(*non_simple);
@@ -599,22 +597,6 @@ impl<'a> Machine<'a> {
             }
             continue 'frames;
         }
-    }
-
-    /// Publish the bytecode count on a fallback from the counted loop.
-    #[cold]
-    #[inline(never)]
-    fn counted_slow(
-        &mut self,
-        instruction: &Instruction,
-        ip: usize,
-        work: usize,
-        executed: u64,
-    ) -> LoopExit {
-        self.executed += executed;
-        self.work = work;
-        self.publish(ip);
-        LoopExit::Slow(*instruction)
     }
 
     /// The arms of [`Machine::step`] that the routes rarely run: kept out of
