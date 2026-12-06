@@ -4,10 +4,10 @@ use std::rc::Rc;
 
 use phera_bytecode::Visibility;
 use phera_extension_api::reflection::{
-    AttributeInfo, AttributeSite, AttributeTarget, ClassInfo, ClassSelector, ExtensionInfo,
-    FunctionTarget, GeneratorQuery, Initializer, MemberInfo, MemberKind, Members, PropertyHandle,
-    PropertyHookKind, PropertyRead, PropertyWrite, ReflectedClassKind, ReflectionContext,
-    SourceInfo,
+    AttributeInfo, AttributeSite, AttributeTarget, ClassInfo, ClassSelector, ConstructionArguments,
+    ExtensionInfo, FunctionTarget, GeneratorQuery, Initializer, MemberInfo, MemberKind, Members,
+    PropertyHandle, PropertyHookKind, PropertyRead, PropertyWrite, ReflectedClassKind,
+    ReflectionContext, ReflectorKind, SourceInfo,
 };
 use phera_extension_api::{LocalFuture, NativeError, NativeResult};
 use phera_value::{Object, PhpArray, Value};
@@ -21,6 +21,7 @@ use crate::code_table::FunctionIndex;
 mod cache;
 mod callables;
 mod constants;
+mod construction;
 mod functions;
 pub(crate) mod hook_calls;
 pub(crate) mod initializers;
@@ -56,6 +57,22 @@ fn flags(enabled: bool, bits: i64) -> i64 {
 }
 
 impl ReflectionContext for Vm {
+    fn reflect_allocate(&mut self, kind: ReflectorKind, names: &[Value]) -> Option<Rc<Object>> {
+        self.allocate_reflector(kind, names)
+    }
+
+    fn reflect_construct_plain(
+        &mut self,
+        class: &ClassInfo,
+        arguments: ConstructionArguments<'_>,
+    ) -> Option<Value> {
+        self.construct_plain_reflected(class.id, arguments)
+    }
+
+    fn reflect_initializer_literal(&self, initializer: &Initializer) -> Option<&Value> {
+        self.cached_reflection_literal(initializer)
+    }
+
     fn reflect_generator_function(&self, object: &Object) -> Result<FunctionTarget, NativeError> {
         self.generator_function(object)
     }
@@ -482,7 +499,7 @@ impl Vm {
                 .into_iter()
                 .map(|interface| interface.name.clone())
                 .collect(),
-            traits: class.traits.clone(),
+            traits: class.traits.iter().map(|used| used.name.clone()).collect(),
             trait_aliases,
             enum_backing: class
                 .enum_info

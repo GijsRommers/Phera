@@ -21,6 +21,7 @@ use crate::calls::frame::Frame;
 use crate::calls::frame_extras::IssetEntry;
 use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCallee};
 use crate::code_table::{FunctionIndex, FunctionShape};
+use crate::function_facts::FunctionFacts;
 
 impl Machine<'_> {
     /// `CallDirect` to a plain function with valid arguments: move (or copy,
@@ -29,7 +30,7 @@ impl Machine<'_> {
     /// an argument that fails its type's bit test, the frame limit) takes the
     /// general path.
     #[inline(always)]
-    pub(crate) fn enter_direct<const GUARDED: bool>(
+    pub(crate) fn enter_direct<const GUARDED: bool, const HOT: bool>(
         &mut self,
         caller: Position,
         unit_first: FunctionIndex,
@@ -89,9 +90,9 @@ impl Machine<'_> {
             }
             return Step::Switched(Position { frame, ip: 0 });
         }
-        self.enter_direct_general::<GUARDED>(
+        self.enter_direct_general::<GUARDED, HOT>(
             caller,
-            function,
+            (function, facts),
             (from, base, size, count, by_copy),
             destination,
             work,
@@ -99,15 +100,14 @@ impl Machine<'_> {
     }
 
     #[inline(never)]
-    fn enter_direct_general<const GUARDED: bool>(
+    fn enter_direct_general<const GUARDED: bool, const HOT: bool>(
         &mut self,
         caller: Position,
-        function: FunctionIndex,
+        (function, facts): (FunctionIndex, &FunctionFacts),
         (from, base, size, count, by_copy): (usize, usize, usize, usize, bool),
         destination: Reg,
         work: &mut usize,
     ) -> Step {
-        let facts = self.code.facts(function);
         let arguments = self.registers.window(from, count);
         let mut typed = facts.typed_parameters();
         if typed == 0 {
@@ -122,7 +122,7 @@ impl Machine<'_> {
         } else {
             for (index, (argument, mask)) in arguments
                 .iter()
-                .zip(facts.parameter_masks.iter())
+                .zip(self.code.parameter_masks(function).iter())
                 .enumerate()
             {
                 let Some(value) = argument else {
@@ -142,6 +142,25 @@ impl Machine<'_> {
                 typed >>= 1;
             }
         }
+        if !GUARDED
+            && let Some(leaf) = super::fast_leaf::BinaryLeaf::of(facts)
+            && let Some(value) = leaf.evaluate(|i| arguments.get(i)?.as_ref(), &[])
+        {
+            if !by_copy {
+                for slot in self.registers.window_mut(from, count) {
+                    *slot = None;
+                }
+            }
+            self.registers
+                .put_fast(caller.frame.base() + destination.index(), value);
+            *work += 1;
+            if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
+                *work = 0;
+                self.publish(caller.ip);
+                return Step::Yield;
+            }
+            return Step::Done(caller.ip);
+        }
         // Empty-body plain function (`[ReturnNull]`): arguments already passed
         // type and frame-limit checks, and the body has no side effects or
         // observable stack frame. Skip pushing/popping a frame entirely.
@@ -158,6 +177,9 @@ impl Machine<'_> {
             }
             self.registers
                 .put_fast(caller.frame.base() + destination.index(), Value::Null);
+            if HOT {
+                self.code.record_hot(function);
+            }
             *work += 1;
             if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
                 *work = 0;
@@ -167,19 +189,8 @@ impl Machine<'_> {
             return Step::Done(caller.ip);
         }
         self.registers.grow_to(base + size);
-        if by_copy {
-            for index in 0..count {
-                let value = match self.registers.window(from + index, 1) {
-                    [Some(value)] => crate::fast::duplicate(value),
-                    _ => return Step::Slow,
-                };
-                self.registers.put_empty(base + index, value);
-            }
-        } else {
-            for index in 0..count {
-                self.registers.move_slot(from + index, base + index);
-            }
-        }
+        self.registers
+            .transfer_arguments(from, base, count, by_copy);
         self.publish(caller.ip);
         let mut frame =
             Frame::new(function, base, Some(destination)).with_fast_return(facts.is_fast_return());
@@ -201,10 +212,11 @@ impl Machine<'_> {
     /// return type's bit test: write the value (for a constructor, the new
     /// object) into the caller's register and empty the callee's.
     #[inline(always)]
-    pub(super) fn leave_plain<const GUARDED: bool>(
+    pub(crate) fn leave_plain<const GUARDED: bool, const HOT: bool>(
         &mut self,
         frame: Frame,
         source: Option<Reg>,
+        facts: &FunctionFacts,
     ) -> Step {
         debug_assert_eq!(
             Some(frame.has_extras()),
@@ -226,46 +238,46 @@ impl Machine<'_> {
             let Some(caller) = self.stack.caller().copied() else {
                 return Step::Slow;
             };
-            if !frame.is_fast_return() {
-                let facts = self.code.facts(frame.function);
-                if facts.local.is_none() {
+            let value = if frame.is_fast_return() {
+                match source {
+                    Some(source) => {
+                        match self.registers.take_non_ref(frame.base() + source.index()) {
+                            Some(value) => value,
+                            None => return Step::Slow,
+                        }
+                    }
+                    None => Value::Null,
+                }
+            } else {
+                if facts.local().is_none() {
                     return Step::Slow;
                 }
-                if let Some(mask) = facts.return_mask {
-                    let value = match source {
-                        Some(source) => {
-                            match self.registers.window(frame.base() + source.index(), 1) {
-                                [Some(value)] if !value.is_reference() => value,
-                                _ => return Step::Slow,
-                            }
-                        }
-                        None => &Value::Null,
-                    };
-                    if !return_fits(mask, value) {
-                        return self.leave_plain_general::<GUARDED>(frame, source);
-                    }
-                }
-            }
-            let value = match source {
-                Some(source) => match self.registers.take_non_ref(frame.base() + source.index()) {
-                    Some(value) => value,
-                    None => return Step::Slow,
-                },
-                None => Value::Null,
+                let accepted = match (source, facts.return_mask) {
+                    (Some(source), mask) => self
+                        .registers
+                        .take_non_ref_if(frame.base() + source.index(), |value| {
+                            mask.is_none_or(|mask| return_fits(mask, value))
+                        }),
+                    (None, mask) => mask
+                        .is_none_or(|mask| return_fits(mask, &Value::Null))
+                        .then_some(Value::Null),
+                };
+                let Some(value) = accepted else {
+                    return self.leave_plain_general::<GUARDED, HOT>(frame, source);
+                };
+                value
             };
+            // The registers go in PHP's order below; only an unused
+            // temporary result that is the last handle on its value is freed
+            // before them, the slower way out.
             if GUARDED
-                && (frees_on_drop(&value)
-                    || (start != frame.base()
-                        && self.registers.holds_last_reference(start, frame.base())))
+                && frees_on_drop(&value)
+                && self.discards_result(frame, caller, source, destination)
             {
                 return self.leave_in_order(frame, caller, (source, destination), value);
             }
             self.stack.pop_for_return();
-            if source == Some(Reg(0)) {
-                self.registers.truncate_after_take_zero(start, frame.base());
-            } else {
-                self.registers.truncate(start);
-            }
+            self.registers.release_returned(start, frame.base());
             self.registers
                 .put_fast(caller.base() + destination.index(), value);
             return Step::Switched(Position {
@@ -273,11 +285,11 @@ impl Machine<'_> {
                 ip: caller.ip(),
             });
         }
-        self.leave_plain_general::<GUARDED>(frame, source)
+        self.leave_plain_general::<GUARDED, HOT>(frame, source)
     }
 
     #[inline(never)]
-    fn leave_plain_general<const GUARDED: bool>(
+    fn leave_plain_general<const GUARDED: bool, const HOT: bool>(
         &mut self,
         frame: Frame,
         source: Option<Reg>,
@@ -286,7 +298,7 @@ impl Machine<'_> {
             return if frame.discards_result() {
                 self.leave_discarded(frame, source)
             } else if frame.returns_to_native_loop() {
-                self.leave_to_native_loop::<GUARDED>(frame, source)
+                self.leave_to_native_loop::<GUARDED, HOT>(frame, source)
             } else if !GUARDED && self.stack.depth() == self.stop + 1 {
                 self.leave_to_native(frame, source)
             } else {
@@ -298,7 +310,7 @@ impl Machine<'_> {
         let start = frame.base() - kind.prefix();
         let facts = self.code.facts(frame.function);
         if depth <= self.stop + 1
-            || facts.local.is_none()
+            || facts.local().is_none()
             || (frame.has_extras() && !self.extras_release_on_return::<GUARDED>(depth))
             || self.stack.has_calls_from(start)
         {
@@ -328,7 +340,7 @@ impl Machine<'_> {
                                 .as_any()
                                 .downcast_ref::<crate::classes::Class>()
                                 .map(|c| c.index),
-                            _ => self.stack.extras(depth - 1).called.or(facts.class),
+                            _ => self.stack.extras(depth - 1).called.or(facts.class()),
                         }
                     } else {
                         None
@@ -369,20 +381,18 @@ impl Machine<'_> {
         } else {
             value
         };
-        // Where the order of releases can be seen, the slower way out.
+        // An unused temporary result that is the last handle on its value
+        // is freed before the registers, the slower way out (see
+        // `leave_plain`).
         if GUARDED
-            && ((!returns_this && frees_on_drop(&value))
-                || (start != frame.base()
-                    && self.registers.holds_last_reference(start, frame.base())))
+            && !returns_this
+            && frees_on_drop(&value)
+            && self.discards_result(frame, caller, source, destination)
         {
             return self.leave_in_order(frame, caller, (source, destination), value);
         }
         self.stack.pop_for_return();
-        if !frame.has_extras() && kind != CallKind::Constructor && source == Some(Reg(0)) {
-            self.registers.truncate_after_take_zero(start, frame.base());
-        } else {
-            self.registers.truncate(start);
-        }
+        self.registers.release_returned(start, frame.base());
         self.registers
             .put_fast(caller.base() + destination.index(), value);
         Step::Switched(Position {
@@ -427,9 +437,9 @@ impl Machine<'_> {
         Some(result)
     }
 
-    /// A plain return whose releases PHP orders visibly: an unused
-    /// temporary result is freed first (see `discarded_results`), then the
-    /// variables, then `$this` and the closure.
+    /// A plain return whose unused temporary result is the last handle on
+    /// its value: the result is freed first (see `discarded_results`), then
+    /// the variables, then `$this` and the closure.
     #[cold]
     #[inline(never)]
     fn leave_in_order(
@@ -471,7 +481,7 @@ impl Machine<'_> {
         let facts = self.code.facts(frame.function);
         let depth = self.stack.depth();
         let function = self.code.function(frame.function);
-        if facts.local.is_none()
+        if facts.local().is_none()
             || frame.returns_to_native_loop()
             || function.is_generator
             || function.returns_reference
@@ -514,7 +524,7 @@ impl Machine<'_> {
     /// (`calls::native_loops`). The cases `leave_to_native` leaves to the
     /// VM stay with it here too.
     #[inline(never)]
-    fn leave_to_native_loop<const GUARDED: bool>(
+    fn leave_to_native_loop<const GUARDED: bool, const HOT: bool>(
         &mut self,
         frame: Frame,
         source: Option<Reg>,
@@ -522,7 +532,7 @@ impl Machine<'_> {
         let facts = self.code.facts(frame.function);
         let depth = self.stack.depth();
         let function = self.code.function(frame.function);
-        if facts.local.is_none()
+        if facts.local().is_none()
             || function.is_generator
             || function.returns_reference
             || (frame.has_extras() && {
@@ -564,6 +574,9 @@ impl Machine<'_> {
                 &mut value,
             )
         {
+            if HOT {
+                self.code.record_hot(next_frame.function);
+            }
             if self.spend_work() {
                 return Step::Yield;
             }
@@ -669,6 +682,30 @@ impl Machine<'_> {
         self.send_owned(position, value).unwrap_or(Step::Slow)
     }
 
+    /// `SendTake`: a temporary read once, moved into the callee's window.
+    /// A reference, or a call on the general path, gets it back.
+    #[inline(always)]
+    pub(super) fn send_take(&mut self, position: Position, source: Reg) -> Step {
+        let slot = position.frame.base() + source.index();
+        match self.registers.take_defined(slot) {
+            Some(value) if !matches!(value, Value::Reference(_)) => {
+                match self.send_owned(position, value) {
+                    Ok(step) => step,
+                    Err(value) => {
+                        self.registers.put(slot, value);
+                        Step::Slow
+                    }
+                }
+            }
+            other => {
+                if let Some(value) = other {
+                    self.registers.put(slot, value);
+                }
+                Step::Slow
+            }
+        }
+    }
+
     /// Sends `value` as [`Self::send`] does, or gives it back untouched
     /// when the call takes the general path.
     #[inline(always)]
@@ -683,7 +720,7 @@ impl Machine<'_> {
         let index = call.sent as usize;
         let accepted = match call.callee {
             PreparedCallee::Php(function) => {
-                !call.flags.contains(CallFlags::DETAILS)
+                !call.flags.contains(CallFlags::SIDE_ENTRIES)
                     && (self.accepts_argument(function, index, &value)
                         || self.accepts_on_second_look(function, index, &mut value))
             }
@@ -712,7 +749,7 @@ impl Machine<'_> {
     /// for `float $x` stays in the loop). `false`, with `value` untouched, for
     /// anything else.
     #[inline(never)]
-    pub(super) fn accepts_on_second_look(
+    pub(crate) fn accepts_on_second_look(
         &self,
         function: FunctionIndex,
         index: usize,
@@ -733,8 +770,9 @@ impl Machine<'_> {
             return false;
         };
         let widens = facts.takes_value(index)
-            && facts
-                .parameter_masks
+            && self
+                .code
+                .parameter_masks(function)
                 .get(index)
                 .is_some_and(|mask| mask.intersects(phera_bytecode::TypeMask::FLOAT));
         if widens {
@@ -747,7 +785,7 @@ impl Machine<'_> {
     /// value: no declared type, or a built-in type the value has. Class types
     /// are checked directly in [`Self::accepts_on_second_look`].
     #[inline(always)]
-    pub(super) fn accepts_argument(
+    pub(crate) fn accepts_argument(
         &self,
         function: FunctionIndex,
         index: usize,
@@ -758,7 +796,7 @@ impl Machine<'_> {
             return false;
         }
         !facts.is_typed(index)
-            || facts.parameter_masks[index].intersects(crate::types::own_type(value))
+            || self.code.parameter_masks(function)[index].intersects(crate::types::own_type(value))
     }
 
     /// Whether `value` is an object of a class that the absolute class, union,
@@ -785,10 +823,14 @@ impl Machine<'_> {
     /// general path.
     #[inline(always)]
     fn general_accepts(&self, index: usize, value: &Value) -> bool {
-        let Some(details) = self.stack.top_details() else {
+        if self
+            .stack
+            .top_named()
+            .is_some_and(|named| named.next.is_some())
+        {
             return false;
-        };
-        let Some(callee) = details.callee.as_ref().filter(|_| details.named.is_none()) else {
+        }
+        let Some(callee) = self.stack.top_callee() else {
             return false;
         };
         // `spl_object_id($object)`: an object needs no coercion, and the
@@ -854,7 +896,11 @@ impl Machine<'_> {
     /// arguments all arrived positionally and passed their checks: push the
     /// frame. `$this` and a closure's captures are in the window already.
     #[inline(always)]
-    pub(super) fn enter_prepared(&mut self, position: Position, destination: Reg) -> Step {
+    pub(super) fn enter_prepared<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        destination: Reg,
+    ) -> Step {
         let Some(call) = self.stack.last_call().copied() else {
             return Step::Slow;
         };
@@ -862,7 +908,7 @@ impl Machine<'_> {
             PreparedCallee::Php(function) => function,
             PreparedCallee::Constructed => return self.finish_construction(position, destination),
             PreparedCallee::General => {
-                return self.finish_direct_method(position, destination, call);
+                return self.finish_general_call(position, destination, call);
             }
             // A pure built-in answers in the loop (`call_prepared_native`;
             // its store is the guarded one, which is right in either loop).
@@ -882,6 +928,13 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
+        if !GUARDED
+            && call.kind == CallKind::Method
+            && let Some(leaf) = super::fast_leaf::BinaryLeaf::of(facts)
+            && let Some(step) = self.try_return_prepared_leaf(position, destination, call, leaf)
+        {
+            return step;
+        }
         let Some(call) = self.stack.pop_plain() else {
             return Step::Slow;
         };
@@ -900,6 +953,27 @@ impl Machine<'_> {
             return Step::Yield;
         }
         Step::Switched(Position { frame, ip: 0 })
+    }
+
+    #[inline(never)]
+    fn try_return_prepared_leaf(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        call: super::prepared_call::PreparedCall,
+        leaf: super::fast_leaf::BinaryLeaf,
+    ) -> Option<Step> {
+        let args = self.registers.window(call.base(), call.sent as usize);
+        let value = leaf.evaluate(|i| args.get(i)?.as_ref(), &[])?;
+        self.stack.pop_plain()?;
+        self.registers.truncate(call.start());
+        self.registers
+            .put_fast(position.frame.base() + destination.index(), value);
+        if self.spend_work() {
+            self.publish(position.ip);
+            return Some(Step::Yield);
+        }
+        Some(Step::Done(position.ip))
     }
 }
 

@@ -82,7 +82,7 @@ impl Vm {
         for (offset, argument) in arguments.iter().enumerate() {
             self.registers.put(base + offset, argument.clone());
         }
-        self.call_stack.push_call(call, details);
+        self.call_stack.restore_call(call, details);
     }
 
     /// Keeps the arguments of a native call that missed a class, for its

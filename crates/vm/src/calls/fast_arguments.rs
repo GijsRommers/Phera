@@ -18,12 +18,98 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use phera_bytecode::{ConstId, Path, PathBase, PathId, Reg, Target, TypeId};
-use phera_value::Value;
+use phera_value::{ArrayKey, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::calls::prepared_call::PreparedCallee;
+use crate::calls::prepared_call::{CallFlags, PreparedCallee};
 
 impl Machine<'_> {
+    /// Validate the whole spread before writing any argument. The VM handles
+    /// names, references, type coercion and arguments beyond the parameters.
+    #[inline(never)]
+    pub(super) fn send_array_spread(&mut self, position: Position, source: Reg) -> Step {
+        let Some(Some(Value::Array(array))) = self
+            .registers
+            .slot_at(position.frame.base() + source.index())
+        else {
+            return Step::Slow;
+        };
+        let count = array.len();
+        if count == 0 {
+            return Step::Done(position.ip);
+        }
+        let Some(call) = self.stack.last_call().copied() else {
+            return Step::Slow;
+        };
+        if call.flags.contains(CallFlags::NAMED)
+            || call.flags.contains(CallFlags::MAGIC)
+            || self.stack.top_named().is_some()
+        {
+            return Step::Slow;
+        }
+        let first = call.sent as usize;
+        let base = call.base() + first;
+        if base + count > self.registers.len()
+            || self
+                .registers
+                .window(base, count)
+                .iter()
+                .any(Option::is_some)
+        {
+            return Step::Slow;
+        }
+        let native_params = match call.callee {
+            PreparedCallee::Native(id) => {
+                let Some(params) = self
+                    .registry
+                    .function_at(id)
+                    .and_then(|entry| entry.params.get(first..first + count))
+                else {
+                    return Step::Slow;
+                };
+                Some(params)
+            }
+            PreparedCallee::Constructed => return Step::Slow,
+            _ => None,
+        };
+        let accepts = |(offset, value): (usize, &Value)| {
+            !value.is_reference()
+                && match call.callee {
+                    PreparedCallee::Php(function) => {
+                        self.accepts_argument(function, first + offset, value)
+                    }
+                    PreparedCallee::Native(_) => native_params
+                        .is_some_and(|params| !params[offset].by_ref && !params[offset].variadic),
+                    other => self.other_accepts(other, first + offset, value),
+                }
+        };
+        let accepted = match array.list_slots() {
+            Some((_, slots)) => slots.iter().flatten().enumerate().all(accepts),
+            None => array.iter().enumerate().all(|(offset, (key, value))| {
+                matches!(key, ArrayKey::Int(_)) && accepts((offset, value))
+            }),
+        };
+        if !accepted {
+            return Step::Slow;
+        }
+        let array = array.clone();
+        let mut write = |(offset, value)| {
+            self.registers
+                .put_empty(base + offset, crate::fast::duplicate(value));
+        };
+        match array.list_slots() {
+            Some((_, slots)) => slots.iter().flatten().enumerate().for_each(write),
+            None => array
+                .iter()
+                .enumerate()
+                .for_each(|(offset, (_, value))| write((offset, value))),
+        }
+        if let Some(call) = self.stack.last_call_mut() {
+            call.mark_sent(first + count - 1, true);
+        }
+        Step::Done(position.ip)
+    }
+
     /// `ReceiveDefault`: skip the default's code when the argument was passed.
     #[inline(always)]
     pub(super) fn receive_default(
@@ -88,7 +174,7 @@ impl Machine<'_> {
         let takes_reference = match call.callee {
             PreparedCallee::Php(function) => {
                 let facts = self.code.facts(function);
-                facts.takes_reference(index) && !facts.is_typed(index)
+                self.code.takes_reference(function, index) && !facts.is_typed(index)
             }
             // `preg_match($pattern, $subject, $matches)` in a namespace: the
             // general send would make the same reference and store it as it

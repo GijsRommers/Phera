@@ -16,16 +16,14 @@
 //!     BuiltinUnary  is_null, value -> result      // the built-in's own instruction
 //!     Jump          done
 //! general:
-//!     InitCall App\is_null; SendLocal value; Call; Move -> result
+//!     InitCall App\is_null; SendLocal value; Call -> result
 //! done:
 //! ```
 //!
 //! The guard comes before the argument, as PHP finds the function before it
 //! evaluates the arguments. The argument is compiled once for each form, so
-//! only arguments that declare nothing qualify: variables, literals,
-//! constants, and property, element and static property reads of those. A
-//! closure, an arrow function or an anonymous class would be declared twice,
-//! and keeps the general call alone.
+//! only a bounded argument tree that declares nothing qualifies. Each arm
+//! releases its own argument temporaries before the result is used.
 
 use phera_ast::{Argument, Arguments, Expression, ExpressionKind, MemberName, Variable};
 use phera_bytecode::{BuiltinUnary, Reg};
@@ -35,6 +33,10 @@ use crate::{CompileError, Compiler};
 
 use super::builtin_calls::builtin_unary;
 use super::builtin_literals::defined_literal;
+
+const ARGUMENT_BUDGET: usize = 32;
+// Even a small argument tree can contain a deep stack of guarded calls.
+const MAX_GUARD_DEPTH: u8 = 2;
 
 impl Compiler<'_> {
     /// Both forms of an unqualified unary built-in call in a namespace, or
@@ -48,53 +50,34 @@ impl Compiler<'_> {
         arguments: &Arguments,
         line: usize,
     ) -> Result<Option<Reg>, CompileError> {
-        let Some((operator, argument)) = self.guarded_operation(fallback, arguments) else {
+        let Some((operator, argument)) = self.guarded_operation(fallback, arguments, true) else {
             return Ok(None);
         };
-        let destination = self.allocate_register()?;
-        let guard = self.emit(
-            Instruction::GuardBuiltin {
-                name: resolved.to_owned(),
-                fallback: Some(fallback.to_owned()),
-                call: Target(0),
-            },
+        self.compile_guarded_call(
+            resolved,
+            fallback,
+            std::slice::from_ref(argument),
             line,
-        );
-        let source = if operator == BuiltinUnary::Defined {
-            match defined_literal(&argument.value) {
-                Some(name) => self.literal(name, line)?,
-                None => return Err(self.error("defined() without a literal name", line)),
-            }
-        } else {
-            self.builtin_operand(&argument.value, line)?
-        };
-        self.emit(
-            Instruction::NamespacedBuiltin {
-                destination,
-                operator,
-                source,
+            |this, destination| {
+                let source = if operator == BuiltinUnary::Defined {
+                    let name = defined_literal(&argument.value)
+                        .ok_or_else(|| this.error("defined() without a literal name", line))?;
+                    this.literal(name, line)?
+                } else {
+                    this.builtin_operand(&argument.value, line)?
+                };
+                this.emit(
+                    Instruction::NamespacedBuiltin {
+                        destination,
+                        operator,
+                        source,
+                    },
+                    line,
+                );
+                Ok(())
             },
-            line,
-        );
-        let done = self.emit(Instruction::Jump(Target(0)), line);
-        self.patch(guard, self.position());
-        self.emit(
-            Instruction::StartCall {
-                name: resolved.to_owned(),
-                fallback: Some(fallback.to_owned()),
-            },
-            line,
-        );
-        let result = self.compile_arguments(arguments, line)?;
-        self.emit(
-            Instruction::Move {
-                destination,
-                source: result,
-            },
-            line,
-        );
-        self.patch(done, self.position());
-        Ok(Some(destination))
+        )
+        .map(Some)
     }
 
     /// Both forms of an unqualified positional call to a direct native function
@@ -111,9 +94,10 @@ impl Compiler<'_> {
         let Arguments::List(args) = arguments else {
             return Ok(None);
         };
-        if args
-            .iter()
-            .any(|argument| argument.spread || argument.name.is_some())
+        if self.guarded_call_depth >= MAX_GUARD_DEPTH
+            || args
+                .iter()
+                .any(|argument| argument.spread || argument.name.is_some())
         {
             return Ok(None);
         }
@@ -131,13 +115,45 @@ impl Compiler<'_> {
         if args.len() > positional {
             return Ok(None);
         }
-        let mut budget = 32usize;
+        let mut budget = ARGUMENT_BUDGET;
         if !args
             .iter()
-            .all(|argument| declares_nothing_bounded(&argument.value, &mut budget))
+            .all(|argument| declares_nothing_bounded(&argument.value, &mut budget, true))
         {
             return Ok(None);
         }
+        self.compile_guarded_call(resolved, fallback, args, line, |this, destination| {
+            if let Some(source) = this.compile_builtin_call(fallback, arguments, line)? {
+                this.emit(
+                    Instruction::Move {
+                        destination,
+                        source,
+                    },
+                    line,
+                );
+            } else {
+                this.emit(
+                    Instruction::StartCall {
+                        name: fallback.to_owned(),
+                        fallback: None,
+                    },
+                    line,
+                );
+                this.compile_arguments_to(args, destination, line)?;
+            }
+            Ok(())
+        })
+        .map(Some)
+    }
+
+    fn compile_guarded_call(
+        &mut self,
+        resolved: &str,
+        fallback: &str,
+        arguments: &[Argument],
+        line: usize,
+        fast: impl FnOnce(&mut Self, Reg) -> Result<(), CompileError>,
+    ) -> Result<Reg, CompileError> {
         let destination = self.allocate_register()?;
         let guard = self.emit(
             Instruction::GuardBuiltin {
@@ -147,31 +163,25 @@ impl Compiler<'_> {
             },
             line,
         );
-        let fast_mark = self.mark_temporaries();
-        let fast_result =
-            if let Some(result) = self.compile_builtin_call(fallback, arguments, line)? {
-                result
-            } else {
-                self.emit(
-                    Instruction::StartCall {
-                        name: fallback.to_owned(),
-                        fallback: None,
-                    },
-                    line,
-                );
-                self.compile_arguments(arguments, line)?
-            };
-        self.emit(
-            Instruction::Move {
-                destination,
-                source: fast_result,
-            },
-            line,
-        );
-        self.release_temporaries(fast_mark);
+        self.guarded_call_depth += 1;
+        let released_at_entry = self.released.clone();
+        let mark = self.mark_temporaries();
+        let start = self.temporaries_start();
+        let diagnostic_start = self.compile_diagnostics.borrow().len();
+        fast(self, destination)?;
+        self.release_guarded_call_operands(start, destination, line);
+        self.release_scalar_temporaries(mark);
         let done = self.emit(Instruction::Jump(Target(0)), line);
         self.patch(guard, self.position());
-        let slow_mark = self.mark_temporaries();
+
+        let released_on_fast_path = std::mem::replace(&mut self.released, released_at_entry);
+        // The slow arm compiles the original argument list and records its
+        // source diagnostics. The duplicate fast arm must not report them twice.
+        self.compile_diagnostics
+            .borrow_mut()
+            .truncate(diagnostic_start);
+        let mark = self.mark_temporaries();
+        let start = self.temporaries_start();
         self.emit(
             Instruction::StartCall {
                 name: resolved.to_owned(),
@@ -179,17 +189,16 @@ impl Compiler<'_> {
             },
             line,
         );
-        let result = self.compile_arguments(arguments, line)?;
-        self.emit(
-            Instruction::Move {
-                destination,
-                source: result,
-            },
-            line,
-        );
-        self.release_temporaries(slow_mark);
+        // A namespaced function can return by reference. Writing its result
+        // here keeps the reference available to an enclosing call.
+        self.compile_arguments_to(arguments, destination, line)?;
+        self.release_guarded_call_operands(start, destination, line);
+        self.release_scalar_temporaries(mark);
+        self.released
+            .retain(|register| released_on_fast_path.contains(register));
+        self.guarded_call_depth -= 1;
         self.patch(done, self.position());
-        Ok(Some(destination))
+        Ok(destination)
     }
 
     /// The built-in a call of the global `name` with these arguments runs as
@@ -198,6 +207,7 @@ impl Compiler<'_> {
         &self,
         name: &str,
         arguments: &'a Arguments,
+        allow_calls_and_branches: bool,
     ) -> Option<(BuiltinUnary, &'a Argument)> {
         let Arguments::List(arguments) = arguments else {
             return None;
@@ -205,7 +215,8 @@ impl Compiler<'_> {
         let [argument] = arguments.as_slice() else {
             return None;
         };
-        if argument.spread || argument.name.is_some() {
+        if self.guarded_call_depth >= MAX_GUARD_DEPTH || argument.spread || argument.name.is_some()
+        {
             return None;
         }
         let name = name.to_ascii_lowercase();
@@ -215,74 +226,99 @@ impl Compiler<'_> {
         if operator == BuiltinUnary::Defined && defined_literal(&argument.value).is_none() {
             return None;
         }
-        declares_nothing(&argument.value).then_some((operator, argument))
+        let mut budget = ARGUMENT_BUDGET;
+        declares_nothing_bounded(&argument.value, &mut budget, allow_calls_and_branches)
+            .then_some((operator, argument))
     }
 }
 
-/// Whether compiling `expression` twice is the same as compiling it once:
-/// it is made only of variables, literals, constants and reads of
-/// properties, elements and static properties of those. Walked with a stack
-/// of its own, so a deep expression needs no deep Rust stack.
-fn declares_nothing(expression: &Expression) -> bool {
-    let mut budget = usize::MAX;
-    declares_nothing_bounded(expression, &mut budget)
+/// A guarded call compiles its arguments twice. Stop before duplicating a
+/// large tree or anything with declarations or nested compiler state changes.
+fn declares_nothing_bounded(
+    expression: &Expression,
+    budget: &mut usize,
+    allow_calls_and_branches: bool,
+) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    let mut visit =
+        |child: &Expression| declares_nothing_bounded(child, budget, allow_calls_and_branches);
+    match &expression.kind {
+        ExpressionKind::Literal(_)
+        | ExpressionKind::Name(_)
+        | ExpressionKind::MagicConstant(_)
+        | ExpressionKind::Variable(Variable::Named(_)) => true,
+        ExpressionKind::Variable(Variable::Dynamic(name)) if allow_calls_and_branches => {
+            visit(name)
+        }
+        ExpressionKind::Property { target, name, .. } => {
+            visit(target) && visit_member(name, &mut visit)
+        }
+        ExpressionKind::Index { target, index } => {
+            visit(target) && index.as_deref().is_some_and(&mut visit)
+        }
+        ExpressionKind::StaticProperty {
+            class,
+            name: Variable::Named(_),
+            ..
+        }
+        | ExpressionKind::ClassConstant {
+            class,
+            name: MemberName::Identifier(_),
+        } => visit(class),
+        ExpressionKind::Array(items) => items.iter().all(|item| {
+            !item.by_reference
+                && !item.spread
+                && item.key.as_ref().is_none_or(&mut visit)
+                && visit(&item.value)
+        }),
+        ExpressionKind::Unary { operand, .. } | ExpressionKind::Cast { operand, .. } => {
+            visit(operand)
+        }
+        ExpressionKind::Binary { left, right, .. } => visit(left) && visit(right),
+        ExpressionKind::Call {
+            callee, arguments, ..
+        } if allow_calls_and_branches => visit(callee) && visit_arguments(arguments, &mut visit),
+        ExpressionKind::MethodCall {
+            target,
+            name,
+            arguments,
+            ..
+        }
+        | ExpressionKind::StaticCall {
+            class: target,
+            name,
+            arguments,
+        } if allow_calls_and_branches => {
+            visit(target)
+                && visit_member(name, &mut visit)
+                && visit_arguments(arguments, &mut visit)
+        }
+        ExpressionKind::Ternary {
+            condition,
+            then,
+            otherwise,
+        } if allow_calls_and_branches => {
+            visit(condition) && then.as_deref().is_none_or(&mut visit) && visit(otherwise)
+        }
+        ExpressionKind::Isset(operands) if allow_calls_and_branches => operands.iter().all(visit),
+        ExpressionKind::Empty(operand) if allow_calls_and_branches => visit(operand),
+        _ => false,
+    }
 }
 
-fn declares_nothing_bounded(expression: &Expression, budget: &mut usize) -> bool {
-    let mut pending = vec![expression];
-    while let Some(expression) = pending.pop() {
-        if *budget == 0 {
-            return false;
-        }
-        *budget -= 1;
-        match &expression.kind {
-            ExpressionKind::Literal(_)
-            | ExpressionKind::Name(_)
-            | ExpressionKind::MagicConstant(_)
-            | ExpressionKind::Variable(Variable::Named(_)) => {}
-            ExpressionKind::Property { target, name, .. } => {
-                pending.push(target);
-                if let MemberName::Expression(name) = name {
-                    pending.push(name);
-                }
-            }
-            ExpressionKind::Index { target, index } => {
-                pending.push(target);
-                match index {
-                    Some(index) => pending.push(index),
-                    // `$a[]` cannot be read: the general call raises the error.
-                    None => return false,
-                }
-            }
-            ExpressionKind::StaticProperty {
-                class,
-                name: Variable::Named(_),
-                ..
-            }
-            | ExpressionKind::ClassConstant {
-                class,
-                name: MemberName::Identifier(_),
-            } => pending.push(class),
-            ExpressionKind::Array(items) => {
-                for item in items {
-                    if item.by_reference || item.spread {
-                        return false;
-                    }
-                    if let Some(key) = &item.key {
-                        pending.push(key);
-                    }
-                    pending.push(&item.value);
-                }
-            }
-            ExpressionKind::Unary { operand, .. } | ExpressionKind::Cast { operand, .. } => {
-                pending.push(operand);
-            }
-            ExpressionKind::Binary { left, right, .. } => {
-                pending.push(left);
-                pending.push(right);
-            }
-            _ => return false,
-        }
+fn visit_member(name: &MemberName, visit: &mut impl FnMut(&Expression) -> bool) -> bool {
+    match name {
+        MemberName::Identifier(_) => true,
+        MemberName::Expression(name) => visit(name),
     }
-    true
+}
+
+fn visit_arguments(arguments: &Arguments, visit: &mut impl FnMut(&Expression) -> bool) -> bool {
+    match arguments {
+        Arguments::List(arguments) => arguments.iter().all(|argument| visit(&argument.value)),
+        Arguments::FirstClassCallable => false,
+    }
 }

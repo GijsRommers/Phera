@@ -3,11 +3,11 @@
 //! `parse_url('example.com:80/')` has a host and port but no scheme.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray, Value,
-    args,
+    ArrayKey, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray,
+    Value, args,
 };
 
-pub(super) const ENTRY: FunctionEntry = FunctionEntry::sync(
+pub(super) const ENTRY: FunctionEntry = FunctionEntry::lean(
     "parse_url",
     &[
         Param::new("url", ParamType::String),
@@ -39,7 +39,7 @@ struct Url<'a> {
     fragment: Option<&'a [u8]>,
 }
 
-fn parse_url(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn parse_url(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let Some(url) = parse(args::bytes(arguments, 0)) else {
         return Ok(Value::Bool(false));
     };

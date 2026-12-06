@@ -27,7 +27,18 @@ impl Fork<'_> {
     /// The copy of an object, made empty and filled later.
     pub fn object(&mut self, original: &Rc<Object>) -> Rc<Object> {
         let address = Rc::as_ptr(original) as usize;
-        if let Some(copy) = self.objects.get(&address) {
+        let index = original.id.saturating_sub(1) as usize;
+        let dense = self
+            .layout
+            .and_then(|layout| layout.indexed_objects.get(index))
+            .and_then(Option::as_ref)
+            .is_some_and(|source| source.as_ptr() == Rc::as_ptr(original));
+        let existing = if dense {
+            self.object_copies[index].as_ref()
+        } else {
+            self.objects.get(&address)
+        };
+        if let Some(copy) = existing {
             return copy.clone();
         }
         let copy = Rc::new(Object {
@@ -48,7 +59,11 @@ impl Fork<'_> {
             Destruction::Done => copy.mark_destructed(),
             Destruction::Never => {}
         }
-        self.objects.insert(address, copy.clone());
+        if dense {
+            self.object_copies[index] = Some(copy.clone());
+        } else {
+            self.objects.insert(address, copy.clone());
+        }
         let original_identity = original.identity();
         if original_identity != address {
             self.identities.insert(original_identity, copy.identity());
@@ -59,7 +74,24 @@ impl Fork<'_> {
 
     /// The copy of the object at `address` in the original, if it was copied.
     pub fn copy_at(&self, address: usize) -> Option<Rc<Object>> {
-        self.objects.get(&address).cloned()
+        self.copy_by_address(address).cloned()
+    }
+
+    fn copy_by_address(&self, address: usize) -> Option<&Rc<Object>> {
+        if let Some(index) = self
+            .layout
+            .and_then(|layout| layout.object_slots.get(&address))
+        {
+            return self.object_copies[*index].as_ref();
+        }
+        self.objects.get(&address)
+    }
+
+    pub(super) fn copies(&self) -> impl Iterator<Item = &Rc<Object>> {
+        self.object_copies
+            .iter()
+            .flatten()
+            .chain(self.objects.values())
     }
 
     /// A weak handle on the copy of the handle's object, or a dead handle
@@ -74,8 +106,7 @@ impl Fork<'_> {
     /// The identity of the copy of the object whose identity was
     /// `original`, if that object has been copied.
     pub fn identity(&self, original: usize) -> Option<usize> {
-        self.objects
-            .get(&original)
+        self.copy_by_address(original)
             .map(|copy| copy.identity())
             .or_else(|| self.identities.get(&original).copied())
     }
@@ -126,7 +157,7 @@ impl Fork<'_> {
 
     /// After a refusal: the copies are dropped without their destructors.
     pub(super) fn discard(&mut self) {
-        for copy in self.objects.values() {
+        for copy in self.copies() {
             copy.mark_destructed();
         }
         self.unfilled_objects.clear();
@@ -137,7 +168,12 @@ impl Fork<'_> {
     /// original was not reachable from the snapshot's roots), without its
     /// destructor, which belongs to the request that made it.
     pub(super) fn into_copies(self) -> Vec<Rc<Object>> {
-        let copies: Vec<Rc<Object>> = self.objects.into_values().collect();
+        let copies: Vec<Rc<Object>> = self
+            .object_copies
+            .into_iter()
+            .flatten()
+            .chain(self.objects.into_values())
+            .collect();
         for copy in &copies {
             if Rc::strong_count(copy) == 1 {
                 copy.mark_destructed();
@@ -149,16 +185,33 @@ impl Fork<'_> {
             .collect()
     }
 
-    /// Single-pass weak handle collection for `ClassTable::objects`.
-    pub(super) fn into_weak_copies(self) -> Vec<Weak<Object>> {
-        let mut weak = Vec::with_capacity(self.objects.len());
-        for copy in self.objects.into_values() {
+    /// Build the VM's weak registry indexed by id, so tracking a new
+    /// object never replaces a live object at an unrelated slot.
+    pub(super) fn into_weak_copies(self, tracked_slots: usize) -> Vec<Weak<Object>> {
+        let mut weak = Vec::with_capacity(tracked_slots);
+        weak.resize_with(tracked_slots, Weak::new);
+        let mut overflow = Vec::new();
+        for copy in self
+            .object_copies
+            .into_iter()
+            .flatten()
+            .chain(self.objects.into_values())
+        {
             if Rc::strong_count(&copy) == 1 {
                 copy.mark_destructed();
+                continue;
+            }
+            let handle = Rc::downgrade(&copy);
+            let index = copy.id.saturating_sub(1) as usize;
+            if let Some(slot) = weak.get_mut(index)
+                && slot.strong_count() == 0
+            {
+                *slot = handle;
             } else {
-                weak.push(Rc::downgrade(&copy));
+                overflow.push(handle);
             }
         }
+        weak.extend(overflow);
         weak
     }
 }

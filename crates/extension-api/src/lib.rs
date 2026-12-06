@@ -42,14 +42,14 @@ pub use class::{
     Visibility, WindowMethod,
 };
 pub use context::{
-    Context, GeneratorOperation, LocalFuture, OutputDiagnostics, PropertyView, RequestCallback,
-    before_output, write_after_diagnostics,
+    Context, GeneratorOperation, LocalFuture, NativeEnv, OutputDiagnostics, PropertyView,
+    RequestCallback, before_output, write_after_diagnostics,
 };
 mod property_view_request;
 pub use error::{NativeError, NativeResult, Unwind};
 pub use function::{
-    AsyncFn, FunctionEntry, NativeFn, NativeId, NativeNumericParameter, Param, ParamType, SyncFn,
-    SyncSelector, deprecated_method,
+    AsyncFn, FunctionEntry, LeanFn, LeanSelector, NativeFn, NativeId, NativeNumericParameter,
+    Param, ParamType, Selector, SyncBody, SyncFn, SyncSelector, deprecated_method,
 };
 pub use object_handlers::{
     ClassHooks, DimensionReferenceMode, DirectDimensions, ElementUpdate, IteratorFactory,

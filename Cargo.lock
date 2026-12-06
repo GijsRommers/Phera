@@ -2970,6 +2970,7 @@ dependencies = [
  "phera-dotenv",
  "phera-extension-api",
  "phera-io-pool",
+ "phera-native-gen",
  "phera-packages",
  "phera-phpt",
  "phera-runtime",
@@ -3274,6 +3275,7 @@ dependencies = [
  "base64 0.23.1",
  "encoding_rs",
  "iconv-native",
+ "memchr",
  "phera-ext-process",
  "phera-extension-api",
  "tokio",
@@ -3334,6 +3336,7 @@ dependencies = [
  "pcre2-sys",
  "phera-ext-standard",
  "phera-extension-api",
+ "smallvec",
 ]
 
 [[package]]
@@ -3633,6 +3636,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "phera-native-gen"
+version = "0.1.0"
+dependencies = [
+ "phera-aot",
+ "phera-bytecode",
+ "phera-compiler",
+ "phera-extension-api",
+ "phera-runtime",
+ "phera-vm",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "phera-packages"
 version = "0.1.0"
 dependencies = [
@@ -3749,6 +3766,7 @@ dependencies = [
  "tokio-rustls",
  "tower-service",
  "url",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -3809,6 +3827,7 @@ dependencies = [
  "phera-value",
  "quick-xml",
  "rustix",
+ "smallvec",
  "tokio",
  "url",
 ]

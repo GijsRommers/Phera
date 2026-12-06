@@ -6,7 +6,7 @@
 //! than returning `false`. The functions with an `i` fold ASCII case only.
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::{CaseSensitivity, find};
@@ -43,7 +43,7 @@ fn position_or_false(position: Option<usize>) -> Value {
 /// strpos("hello", "l", -2); // 3: the search starts two bytes before the end
 /// strpos("hello", "x");     // false
 /// ```
-const STRPOS: FunctionEntry = FunctionEntry::sync(
+const STRPOS: FunctionEntry = FunctionEntry::lean(
     "strpos",
     &[
         Param::new("haystack", ParamType::String),
@@ -53,7 +53,7 @@ const STRPOS: FunctionEntry = FunctionEntry::sync(
     strpos,
 );
 
-fn strpos(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strpos(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     find_first(arguments, "strpos", CaseSensitivity::Sensitive)
 }
 
@@ -62,7 +62,7 @@ fn strpos(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// stripos("Hello", "L"); // 2
 /// ```
-const STRIPOS: FunctionEntry = FunctionEntry::sync(
+const STRIPOS: FunctionEntry = FunctionEntry::lean(
     "stripos",
     &[
         Param::new("haystack", ParamType::String),
@@ -72,7 +72,7 @@ const STRIPOS: FunctionEntry = FunctionEntry::sync(
     stripos,
 );
 
-fn stripos(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn stripos(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     find_first(arguments, "stripos", CaseSensitivity::Insensitive)
 }
 
@@ -96,7 +96,7 @@ fn find_first(arguments: &[Value], function: &str, case: CaseSensitivity) -> Nat
 /// strrpos("hello", "l");     // 3
 /// strrpos("hello", "l", -3); // 2: no match may start after "hel"
 /// ```
-const STRRPOS: FunctionEntry = FunctionEntry::sync(
+const STRRPOS: FunctionEntry = FunctionEntry::lean(
     "strrpos",
     &[
         Param::new("haystack", ParamType::String),
@@ -106,7 +106,7 @@ const STRRPOS: FunctionEntry = FunctionEntry::sync(
     strrpos,
 );
 
-fn strrpos(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strrpos(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     find_last(arguments, "strrpos", CaseSensitivity::Sensitive)
 }
 
@@ -115,7 +115,7 @@ fn strrpos(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// strripos("HeLLo", "l"); // 3
 /// ```
-const STRRIPOS: FunctionEntry = FunctionEntry::sync(
+const STRRIPOS: FunctionEntry = FunctionEntry::lean(
     "strripos",
     &[
         Param::new("haystack", ParamType::String),
@@ -125,7 +125,7 @@ const STRRIPOS: FunctionEntry = FunctionEntry::sync(
     strripos,
 );
 
-fn strripos(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strripos(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     find_last(arguments, "strripos", CaseSensitivity::Insensitive)
 }
 
@@ -157,7 +157,7 @@ fn find_last(arguments: &[Value], function: &str, case: CaseSensitivity) -> Nati
 /// str_contains("hello", "ell"); // true
 /// str_contains("hello", "");    // true
 /// ```
-const STR_CONTAINS: FunctionEntry = FunctionEntry::sync(
+const STR_CONTAINS: FunctionEntry = FunctionEntry::lean(
     "str_contains",
     &[
         Param::new("haystack", ParamType::String),
@@ -166,7 +166,7 @@ const STR_CONTAINS: FunctionEntry = FunctionEntry::sync(
     str_contains,
 );
 
-fn str_contains(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn str_contains(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let found = find(args::bytes(arguments, 0), args::bytes(arguments, 1));
     Ok(Value::Bool(found.is_some()))
 }
@@ -176,7 +176,7 @@ fn str_contains(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// str_starts_with("hello", "he"); // true
 /// ```
-const STR_STARTS_WITH: FunctionEntry = FunctionEntry::sync(
+const STR_STARTS_WITH: FunctionEntry = FunctionEntry::lean(
     "str_starts_with",
     &[
         Param::new("haystack", ParamType::String),
@@ -185,7 +185,7 @@ const STR_STARTS_WITH: FunctionEntry = FunctionEntry::sync(
     str_starts_with,
 );
 
-fn str_starts_with(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn str_starts_with(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let haystack = args::bytes(arguments, 0);
     Ok(Value::Bool(haystack.starts_with(args::bytes(arguments, 1))))
 }
@@ -195,7 +195,7 @@ fn str_starts_with(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// str_ends_with("hello", "lo"); // true
 /// ```
-const STR_ENDS_WITH: FunctionEntry = FunctionEntry::sync(
+const STR_ENDS_WITH: FunctionEntry = FunctionEntry::lean(
     "str_ends_with",
     &[
         Param::new("haystack", ParamType::String),
@@ -204,7 +204,7 @@ const STR_ENDS_WITH: FunctionEntry = FunctionEntry::sync(
     str_ends_with,
 );
 
-fn str_ends_with(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn str_ends_with(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let haystack = args::bytes(arguments, 0);
     Ok(Value::Bool(haystack.ends_with(args::bytes(arguments, 1))))
 }
@@ -221,7 +221,7 @@ fn str_ends_with(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// substr_count("hello", "l", -2);  // 1
 /// substr_count("hello", "l", 0, 9); // ValueError
 /// ```
-const SUBSTR_COUNT: FunctionEntry = FunctionEntry::sync(
+const SUBSTR_COUNT: FunctionEntry = FunctionEntry::lean(
     "substr_count",
     &[
         Param::new("haystack", ParamType::String),
@@ -232,7 +232,7 @@ const SUBSTR_COUNT: FunctionEntry = FunctionEntry::sync(
     substr_count,
 );
 
-fn substr_count(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn substr_count(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let haystack = args::bytes(arguments, 0);
     let needle = args::bytes(arguments, 1);
     if needle.is_empty() {

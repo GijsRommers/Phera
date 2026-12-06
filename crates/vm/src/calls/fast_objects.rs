@@ -38,21 +38,25 @@ impl Machine<'_> {
         symbol: SymbolId,
     ) -> Step {
         use phera_bytecode::name_keys::{key_self, key_static};
-        let key = self.code.unit_symbol_key(position.frame.function, symbol);
-        let class = if let Some(named) = self.classes.by_key(key) {
+        let function = position.frame.function;
+        let class = if let Some(named) = self.code.unit_symbol_class(function, symbol, self.classes)
+        {
             named.clone()
-        } else if key == key_static() {
-            let Some(called) = self.current_context().and_then(|ctx| ctx.called()) else {
-                return Step::Slow;
-            };
-            called
-        } else if key == key_self() {
-            let Some(scope) = self.caller_scope(position) else {
-                return Step::Slow;
-            };
-            scope.clone()
         } else {
-            return Step::Slow;
+            let key = self.code.unit_symbol_key(function, symbol);
+            if key == key_static() {
+                let Some(called) = self.current_context().and_then(|ctx| ctx.called()) else {
+                    return Step::Slow;
+                };
+                called
+            } else if key == key_self() {
+                let Some(scope) = self.caller_scope(position) else {
+                    return Step::Slow;
+                };
+                scope.clone()
+            } else {
+                return Step::Slow;
+            }
         };
         let Some(template) = class.property_template.as_ref() else {
             return Step::Slow;
@@ -117,7 +121,8 @@ impl Machine<'_> {
             }
             None => push_constructed(parts, object),
         }
-        Step::Done(position.ip)
+        // The constructor's arguments, and its `Call`, run here too.
+        self.continue_call::<GUARDED>(position, true)
     }
 
     /// `InitDynamicCall` of a closure written in PHP: when immediately followed
@@ -125,16 +130,29 @@ impl Machine<'_> {
     /// directly without pushing/popping a `PreparedCall`. Otherwise prepare the
     /// window with the closure object, bound `$this`, and captures.
     #[inline(always)]
-    pub(super) fn prepare_closure(&mut self, position: Position, callee: Reg) -> Step {
+    pub(super) fn prepare_closure<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        callee: Reg,
+    ) -> Step {
         let base = position.frame.base();
         let slot = base + callee.index();
         let Some(Some(Value::Object(object))) = self.registers.slot_at(slot) else {
             return Step::Slow;
         };
         let object = Rc::clone(object);
-        if let Some(step) = self.try_enter_lexical_closure(position, base, &object) {
+        if let Some(step) = self.try_enter_lexical_closure::<GUARDED>(position, base, object) {
             return step;
         }
+        self.prepare_closure_window(position, slot)
+    }
+
+    #[inline(never)]
+    fn prepare_closure_window(&mut self, position: Position, slot: usize) -> Step {
+        let Some(Some(Value::Object(object))) = self.registers.slot_at(slot) else {
+            return Step::Slow;
+        };
+        let object = Rc::clone(object);
         let parts = (&mut *self.stack, &mut *self.registers);
         if !push_lexical_closure_call(self.code, parts, &object) {
             return Step::Slow;
@@ -142,11 +160,12 @@ impl Machine<'_> {
         Step::Done(position.ip)
     }
 
-    fn try_enter_lexical_closure(
+    #[inline(never)]
+    fn try_enter_lexical_closure<const GUARDED: bool>(
         &mut self,
         position: Position,
         base: usize,
-        object: &Rc<phera_value::Object>,
+        object: Rc<phera_value::Object>,
     ) -> Option<Step> {
         if self.stack.depth() >= self.frame_limit {
             return None;
@@ -180,7 +199,7 @@ impl Machine<'_> {
         if sent < facts.required as usize || sent > facts.parameters as usize {
             return None;
         }
-        let arg_value = if let Some((src, take)) = arg_send {
+        let argument = if let Some((src, take)) = arg_send {
             if !facts.takes_value(0) {
                 return None;
             }
@@ -192,17 +211,39 @@ impl Machine<'_> {
                 return None;
             }
             if facts.is_typed(0)
-                && !facts.parameter_masks[0].intersects(crate::types::own_type(val))
+                && !self.code.parameter_masks(function)[0].intersects(crate::types::own_type(val))
             {
                 return None;
             }
-            if take {
-                self.registers.take_defined(src_idx)?
-            } else {
-                crate::fast::duplicate(val)
-            }
+            Some((src_idx, take, val))
         } else {
-            Value::Null
+            None
+        };
+        if !GUARDED
+            && let Some(leaf) = super::fast_leaf::BinaryLeaf::of(facts)
+            && let Some(value) = leaf.evaluate(
+                |index| {
+                    let (_, _, value) = argument?;
+                    (index == 0).then_some(value)
+                },
+                &state.captures,
+            )
+        {
+            if let Some((src, true, _)) = argument {
+                self.registers.take_defined(src);
+            }
+            drop(native);
+            self.registers.put_fast(base + destination.index(), value);
+            if self.spend_work() {
+                self.publish(after_ip);
+                return Some(Step::Yield);
+            }
+            return Some(Step::Done(after_ip));
+        }
+        let arg_value = match argument {
+            Some((src, true, _)) => self.registers.take_defined(src)?,
+            Some((_, false, value)) => crate::fast::duplicate(value),
+            None => Value::Null,
         };
         let this = state
             .context
@@ -212,8 +253,6 @@ impl Machine<'_> {
         let first = start + CallKind::Closure.prefix();
         let window = (facts.registers.max(facts.parameters) as usize).max(1);
         self.registers.grow_to(first + window);
-        self.registers
-            .put_empty(start, Value::Object(Rc::clone(object)));
         if let Some(this) = this {
             self.registers.put_empty(start + 1, Value::Object(this));
         }
@@ -228,6 +267,7 @@ impl Machine<'_> {
             }
         }
         drop(native);
+        self.registers.put_empty(start, Value::Object(object));
         self.publish(after_ip);
         let mut frame = Frame::of_kind(function, CallKind::Closure, first, Some(destination))
             .with_fast_return(facts.is_fast_return());

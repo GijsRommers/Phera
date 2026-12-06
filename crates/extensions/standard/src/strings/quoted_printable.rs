@@ -1,20 +1,20 @@
 //! `quoted_printable_encode("café")` encodes non-ASCII mail body bytes.
 
-use phera_extension_api::{Context, FunctionEntry, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
 
-pub(super) const ENCODE: FunctionEntry = FunctionEntry::sync(
+pub(super) const ENCODE: FunctionEntry = FunctionEntry::lean(
     "quoted_printable_encode",
     &[Param::new("string", ParamType::String)],
     encode,
 );
 
-pub(super) const DECODE: FunctionEntry = FunctionEntry::sync(
+pub(super) const DECODE: FunctionEntry = FunctionEntry::lean(
     "quoted_printable_decode",
     &[Param::new("string", ParamType::String)],
     decode,
 );
 
-fn encode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn encode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let input = args::bytes(arguments, 0);
     let mut output = Vec::with_capacity(input.len());
     let mut column = 0;
@@ -52,7 +52,7 @@ fn encode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     Ok(Value::from(output))
 }
 
-fn decode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn decode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let input = args::bytes(arguments, 0);
     let mut output = super::buffer(input.len())?;
     let mut remaining = input;

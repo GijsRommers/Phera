@@ -1,6 +1,7 @@
 //! `function f($x) { $x++; return debug_backtrace(); }` shows the new value of $x.
 
 use phera_value::{ArrayKey, PhpArray, Value};
+use smallvec::SmallVec;
 
 use crate::{
     Vm,
@@ -38,7 +39,7 @@ impl Vm {
     }
 }
 
-pub(crate) type TraceArguments = Vec<(Option<ArrayKey>, Value, bool)>;
+pub(crate) type TraceArguments = SmallVec<[(Option<ArrayKey>, Value, bool); 1]>;
 
 /// The argument window can belong to a live or a suspended PHP activation.
 pub(crate) fn snapshot_arguments(
@@ -52,7 +53,7 @@ pub(crate) fn snapshot_arguments(
     let params = &code.function(function).parameters;
     let variadic = params.last().is_some_and(|parameter| parameter.variadic);
     let fixed = params.len() - usize::from(variadic);
-    let mut snapshot = Vec::new();
+    let mut snapshot = TraceArguments::new();
     for (index, slot) in slots.iter().take(fixed.min(count)).enumerate() {
         let value = slot
             .as_ref()

@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 
-use phera_extension_api::{Context, FunctionEntry, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
 /*
 
   Modified for PHP by Andrei Zmievski <andrei@ispi.net>
@@ -39,7 +39,7 @@ pub(crate) const FUNCTIONS: &[FunctionEntry] = &[STRNATCMP, STRNATCASECMP];
 /// strcmp("img2", "img10");     // 1
 /// strnatcmp("img2", "img10");  // -1
 /// ```
-const STRNATCMP: FunctionEntry = FunctionEntry::sync(
+const STRNATCMP: FunctionEntry = FunctionEntry::lean(
     "strnatcmp",
     &[
         Param::new("string1", ParamType::String),
@@ -48,13 +48,13 @@ const STRNATCMP: FunctionEntry = FunctionEntry::sync(
     strnatcmp,
 );
 
-fn strnatcmp(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strnatcmp(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let order = natural_compare(args::bytes(arguments, 0), args::bytes(arguments, 1), false);
     Ok(Value::Int(order as i64))
 }
 
 /// `strnatcasecmp()`, `strnatcmp()` ignoring ASCII case.
-const STRNATCASECMP: FunctionEntry = FunctionEntry::sync(
+const STRNATCASECMP: FunctionEntry = FunctionEntry::lean(
     "strnatcasecmp",
     &[
         Param::new("string1", ParamType::String),
@@ -63,7 +63,7 @@ const STRNATCASECMP: FunctionEntry = FunctionEntry::sync(
     strnatcasecmp,
 );
 
-fn strnatcasecmp(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strnatcasecmp(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let order = natural_compare(args::bytes(arguments, 0), args::bytes(arguments, 1), true);
     Ok(Value::Int(order as i64))
 }

@@ -28,6 +28,16 @@ pub(crate) enum CallEntry {
 }
 
 impl Vm {
+    /// Attach a worker recorder before executing PHP. Snapshot forks start with fresh counters.
+    pub fn set_hot_profile(&mut self, worker: Rc<crate::hot_profile::HotProfileWorker>) {
+        self.code.set_hot_profile(worker);
+    }
+
+    pub(crate) fn push_php_frame(&mut self, frame: Frame) {
+        self.code.record_hot_if_enabled(frame.function);
+        self.call_stack.push(frame);
+    }
+
     /// A resolved method with an exact positional argument list can create the
     /// running window directly. Other arguments need the ordinary binder.
     pub(crate) fn enter_exact_method(
@@ -44,7 +54,8 @@ impl Vm {
             || argument.is_some_and(|value| {
                 !facts.takes_value(0)
                     || (facts.is_typed(0)
-                        && !facts.parameter_masks[0].intersects(crate::types::own_type(value)))
+                        && !self.code.parameter_masks(function)[0]
+                            .intersects(crate::types::own_type(value)))
             })
         {
             return Ok(false);
@@ -57,7 +68,7 @@ impl Vm {
         if let Some(argument) = argument {
             self.registers.put(base, argument.clone());
         }
-        self.call_stack.push(Frame::of_kind(
+        self.push_php_frame(Frame::of_kind(
             function,
             CallKind::Method,
             base,
@@ -146,10 +157,15 @@ impl Vm {
         let PreparedCallee::Php(function) = call.callee else {
             return Err(internal_error!("native target in PHP entry"));
         };
-        let slots = CallView::new(&self.code, call, details.as_ref()).slots();
-        let extra_named = details
-            .map(|details| details.extra_named)
-            .unwrap_or_default();
+        let details = details.unwrap_or_default();
+        let slots = CallView::new(
+            &self.code,
+            call,
+            details.callee.as_ref(),
+            Some(&details.named),
+        )
+        .slots();
+        let extra_named = details.named.extra;
         let origin = match call.flags.contains(CallFlags::INVOKE) {
             true => ArgumentOrigin::Callback,
             false => self.argument_origin,
@@ -159,6 +175,9 @@ impl Vm {
             vm.bind_window(function, &call, slots, &extra_named)
         });
         let frame = Frame::of_kind(function, call.kind, call.base(), destination);
+        if result.is_ok() {
+            self.code.record_hot_if_enabled(function);
+        }
         self.call_stack.push(frame);
         if call.called.is_some() {
             self.call_stack.current_extras_mut().called = call.called;

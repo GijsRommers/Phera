@@ -7,8 +7,8 @@
 //! ```
 
 use phera_extension_api::{
-    ConstantValue, Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpString,
-    Registry, Value, args, ini, value,
+    ConstantValue, Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    PhpString, Registry, Value, args, ini, value,
 };
 
 const OPTION: Param = Param::new("option", ParamType::String);
@@ -40,8 +40,8 @@ pub(crate) fn register(registry: &mut Registry) {
             const { &[Param::new("shorthand", ParamType::String)] },
             quantity,
         ),
-        FunctionEntry::sync("php_ini_loaded_file", &[], no_ini),
-        FunctionEntry::sync("php_ini_scanned_files", &[], no_ini),
+        FunctionEntry::lean("php_ini_loaded_file", &[], no_ini),
+        FunctionEntry::lean("php_ini_scanned_files", &[], no_ini),
         FunctionEntry::sync("get_include_path", &[], get_include_path),
         FunctionEntry::sync(
             "set_include_path",
@@ -106,7 +106,7 @@ fn quantity(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     Ok(Value::Int(number))
 }
 
-fn no_ini(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn no_ini(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::Bool(false))
 }
 

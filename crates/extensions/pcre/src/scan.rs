@@ -12,13 +12,7 @@
 
 use crate::compile::Compiled;
 use crate::errors::Error;
-use crate::mark::Marks;
 use pcre2::bytes::CaptureLocations;
-
-/// The span of each group of one match, group 0 being the whole match;
-/// `None` for a group that did not take part.
-pub(crate) type Captures = Vec<Option<(usize, usize)>>;
-pub(crate) type MarkedCaptures<'a> = (Captures, Option<&'a [u8]>);
 
 /// The matches of `compiled` in `subject` from `position` on, as an
 /// iterator. An error ends it.
@@ -46,14 +40,6 @@ pub(crate) struct Cursor {
 impl Drop for Scanner<'_> {
     fn drop(&mut self) {
         self.cursor.release(self.compiled);
-    }
-}
-
-impl Iterator for Scanner<'_> {
-    type Item = Result<Captures, Error>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.next_with(|locations, _, _, _| captures(locations))
     }
 }
 
@@ -90,20 +76,21 @@ impl<'a> Scanner<'a> {
             .try_fold(0, |count, found| found.map(|()| count + 1))
     }
 
-    pub(crate) fn next_marked<'m>(
+    pub(crate) fn next_with_mark<T>(
         &mut self,
-        marks: &'m Marks,
-    ) -> Option<Result<MarkedCaptures<'m>, Error>> {
+        matched: impl FnOnce(&CaptureLocations, Option<&'a [u8]>) -> T,
+    ) -> Option<Result<T, Error>> {
         let subject = self.subject;
+        let marks = self.compiled.marks.as_deref();
         self.next_with(|locations, position, retry, span| {
-            (
-                captures(locations),
-                marks.find(subject, position, retry, span),
+            matched(
+                locations,
+                marks.and_then(|marks| marks.find(subject, position, retry, span)),
             )
         })
     }
 
-    fn next_with<T>(
+    pub(crate) fn next_with<T>(
         &mut self,
         matched: impl FnOnce(&CaptureLocations, usize, bool, (usize, usize)) -> T,
     ) -> Option<Result<T, Error>> {
@@ -226,14 +213,11 @@ impl Cursor {
     }
 }
 
-/// Copies the span of each group into `captures`, reusing its memory.
-pub(crate) fn fill_captures(captures: &mut Captures, locations: &CaptureLocations) {
-    captures.clear();
-    captures.extend((0..locations.len()).map(|i| locations.get(i)));
-}
-
-fn captures(locations: &CaptureLocations) -> Captures {
-    (0..locations.len()).map(|i| locations.get(i)).collect()
+/// The number of groups through the last one that participated.
+pub(crate) fn matched_groups(locations: &CaptureLocations) -> usize {
+    (0..locations.len())
+        .rfind(|&index| locations.get(index).is_some())
+        .map_or(0, |index| index + 1)
 }
 
 /// A byte in the middle of a UTF-8 character: `10xxxxxx`.

@@ -31,7 +31,7 @@ use crate::calls::php_windows::push_php_call;
 use crate::calls::prepared_call::CallKind;
 use crate::calls::window_context::WindowContext;
 use crate::classes::method_table::{MethodExtra, MethodKind, PackedMethod};
-use crate::classes::{Class, ClassIndex, ClassTable, MethodBody};
+use crate::classes::{Class, ClassIndex, ClassTable, Invocation, MethodBody, MethodContext};
 use crate::code_table::{FunctionIndex, FunctionShape, NameKey};
 use crate::function_facts::FunctionLeaf;
 use crate::unit_caches::{
@@ -39,10 +39,86 @@ use crate::unit_caches::{
 };
 
 impl Machine<'_> {
+    /// Resolve a computed name before sending arguments, just as a literal
+    /// method call does. The class's string table accepts a borrowed name.
+    #[inline(never)]
+    pub(super) fn prepare_dynamic_method<const GUARDED: bool, const HOT: bool>(
+        &mut self,
+        position: Position,
+        receiver: Reg,
+        method: Reg,
+    ) -> Step {
+        let base = position.frame.base();
+        let [Some(receiver)] = self.registers.window(base + receiver.index(), 1) else {
+            return Step::Slow;
+        };
+        let Ok(receiver) = receiver.try_deref() else {
+            return Step::Slow;
+        };
+        let Value::Object(object) = &*receiver else {
+            return Step::Slow;
+        };
+        let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
+            return Step::Slow;
+        };
+        if class.origin != crate::classes::class::ClassOrigin::User
+            || (self.classes.has_lazy_objects && object.lazy().is_some())
+        {
+            return Step::Slow;
+        }
+        let [Some(name)] = self.registers.window(base + method.index(), 1) else {
+            return Step::Slow;
+        };
+        let Ok(name_value) = name.try_deref() else {
+            return Step::Slow;
+        };
+        let Some(name) = name_value
+            .as_str_bytes()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        else {
+            return Step::Slow;
+        };
+        let mut buffer = [0; 64];
+        let Some(lower) = crate::class_member_queries::lowercase_method(name, &mut buffer) else {
+            return Step::Slow;
+        };
+        let scope = self.caller_scope(position).map(Rc::as_ref);
+        let Some(method) = crate::classes::method_lookup::instance_method(class, lower, scope)
+        else {
+            return Step::Slow;
+        };
+        let MethodBody::User(function) = method.body else {
+            return Step::Slow;
+        };
+        if method.is_abstract
+            || !match method.visibility {
+                Visibility::Public => true,
+                Visibility::Private => scope.is_some_and(|scope| scope.name == method.declaring),
+                Visibility::Protected => scope.is_some_and(|scope| {
+                    scope.is_a(&method.declaring)
+                        || self
+                            .classes
+                            .get_ref(&method.declaring)
+                            .is_some_and(|owner| owner.is_a(&scope.name))
+                }),
+            }
+        {
+            return Step::Slow;
+        }
+        let (this, called) = if method.is_static {
+            (None, Some(class.index))
+        } else {
+            (Some(object.clone()), None)
+        };
+        drop(name_value);
+        drop(receiver);
+        self.prepare_php_method::<GUARDED, HOT>(position, function, this, called)
+    }
+
     /// `InitMethodCall` of a public instance method written in PHP: reserve
     /// the method's window with the receiver in its first register.
     #[inline(always)]
-    pub(super) fn prepare_method<const GUARDED: bool>(
+    pub(super) fn prepare_method<const GUARDED: bool, const HOT: bool>(
         &mut self,
         position: Position,
         receiver: Reg,
@@ -77,7 +153,7 @@ impl Machine<'_> {
                     return Step::Slow;
                 }
                 let receiver = Some(object.clone());
-                self.prepare_php_method::<GUARDED>(position, function, receiver, None)
+                self.prepare_php_method::<GUARDED, HOT>(position, function, receiver, None)
             }
             // `Closure::__invoke` and the methods of a generator have their
             // own preparation in the VM.
@@ -122,7 +198,7 @@ impl Machine<'_> {
     /// `SiteOutcome::EnterPlain` (with inline `param0_mask` for 1-arg typed
     /// and untyped methods).
     #[inline(never)]
-    pub(crate) fn call_method<const GUARDED: bool>(
+    pub(crate) fn call_method<const GUARDED: bool, const HOT: bool>(
         &mut self,
         position: Position,
         site_id: MethodSiteId,
@@ -133,7 +209,7 @@ impl Machine<'_> {
         let scope_index = match position.frame.kind() {
             CallKind::Function => None,
             CallKind::Method | CallKind::Constructor => {
-                self.code.facts(position.frame.function).class
+                self.code.facts(position.frame.function).class()
             }
             CallKind::Closure => self.running_scope().map(|scope| scope.index),
         };
@@ -176,6 +252,9 @@ impl Machine<'_> {
                                     }
                                     self.registers
                                         .put_fast(base + destination.index(), Value::Int(integer));
+                                    if HOT {
+                                        self.code.record_hot(function);
+                                    }
                                     *work += 1;
                                     if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
                                         *work = 0;
@@ -196,6 +275,9 @@ impl Machine<'_> {
                                         Some(slot @ None) => *slot = Some(Value::Float(float)),
                                         _ => self.registers.put_fast(dst_idx, Value::Float(float)),
                                     }
+                                    if HOT {
+                                        self.code.record_hot(function);
+                                    }
                                     *work += 1;
                                     if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
                                         *work = 0;
@@ -213,6 +295,9 @@ impl Machine<'_> {
                                         drop(self.registers.take_defined(receiver));
                                     }
                                     self.registers.put_fast(base + destination.index(), value);
+                                    if HOT {
+                                        self.code.record_hot(function);
+                                    }
                                     *work += 1;
                                     if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
                                         *work = 0;
@@ -291,6 +376,9 @@ impl Machine<'_> {
                                     drop(self.registers.take_defined(receiver));
                                 }
                                 self.registers.put_fast(base + destination.index(), value);
+                                if HOT {
+                                    self.code.record_hot(function);
+                                }
                                 *work += 1;
                                 if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
                                     *work = 0;
@@ -332,6 +420,9 @@ impl Machine<'_> {
                             }
                             self.registers
                                 .put_fast(base + destination.index(), Value::Int(i64::from(value)));
+                            if HOT {
+                                self.code.record_hot(function);
+                            }
                             *work += 1;
                             if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
                                 *work = 0;
@@ -513,7 +604,7 @@ impl Machine<'_> {
             }
         }
         self.work = *work;
-        let step = self.call_method_slow::<GUARDED>(position, site_id, destination);
+        let step = self.call_method_slow::<GUARDED, HOT>(position, site_id, destination);
         *work = self.work;
         step
     }
@@ -521,7 +612,7 @@ impl Machine<'_> {
     /// A [`SiteOutcome::LeafLiteral`] site: the method's literal goes where
     /// the call's result goes, with no frame, when the call passes no
     /// arguments; otherwise the method is entered as usual.
-    fn call_leaf_literal<const GUARDED: bool>(
+    fn call_leaf_literal<const GUARDED: bool, const HOT: bool>(
         &mut self,
         position: Position,
         (site_arguments, site): (&[phera_bytecode::SiteArgument], &MethodSite),
@@ -538,6 +629,9 @@ impl Machine<'_> {
             }
             self.registers
                 .put_fast(position.frame.base() + destination.index(), value);
+            if HOT {
+                self.code.record_hot(function);
+            }
             if self.spend_work() {
                 self.publish(site.after.index());
                 return Step::Yield;
@@ -638,7 +732,7 @@ impl Machine<'_> {
     /// made `call_method` save more registers on every call it enters.
     #[cold]
     #[inline(never)]
-    fn call_method_slow<const GUARDED: bool>(
+    fn call_method_slow<const GUARDED: bool, const HOT: bool>(
         &mut self,
         position: Position,
         site_id: MethodSiteId,
@@ -659,7 +753,7 @@ impl Machine<'_> {
         let scope = match position.frame.kind() {
             CallKind::Function => None,
             CallKind::Closure => self.running_scope().map(|scope| scope.index),
-            CallKind::Method | CallKind::Constructor => facts.class,
+            CallKind::Method | CallKind::Constructor => facts.class(),
         };
         let outcome = match record.map(Cell::get) {
             Some(SiteRecord {
@@ -684,12 +778,13 @@ impl Machine<'_> {
         };
         match outcome {
             SiteOutcome::Vm => Step::Slow,
-            SiteOutcome::LeafLiteral { function, literal } => self.call_leaf_literal::<GUARDED>(
-                position,
-                (&body.site_arguments, site),
-                (receiver, destination),
-                (function, literal),
-            ),
+            SiteOutcome::LeafLiteral { function, literal } => self
+                .call_leaf_literal::<GUARDED, HOT>(
+                    position,
+                    (&body.site_arguments, site),
+                    (receiver, destination),
+                    (function, literal),
+                ),
             SiteOutcome::EnterPlain { function, .. }
             | SiteOutcome::PropGetter { function, .. }
             | SiteOutcome::LeafParam { function, .. }
@@ -815,9 +910,9 @@ impl Machine<'_> {
                                         path_body.steps.as_slice()
                                     && let Some(packed) = table.resolve(
                                         self.code.unit_prop_key(function, *prop_name),
-                                        callee_facts.class,
+                                        callee_facts.class(),
                                     )
-                                    && packed.visible_to(callee_facts.class, self.classes)
+                                    && packed.visible_to(callee_facts.class(), self.classes)
                                     && packed.is_plain_readable()
                                     && packed.slot() <= u16::MAX as usize
                                 {
@@ -840,8 +935,8 @@ impl Machine<'_> {
                                 let param0_mask = if untyped_p0 {
                                     TypeMask::MIXED
                                 } else {
-                                    callee_facts
-                                        .parameter_masks
+                                    self.code
+                                        .parameter_masks(function)
                                         .first()
                                         .copied()
                                         .unwrap_or(TypeMask(0))
@@ -889,8 +984,8 @@ impl Machine<'_> {
                             flags |= SiteOutcome::PLAIN_FAST_RETURN;
                         }
                         let param0_mask = if callee_facts.is_typed(0) {
-                            callee_facts
-                                .parameter_masks
+                            self.code
+                                .parameter_masks(function)
                                 .first()
                                 .copied()
                                 .unwrap_or(TypeMask(0))
@@ -1030,7 +1125,7 @@ impl Machine<'_> {
         if !direct {
             return Step::Done(after.ip - 1);
         }
-        match self.enter_prepared(after, destination) {
+        match self.enter_prepared::<true>(after, destination) {
             Step::Slow => Step::Done(after.ip - 1),
             step => step,
         }
@@ -1082,7 +1177,8 @@ impl Machine<'_> {
                 _ => return self.record_site_call(function, start, sends),
             };
             let plain = !facts.is_typed(index)
-                || facts.parameter_masks[index].intersects(crate::types::own_type(value));
+                || self.code.parameter_masks(function)[index]
+                    .intersects(crate::types::own_type(value));
             let mut value = crate::fast::duplicate(value);
             if !plain && !self.accepts_on_second_look(function, index, &mut value) {
                 return self.record_site_call(function, start, sends);
@@ -1145,16 +1241,18 @@ impl Machine<'_> {
             return SiteOutcome::Vm;
         }
         if facts.is_typed(0)
-            && !facts
-                .parameter_masks
+            && !self
+                .code
+                .parameter_masks(function)
                 .first()
                 .is_some_and(|mask| mask.intersects(phera_bytecode::TypeMask::STRING))
         {
             return SiteOutcome::Vm;
         }
         if facts.is_typed(1)
-            && !facts
-                .parameter_masks
+            && !self
+                .code
+                .parameter_masks(function)
                 .get(1)
                 .is_some_and(|mask| mask.intersects(phera_bytecode::TypeMask::ARRAY))
         {
@@ -1204,7 +1302,7 @@ impl Machine<'_> {
             .cache(position.frame.function)
             .names
             .get(site.method.index())
-            .cloned()
+            .map(|name| name.text.clone())
         else {
             return Step::Done(position.ip);
         };
@@ -1337,7 +1435,7 @@ impl Machine<'_> {
             CallKind::Method | CallKind::Constructor => self
                 .code
                 .facts(position.frame.function)
-                .class
+                .class()
                 .map(|index| self.classes.class(index)),
             CallKind::Closure => self.running_scope(),
         }
@@ -1409,10 +1507,9 @@ impl Machine<'_> {
     }
 
     /// `InitStaticCall` of `self::`, `parent::`, `static::` or a named class,
-    /// to a static method, or to an instance method of the running object
-    /// through `self::`, `parent::` or `static::`.
+    /// to a static method, or to an instance method of a compatible `$this`.
     #[inline(never)]
-    pub(super) fn prepare_static<const GUARDED: bool>(
+    pub(super) fn prepare_static<const GUARDED: bool, const HOT: bool>(
         &mut self,
         position: Position,
         symbols: (SymbolId, SymbolId),
@@ -1422,7 +1519,7 @@ impl Machine<'_> {
             && let Some(cached) = self.known_static_call(position)
         {
             return match cached.mode {
-                StaticCallMode::Static => self.prepare_php_method::<GUARDED>(
+                StaticCallMode::Static => self.prepare_php_method::<GUARDED, HOT>(
                     position,
                     cached.function,
                     None,
@@ -1448,7 +1545,7 @@ impl Machine<'_> {
                             None => Some(cached.called),
                         }
                     };
-                    self.prepare_php_method::<GUARDED>(position, cached.function, None, called)
+                    self.prepare_php_method::<GUARDED, HOT>(position, cached.function, None, called)
                 }
                 StaticCallMode::Instance => {
                     // Check `$this` exists; if this is a 0-arg leaf constant call,
@@ -1459,7 +1556,8 @@ impl Machine<'_> {
                         return Step::Slow;
                     };
                     if !GUARDED
-                        && let Some(step) = self.try_leaf_zero_arg_call(position, cached.function)
+                        && let Some(step) =
+                            self.try_leaf_zero_arg_call::<HOT>(position, cached.function)
                     {
                         return step;
                     }
@@ -1467,11 +1565,16 @@ impl Machine<'_> {
                         Some(Some(Value::Object(this))) => Some(this.clone()),
                         _ => return Step::Slow,
                     };
-                    self.prepare_php_method::<GUARDED>(position, cached.function, receiver, None)
+                    self.prepare_php_method::<GUARDED, HOT>(
+                        position,
+                        cached.function,
+                        receiver,
+                        None,
+                    )
                 }
             };
         }
-        self.resolve_static_call::<GUARDED>(position, symbols, binding)
+        self.resolve_static_call::<GUARDED, HOT>(position, symbols, binding)
     }
 
     /// What the file's record for this call site says to call, if it was
@@ -1495,7 +1598,7 @@ impl Machine<'_> {
 
     #[cold]
     #[inline(never)]
-    fn resolve_static_call<const GUARDED: bool>(
+    fn resolve_static_call<const GUARDED: bool, const HOT: bool>(
         &mut self,
         position: Position,
         symbols: (SymbolId, SymbolId),
@@ -1528,16 +1631,33 @@ impl Machine<'_> {
                 Some(parent) => (parent.as_ref(), true),
                 None => return Step::Slow,
             }
-        } else if let Some(named) = self.classes.by_key(class_key) {
+        } else if let Some(named) =
+            self.code
+                .unit_symbol_class(function, class_symbol, self.classes)
+        {
             (named.as_ref(), false)
         } else {
             return Step::Slow;
         };
+        // Direct calls on a trait emit a deprecation in general lookup.
+        if class_ref.kind == phera_bytecode::ClassKind::Trait {
+            return Step::Slow;
+        }
         let key = self.code.unit_symbol_key(function, method_symbol);
         let table = self.classes.method_table(class_ref);
         let Some(packed) = table.get(key) else {
             return Step::Slow;
         };
+        if packed.kind() == MethodKind::Native
+            && packed.is_static()
+            && let Some(extra) = table.extra(packed)
+        {
+            let Some(context) = self.native_static_context(class_ref, (packed, extra), binding)
+            else {
+                return Step::Slow;
+            };
+            return self.prepare_native_method(position, context, extra.method.clone());
+        }
         if packed.kind() == MethodKind::Enum
             && let Some(extra) = table.extra(packed)
             && let MethodBody::Enum(
@@ -1558,29 +1678,55 @@ impl Machine<'_> {
                 None => Step::Slow,
             };
         }
+        if packed.kind() == MethodKind::Native {
+            let Some(extra) = table.extra(packed) else {
+                return Step::Slow;
+            };
+            let MethodBody::Native(entry) = &extra.method.body else {
+                return Step::Slow;
+            };
+            if entry.direct.is_none() {
+                return Step::Slow;
+            }
+            let Some(context) =
+                self.direct_static_context((class_ref, scope), (packed, extra), binding)
+            else {
+                return Step::Slow;
+            };
+            return self.prepare_direct_method(position, context, extra.method.clone(), *entry);
+        }
         let Some(target_function) = packed.user_function() else {
             return Step::Slow;
         };
         if packed.is_abstract() {
             return Step::Slow;
         }
-        let receiver = match (packed.is_static(), relative) {
-            (true, _) => None,
-            (false, true) => self
-                .current_context()
-                .and_then(|context| context.this())
-                .cloned(),
-            (false, false) => return Step::Slow,
+        let receiver = if packed.is_static() {
+            None
+        } else {
+            let Some(this) = self.current_context().and_then(|context| context.this()) else {
+                return Step::Slow;
+            };
+            // A named target or a rebound closure can have a different
+            // class hierarchy from `$this`.
+            if (!relative || position.frame.kind() == CallKind::Closure)
+                && !self
+                    .classes
+                    .for_object(this)
+                    .is_some_and(|class| class.derives_from_index(class_ref.index))
+            {
+                return Step::Slow;
+            }
+            Some(this.clone())
         };
-        if !may_call(packed, scope, self.classes)
-            || (!packed.is_static() && receiver.is_none())
-            || self.shadowed_by_private(scope, key, packed)
-        {
+        if !may_call(packed, scope, self.classes) || self.shadowed_by_private(scope, key, packed) {
             return Step::Slow;
         }
         let class_index = class_ref.index;
         let (_, cache, facts) = self.code.function_parts(function);
         if position.frame.kind() != CallKind::Closure
+            // A named instance target may only match some receivers of a site.
+            && (relative || receiver.is_none())
             && let Some(at) = cache.site_position(facts, position.ip)
             && let Some(tag) = StaticSite::tag(at)
         {
@@ -1615,13 +1761,79 @@ impl Machine<'_> {
             },
             (false, _) => Some(class_index),
         };
-        self.prepare_php_method::<GUARDED>(position, target_function, receiver, called)
+        self.prepare_php_method::<GUARDED, HOT>(position, target_function, receiver, called)
+    }
+
+    /// Public native static methods use the ordinary native call window.
+    /// Keep the class used for lookup distinct from the forwarded called class.
+    #[inline(never)]
+    fn native_static_context(
+        &self,
+        class: &Class,
+        (packed, extra): (PackedMethod, &MethodExtra),
+        binding: ClassBinding,
+    ) -> Option<crate::classes::MethodContext> {
+        let MethodBody::Native(entry) = extra.method.body else {
+            return None;
+        };
+        if !packed.is_static()
+            || packed.is_abstract()
+            || packed.visibility() != Visibility::Public
+            || entry.uses_instance_receiver
+        {
+            return None;
+        }
+        let scope = extra.scope.upgrade()?;
+        let forwarded = if binding == ClassBinding::Forward {
+            self.current_context().and_then(|context| context.called())
+        } else {
+            None
+        };
+        Some(crate::classes::MethodContext {
+            receiver: None,
+            scope,
+            called: forwarded.unwrap_or_else(|| self.classes.class(class.index).clone()),
+            invocation: crate::classes::Invocation::Method,
+        })
+    }
+
+    /// Static syntax selects the named method but may borrow the caller's `$this`.
+    #[inline(never)]
+    fn direct_static_context(
+        &self,
+        (class, caller_scope): (&Class, Option<&Rc<Class>>),
+        (packed, extra): (PackedMethod, &MethodExtra),
+        binding: ClassBinding,
+    ) -> Option<MethodContext> {
+        if packed.is_static()
+            || packed.is_abstract()
+            || !may_call(packed, caller_scope, self.classes)
+        {
+            return None;
+        }
+        let caller = self.current_context()?;
+        let receiver = caller.this()?;
+        let receiver_class = receiver.class.as_any().downcast_ref::<Class>()?;
+        if !receiver_class.derives_from_index(class.index)
+            || (self.classes.has_lazy_objects && receiver.lazy().is_some())
+        {
+            return None;
+        }
+        Some(MethodContext {
+            receiver: Some(receiver.clone()),
+            scope: extra.scope.upgrade()?,
+            called: match binding {
+                ClassBinding::Forward => receiver_class.identity.upgrade()?,
+                ClassBinding::Explicit => class.identity.upgrade()?,
+            },
+            invocation: Invocation::Method,
+        })
     }
 
     /// `StaticCall` (`$class::$method(...)`): handles public static PHP methods
     /// without leaving the interpreter loop or allocating class/method strings.
     #[inline(never)]
-    pub(super) fn prepare_dynamic_static<const GUARDED: bool>(
+    pub(super) fn prepare_dynamic_static<const GUARDED: bool, const HOT: bool>(
         &mut self,
         position: Position,
         class_reg: Reg,
@@ -1717,7 +1929,7 @@ impl Machine<'_> {
                 .or_else(|| context.called().map(|called| called.index)),
             _ => Some(class_ref.index),
         };
-        self.prepare_php_method::<GUARDED>(position, callee, None, called)
+        self.prepare_php_method::<GUARDED, HOT>(position, callee, None, called)
     }
 
     /// Execute `Enum::from($x)` / `Enum::tryFrom($x)` directly inside the loop
@@ -1800,7 +2012,7 @@ impl Machine<'_> {
     /// Fast-path a 0-arg leaf constant/null call (`return 1;`, `return;`)
     /// directly after `InitStaticCall`/`InitMethodCall` when followed by `Call`.
     #[inline(always)]
-    fn try_leaf_zero_arg_call(
+    fn try_leaf_zero_arg_call<const HOT: bool>(
         &mut self,
         position: Position,
         function: FunctionIndex,
@@ -1838,6 +2050,9 @@ impl Machine<'_> {
         };
         self.registers
             .put_fast(position.frame.base() + dst.index(), value);
+        if HOT {
+            self.code.record_hot(function);
+        }
         if self.spend_work() {
             self.publish(position.ip + 1);
             return Some(Step::Yield);
@@ -1849,7 +2064,7 @@ impl Machine<'_> {
     /// or enter immediately when the next instruction is a 0-argument `Call`.
     /// Static calls supply `called` for late static binding.
     #[inline(always)]
-    fn prepare_php_method<const GUARDED: bool>(
+    fn prepare_php_method<const GUARDED: bool, const HOT: bool>(
         &mut self,
         position: Position,
         function: FunctionIndex,
@@ -1858,7 +2073,7 @@ impl Machine<'_> {
     ) -> Step {
         if !GUARDED
             && receiver.is_none()
-            && let Some(step) = self.try_leaf_zero_arg_call(position, function)
+            && let Some(step) = self.try_leaf_zero_arg_call::<HOT>(position, function)
         {
             return step;
         }
@@ -1888,7 +2103,7 @@ impl Machine<'_> {
                 frame = frame.with_passed(0);
             }
             self.stack.push(frame);
-            if !has_this && called.is_some() && called != facts.class {
+            if !has_this && called.is_some() && called != facts.class() {
                 self.stack.current_extras_mut().called = called;
                 frame.mark_extras();
             }
@@ -1897,11 +2112,13 @@ impl Machine<'_> {
             }
             return Step::Switched(Position { frame, ip: 0 });
         }
-        self.push_prepared_php_method(position, function, this, has_this, called)
+        self.push_prepared_php_method::<GUARDED>(position, function, this, has_this, called)
     }
 
+    /// Record the call, then run the sends and `Call` that follow it
+    /// ([`Machine::continue_call`]).
     #[inline(never)]
-    fn push_prepared_php_method(
+    fn push_prepared_php_method<const GUARDED: bool>(
         &mut self,
         position: Position,
         function: FunctionIndex,
@@ -1914,11 +2131,11 @@ impl Machine<'_> {
         push_php_call(self.code, parts, function, CallKind::Method, [this]);
         if !has_this
             && let Some(call) = self.stack.last_call_mut()
-            && called != facts.class
+            && called != facts.class()
         {
             call.called = called;
         }
-        Step::Done(position.ip)
+        self.continue_call::<GUARDED>(position, true)
     }
 
     /// The class scope of the running frame (`self::`), if it has one.
@@ -1977,25 +2194,9 @@ fn may_call(packed: PackedMethod, scope: Option<&Rc<Class>>, classes: &ClassTabl
         }
         Visibility::Protected => {
             packed.declaring.is_valid()
-                && scope.is_some_and(|scope| {
-                    let declaring = classes.class(packed.declaring);
-                    descends_from(scope, declaring) || descends_from(declaring, scope)
-                })
+                && scope.is_some_and(|scope| scope.is_related_to(classes.class(packed.declaring)))
         }
     }
-}
-
-/// Whether `class` is `ancestor` or extends it, following parent classes.
-#[inline]
-fn descends_from(class: &Rc<Class>, ancestor: &Class) -> bool {
-    let mut current = Some(class);
-    while let Some(candidate) = current {
-        if candidate.index == ancestor.index {
-            return true;
-        }
-        current = candidate.parent.as_ref();
-    }
-    false
 }
 
 /// A found non-PHP method held by value: its packed descriptor and side metadata.

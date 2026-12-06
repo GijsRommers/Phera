@@ -6,8 +6,8 @@
 
 use phera_bytecode::{
     ClassId, CompiledUnit, ConstId, Function, FunctionId, Initializer, Instruction, IterId,
-    MethodSiteId, NameId, PathBase, PathId, Reg, StaticId, Step, SymbolId, Target, TypeId,
-    reflection,
+    MethodSiteId, NameId, PathBase, PathId, Reg, RegisterSet, StaticId, Step, SymbolId, Target,
+    TypeId, reflection,
 };
 
 use crate::error::ImageError;
@@ -382,6 +382,7 @@ fn validate_instruction(inst: Instruction, b: &FnBounds<'_>) -> Result<(), Image
         | Instruction::ReturnMissing
         | Instruction::BeginSilence
         | Instruction::EndSilence => Ok(()),
+        Instruction::ClearSet { registers } => check_register_set(registers, b.regs, b.label, b.ip),
 
         Instruction::Yield { dst, key, value } => {
             reg(dst)?;
@@ -842,6 +843,22 @@ fn validate_refl_init(init: &reflection::Initializer, refl_inits: usize) -> Resu
         return Err(ImageError::Validation(format!(
             "reflection initializer id {} >= {refl_inits}",
             id.0
+        )));
+    }
+    Ok(())
+}
+
+/// A `ClearSet` names registers up to 32 above its first one.
+fn check_register_set(
+    registers: RegisterSet,
+    max: usize,
+    label: &str,
+    at: usize,
+) -> Result<(), ImageError> {
+    let span = (u32::BITS - registers.others.leading_zeros()) as usize;
+    if registers.first.index() + span >= max {
+        return Err(ImageError::Validation(format!(
+            "{label}@{at}: register set {registers:?} reaches past {max}"
         )));
     }
     Ok(())

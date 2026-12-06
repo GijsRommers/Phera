@@ -7,7 +7,7 @@ use phera_extension_api::NativeError;
 use phera_value::Value;
 
 use crate::Vm;
-use crate::calls::call_state::{CallTarget, Callee, ParameterSpec};
+use crate::calls::call_state::Callee;
 use crate::classes::{Invocation, MethodContext};
 use crate::closures::{ClosureOrigin, ClosureState};
 use crate::code_table::FunctionIndex;
@@ -85,31 +85,24 @@ impl Vm {
     ) -> Result<Rc<phera_value::Object>, NativeError> {
         let main = self.code.facts(*reference).unit_first;
         let index = self.code.declared(main, function.index());
-        let body = self.code.function(index);
-        let parameters = body
-            .parameters
-            .iter()
-            .map(|parameter| ParameterSpec::user(self.code.unit(index), parameter))
-            .collect();
-        let name = body.name.as_str().into();
         let context = self.classes.get(scope).map(|scope| MethodContext {
             called: scope.clone(),
             scope,
             receiver: None,
             invocation: Invocation::Method,
         });
-        let callee = Callee {
-            argument_binding: crate::calls::callback_binding::ArgumentBinding::Caller,
-            name,
-            parameters,
-            target: CallTarget::User(index),
-        };
+        let callee = self
+            .code
+            .cache(index)
+            .closure_signature(function.index(), || {
+                Rc::new(crate::closures::closure_callee(&self.code, index))
+            });
         let state = ClosureState {
             origin: ClosureOrigin::Lexical,
             callee,
             context,
             binding,
-            captures: Vec::new(),
+            captures: Default::default(),
             statics: (!self.code.function(index).statics.is_empty())
                 .then(|| Rc::new(std::cell::RefCell::new(Default::default()))),
         };

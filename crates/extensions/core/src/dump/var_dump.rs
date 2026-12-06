@@ -113,7 +113,7 @@ impl<const COUNTS: bool> Style for VarDump<'_, COUNTS> {
                 out.extend_from_slice(string.as_bytes());
                 out.push(b'"');
                 if COUNTS {
-                    out.extend_from_slice(b" refcount(1)");
+                    out.extend_from_slice(b" interned");
                 }
             }
             Value::String(string) => {
@@ -147,6 +147,10 @@ impl<const COUNTS: bool> Style for VarDump<'_, COUNTS> {
     fn open(&mut self, out: &mut Vec<u8>, container: &Container, len: usize, place: Place) {
         if !place.leading_written {
             Self::lead(out, place);
+        }
+        if COUNTS && matches!(container, Container::Array(array) if array.is_shared_empty()) {
+            out.extend_from_slice(b"array(0) interned {\n");
+            return;
         }
         let head = match container {
             Container::Array(array) if COUNTS => {

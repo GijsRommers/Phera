@@ -103,27 +103,28 @@ pub struct MemberInfo {
     /// For a plain instance property (no hooks, not virtual), where an
     /// object keeps it, for the direct methods of `ReflectionProperty`.
     pub slot_access: Option<SlotAccess>,
+    /// PHP strings shared by property reflectors of this declaration.
+    pub property_names: Option<[Value; 2]>,
 }
 
-/// An instance property in an object's slots (see
-/// `phera_value::Properties`): its key and slot, and the types a write may
-/// store as they are.
-///
-/// The slot is the same in the declaring class and in every class that
-/// extends it, because a layout lists the parent's properties first. So a
-/// direct method checks only that the object's layout has this key there:
-/// any other object (of an unrelated class, or with a lazy or native
-/// table) gets the general path.
+#[derive(Clone, Copy)]
+pub enum ReflectorKind {
+    Property,
+    Attribute,
+}
+
+/// Constructor arguments that are already available without evaluating PHP.
+pub enum ConstructionArguments<'a> {
+    Array(&'a PhpArray),
+    Attribute(&'a [(Option<String>, AttributeValue)]),
+}
+
+/// An instance slot in the reflector's layout and the types a write may
+/// store there. Another layout can have an overriding property at the
+/// same index, with different hooks, visibility or types.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotAccess {
-    pub key: crate::ArrayKey,
     pub slot: usize,
-    /// The layout of the class the reflector was made for. An object with
-    /// this layout is of that class, which has the property; an object of
-    /// another layout is of the property's class only if it is an instance
-    /// of it, which a layout holding the key in the slot does not show (a
-    /// parent of a class that redeclares the property, or an unrelated
-    /// class with a property of the same name).
     pub layout: Rc<phera_value::PropertyLayout>,
     /// `None` when a write must take the general path: a readonly
     /// property, or a type that names a class.
@@ -140,16 +141,10 @@ impl SlotAccess {
             .is_some_and(|layout| Rc::ptr_eq(layout, &self.layout))
     }
 
-    /// The property's value in `properties`, or `None` when it has none:
-    /// `None` outside when the properties do not keep it in this slot. An
-    /// object of the reflector's own layout keeps it there by construction;
-    /// for any other the key in the slot is compared.
+    /// The property's value if the object's layout matches the reflector.
     #[inline]
     pub fn read<'a>(&self, properties: &'a crate::value::Properties) -> Option<Option<&'a Value>> {
-        if self.is_own_layout(properties) {
-            return Some(properties.slot(self.slot));
-        }
-        (properties.slot_for(&self.key, Some(self.slot)) == Some(self.slot))
+        self.is_own_layout(properties)
             .then(|| properties.slot(self.slot))
     }
 
@@ -230,6 +225,26 @@ pub type LazyReflectionRead = Box<dyn FnOnce(&mut dyn crate::Context, Rc<Object>
 
 /// Introspection and privileged operations requested by PHP's Reflection extension.
 pub trait ReflectionContext {
+    /// Allocate a built-in reflector with its declared PHP slots populated.
+    fn reflect_allocate(&mut self, _: ReflectorKind, _: &[Value]) -> Option<Rc<Object>> {
+        None
+    }
+
+    /// Construct a plain user object if its constructor can complete using only
+    /// the supplied values and the class's linked property slots.
+    fn reflect_construct_plain(
+        &mut self,
+        _: &ClassInfo,
+        _: ConstructionArguments<'_>,
+    ) -> Option<Value> {
+        None
+    }
+
+    /// An initializer already proven to be a literal by the engine.
+    fn reflect_initializer_literal(&self, _: &Initializer) -> Option<&Value> {
+        None
+    }
+
     /// Reads a generator's declaration even after its activation closes.
     fn reflect_generator_function(
         &self,

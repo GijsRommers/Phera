@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use phera_bytecode::Reg;
 use phera_extension_api::{NativeError, Unwind};
-use phera_value::{Object, Value};
+use phera_value::{ArrayKey, Object, Value};
 
 use crate::Vm;
 
@@ -165,12 +165,32 @@ impl Vm {
     #[cold]
     #[inline(never)]
     pub(crate) fn initialize_throwable(&mut self, object: &Rc<Object>, origin: TraceOrigin) {
+        thread_local! {
+            static FILE: ArrayKey = Object::protected_key("file");
+            static LINE: ArrayKey = Object::protected_key("line");
+            static ERROR_TRACE: ArrayKey = Object::private_key("Error", "trace");
+            static EXCEPTION_TRACE: ArrayKey = Object::private_key("Exception", "trace");
+        }
+
         let (file, line) = self.exception_location();
-        object.set(Object::protected_key("file"), file);
-        object.set(Object::protected_key("line"), Value::Int(line as i64));
         let redact = self.redact_exception_arguments(object, origin);
-        let trace = self.throwable_trace(origin, redact);
-        object.set(Object::private_key(throwable_root(object), "trace"), trace);
+        let deferred = crate::exception_traces::DeferredTrace::capture(self, origin, redact);
+        let installed = object.update(|properties| {
+            FILE.with(|key| properties.insert_at(key.clone(), Some(3), file));
+            LINE.with(|key| properties.insert_at(key.clone(), Some(4), Value::Int(line as i64)));
+            let trace = EXCEPTION_TRACE
+                .with(|key| properties.slot_for(key, Some(5)))
+                .or_else(|| ERROR_TRACE.with(|key| properties.slot_for(key, Some(5))));
+            if let (Some(slot), Some(deferred)) = (trace, deferred) {
+                properties.defer_slot(slot, Box::new(deferred))
+            } else {
+                false
+            }
+        });
+        if installed != Some(true) {
+            let trace = self.throwable_trace(origin, redact);
+            object.set(Object::private_key(throwable_root(object), "trace"), trace);
+        }
     }
 
     fn redact_exception_arguments(&self, object: &Object, origin: TraceOrigin) -> bool {

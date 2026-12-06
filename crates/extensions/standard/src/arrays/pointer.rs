@@ -14,7 +14,7 @@
 //! ```
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeResult, Param, ParamType, PhpArray, Value,
+    FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value,
 };
 
 use super::change_array_argument;
@@ -29,68 +29,68 @@ fn pointed_entry(array: &PhpArray) -> Value {
 
 /// `current(array|object $array): mixed`, the value at the pointer.
 const CURRENT: FunctionEntry =
-    FunctionEntry::sync("current", &[Param::new("array", ParamType::Array)], current);
+    FunctionEntry::lean("current", &[Param::new("array", ParamType::Array)], current);
 
 /// `pos()`, another name for `current()`.
 const POS: FunctionEntry =
-    FunctionEntry::sync("pos", &[Param::new("array", ParamType::Array)], current);
+    FunctionEntry::lean("pos", &[Param::new("array", ParamType::Array)], current);
 
-fn current(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn current(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let entry = pointed_entry(required_array(arguments, 0));
     Ok(entry.try_deref()?.clone())
 }
 
 /// `key(array|object $array): int|string|null`, the key at the pointer.
 const KEY: FunctionEntry =
-    FunctionEntry::sync("key", &[Param::new("array", ParamType::Array)], key);
+    FunctionEntry::lean("key", &[Param::new("array", ParamType::Array)], key);
 
-fn key(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn key(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let key = required_array(arguments, 0).key();
     Ok(key.map_or(Value::Null, Value::from))
 }
 
 /// `next(array|object &$array): mixed`, moving the pointer forward and
 /// returning the value there.
-const NEXT: FunctionEntry = FunctionEntry::sync(
+const NEXT: FunctionEntry = FunctionEntry::lean(
     "next",
     &[Param::new("array", ParamType::Array).by_ref()],
     next,
 );
 
-fn next(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn next(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     move_pointer(arguments, PhpArray::advance)
 }
 
 /// `prev(array|object &$array): mixed`, moving the pointer back.
-const PREV: FunctionEntry = FunctionEntry::sync(
+const PREV: FunctionEntry = FunctionEntry::lean(
     "prev",
     &[Param::new("array", ParamType::Array).by_ref()],
     prev,
 );
 
-fn prev(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn prev(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     move_pointer(arguments, PhpArray::rewind_back)
 }
 
 /// `reset(array|object &$array): mixed`, the pointer to the first entry.
-const RESET: FunctionEntry = FunctionEntry::sync(
+const RESET: FunctionEntry = FunctionEntry::lean(
     "reset",
     &[Param::new("array", ParamType::Array).by_ref()],
     reset,
 );
 
-fn reset(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn reset(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     move_pointer(arguments, PhpArray::reset)
 }
 
 /// `end(array|object &$array): mixed`, the pointer to the last entry.
-const END: FunctionEntry = FunctionEntry::sync(
+const END: FunctionEntry = FunctionEntry::lean(
     "end",
     &[Param::new("array", ParamType::Array).by_ref()],
     end,
 );
 
-fn end(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn end(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     move_pointer(arguments, PhpArray::end)
 }
 

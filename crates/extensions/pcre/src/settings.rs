@@ -1,7 +1,7 @@
 //! PCRE request settings, including `ini_set("pcre.backtrack_limit", "1")`.
 
 use phera_extension_api::ini::{boolean, integer};
-use phera_extension_api::{Context, Registry, copy_state};
+use phera_extension_api::{NativeEnv, Registry, copy_state};
 
 /// `pcre.backtrack_limit` in php.ini, at its default.
 const BACKTRACK_LIMIT: u32 = 1_000_000;
@@ -48,6 +48,6 @@ pub(super) fn register(registry: &mut Registry) {
 /// first read fills the slot, so that no later read (nor a fork of a
 /// snapshot, which copies it) searches the request's state for one that
 /// `ini_set` never made.
-pub(super) fn read(context: &mut dyn Context) -> Settings {
+pub(super) fn read(context: &mut dyn NativeEnv) -> Settings {
     *context.state().slot_or_default::<Settings>()
 }

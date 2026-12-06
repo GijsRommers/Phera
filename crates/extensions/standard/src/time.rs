@@ -16,24 +16,24 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
-    Value, args,
+    Context, FunctionEntry, LocalFuture, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    PhpArray, Value, args,
 };
 
 pub(crate) const FUNCTIONS: &[FunctionEntry] = &[TIME, MICROTIME, HRTIME, SLEEP, USLEEP];
 
 /// `time(): int`
-const TIME: FunctionEntry = FunctionEntry::sync("time", &[], time);
+const TIME: FunctionEntry = FunctionEntry::lean("time", &[], time);
 
 /// `microtime(bool $as_float = false): string|float`
-const MICROTIME: FunctionEntry = FunctionEntry::sync(
+const MICROTIME: FunctionEntry = FunctionEntry::lean(
     "microtime",
     &[Param::new("as_float", ParamType::Bool).optional()],
     microtime,
 );
 
 /// `hrtime(bool $as_number = false): array|int`
-const HRTIME: FunctionEntry = FunctionEntry::sync(
+const HRTIME: FunctionEntry = FunctionEntry::lean(
     "hrtime",
     &[Param::new("as_number", ParamType::Bool).optional()],
     hrtime,
@@ -58,13 +58,13 @@ fn since_unix_epoch() -> Duration {
 }
 
 /// `time()`: the current Unix timestamp in whole seconds.
-fn time(_context: &mut dyn Context, _arguments: &[Value]) -> NativeResult {
+fn time(_context: &mut dyn NativeEnv, _arguments: &[Value]) -> NativeResult {
     Ok(Value::Int(since_unix_epoch().as_secs() as i64))
 }
 
 /// `microtime()`: `"0.12345600 1700000000"` (fraction, then seconds), or the
 /// same moment as one float when called with `true`.
-fn microtime(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn microtime(_context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let now = since_unix_epoch();
     if args::bool(arguments, 0).unwrap_or(false) {
         return Ok(Value::Float(now.as_secs_f64()));
@@ -77,7 +77,7 @@ fn microtime(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// took. `[seconds, nanoseconds]`, or nanoseconds as one integer when called
 /// with `true`. Like PHP's, it counts from an arbitrary point in the past (the
 /// machine's start), so the first call in a script is already a large number.
-fn hrtime(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn hrtime(_context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let (seconds, nanoseconds) = monotonic_now();
     if args::bool(arguments, 0).unwrap_or(false) {
         return Ok(Value::Int(seconds * 1_000_000_000 + nanoseconds));

@@ -9,29 +9,39 @@
 //! A group number has at most two digits; a group that did not take part,
 //! or does not exist, stands for nothing.
 
-use crate::scan::Captures;
+use pcre2::bytes::CaptureLocations;
+use phera_extension_api::value::StringBuilder;
 
 /// Appends `template` to `output`, with the groups of `captures` filled in.
-pub(crate) fn expand(output: &mut Vec<u8>, template: &[u8], subject: &[u8], captures: &Captures) {
+pub(crate) fn expand(
+    output: &mut StringBuilder,
+    template: &[u8],
+    subject: &[u8],
+    captures: &CaptureLocations,
+) {
     let mut position = 0;
     while position < template.len() {
         let byte = template[position];
         if byte == b'\\' && matches!(template.get(position + 1), Some(b'\\' | b'$')) {
-            output.push(template[position + 1]);
+            output.push(&template[position + 1..position + 2]);
             position += 2;
             continue;
         }
         if matches!(byte, b'\\' | b'$')
             && let Some((group, length)) = group_reference(&template[position..])
         {
-            if let Some(Some((start, end))) = captures.get(group) {
-                output.extend_from_slice(&subject[*start..*end]);
+            if let Some((start, end)) = captures.get(group) {
+                output.push(&subject[start..end]);
             }
             position += length;
             continue;
         }
-        output.push(byte);
-        position += 1;
+        let next = template[position + 1..]
+            .iter()
+            .position(|byte| matches!(byte, b'\\' | b'$'))
+            .map_or(template.len(), |index| position + 1 + index);
+        output.push(&template[position..next]);
+        position = next;
     }
 }
 

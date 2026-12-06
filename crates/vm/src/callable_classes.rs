@@ -42,7 +42,7 @@ impl Vm {
             .filter(|object| {
                 self.classes
                     .for_object(object)
-                    .is_some_and(|called| called.is_a(&class.name))
+                    .is_some_and(|called| called.derives_from_index(class.index))
             })
             .cloned();
             if usage.allows_callback_syntax() && method.contains("::") {
@@ -104,8 +104,11 @@ impl Vm {
         if !call.flags.contains(CallFlags::DETAILS) {
             return Ok(());
         }
-        let details = self.call_stack.top_details_mut()?;
-        match details.callee.as_mut().map(|callee| &mut callee.target) {
+        match self
+            .call_stack
+            .top_callee_mut()
+            .map(|callee| &mut callee.target)
+        {
             Some(CallTarget::Method { context, .. }) => context.called = class,
             Some(CallTarget::Magic(magic)) => Rc::make_mut(magic).context.called = class,
             _ => {}

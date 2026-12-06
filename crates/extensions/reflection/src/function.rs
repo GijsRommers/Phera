@@ -419,19 +419,9 @@ fn direct_has_return_type(object: &Object, arguments: &[Option<Value>]) -> Optio
     direct(object, arguments, |f| Value::Bool(f.return_type.is_some()))
 }
 
-/// `getAttributes()` of a function with no attributes: an empty array, for
-/// no filter or a class name with no flags (the flags `IS_INSTANCEOF` look
-/// the class up, and others are an error: the ordinary call).
+/// `getAttributes()` of a function or method with no attributes.
 fn direct_no_attributes(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
-    let plain = matches!(
-        arguments,
-        [] | [Some(Value::InternedStr(_) | Value::String(_) | Value::Null)]
-            | [
-                Some(Value::InternedStr(_) | Value::String(_) | Value::Null),
-                Some(Value::Int(0))
-            ]
-    );
-    if !plain {
+    if !crate::attribute::accepts_empty_filter(arguments) {
         return None;
     }
     let native = object.native.try_borrow().ok()?;
@@ -439,7 +429,7 @@ fn direct_no_attributes(object: &Object, arguments: &[Option<Value>]) -> Option<
     function
         .attributes
         .is_empty()
-        .then(|| Value::from(phera_extension_api::PhpArray::new()))
+        .then(|| Value::from(PhpArray::new()))
 }
 
 /// `getReturnType()` of a function with no declared return type: null. A

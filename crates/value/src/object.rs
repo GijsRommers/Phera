@@ -268,7 +268,7 @@ impl Object {
     #[inline(always)]
     pub fn read_slot_int_fast(&self, slot: usize) -> Option<i64> {
         let properties = self.properties.try_borrow().ok()?;
-        match properties.slot_entry(slot) {
+        match properties.slot_entry_fast(slot) {
             Some(Some(Value::Int(integer))) => Some(*integer),
             _ => None,
         }
@@ -325,7 +325,7 @@ impl Object {
         let Ok(properties) = self.properties.try_borrow() else {
             return (0, 0);
         };
-        match properties.slot_entry(slot) {
+        match properties.slot_entry_fast(slot) {
             Some(Some(Value::Int(integer))) => (3, *integer as u64),
             Some(Some(Value::Float(float))) => (4, float.to_bits()),
             Some(Some(Value::Bool(b))) => (2, u64::from(*b)),
@@ -340,7 +340,7 @@ impl Object {
         let Ok(properties) = self.properties.try_borrow() else {
             return SlotRead::Slow;
         };
-        match properties.slot_entry(slot) {
+        match properties.slot_entry_fast(slot) {
             Some(Some(Value::Int(integer))) => SlotRead::Int(*integer),
             Some(Some(Value::Float(float))) => SlotRead::Float(*float),
             Some(Some(Value::Reference(_))) => SlotRead::Slow,
@@ -358,7 +358,7 @@ impl Object {
         let Ok(mut properties) = self.properties.try_borrow_mut() else {
             return false;
         };
-        match properties.slot_entry_mut(slot) {
+        match properties.slot_entry_mut_fast(slot) {
             Some(Some(Value::Int(target))) => {
                 *target = value;
                 true
@@ -379,7 +379,7 @@ impl Object {
         let Ok(mut properties) = self.properties.try_borrow_mut() else {
             return false;
         };
-        match properties.slot_entry_mut(slot) {
+        match properties.slot_entry_mut_fast(slot) {
             Some(Some(Value::Float(target))) => {
                 *target = value;
                 true
@@ -405,7 +405,7 @@ impl Object {
         let Ok(mut properties) = self.properties.try_borrow_mut() else {
             return Err(value);
         };
-        match properties.slot_entry_mut(slot) {
+        match properties.slot_entry_mut_fast(slot) {
             Some(Some(Value::Reference(_))) | None => Err(value),
             Some(entry @ Some(_)) => Ok(entry.replace(value)),
             Some(entry @ None) if fill_missing => {
@@ -422,7 +422,7 @@ impl Object {
         let Ok(mut properties) = self.properties.try_borrow_mut() else {
             return None;
         };
-        let Some(Some(Value::Int(target))) = properties.slot_entry_mut(slot) else {
+        let Some(Some(Value::Int(target))) = properties.slot_entry_mut_fast(slot) else {
             return None;
         };
         let old = *target;

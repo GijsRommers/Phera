@@ -13,7 +13,7 @@ use std::borrow::Cow;
 
 use phera_extension_api::value::TextKind;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray, PhpString,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray, PhpString,
     Registry, StrRef, Value, args,
 };
 
@@ -23,22 +23,22 @@ use crate::state::Settings;
 use crate::{ENCODING, STRING, unicode};
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync("mb_strlen", MB_STRLEN, mb_strlen));
-    registry.function(FunctionEntry::sync("mb_substr", MB_SUBSTR, mb_substr));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean("mb_strlen", MB_STRLEN, mb_strlen));
+    registry.function(FunctionEntry::lean("mb_substr", MB_SUBSTR, mb_substr));
+    registry.function(FunctionEntry::lean(
         "mb_str_split",
         MB_STR_SPLIT,
         mb_str_split,
     ));
-    registry.function(FunctionEntry::sync("mb_strwidth", MB_STRWIDTH, mb_strwidth));
-    registry.function(FunctionEntry::sync("mb_ord", MB_ORD, mb_ord));
-    registry.function(FunctionEntry::sync("mb_chr", MB_CHR, mb_chr));
-    registry.function(FunctionEntry::sync("mb_scrub", MB_SCRUB, mb_scrub));
+    registry.function(FunctionEntry::lean("mb_strwidth", MB_STRWIDTH, mb_strwidth));
+    registry.function(FunctionEntry::lean("mb_ord", MB_ORD, mb_ord));
+    registry.function(FunctionEntry::lean("mb_chr", MB_CHR, mb_chr));
+    registry.function(FunctionEntry::lean("mb_scrub", MB_SCRUB, mb_scrub));
 }
 
 /// The string argument decoded with the encoding argument at `index`.
 pub fn decode_argument(
-    ctx: &mut dyn Context,
+    ctx: &mut dyn NativeEnv,
     a: &[Value],
     index: usize,
     function: &str,
@@ -48,7 +48,7 @@ pub fn decode_argument(
 }
 
 /// `points` encoded with the request's substitute character.
-pub fn encode_result(ctx: &mut dyn Context, points: &[u32], encoding: Encoding) -> Vec<u8> {
+pub fn encode_result(ctx: &mut dyn NativeEnv, points: &[u32], encoding: Encoding) -> Vec<u8> {
     let substitute = &ctx.state().slot_or_default::<Settings>().substitute;
     encode(points, encoding, substitute)
 }
@@ -56,10 +56,14 @@ pub fn encode_result(ctx: &mut dyn Context, points: &[u32], encoding: Encoding) 
 const MB_STRLEN: &[Param] = &[STRING, ENCODING];
 
 /// `mb_strlen(string $string, ?string $encoding = null): int`
-fn mb_strlen(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_strlen(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 1, "mb_strlen")?;
-    // Counting reads the whole string anyway, so its kind is worth keeping.
-    let text = args::string(a, 0).map(StrRef::text);
+    let text = if encoding == Encoding::Utf8 {
+        // Counting reads the whole UTF-8 string anyway, so keep its kind.
+        args::string(a, 0).map(StrRef::text)
+    } else {
+        None
+    };
     Ok(Value::Int(
         count_characters(args::bytes(a, 0), text, encoding) as i64,
     ))
@@ -113,7 +117,7 @@ const MB_SUBSTR: &[Param] = &[
 ];
 
 /// `mb_substr(string $string, int $start, ?int $length = null, ?string $encoding = null): string`
-fn mb_substr(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_substr(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     // PHP negates offsets, which `PHP_INT_MIN` does not survive.
     for (index, parameter) in [(1, "start"), (2, "length")] {
         if args::int(a, index) == Some(i64::MIN) {
@@ -128,23 +132,29 @@ fn mb_substr(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 3, "mb_substr")?;
     let start = args::int(a, 1).unwrap_or(0);
     let length = args::int(a, 2);
-    let string = args::value(a, 0);
-    let bytes = args::bytes(a, 0);
-    let text = args::string(a, 0).and_then(|string| {
-        string
-            .known_text()
-            .or_else(|| whole_scan_pays(bytes.len(), start, length).then(|| string.text()))
-    });
+    let string = args::string(a, 0);
+    let bytes = string.map_or(&[][..], StrRef::as_bytes);
+    let text = if encoding == Encoding::Utf8 {
+        string.and_then(|string| {
+            string
+                .known_text()
+                .or_else(|| whole_scan_pays(bytes.len(), start, length).then(|| string.text()))
+        })
+    } else {
+        None
+    };
     let substring = substring_of(ctx, bytes, text, start, length, encoding);
-    if matches!(substring, Cow::Borrowed(slice) if slice.len() == bytes.len())
-        && matches!(string, Value::String(_) | Value::InternedStr(_))
-    {
-        // The whole string: the argument itself, without a copy.
-        return Ok(string.clone());
-    }
-    Ok(match (substring, text) {
-        // A slice of ASCII is ASCII, and valid UTF-8 is cut at characters.
-        (Cow::Borrowed(slice), Some(text)) if encoding == Encoding::Utf8 && text.is_utf8() => {
+    Ok(match (substring, string) {
+        (Cow::Borrowed(slice), Some(string)) if slice.len() == bytes.len() => string.to_value(),
+        // Borrowing a UTF-8 slice means its character boundaries were checked.
+        (Cow::Borrowed(slice), _) if encoding == Encoding::Utf8 => {
+            let text = text.unwrap_or_else(|| {
+                if slice.is_ascii() {
+                    TextKind::Ascii
+                } else {
+                    TextKind::Utf8
+                }
+            });
             text_value(slice, text)
         }
         (Cow::Borrowed(slice), _) => Value::from(slice),
@@ -176,7 +186,7 @@ fn whole_scan_pays(size: usize, start: i64, length: Option<i64>) -> bool {
 /// fixed-width encodings are sliced without decoding, so the result can
 /// borrow from `bytes`.
 pub fn substring<'a>(
-    ctx: &mut dyn Context,
+    ctx: &mut dyn NativeEnv,
     bytes: &'a [u8],
     start: i64,
     length: Option<i64>,
@@ -189,7 +199,7 @@ pub fn substring<'a>(
 /// byte offsets, valid UTF-8 without validating it again, and invalid
 /// UTF-8 goes to the decoder at once.
 pub fn substring_of<'a>(
-    ctx: &mut dyn Context,
+    ctx: &mut dyn NativeEnv,
     bytes: &'a [u8],
     text: Option<TextKind>,
     start: i64,
@@ -324,7 +334,7 @@ const MB_STR_SPLIT: &[Param] = &[
 ];
 
 /// `mb_str_split(string $string, int $length = 1, ?string $encoding = null): array`
-fn mb_str_split(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_str_split(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let length = args::int(a, 1).unwrap_or(1);
     if length <= 0 {
         return Err(NativeError::value_error(
@@ -367,7 +377,7 @@ const MB_STRWIDTH: &[Param] = &[STRING, ENCODING];
 
 /// `mb_strwidth(string $string, ?string $encoding = null): int`: East Asian
 /// wide and full-width characters count as two.
-fn mb_strwidth(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_strwidth(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let (points, _) = decode_argument(ctx, a, 1, "mb_strwidth")?;
     let width: usize = points.into_iter().map(unicode::width).sum();
     Ok(Value::Int(width as i64))
@@ -376,7 +386,7 @@ fn mb_strwidth(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
 const MB_ORD: &[Param] = &[STRING, ENCODING];
 
 /// `mb_ord(string $string, ?string $encoding = null): int|false`
-fn mb_ord(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_ord(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let (points, encoding) = decode_argument(ctx, a, 1, "mb_ord")?;
     reject_stateful(encoding, "mb_ord")?;
     match points.first() {
@@ -391,7 +401,7 @@ fn mb_ord(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
 const MB_CHR: &[Param] = &[Param::new("codepoint", ParamType::Int), ENCODING];
 
 /// `mb_chr(int $codepoint, ?string $encoding = null): string|false`
-fn mb_chr(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_chr(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 1, "mb_chr")?;
     reject_stateful(encoding, "mb_chr")?;
     let Ok(point @ 0..=0x10FFFF) = u32::try_from(args::int(a, 0).unwrap_or(0)) else {
@@ -424,7 +434,7 @@ const MB_SCRUB: &[Param] = &[STRING, ENCODING];
 
 /// `mb_scrub(string $string, ?string $encoding = null): string`: invalid
 /// sequences become the substitute character.
-fn mb_scrub(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_scrub(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let (points, encoding) = decode_argument(ctx, a, 1, "mb_scrub")?;
     let scrubbed = match encoding.transfer() {
         // PHP encodes the raw bytes again for these two...

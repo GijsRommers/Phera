@@ -219,7 +219,8 @@ pub(crate) fn register(registry: &mut Registry) {
                 MethodEntry::public_async("getDeclaringClass", &[], declaring),
                 MethodEntry::public_async("getAttributes", crate::attribute::FILTER, |c, o, a| {
                     attributes(c, o, a, "ReflectionProperty")
-                }),
+                })
+                .with_direct(crate::member::direct_no_attributes),
                 MethodEntry::public("__toString", &[], |_, o, _| {
                     data(o, |m| Value::from(format!("Property [ ${} ]\n", m.name)))
                 })

@@ -2,7 +2,7 @@
 //! for `__toString` only when the format actually uses that object.
 
 use phera_extension_api::{
-    Context, NativeError, Value,
+    Context, NativeEnv, NativeError, Value,
     value::{push_integer, to_php_string},
 };
 
@@ -46,7 +46,7 @@ impl<'a> Formatter<'a> {
     /// Format until the end or until a string conversion needs to call PHP.
     pub(super) fn advance(
         &mut self,
-        context: &mut dyn Context,
+        context: &mut dyn NativeEnv,
         function: &str,
         source: Values,
     ) -> Result<Option<(Specifier, &'a Value)>, NativeError> {

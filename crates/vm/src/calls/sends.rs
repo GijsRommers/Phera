@@ -82,7 +82,7 @@ impl Vm {
                 match held {
                     reference @ Value::Reference(_) => reference,
                     value => {
-                        phera_extension_api::Context::notice(
+                        phera_extension_api::NativeEnv::notice(
                             self,
                             "Only variables should be passed by reference".into(),
                         );
@@ -157,7 +157,7 @@ impl Vm {
         } else {
             view.slots().slot(index)
         };
-        let named = view.details.and_then(|details| details.named.as_ref());
+        let named = view.next_name();
         let extra = match named {
             Some(name) => self.check_named_send(&view, index, slot, name)?,
             None => false,
@@ -215,8 +215,8 @@ impl Vm {
         let extra = index >= parameters.len() || parameters.is_variadic(index);
         let duplicate = match extra {
             true => view
-                .details
-                .is_some_and(|details| details.extra_named.iter().any(|(_, key)| key == name)),
+                .named
+                .is_some_and(|named| named.extra.iter().any(|(_, key)| key == name)),
             false => self
                 .registers
                 .window(slot, 1)
@@ -236,10 +236,10 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn finish_named_send(&mut self, index: usize, extra: bool) -> Result<(), NativeError> {
-        let details = self.call_stack.top_details_mut()?;
-        let name = details.named.take();
+        let named = self.call_stack.top_named_mut()?;
+        let name = named.next.take();
         if extra && let Some(name) = name {
-            details.extra_named.push((index, name));
+            named.extra.push((index, name));
         }
         Ok(())
     }

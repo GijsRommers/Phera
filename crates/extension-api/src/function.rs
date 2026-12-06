@@ -2,7 +2,7 @@
 
 use phera_value::Value;
 
-use crate::{ConstantValue, Context, LocalFuture, NativeResult};
+use crate::{ConstantValue, Context, LocalFuture, NativeEnv, NativeResult};
 
 /// A native function that finishes without waiting for anything.
 ///
@@ -10,9 +10,73 @@ use crate::{ConstantValue, Context, LocalFuture, NativeResult};
 /// through the reference to change the caller's variable.
 pub type SyncFn = fn(&mut dyn Context, &[Value]) -> NativeResult;
 
+/// A native function that only computes a value: it reads its arguments and
+/// the request's extension state, may warn, and may write through a
+/// by-reference argument, but needs nothing else of the runtime (no output,
+/// no PHP callback, no class lookup).
+///
+/// ```php
+/// preg_match('/(\d+)/', 'ab 12', $matches); // a lean function
+/// ```
+///
+/// The interpreter loop runs one without leaving the loop, with a small
+/// [`NativeEnv`] of its own; the VM runs the same function with itself as
+/// the environment.
+pub type LeanFn = fn(&mut dyn NativeEnv, &[Value]) -> NativeResult;
+
 /// Select a synchronous body for already typed arguments. For example,
 /// `str_replace('a', 'b', $text)` cannot call PHP when all three are strings.
 pub type SyncSelector = fn(&[Option<Value>]) -> Option<SyncFn>;
+
+/// [`SyncSelector`] for a body that is a [`LeanFn`]: `sprintf('%d', 3)`
+/// formats scalars without calling PHP.
+pub type LeanSelector = fn(&[Option<Value>]) -> Option<LeanFn>;
+
+/// The selector an asynchronous function registered for its synchronous
+/// shapes (see [`crate::Registry::register_sync_selector`]).
+#[derive(Clone, Copy)]
+pub enum Selector {
+    Full(SyncSelector),
+    Lean(LeanSelector),
+}
+
+impl Selector {
+    /// The synchronous body for arguments of this shape, if there is one.
+    #[inline]
+    pub fn select(self, slots: &[Option<Value>]) -> Option<SyncBody> {
+        match self {
+            Self::Full(select) => select(slots).map(SyncBody::Full),
+            Self::Lean(select) => select(slots).map(SyncBody::Lean),
+        }
+    }
+}
+
+/// The body of a native function that finishes without waiting: one that
+/// needs the whole [`Context`], or a [`LeanFn`].
+#[derive(Clone, Copy)]
+pub enum SyncBody {
+    Full(SyncFn),
+    Lean(LeanFn),
+}
+
+impl SyncBody {
+    /// Run the body with the whole runtime as its context.
+    #[inline]
+    pub fn call(self, context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+        match self {
+            Self::Full(body) => body(context, arguments),
+            Self::Lean(body) => body(context, arguments),
+        }
+    }
+
+    /// The same function as a [`NativeFn`].
+    pub fn native_fn(self) -> NativeFn {
+        match self {
+            Self::Full(body) => NativeFn::Sync(body),
+            Self::Lean(body) => NativeFn::Lean(body),
+        }
+    }
+}
 
 /// A native function that may wait: for I/O, a timer, or a PHP callback. The
 /// interpreter awaits it, which lets other requests run on the same thread
@@ -22,6 +86,8 @@ pub type AsyncFn = for<'a> fn(&'a mut dyn Context, Vec<Value>) -> LocalFuture<'a
 #[derive(Clone, Copy)]
 pub enum NativeFn {
     Sync(SyncFn),
+    /// A synchronous function that needs only a [`NativeEnv`].
+    Lean(LeanFn),
     DeprecatedSync(SyncFn),
     DeprecatedAsync(AsyncFn),
     Async(AsyncFn),
@@ -328,7 +394,29 @@ impl NativeId {
     pub const NONE: Self = Self(u32::MAX);
 }
 
+impl NativeFn {
+    /// The synchronous body of a function that is not deprecated.
+    #[inline]
+    pub fn sync_body(self) -> Option<SyncBody> {
+        match self {
+            Self::Sync(body) => Some(SyncBody::Full(body)),
+            Self::Lean(body) => Some(SyncBody::Lean(body)),
+            Self::DeprecatedSync(_) | Self::DeprecatedAsync(_) | Self::Async(_) => None,
+        }
+    }
+}
+
 impl FunctionEntry {
+    /// A synchronous function that needs only a [`NativeEnv`] (see [`LeanFn`]).
+    pub const fn lean(name: &'static str, params: &'static [Param], handler: LeanFn) -> Self {
+        Self {
+            name,
+            params,
+            handler: NativeFn::Lean(handler),
+            id: NativeId::NONE,
+        }
+    }
+
     pub const fn sync(name: &'static str, params: &'static [Param], handler: SyncFn) -> Self {
         Self {
             name,

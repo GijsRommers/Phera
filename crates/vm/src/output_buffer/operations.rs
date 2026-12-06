@@ -2,7 +2,7 @@
 //! output handler returning `false` passes the original bytes through and
 //! is disabled for subsequent writes.
 
-use phera_extension_api::{Context, NativeError, NativeResult};
+use phera_extension_api::{NativeEnv, NativeError, NativeResult};
 use phera_value::{Value, to_php_string};
 
 use crate::Vm;

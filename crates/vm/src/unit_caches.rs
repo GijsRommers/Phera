@@ -10,18 +10,38 @@ use std::{
 use phera_bytecode::{CompiledUnit, Constant};
 use phera_value::{PhpArray, Value};
 
+use crate::calls::call_state::Callee;
+use crate::classes::{ClassIndex, ClassTable};
 use crate::function_facts::{FunctionFacts, FunctionLeaf};
 
 /// Materialized immutable literals share PHP COW values across frame activations.
 /// Keyed by constant/symbol index in a retained unit; populated at first unit use.
 /// Bytecode literals never mutate, and VM-local ownership prevents cross-request reuse.
+/// A name of a file, as text and as a property key.
+pub(crate) struct UnitName {
+    pub(crate) text: phera_value::PhpString,
+    /// The name interned: the key of an undeclared property, and the
+    /// `$name` given to `__get`, so that `$this->attributes[$name]` in that
+    /// method finds its entry by its stored hash and by pointer.
+    pub(crate) key: phera_value::ArrayKey,
+}
+
+impl UnitName {
+    fn new(name: &str) -> Self {
+        Self {
+            text: name.into(),
+            key: phera_value::ArrayKey::interned_str(name.as_bytes()),
+        }
+    }
+}
+
 pub(crate) struct UnitCache {
     /// Throwable properties and trace entries share the unit's immutable filename.
     trace_file: OnceCell<phera_value::Value>,
     /// The file's names, literals and class names as PHP values: made once
     /// when the file is loaded, never changed, and shared by every fork of
     /// a snapshot that holds the file.
-    pub(crate) names: Rc<[phera_value::PhpString]>,
+    pub(crate) names: Rc<[UnitName]>,
     /// What each function symbol of the file was linked to, once its first call
     /// resolved it.
     ///
@@ -43,11 +63,15 @@ pub(crate) struct UnitCache {
     global_bindings: OnceCell<Box<[Cell<Option<GlobalBinding>>]>>,
     pub(crate) constants: Rc<[phera_value::Value]>,
     pub(crate) class_names: Rc<[phera_value::Value]>,
+    /// Absolute class operands, keyed by SymbolId; and class names within
+    /// type declarations, keyed by NameId.
+    pub(crate) class_links: ClassLinks,
+    pub(crate) type_class_links: ClassLinks,
     /// Keyed by immutable unit TypeId and made at first unit use; spelling cannot
     /// change, so scope classification needs no invalidation. Relative types resolve per call.
     pub(crate) type_scopes: Arc<[crate::types::DeclarationScope]>,
-    /// Flat per-TypeId resolved single-class `ClassIndex` cache (`0` = unresolved,
-    /// `u32::MAX` = not a single absolute class, `n` = `ClassIndex(n - 1)`).
+    /// Flat per-TypeId cache of a class index plus one, or a declaration-shape
+    /// tag from `class_types` (0 means unresolved).
     /// Lazily allocated on the first class-type check in this unit.
     pub(crate) resolved_type_classes: OnceCell<Box<[Cell<u32>]>>,
     /// Flat per-SymbolId resolved plain user `ClassIndex` cache for `new Class`
@@ -72,7 +96,7 @@ pub(crate) struct UnitCache {
     /// Start index of each function's path slice in `prop_sites` (main at 0,
     /// function `i` at `prop_site_starts[i]`, total last). Shared across forks.
     prop_site_starts: Rc<[u32]>,
-    pub(crate) closure_signatures: RefCell<Vec<Option<crate::calls::call_state::Callee>>>,
+    closure_signatures: OnceCell<Box<[OnceCell<Rc<Callee>>]>>,
     /// What each function symbol of the file calls, as the interpreter
     /// loop prepares it (see [`NamedCalls`]). Made at the file's first
     /// linked call in a request; until then a fork reads its snapshot's.
@@ -96,6 +120,53 @@ pub(crate) struct UnitCache {
     /// first needed, never copied before. `None` in the snapshot's own
     /// cache and in a cache that was never forked.
     base: Option<Rc<UnitCache>>,
+}
+
+/// Successful links are stable for the lifetime of the request's bindings:
+/// declarations and aliases only add names, and a declared slot stays leased.
+/// A dirty snapshot rollback clears these cells before those slots can be
+/// reused. Fresh forks start empty. A miss never hides a later declaration.
+#[derive(Default)]
+pub(crate) struct ClassLinks(OnceCell<Box<[Cell<ClassIndex>]>>);
+
+impl ClassLinks {
+    #[inline]
+    pub(crate) fn resolve(
+        &self,
+        offset: usize,
+        keys: &[phera_bytecode::NameKey],
+        classes: &ClassTable,
+    ) -> Option<ClassIndex> {
+        if let Some(cells) = self.0.get() {
+            let index = cells[offset].get();
+            if index.is_valid() {
+                return Some(index);
+            }
+        }
+        self.link(offset, keys, classes)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn link(
+        &self,
+        offset: usize,
+        keys: &[phera_bytecode::NameKey],
+        classes: &ClassTable,
+    ) -> Option<ClassIndex> {
+        let key = keys[offset];
+        if key.is_relative() {
+            return None;
+        }
+        let index = classes.by_key(key)?.index;
+        let cells = self.0.get_or_init(|| {
+            (0..keys.len())
+                .map(|_| Cell::new(ClassIndex::INVALID))
+                .collect()
+        });
+        cells[offset].set(index);
+        Some(index)
+    }
 }
 
 /// A global constant's value as one `FetchConstant` site read it, valid
@@ -700,12 +771,13 @@ impl UnitCache {
     /// What a fork's copy of this cache holds on the heap, in bytes: the
     /// per-symbol and closure resolution slots. The shared literal tables
     /// cost a fork nothing. See `crate::snapshot::footprint`.
+    #[cfg(debug_assertions)]
     pub(crate) fn fork_bytes(&self) -> [usize; 2] {
         use std::mem::size_of;
         let functions = self.symbols.borrow().len()
             * size_of::<Option<crate::calls::pending::LinkedFunction>>();
-        let closures = self.closure_signatures.borrow().len()
-            * size_of::<Option<crate::calls::call_state::Callee>>();
+        let closures = self.closure_signatures.get().map_or(0, |cells| cells.len())
+            * size_of::<OnceCell<Rc<Callee>>>();
         [functions, closures]
     }
 
@@ -723,7 +795,7 @@ impl UnitCache {
         sites: usize,
         site: phera_bytecode::MethodSiteId,
     ) -> Option<&Cell<SiteRecord>> {
-        let start = match facts.local {
+        let start = match facts.local() {
             Some(function) => *self.record_starts.get(function as usize)? as usize,
             None => 0,
         };
@@ -746,7 +818,7 @@ impl UnitCache {
         if sites == 0 {
             return &[];
         }
-        let start = match facts.local {
+        let start = match facts.local() {
             Some(function) => match self.record_starts.get(function as usize) {
                 Some(&start) => start as usize,
                 None => return &[],
@@ -769,7 +841,7 @@ impl UnitCache {
         if paths == 0 {
             return &[];
         }
-        let start = match facts.local {
+        let start = match facts.local() {
             Some(function) => match self.prop_site_starts.get(function as usize) {
                 Some(&start) => start as usize,
                 None => return &[],
@@ -843,7 +915,7 @@ impl UnitCache {
         facts: &crate::function_facts::FunctionFacts,
         ip: usize,
     ) -> Option<usize> {
-        let start = match facts.local {
+        let start = match facts.local() {
             Some(function) => *self.instruction_starts.get(function as usize)? as usize,
             None => 0,
         };
@@ -976,7 +1048,7 @@ impl UnitCache {
     pub(crate) fn new(unit: &CompiledUnit) -> Self {
         Self {
             trace_file: OnceCell::new(),
-            names: unit.names.iter().map(|name| name.as_str().into()).collect(),
+            names: unit.names.iter().map(|name| UnitName::new(name)).collect(),
             symbols: RefCell::new(Vec::new()),
             symbol_count: unit.symbols.len(),
             direct_natives: OnceCell::new(),
@@ -997,6 +1069,8 @@ impl UnitCache {
             },
             resolved_type_classes: OnceCell::new(),
             resolved_new_classes: OnceCell::new(),
+            class_links: ClassLinks::default(),
+            type_class_links: ClassLinks::default(),
             static0_sites: OnceCell::new(),
             records: Records::new(),
             record_starts: {
@@ -1020,7 +1094,7 @@ impl UnitCache {
                 starts.push(next);
                 starts.into()
             },
-            closure_signatures: RefCell::new(Vec::new()),
+            closure_signatures: OnceCell::new(),
             named_calls: OnceCell::new(),
             instruction_starts: {
                 let mut next = unit.main.instructions.len() as u32 + 1;
@@ -1064,6 +1138,7 @@ impl UnitCache {
 pub(crate) fn value(constant: &Constant) -> Value {
     match constant {
         Constant::Null => Value::Null,
+        Constant::Array(entries) if entries.is_empty() => Value::empty_array(),
         Constant::Array(entries) => {
             let mut array = PhpArray::new();
             for (key, constant) in entries {
@@ -1105,12 +1180,13 @@ impl UnitCache {
         self.named_calls.take();
         self.static_sites.take();
         self.resolved_type_classes.take();
+        self.resolved_new_classes.take();
+        self.static0_sites.take();
+        self.class_links.0.take();
+        self.type_class_links.0.take();
         self.global_constants.take();
         self.global_bindings.take();
-        let closures = self.closure_signatures.get_mut();
-        if !closures.is_empty() {
-            closures.clear();
-        }
+        self.closure_signatures.take();
     }
 
     /// A cache for the same file with nothing filled: the values made from
@@ -1129,12 +1205,14 @@ impl UnitCache {
             type_scopes: self.type_scopes.clone(),
             resolved_type_classes: OnceCell::new(),
             resolved_new_classes: OnceCell::new(),
+            class_links: ClassLinks::default(),
+            type_class_links: ClassLinks::default(),
             static0_sites: OnceCell::new(),
             records: Records::new(),
             record_starts: self.record_starts.clone(),
             prop_sites: OnceCell::new(),
             prop_site_starts: self.prop_site_starts.clone(),
-            closure_signatures: RefCell::new(Vec::new()),
+            closure_signatures: OnceCell::new(),
             named_calls: OnceCell::new(),
             instruction_starts: self.instruction_starts.clone(),
             static_sites: OnceCell::new(),
@@ -1177,16 +1255,9 @@ impl UnitCache {
                 .direct_natives
                 .set(cells.iter().map(|cell| Cell::new(cell.get())).collect());
         }
-        *frozen.closure_signatures.get_mut() = self
-            .closure_signatures
-            .borrow()
-            .iter()
-            .map(|callee| {
-                callee
-                    .as_ref()
-                    .and_then(crate::calls::call_state::Callee::shared)
-            })
-            .collect();
+        if let Some(signatures) = self.closure_signatures.get() {
+            let _ = frozen.closure_signatures.set(signatures.clone());
+        }
         frozen
     }
 
@@ -1237,17 +1308,25 @@ impl UnitCache {
         })
     }
 
-    /// The signature a closure expression of this file made in the snapshot.
-    pub(crate) fn base_closure_signature(
+    /// Lexical signatures contain code and argument metadata, with no request values.
+    pub(crate) fn closure_signature(
         &self,
         local: usize,
-    ) -> Option<crate::calls::call_state::Callee> {
-        self.base
-            .as_ref()?
-            .closure_signatures
-            .borrow()
-            .get(local)?
-            .clone()
+        build: impl FnOnce() -> Rc<Callee>,
+    ) -> Rc<Callee> {
+        let signatures = self.closure_signatures.get_or_init(|| {
+            (1..self.record_starts.len())
+                .map(|_| OnceCell::new())
+                .collect()
+        });
+        Rc::clone(signatures[local].get_or_init(|| {
+            self.base
+                .as_ref()
+                .and_then(|base| base.closure_signatures.get())
+                .and_then(|signatures| signatures[local].get())
+                .cloned()
+                .unwrap_or_else(build)
+        }))
     }
 }
 

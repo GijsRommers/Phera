@@ -213,7 +213,7 @@ impl Vm {
         while let Some((call, details)) = storage.calls.pop() {
             let destination = start + (call.base() - old_start);
             self.call_stack
-                .push_call(call.moved_to(destination), details);
+                .restore_call(call.moved_to(destination), details);
         }
         for mut entry in storage.finally.drain(..) {
             entry.frame_base = base;

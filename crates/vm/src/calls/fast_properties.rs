@@ -36,6 +36,7 @@ use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::prepared_call::CallKind;
 use crate::classes::property_table::PackedProp;
 use crate::classes::{Class, ClassIndex};
+use crate::code_table::FunctionIndex;
 use crate::fast::{ScalarStep, duplicate, frees_on_drop, store, store_integer};
 use crate::unit_caches::{PropSite, SiteRecord};
 
@@ -83,7 +84,7 @@ impl Machine<'_> {
         match position.frame.kind() {
             CallKind::Function => None,
             CallKind::Method | CallKind::Constructor => {
-                self.code.facts(position.frame.function).class
+                self.code.facts(position.frame.function).class()
             }
             CallKind::Closure => self.running_scope().map(|scope| scope.index),
         }
@@ -101,6 +102,21 @@ impl Machine<'_> {
         &'a crate::classes::property_table::PropertyTable,
         PackedProp,
     )> {
+        self.resolve_prop_in(position.frame.function, object, name, scope)
+    }
+
+    /// [`Self::resolve_prop`] for property name `name` of `function`'s file.
+    #[inline(always)]
+    fn resolve_prop_in<'a>(
+        &self,
+        function: FunctionIndex,
+        object: &'a Object,
+        name: NameId,
+        scope: Option<ClassIndex>,
+    ) -> Option<(
+        &'a crate::classes::property_table::PropertyTable,
+        PackedProp,
+    )> {
         if self.classes.has_lazy_objects && object.lazy().is_some() {
             return None;
         }
@@ -109,7 +125,7 @@ impl Machine<'_> {
         if table.has_native_props() {
             return None;
         }
-        let key = self.code.unit_prop_key(position.frame.function, name);
+        let key = self.code.unit_prop_key(function, name);
         let packed = table.resolve(key, scope)?;
         if !packed.visible_to(scope, self.classes) {
             return None;
@@ -180,14 +196,12 @@ impl Machine<'_> {
         if name_str.starts_with('\0') {
             return None;
         }
-        let array_key = ArrayKey::String(
-            self.code
-                .cache(position.frame.function)
-                .names
-                .get(name.index())?
-                .clone(),
-        );
-        read_dynamic_key(object, &array_key, quiet)
+        let array_key = self
+            .code
+            .cache(position.frame.function)
+            .names
+            .get(name.index())?;
+        read_dynamic_key(object, &array_key.key, quiet)
     }
 
     /// Read a dynamic-name property `$obj->$name` directly in the loop.
@@ -532,7 +546,7 @@ impl Machine<'_> {
         match frame.kind() {
             CallKind::Function => PropSite::NO_SCOPE,
             CallKind::Method | CallKind::Constructor => {
-                PropSite::scope_bits(self.code.facts(frame.function).class)
+                PropSite::scope_bits(self.code.facts(frame.function).class())
             }
             CallKind::Closure => PropSite::scope_bits(self.running_scope().map(|s| s.index)),
         }
@@ -825,34 +839,47 @@ impl Machine<'_> {
     /// Cold resolver for single-property sites: looks up the property once in
     /// the class's flat [`PropertyTable`] and caches its 16-byte [`PropSite`].
     fn try_fill_prop_site(&self, position: Position, path: PathId) {
-        let (body, cache, facts) = self.code.function_parts(position.frame.function);
-        let prop_sites = cache.prop_sites_slice(facts, body.paths.len());
-        let Some(cell) = prop_sites.get(path.index()) else {
-            return;
-        };
+        let (body, _, _) = self.code.function_parts(position.frame.function);
         let Some(path_body) = body.paths.get(path.index()) else {
             return;
         };
-        // A single property, or a property whose elements the path reads
-        // (`$this->items[$key]`): the site describes the property either way.
-        let [PathStep::Property(name), rest @ ..] = path_body.steps.as_slice() else {
-            return;
-        };
-        if !rest.iter().all(|step| matches!(step, PathStep::Index(_))) {
-            return;
-        }
         let Some(object) = self.property_object(position, path_body.base) else {
             return;
         };
         let scope = self.caller_scope_index(position);
+        self.fill_prop_site(position.frame.function, path, object, scope);
+    }
+
+    /// Resolves the property of path `path` of `function` on `object`, as
+    /// seen from class `scope`, and caches it in the path's [`PropSite`],
+    /// which it answers. `None` when the path or the property is not one a
+    /// site describes.
+    pub(crate) fn fill_prop_site(
+        &self,
+        function: FunctionIndex,
+        path: PathId,
+        object: &Object,
+        scope: Option<ClassIndex>,
+    ) -> Option<PropSite> {
+        let (body, cache, facts) = self.code.function_parts(function);
+        let cell = cache
+            .prop_sites_slice(facts, body.paths.len())
+            .get(path.index())?;
+        // A single property, or a property whose elements the path reads
+        // (`$this->items[$key]`): the site describes the property either way.
+        let [PathStep::Property(name), rest @ ..] = body.paths.get(path.index())?.steps.as_slice()
+        else {
+            return None;
+        };
+        if !rest.iter().all(|step| matches!(step, PathStep::Index(_))) {
+            return None;
+        }
         let scope_bits = PropSite::scope_bits(scope);
         // If `ClassIndex` ever exceeded 24 bits (16M classes), skip caching.
         if scope.is_some() && scope_bits == PropSite::NO_SCOPE {
-            return;
+            return None;
         }
-        let Some((table, packed)) = self.resolve_prop(position, object, *name, scope) else {
-            return;
-        };
+        let (table, packed) = self.resolve_prop_in(function, object, *name, scope)?;
         let mut flags = scope_bits;
         if packed.is_plain_readable() {
             flags |= PropSite::PROP_READABLE;
@@ -880,12 +907,14 @@ impl Machine<'_> {
         {
             flags |= PropSite::PROP_DIRECT_ASSIGN;
         }
-        cell.set(PropSite {
+        let site = PropSite {
             class: SiteRecord::address(&object.class),
             scope_flags: flags,
             slot: packed.slot() as u16,
             type_mask: packed.type_mask(),
-        });
+        };
+        cell.set(site);
+        Some(site)
     }
 
     /// `Fetch` of an element of a declared array property, in any mode:
@@ -898,7 +927,7 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn fetch_path<const GUARDED: bool>(
         &mut self,
-        instruction: phera_bytecode::Instruction,
+        instruction: &phera_bytecode::Instruction,
         position: Position,
         (destination, path, mode): (Reg, PathId, FetchMode),
     ) -> Step {
@@ -973,12 +1002,12 @@ impl Machine<'_> {
         }
         let quiet_null = quiet && (cached.scope_flags & PropSite::PROP_QUIET_NULL) != 0;
         object
-            .with_properties(
-                |properties| match properties.slot_entry(cached.slot as usize)? {
+            .with_properties(|properties| {
+                match properties.slot_entry_fast(cached.slot as usize)? {
                     Some(root) => self.walk_array_indices(position, root, indices, quiet),
                     None => quiet_null.then_some(Value::Null),
-                },
-            )
+                }
+            })
             .flatten()
     }
 
@@ -1217,7 +1246,7 @@ impl Machine<'_> {
         if name_str.starts_with('\0') {
             return false;
         }
-        let Some(php_name) = self
+        let Some(key) = self
             .code
             .cache(position.frame.function)
             .names
@@ -1225,7 +1254,7 @@ impl Machine<'_> {
         else {
             return false;
         };
-        write_dynamic_key(object, ArrayKey::String(php_name.clone()), value)
+        write_dynamic_key(object, key.key.clone(), value)
     }
 
     /// Cold handler for `$obj->$name = $value` (`PathStep::DynamicProperty`).

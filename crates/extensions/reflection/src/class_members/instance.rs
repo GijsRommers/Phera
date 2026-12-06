@@ -5,7 +5,7 @@ use std::rc::Rc;
 use phera_extension_api::reflection::{ClassSelector, MemberInfo, MemberKind, Members};
 use phera_extension_api::{Context, NativeResult, Object, PhpArray, Value, args};
 
-use super::{matches_filter, member_object};
+use super::matches_filter;
 use crate::class::reflected_class;
 use crate::engine;
 
@@ -23,7 +23,7 @@ pub(super) fn properties(
         .iter()
         .filter(|member| matches_filter(member, arguments))
     {
-        result.push(member_object(context, member.clone(), kind)?)?;
+        result.push(super::property_object(context, member.clone())?)?;
     }
     if args::int(arguments, 0).is_none_or(|filter| filter & 1 != 0)
         && let Some(object) = class.object.and_then(|object| object.upgrade())
@@ -31,7 +31,7 @@ pub(super) fn properties(
         return with_instance(context, object, move |context, object| {
             let slots = object.to_array();
             for member in instance_members(&declared, &class.info.name, &slots) {
-                result.push(member_object(context, member, kind)?)?;
+                result.push(super::property_object(context, member)?)?;
             }
             Ok(result.into())
         });

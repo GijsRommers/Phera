@@ -50,13 +50,48 @@ impl Machine<'_> {
             phera_bytecode::TRAIT_CLASS_NAME => self
                 .code
                 .facts(function)
-                .class
+                .class()
                 .map(|class| self.classes.class(class))
                 .or_else(|| context?.scope())?
                 .clone(),
             "self" => context?.scope()?.clone(),
             "static" => context?.called()?,
             "parent" => context?.scope()?.parent.clone()?,
+            _ => {
+                return self
+                    .code
+                    .cache(function)
+                    .class_names
+                    .get(symbol.index())
+                    .cloned();
+            }
+        };
+        Some(class.name_value.clone())
+    }
+}
+
+impl Machine<'_> {
+    /// `Foo::class`, `self::class`, `parent::class` or `static::class` of a
+    /// direct form (`crate::native_aot::direct`) running as `function`,
+    /// whose class scope is `scope` and called class `called`: the name
+    /// [`Self::fetch_class_name`] reads, or `None` where it goes to the VM.
+    pub(crate) fn direct_class_name(
+        &self,
+        function: crate::code_table::FunctionIndex,
+        symbol: SymbolId,
+        scope: Option<crate::classes::ClassIndex>,
+        called: Option<crate::classes::ClassIndex>,
+    ) -> Option<Value> {
+        let written = &self
+            .code
+            .unit(function)
+            .symbols
+            .get(symbol.index())?
+            .written;
+        let class = match written.as_str() {
+            phera_bytecode::TRAIT_CLASS_NAME | "self" => self.classes.class(scope?),
+            "static" => self.classes.class(called?),
+            "parent" => self.classes.class(scope?).parent.as_ref()?,
             _ => {
                 return self
                     .code

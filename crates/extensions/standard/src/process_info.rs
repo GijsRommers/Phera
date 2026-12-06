@@ -3,7 +3,7 @@
 use nix::sys::resource::{UsageWho, getrusage as kernel_usage};
 use nix::sys::time::TimeValLike;
 use phera_extension_api::{
-    ArrayKey, ConstantValue, Context, FunctionEntry, NativeError, NativeResult, Param, ParamType,
+    ArrayKey, ConstantValue, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType,
     PhpArray, Registry, Value, args,
 };
 
@@ -19,13 +19,13 @@ pub(crate) fn register(registry: &mut Registry) {
     const TITLE: &[Param] = &[Param::new("title", ParamType::String)];
     const COMMAND: &[Param] = &[Param::new("command", ParamType::String)];
     for entry in [
-        FunctionEntry::sync("gethostname", &[], hostname),
+        FunctionEntry::lean("gethostname", &[], hostname),
         FunctionEntry::sync("escapeshellcmd", COMMAND, shell::escape),
-        FunctionEntry::sync("php_uname", MODE, uname),
-        FunctionEntry::sync("sys_getloadavg", &[], load_average),
-        FunctionEntry::sync("getrusage", USAGE, resource_usage),
-        FunctionEntry::sync("cli_set_process_title", TITLE, set_process_title),
-        FunctionEntry::sync("cli_get_process_title", &[], get_process_title),
+        FunctionEntry::lean("php_uname", MODE, uname),
+        FunctionEntry::lean("sys_getloadavg", &[], load_average),
+        FunctionEntry::lean("getrusage", USAGE, resource_usage),
+        FunctionEntry::lean("cli_set_process_title", TITLE, set_process_title),
+        FunctionEntry::lean("cli_get_process_title", &[], get_process_title),
     ] {
         registry.function(entry);
     }
@@ -33,12 +33,12 @@ pub(crate) fn register(registry: &mut Registry) {
     script::register(registry);
 }
 
-fn hostname(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn hostname(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     let name = rustix::system::uname();
     Ok(Value::from(name.nodename().to_bytes()))
 }
 
-fn uname(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn uname(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let mode = args::string(arguments, 0).map_or(b"a".as_slice(), |value| value.as_bytes());
     let [mode] = mode else {
         return Err(NativeError::value_error(
@@ -72,7 +72,7 @@ fn uname(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     Ok(Value::from(result))
 }
 
-fn load_average(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn load_average(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     let Ok(load) = sysinfo::System::load_average() else {
         return Ok(Value::Bool(false));
     };
@@ -84,7 +84,7 @@ fn load_average(_: &mut dyn Context, _: &[Value]) -> NativeResult {
 }
 
 /// The kernel fills counters it supports and supplies zero for the others.
-fn resource_usage(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn resource_usage(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let who = if args::int(arguments, 0) == Some(1) {
         UsageWho::RUSAGE_CHILDREN
     } else {
@@ -127,10 +127,10 @@ fn resource_usage(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 }
 
 /// Process title changes are process-wide and would affect other requests.
-fn set_process_title(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn set_process_title(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::Bool(false))
 }
 
-fn get_process_title(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+fn get_process_title(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::from(""))
 }

@@ -477,7 +477,7 @@ mod tests {
     use super::*;
     use crate::flags;
     use phera_extension_api::testing::TestContext;
-    use phera_extension_api::{ArrayKey, NativeError, PhpArray, Value};
+    use phera_extension_api::{ArrayKey, NativeEnv, NativeError, PhpArray, Value};
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::task::{Context as TaskContext, Poll, Waker};

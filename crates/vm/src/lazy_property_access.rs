@@ -51,8 +51,7 @@ impl Vm {
         if magic && !self.property_guarded(&instance, name, hook) {
             let display = crate::path_update::property_name(name);
             let (value, key) = self.property_slot(&instance, &display);
-            let declared =
-                key.is_some_and(|key| class.defaults.iter().any(|property| property.key == key));
+            let declared = key.is_some_and(|key| class.defaults_keyed(&key).next().is_some());
             if value.is_none() && !declared {
                 return original.clone();
             }
@@ -78,7 +77,7 @@ impl Vm {
         if let Ok(key) = self.property_key(object, &display) {
             if let Some(property) = class
                 .as_ref()
-                .and_then(|class| class.defaults.iter().find(|property| property.key == key))
+                .and_then(|class| class.default_keyed(&key, |_| true))
             {
                 if let Some(hooks) = &property.hooks {
                     let hook = match access {

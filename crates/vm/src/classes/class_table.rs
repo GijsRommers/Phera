@@ -17,7 +17,7 @@ use crate::native_tables::NativeClasses;
 
 /// A class's position in the request's class table: a method frame's class
 /// scope and called class are kept as these numbers.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ClassIndex(u32);
 
 impl ClassIndex {

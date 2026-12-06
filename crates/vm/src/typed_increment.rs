@@ -127,7 +127,7 @@ impl Vm {
             self.check_increment_reference(&cell, limit)?;
         }
         if let Some(class) = self.classes.for_object(object)
-            && let Some(property) = class.defaults.iter().find(|p| p.key == key)
+            && let Some(property) = class.default_keyed(&key, |_| true)
             && rejects_float(property)
         {
             return Err(limit.error(property, false));

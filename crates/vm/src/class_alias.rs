@@ -94,16 +94,11 @@ impl Vm {
         message
     }
 
-    /// Membership uses canonical names on a miss so aliases work for ancestors as well.
+    /// Dynamic name lookup resolves aliases to the same linked identity.
     pub(crate) fn class_matches(&self, class: &crate::classes::Class, name: &str) -> bool {
-        class.is_a(name) || self.alias_matches(class, name)
-    }
-
-    #[cold]
-    pub(crate) fn alias_matches(&self, class: &crate::classes::Class, name: &str) -> bool {
         self.classes
-            .get(name)
-            .is_some_and(|target| class.is_a(&target.name))
+            .get_ref(name)
+            .is_some_and(|target| class.derives_from_index(target.index))
     }
 
     #[cold]

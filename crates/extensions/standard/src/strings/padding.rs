@@ -1,7 +1,7 @@
 //! Padding and line breaks: `str_pad("7", 3, "0", STR_PAD_LEFT)` is `"007"`.
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::buffer;
@@ -16,7 +16,7 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[STR_PAD, NL2BR];
 /// str_pad("7", 3, "0", STR_PAD_LEFT); // "007"
 /// str_pad("ab", 7, "-=", STR_PAD_BOTH); // "-=ab-=-": the padding restarts on each side
 /// ```
-const STR_PAD: FunctionEntry = FunctionEntry::sync(
+const STR_PAD: FunctionEntry = FunctionEntry::lean(
     "str_pad",
     &[
         Param::new("string", ParamType::String),
@@ -27,7 +27,7 @@ const STR_PAD: FunctionEntry = FunctionEntry::sync(
     str_pad,
 );
 
-fn str_pad(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn str_pad(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let length = args::int(arguments, 1).unwrap_or_default();
     // PHP returns a string that is long enough as it is, before it looks at
@@ -71,7 +71,7 @@ fn str_pad(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// nl2br("a\nb");          // "a<br />\nb"
 /// nl2br("a\r\nb", false); // "a<br>\r\nb": "\r\n" and "\n\r" are one break
 /// ```
-const NL2BR: FunctionEntry = FunctionEntry::sync(
+const NL2BR: FunctionEntry = FunctionEntry::lean(
     "nl2br",
     &[
         Param::new("string", ParamType::String),
@@ -80,7 +80,7 @@ const NL2BR: FunctionEntry = FunctionEntry::sync(
     nl2br,
 );
 
-fn nl2br(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn nl2br(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let tag: &[u8] = if args::bool(arguments, 1).unwrap_or(true) {
         b"<br />"

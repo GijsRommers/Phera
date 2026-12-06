@@ -12,8 +12,8 @@
 //! [`crate::state`] holds them for the length of a request.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray,
-    Registry, Value, args,
+    ArrayKey, Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    PhpArray, Registry, Value, args,
 };
 
 use crate::codec::{Substitute, decode, encode};
@@ -43,7 +43,7 @@ pub fn register(registry: &mut Registry) {
         mb_substitute_character,
     ));
     registry.function(FunctionEntry::sync("mb_language", MB_LANGUAGE, mb_language));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_http_input",
         MB_HTTP_INPUT,
         mb_http_input,
@@ -184,7 +184,7 @@ const MB_HTTP_INPUT: &[Param] = &[Param::new("type", ParamType::String).nullable
 /// `mb_http_input(?string $type = null): array|string|false`: Phera does
 /// not translate request input, so there is never an input encoding to
 /// report.
-fn mb_http_input(_: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_http_input(_: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let kind = args::string(a, 0).map(|kind| kind.to_string_lossy().to_uppercase());
     match kind.as_deref() {
         None | Some("G" | "P" | "C" | "S" | "I") => Ok(Value::Bool(false)),

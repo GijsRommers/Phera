@@ -183,6 +183,10 @@ fn scan_numeric(bytes: &[u8]) -> Option<(NumVal, i8, usize)> {
 
 /// `is_numeric()`: whole string (with surrounding whitespace) numeric.
 pub fn is_numeric(bytes: &[u8]) -> bool {
+    // Whitespace, signs, dot and digits are all at or below ASCII '9'.
+    if bytes.first().is_none_or(|first| *first > b'9') {
+        return false;
+    }
     let p = parse_numeric(bytes);
     p.value.is_some() && p.exact
 }
@@ -445,8 +449,12 @@ pub fn to_php_string(v: &Value, diag: &mut dyn Diagnostics) -> Result<PhpString,
 pub fn to_string_value(v: &Value, diag: &mut dyn Diagnostics) -> Result<Value, OpError> {
     match &*v.deref() {
         Value::InternedStr(s) => Ok(Value::InternedStr(s)),
-        Value::Null => Ok(Value::InternedStr(crate::intern::InternedStr::empty())),
-        Value::Bool(false) => Ok(Value::InternedStr(crate::intern::InternedStr::empty())),
+        Value::String(s) => Ok(Value::String(s.clone())),
+        Value::Int(i @ 0..=9) => Ok(Value::InternedStr(crate::InternedStr::byte(
+            b'0' + *i as u8,
+        ))),
+        Value::Bool(true) => Ok(Value::InternedStr(crate::InternedStr::byte(b'1'))),
+        Value::Null | Value::Bool(false) => Ok(Value::InternedStr(crate::InternedStr::empty())),
         _ => to_php_string(v, diag).map(Value::String),
     }
 }

@@ -77,6 +77,7 @@ impl Default for ClassStates {
 
 impl ClassStates {
     /// The bytes of the slot tables, for a fork's footprint.
+    #[cfg(debug_assertions)]
     pub(crate) fn heap_bytes(&self) -> usize {
         self.statics.capacity() * std::mem::size_of::<Option<Rc<StaticProperty>>>()
             + self.constants.capacity() * std::mem::size_of::<ConstantState>()

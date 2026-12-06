@@ -207,8 +207,7 @@ impl Vm {
                             && stored.is_none()
                             && let Some(key) = &slot
                             && self.typed_property_uninitialized(&class, &object, key)
-                            && let Some(property) =
-                                class.defaults.iter().find(|property| property.key == *key)
+                            && let Some(property) = class.default_keyed(key, |_| true)
                             && property.ty.as_ref().is_some_and(|ty| {
                                 !ty.mask.intersects(phera_bytecode::TypeMask::NULL)
                             })

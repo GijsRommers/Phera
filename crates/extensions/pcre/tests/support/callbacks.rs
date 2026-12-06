@@ -48,6 +48,7 @@ impl Harness {
                 NativeFn::Sync(function) | NativeFn::DeprecatedSync(function) => {
                     function(self, &arguments)
                 }
+                NativeFn::Lean(function) => function(self, &arguments),
                 NativeFn::Async(function) | NativeFn::DeprecatedAsync(function) => {
                     function(self, arguments).await
                 }
@@ -58,15 +59,6 @@ impl Harness {
 impl Context for Harness {
     fn write(&mut self, bytes: &[u8]) {
         self.base.write(bytes);
-    }
-    fn diagnostics(&mut self) -> &mut dyn Diagnostics {
-        &mut self.base.diagnostics
-    }
-    fn state(&mut self) -> &mut RequestState {
-        &mut self.base.state
-    }
-    fn strict_types(&self) -> bool {
-        false
     }
     fn call<'a>(
         &'a mut self,
@@ -114,4 +106,20 @@ impl Context for Harness {
             self.invoke(native, vec![whole]).await
         })
     }
+}
+
+impl phera_extension_api::NativeEnv for Harness {
+    fn diagnostics(&mut self) -> &mut dyn Diagnostics {
+        &mut self.base.diagnostics
+    }
+
+    fn state(&mut self) -> &mut RequestState {
+        &mut self.base.state
+    }
+
+    fn strict_types(&self) -> bool {
+        false
+    }
+
+    phera_extension_api::native_env_without_ini!();
 }

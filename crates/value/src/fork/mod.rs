@@ -33,8 +33,9 @@ use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use foldhash::{HashMap, HashSet};
+use foldhash::HashMap;
 
+use crate::PhpArray;
 use crate::object::{Object, ObjectIds, Resource};
 use crate::value::Value;
 
@@ -49,6 +50,17 @@ pub trait NativeFork {
         state: &dyn Any,
         fork: &mut Fork<'_>,
     ) -> Result<Box<dyn Any>, String>;
+
+    /// Native bookkeeping may be rebuilt after the value graph has been
+    /// copied. In that case the copied object starts with no native payload.
+    fn fork_native_payload(
+        &self,
+        object: &Object,
+        state: &dyn Any,
+        fork: &mut Fork<'_>,
+    ) -> Result<Option<Box<dyn Any>>, String> {
+        self.fork_native(object, state, fork).map(Some)
+    }
 
     /// A copy of an open resource (a stream), or why it cannot be copied.
     fn fork_resource(&self, resource: &Resource, fork: &mut Fork<'_>) -> Result<Resource, String>;
@@ -74,12 +86,35 @@ struct NativeCopy {
     copy: Rc<dyn Any>,
 }
 
+/// The graph layout observed while freezing a snapshot. It refers to the
+/// frozen values, which must stay alive and unchanged while it is used.
+pub struct SnapshotLayout {
+    // A weak handle prevents address reuse if a native hook visited an
+    // array that was ultimately absent from the frozen graph.
+    pure_arrays: HashMap<usize, Weak<PhpArray>>,
+    /// Addresses indexed by PHP object id minus one. Untracked objects,
+    /// including any with a conflicting id, use the usual address map.
+    indexed_objects: Box<[Option<Weak<Object>>]>,
+    object_slots: HashMap<usize, usize>,
+    other_objects: usize,
+    arrays: usize,
+    references: usize,
+    resources: usize,
+    native_copies: usize,
+}
+
+fn reserved_map<K, V>(capacity: usize) -> HashMap<K, V> {
+    HashMap::with_capacity_and_hasher(capacity, Default::default())
+}
+
 /// One copy in progress. Make it with [`Fork::new`], map each root with
 /// [`Fork::value`], then call [`Fork::finish`].
 pub struct Fork<'n> {
     pub(crate) ids: Rc<ObjectIds>,
     natives: &'n dyn NativeFork,
-    /// Copies by the address of the original object.
+    layout: Option<&'n SnapshotLayout>,
+    object_copies: Vec<Option<Rc<Object>>>,
+    /// Copies of objects without a dense slot, by original address.
     pub(crate) objects: HashMap<usize, Rc<Object>>,
     /// The identity (see `Object::identity`) of each copy, by the identity
     /// of its original: `WeakMap` entries are tagged with identities.
@@ -96,7 +131,7 @@ pub struct Fork<'n> {
     pub(crate) unfilled_attachments: Vec<(Rc<Object>, Rc<Object>)>,
     /// Optional snapshot-wide set of `Rc<PhpArray>` addresses already proven
     /// transitively free of objects, references, and resources.
-    pub(crate) pure_arrays: Option<&'n HashSet<usize>>,
+    pub(crate) pure_arrays: Option<&'n HashMap<usize, Weak<PhpArray>>>,
     refusal: Option<Refusal>,
 }
 
@@ -104,7 +139,7 @@ impl<'n> Fork<'n> {
     /// A copy into a new id pool that starts where `ids` is: the same ids
     /// are taken, and the same ones are free for reuse.
     pub fn new(ids: &ObjectIds, natives: &'n dyn NativeFork) -> Self {
-        Self::with_snapshot_hints(ids, natives, 0, None)
+        Self::with_object_hint(ids, natives, 0)
     }
 
     /// Like [`Fork::new`], pre-sizing the temporary copier tables from the
@@ -114,43 +149,67 @@ impl<'n> Fork<'n> {
         natives: &'n dyn NativeFork,
         object_hint: usize,
     ) -> Self {
-        Self::with_snapshot_hints(ids, natives, object_hint, None)
+        Self::with_layout(ids, natives, object_hint, None)
     }
 
-    /// Like [`Fork::with_object_hint`], also accepting a snapshot-wide set of
-    /// transitively pure `PhpArray` addresses that can be shared in O(1)
-    /// without re-scanning their entries on every fork.
-    pub fn with_snapshot_hints(
+    /// Use the frozen graph's dense object slots and measured map sizes.
+    pub fn with_layout(
         ids: &ObjectIds,
         natives: &'n dyn NativeFork,
         object_hint: usize,
-        pure_arrays: Option<&'n HashSet<usize>>,
+        layout: Option<&'n SnapshotLayout>,
     ) -> Self {
-        fn map_with_cap<V>(cap: usize) -> HashMap<usize, V> {
-            if cap == 0 {
-                HashMap::default()
-            } else {
-                HashMap::with_capacity_and_hasher(cap, Default::default())
-            }
-        }
         Fork {
             ids: ids.fork(),
             natives,
-            objects: map_with_cap(object_hint),
+            layout,
+            object_copies: vec![None; layout.map_or(0, |layout| layout.indexed_objects.len())],
+            objects: reserved_map(layout.map_or(object_hint, |layout| layout.other_objects)),
             identities: HashMap::default(),
-            references: map_with_cap(object_hint / 4),
-            resources: HashMap::default(),
-            arrays: if pure_arrays.is_some() {
-                map_with_cap(object_hint / 4)
-            } else {
-                map_with_cap(object_hint / 2)
-            },
+            references: reserved_map(layout.map_or(object_hint / 4, |layout| layout.references)),
+            resources: reserved_map(layout.map_or(0, |layout| layout.resources)),
+            arrays: reserved_map(layout.map_or(object_hint / 2, |layout| layout.arrays)),
             native_copies: None,
             unfilled_objects: Vec::with_capacity(object_hint),
             unfilled_references: Vec::new(),
             unfilled_attachments: Vec::new(),
-            pure_arrays,
+            pure_arrays: layout.map(|layout| &layout.pure_arrays),
             refusal: None,
+        }
+    }
+
+    /// Save the layout for future forks before releasing the strong handles
+    /// held by the copier. Memo table sizes come from the graph just copied.
+    pub fn snapshot_layout(&self, tracked_slots: usize) -> SnapshotLayout {
+        let pure_arrays = self.pure_arrays_seen();
+        // Keep the dense table bounded even if a boot left holes in a large
+        // range of ids. The remaining objects still use pointer identity.
+        let slots = tracked_slots.min(self.objects.len().saturating_mul(2));
+        let mut indexed_objects: Box<[_]> = std::iter::repeat_with(|| None).take(slots).collect();
+        let mut object_slots = reserved_map(self.objects.len().min(slots));
+        let mut other_objects = 0;
+        for copy in self
+            .objects
+            .values()
+            .filter(|copy| Rc::strong_count(copy) > 1)
+        {
+            let index = copy.id.saturating_sub(1) as usize;
+            if let Some(slot @ None) = indexed_objects.get_mut(index) {
+                *slot = Some(Rc::downgrade(copy));
+                object_slots.insert(copy.address(), index);
+            } else {
+                other_objects += 1;
+            }
+        }
+        SnapshotLayout {
+            indexed_objects,
+            object_slots,
+            other_objects,
+            references: self.references.len(),
+            resources: self.resources.len(),
+            arrays: self.arrays.len() - pure_arrays.len(),
+            native_copies: self.native_copies.as_ref().map_or(0, HashMap::len),
+            pure_arrays,
         }
     }
 
@@ -162,7 +221,8 @@ impl<'n> Fork<'n> {
             Value::Object(_) | Value::Reference(_) | Value::Resource(_) => false,
             Value::Array(array) => {
                 let addr = Rc::as_ptr(array) as usize;
-                self.pure_arrays.is_some_and(|pure| pure.contains(&addr))
+                self.pure_arrays
+                    .is_some_and(|pure| pure.contains_key(&addr))
                     || self
                         .arrays
                         .get(&addr)
@@ -175,14 +235,12 @@ impl<'n> Fork<'n> {
     /// Every `Rc<PhpArray>` address encountered during this fork whose result
     /// shared the original allocation unchanged (transitively free of objects,
     /// references, and resources).
-    pub fn pure_arrays_seen(&self) -> HashSet<usize> {
-        let mut pure = HashSet::default();
-        for (&address, copy) in &self.arrays {
-            if Rc::as_ptr(copy) as usize == address {
-                pure.insert(address);
-            }
-        }
-        pure
+    fn pure_arrays_seen(&self) -> HashMap<usize, Weak<PhpArray>> {
+        self.arrays
+            .iter()
+            .filter(|&(&address, copy)| Rc::as_ptr(copy) as usize == address)
+            .map(|(&address, copy)| (address, Rc::downgrade(copy)))
+            .collect()
     }
 
     /// What this copy allocated, by structure, in bytes (by capacity), for
@@ -196,10 +254,9 @@ impl<'n> Fork<'n> {
         // An Rc allocation holds two counters before the value.
         let rc = 2 * size_of::<usize>();
         let map = |entries: usize, entry: usize| entries * (entry + 1);
-        let objects = self.objects.len() * (rc + size_of::<Object>())
+        let objects = self.copies().count() * (rc + size_of::<Object>())
             + self
-                .objects
-                .values()
+                .copies()
                 .map(|copy| {
                     copy.with_properties(crate::Properties::heap_bytes)
                         .unwrap_or(0)
@@ -212,7 +269,8 @@ impl<'n> Fork<'n> {
                 .map(|copy| copy.heap_bytes())
                 .sum::<usize>();
         let references = self.references.len() * (rc + size_of::<RefCell<Value>>());
-        let maps = map(self.objects.capacity(), size_of::<(usize, Rc<Object>)>())
+        let maps = self.object_copies.capacity() * size_of::<Option<Rc<Object>>>()
+            + map(self.objects.capacity(), size_of::<(usize, Rc<Object>)>())
             + map(self.identities.capacity(), size_of::<(usize, usize)>())
             + map(self.references.capacity(), size_of::<(usize, Cell)>())
             + map(
@@ -255,7 +313,10 @@ impl<'n> Fork<'n> {
             return value;
         }
         let value = Rc::new(copy(source, self));
-        let copies = self.native_copies.get_or_insert_with(HashMap::default);
+        let capacity = self.layout.map_or(0, |layout| layout.native_copies);
+        let copies = self
+            .native_copies
+            .get_or_insert_with(|| reserved_map(capacity));
         copies.insert(
             key,
             NativeCopy {
@@ -348,13 +409,13 @@ impl<'n> Fork<'n> {
 
     /// Like [`Fork::finish`], returning weak handles directly in one pass so
     /// the caller avoids allocating intermediate `Vec<Rc<Object>>` buffers.
-    pub fn finish_weak(mut self) -> Result<Vec<Weak<Object>>, Refusal> {
+    pub fn finish_weak(mut self, tracked_slots: usize) -> Result<Vec<Weak<Object>>, Refusal> {
         self.drain();
         if let Some(refusal) = self.refusal.take() {
             self.discard();
             return Err(refusal);
         }
-        Ok(self.into_weak_copies())
+        Ok(self.into_weak_copies(tracked_slots))
     }
 
     /// Fills every copy made so far, and every copy that filling makes, so
@@ -381,8 +442,8 @@ impl<'n> Fork<'n> {
     pub(crate) fn native(&mut self, object: &Object, state: &dyn Any) -> Option<Box<dyn Any>> {
         // A copy of the shared reference, so that the fork can be lent out.
         let natives = self.natives;
-        match natives.fork_native(object, state, self) {
-            Ok(copy) => Some(copy),
+        match natives.fork_native_payload(object, state, self) {
+            Ok(copy) => copy,
             Err(reason) => {
                 self.refuse(object, reason);
                 None

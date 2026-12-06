@@ -87,7 +87,13 @@ impl PhpArray {
     /// Borrowed lookup by a `PhpString` without cloning an `ArrayKey`.
     #[inline]
     pub fn get_str(&self, key: &PhpString) -> Option<&Value> {
-        self.get_str_bytes(key.as_bytes())
+        if let Some(int_key) = numeric_string_key(key.as_bytes()) {
+            return self.get_int(int_key);
+        }
+        match &self.storage {
+            Storage::List(_) => None,
+            Storage::Map(map) => map.entries[map.find_str(key)?].value.as_ref(),
+        }
     }
 
     /// Borrowed lookup by raw string bytes with PHP numeric-key normalization.
@@ -148,7 +154,7 @@ impl PhpArray {
         match &mut self.storage {
             Storage::List(_) => None,
             Storage::Map(map) => {
-                let position = map.find_str_bytes(key.as_bytes())?;
+                let position = map.find_str(key)?;
                 map.entries[position].value.as_mut()
             }
         }

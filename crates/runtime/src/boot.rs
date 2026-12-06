@@ -18,7 +18,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use phera_ext_http::{ResponseHead, Sapi};
+use phera_ext_http::ResponseHead;
 use phera_vm::BootOutcome;
 
 use crate::snapshots::{FileStamps, ScriptState};
@@ -96,7 +96,7 @@ impl Runtime {
             Ok(unit) => unit,
             Err(error) => return failed(error.to_string()),
         };
-        let mut vm = self.new_vm(&worker.native, Sapi::Web, worker.environment.clone());
+        let mut vm = self.new_web_vm(worker);
         vm.set_local_loader(code);
         if self.class_warmup {
             let sink = worker.snapshots.warmup_sink(script);

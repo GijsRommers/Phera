@@ -11,8 +11,8 @@ mod stream;
 mod token;
 
 use phera_extension_api::{
-    ClassEntry, Context, Extension, FunctionEntry, NativeResult, Param, ParamType, PhpArray,
-    Registry, Value, args,
+    ClassEntry, Context, Extension, FunctionEntry, NativeEnv, NativeResult, Param, ParamType,
+    PhpArray, Registry, Value, args,
 };
 
 pub struct Tokenizer;
@@ -46,7 +46,7 @@ impl Extension for Tokenizer {
             });
         }
         php_token::register(registry);
-        registry.function(FunctionEntry::sync(
+        registry.function(FunctionEntry::lean(
             "token_name",
             const { &[Param::new("id", ParamType::Int)] },
             token_name,
@@ -54,7 +54,7 @@ impl Extension for Tokenizer {
     }
 }
 
-fn token_name(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn token_name(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let id = args::int(arguments, 0).expect("required integer");
     Ok(Value::from(names::name(id).unwrap_or("UNKNOWN")))
 }

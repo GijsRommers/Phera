@@ -117,7 +117,9 @@ impl Vm {
         variable: StaticId,
         source: Reg,
     ) -> Result<(), NativeError> {
-        let value = Value::Reference(Rc::new(RefCell::new(self.get(source))));
+        let initialize = || Value::Reference(Rc::new(RefCell::new(self.get(source))));
+        // A recursive call may have initialized this slot while the current
+        // initializer was evaluating. Keep the first cell and bind to it.
         if let Some(object) = self.lexical_closure() {
             let native = object.native.borrow();
             let state = native
@@ -128,12 +130,23 @@ impl Vm {
                 .statics
                 .as_ref()
                 .ok_or_else(|| internal_error!("closure statics"))?;
-            statics.borrow_mut().insert(variable.0, value.clone());
+            let value = statics
+                .borrow_mut()
+                .entry(variable.0)
+                .or_insert_with(initialize)
+                .clone();
             self.set(local, value);
             return Ok(());
         }
         let key = self.static_key(variable)?;
-        self.static_variables.insert(key, value.clone());
+        let value = if let Some(value) = self.static_variables.get(&key) {
+            value.clone()
+        } else {
+            let count = self.code.function(key.function).statics.len();
+            let value = initialize();
+            self.static_variables.insert(key, count, value.clone());
+            value
+        };
         self.set(local, value);
         Ok(())
     }

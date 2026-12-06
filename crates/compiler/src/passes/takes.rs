@@ -254,7 +254,7 @@ fn site_sequences(function: &Function) -> HashSet<usize> {
 
 /// Removes the `Nop`s, renumbering the jump targets, the `try` ranges, the
 /// `finally` entries and the method sites' `after`.
-fn remove_nops(function: &mut Function) {
+pub(crate) fn remove_nops(function: &mut Function) {
     let mut moved = Vec::with_capacity(function.instructions.len() + 1);
     let mut kept = 0u32;
     for instruction in function.instructions.iter() {

@@ -54,7 +54,7 @@ fn kinds(code: &[Instruction]) -> Vec<&'static str> {
 fn a_namespaced_builtin_call_is_guarded_with_the_general_call_after_it() {
     let code = function_instructions("<?php namespace App; function f($x) { return is_null($x); }");
     assert_eq!(
-        kinds(&code)[..8],
+        kinds(&code)[..7],
         [
             "GuardBuiltin",
             "NamespacedBuiltin",
@@ -62,8 +62,7 @@ fn a_namespaced_builtin_call_is_guarded_with_the_general_call_after_it() {
             "InitCall",
             "SendLocal",
             "Call",
-            "Move",
-            "Clear"
+            "Return"
         ]
     );
     assert!(code.iter().any(|instruction| matches!(
@@ -118,6 +117,39 @@ fn other_argument_forms_keep_the_general_call() {
             "{call}: {:?}",
             kinds(&code)
         );
+    }
+}
+
+#[test]
+fn guarded_arguments_walk_calls_branches_and_dynamic_members() {
+    for argument in [
+        "$o->get($x ? 'yes' : 'no')",
+        "$o?->{$x}()",
+        "$o?->{$x}",
+        "Foo::{$x}(isset($o->value), empty($x))",
+        "(string) (value() ?? 'fallback')",
+    ] {
+        let code = function_instructions(&format!(
+            "<?php namespace App; function f($o, $x) {{ return strlen({argument}); }}"
+        ));
+        assert_eq!(kinds(&code)[0], "GuardBuiltin", "{argument}: {code:?}");
+    }
+}
+
+#[test]
+fn declarations_and_large_argument_trees_stay_on_the_general_path() {
+    for argument in [
+        "$o->get(fn () => 1)".to_owned(),
+        "$o->get(new class {})".to_owned(),
+        "$o->get(include 'file.php')".to_owned(),
+        "$o->get(eval('return 1;'))".to_owned(),
+        "$o->get(foo(...))".to_owned(),
+        "1 + ".repeat(32) + "$o",
+    ] {
+        let code = function_instructions(&format!(
+            "<?php namespace App; function f($o) {{ return strlen({argument}); }}"
+        ));
+        assert_eq!(kinds(&code)[0], "InitCall", "{argument}: {code:?}");
     }
 }
 
@@ -192,10 +224,19 @@ fn namespaced_direct_native_calls_are_guarded() {
         .expect("f")
         .instructions;
     assert!(matches!(code[0], Instruction::GuardBuiltin { .. }));
-    assert!(
-        code.iter()
-            .any(|i| matches!(i, Instruction::CallNativeDirect { .. }))
-    );
+    let [Instruction::GuardBuiltin { call, .. }, ..] = code.as_ref() else {
+        panic!("expected guarded native call: {code:?}");
+    };
+    let fast = &code[1..call.index()];
+    let destination = fast
+        .iter()
+        .find_map(|instruction| match instruction {
+            Instruction::CallNativeDirect { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .expect("fast native call");
+    assert!(matches!(fast.last(), Some(Instruction::Jump { target })
+        if matches!(code[target.index()], Instruction::Return { src } if src == destination)));
     assert!(
         code.iter()
             .any(|i| matches!(i, Instruction::InitCall { .. }))

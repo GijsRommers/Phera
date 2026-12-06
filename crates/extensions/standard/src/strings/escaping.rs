@@ -1,7 +1,9 @@
 //! Backslash escapes: `addslashes("O'Reilly")` is `"O\'Reilly"`,
 //! `stripcslashes('\x41\n')` is `"A"` and a line break.
 
-use phera_extension_api::{Context, FunctionEntry, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{
+    Context, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args,
+};
 
 use super::buffer;
 use super::trim::character_mask;
@@ -33,13 +35,13 @@ const NAMED_ESCAPES: [(u8, u8); 7] = [
 /// ```php
 /// addslashes("O'Reilly"); // "O\'Reilly"
 /// ```
-const ADDSLASHES: FunctionEntry = FunctionEntry::sync(
+const ADDSLASHES: FunctionEntry = FunctionEntry::lean(
     "addslashes",
     &[Param::new("string", ParamType::String)],
     addslashes,
 );
 
-fn addslashes(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn addslashes(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let mut result = buffer(string.len().saturating_mul(2))?;
     for &byte in string {
@@ -60,13 +62,13 @@ fn addslashes(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// stripslashes("O\\'Reilly"); // "O'Reilly"
 /// ```
-const STRIPSLASHES: FunctionEntry = FunctionEntry::sync(
+const STRIPSLASHES: FunctionEntry = FunctionEntry::lean(
     "stripslashes",
     &[Param::new("string", ParamType::String)],
     stripslashes,
 );
 
-fn stripslashes(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn stripslashes(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let mut result = buffer(string.len())?;
     let mut bytes = string.iter();
@@ -86,13 +88,13 @@ fn stripslashes(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// quotemeta("1+1=2?"); // "1\+1=2\?"
 /// ```
-const QUOTEMETA: FunctionEntry = FunctionEntry::sync(
+const QUOTEMETA: FunctionEntry = FunctionEntry::lean(
     "quotemeta",
     &[Param::new("string", ParamType::String)],
     quotemeta,
 );
 
-fn quotemeta(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn quotemeta(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let mut result = buffer(string.len().saturating_mul(2))?;
     for &byte in string {
@@ -161,13 +163,13 @@ fn addcslashes(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// stripcslashes('\x41\102\n'); // "AB" and a line break
 /// stripcslashes('\q');         // "q"
 /// ```
-const STRIPCSLASHES: FunctionEntry = FunctionEntry::sync(
+const STRIPCSLASHES: FunctionEntry = FunctionEntry::lean(
     "stripcslashes",
     &[Param::new("string", ParamType::String)],
     stripcslashes,
 );
 
-fn stripcslashes(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn stripcslashes(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let mut result = buffer(string.len())?;
     let mut cursor = 0;

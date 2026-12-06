@@ -3,7 +3,7 @@
 //! replacing overwrites both.
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeResult, Param, ParamType, PhpArray, Value,
+    Context, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value,
 };
 
 use super::combine_recursive::combine_pair;
@@ -32,13 +32,13 @@ pub(super) enum Collision {
 /// ```php
 /// array_merge([5 => "a", "x" => 1], [5 => "b", "x" => 2]); // [0 => "a", "x" => 2, 1 => "b"]
 /// ```
-const ARRAY_MERGE: FunctionEntry = FunctionEntry::sync(
+const ARRAY_MERGE: FunctionEntry = FunctionEntry::lean(
     "array_merge",
     &[Param::new("arrays", ParamType::Array).variadic()],
     array_merge,
 );
 
-fn array_merge(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_merge(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let mut result = PhpArray::new();
     for index in 0..arguments.len() {
         for (key, value) in required_array(arguments, index).iter() {
@@ -53,7 +53,7 @@ fn array_merge(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// array_replace([5 => "a", "x" => 1], [5 => "b"]); // [5 => "b", "x" => 1]
 /// ```
-const ARRAY_REPLACE: FunctionEntry = FunctionEntry::sync(
+const ARRAY_REPLACE: FunctionEntry = FunctionEntry::lean(
     "array_replace",
     &[
         Param::new("array", ParamType::Array),
@@ -62,7 +62,7 @@ const ARRAY_REPLACE: FunctionEntry = FunctionEntry::sync(
     array_replace,
 );
 
-fn array_replace(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_replace(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let mut result = (**required_array(arguments, 0)).clone();
     for index in 1..arguments.len() {
         for (key, value) in required_array(arguments, index).iter() {

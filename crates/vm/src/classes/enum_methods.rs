@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use phera_bytecode::EnumBacking;
-use phera_extension_api::{Context, NativeError, NativeResult, Param, ParamType};
+use phera_extension_api::{NativeEnv, NativeError, NativeResult, Param, ParamType};
 use phera_value::{ArrayKey, PhpArray, Value};
 
 use super::{Class, enum_cases::case_lookup, enums::EnumMethod};
@@ -66,7 +66,7 @@ impl Vm {
                 }
             }
         }
-        let strict = Context::strict_types(self);
+        let strict = NativeEnv::strict_types(self);
         // PHP's weak null deprecation names the public union even for int
         // backing. The native argument parser converts it to integer zero.
         let weak_null = !strict && matches!(arguments, [argument] if argument.deref().is_null());

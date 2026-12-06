@@ -84,7 +84,7 @@ impl Vm {
             .filter(|object| {
                 self.classes
                     .for_object(object)
-                    .is_some_and(|receiver_class| self.class_matches(&receiver_class, name))
+                    .is_some_and(|receiver_class| receiver_class.derives_from_index(class.index))
             });
         let resolved = self.find_static_method_lowercase(&class, &method.to_ascii_lowercase());
         self.prepare_method_lookup(class, receiver, method, MethodSyntax::Static, resolved)?;

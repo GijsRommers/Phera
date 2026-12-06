@@ -11,6 +11,7 @@ mod float_format;
 mod fork;
 mod integer_text;
 mod intern;
+mod key_hashes;
 mod lazy_object;
 mod object;
 mod ops;
@@ -33,9 +34,10 @@ pub use error::{
 pub use float_format::{
     float_repr, float_repr_with_precision, float_to_string_precision14, with_float_repr,
 };
-pub use fork::{Fork, NativeFork, Refusal};
+pub use fork::{Fork, NativeFork, Refusal, SnapshotLayout};
 pub use integer_text::{integer_string, power_of_two_digits, push_integer};
 pub use intern::{InternedStr, StrRef};
+pub use key_hashes::{Candidates, KeyHashes, key_hash};
 pub use lazy_object::{LazyObject, LazyStrategy};
 pub use object::{
     ClassHandle, Object, ObjectCast, ObjectIds, PropertyScope, Resource, SlotRead,
@@ -50,7 +52,7 @@ pub use ops::{
     modulo, mul, negate, pow, shift_left, shift_right, strict_equals, sub, try_get_long,
     unary_plus,
 };
-pub use properties::{Properties, PropertyLayout};
+pub use properties::{DeferredProperty, Properties, PropertyLayout};
 pub use string::{PhpString, StringBuilder, TextKind};
 pub use value::{Value, ValueRef};
 pub use weak_object::WeakObject;

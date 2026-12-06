@@ -2,7 +2,7 @@
 //! "@")` is `"@b"`, `strspn("42 apples", "0123456789")` is 2.
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::CaseSensitivity;
@@ -22,7 +22,7 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[
 /// substr("hello", 1, -1); // "ell"
 /// substr("hello", 9);     // ""
 /// ```
-const SUBSTR: FunctionEntry = FunctionEntry::sync(
+const SUBSTR: FunctionEntry = FunctionEntry::lean(
     "substr",
     &[
         Param::new("string", ParamType::String),
@@ -32,7 +32,7 @@ const SUBSTR: FunctionEntry = FunctionEntry::sync(
     substr,
 );
 
-fn substr(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn substr(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let offset = args::int(arguments, 1).unwrap_or_default();
     let range = clamped_range(string.len(), offset, args::int(arguments, 2));
@@ -47,7 +47,7 @@ fn substr(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// strstr("user@example.com", "@");       // "@example.com"
 /// strstr("user@example.com", "@", true); // "user"
 /// ```
-const STRSTR: FunctionEntry = FunctionEntry::sync(
+const STRSTR: FunctionEntry = FunctionEntry::lean(
     "strstr",
     &[
         Param::new("haystack", ParamType::String),
@@ -57,14 +57,14 @@ const STRSTR: FunctionEntry = FunctionEntry::sync(
     strstr,
 );
 
-fn strstr(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strstr(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let haystack = args::bytes(arguments, 0);
     let found = CaseSensitivity::Sensitive.find(haystack, args::bytes(arguments, 1));
     Ok(split_at_match(arguments, haystack, found))
 }
 
 /// `strchr()`, another name for `strstr()`.
-const STRCHR: FunctionEntry = FunctionEntry::sync(
+const STRCHR: FunctionEntry = FunctionEntry::lean(
     "strchr",
     &[
         Param::new("haystack", ParamType::String),
@@ -79,7 +79,7 @@ const STRCHR: FunctionEntry = FunctionEntry::sync(
 /// ```php
 /// stristr("Hello World", "WORLD"); // "World"
 /// ```
-const STRISTR: FunctionEntry = FunctionEntry::sync(
+const STRISTR: FunctionEntry = FunctionEntry::lean(
     "stristr",
     &[
         Param::new("haystack", ParamType::String),
@@ -89,7 +89,7 @@ const STRISTR: FunctionEntry = FunctionEntry::sync(
     stristr,
 );
 
-fn stristr(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn stristr(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let haystack = args::bytes(arguments, 0);
     let found = CaseSensitivity::Insensitive.find(haystack, args::bytes(arguments, 1));
     Ok(split_at_match(arguments, haystack, found))
@@ -104,7 +104,7 @@ fn stristr(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// strrchr("a/b/c", "/");   // "/c"
 /// strrchr("a/b/c", "/x");  // "/c" as well
 /// ```
-const STRRCHR: FunctionEntry = FunctionEntry::sync(
+const STRRCHR: FunctionEntry = FunctionEntry::lean(
     "strrchr",
     &[
         Param::new("haystack", ParamType::String),
@@ -114,7 +114,7 @@ const STRRCHR: FunctionEntry = FunctionEntry::sync(
     strrchr,
 );
 
-fn strrchr(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strrchr(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let haystack = args::bytes(arguments, 0);
     let byte = args::bytes(arguments, 1).first().copied().unwrap_or(0);
     let found = haystack.iter().rposition(|&item| item == byte);
@@ -141,7 +141,7 @@ fn split_at_match(arguments: &[Value], haystack: &[u8], position: Option<usize>)
 /// strpbrk("This is a test", "st"); // "s is a test"
 /// strpbrk("abc", "");              // ValueError
 /// ```
-const STRPBRK: FunctionEntry = FunctionEntry::sync(
+const STRPBRK: FunctionEntry = FunctionEntry::lean(
     "strpbrk",
     &[
         Param::new("string", ParamType::String),
@@ -150,7 +150,7 @@ const STRPBRK: FunctionEntry = FunctionEntry::sync(
     strpbrk,
 );
 
-fn strpbrk(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strpbrk(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let characters = args::bytes(arguments, 1);
     if characters.is_empty() {
@@ -174,7 +174,7 @@ fn strpbrk(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// strspn("42 apples", "0123456789"); // 2
 /// strspn("foo", "o", 1, 2);          // 2
 /// ```
-const STRSPN: FunctionEntry = FunctionEntry::sync(
+const STRSPN: FunctionEntry = FunctionEntry::lean(
     "strspn",
     &[
         Param::new("string", ParamType::String),
@@ -185,7 +185,7 @@ const STRSPN: FunctionEntry = FunctionEntry::sync(
     strspn,
 );
 
-fn strspn(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strspn(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Int(span(arguments, Span::Inside)))
 }
 
@@ -194,7 +194,7 @@ fn strspn(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// strcspn("abcd", "cd"); // 2
 /// ```
-const STRCSPN: FunctionEntry = FunctionEntry::sync(
+const STRCSPN: FunctionEntry = FunctionEntry::lean(
     "strcspn",
     &[
         Param::new("string", ParamType::String),
@@ -205,7 +205,7 @@ const STRCSPN: FunctionEntry = FunctionEntry::sync(
     strcspn,
 );
 
-fn strcspn(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strcspn(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Int(span(arguments, Span::Outside)))
 }
 

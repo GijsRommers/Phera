@@ -55,20 +55,27 @@ fn callback_sorts_finish_with_constant_comparisons_on_large_inputs() {
         fn write(&mut self, bytes: &[u8]) {
             self.base.write(bytes);
         }
-        fn diagnostics(&mut self) -> &mut dyn Diagnostics {
-            self.base.diagnostics()
-        }
-        fn state(&mut self) -> &mut RequestState {
-            self.base.state()
-        }
-        fn strict_types(&self) -> bool {
-            false
-        }
         fn call<'a>(&'a mut self, _: &'a Value, _: Vec<Value>) -> LocalFuture<'a, NativeResult> {
             self.calls += 1;
             assert!(self.calls < 10_000_000, "comparator budget exceeded");
             Box::pin(async { Ok(Value::Int(self.result)) })
         }
+    }
+
+    impl phera_extension_api::NativeEnv for ConstantComparator {
+        fn diagnostics(&mut self) -> &mut dyn Diagnostics {
+            self.base.diagnostics()
+        }
+
+        fn state(&mut self) -> &mut RequestState {
+            self.base.state()
+        }
+
+        fn strict_types(&self) -> bool {
+            false
+        }
+
+        phera_extension_api::native_env_without_ini!();
     }
     let mut registry = Registry::new();
     Standard.register(&mut registry);

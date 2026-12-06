@@ -19,6 +19,20 @@ pub(crate) struct ResolvedMethod {
     pub(crate) scope: Rc<Class>,
 }
 
+/// An instance call prefers a private method of its lexical class while
+/// the receiver derives from that class.
+pub(crate) fn instance_method<'a>(
+    class: &'a Class,
+    lower: &str,
+    scope: Option<&'a Class>,
+) -> Option<&'a Rc<Method>> {
+    scope
+        .filter(|scope| class.derives_from_index(scope.index))
+        .and_then(|scope| scope.methods.get(lower))
+        .filter(|method| method.visibility == Visibility::Private)
+        .or_else(|| class.methods.get(lower))
+}
+
 impl Vm {
     /// Find `name` in `class` as a call from the running frame sees it, and
     /// check that the running frame may call it.
@@ -93,13 +107,10 @@ impl Vm {
         caller: Option<&Rc<Class>>,
         check: impl FnOnce(&Self, &Method) -> Result<(), NativeError>,
     ) -> Result<Option<ResolvedMethod>, NativeError> {
-        let private = caller
-            .filter(|scope| {
-                invocation == Invocation::Method && class.derives_from_index(scope.index)
-            })
-            .and_then(|scope| scope.methods.get(lower))
-            .filter(|method| method.visibility == Visibility::Private);
-        let Some(method) = private.or_else(|| class.methods.get(lower)).cloned() else {
+        let caller = caller
+            .filter(|_| invocation == Invocation::Method)
+            .map(Rc::as_ref);
+        let Some(method) = instance_method(class, lower, caller).cloned() else {
             return Ok(None);
         };
         check(self, &method)?;

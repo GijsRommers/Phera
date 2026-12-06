@@ -58,11 +58,9 @@ impl Vm {
                         scope.is_some_and(|scope| scope.name == property.declaring)
                     }
                     Visibility::Protected => scope.is_some_and(|scope| {
-                        scope.is_a(&property.declaring)
-                            || self
-                                .classes
-                                .get(&property.declaring)
-                                .is_some_and(|owner| owner.is_a(&scope.name))
+                        self.classes
+                            .get_ref(&property.declaring)
+                            .is_some_and(|owner| scope.is_related_to(owner))
                     }),
                 };
                 let key = ArrayKey::str(property.name.as_str());
@@ -133,39 +131,53 @@ impl Vm {
         }
         Ok(Value::from(result))
     }
+}
 
-    /// A subclass lists inherited interfaces before its own additions.
-    pub(crate) fn class_relations(&self, operation: ClassFunction, class: &Class) -> NativeResult {
-        let mut result = PhpArray::new();
-        if matches!(operation, ClassFunction::ClassUses) {
-            for name in &class.traits {
-                result.insert(ArrayKey::str(name.as_str()), Value::from(name.as_str()));
-            }
-            return Ok(Value::from(result));
-        }
-        let mut ancestors = Vec::new();
-        let mut parent = class.parent.as_deref();
-        while let Some(class) = parent {
-            ancestors.push(class);
-            parent = class.parent.as_deref();
-        }
-        if matches!(operation, ClassFunction::ClassParents) {
-            for parent in ancestors {
-                result.insert(
-                    ArrayKey::str(parent.name.as_str()),
-                    parent.name_value.clone(),
-                );
-            }
-        } else {
-            for interface in interfaces_in_php_order(class) {
-                result.insert(
-                    ArrayKey::str(interface.name.as_str()),
-                    interface.name_value.clone(),
-                );
-            }
-        }
-        Ok(Value::from(result))
+/// `class_parents`, `class_implements` or `class_uses` of `class`, keyed by
+/// name. A subclass lists inherited interfaces before its own additions.
+#[inline(never)]
+pub(crate) fn class_relations(operation: ClassFunction, class: &Class) -> Value {
+    let mut result = PhpArray::new();
+    if matches!(operation, ClassFunction::ClassUses) {
+        return class_uses(class);
     }
+    let mut ancestors = Vec::new();
+    let mut parent = class.parent.as_deref();
+    while let Some(class) = parent {
+        ancestors.push(class);
+        parent = class.parent.as_deref();
+    }
+    if matches!(operation, ClassFunction::ClassParents) {
+        for parent in ancestors {
+            result.insert(
+                ArrayKey::str(parent.name.as_str()),
+                parent.name_value.clone(),
+            );
+        }
+    } else {
+        for interface in interfaces_in_php_order(class) {
+            result.insert(
+                ArrayKey::str(interface.name.as_str()),
+                interface.name_value.clone(),
+            );
+        }
+    }
+    Value::from(result)
+}
+
+/// Directly used traits, in linking order, using the class names already
+/// stored as PHP strings on the linked traits.
+pub(crate) fn class_uses(class: &Class) -> Value {
+    let mut result = PhpArray::with_capacity(class.traits.len());
+    for used in &class.traits {
+        let key = match &used.name_value {
+            Value::InternedStr(name) => ArrayKey::Interned(name),
+            Value::String(name) => ArrayKey::String(name.clone()),
+            _ => unreachable!("a linked trait has a string name"),
+        };
+        result.insert(key, used.name_value.clone());
+    }
+    Value::from(result)
 }
 
 /// Every interface of `class`, in PHP's linked order. User classes with an

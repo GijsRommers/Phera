@@ -101,10 +101,32 @@ impl Compiler<'_> {
         result: Reg,
         line: usize,
     ) {
+        self.release_call_operands_impl(start, result, line, false);
+    }
+
+    /// A guarded arm hands its slots back without extending the join's
+    /// cleanup. Even a copy of a named local must be cleared here because
+    /// the call can replace that local through an escaped reference.
+    pub(super) fn release_guarded_call_operands(
+        &mut self,
+        start: TemporariesStart,
+        result: Reg,
+        line: usize,
+    ) {
+        self.release_call_operands_impl(start, result, line, true);
+    }
+
+    fn release_call_operands_impl(
+        &mut self,
+        start: TemporariesStart,
+        result: Reg,
+        line: usize,
+        clear_local_copies: bool,
+    ) {
         let operands = self.temporaries_since(start);
         // A sibling operand may have handed a register back without
         // clearing it, so one this call never writes may own something.
-        for register in self.owning(&operands, Some(result), false) {
+        for register in self.owning(&operands, Some(result), false, clear_local_copies) {
             self.emit(Instruction::Clear { register }, line);
             self.released.insert(register.0);
         }
@@ -121,7 +143,7 @@ impl Compiler<'_> {
     /// statement with many ways out (a `switch` with a body per case), it
     /// is found once and cleared on each with [`Self::clear_registers`].
     pub(crate) fn owning_temporaries(&self, temporaries: &Temporaries) -> Vec<Reg> {
-        self.owning(temporaries, None, false)
+        self.owning(temporaries, None, false, false)
     }
 
     pub(crate) fn clear_registers(&mut self, registers: &[Reg], line: usize) {
@@ -139,24 +161,30 @@ impl Compiler<'_> {
     /// owned. So a register a short-circuited path never writes owns
     /// nothing either.
     pub(crate) fn clear_condition_temporaries(&mut self, temporaries: &Temporaries, line: usize) {
-        for register in self.owning(temporaries, None, true) {
+        for register in self.owning(temporaries, None, true, false) {
             self.emit(Instruction::Clear { register }, line);
         }
     }
 
     pub(crate) fn condition_owning_temporaries(&self, temporaries: &Temporaries) -> Vec<Reg> {
-        self.owning(temporaries, None, true)
+        self.owning(temporaries, None, true, false)
     }
 
     /// `clean_start`: the registers own nothing when the expression begins.
-    fn owning(&self, temporaries: &Temporaries, keep: Option<Reg>, clean_start: bool) -> Vec<Reg> {
+    fn owning(
+        &self,
+        temporaries: &Temporaries,
+        keep: Option<Reg>,
+        clean_start: bool,
+        clear_local_copies: bool,
+    ) -> Vec<Reg> {
         let code = self
             .function
             .instructions
             .get(temporaries.instructions())
             .unwrap_or_default();
         let locals: HashSet<Reg> = self.locals.values().copied().collect();
-        let expression = Expression::new(code, &locals, clean_start);
+        let expression = Expression::new(code, &locals, clean_start, clear_local_copies);
         // A register an inner call released was cleared then, and holds
         // nothing until it is allocated again. Skipping those keeps nested
         // calls (`new A(new A(new A(...)))`) from looking at every register
@@ -164,7 +192,8 @@ impl Compiler<'_> {
         temporaries
             .registers()
             .filter(|index| {
-                !u16::try_from(*index).is_ok_and(|index| self.released.contains(&index))
+                clear_local_copies
+                    || !u16::try_from(*index).is_ok_and(|index| self.released.contains(&index))
             })
             .map(|index| Reg(index as u16))
             .filter(|register| Some(*register) != keep)

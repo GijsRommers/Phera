@@ -13,8 +13,7 @@
 
 use std::rc::Rc;
 
-use foldhash::HashSet;
-use phera_value::{Fork, Value};
+use phera_value::{Fork, SnapshotLayout, Value};
 
 use super::natives::VmNatives;
 use super::{CodeRecycle, ForkCopy, RecycledTables};
@@ -43,17 +42,18 @@ impl SnapshotRefusal {
 impl Vm {
     /// A copy of this VM used to freeze a snapshot, along with the addresses
     /// of transitively pure arrays that future forks can share in O(1).
-    pub(crate) fn fork_vm_for_snapshot(&self) -> Result<(Vm, HashSet<usize>), SnapshotRefusal> {
+    pub(crate) fn fork_vm_for_snapshot(&self) -> Result<(Vm, SnapshotLayout), SnapshotRefusal> {
         self.fork_vm_with(None, None, None)
+            .map(|(vm, layout)| (vm, layout.expect("captured the snapshot layout")))
     }
 
     /// A copy of this VM that shares nothing a script can change with it.
     pub(crate) fn fork_vm_with(
         &self,
         recycled: Option<RecycledTables>,
-        pure_arrays: Option<&HashSet<usize>>,
+        layout: Option<&SnapshotLayout>,
         code_recycle: Option<CodeRecycle>,
-    ) -> Result<(Vm, HashSet<usize>), SnapshotRefusal> {
+    ) -> Result<(Vm, Option<SnapshotLayout>), SnapshotRefusal> {
         self.check_forkable()?;
         // Generators the boot made are released into the fork's own queue.
         let generator_releases = self.generator_releases.as_ref().map(|_| Rc::default());
@@ -65,12 +65,8 @@ impl Vm {
                 .map(Rc::downgrade)
                 .unwrap_or_default(),
         };
-        let mut fork = Fork::with_snapshot_hints(
-            self.classes.ids(),
-            &natives,
-            self.classes.objects.len(),
-            pure_arrays,
-        );
+        let tracked_slots = self.classes.objects.len();
+        let mut fork = Fork::with_layout(self.classes.ids(), &natives, tracked_slots, layout);
         let (recycled_code, recycled_local_classes) = match recycled {
             Some(tables) => (Some(tables.code), Some(tables.local_classes)),
             None => (None, None),
@@ -133,16 +129,16 @@ impl Vm {
         if std::env::var_os("PHERA_FORK_FOOTPRINT").is_some() {
             super::footprint::report(&fork, &code, &registers, &class_states);
         }
-        let discovered_pure = if pure_arrays.is_none() {
-            fork.pure_arrays_seen()
-        } else {
-            HashSet::default()
-        };
-        let objects = fork.finish_weak().map_err(|refusal| SnapshotRefusal {
-            class: refusal.class,
-            reason: refusal.reason,
-            address: refusal.address,
-        })?;
+        let discovered_layout = layout
+            .is_none()
+            .then(|| fork.snapshot_layout(tracked_slots));
+        let objects = fork
+            .finish_weak(tracked_slots)
+            .map_err(|refusal| SnapshotRefusal {
+                class: refusal.class,
+                reason: refusal.reason,
+                address: refusal.address,
+            })?;
         let classes = self
             .classes
             .forked(ids.clone(), objects, recycled_local_classes);
@@ -214,7 +210,7 @@ impl Vm {
                 websocket_is_event: false,
                 code_recycle,
             },
-            discovered_pure,
+            discovered_layout,
         ))
     }
 

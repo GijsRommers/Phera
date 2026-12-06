@@ -7,6 +7,7 @@ use phera_bytecode::{ClassDeclaration, CompiledUnit, TraitAdaptation, Visibility
 use phera_extension_api::reflection::{
     AttributeTarget, MemberInfo, MethodHandle, PropertyHandle, PropertySlot,
 };
+use phera_value::Value;
 
 use crate::classes::class::ConstantInitializer;
 use crate::{Vm, classes::Class, code_table::FunctionIndex};
@@ -36,13 +37,12 @@ impl Vm {
                     return None;
                 };
                 let provider = if let Some(trait_name) = trait_name {
-                    self.classes.get(trait_name)
+                    self.classes.get_ref(trait_name)
                 } else {
                     let key = method.to_ascii_lowercase();
                     class
                         .traits
                         .iter()
-                        .filter_map(|name| self.classes.get(name))
                         .find(|provider| provider.methods.contains_key(&key))
                 }?;
                 Some((alias.clone(), format!("{}::{method}", provider.name)))
@@ -63,23 +63,12 @@ impl Vm {
                 .map(|declaration| (first, unit.as_ref(), declaration))
         };
         let mut sources: Vec<_> = class.declaration.and_then(compiled).into_iter().collect();
-        let mut pending: Vec<_> = class
-            .traits
-            .iter()
-            .rev()
-            .filter_map(|name| self.classes.get(name))
-            .collect();
+        let mut pending: Vec<_> = class.traits.iter().rev().collect();
         let mut visited = HashSet::new();
         while let Some(provider) = pending.pop() {
             if visited.insert(provider.index) {
                 sources.extend(provider.declaration.and_then(compiled));
-                pending.extend(
-                    provider
-                        .traits
-                        .iter()
-                        .rev()
-                        .filter_map(|name| self.classes.get(name)),
-                );
+                pending.extend(provider.traits.iter().rev());
             }
         }
         sources
@@ -217,6 +206,10 @@ impl Vm {
                         slot,
                     }),
                     slot_access: slot_access(slot, property, is_virtual, class),
+                    property_names: Some([
+                        Value::from(property.name.as_str()),
+                        owner.name_value.clone(),
+                    ]),
                     ..MemberInfo::default()
                 };
                 if let Some((_, first, unit, declared)) = property_source(&property.name) {
@@ -361,7 +354,6 @@ fn slot_access(
             .map_or(phera_bytecode::TypeMask::MIXED, |ty| ty.mask)
     });
     Some(phera_extension_api::reflection::SlotAccess {
-        key: property.key.clone(),
         slot: index,
         layout: class.layout.clone()?,
         writes,

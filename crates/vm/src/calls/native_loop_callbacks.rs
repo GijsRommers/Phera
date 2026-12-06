@@ -66,8 +66,9 @@ pub(super) fn callback_arguments_fit_direct(
             .all(|(index, argument)| {
                 facts.takes_value(index)
                     && (!facts.is_typed(index)
-                        || facts
-                            .parameter_masks
+                        || env
+                            .code
+                            .parameter_masks(function)
                             .get(index)
                             .is_some_and(|mask| mask.intersects(crate::types::own_type(argument)))
                         || env
@@ -103,9 +104,14 @@ pub(super) fn enter_php_callback_direct(
     let start = env.registers.len();
     let base = start + target.kind.prefix();
     let window = crate::calls::pending::php_window(env.code, target.function);
-    let surplus = place_arguments(env, target.function, (base, window), arguments);
+    let surplus = place_arguments(
+        env,
+        usize::from(facts.parameters),
+        (base, window),
+        arguments,
+    );
     if let Some(receiver) = target.receiver {
-        env.registers.put(start, Value::Object(receiver));
+        env.registers.put_empty(start, Value::Object(receiver));
     }
     let mut frame = Frame::of_kind(target.function, target.kind, base, None);
     if usize::from(facts.parameters) > count {
@@ -114,7 +120,7 @@ pub(super) fn enter_php_callback_direct(
     frame.mark_native_loop();
     env.stack.push(frame);
     if let Some(called) = target.called
-        && Some(called) != facts.class
+        && Some(called) != facts.class()
     {
         env.stack.current_extras_mut().called = Some(called);
         frame.mark_extras();
@@ -131,12 +137,11 @@ pub(super) fn enter_php_callback_direct(
 /// a fixed layout saves no copy).
 fn place_arguments(
     env: &mut DirectLoopEnv<'_>,
-    function: FunctionIndex,
+    parameters: usize,
     (base, window): (usize, usize),
     arguments: &mut [Value],
 ) -> Option<ArgumentFacts> {
     let count = arguments.len();
-    let parameters = usize::from(env.code.facts(function).parameters);
     let extra = count.saturating_sub(parameters);
     env.registers.grow_to(base + window + extra);
     for (index, argument) in arguments.iter_mut().enumerate() {
@@ -144,7 +149,7 @@ fn place_arguments(
             true => base + index,
             false => base + window + index - parameters,
         };
-        env.registers.put(slot, std::mem::take(argument));
+        env.registers.put_empty(slot, std::mem::take(argument));
     }
     (extra > 0).then_some(ArgumentFacts {
         supplied: Some(count),
@@ -186,19 +191,26 @@ pub(super) fn enter_closure_callback_direct(
     let start = env.registers.len();
     let base = start + CallKind::Closure.prefix();
     let window = crate::calls::pending::php_window(env.code, function);
-    let surplus = place_arguments(env, function, (base, window), arguments);
-    env.registers.put(start, Value::Object(closure.clone()));
+    let surplus = place_arguments(
+        env,
+        usize::from(facts.parameters),
+        (base, window),
+        arguments,
+    );
+    env.registers
+        .put_empty(start, Value::Object(closure.clone()));
     if let Some(receiver) = state
         .context
         .as_ref()
         .and_then(|context| context.receiver.clone())
     {
-        env.registers.put(start + 1, Value::Object(receiver));
+        env.registers.put_empty(start + 1, Value::Object(receiver));
     }
-    let captures = base + env.code.function(function).parameters.len();
+    let captures = base + usize::from(facts.parameters);
     for (index, value) in state.captures.iter().enumerate() {
         if let Some(value) = value {
-            env.registers.put(captures + index, value.clone());
+            env.registers
+                .put_empty(captures + index, crate::fast::duplicate(value));
         }
     }
     let mut frame = Frame::of_kind(function, CallKind::Closure, base, None);
@@ -311,7 +323,8 @@ impl Vm {
             registers: &mut self.registers,
             frame_limit: self.frame_limit,
         };
-        if try_enter_direct_target(&mut env, &target, arguments).is_some() {
+        if let Some(frame) = try_enter_direct_target(&mut env, &target, arguments) {
+            self.code.record_hot_if_enabled(frame.function);
             return Ok(());
         }
         let Some(state) = self.call_stack.native_loops.last() else {

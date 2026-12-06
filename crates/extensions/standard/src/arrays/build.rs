@@ -2,8 +2,8 @@
 //! `array_fill`, `array_fill_keys` and `array_pad`.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType,
-    PhpArray, Value, args,
+    ArrayKey, Context, FunctionEntry, LocalFuture, NativeEnv, NativeError, NativeResult, Param,
+    ParamType, PhpArray, Value, args,
 };
 
 use super::{IntegerKeys, append_entry};
@@ -63,6 +63,66 @@ fn array_combine(
     })
 }
 
+/// The keys of `array_combine` and `array_fill_keys` when each is an int or
+/// a string: no `__toString` to run, so the lean bodies below take them.
+fn plain_keys(slots: &[Option<Value>]) -> bool {
+    matches!(slots.first(), Some(Some(Value::Array(keys))) if keys.values().all(|key| {
+        matches!(key, Value::Int(_) | Value::String(_) | Value::InternedStr(_))
+    }))
+}
+
+/// [`key_from_string`] for an int or a string.
+fn plain_key(key: &Value) -> Result<ArrayKey, NativeError> {
+    match key {
+        Value::Int(integer) => Ok(ArrayKey::Int(*integer)),
+        key => Ok(ArrayKey::from_value(key)?),
+    }
+}
+
+/// Register the lean bodies of `array_combine` and `array_fill_keys` for
+/// keys that are ints and strings.
+pub(super) fn register_lean_selectors(registry: &mut phera_extension_api::Registry) {
+    registry.register_lean_selector("array_combine", |slots| {
+        plain_keys(slots).then_some(combine_plain)
+    });
+    registry.register_lean_selector("array_fill_keys", |slots| {
+        plain_keys(slots).then_some(fill_plain_keys)
+    });
+}
+
+fn combine_plain(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+    let keys = required_array(arguments, 0);
+    let values = required_array(arguments, 1);
+    if keys.len() != values.len() {
+        return Err(context.native_call_error(
+            "array_combine",
+            arguments,
+            NativeError::value_error(
+                "array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements",
+            ),
+        ));
+    }
+    let mut result = PhpArray::with_capacity(keys.len());
+    for (key, value) in keys.values().zip(values.values()) {
+        let key = plain_key(key)
+            .map_err(|error| context.native_call_error("array_combine", arguments, error))?;
+        result.insert(key, value.clone());
+    }
+    Ok(Value::from(result))
+}
+
+fn fill_plain_keys(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+    let value = &arguments[1];
+    let keys = required_array(arguments, 0);
+    let mut result = PhpArray::with_capacity(keys.len());
+    for key in keys.values() {
+        let key = plain_key(key)
+            .map_err(|error| context.native_call_error("array_fill_keys", arguments, error))?;
+        result.insert(key, value.clone());
+    }
+    Ok(Value::from(result))
+}
+
 async fn combine(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let keys = required_array(arguments, 0);
     let values = required_array(arguments, 1);
@@ -84,13 +144,13 @@ async fn combine(context: &mut dyn Context, arguments: &[Value]) -> NativeResult
 /// ```php
 /// array_flip(["a" => 1, "b" => 2]); // [1 => "a", 2 => "b"]
 /// ```
-const ARRAY_FLIP: FunctionEntry = FunctionEntry::sync(
+const ARRAY_FLIP: FunctionEntry = FunctionEntry::lean(
     "array_flip",
     &[Param::new("array", ParamType::Array)],
     array_flip,
 );
 
-fn array_flip(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_flip(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let array = required_array(arguments, 0);
     let mut result = PhpArray::with_capacity(array.len());
     for (key, value) in array.iter() {
@@ -114,7 +174,7 @@ fn array_flip(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// array_fill(5, 2, "x");  // [5 => "x", 6 => "x"]
 /// array_fill(-3, 2, "x"); // [-3 => "x", -2 => "x"] since PHP 8
 /// ```
-const ARRAY_FILL: FunctionEntry = FunctionEntry::sync(
+const ARRAY_FILL: FunctionEntry = FunctionEntry::lean(
     "array_fill",
     &[
         Param::new("start_index", ParamType::Int),
@@ -124,7 +184,7 @@ const ARRAY_FILL: FunctionEntry = FunctionEntry::sync(
     array_fill,
 );
 
-fn array_fill(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_fill(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let count = args::int(arguments, 1).unwrap_or_default();
     if count < 0 {
         return Err(NativeError::value_error(
@@ -185,7 +245,7 @@ async fn fill_keys(context: &mut dyn Context, arguments: &[Value]) -> NativeResu
 /// array_pad([1, 2], 4, 0);  // [1, 2, 0, 0]
 /// array_pad([1, 2], -4, 0); // [0, 0, 1, 2]
 /// ```
-const ARRAY_PAD: FunctionEntry = FunctionEntry::sync(
+const ARRAY_PAD: FunctionEntry = FunctionEntry::lean(
     "array_pad",
     &[
         Param::new("array", ParamType::Array),
@@ -195,7 +255,7 @@ const ARRAY_PAD: FunctionEntry = FunctionEntry::sync(
     array_pad,
 );
 
-fn array_pad(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_pad(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let length = args::int(arguments, 1).unwrap_or_default();
     let wanted = length.unsigned_abs();
     if wanted > MAX_ARRAY_SIZE {

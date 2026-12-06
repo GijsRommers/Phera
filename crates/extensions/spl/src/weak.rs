@@ -334,8 +334,14 @@ pub(crate) fn register(registry: &mut Registry) {
         hooks: Some(&MAP_HOOKS),
         methods: const {
             &[
-                Method::public("offsetGet", &[KEY], offset_get).returning("mixed"),
-                Method::public("offsetExists", &[KEY], offset_exists).returning("bool"),
+                Method::public("offsetGet", &[KEY], offset_get)
+                    .returning("mixed")
+                    .with_direct(|map, args| (DIRECT.read)(map, args.first()?.as_ref()?)),
+                Method::public("offsetExists", &[KEY], offset_exists)
+                    .returning("bool")
+                    .with_direct(|map, args| {
+                        (DIRECT.exists?)(map, args.first()?.as_ref()?).map(Value::Bool)
+                    }),
                 Method::public("offsetSet", &[KEY, VALUE], offset_set).returning("void"),
                 Method::public("offsetUnset", &[KEY], offset_unset).returning("void"),
                 Method::public("count", &[], count).returning("int"),

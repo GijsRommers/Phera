@@ -113,7 +113,7 @@ fn proxy_compatible(proxy: &Object, instance: &Object) -> bool {
     ) else {
         return false;
     };
-    proxy.is_a(&real.name)
+    proxy.derives_from_index(real.index)
         && proxy.defaults.len() + proxy.static_properties.len()
             == real.defaults.len() + real.static_properties.len()
         && ["__destruct", "__clone"].into_iter().all(|name| {

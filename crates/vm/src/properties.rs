@@ -49,10 +49,7 @@ impl Vm {
         let class = match self.relative_class(symbol) {
             Some(Some(class)) => class,
             Some(None) => return NamedStatic::NotDeclared,
-            None => match self
-                .classes
-                .by_key(self.code.unit_symbol_key(function, symbol))
-            {
+            None => match self.code.unit_symbol_class(function, symbol, &self.classes) {
                 Some(class) => class.clone(),
                 None => return NamedStatic::NotDeclared,
             },
@@ -81,11 +78,9 @@ impl Vm {
             Visibility::Public => true,
             Visibility::Private => scope.is_some_and(|scope| scope.name == property.declaring),
             Visibility::Protected => scope.is_some_and(|scope| {
-                scope.is_a(&property.declaring)
-                    || self
-                        .classes
-                        .get(&property.declaring)
-                        .is_some_and(|declaring| declaring.is_a(&scope.name))
+                self.classes
+                    .get_ref(&property.declaring)
+                    .is_some_and(|declaring| scope.is_related_to(declaring))
             }),
         }
     }
@@ -287,10 +282,7 @@ impl Vm {
                 .class
                 .as_any()
                 .downcast_ref::<crate::classes::Class>()
-            && let Some(property) = class
-                .defaults
-                .iter()
-                .find(|property| property.key == key && property.ty.is_some())
+            && let Some(property) = class.default_keyed(&key, |property| property.ty.is_some())
         {
             return Err(NativeError::error(format!(
                 "Typed property {}::${name} must not be accessed before initialization",
@@ -438,7 +430,7 @@ pub(crate) fn resolve_property_key_in(
             || scope.is_some_and(|scope| scope.name == property.declaring)
     });
     let Some(property) = property else {
-        return Ok((ArrayKey::str(name), None));
+        return Ok((ArrayKey::property_name(name.as_bytes()), None));
     };
     let allowed = match property.visibility {
         Visibility::Public => true,
@@ -448,10 +440,9 @@ pub(crate) fn resolve_property_key_in(
                 .hooks
                 .as_ref()
                 .map_or(property.declaring.as_str(), |hooks| &hooks.prototype);
-            scope.is_a(owner)
-                || classes
-                    .get_ref(owner)
-                    .is_some_and(|declaring| declaring.is_a(&scope.name))
+            classes
+                .get_ref(owner)
+                .is_some_and(|declaring| scope.is_related_to(declaring))
         }),
     };
     if !allowed {
@@ -475,7 +466,7 @@ pub(crate) fn resolve_property_key_in(
     if instance.is_some() {
         Ok((property.key.clone(), instance))
     } else {
-        Ok((ArrayKey::str(name), None))
+        Ok((ArrayKey::property_name(name.as_bytes()), None))
     }
 }
 

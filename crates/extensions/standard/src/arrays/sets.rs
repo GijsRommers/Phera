@@ -8,8 +8,8 @@ use std::pin::pin;
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
-    Registry, Value, args,
+    Context, FunctionEntry, LocalFuture, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    PhpArray, Registry, Value, args,
 };
 
 use super::ordering::SortFlags;
@@ -103,7 +103,7 @@ fn other_arrays(arguments: &[Value]) -> impl Iterator<Item = &PhpArray> {
 /// ```php
 /// array_diff_key(["a" => 1, "b" => 2], ["a" => 9]); // ["b" => 2]
 /// ```
-const ARRAY_DIFF_KEY: FunctionEntry = FunctionEntry::sync(
+const ARRAY_DIFF_KEY: FunctionEntry = FunctionEntry::lean(
     "array_diff_key",
     &[
         Param::new("array", ParamType::Array),
@@ -112,7 +112,7 @@ const ARRAY_DIFF_KEY: FunctionEntry = FunctionEntry::sync(
     array_diff_key,
 );
 
-fn array_diff_key(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_diff_key(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     keep_keys(arguments, Keep::InNone)
 }
 
@@ -148,7 +148,7 @@ const ARRAY_INTERSECT: FunctionEntry = FunctionEntry::asynchronous(
 
 /// `array_intersect_key(array $array, array ...$arrays): array`, the
 /// entries whose key is in every other array.
-const ARRAY_INTERSECT_KEY: FunctionEntry = FunctionEntry::sync(
+const ARRAY_INTERSECT_KEY: FunctionEntry = FunctionEntry::lean(
     "array_intersect_key",
     &[
         Param::new("array", ParamType::Array),
@@ -157,7 +157,7 @@ const ARRAY_INTERSECT_KEY: FunctionEntry = FunctionEntry::sync(
     array_intersect_key,
 );
 
-fn array_intersect_key(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_intersect_key(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     keep_keys(arguments, Keep::InAll)
 }
 

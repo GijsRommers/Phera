@@ -271,6 +271,7 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
         | I::Assign { .. }
         | I::AssignTake { .. }
         | I::Clear { .. }
+        | I::ClearSet { .. }
         | I::IncDecLocal { .. }
         | I::IncLocalJump { .. }
         | I::Jump { .. }
@@ -695,6 +696,15 @@ fn lower_body(
             I::Clear { reg } => {
                 ops.push(FastOp::new(Op::Clear, reg.0 as u8, 0, 0, 0));
                 bc_ip.push(i as u32);
+            }
+            // One `Clear` per register, so that the fusions below, which
+            // look past `Clear`s, see the same ops. A deopt in the middle
+            // runs the whole set again, which finds the first ones empty.
+            I::ClearSet { registers } => {
+                for reg in registers.iter() {
+                    ops.push(FastOp::new(Op::Clear, reg.0 as u8, 0, 0, 0));
+                    bc_ip.push(i as u32);
+                }
             }
             I::Binary { op, dst, lhs, rhs } => {
                 let flt = inst_float[i];
@@ -1411,7 +1421,7 @@ fn lower_body(
             local_count,
             param_count: facts.parameters as u8,
             typed_params: facts.typed_parameters(),
-            param_masks: facts.parameter_masks.clone(),
+            param_masks: code.cold_facts(self_idx).parameter_masks.clone(),
             return_mask: facts.return_mask,
             takes_values_only: facts.takes_values_only(),
             is_plain: facts.shape == FunctionShape::Plain,
@@ -2634,6 +2644,11 @@ fn infer_float_hints(function: &Function, unit: &CompiledUnit) -> (Vec<bool>, Ve
                 | I::Clear { reg: dst } => {
                     set_reg(&mut cur_float, &mut local_float, dst, false, &mut changed);
                 }
+                I::ClearSet { registers } => {
+                    for dst in registers.iter() {
+                        set_reg(&mut cur_float, &mut local_float, dst, false, &mut changed);
+                    }
+                }
                 I::Cast { to, dst, .. } => {
                     set_reg(
                         &mut cur_float,
@@ -3071,6 +3086,7 @@ fn inst_overwrites_reg(inst: I, reg: Reg) -> bool {
         | I::CallNativeDirect { dst, .. }
         | I::CallMethod { dst, .. }
         | I::Call { dst, .. } => dst == reg,
+        I::ClearSet { registers } => registers.contains(reg),
         _ => false,
     }
 }

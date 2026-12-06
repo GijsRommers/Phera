@@ -31,7 +31,11 @@ impl Tables<'_> {
             ir::ArgumentSource::Place(place)
                 if place.scope == ir::PlaceScope::Local && place.path.is_empty() =>
             {
-                Instruction::SendLocal { local: place.base }
+                if argument.spread {
+                    Instruction::SendSpread { src: place.base }
+                } else {
+                    Instruction::SendLocal { local: place.base }
+                }
             }
             ir::ArgumentSource::Place(place) => Instruction::SendPath {
                 path: path(self, function, place),

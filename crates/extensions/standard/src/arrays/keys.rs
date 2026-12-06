@@ -2,8 +2,8 @@
 //! `array_key_exists`, `array_first` and their relatives.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, PhpArray,
-    PhpString, Value, args,
+    ArrayKey, Context, FunctionEntry, LocalFuture, NativeEnv, NativeResult, Param, ParamType,
+    PhpArray, PhpString, Registry, Value, args,
 };
 
 use super::search;
@@ -24,19 +24,28 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     KEY_EXISTS,
 ];
 
+pub(super) fn register_sync_selectors(registry: &mut Registry) {
+    registry.register_sync_selector("array_keys", |slots| {
+        matches!(slots, [Some(Value::Array(_))]).then_some(array_keys_unfiltered)
+    });
+}
+
 /// `array_values(array $array): array`, the values as a list.
 ///
 /// ```php
 /// array_values(["a" => 1, 5 => 2]); // [1, 2]
 /// ```
-const ARRAY_VALUES: FunctionEntry = FunctionEntry::sync(
+const ARRAY_VALUES: FunctionEntry = FunctionEntry::lean(
     "array_values",
     &[Param::new("array", ParamType::Array)],
     array_values,
 );
 
-fn array_values(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_values(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let array = required_array(arguments, 0);
+    if array.is_empty() {
+        return Ok(Value::empty_array());
+    }
     Ok(Value::from(PhpArray::from_values(
         array.values().cloned(),
         array.len(),
@@ -66,15 +75,23 @@ fn array_keys(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'
     Box::pin(collect_keys(context, arguments))
 }
 
+fn array_keys_unfiltered(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+    let array = required_array(arguments, 0);
+    if array.is_empty() {
+        return Ok(Value::empty_array());
+    }
+    Ok(Value::from(PhpArray::from_values(
+        array.keys().map(Value::from),
+        array.len(),
+    )))
+}
+
 async fn collect_keys(context: &mut dyn Context, arguments: Vec<Value>) -> NativeResult {
     let arguments = &arguments;
-    let array = required_array(arguments, 0);
     let Some(filter) = arguments.get(1) else {
-        return Ok(Value::from(PhpArray::from_values(
-            array.keys().map(Value::from),
-            array.len(),
-        )));
+        return array_keys_unfiltered(context, arguments);
     };
+    let array = required_array(arguments, 0);
     let equality = search::Equality::from_strict_argument(arguments);
     let mut result = PhpArray::new();
     for (key, value) in array.iter() {
@@ -92,25 +109,25 @@ async fn collect_keys(context: &mut dyn Context, arguments: Vec<Value>) -> Nativ
 /// array_key_first(["x" => 1, "y" => 2]); // "x"
 /// array_key_first([]);                   // null
 /// ```
-const ARRAY_KEY_FIRST: FunctionEntry = FunctionEntry::sync(
+const ARRAY_KEY_FIRST: FunctionEntry = FunctionEntry::lean(
     "array_key_first",
     &[Param::new("array", ParamType::Array)],
     array_key_first,
 );
 
-fn array_key_first(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_key_first(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let first = required_array(arguments, 0).first();
     Ok(first.map_or(Value::Null, |(key, _)| Value::from(key)))
 }
 
 /// `array_key_last(array $array): int|string|null`
-const ARRAY_KEY_LAST: FunctionEntry = FunctionEntry::sync(
+const ARRAY_KEY_LAST: FunctionEntry = FunctionEntry::lean(
     "array_key_last",
     &[Param::new("array", ParamType::Array)],
     array_key_last,
 );
 
-fn array_key_last(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_key_last(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let last = required_array(arguments, 0).last();
     Ok(last.map_or(Value::Null, |(key, _)| Value::from(key)))
 }
@@ -120,25 +137,25 @@ fn array_key_last(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// array_first(["x" => 1, "y" => 2]); // 1
 /// ```
-const ARRAY_FIRST: FunctionEntry = FunctionEntry::sync(
+const ARRAY_FIRST: FunctionEntry = FunctionEntry::lean(
     "array_first",
     &[Param::new("array", ParamType::Array)],
     array_first,
 );
 
-fn array_first(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_first(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let first = required_array(arguments, 0).first();
     Ok(first.map_or(Value::Null, |(_, value)| value.clone()))
 }
 
 /// `array_last(array $array): mixed`, new in PHP 8.5; null for `[]`.
-const ARRAY_LAST: FunctionEntry = FunctionEntry::sync(
+const ARRAY_LAST: FunctionEntry = FunctionEntry::lean(
     "array_last",
     &[Param::new("array", ParamType::Array)],
     array_last,
 );
 
-fn array_last(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_last(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let last = required_array(arguments, 0).last();
     Ok(last.map_or(Value::Null, |(_, value)| value.clone()))
 }
@@ -150,13 +167,13 @@ fn array_last(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// array_is_list([1, 2]);        // true
 /// array_is_list([1 => 1, 0 => 2]); // false
 /// ```
-const ARRAY_IS_LIST: FunctionEntry = FunctionEntry::sync(
+const ARRAY_IS_LIST: FunctionEntry = FunctionEntry::lean(
     "array_is_list",
     &[Param::new("array", ParamType::Array)],
     array_is_list,
 );
 
-fn array_is_list(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_is_list(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(required_array(arguments, 0).is_list()))
 }
 
@@ -222,7 +239,7 @@ fn array_key_exists(context: &mut dyn Context, arguments: &[Value]) -> NativeRes
 ///
 /// Two keys that become the same leave one entry, at the place of the
 /// first and with the value of the last.
-const ARRAY_CHANGE_KEY_CASE: FunctionEntry = FunctionEntry::sync(
+const ARRAY_CHANGE_KEY_CASE: FunctionEntry = FunctionEntry::lean(
     "array_change_key_case",
     &[
         Param::new("array", ParamType::Array),
@@ -231,7 +248,7 @@ const ARRAY_CHANGE_KEY_CASE: FunctionEntry = FunctionEntry::sync(
     array_change_key_case,
 );
 
-fn array_change_key_case(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_change_key_case(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     // CASE_LOWER is 0; PHP takes every other number as CASE_UPPER.
     let upper = args::int(arguments, 1).is_some_and(|case| case != 0);
     let mut result = PhpArray::new();

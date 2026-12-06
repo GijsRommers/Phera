@@ -314,7 +314,7 @@ impl Vm {
         arguments: &[Value],
         error: NativeError,
     ) -> NativeError {
-        phera_extension_api::Context::native_call_error(self, method, arguments, error)
+        phera_extension_api::NativeEnv::native_call_error(self, method, arguments, error)
     }
 }
 

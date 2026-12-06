@@ -108,6 +108,7 @@ pub(crate) struct Registers {
 
 impl Registers {
     /// The bytes of the register file, for a fork's footprint.
+    #[cfg(debug_assertions)]
     pub(crate) fn heap_bytes(&self) -> usize {
         self.slots.capacity() * std::mem::size_of::<Option<Value>>()
     }
@@ -168,33 +169,42 @@ impl Registers {
         }
     }
 
-    /// Fast frame teardown after `take_non_ref(base)` already emptied `slots[base]`.
-    /// When the callee used a single register (`top == base + 1`), skip the
-    /// general `truncate` loop and only release the optional `$this` prefix slot.
+    /// Empty the registers of a frame that the interpreter loop returns
+    /// from, its result already taken: its variables from `base` up, in
+    /// order, then what it keeps below `base` (`$this`, the closure). That
+    /// is the order PHP releases them in (see [`Registers::release_frame`]),
+    /// so a destructor this queues runs when it would in PHP, and a return
+    /// needs no look at who holds `$this` first.
+    ///
+    /// The variables cost what `truncate` costs (an empty slot is only
+    /// tested); a method's `$this`, the usual prefix, is dropped by its
+    /// `Rc` without the general drop glue.
     #[inline(always)]
-    pub(crate) fn truncate_after_take_zero(&mut self, start: usize, base: usize) {
-        if self.top == base + 1 {
-            if start + 1 == base {
-                // Method frames hold `$this` (`Value::Object(Rc<Object>)`) at
-                // `start`; taking and dropping the `Rc` directly avoids calling
-                // out-of-line `drop_in_place::<Option<Value>>` on every return.
-                if let Some(slot) = self.slots.get_mut(start) {
-                    match slot.take() {
-                        Some(Value::Object(object)) => drop(object),
-                        other => drop(other),
-                    }
-                }
-            } else if start < base {
-                for slot in &mut self.slots[start..base] {
-                    if slot.is_some() {
-                        *slot = None;
-                    }
+    pub(crate) fn release_returned(&mut self, start: usize, base: usize) {
+        let top = self.top;
+        if start >= top {
+            return;
+        }
+        if base < top {
+            for slot in &mut self.slots[base..top] {
+                if slot.is_some() {
+                    crate::fast::write_slot(slot, None);
                 }
             }
-            self.top = start;
-        } else {
-            self.truncate(start);
         }
+        if start + 1 == base {
+            match self.slots[start].take() {
+                Some(Value::Object(object)) => drop(object),
+                other => drop(other),
+            }
+        } else {
+            for slot in &mut self.slots[start..base.min(top)] {
+                if slot.is_some() {
+                    crate::fast::write_slot(slot, None);
+                }
+            }
+        }
+        self.top = start;
     }
 
     /// Empty the registers of a frame that ends, from `start` (its window,
@@ -217,18 +227,6 @@ impl Registers {
             self.top = start;
         }
         drop(prefix);
-    }
-
-    /// Whether a slot from `start` up to `base` holds the only reference to
-    /// an object: `$this` or the closure of a frame that is the last to
-    /// hold it.
-    #[inline]
-    pub(crate) fn holds_last_reference(&self, start: usize, base: usize) -> bool {
-        self.slots
-            .get(start..base)
-            .unwrap_or_default()
-            .iter()
-            .any(|slot| matches!(slot, Some(Value::Object(object)) if std::rc::Rc::strong_count(object) == 1))
     }
 
     /// Move the active tail into a generator without retaining the stack's capacity.
@@ -264,6 +262,34 @@ impl Registers {
         self.slots.swap(from, to);
     }
 
+    /// Transfer an already checked argument slice into the new frame. The
+    /// argument slots precede the frame and the destination slots are empty.
+    #[inline]
+    pub(crate) fn transfer_arguments(
+        &mut self,
+        from: usize,
+        base: usize,
+        count: usize,
+        copy: bool,
+    ) {
+        let (caller, callee) = self.slots.split_at_mut(base);
+        let source = &mut caller[from..from + count];
+        let target = &mut callee[..count];
+        if copy {
+            for (source, target) in source.iter().zip(target) {
+                if let Some(value) = source {
+                    let value = crate::fast::duplicate(value);
+                    match target {
+                        slot @ None => *slot = Some(value),
+                        slot => Self::put_replace(slot, value),
+                    }
+                }
+            }
+        } else {
+            source.swap_with_slice(target);
+        }
+    }
+
     /// Take the value out of a slot, leaving it empty.
     #[inline(always)]
     pub(crate) fn take(&mut self, index: usize) -> Value {
@@ -281,8 +307,19 @@ impl Registers {
     /// holding a PHP reference.
     #[inline(always)]
     pub(crate) fn take_non_ref(&mut self, index: usize) -> Option<Value> {
+        self.take_non_ref_if(index, |_| true)
+    }
+
+    /// Validate and take a non-reference value with one slot lookup.
+    #[inline(always)]
+    pub(crate) fn take_non_ref_if(
+        &mut self,
+        index: usize,
+        accepts: impl FnOnce(&Value) -> bool,
+    ) -> Option<Value> {
         let slot = self.slots.get_mut(index)?;
-        if matches!(slot, None | Some(Value::Reference(_))) {
+        let value = slot.as_ref()?;
+        if value.is_reference() || !accepts(value) {
             return None;
         }
         slot.take()
@@ -391,6 +428,12 @@ pub(crate) fn slot(register: phera_bytecode::Reg) -> usize {
 /// window (no bounds check), or the tail of the register file (checked),
 /// for the callers that have only that.
 pub(crate) trait Slots {
+    /// Whether `fast::scalar_step` runs `ClearSet` on these slots. Only the
+    /// interpreter loop's window does: the other loops that run
+    /// `scalar_step` (generators resumed in place, constant initializers)
+    /// compile as if the instruction did not exist, and handle it where
+    /// `scalar_step` falls back.
+    const RUNS_CLEAR_SETS: bool = false;
     fn slot(&self, register: phera_bytecode::Reg) -> Option<&Option<Value>>;
     fn slot_mut(&mut self, register: phera_bytecode::Reg) -> Option<&mut Option<Value>>;
 }
@@ -407,6 +450,7 @@ impl Slots for [Option<Value>] {
 }
 
 impl Slots for Window {
+    const RUNS_CLEAR_SETS: bool = true;
     #[inline(always)]
     fn slot(&self, register: phera_bytecode::Reg) -> Option<&Option<Value>> {
         Some(&self[slot(register)])

@@ -11,11 +11,13 @@
 
 use crate::compile::Compiled;
 use crate::errors::Error;
-use crate::scan::{Captures, Scanner};
+use crate::scan::Scanner;
 use crate::{cache, errors, matches, replacement};
+use phera_extension_api::value::StringBuilder;
 use phera_extension_api::{
-    Context, LocalFuture, NativeError, NativeResult, PhpArray, SyncFn, Value, args,
+    Context, LeanFn, LocalFuture, NativeEnv, NativeError, NativeResult, PhpArray, Value, args,
 };
+use smallvec::SmallVec;
 use std::rc::Rc;
 
 pub(crate) fn replace(
@@ -48,10 +50,10 @@ impl Function {
 }
 
 /// The values of an array argument, or the argument itself.
-pub(crate) fn values(value: &Value) -> Vec<Value> {
+pub(crate) fn values<C: FromIterator<Value>>(value: &Value) -> C {
     match &*value.deref() {
         Value::Array(array) => array.values().cloned().collect(),
-        value => vec![value.clone()],
+        value => std::iter::once(value.clone()).collect(),
     }
 }
 
@@ -61,44 +63,10 @@ pub(crate) fn match_limit(limit: i64) -> usize {
     usize::try_from(limit).unwrap_or(usize::MAX)
 }
 
-/// The subject with some of its matches replaced, built while the matches
-/// are found: the text between matches is copied as it is.
-pub(crate) struct Splice<'a> {
-    subject: &'a [u8],
-    output: Vec<u8>,
-    copied_to: usize,
-}
-
-impl<'a> Splice<'a> {
-    pub(crate) fn new(subject: &'a [u8]) -> Self {
-        Self {
-            subject,
-            output: Vec::new(),
-            copied_to: 0,
-        }
-    }
-
-    /// Copies the subject up to this match and skips the match. Returns the
-    /// output, for the caller to append the replacement to.
-    pub(crate) fn replace(&mut self, captures: &Captures) -> &mut Vec<u8> {
-        let (start, end) = captures[0].expect("group 0 is the whole match");
-        self.output
-            .extend_from_slice(&self.subject[self.copied_to..start]);
-        self.copied_to = end;
-        &mut self.output
-    }
-
-    pub(crate) fn finish(mut self) -> Vec<u8> {
-        self.output
-            .extend_from_slice(&self.subject[self.copied_to..]);
-        self.output
-    }
-}
-
 struct Operation {
     function: Function,
-    patterns: Vec<Value>,
-    replacements: Vec<Value>,
+    patterns: SmallVec<[Value; 1]>,
+    replacements: SmallVec<[Value; 1]>,
     /// An array of replacements pairs up with the patterns by position (a
     /// missing one is ""); a single replacement serves every pattern.
     pairwise: bool,
@@ -127,12 +95,12 @@ fn replacing(
 /// preg_replace('/\s+/', ' ', $text, -1, $count);   // synchronous
 /// preg_replace('/x/', 'y', $stringable);           // the general body
 /// ```
-pub(crate) fn select_replace(slots: &[Option<Value>]) -> Option<SyncFn> {
+pub(crate) fn select_replace(slots: &[Option<Value>]) -> Option<LeanFn> {
     texts_window(slots).then_some(replace_texts)
 }
 
 /// [`select_replace`] for `preg_filter`.
-pub(crate) fn select_filter(slots: &[Option<Value>]) -> Option<SyncFn> {
+pub(crate) fn select_filter(slots: &[Option<Value>]) -> Option<LeanFn> {
     texts_window(slots).then_some(filter_texts)
 }
 
@@ -162,16 +130,16 @@ fn is_texts(value: &Value) -> bool {
     }
 }
 
-fn replace_texts(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn replace_texts(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     replace_texts_as(context, arguments, Function::Replace)
 }
 
-fn filter_texts(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn filter_texts(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     replace_texts_as(context, arguments, Function::Filter)
 }
 
 fn replace_texts_as(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     arguments: &[Value],
     function: Function,
 ) -> NativeResult {
@@ -179,7 +147,7 @@ fn replace_texts_as(
         .map_err(|error| context.native_call_error(function.name(), arguments, error))
 }
 
-fn run_texts(context: &mut dyn Context, arguments: &[Value], function: Function) -> NativeResult {
+fn run_texts(context: &mut dyn NativeEnv, arguments: &[Value], function: Function) -> NativeResult {
     let mut operation = Operation::new(arguments, function)?;
     let result = if let Some(subjects) = args::array(arguments, 2) {
         let mut output = PhpArray::new();
@@ -244,7 +212,10 @@ impl Operation {
     /// Every pattern over one subject, in turn. Null when a pattern does not
     /// compile or a match fails, and for `preg_filter` when nothing matched.
     async fn subject(&mut self, context: &mut dyn Context, value: &Value) -> NativeResult {
-        let mut subject = context.stringify(value).await?.as_bytes().to_vec();
+        let mut subject = match value.str_ref() {
+            Some(string) => string.to_value(),
+            None => Value::String(context.stringify(value).await?),
+        };
         let count_before = self.count;
         for index in 0..self.patterns.len() {
             let pattern = context.stringify(&self.patterns[index]).await?;
@@ -259,8 +230,8 @@ impl Operation {
 
     /// [`Operation::subject`] when the subject, the patterns and the
     /// replacements are strings; a literal pattern is found by address.
-    fn text_subject(&mut self, context: &mut dyn Context, value: &Value) -> Value {
-        let mut subject = value.as_str_bytes().unwrap_or_default().to_vec();
+    fn text_subject(&mut self, context: &mut dyn NativeEnv, value: &Value) -> Value {
+        let mut subject = value.clone();
         let count_before = self.count;
         for index in 0..self.patterns.len() {
             let compiled = cache::get_value(context, self.function.name(), &self.patterns[index]);
@@ -277,20 +248,22 @@ impl Operation {
     /// pattern does not compile or a match fails.
     fn substitute(
         &mut self,
-        context: &mut dyn Context,
+        context: &mut dyn NativeEnv,
         compiled: Option<Rc<Compiled>>,
-        subject: &mut Vec<u8>,
+        subject: &mut Value,
         template: &[u8],
     ) -> bool {
         let Some(compiled) = compiled else {
             return false;
         };
         errors::set(context, Error::None);
-        match substitute(&compiled, subject, template, self.limit, &mut self.count) {
-            Ok(replaced) => {
-                *subject = replaced;
+        let bytes = subject.as_str_bytes().unwrap_or_default();
+        match substitute(&compiled, bytes, template, self.limit, &mut self.count) {
+            Ok(Some(replaced)) => {
+                *subject = Value::from(replaced);
                 true
             }
+            Ok(None) => true,
             Err(error) => {
                 errors::set(context, error);
                 false
@@ -299,11 +272,11 @@ impl Operation {
     }
 
     /// The replaced subject, or null for `preg_filter` when nothing matched.
-    fn finish_subject(&self, subject: Vec<u8>, count_before: usize) -> Value {
+    fn finish_subject(&self, subject: Value, count_before: usize) -> Value {
         if self.function == Function::Filter && self.count == count_before {
             return Value::Null;
         }
-        Value::from(subject)
+        subject
     }
 }
 
@@ -315,12 +288,23 @@ fn substitute(
     template: &[u8],
     limit: usize,
     count: &mut usize,
-) -> Result<Vec<u8>, Error> {
-    let mut splice = Splice::new(subject);
-    for found in Scanner::new(compiled, subject, 0).take(limit) {
-        let captures = found?;
-        replacement::expand(splice.replace(&captures), template, subject, &captures);
+) -> Result<Option<StringBuilder>, Error> {
+    let mut scanner = Scanner::new(compiled, subject, 0);
+    let mut output = None;
+    let mut copied_to = 0;
+    for _ in 0..limit {
+        let found = scanner.next_with(|locations, _, _, (start, end)| {
+            let output = output.get_or_insert_with(StringBuilder::new);
+            output.push(&subject[copied_to..start]);
+            replacement::expand(output, template, subject, locations);
+            copied_to = end;
+        });
+        let Some(found) = found else { break };
+        found?;
         *count += 1;
     }
-    Ok(splice.finish())
+    if let Some(output) = &mut output {
+        output.push(&subject[copied_to..]);
+    }
+    Ok(output)
 }

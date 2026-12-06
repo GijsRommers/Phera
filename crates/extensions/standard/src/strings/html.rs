@@ -5,7 +5,7 @@
 //! encodings and how PHP steps over invalid bytes in each are in
 //! [`encoding`].
 
-use phera_extension_api::{Context, FunctionEntry, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
 
 use super::buffer;
 use super::url::hex_digit;
@@ -49,7 +49,7 @@ const DEFAULT_FLAGS: i64 = ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401;
 /// htmlspecialchars("\xff", ENT_QUOTES);                 // ""
 /// ```
 const HTMLSPECIALCHARS: FunctionEntry =
-    FunctionEntry::sync("htmlspecialchars", ENCODE, htmlspecialchars);
+    FunctionEntry::lean("htmlspecialchars", ENCODE, htmlspecialchars);
 
 const ENCODE: &[Param] = &[
     Param::new("string", ParamType::String),
@@ -68,12 +68,12 @@ enum SubstituteEntities {
     All,
 }
 
-fn htmlspecialchars(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn htmlspecialchars(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     encode(context, arguments, SubstituteEntities::Special)
 }
 
 fn encode(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     arguments: &[Value],
     entities: SubstituteEntities,
 ) -> NativeResult {
@@ -181,7 +181,7 @@ fn escape(byte: u8, options: Options) -> Option<&'static [u8]> {
 /// htmlspecialchars_decode("&lt;b&gt; &#39;x&#x27; &copy;"); // "<b> 'x' &copy;"
 /// htmlspecialchars_decode("&quot;", ENT_NOQUOTES);          // "&quot;"
 /// ```
-const HTMLSPECIALCHARS_DECODE: FunctionEntry = FunctionEntry::sync(
+const HTMLSPECIALCHARS_DECODE: FunctionEntry = FunctionEntry::lean(
     "htmlspecialchars_decode",
     &[
         Param::new("string", ParamType::String),
@@ -190,7 +190,7 @@ const HTMLSPECIALCHARS_DECODE: FunctionEntry = FunctionEntry::sync(
     htmlspecialchars_decode,
 );
 
-fn htmlspecialchars_decode(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn htmlspecialchars_decode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let options = Options::from_flags(args::int(arguments, 1).unwrap_or(DEFAULT_FLAGS));
     let mut result = buffer(string.len())?;

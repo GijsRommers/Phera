@@ -3,7 +3,7 @@
 
 use phera_extension_api::value::power_of_two_digits;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Value, args,
+    Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
@@ -30,9 +30,9 @@ const ZEND_DOUBLE_MAX_LENGTH: usize = 1080;
 /// dechex(-1);  // "ffffffffffffffff": a negative int is read as unsigned
 /// ```
 const DECHEX: FunctionEntry =
-    FunctionEntry::sync("dechex", &[Param::new("num", ParamType::Int)], dechex);
+    FunctionEntry::lean("dechex", &[Param::new("num", ParamType::Int)], dechex);
 
-fn dechex(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn dechex(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let number = args::int(arguments, 0).unwrap_or_default();
     Ok(Value::String(power_of_two_digits(number as u64, 4)))
 }
@@ -43,9 +43,9 @@ fn dechex(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// decbin(5); // "101"
 /// ```
 const DECBIN: FunctionEntry =
-    FunctionEntry::sync("decbin", &[Param::new("num", ParamType::Int)], decbin);
+    FunctionEntry::lean("decbin", &[Param::new("num", ParamType::Int)], decbin);
 
-fn decbin(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn decbin(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let number = args::int(arguments, 0).unwrap_or_default();
     Ok(Value::String(power_of_two_digits(number as u64, 1)))
 }
@@ -56,9 +56,9 @@ fn decbin(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// decoct(8); // "10"
 /// ```
 const DECOCT: FunctionEntry =
-    FunctionEntry::sync("decoct", &[Param::new("num", ParamType::Int)], decoct);
+    FunctionEntry::lean("decoct", &[Param::new("num", ParamType::Int)], decoct);
 
-fn decoct(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn decoct(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let number = args::int(arguments, 0).unwrap_or_default();
     Ok(Value::String(power_of_two_digits(number as u64, 3)))
 }
@@ -136,7 +136,7 @@ const BASE_CONVERT: FunctionEntry = FunctionEntry::sync(
 /// ```php
 /// fpow(2, 3); // 8.0
 /// ```
-const FPOW: FunctionEntry = FunctionEntry::sync(
+const FPOW: FunctionEntry = FunctionEntry::lean(
     "fpow",
     &[
         Param::new("num", ParamType::Float),
@@ -145,7 +145,7 @@ const FPOW: FunctionEntry = FunctionEntry::sync(
     fpow,
 );
 
-fn fpow(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn fpow(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let base = args::float(arguments, 0).unwrap_or_default();
     let exponent = args::float(arguments, 1).unwrap_or_default();
     Ok(Value::Float(base.powf(exponent)))

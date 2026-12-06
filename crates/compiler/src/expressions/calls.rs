@@ -3,7 +3,7 @@
 use phera_ast as ast;
 use phera_bytecode::{BuiltinFrame, Reg};
 
-use crate::ir::{Argument, Constant, Instruction, Target};
+use crate::ir::{Argument, Constant, Instruction, PlaceScope, Target};
 use crate::policies::NameKind;
 use crate::{CompileError, Compiler};
 
@@ -169,6 +169,18 @@ impl Compiler<'_> {
         self.finish_call(temporary_objects, line)
     }
 
+    /// Finish a call directly into a reserved result slot.
+    pub(super) fn compile_arguments_to(
+        &mut self,
+        arguments: &[ast::Argument],
+        destination: Reg,
+        line: usize,
+    ) -> Result<(), CompileError> {
+        let temporary_objects = self.send_arguments(arguments, line)?;
+        self.finish_call_to(temporary_objects, destination, line);
+        Ok(())
+    }
+
     fn send_arguments(
         &mut self,
         arguments: &[ast::Argument],
@@ -194,6 +206,11 @@ impl Compiler<'_> {
         line: usize,
     ) -> Result<Reg, CompileError> {
         let destination = self.allocate_register()?;
+        self.finish_call_to(temporary_objects, destination, line);
+        Ok(destination)
+    }
+
+    fn finish_call_to(&mut self, temporary_objects: Vec<Reg>, destination: Reg, line: usize) {
         self.emit(
             Instruction::FinishCall {
                 destination,
@@ -206,7 +223,6 @@ impl Compiler<'_> {
         for register in temporary_objects {
             self.emit(Instruction::Clear { register }, line);
         }
-        Ok(destination)
     }
 
     /// Evaluates one argument and hands it to the call being set up.
@@ -224,9 +240,13 @@ impl Compiler<'_> {
             crate::ir::ArgumentSource::Place(place)
         } else if argument.spread && crate::helpers::reference_capable(&argument.value) {
             let place = self.place(&argument.value)?;
-            let destination = self.allocate_register()?;
-            self.emit(Instruction::Reference { destination, place }, line);
-            crate::ir::ArgumentSource::Value(destination)
+            if place.scope == PlaceScope::Local && place.path.is_empty() {
+                crate::ir::ArgumentSource::Place(place)
+            } else {
+                let destination = self.allocate_register()?;
+                self.emit(Instruction::Reference { destination, place }, line);
+                crate::ir::ArgumentSource::Value(destination)
+            }
         } else {
             crate::ir::ArgumentSource::Value(self.compile_expression(&argument.value)?)
         };

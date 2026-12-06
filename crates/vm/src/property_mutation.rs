@@ -54,29 +54,19 @@ impl Vm {
         if let Some(float) = crate::types::widen_int_to_float(&value, declaration_type.mask) {
             return Ok(float);
         }
-        let parent = self
+        let declaring = self
             .classes
-            .get(&property.declaring)
-            .and_then(|declaring| declaring.parent.as_ref().map(|parent| parent.name.clone()));
-        if let Value::Object(object) = &*value.deref() {
-            let matches = declaration_type
-                .display
-                .trim_start_matches('?')
-                .split('|')
-                .any(|name| {
-                    let name = match name {
-                        "self" => property.declaring.as_str(),
-                        "parent" => parent.as_deref().unwrap_or(name),
-                        name => name,
-                    };
-                    self.classes
-                        .get(object.class.name())
-                        .is_some_and(|class| class.is_a(name))
-                });
-            if matches {
-                return Ok(value.clone());
-            }
+            .get_ref(&property.declaring)
+            .map(std::rc::Rc::as_ref);
+        if let Value::Object(object) = &*value.deref()
+            && let Some(class) = self.classes.for_object(object)
+            && self.matches_class_declaration(&class, declaration_type, declaring, None)
+        {
+            return Ok(value.clone());
         }
+        let parent = declaring
+            .and_then(|declaring| declaring.parent.as_deref())
+            .map(|parent| parent.name.clone());
         let strict = strict.unwrap_or_else(|| {
             self.current()
                 .is_some_and(|frame| frame.function().strict_types)
@@ -192,7 +182,7 @@ impl Vm {
                         .as_any()
                         .downcast_ref::<crate::classes::Class>()
                         .ok_or_else(|| internal_error!("property class"))?;
-                    let property = class.defaults.iter().find(|property| property.key == *key);
+                    let property = class.default_keyed(key, |_| true);
                     let name = crate::path_update::property_name(key);
                     if let Some(access) = class.property_access {
                         let change = if steps.peek().is_some() {

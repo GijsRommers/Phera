@@ -12,6 +12,7 @@
 //! Call turns the filled window into an activation; Return releases it. Named
 //! arguments, unpacking, native callbacks and exception unwinding use the same stack.
 
+mod aot_steps;
 pub(crate) mod argument_errors;
 mod argument_types;
 pub(crate) mod call_execution;
@@ -27,21 +28,24 @@ mod discarded_results;
 pub(crate) mod execution_loop;
 mod fast_arguments;
 mod fast_builtin_guards;
-mod fast_calls;
+mod fast_call_sites;
+pub(crate) mod fast_calls;
 mod fast_class_constants;
 mod fast_class_names;
+mod fast_class_queries;
 mod fast_compound_assignments;
 mod fast_dimensions;
 mod fast_element_writes;
 mod fast_foreach;
 mod fast_instance_of;
+mod fast_leaf;
 mod fast_local_elements;
 mod fast_magic;
 pub(crate) use fast_magic::plain_magic_get;
 mod fast_methods;
 mod fast_named_calls;
 mod fast_native_methods;
-mod fast_natives;
+pub(crate) mod fast_natives;
 mod fast_objects;
 mod fast_path_sends;
 mod fast_properties;
@@ -51,6 +55,7 @@ pub(crate) mod frame;
 pub(crate) mod frame_extras;
 pub(crate) mod frame_view;
 mod further_steps;
+mod lean_natives;
 pub(crate) mod magic_dispatch;
 mod native;
 mod native_calls;

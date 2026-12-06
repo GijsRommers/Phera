@@ -16,7 +16,7 @@
 use crate::Vm;
 use crate::calls::callback_binding::ArgumentBinding;
 use phera_extension_api::{
-    Context, NativeError, Param, ParamType, argument_is_ready, prepare_call,
+    NativeEnv, NativeError, Param, ParamType, argument_is_ready, prepare_call,
     prepare_single_argument_with,
 };
 use phera_value::Value;
@@ -75,7 +75,7 @@ impl Vm {
             if callable.is_none() && argument_is_ready(parameter, &arguments[index]) {
                 continue;
             }
-            let strict = *strict.get_or_insert_with(|| Context::strict_types(self));
+            let strict = *strict.get_or_insert_with(|| NativeEnv::strict_types(self));
             let start = self.error_handlers.pending.len();
             // The value before conversion, for a warning's frame; kept only
             // when the parser may convert it.

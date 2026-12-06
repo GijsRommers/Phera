@@ -8,13 +8,13 @@
 use std::sync::OnceLock;
 
 use phera_extension_api::{
-    Context, Diagnostics, LocalFuture, NativeError, NativeFn, NativeResult, PhpString, Registry,
-    RequestState, SyncFn, Value,
+    Context, Diagnostics, LocalFuture, NativeError, NativeResult, PhpString, Registry,
+    RequestState, SyncBody, Value,
 };
 
 use crate::options::Options;
 
-static MATCH: OnceLock<SyncFn> = OnceLock::new();
+static MATCH: OnceLock<SyncBody> = OnceLock::new();
 
 pub fn valid(
     context: &mut dyn Context,
@@ -27,13 +27,10 @@ pub fn valid(
     let matcher = MATCH.get_or_init(|| {
         let mut registry = Registry::new();
         registry.load(&phera_ext_pcre::Pcre);
-        match registry
+        registry
             .get_function("preg_match")
-            .map(|entry| entry.handler)
-        {
-            Some(NativeFn::Sync(handler)) => handler,
-            _ => unreachable!("the PCRE extension registers a sync preg_match"),
-        }
+            .and_then(|entry| entry.handler.sync_body())
+            .expect("the PCRE extension registers a sync preg_match")
     });
     let mut context = MatchContext {
         caller: context,
@@ -42,7 +39,7 @@ pub fn valid(
         compile_failed: false,
     };
     // A third argument makes preg_match stop after its first match, even if empty.
-    let result = matcher(
+    let result = matcher.call(
         &mut context,
         &[
             Value::String(pattern),
@@ -67,6 +64,16 @@ impl Context for MatchContext<'_> {
         self.caller.write(bytes);
     }
 
+    fn call<'a>(
+        &'a mut self,
+        callable: &'a Value,
+        arguments: Vec<Value>,
+    ) -> LocalFuture<'a, NativeResult> {
+        self.caller.call(callable, arguments)
+    }
+}
+
+impl phera_extension_api::NativeEnv for MatchContext<'_> {
     fn diagnostics(&mut self) -> &mut dyn Diagnostics {
         self
     }
@@ -83,13 +90,7 @@ impl Context for MatchContext<'_> {
         self.caller.strict_types()
     }
 
-    fn call<'a>(
-        &'a mut self,
-        callable: &'a Value,
-        arguments: Vec<Value>,
-    ) -> LocalFuture<'a, NativeResult> {
-        self.caller.call(callable, arguments)
-    }
+    phera_extension_api::native_env_without_ini!();
 }
 
 impl Diagnostics for MatchContext<'_> {

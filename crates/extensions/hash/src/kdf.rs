@@ -6,7 +6,8 @@
 //! ```
 
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, Value, args,
+    Context, FunctionEntry, LocalFuture, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    Value, args,
 };
 
 use crate::algorithms::Algorithm;
@@ -121,7 +122,7 @@ fn pbkdf2(
 
 /// `hash_hkdf(string $algo, string $key, int $length = 0, string $info = "",
 /// string $salt = ""): string`, raw bytes; 0 means one digest.
-const HASH_HKDF: FunctionEntry = FunctionEntry::sync(
+const HASH_HKDF: FunctionEntry = FunctionEntry::lean(
     "hash_hkdf",
     &[
         Param::new("algo", ParamType::String),
@@ -133,7 +134,7 @@ const HASH_HKDF: FunctionEntry = FunctionEntry::sync(
     hash_hkdf,
 );
 
-fn hash_hkdf(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn hash_hkdf(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let algorithm = options::cryptographic_algorithm(args::bytes(arguments, 0), "hash_hkdf")?;
     let key = args::bytes(arguments, 1);
     if key.is_empty() {

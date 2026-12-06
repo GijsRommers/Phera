@@ -2,11 +2,22 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::Reg;
+use phera_bytecode::{Reg, UNRESERVED_ARRAY_CAPACITY};
 use phera_extension_api::NativeError;
-use phera_value::{ArrayKey, Value};
+use phera_value::{ArrayKey, PhpArray, Value};
 
 use crate::Vm;
+
+/// Creates the array for a NewArray instruction, optionally preallocating
+/// the packed slots for a non-empty list literal.
+#[inline]
+pub(crate) fn new_array(capacity: u16) -> Value {
+    match capacity {
+        0 => Value::empty_array(),
+        UNRESERVED_ARRAY_CAPACITY => Value::from(PhpArray::new()),
+        capacity => Value::from(PhpArray::with_capacity(capacity.into())),
+    }
+}
 
 /// Literal construction either inserts one element or unpacks an entire array.
 #[derive(Clone, Copy, PartialEq, Eq)]

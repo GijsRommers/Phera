@@ -28,25 +28,33 @@
 use std::rc::Rc;
 
 use crate::array::{ArrayKey, PhpArray, push_owners};
+use crate::key_hashes::KeyHashes;
 use crate::value::Value;
 
-/// A class's declared instance properties, in the order PHP lists them.
+/// A class's declared instance properties, in the order PHP lists them,
+/// with the hash of each key beside them (see [`KeyHashes`]).
 #[derive(Debug, PartialEq)]
 pub struct PropertyLayout {
     keys: Box<[ArrayKey]>,
+    hashes: KeyHashes,
 }
 
 impl PropertyLayout {
     pub fn new(keys: impl IntoIterator<Item = ArrayKey>) -> Self {
-        Self {
-            keys: keys.into_iter().collect(),
-        }
+        let keys: Box<[ArrayKey]> = keys.into_iter().collect();
+        let hashes = KeyHashes::new(keys.iter());
+        Self { keys, hashes }
     }
 
-    /// The slot of the property stored under `key`, if the class declares it.
-    #[inline]
+    /// The slot of the property stored under `key`, if the class declares
+    /// it. Out of line: the interpreter loop inlines [`Properties::slot_for`],
+    /// whose remembered slot is right nearly always, and the search would
+    /// only make the loop's code bigger.
+    #[inline(never)]
     pub fn slot(&self, key: &ArrayKey) -> Option<usize> {
-        self.keys.iter().position(|declared| declared == key)
+        self.hashes
+            .candidates(key)
+            .find(|&slot| self.keys[slot] == *key)
     }
 
     pub fn keys(&self) -> &[ArrayKey] {
@@ -67,6 +75,14 @@ impl PropertyLayout {
 /// allocation for their slot slice.
 const INLINE_SLOTS: usize = 4;
 
+/// A declared property whose representation is built on its first PHP-visible read.
+pub trait DeferredProperty {
+    fn value(&self) -> &Option<Value>;
+
+    /// Adds owned PHP values to the iterative drop stack in reverse destruction order.
+    fn release(self: Box<Self>, work: &mut Vec<Value>);
+}
+
 #[derive(Default)]
 enum PropertySlots {
     #[default]
@@ -75,13 +91,87 @@ enum PropertySlots {
         len: u8,
         values: [Option<Value>; INLINE_SLOTS],
     },
-    /// Declared slots beyond `INLINE_SLOTS`, shared copy-on-write across
-    /// clones and leaf snapshot forks. `leaf` is true only when every slot is
-    /// known to hold no objects, references, resources, or non-leaf arrays.
-    Heap {
+    Heap(HeapSlots),
+}
+
+enum HeapSlots {
+    /// A writable slab, allocated directly on the first write to a template.
+    Owned(Box<[Option<Value>]>),
+    /// Default slabs and snapshot forks share slots until a write needs its own.
+    Shared {
         slots: Rc<[Option<Value>]>,
+        /// All values can be shared across snapshot forks.
         leaf: bool,
     },
+    Deferred {
+        slots: Box<[Option<Value>]>,
+        deferred: Option<DeferredSlot>,
+    },
+}
+
+struct DeferredSlot {
+    index: usize,
+    property: Box<dyn DeferredProperty>,
+}
+
+impl Clone for HeapSlots {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Owned(slots) => Self::Owned(slots.clone()),
+            Self::Shared { slots, leaf } => Self::Shared {
+                slots: slots.clone(),
+                leaf: *leaf,
+            },
+            Self::Deferred { slots, deferred } => {
+                let mut slots = slots.clone();
+                if let Some(deferred) = deferred {
+                    slots[deferred.index] = deferred.property.value().clone();
+                }
+                Self::Owned(slots)
+            }
+        }
+    }
+}
+
+impl HeapSlots {
+    #[inline]
+    fn as_slice(&self) -> &[Option<Value>] {
+        match self {
+            Self::Owned(slots) | Self::Deferred { slots, .. } => slots,
+            Self::Shared { slots, .. } => slots,
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self, slot: Option<usize>) -> &mut [Option<Value>] {
+        match self {
+            Self::Owned(slots) => slots,
+            shared @ Self::Shared { .. } => shared.detach(),
+            Self::Deferred { slots, deferred } => {
+                if deferred
+                    .as_ref()
+                    .is_some_and(|entry| slot.is_none_or(|slot| slot == entry.index))
+                {
+                    materialize_slot_entry(slots, deferred);
+                }
+                slots
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn detach(&mut self) -> &mut [Option<Value>] {
+        if let Self::Shared { slots, .. } = self {
+            *self = Self::Owned(Box::from(slots.as_ref()));
+        }
+        match self {
+            Self::Owned(slots) => slots,
+            Self::Shared { .. } | Self::Deferred { .. } => {
+                unreachable!("shared property slots detach to owned storage")
+            }
+        }
+    }
 }
 
 impl Clone for PropertySlots {
@@ -107,21 +197,12 @@ impl Clone for PropertySlots {
                     values: out,
                 }
             }
-            Self::Heap { slots, leaf } => Self::Heap {
-                slots: Rc::clone(slots),
-                leaf: *leaf,
-            },
+            Self::Heap(slots) => Self::Heap(slots.clone()),
         }
     }
 }
 
 const _: () = assert!(std::mem::size_of::<PropertySlots>() <= 72);
-
-#[cold]
-#[inline(never)]
-fn detach_heap_slots(slots: &mut Rc<[Option<Value>]>) {
-    *slots = Rc::from(slots.to_vec());
-}
 
 impl PropertySlots {
     #[inline]
@@ -134,10 +215,7 @@ impl PropertySlots {
                 values: [const { None }; INLINE_SLOTS],
             }
         } else {
-            Self::Heap {
-                slots: Rc::from(vec![None; len]),
-                leaf: false,
-            }
+            Self::Heap(HeapSlots::Owned(vec![None; len].into_boxed_slice()))
         }
     }
 
@@ -152,34 +230,43 @@ impl PropertySlots {
             }
             Self::Inline { len, values }
         } else {
-            Self::Heap {
+            Self::Heap(HeapSlots::Shared {
                 slots: Rc::from(slots),
                 leaf: false,
-            }
+            })
         }
     }
 
-    #[inline(always)]
-    fn as_slice(&self) -> &[Option<Value>] {
+    #[inline]
+    fn stored(&self) -> &[Option<Value>] {
         match self {
             Self::Empty => &[],
             Self::Inline { len, values } => &values[..usize::from(*len)],
-            Self::Heap { slots, .. } => slots,
+            Self::Heap(slots) => slots.as_slice(),
         }
     }
 
+    fn entries(&self) -> impl Iterator<Item = &Option<Value>> {
+        let (first, deferred, rest) = match self {
+            Self::Heap(HeapSlots::Deferred {
+                slots,
+                deferred: Some(DeferredSlot { index, property }),
+            }) => (
+                &slots[..*index],
+                Some(property.value()),
+                &slots[*index + 1..],
+            ),
+            _ => (self.stored(), None, &[][..]),
+        };
+        first.iter().chain(deferred).chain(rest)
+    }
+
     #[inline(always)]
-    fn as_mut_slice(&mut self) -> &mut [Option<Value>] {
+    fn as_mut_slice(&mut self, slot: Option<usize>) -> &mut [Option<Value>] {
         match self {
             Self::Empty => &mut [],
             Self::Inline { len, values } => &mut values[..usize::from(*len)],
-            Self::Heap { slots, leaf } => {
-                *leaf = false;
-                if Rc::strong_count(slots) != 1 || Rc::weak_count(slots) != 0 {
-                    detach_heap_slots(slots);
-                }
-                Rc::get_mut(slots).unwrap_or(&mut [])
-            }
+            Self::Heap(slots) => slots.as_mut_slice(slot),
         }
     }
 
@@ -187,12 +274,35 @@ impl PropertySlots {
     fn heap_bytes(&self) -> usize {
         match self {
             Self::Empty | Self::Inline { .. } => 0,
-            Self::Heap { slots, .. } if Rc::strong_count(slots) == 1 => {
-                slots.len() * std::mem::size_of::<Option<Value>>()
+            Self::Heap(HeapSlots::Owned(slots) | HeapSlots::Deferred { slots, .. }) => {
+                std::mem::size_of_val(slots.as_ref())
             }
-            Self::Heap { .. } => 0,
+            Self::Heap(HeapSlots::Shared { slots, .. }) if Rc::strong_count(slots) == 1 => {
+                std::mem::size_of_val(slots.as_ref())
+            }
+            Self::Heap(HeapSlots::Shared { .. }) => 0,
         }
     }
+}
+
+#[cold]
+#[inline(never)]
+fn materialize_slot_entry(slots: &mut [Option<Value>], deferred: &mut Option<DeferredSlot>) {
+    if let Some(deferred) = deferred.take() {
+        slots[deferred.index] = deferred.property.value().clone();
+    }
+}
+
+/// Keep the deferred property's owners at its place in the declared slot order.
+fn take_deferred_slots(
+    slots: &mut [Option<Value>],
+    DeferredSlot { index, property }: DeferredSlot,
+    work: &mut Vec<Value>,
+) {
+    let (before, tail) = slots.split_at_mut(index);
+    push_owners(work, tail[1..].iter_mut().rev().filter_map(Option::take));
+    property.release(work);
+    push_owners(work, before.iter_mut().rev().filter_map(Option::take));
 }
 
 /// The properties of one object.
@@ -253,7 +363,7 @@ impl Properties {
                 }
                 true
             }
-            PropertySlots::Heap { .. } => false,
+            PropertySlots::Heap(_) => false,
         }
     }
 
@@ -342,13 +452,21 @@ impl Properties {
     /// The value in slot `slot`, if it has one.
     #[inline(always)]
     pub fn slot(&self, slot: usize) -> Option<&Value> {
-        self.slots.as_slice().get(slot)?.as_ref()
+        if let PropertySlots::Heap(HeapSlots::Deferred {
+            deferred: Some(entry),
+            ..
+        }) = &self.slots
+            && entry.index == slot
+        {
+            return entry.property.value().as_ref();
+        }
+        self.slots.stored().get(slot)?.as_ref()
     }
 
-    /// The raw `Option<Value>` entry for declared slot `slot` (`None` when the
-    /// object has no layout or `slot` is out of bounds).
+    /// A declared slot that can be read directly. A deferred slot must be
+    /// read through `slot`, outside interpreter fast paths.
     #[inline(always)]
-    pub fn slot_entry(&self, slot: usize) -> Option<&Option<Value>> {
+    pub fn slot_entry_fast(&self, slot: usize) -> Option<&Option<Value>> {
         match &self.slots {
             PropertySlots::Inline { len, values } => {
                 if slot < usize::from(*len) {
@@ -357,14 +475,18 @@ impl Properties {
                     None
                 }
             }
-            PropertySlots::Heap { slots, .. } => slots.get(slot),
+            PropertySlots::Heap(HeapSlots::Deferred {
+                deferred: Some(entry),
+                ..
+            }) if entry.index == slot => None,
+            PropertySlots::Heap(slots) => slots.as_slice().get(slot),
             PropertySlots::Empty => None,
         }
     }
 
-    /// Mutable access to the raw `Option<Value>` entry for declared slot `slot`.
+    /// Mutable access to a declared slot that needs no materialization.
     #[inline(always)]
-    pub fn slot_entry_mut(&mut self, slot: usize) -> Option<&mut Option<Value>> {
+    pub fn slot_entry_mut_fast(&mut self, slot: usize) -> Option<&mut Option<Value>> {
         match &mut self.slots {
             PropertySlots::Inline { len, values } => {
                 if slot < usize::from(*len) {
@@ -373,39 +495,62 @@ impl Properties {
                     None
                 }
             }
-            PropertySlots::Heap { slots, leaf } => {
-                *leaf = false;
-                if Rc::strong_count(slots) != 1 || Rc::weak_count(slots) != 0 {
-                    detach_heap_slots(slots);
-                }
-                Rc::get_mut(slots)?.get_mut(slot)
-            }
+            PropertySlots::Heap(HeapSlots::Deferred {
+                deferred: Some(entry),
+                ..
+            }) if entry.index == slot => None,
+            PropertySlots::Heap(slots) => slots.as_mut_slice(Some(slot)).get_mut(slot),
             PropertySlots::Empty => None,
         }
     }
 
     #[inline(always)]
     pub fn slot_mut(&mut self, slot: usize) -> Option<&mut Value> {
-        self.slots.as_mut_slice().get_mut(slot)?.as_mut()
+        self.slots.as_mut_slice(Some(slot)).get_mut(slot)?.as_mut()
     }
 
     /// Puts `value` in slot `slot` and gives what it held; `None` (with
     /// nothing written) when there is no such slot.
     #[inline]
     pub fn set_slot(&mut self, slot: usize, value: Value) -> Option<Option<Value>> {
-        let held = self.slots.as_mut_slice().get_mut(slot)?;
+        let held = self.slots.as_mut_slice(Some(slot)).get_mut(slot)?;
         Some(held.replace(value))
     }
 
     /// Empties slot `slot` and gives what it held.
     #[inline]
     pub fn clear_slot(&mut self, slot: usize) -> Option<Value> {
-        self.slots.as_mut_slice().get_mut(slot)?.take()
+        self.slots.as_mut_slice(Some(slot)).get_mut(slot)?.take()
     }
 
-    /// The slots, in layout order.
-    pub fn slots(&self) -> &[Option<Value>] {
-        self.slots.as_slice()
+    /// Defer a single initialized heap slot. The original slot stays present
+    /// for property counts and declaration order until the trace is read.
+    pub fn defer_slot(&mut self, slot: usize, property: Box<dyn DeferredProperty>) -> bool {
+        let PropertySlots::Heap(slots) = &mut self.slots else {
+            return false;
+        };
+        if matches!(
+            slots,
+            HeapSlots::Deferred {
+                deferred: Some(_),
+                ..
+            }
+        ) || slots.as_slice().get(slot).is_none_or(Option::is_none)
+        {
+            return false;
+        }
+        let storage = match std::mem::replace(slots, HeapSlots::Owned(Box::default())) {
+            HeapSlots::Owned(slots) | HeapSlots::Deferred { slots, .. } => slots,
+            HeapSlots::Shared { slots, .. } => Box::from(slots.as_ref()),
+        };
+        *slots = HeapSlots::Deferred {
+            slots: storage,
+            deferred: Some(DeferredSlot {
+                index: slot,
+                property,
+            }),
+        };
+        true
     }
 
     /// The slot of `key`, using `hint` (a slot a site or a
@@ -475,7 +620,7 @@ impl Properties {
     }
 
     pub fn len(&self) -> usize {
-        self.slots.as_slice().iter().flatten().count()
+        self.slots.stored().iter().flatten().count()
             + self.others.as_deref().map_or(0, PhpArray::len)
     }
 
@@ -488,14 +633,14 @@ impl Properties {
     pub fn iter(&self) -> impl Iterator<Item = (ArrayKey, &Value)> {
         let keys = self.layout.as_ref().map_or(&[][..], |layout| layout.keys());
         keys.iter()
-            .zip(self.slots.as_slice().iter())
+            .zip(self.slots.entries())
             .filter_map(|(key, value)| Some((key.clone(), value.as_ref()?)))
             .chain(self.others.as_deref().into_iter().flat_map(PhpArray::iter))
     }
 
     /// The values in PHP's order.
     pub fn values(&self) -> impl Iterator<Item = &Value> {
-        self.slots.as_slice().iter().flatten().chain(
+        self.slots.entries().flatten().chain(
             self.others
                 .as_deref()
                 .into_iter()
@@ -521,7 +666,7 @@ impl Properties {
             for (key, value) in layout
                 .keys()
                 .iter()
-                .zip(self.slots.as_mut_slice().iter_mut())
+                .zip(self.slots.as_mut_slice(None).iter_mut())
             {
                 if let Some(value) = value {
                     visit(key, value);
@@ -559,11 +704,10 @@ impl Properties {
         }
         // A declared key and an undeclared one never coincide, so the keys
         // are distinct and the array is built in one go, at its size.
-        let capacity =
-            self.slots.as_slice().len() + self.others.as_deref().map_or(0, PhpArray::len);
+        let capacity = self.slots.stored().len() + self.others.as_deref().map_or(0, PhpArray::len);
         let array = PhpArray::build_distinct(capacity, |entries| {
             if let Some(layout) = &self.layout {
-                for (key, slot) in layout.keys().iter().zip(self.slots.as_slice().iter()) {
+                for (key, slot) in layout.keys().iter().zip(self.slots.entries()) {
                     if let Some(value) = slot {
                         entries.push(key.clone(), copy_element(value));
                     }
@@ -623,7 +767,7 @@ impl Properties {
         self.others.as_mut().map(Rc::make_mut)
     }
 
-    /// One-pass fork copy of an object's properties: shares leaf `Heap`
+    /// One-pass fork copy of an object's properties: shares leaf heap
     /// slabs and leaf dynamic `others` arrays in O(1) via `Rc::clone`, and
     /// maps non-leaf slots directly without cloning-then-overwriting.
     pub(crate) fn fork_with(&self, fork: &mut crate::Fork<'_>) -> Self {
@@ -642,14 +786,16 @@ impl Properties {
                     values: out,
                 }
             }
-            PropertySlots::Heap { slots, leaf: true } => PropertySlots::Heap {
-                slots: slots.clone(),
-                leaf: true,
-            },
-            PropertySlots::Heap { slots, leaf: false } => {
+            PropertySlots::Heap(HeapSlots::Shared { slots, leaf: true }) => {
+                PropertySlots::Heap(HeapSlots::Shared {
+                    slots: slots.clone(),
+                    leaf: true,
+                })
+            }
+            PropertySlots::Heap(_) => {
                 let mut is_leaf = true;
-                let mut out = Vec::with_capacity(slots.len());
-                for slot in slots.iter() {
+                let mut out = Vec::with_capacity(self.slots.stored().len());
+                for slot in self.slots.entries() {
                     let mapped = match slot {
                         None => None,
                         Some(Value::Array(array)) => {
@@ -669,10 +815,10 @@ impl Properties {
                     };
                     out.push(mapped);
                 }
-                PropertySlots::Heap {
+                PropertySlots::Heap(HeapSlots::Shared {
                     slots: Rc::from(out),
                     leaf: is_leaf,
-                }
+                })
             }
         };
         let others = self.others.as_ref().map(|others| fork.array(others));
@@ -703,14 +849,14 @@ impl Properties {
             return;
         }
         self.slots
-            .as_mut_slice()
+            .as_mut_slice(None)
             .iter_mut()
             .for_each(|slot| *slot = None);
         self.others = None;
         for (key, value) in array.iter() {
             match layout
                 .slot(&key)
-                .and_then(|slot| self.slots.as_mut_slice().get_mut(slot))
+                .and_then(|slot| self.slots.as_mut_slice(None).get_mut(slot))
             {
                 Some(slot) => *slot = Some(value.clone()),
                 None => {
@@ -736,7 +882,20 @@ impl Properties {
                     values.into_iter().take(usize::from(len)).rev().flatten(),
                 );
             }
-            PropertySlots::Heap { mut slots, .. } => {
+            PropertySlots::Heap(HeapSlots::Owned(slots)) => {
+                push_owners(work, slots.into_vec().into_iter().rev().flatten());
+            }
+            PropertySlots::Heap(HeapSlots::Deferred {
+                mut slots,
+                deferred,
+            }) => {
+                if let Some(deferred) = deferred {
+                    take_deferred_slots(&mut slots, deferred, work);
+                } else {
+                    push_owners(work, slots.into_vec().into_iter().rev().flatten());
+                }
+            }
+            PropertySlots::Heap(HeapSlots::Shared { mut slots, .. }) => {
                 if let Some(slice) = Rc::get_mut(&mut slots) {
                     push_owners(work, slice.iter_mut().rev().filter_map(Option::take));
                 }
@@ -801,6 +960,14 @@ fn drop_heap_recursive(slice: &mut [Option<Value>]) {
     PhpArray::release_entries(slice.iter_mut().filter_map(Option::take));
 }
 
+#[cold]
+#[inline(never)]
+fn drop_deferred_slots(slots: &mut [Option<Value>], deferred: DeferredSlot) {
+    let mut work = Vec::new();
+    take_deferred_slots(slots, deferred, &mut work);
+    PhpArray::drop_values(work);
+}
+
 impl Drop for Properties {
     /// Releases the slots as an array releases its values: a nested array,
     /// object or reference goes through a work list instead of recursion,
@@ -819,7 +986,19 @@ impl Drop for Properties {
                     drop_inline_recursive(values, len);
                 }
             }
-            PropertySlots::Heap { slots, .. } => {
+            PropertySlots::Heap(HeapSlots::Owned(slots)) => {
+                if slots.iter().any(may_recurse_on_drop) {
+                    drop_heap_recursive(slots);
+                }
+            }
+            PropertySlots::Heap(HeapSlots::Deferred { slots, deferred }) => {
+                if let Some(deferred) = deferred.take() {
+                    drop_deferred_slots(slots, deferred);
+                } else if slots.iter().any(may_recurse_on_drop) {
+                    drop_heap_recursive(slots);
+                }
+            }
+            PropertySlots::Heap(HeapSlots::Shared { slots, .. }) => {
                 if let Some(slice) = Rc::get_mut(slots)
                     && slice.iter().any(may_recurse_on_drop)
                 {
@@ -942,12 +1121,12 @@ mod tests {
         let req2 = snapshot.fork_with(&mut req2_fork);
 
         assert!(std::ptr::eq(
-            snapshot.slots().as_ptr(),
-            req1.slots().as_ptr()
+            snapshot.slots.stored().as_ptr(),
+            req1.slots.stored().as_ptr()
         ));
         assert!(std::ptr::eq(
-            snapshot.slots().as_ptr(),
-            req2.slots().as_ptr()
+            snapshot.slots.stored().as_ptr(),
+            req2.slots.stored().as_ptr()
         ));
         assert!(std::ptr::eq(
             snapshot.others().unwrap(),

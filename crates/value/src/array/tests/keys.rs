@@ -3,7 +3,9 @@
 use super::{k, ks};
 use crate::array::{ArrayKey, PhpArray};
 use crate::error::CollectDiagnostics;
+use crate::intern::InternedStr;
 use crate::object::{ClassHandle, Object};
+use crate::string::PhpString;
 use crate::value::Value;
 use std::rc::Rc;
 
@@ -73,4 +75,46 @@ fn null_key_deprecation() {
         d.messages(),
         vec!["Using null as an array offset is deprecated, use an empty string instead"]
     );
+}
+
+#[test]
+fn dynamic_keys_match_borrowed_and_interned_keys_after_mutation() {
+    let bytes = b"name\0\xff";
+    let interned = InternedStr::try_intern(bytes).unwrap();
+    for indexed in [false, true] {
+        let mut array = PhpArray::new();
+        let mut key = PhpString::from(bytes.as_slice());
+        array.insert(ArrayKey::from_string(key.clone()), Value::Int(1));
+        array.insert(ks("5"), Value::Int(5));
+        array.insert(ks("05"), Value::Int(50));
+        if indexed {
+            for i in 10..42 {
+                array.insert(k(i), Value::Int(i));
+            }
+        }
+
+        assert!(array.contains_str(&key));
+        assert!(matches!(array.get_str_bytes(bytes), Some(Value::Int(1))));
+        assert!(matches!(array.get_interned(interned), Some(Value::Int(1))));
+        assert!(matches!(
+            array.get_str(&PhpString::from("5")),
+            Some(Value::Int(5))
+        ));
+        assert!(matches!(
+            array.get_str(&PhpString::from("05")),
+            Some(Value::Int(50))
+        ));
+
+        key.make_mut_bytes()[0] = b'N';
+        assert!(!array.contains_str(&key));
+        array.insert(ArrayKey::interned_str(key.as_bytes()), Value::Int(2));
+        *array.get_mut_str(&key).unwrap() = Value::Int(3);
+        assert!(matches!(
+            array.get(&ArrayKey::from_string(key.clone())),
+            Some(Value::Int(3))
+        ));
+        assert!(matches!(array.remove_str(&key), Some(Value::Int(3))));
+        assert!(!array.contains_str(&key));
+        assert!(matches!(array.get_interned(interned), Some(Value::Int(1))));
+    }
 }

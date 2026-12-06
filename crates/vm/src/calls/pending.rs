@@ -17,7 +17,7 @@ use phera_extension_api::{NativeError, NativeResult};
 use phera_value::Value;
 
 use crate::calls::call_state::{CallTarget, Callee, ParameterSpec};
-use crate::calls::prepared_call::{CallDetails, CallKind, PreparedCall, PreparedCallee};
+use crate::calls::prepared_call::{CallKind, PreparedCall, PreparedCallee};
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::unit_caches::NamedTarget;
 use crate::{AccessPath, Vm};
@@ -37,16 +37,18 @@ impl LinkedFunction {
     /// function, a synchronous native function linked from a name (see
     /// `calls::native_calls`), or anything else, which it reads from the
     /// full record.
-    pub(crate) fn target(&self) -> NamedTarget {
-        use phera_extension_api::{NativeFn, NativeId};
+    pub(crate) fn target(&self, registry: &phera_extension_api::Registry) -> NamedTarget {
+        use phera_extension_api::NativeFn;
         match self {
             LinkedFunction::Php(function) => NamedTarget::Php(*function),
             LinkedFunction::Other(Callee {
                 argument_binding: crate::calls::callback_binding::ArgumentBinding::Caller,
-                target: CallTarget::Native(entry),
+                target: CallTarget::Native(id),
                 ..
-            }) if matches!(entry.handler, NativeFn::Sync(_)) && entry.id != NativeId::NONE => {
-                NamedTarget::Native(entry.id, entry.params.len().max(1) as u32)
+            }) if let Some(entry) = registry.function_at(*id)
+                && matches!(entry.handler, NativeFn::Sync(_) | NativeFn::Lean(_)) =>
+            {
+                NamedTarget::Native(*id, entry.params.len().max(1) as u32)
             }
             LinkedFunction::Other(_) => NamedTarget::Other,
             LinkedFunction::NamespaceFallback => NamedTarget::Unknown,
@@ -74,7 +76,7 @@ impl Vm {
                 if let Some(frame) = self.current() {
                     frame
                         .cache()
-                        .remember_named_call(symbol.index(), linked.target());
+                        .remember_named_call(symbol.index(), linked.target(&self.registry));
                 }
                 linked
             }
@@ -156,7 +158,7 @@ impl Vm {
             })
             .flatten()
         {
-            let bound = callee.target();
+            let bound = callee.target(&self.registry);
             let known = cache.named_calls().and_then(|calls| {
                 let link = calls.links.get(symbol.index())?.get();
                 let at = at?;
@@ -171,7 +173,7 @@ impl Vm {
                 && let Some(at) = at
                 && let Ok(now) = self.resolve_function_symbol(&self.function_symbol(symbol)?)
             {
-                cache.remember_site_call(symbol.index(), at, bound, now.target());
+                cache.remember_site_call(symbol.index(), at, bound, now.target(&self.registry));
             }
             return Ok(callee);
         }
@@ -179,7 +181,7 @@ impl Vm {
         self.code
             .write_site(function, ip, CachedSite::Function(Box::new(linked.clone())));
         if let Some(at) = at {
-            let target = linked.target();
+            let target = linked.target(&self.registry);
             cache.remember_site_call(symbol.index(), at, target, target);
         }
         Ok(linked)
@@ -338,9 +340,9 @@ impl Vm {
             .cache()
             .names
             .get(name.index())
-            .cloned()
+            .map(|name| name.text.clone())
             .ok_or_else(|| internal_error!("argument name"))?;
-        self.call_stack.top_details_mut()?.named = Some(name);
+        self.call_stack.top_named_mut()?.next = Some(name);
         Ok(())
     }
 
@@ -411,18 +413,18 @@ pub(crate) fn prepare_general(
     let base = registers.len();
     registers.grow_to(base + size);
     let mut call = PreparedCall::new(PreparedCallee::General, base);
-    if matches!(
-        callee.target,
-        crate::calls::call_state::CallTarget::Magic(_)
-    ) {
-        call.flags
-            .insert(crate::calls::prepared_call::CallFlags::MAGIC);
+    match callee.target {
+        crate::calls::call_state::CallTarget::Magic(_) => {
+            call.flags
+                .insert(crate::calls::prepared_call::CallFlags::MAGIC);
+        }
+        crate::calls::call_state::CallTarget::Intrinsic(crate::intrinsics::Intrinsic::Class(_)) => {
+            call.flags
+                .insert(crate::calls::prepared_call::CallFlags::CLASS_QUERY);
+        }
+        _ => {}
     }
-    let details = CallDetails {
-        callee: Some(callee),
-        ..CallDetails::default()
-    };
-    stack.push_call(call, Some(details));
+    stack.push_call(call, Some(callee));
 }
 
 /// The window size of a call to a general callee (native code): one

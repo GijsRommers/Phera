@@ -55,8 +55,7 @@ impl Vm {
         let base = self.registers.len();
         let mut count = unit.main.registers as usize;
         self.registers.grow_to(base + count);
-        self.call_stack
-            .push(Frame::of_kind(function, kind, base, destination));
+        self.push_php_frame(Frame::of_kind(function, kind, base, destination));
         if let Some(context) = context {
             self.call_stack.current_extras_mut().called = Some(context.called.index);
         }

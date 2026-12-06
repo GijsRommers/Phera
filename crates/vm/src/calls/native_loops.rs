@@ -96,16 +96,13 @@ impl NativeLoop {
         origin: ArgumentOrigin,
         extension: ExtensionLoop,
     ) -> Self {
-        thread_local! {
-            static NO_INPUT: Rc<PhpArray> = Rc::new(PhpArray::new());
-        }
         Self {
             depth,
             destination,
             kind: Kind::Stepped,
             callee,
             origin,
-            input: NO_INPUT.with(Rc::clone),
+            input: PhpArray::empty_rc(),
             position: None,
             second: None,
             key: ArrayKey::Int(0),
@@ -169,8 +166,8 @@ impl Vm {
         let plain = call.is_plain()
             && self
                 .call_stack
-                .top_details()
-                .is_none_or(|details| details.named.is_none() && details.extra_named.is_empty())
+                .top_named()
+                .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty)
             && self.error_handlers.pending.is_empty();
         if !plain {
             return Ok(None);
@@ -249,6 +246,14 @@ impl Vm {
         let Ok(callee) = self.resolve_callable(&callback) else {
             return Ok(None);
         };
+        if kind == Kind::Map
+            && let Some(result) = self.map_binary_leaf(&callee, &input)
+        {
+            self.call_stack.pop_call()?;
+            self.registers.truncate(call.start());
+            self.set(destination, Value::Array(Rc::new(result)));
+            return Ok(Some(None));
+        }
         if matches!(kind, Kind::Map | Kind::Map2)
             && let Some(exit) =
                 self.try_sync_native_array_map(&callee, &input, second.as_ref(), destination, call)?
@@ -275,7 +280,7 @@ impl Vm {
         if empty {
             let result = match kind {
                 Kind::Reduce => carry,
-                Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::Array(Rc::new(PhpArray::new())),
+                Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::empty_array(),
                 Kind::Stepped => Value::Bool(true),
             };
             self.call_stack.recycle_native_arguments(arguments);
@@ -326,6 +331,61 @@ impl Vm {
         Ok(Some(None))
     }
 
+    /// A single-array map of a scalar expression can build its result without
+    /// callback frames. Until every result fits, the prepared call stays intact
+    /// so the ordinary loop can report the first warning or error with its trace.
+    fn map_binary_leaf(&self, callee: &Callee, input: &PhpArray) -> Option<PhpArray> {
+        use super::fast_leaf::BinaryLeaf;
+        use crate::calls::call_state::CallTarget;
+        use crate::classes::{Invocation, MethodBody};
+        use crate::closures::{ClosureOrigin, ClosureState};
+
+        if self.object_ids.has_due()
+            || self.debugger.is_some()
+            || self.count_instructions
+            || self.call_stack.depth() >= self.frame_limit
+            || input.len() > super::execution_loop::YIELD_AFTER_STEPS
+        {
+            return None;
+        }
+        let native;
+        let (function, captures) = match &callee.target {
+            CallTarget::User(function) => (*function, &[][..]),
+            CallTarget::Method { method, context } if context.invocation == Invocation::Method => {
+                let MethodBody::User(function) = method.body else {
+                    return None;
+                };
+                (function, &[][..])
+            }
+            CallTarget::Closure(closure) => {
+                native = closure.native.try_borrow().ok()?;
+                let closure = native.as_ref()?.downcast_ref::<ClosureState>()?;
+                if closure.origin != ClosureOrigin::Lexical {
+                    return None;
+                }
+                (closure.callee.user_function()?, closure.captures.as_slice())
+            }
+            _ => return None,
+        };
+        let facts = self.code.facts(function);
+        if facts.parameters != 1 || !facts.takes_value(0) {
+            return None;
+        }
+        let leaf = BinaryLeaf::of(facts)?;
+        let mut result = PhpArray::with_capacity(input.len());
+        for (key, argument) in input.iter() {
+            if facts.is_typed(0)
+                && !self.code.parameter_masks(function)[0]
+                    .intersects(crate::types::own_type(argument))
+            {
+                return None;
+            }
+            let value = leaf.evaluate(|index| (index == 0).then_some(argument), captures)?;
+            result.insert(key, value);
+        }
+        Some(result)
+    }
+
     /// Runs `array_map` over 1 or 2 arrays synchronously when the callback is a
     /// plain synchronous native function (e.g. `strtolower`, `trim`, `intval`)
     /// and every element matches its parameter types without coercion or error
@@ -338,11 +398,11 @@ impl Vm {
         destination: Reg,
         call: crate::calls::prepared_call::PreparedCall,
     ) -> Result<Option<Option<BatchExit>>, NativeError> {
-        use phera_extension_api::NativeFn;
-        let crate::calls::call_state::CallTarget::Native(entry) = callee.target else {
+        let crate::calls::call_state::CallTarget::Native(id) = callee.target else {
             return Ok(None);
         };
-        let NativeFn::Sync(handler) = entry.handler else {
+        let entry = self.native_entry(id)?;
+        let Some(handler) = entry.handler.sync_body() else {
             return Ok(None);
         };
         if (self.error_handlers.error.is_some() && !is_infallible_sync_callback(entry.name))
@@ -415,7 +475,7 @@ impl Vm {
                     let arg = [value.clone()];
                     let previous_class = self.native_called_class.take();
                     let previous_view = self.native_view_depth.replace(self.call_stack.depth());
-                    let mapped = handler(self, &arg);
+                    let mapped = handler.call(self, &arg);
                     self.native_view_depth = previous_view;
                     self.native_called_class = previous_class;
                     match mapped {
@@ -445,7 +505,7 @@ impl Vm {
                     let args = [a, b];
                     let previous_class = self.native_called_class.take();
                     let previous_view = self.native_view_depth.replace(self.call_stack.depth());
-                    let mapped = handler(self, &args);
+                    let mapped = handler.call(self, &args);
                     self.native_view_depth = previous_view;
                     self.native_called_class = previous_class;
                     match mapped {
