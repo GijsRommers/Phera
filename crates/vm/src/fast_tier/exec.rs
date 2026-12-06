@@ -20,6 +20,7 @@ use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::Registers;
 use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
+use crate::fast_tier::framework;
 use crate::fast_tier::int_rec::run_int_rec_entry;
 use crate::fast_tier::oop::{self, FrameOop, OopCallResult};
 use crate::fast_tier::scalar_loop::{ScalarExit, try_run_scalar_loop};
@@ -275,7 +276,12 @@ fn write_heap(
 }
 
 #[inline(always)]
-fn read_owned_value(tag: u8, bit: u64, heap: &[Option<Value>], consts: &[Value]) -> Option<Value> {
+pub(super) fn read_owned_value(
+    tag: u8,
+    bit: u64,
+    heap: &[Option<Value>],
+    consts: &[Value],
+) -> Option<Value> {
     match tag {
         TAG_INT => Some(Value::Int(bit as i64)),
         TAG_FLOAT => Some(Value::Float(f64::from_bits(bit))),
@@ -596,7 +602,30 @@ fn arr_get_int_helper(
     consts: &[Value],
 ) -> bool {
     if t[idx_r] != TAG_INT {
-        return false;
+        let Some(key) = framework::array_key(t[idx_r], v[idx_r], heap, consts) else {
+            return false;
+        };
+        // A missing/non-array base must go through PHP's offset rules.
+        let Some(base) = framework::boxed(t[arr_r], v[arr_r], heap, consts) else {
+            return false;
+        };
+        let Some(element) = framework::array_element(Some(base), &key, quiet) else {
+            return false;
+        };
+        let value = match element {
+            Some(element) if element.is_reference() => return false,
+            Some(element) => crate::fast::duplicate(element),
+            None => Value::Null,
+        };
+        return oop::Window {
+            t,
+            v,
+            heap,
+            free_heap,
+            local_count,
+            has_heap,
+        }
+        .write_value(dst, value);
     }
     let key = v[idx_r] as i64;
     let bt = t[arr_r];
@@ -738,7 +767,60 @@ fn arr_set_int_helper(
     consts: &[Value],
 ) -> bool {
     if t[idx_r] != TAG_INT {
-        return false;
+        let Some(key) = framework::array_key(t[idx_r], v[idx_r], heap, consts) else {
+            return false;
+        };
+        let Some(value) = read_owned_value(t[src_r], v[src_r], heap, consts) else {
+            return false;
+        };
+        if matches!(t[arr_r], TAG_UNINIT | TAG_NULL) {
+            let mut array = PhpArray::new();
+            if array.insert_if_not_ref(key, value).is_err() {
+                return false;
+            }
+            return write_heap(
+                t,
+                v,
+                arr_r,
+                Value::Array(Rc::new(array)),
+                0,
+                has_heap,
+                heap,
+                free_heap,
+            );
+        }
+        let Some(Value::Array(array)) = framework::boxed(t[arr_r], v[arr_r], heap, consts) else {
+            return false;
+        };
+        // Check before separating, so a failed operation leaves the original
+        // array (including reference cells) untouched for the interpreter.
+        if array.get(&key).is_some_and(Value::is_reference) {
+            return false;
+        }
+        let mut array = if t[arr_r] == TAG_HEAP {
+            let Some(Some(Value::Array(array))) = heap.get_mut(v[arr_r] as usize) else {
+                return false;
+            };
+            return Rc::make_mut(array).insert_if_not_ref(key, value).is_ok();
+        } else {
+            Rc::clone(array)
+        };
+        if Rc::make_mut(&mut array)
+            .insert_if_not_ref(key, value)
+            .is_err()
+        {
+            return false;
+        }
+        return write_heap(
+            t,
+            v,
+            arr_r,
+            Value::Array(array),
+            0,
+            has_heap,
+            heap,
+            free_heap,
+        );
     }
     let key = v[idx_r] as i64;
     let Some(val) = read_owned_value(t[src_r], v[src_r], heap, consts) else {
@@ -762,6 +844,31 @@ fn arr_set_int_helper(
         v[arr_r] = u64::from(slot);
         *has_heap = true;
         return true;
+    }
+    if t[arr_r] == TAG_CONST {
+        let Some(Value::Array(array)) = consts.get(v[arr_r] as usize) else {
+            return false;
+        };
+        if array.get_int(key).is_some_and(Value::is_reference) {
+            return false;
+        }
+        let mut array = Rc::clone(array);
+        if Rc::make_mut(&mut array)
+            .insert_int_if_not_ref(key, val)
+            .is_err()
+        {
+            return false;
+        }
+        return write_heap(
+            t,
+            v,
+            arr_r,
+            Value::Array(array),
+            0,
+            has_heap,
+            heap,
+            free_heap,
+        );
     }
     if t[arr_r] != TAG_HEAP {
         return false;
@@ -1513,8 +1620,18 @@ fn call_fast_setup<'a>(
 
     if !callee.is_plain
         || !callee.takes_values_only
-        || count != callee.param_count as usize
+        || count < callee.required_params as usize
+        || count > callee.param_count as usize
         || entry_depth + fast_stack.frames.len() >= frame_limit
+    {
+        return CallSetup::Bail;
+    }
+
+    if dst < cur_fn.local_count
+        && fast_stack.tags[base + dst as usize] == TAG_HEAP
+        && fast_stack.heap[fast_stack.bits[base + dst as usize] as usize]
+            .as_ref()
+            .is_some_and(Value::is_reference)
     {
         return CallSetup::Bail;
     }
@@ -1540,8 +1657,9 @@ fn call_fast_setup<'a>(
         }
         if (typed & 1) != 0 {
             let mask = callee.param_masks[i];
-            if !tag_type_mask(at, ab, &fast_stack.heap, consts)
-                .is_some_and(|own| mask.intersects(own))
+            if !(at == TAG_INT && mask.intersects(TypeMask::FLOAT)
+                || tag_type_mask(at, ab, &fast_stack.heap, consts)
+                    .is_some_and(|own| mask.intersects(own)))
             {
                 return CallSetup::Bail;
             }
@@ -1588,7 +1706,16 @@ fn call_fast_setup<'a>(
         let at = fast_stack.tags[base + args_base + i];
         let ab = fast_stack.bits[base + args_base + i];
         arg_tags[i] = at;
-        if by_copy {
+        if at == TAG_INT
+            && (callee.typed_params >> i) & 1 != 0
+            && !callee.param_masks[i].intersects(TypeMask::INT)
+        {
+            arg_tags[i] = TAG_FLOAT;
+            arg_bits[i] = (ab as i64 as f64).to_bits();
+            if !by_copy {
+                fast_stack.tags[base + args_base + i] = TAG_UNINIT;
+            }
+        } else if by_copy {
             if at == TAG_HEAP {
                 let Some(cloned) = fast_stack
                     .heap
@@ -1784,6 +1911,16 @@ pub(crate) fn run_fast(
     }
 
     fast_stack.reset();
+    if entry_frame.has_extras()
+        && let Some(extras) = stack.current_extras_present()
+    {
+        fast_stack.scratch.iterators.extend(
+            extras
+                .iterators
+                .take_array_snapshots()
+                .map(|(id, state)| framework::FastIterator { base: 0, id, state }),
+        );
+    }
     let mut cur_has_heap =
         fast_stack.load_entry_from_vm(registers, entry_vm_base, entry_fast.reg_count as usize);
 
@@ -3167,7 +3304,16 @@ pub(crate) fn run_fast(
                     ip += 1;
                 }
                 Op::NotBool => {
-                    let Some(truthy) = scalar_truthy(t[op.b as usize], v[op.b as usize]) else {
+                    let Some(truthy) =
+                        scalar_truthy(t[op.b as usize], v[op.b as usize]).or_else(|| {
+                            framework::truthy(
+                                t[op.b as usize],
+                                v[op.b as usize],
+                                heap,
+                                cur_oop.consts,
+                            )
+                        })
+                    else {
                         break 'frame_loop;
                     };
                     if !write_scalar(
@@ -3260,7 +3406,16 @@ pub(crate) fn run_fast(
                     ip += 1;
                 }
                 Op::CastBool => {
-                    let Some(truthy) = scalar_truthy(t[op.b as usize], v[op.b as usize]) else {
+                    let Some(truthy) =
+                        scalar_truthy(t[op.b as usize], v[op.b as usize]).or_else(|| {
+                            framework::truthy(
+                                t[op.b as usize],
+                                v[op.b as usize],
+                                heap,
+                                cur_oop.consts,
+                            )
+                        })
+                    else {
                         break 'frame_loop;
                     };
                     if !write_scalar(
@@ -3410,7 +3565,16 @@ pub(crate) fn run_fast(
                         v[op.b as usize],
                         t[op.c as usize],
                         v[op.c as usize],
-                    ) else {
+                    )
+                    .or_else(|| {
+                        framework::compare(
+                            op.imm as u8,
+                            (t[op.b as usize], v[op.b as usize]),
+                            (t[op.c as usize], v[op.c as usize]),
+                            heap,
+                            cur_oop.consts,
+                        )
+                    }) else {
                         break 'frame_loop;
                     };
                     if !write_scalar(
@@ -3441,7 +3605,16 @@ pub(crate) fn run_fast(
                     ip = target;
                 }
                 Op::JumpIf | Op::JumpIfNot => {
-                    let Some(truthy) = scalar_truthy(t[op.a as usize], v[op.a as usize]) else {
+                    let Some(truthy) =
+                        scalar_truthy(t[op.a as usize], v[op.a as usize]).or_else(|| {
+                            framework::truthy(
+                                t[op.a as usize],
+                                v[op.a as usize],
+                                heap,
+                                cur_oop.consts,
+                            )
+                        })
+                    else {
                         break 'frame_loop;
                     };
                     let take = if op.op == Op::JumpIf { truthy } else { !truthy };
@@ -3501,7 +3674,16 @@ pub(crate) fn run_fast(
                         v[op.b as usize],
                         t[op.c as usize],
                         v[op.c as usize],
-                    ) else {
+                    )
+                    .or_else(|| {
+                        framework::compare(
+                            cmp,
+                            (t[op.b as usize], v[op.b as usize]),
+                            (t[op.c as usize], v[op.c as usize]),
+                            heap,
+                            cur_oop.consts,
+                        )
+                    }) else {
                         break 'frame_loop;
                     };
                     if res == when {
@@ -4385,6 +4567,16 @@ pub(crate) fn run_fast(
                             let old_idx = fast_stack.bits[caller_base + caller_dst] as u32;
                             fast_stack.free_heap_slot_recycling(old_idx, classes);
                         }
+                        let (final_t, final_b) = if final_t == TAG_CONST {
+                            framework::rebase_constant(
+                                fast_stack,
+                                cur_oop.consts,
+                                &code.cache(caller_fast.function).constants,
+                                final_b,
+                            )
+                        } else {
+                            (final_t, final_b)
+                        };
                         fast_stack.tags[caller_base + caller_dst] = final_t;
                         fast_stack.bits[caller_base + caller_dst] = final_b;
                         if final_t == TAG_HEAP {
@@ -5196,7 +5388,13 @@ pub(crate) fn run_fast(
                                 {
                                     let arg_r = arg0.register().index();
                                     let (at, ab) = (t[arg_r], v[arg_r]);
-                                    if at == TAG_UNINIT {
+                                    if at == TAG_UNINIT
+                                        || (at == TAG_CONST
+                                            && !std::ptr::eq(
+                                                cur_oop.consts,
+                                                code.cache(callee_idx).constants.as_ref(),
+                                            ))
+                                    {
                                         None
                                     } else if untyped {
                                         if at != TAG_HEAP {
@@ -5344,7 +5542,10 @@ pub(crate) fn run_fast(
                 }
                 Op::CallStatic0 => {
                     let init_bc_ip = op.imm as usize;
-                    if let Some(slots) = cur_oop.cache.static0_sites.get() {
+                    if op.b == 0
+                        && op.c == 0
+                        && let Some(slots) = cur_oop.cache.static0_sites.get()
+                    {
                         let key = ((cur_fn_idx.0 as u64) << 32) | (init_bc_ip as u64);
                         let slot = slots[(cur_fn_idx.0 as usize ^ init_bc_ip) & 15].get();
                         if slot.key == key
@@ -5390,7 +5591,7 @@ pub(crate) fn run_fast(
                         base,
                         ip,
                         op.a as usize,
-                        init_bc_ip,
+                        op,
                         max_fast_frames,
                     ) {
                         OopCallResult::InlineDone => {
@@ -5695,6 +5896,30 @@ pub(crate) fn run_fast(
                 // =============================================================
                 // STRUCTURAL DEOPT (e.g. `echo` in `mandel2` — NOT a type deopt!)
                 // =============================================================
+                Op::Concat
+                | Op::CastString
+                | Op::CountArray
+                | Op::FetchPath
+                | Op::AssignPropPath
+                | Op::ClassName
+                | Op::IterStart
+                | Op::IterNext
+                | Op::IterEnd
+                | Op::ReceiveDefault
+                | Op::CheckParam => {
+                    let Some(next) = framework::execute(
+                        prop_scope!(),
+                        &mut window!(),
+                        &mut scratch.iterators,
+                        base,
+                        cur_this_slot,
+                        op,
+                        ip,
+                    ) else {
+                        break 'frame_loop;
+                    };
+                    ip = next;
+                }
                 Op::Deopt => {
                     structural_deopt = true;
                     callee_unsupported = !fast_stack.frames.is_empty();
@@ -5842,7 +6067,7 @@ fn materialize_deopt(
         entry_reg_count,
     );
 
-    let final_frame = if saved.is_empty() {
+    let mut final_frame = if saved.is_empty() {
         let mut frame = entry_frame;
         frame.set_ip(cur_bc_ip);
         if let Some(current) = stack.current_mut() {
@@ -5912,6 +6137,25 @@ fn materialize_deopt(
         stack.push(inner_frame);
         inner_frame
     };
+
+    if !fast_stack.scratch.iterators.is_empty() {
+        let entry_depth = stack.depth() - 1 - saved.len();
+        for iterator in fast_stack.scratch.iterators.drain(..) {
+            let activation = if iterator.base == cur_base {
+                saved.len()
+            } else {
+                saved
+                    .iter()
+                    .position(|frame| frame.base as usize == iterator.base)
+                    .expect("iterator belongs to a suspended frame")
+            };
+            stack
+                .extras_mut(entry_depth + activation)
+                .iterators
+                .insert(iterator.id, iterator.state);
+        }
+        final_frame = *stack.current().expect("materialized FastVm frame");
+    }
 
     if !fast_stack.scratch.pending_news.is_empty() {
         let cur_consts = &code.cache(cur_fn_idx).constants;

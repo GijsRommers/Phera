@@ -2620,11 +2620,13 @@ pub(crate) fn fast_op_branch_target(op: FastOp) -> Option<usize> {
         | Op::JumpIfNot
         | Op::JumpIfNull
         | Op::JumpIfNotNull
+        | Op::ReceiveDefault
         | Op::BranchCmp
         | Op::IncLoopLtReg
         | Op::IncLoopLeReg
         | Op::DecLoopGeReg
         | Op::DecLoopGtReg => Some(op.imm as usize),
+        Op::IterNext => Some((op.imm & 0xffff) as usize),
         Op::IncLoopLtImm | Op::IncLoopLeImm | Op::DecLoopGeImm | Op::DecLoopGtImm => {
             Some((op.b as usize) | ((op.c as usize) << 8))
         }

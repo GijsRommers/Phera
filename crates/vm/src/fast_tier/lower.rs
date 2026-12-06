@@ -14,7 +14,9 @@ use phera_bytecode::{
     Instruction as I, PathBase, Reg, Step, Target, UnaryOp,
 };
 
+use super::framework::{supports_path, supports_prop_write};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
+
 use crate::fast_tier::{
     CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE, CMP_NOT_IDENT, FastFunction, FastOp,
     Op,
@@ -58,9 +60,14 @@ pub(crate) fn classify_fast_candidate(
     let mut has_clean_loop = false;
     let mut clean_loop_ip = vec![false; n];
     for (ip, &inst) in insts.iter().enumerate() {
-        if let Some(target) = jump_target(inst) {
+        if let Some(target) = jump_target(inst)
+            && !matches!(inst, I::IterStart { .. } | I::IterStartReference { .. })
+        {
             let start = target.index();
-            if start <= ip && range_is_supported(function, insts, start, ip + 1) {
+            if start <= ip
+                && !matches!(insts[start], I::IterNext { .. } | I::IterNextKeyed { .. })
+                && range_is_supported(function, insts, start, ip + 1)
+            {
                 has_clean_loop = true;
                 for slot in &mut clean_loop_ip[start..=ip] {
                     *slot = true;
@@ -219,6 +226,22 @@ fn match_new_span(function: &Function, insts: &[I], start: usize, limit: usize) 
     None
 }
 
+/// Static calls with already evaluated positional arguments. No instruction
+/// here can re-enter PHP before the callee and its signature are validated.
+fn static_call_end(insts: &[I], start: usize, limit: usize) -> Option<usize> {
+    for (offset, inst) in insts[start + 1..limit.min(start + 6)].iter().enumerate() {
+        match *inst {
+            I::Call { .. } => return Some(start + 1 + offset),
+            I::SendLocal { .. }
+            | I::SendConst { .. }
+            | I::SendValue { of_call: false, .. }
+            | I::SendTake { of_call: false, .. } => {}
+            _ => break,
+        }
+    }
+    None
+}
+
 /// If `insts[i..next]` is natively supported in Tier 2 (including multi-instruction
 /// OOP spans such as `CallMethod..site.after`, `InitStaticCall+Call`, and
 /// `New..Send*..Call`), return `Some(next)`.
@@ -234,13 +257,7 @@ fn supported_span(function: &Function, insts: &[I], i: usize, limit: usize) -> O
                 None
             }
         }
-        I::InitStaticCall { .. } => {
-            if i + 1 < limit && matches!(insts[i + 1], I::Call { .. }) {
-                Some(i + 2)
-            } else {
-                None
-            }
-        }
+        I::InitStaticCall { .. } => static_call_end(insts, i, limit).map(|ip| ip + 1),
         I::New { .. } => match_new_span(function, insts, i, limit),
         _ => is_supported_in_loop(function, inst).then_some(i + 1),
     }
@@ -267,6 +284,14 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
         | I::LoadConst { .. }
         | I::AssignConst { .. }
         | I::NewArray { .. }
+        | I::ArraySet { .. }
+        | I::ArrayPush { .. }
+        | I::IterStart { .. }
+        | I::IterNext { .. }
+        | I::IterNextKeyed { .. }
+        | I::IterEnd { .. }
+        | I::ReceiveDefault { .. }
+        | I::CheckType { .. }
         | I::Move { .. }
         | I::Assign { .. }
         | I::AssignTake { .. }
@@ -283,6 +308,7 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
         | I::AssignProp { .. }
         | I::IncDecProp { .. }
         | I::FetchThis { .. }
+        | I::FetchClassName { .. }
         | I::Return { .. }
         | I::ReturnNull => true,
         I::FetchProp { mode, .. } => mode != FetchMode::Destructure,
@@ -293,9 +319,12 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
                 || (op == BinaryOp::Concat && local != src)
         }
         I::Unary { op, .. } => matches!(op, UnaryOp::Negate | UnaryOp::Not | UnaryOp::BitwiseNot),
-        I::Cast { to, .. } => matches!(to, CastKind::Int | CastKind::Float | CastKind::Bool),
+        I::Cast { to, .. } => matches!(
+            to,
+            CastKind::Int | CastKind::Float | CastKind::Bool | CastKind::String
+        ),
         I::BuiltinUnary {
-            op: BuiltinUnary::Strlen,
+            op: BuiltinUnary::Strlen | BuiltinUnary::Count | BuiltinUnary::Sizeof,
             ..
         } => true,
         I::BinaryBranch { op, .. } | I::BinaryBranchIf { op, .. } => cmp_code(op).is_some(),
@@ -303,7 +332,10 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
             branch_imm_op(op).is_some()
         }
         I::FetchIndex { mode, .. } => mode != FetchMode::Destructure,
-        I::Fetch { path, mode, .. } => lower_fetch_2d(function, 0, path, mode).is_some(),
+        I::Fetch { path, mode, .. } => {
+            lower_fetch_2d(function, 0, path, mode).is_some()
+                || supports_path(&function.paths[path.index()], mode)
+        }
         I::AssignPath { path, .. } => function.paths.get(path.index()).is_some_and(|def| {
             (matches!(def.base, PathBase::Register(_))
                 && matches!(
@@ -312,7 +344,9 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
                 ))
                 || (matches!(def.base, PathBase::Register(_) | PathBase::This { .. })
                     && matches!(def.steps.as_slice(), [Step::Property(_), Step::Append]))
+                || supports_prop_write(def)
         }),
+        I::AssignPathFromLocal { path, .. } => supports_prop_write(&function.paths[path.index()]),
         I::UnsetPath { path } => function.paths.get(path.index()).is_some_and(|def| {
             matches!(def.base, PathBase::Register(_))
                 && matches!(def.steps.as_slice(), [Step::Index(_)])
@@ -755,6 +789,7 @@ fn lower_body(
                     CastKind::Int => FastOp::new(Op::CastInt, dst.0 as u8, src.0 as u8, 0, 0),
                     CastKind::Float => FastOp::new(Op::CastFloat, dst.0 as u8, src.0 as u8, 0, 0),
                     CastKind::Bool => FastOp::new(Op::CastBool, dst.0 as u8, src.0 as u8, 0, 0),
+                    CastKind::String => FastOp::new(Op::CastString, dst.0 as u8, src.0 as u8, 0, 0),
                     _ => FastOp::new(Op::Deopt, 0, 0, 0, 0),
                 };
                 ops.push(fast);
@@ -942,9 +977,29 @@ fn lower_body(
             I::Fetch { dst, path, mode } => {
                 if let Some(fast) = lower_fetch_2d(function, dst.0 as u8, path, mode) {
                     ops.push(fast);
+                } else if supports_path(&function.paths[path.index()], mode) {
+                    ops.push(FastOp::new(
+                        Op::FetchPath,
+                        dst.0 as u8,
+                        u8::from(mode != FetchMode::Read),
+                        0,
+                        path.0 as i32,
+                    ));
                 } else {
                     ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
                 }
+                bc_ip.push(i as u32);
+            }
+            I::AssignPathFromLocal { path, src, dst }
+                if supports_prop_write(&function.paths[path.index()]) =>
+            {
+                ops.push(FastOp::new(
+                    Op::AssignPropPath,
+                    src.0 as u8,
+                    dst.0 as u8,
+                    0,
+                    path.0 as i32,
+                ));
                 bc_ip.push(i as u32);
             }
             I::AssignPath { path, src } => {
@@ -978,6 +1033,13 @@ fn lower_body(
                                 path.0 as i32,
                             ))
                         }
+                        _ if supports_prop_write(def) => ops.push(FastOp::new(
+                            Op::AssignPropPath,
+                            src.0 as u8,
+                            u8::MAX,
+                            0,
+                            path.0 as i32,
+                        )),
                         _ => ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0)),
                     }
                 } else {
@@ -1101,12 +1163,23 @@ fn lower_body(
                 ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
                 bc_ip.push(i as u32);
             }
-            I::InitStaticCall { .. } => {
-                if let Some(I::Call { dst, .. }) = next {
+            I::InitStaticCall { class, .. } => {
+                if let Some(call_ip) = static_call_end(instructions, i, len)
+                    && let I::Call { dst, .. } = instructions[call_ip]
+                    && !is_target[i + 1..=call_ip].iter().any(|&targeted| targeted)
+                {
                     has_oop_calls = true;
-                    ops.push(FastOp::new(Op::CallStatic0, dst.0 as u8, 0, 0, i as i32));
+                    let count = (call_ip - i - 1) as u8;
+                    let late = unit.symbols[class.index()].written == "static";
+                    ops.push(FastOp::new(
+                        Op::CallStatic0,
+                        dst.0 as u8,
+                        count,
+                        u8::from(late),
+                        i as i32,
+                    ));
                     bc_ip.push(i as u32);
-                    i += 2;
+                    i = call_ip + 1;
                     continue;
                 }
                 ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
@@ -1202,7 +1275,17 @@ fn lower_body(
                 }
                 bc_ip.push(i as u32);
             }
-            I::AppendLocal { local, src } => {
+            I::ArraySet { array, key, src } => {
+                ops.push(FastOp::new(
+                    Op::ArrSetInt,
+                    array.0 as u8,
+                    key.0 as u8,
+                    src.0 as u8,
+                    0,
+                ));
+                bc_ip.push(i as u32);
+            }
+            I::ArrayPush { array: local, src } | I::AppendLocal { local, src } => {
                 ops.push(FastOp::new(Op::ArrPush, local.0 as u8, src.0 as u8, 0, 0));
                 bc_ip.push(i as u32);
             }
@@ -1269,6 +1352,72 @@ fn lower_body(
                 }
                 bc_ip.push(i as u32);
             }
+            I::BuiltinUnary {
+                op: BuiltinUnary::Count | BuiltinUnary::Sizeof,
+                dst,
+                src,
+            } => {
+                ops.push(FastOp::new(Op::CountArray, dst.0 as u8, src.0 as u8, 0, 0));
+                bc_ip.push(i as u32);
+            }
+            I::IterStart { iter, src, .. } => {
+                ops.push(FastOp::new(
+                    Op::IterStart,
+                    src.0 as u8,
+                    0,
+                    0,
+                    i32::from(iter.0) << 16,
+                ));
+                bc_ip.push(i as u32);
+            }
+            I::IterNext { iter, value, end }
+            | I::IterNextKeyed {
+                iter, value, end, ..
+            } => {
+                let key = if let I::IterNextKeyed { key, .. } = inst {
+                    key.0 as u8
+                } else {
+                    u8::MAX
+                };
+                patch_jumps.push((ops.len(), end.index(), JumpPatch::ImmLow16));
+                ops.push(FastOp::new(
+                    Op::IterNext,
+                    value.0 as u8,
+                    key,
+                    0,
+                    i32::from(iter.0) << 16,
+                ));
+                bc_ip.push(i as u32);
+            }
+            I::IterEnd { iter } => {
+                ops.push(FastOp::new(Op::IterEnd, 0, 0, 0, i32::from(iter.0) << 16));
+                bc_ip.push(i as u32);
+            }
+            I::ReceiveDefault { param, passed } => {
+                patch_jumps.push((ops.len(), passed.index(), JumpPatch::Imm));
+                ops.push(FastOp::new(Op::ReceiveDefault, param.0 as u8, 0, 0, 0));
+                bc_ip.push(i as u32);
+            }
+            I::CheckType { local, ty } => {
+                ops.push(FastOp::new(
+                    Op::CheckParam,
+                    local.0 as u8,
+                    0,
+                    0,
+                    ty.0 as i32,
+                ));
+                bc_ip.push(i as u32);
+            }
+            I::FetchClassName { dst, class } => {
+                ops.push(FastOp::new(
+                    Op::ClassName,
+                    dst.0 as u8,
+                    0,
+                    0,
+                    class.0 as i32,
+                ));
+                bc_ip.push(i as u32);
+            }
             I::Return { src } => {
                 ops.push(FastOp::new(Op::ReturnReg, src.0 as u8, 0, 0, 0));
                 bc_ip.push(i as u32);
@@ -1326,6 +1475,9 @@ fn lower_body(
         match kind {
             JumpPatch::Imm => {
                 ops[op_pos].imm = fast_target as i32;
+            }
+            JumpPatch::ImmLow16 => {
+                ops[op_pos].imm |= fast_target as i32;
             }
             JumpPatch::Bc16 => {
                 ops[op_pos].b = (fast_target & 0xff) as u8;
@@ -1410,6 +1562,7 @@ fn lower_body(
             reg_count: function.registers as u8,
             local_count,
             param_count: facts.parameters as u8,
+            required_params: facts.required as u8,
             typed_params: facts.typed_parameters(),
             param_masks: facts.parameter_masks.clone(),
             return_mask: facts.return_mask,
@@ -1639,12 +1792,16 @@ fn set_fast_op_branch_target(op: &mut FastOp, target: usize) {
         | Op::JumpIfNot
         | Op::JumpIfNull
         | Op::JumpIfNotNull
+        | Op::ReceiveDefault
         | Op::BranchCmp
         | Op::IncLoopLtReg
         | Op::IncLoopLeReg
         | Op::DecLoopGeReg
         | Op::DecLoopGtReg => {
             op.imm = target as i32;
+        }
+        Op::IterNext => {
+            op.imm = (op.imm & !0xffff) | target as i32;
         }
         Op::IncLoopLtImm | Op::IncLoopLeImm | Op::DecLoopGeImm | Op::DecLoopGtImm => {
             op.b = (target & 0xff) as u8;
@@ -2706,6 +2863,7 @@ fn infer_float_hints(function: &Function, unit: &CompiledUnit) -> (Vec<bool>, Ve
 #[derive(Clone, Copy)]
 enum JumpPatch {
     Imm,
+    ImmLow16,
     Bc16,
     Bc15When(bool),
 }
@@ -2884,6 +3042,7 @@ fn lower_binary(op: BinaryOp, dst: u8, lhs: u8, rhs: u8, float_hint: bool) -> Op
         BinaryOp::BitwiseXor => Op::BitXor,
         BinaryOp::ShiftLeft => Op::Shl,
         BinaryOp::ShiftRight => Op::Shr,
+        BinaryOp::Concat => Op::Concat,
         _ => {
             let cmp = cmp_code(op)?;
             return Some(FastOp::new(Op::CmpNum, dst, lhs, rhs, i32::from(cmp)));
@@ -3633,17 +3792,17 @@ mod tests {
         use phera_extension_api::{Extension, Registry};
 
         // 1. Static check: a dirty loop containing a Tier-2-unsupported op
-        // (1-arg `InitStaticCall` via `C::id($k)`) next to a clean scalar loop
+        // (argument unpacking via `C::id(...[$k])`) next to a clean scalar loop
         // must classify as `Mixed` and prune every `bc_to_fast` entry inside
         // the dirty loop so it never thrashes Tier 2.
         let dirty_alone_src = r#"<?php
 class C { public static function id(int $x): int { return $x; } }
-function run(int $n): int { $acc = 0; for ($k = 0; $k < $n; $k++) { $acc += C::id($k); } return $acc; }
+function run(int $n): int { $acc = 0; for ($k = 0; $k < $n; $k++) { $acc += C::id(...[$k]); } return $acc; }
 echo run(100000), "\n";
 "#;
         let dirty_with_clean_src = r#"<?php
 class C { public static function id(int $x): int { return $x; } }
-function run(int $n): int { $acc = 0; for ($k = 0; $k < $n; $k++) { $acc += C::id($k); } for ($j = 0; $j < 3; $j++) { $acc += $j; } return $acc; }
+function run(int $n): int { $acc = 0; for ($k = 0; $k < $n; $k++) { $acc += C::id(...[$k]); } for ($j = 0; $j < 3; $j++) { $acc += $j; } return $acc; }
 echo run(100000), "\n";
 "#;
         let shapes_oop_src = r#"<?php
@@ -3770,6 +3929,105 @@ echo run('function', 100000), ':', run('noop', 100000), ':', run('property', 100
         assert_eq!(status, 0);
         let out = String::from_utf8_lossy(&vm.output);
         assert_eq!(out, "4999950000:4999950000:100000\n");
+    }
+
+    #[tokio::test]
+    async fn framework_callees_and_keyed_foreach_survive_fast_vm_yields() {
+        use phera_extension_api::{Extension, Registry};
+
+        let source = r#"<?php
+declare(strict_types=1);
+
+class Catalog {
+    protected array $rows = ['01' => 'start'];
+    public mixed $value = null;
+
+    public function put(string $key, $value): void {
+        $this->rows[$key] = $value;
+        $this->value = $value;
+    }
+
+    public function lookup(string $key, string $fallback = 'missing'): string {
+        return $this->rows[$key] ?? $fallback;
+    }
+
+    public function decorate(string $key): string {
+        return static::label($key) . ':' . static::class;
+    }
+
+    protected static function label(string $key): string {
+        return $key . '-base';
+    }
+}
+
+final class CustomCatalog extends Catalog {
+    protected static function label(string $key): string {
+        return $key . '-custom';
+    }
+}
+
+function nameFor(string $name, string $suffix = '!'): string {
+    return $name . $suffix;
+}
+
+function scan(Catalog $catalog, array $rows, string $want, int $rounds): string {
+    $original = $rows;
+    $seen = 0;
+    $result = '';
+    for ($i = 0; $i < $rounds; ++$i) {
+        foreach ($rows as $key => $row) {
+            if ($row['name'] !== $want) {
+                continue;
+            }
+            $result = nameFor($catalog->decorate($key));
+            $catalog->put('hit', $result);
+            $rows['next'] = ['name' => 'skip'];
+            ++$seen;
+        }
+    }
+    return $seen . '|' . $catalog->lookup('hit') . '|' .
+        $catalog->lookup('absent') . '|' . $catalog->lookup('01') . '|' . count($original);
+}
+echo scan(new CustomCatalog, ['a' => ['name' => 'skip'], 'b' => ['name' => 'yes']], 'yes', 70000), "\n";
+"#;
+        let mut registry = Registry::new();
+        phera_ext_core::Core.register(&mut registry);
+        let unit = Arc::new(phera_compiler::compile(source, "framework_tier2.php").unwrap());
+        let mut vm = crate::Vm::new(Arc::new(registry));
+
+        assert_eq!(vm.run(Arc::clone(&unit)).await, 0);
+        assert_eq!(
+            vm.output,
+            b"70000|b-custom:CustomCatalog!|missing|start|2\n"
+        );
+        assert!(vm.fast_stack.is_some(), "scan must execute in Tier 2");
+        for name in [
+            "scan",
+            "nameFor",
+            "Catalog::put",
+            "Catalog::lookup",
+            "Catalog::decorate",
+            "CustomCatalog::label",
+        ] {
+            let local = unit
+                .functions
+                .iter()
+                .position(|function| function.name == name)
+                .unwrap();
+            let index = vm.code.index_in(&unit, Some(local));
+            let table = vm
+                .code
+                .ensure_fast(index)
+                .unwrap_or_else(|| panic!("{name} went ineligible"));
+            let crate::fast_tier::FastEntry::Compiled(fast) = &table[index.index()] else {
+                panic!("{name} must be compiled in Tier 2");
+            };
+            assert_eq!(
+                fast.type_deopts.load(std::sync::atomic::Ordering::Relaxed),
+                0,
+                "{name}"
+            );
+        }
     }
 
     #[tokio::test]
