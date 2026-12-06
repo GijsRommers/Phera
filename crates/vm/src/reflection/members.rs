@@ -7,6 +7,7 @@ use phera_bytecode::{ClassDeclaration, CompiledUnit, TraitAdaptation, Visibility
 use phera_extension_api::reflection::{
     AttributeTarget, MemberInfo, MethodHandle, PropertyHandle, PropertySlot,
 };
+use phera_value::Value;
 
 use crate::classes::class::ConstantInitializer;
 use crate::{Vm, classes::Class, code_table::FunctionIndex};
@@ -217,6 +218,10 @@ impl Vm {
                         slot,
                     }),
                     slot_access: slot_access(slot, property, is_virtual, class),
+                    property_names: Some([
+                        Value::from(property.name.as_str()),
+                        owner.name_value.clone(),
+                    ]),
                     ..MemberInfo::default()
                 };
                 if let Some((_, first, unit, declared)) = property_source(&property.name) {
@@ -361,7 +366,6 @@ fn slot_access(
             .map_or(phera_bytecode::TypeMask::MIXED, |ty| ty.mask)
     });
     Some(phera_extension_api::reflection::SlotAccess {
-        key: property.key.clone(),
         slot: index,
         layout: class.layout.clone()?,
         writes,

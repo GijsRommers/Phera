@@ -6,7 +6,7 @@ use std::{
 };
 
 use phera_extension_api::reflection::lazy::{SKIP_DESTRUCTOR, SKIP_INITIALIZATION_ON_SERIALIZE};
-use phera_extension_api::reflection::{ClassInfo, ReflectedClassKind};
+use phera_extension_api::reflection::{ClassInfo, ConstructionArguments, ReflectedClassKind};
 use phera_extension_api::{
     ArrayKey, ClassEntry, ConstantValue, Context, LocalFuture, MethodEntry, NativeError,
     NativeResult, Object, Param, ParamType, PhpArray, PropertyEntry, PropertyType, Registry, Value,
@@ -228,6 +228,9 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
             |c, o, a, names| {
                 Box::pin(async move {
                     let arguments = crate::function::forwarded_arguments(a.clone(), 0, names)?;
+                    if let Some(value) = construct_plain(c, o.as_ref(), &arguments) {
+                        return Ok(value);
+                    }
                     instantiate(
                         c,
                         o,
@@ -252,7 +255,8 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
                     Some(("ReflectionClass->newInstanceArgs", a)),
                 )
             },
-        ),
+        )
+        .with_ready(new_instance_args_ready),
         MethodEntry::public("newInstanceWithoutConstructor", &[], |c, o, _| {
             let class = reflected_class(o)?;
             engine(c)?.reflect_new_instance_without_constructor(&class.info)
@@ -262,7 +266,8 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
                 let target = reflected_class(o.as_ref())?;
                 crate::attribute::class_attributes(c, &target.info, &a).await
             })
-        }),
+        })
+        .with_ready(attributes_ready),
         MethodEntry::public("__toString", &[], |_, o, _| {
             data(o, |r| {
                 Value::from(format!(
@@ -420,6 +425,29 @@ pub(crate) fn split(name: &str) -> (&str, &str) {
     class_name.rfind('\\').map_or(("", name), |separator| {
         (&name[..separator], &name[separator + 1..])
     })
+}
+
+#[inline(never)]
+fn attributes_ready(
+    context: &mut dyn Context,
+    this: &Rc<Object>,
+    arguments: &[Value],
+) -> Option<NativeResult> {
+    let class = reflected_class(Some(this)).ok()?;
+    if class.info.extension.is_some() || class.info.attributes.is_empty() {
+        return None;
+    }
+    let name = match arguments {
+        [] | [Value::Null] | [Value::Null, Value::Int(0 | 2)] => None,
+        [Value::String(_) | Value::InternedStr(_)]
+        | [Value::String(_) | Value::InternedStr(_), Value::Int(0)] => args::string(arguments, 0),
+        _ => return None,
+    };
+    Some(crate::attribute::list_exact(
+        context,
+        &class.info.attributes,
+        name.map(|name| name.as_bytes()),
+    ))
 }
 
 fn direct(
@@ -606,4 +634,30 @@ fn instantiate<'a>(
         }
         result
     })
+}
+
+#[inline(never)]
+fn new_instance_args_ready(
+    context: &mut dyn Context,
+    this: &Rc<Object>,
+    arguments: &[Value],
+) -> Option<NativeResult> {
+    let empty = PhpArray::new();
+    let arguments = match arguments {
+        [] => &empty,
+        [Value::Array(arguments)] => arguments,
+        _ => return None,
+    };
+    construct_plain(context, Some(this), arguments).map(Ok)
+}
+
+fn construct_plain(
+    context: &mut dyn Context,
+    this: Option<&Rc<Object>>,
+    arguments: &PhpArray,
+) -> Option<Value> {
+    let class = reflected_class(this).ok()?;
+    engine(context)
+        .ok()?
+        .reflect_construct_plain(&class.info, ConstructionArguments::Array(arguments))
 }

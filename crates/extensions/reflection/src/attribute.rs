@@ -5,12 +5,13 @@ use std::rc::Rc;
 use phera_extension_api::reflection::{
     AttributeInfo, AttributeTarget, AttributeValue, builtin_flags, target_names,
 };
+use phera_extension_api::reflection::{ConstructionArguments, ReflectorKind};
 use phera_extension_api::{
     ArrayKey, ClassEntry, ConstantValue, Context, LocalFuture, MethodEntry, NativeError,
     NativeResult, Object, Param, ParamType, PhpArray, Registry, Value, Visibility, args,
 };
 
-use crate::{UNCLONEABLE, allocate, engine, load};
+use crate::{UNCLONEABLE, allocate_reflector, engine, load};
 
 pub(crate) const FILTER: &[Param] = const {
     &[
@@ -57,7 +58,9 @@ pub(crate) fn register(registry: &mut Registry) {
                     })
                 })
                 .returning("array"),
-                MethodEntry::public_async("newInstance", &[], instantiate).returning("object"),
+                MethodEntry::public_async("newInstance", &[], instantiate)
+                    .with_ready(instantiate_ready)
+                    .returning("object"),
                 MethodEntry::public("__toString", &[], |_, o, _| {
                     Ok(Value::from(format!(
                         "Attribute [ {} ]\n",
@@ -124,38 +127,56 @@ pub(crate) async fn list(
     } else {
         None
     };
-    if let Some(name) = &instance_of {
-        lookup(context, name, || format!("Class \"{name}\" not found")).await?;
-    }
+    let Some(instance_of) = instance_of else {
+        return list_exact(context, attributes, name.map(|name| name.as_bytes()));
+    };
+    lookup(context, &instance_of, || {
+        format!("Class \"{instance_of}\" not found")
+    })
+    .await?;
     let mut result = PhpArray::with_capacity(attributes.len());
     for info in attributes {
-        let matches = match &instance_of {
-            Some(target) => is_instance_of(context, &info.name, target).await?,
-            None => {
-                name.is_none_or(|name| name.as_bytes().eq_ignore_ascii_case(info.name.as_bytes()))
-            }
-        };
-        if matches {
-            let repeated = attributes.len() > 1
-                && attributes
-                    .iter()
-                    .filter(|item| info.name.eq_ignore_ascii_case(&item.name))
-                    .take(2)
-                    .count()
-                    > 1;
-            let state = ReflectedAttribute {
-                info: Rc::clone(info),
-                repeated,
-            };
-            result.push(allocate(
-                context,
-                "ReflectionAttribute",
-                Some(&info.name),
-                state,
-            )?)?;
+        if is_instance_of(context, &info.name, &instance_of).await? {
+            result.push(attribute_object(context, attributes, info)?)?;
         }
     }
     Ok(result.into())
+}
+
+pub(crate) fn list_exact(
+    context: &mut dyn Context,
+    attributes: &[Rc<AttributeInfo>],
+    name: Option<&[u8]>,
+) -> NativeResult {
+    let mut result = PhpArray::with_capacity(attributes.len());
+    for info in attributes {
+        if name.is_none_or(|name| name.eq_ignore_ascii_case(info.name.as_bytes())) {
+            result.push(attribute_object(context, attributes, info)?)?;
+        }
+    }
+    Ok(result.into())
+}
+
+fn attribute_object(
+    context: &mut dyn Context,
+    attributes: &[Rc<AttributeInfo>],
+    info: &Rc<AttributeInfo>,
+) -> NativeResult {
+    let repeated = attributes.len() > 1
+        && attributes
+            .iter()
+            .filter(|item| info.name.eq_ignore_ascii_case(&item.name))
+            .nth(1)
+            .is_some();
+    allocate_reflector(
+        context,
+        ReflectorKind::Attribute,
+        &[Value::from(info.name.as_str())],
+        ReflectedAttribute {
+            info: Rc::clone(info),
+            repeated,
+        },
+    )
 }
 
 async fn is_instance_of(
@@ -212,22 +233,13 @@ fn instantiate(
                 "Attempting to use non-attribute class \"{name}\" as attribute"
             )));
         };
-        if flags & attr.info.target as i64 == 0 {
-            let targets = target_names(flags);
-            return Err(NativeError::error(format!(
-                "Attribute \"{name}\" cannot target {} (allowed targets: {targets})",
-                attr.info.target.name()
-            )));
-        }
-        if let Some(error) = &attr.info.validation_error {
-            return Err(NativeError::error(error.clone()));
-        }
-        if attr.repeated && flags & REPEATABLE == 0 {
-            return Err(NativeError::error(format!(
-                "Attribute \"{name}\" must not be repeated"
-            )));
-        }
+        check_target(&attr, flags)?;
         let values = arguments(context, &attr.info).await?;
+        if let Some(value) =
+            engine(context)?.reflect_construct_plain(&class, ConstructionArguments::Array(&values))
+        {
+            return Ok(value);
+        }
         context.push_callback_frame("ReflectionAttribute->newInstance", this, Vec::new());
         let result = match engine(context) {
             Ok(engine) => {
@@ -240,6 +252,62 @@ fn instantiate(
         context.pop_callback_frame();
         result
     })
+}
+
+#[inline(never)]
+fn instantiate_ready(
+    context: &mut dyn Context,
+    this: &Rc<Object>,
+    _: &[Value],
+) -> Option<NativeResult> {
+    let attr = attribute(Some(this)).ok()?;
+    let reflection = engine(context).ok()?;
+    let class = reflection.reflect_loaded_class(&attr.info.name)?;
+    let marker = class
+        .attributes
+        .iter()
+        .find(|info| info.name.eq_ignore_ascii_case("Attribute"))?;
+    let flags = if let Some((_, argument)) = marker.arguments.first() {
+        let value = match argument {
+            AttributeValue::Literal(value) => value,
+            AttributeValue::Expression(initializer) => {
+                reflection.reflect_initializer_literal(initializer)?
+            }
+        };
+        let Value::Int(flags) = value else {
+            return None;
+        };
+        flags_value(*flags).ok()?
+    } else {
+        127
+    };
+    check_target(&attr, flags).ok()?;
+    reflection
+        .reflect_construct_plain(
+            &class,
+            ConstructionArguments::Attribute(&attr.info.arguments),
+        )
+        .map(Ok)
+}
+
+fn check_target(attr: &ReflectedAttribute, flags: i64) -> Result<(), NativeError> {
+    let name = &attr.info.name;
+    if flags & attr.info.target as i64 == 0 {
+        let targets = target_names(flags);
+        return Err(NativeError::error(format!(
+            "Attribute \"{name}\" cannot target {} (allowed targets: {targets})",
+            attr.info.target.name()
+        )));
+    }
+    if let Some(error) = &attr.info.validation_error {
+        return Err(NativeError::error(error.clone()));
+    }
+    if attr.repeated && flags & REPEATABLE == 0 {
+        return Err(NativeError::error(format!(
+            "Attribute \"{name}\" must not be repeated"
+        )));
+    }
+    Ok(())
 }
 
 /// Zend reads only the marker's first stored argument and requires an integer.
@@ -260,6 +328,10 @@ async fn marker_flags(
             "Attribute::__construct(): Argument #1 ($flags) must be of type int, {actual} given"
         )));
     };
+    flags_value(flags)
+}
+
+fn flags_value(flags: i64) -> Result<i64, NativeError> {
     let flags = flags as u32;
     if flags & !255 != 0 {
         return Err(NativeError::error("Invalid attribute flags specified"));

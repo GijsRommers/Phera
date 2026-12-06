@@ -44,6 +44,18 @@ pub(super) fn reflected_value(
 }
 
 impl Vm {
+    pub(super) fn cached_reflection_literal(&self, initializer: &Initializer) -> Option<&Value> {
+        let compiled = self
+            .state
+            .get::<InitializerCode>()?
+            .0
+            .get(&(initializer.unit, initializer.index))?;
+        match compiled {
+            CompiledInitializer::Literal(value) => Some(value),
+            CompiledInitializer::Function(_) => None,
+        }
+    }
+
     pub(super) async fn reflection_initializer_code(
         &mut self,
         initializer: &Initializer,
