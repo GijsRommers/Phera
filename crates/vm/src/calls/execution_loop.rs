@@ -1119,7 +1119,7 @@ impl<'a> Machine<'a> {
     /// The instructions that are not simple but need only the borrowed
     /// state: `foreach` over a snapshot, direct calls and plain returns.
     #[inline(always)]
-    fn step<const GUARDED: bool>(
+    pub(crate) fn step<const GUARDED: bool>(
         &mut self,
         instruction: &Instruction,
         position: Position,

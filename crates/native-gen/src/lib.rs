@@ -1,0 +1,261 @@
+//! `phera-native-gen`: deterministic bytecode-to-Safe-Rust AOT code generator.
+//!
+//! Takes compiled Phera [`CompiledUnit`]s (or an encoded [`phera_aot::AotImage`])
+//! and emits `#![forbid(unsafe_code)]` Rust modules implementing
+//! `pub fn registry() -> Arc<NativeAotRegistry>` and one
+//! `fn phera_aot_u{unit}_f{ord}(ctx: &mut NativeAotCtx<'_, '_>, _base: usize, resume: u32) -> CompiledExit`
+//! per eligible PHP function.
+//!
+//! Every unhandled bytecode instruction and every runtime slow path falls back
+//! cleanly to Phera's canonical interpreter via `CompiledExit::Interpret { ip }`,
+//! guaranteeing 100% PHP 8.5 parity across every PHP program.
+
+mod cfg;
+mod eligibility;
+mod lower;
+mod project;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use phera_aot::{AotImage, ImageTarget};
+use phera_bytecode::CompiledUnit;
+
+pub use cfg::{BasicBlock, partition_blocks};
+pub use eligibility::{MAX_NATIVE_REGISTERS, SkipReason, check_eligibility, is_eligible};
+pub use lower::{LoweredFunction, LoweredUnit, LoweredUnitStats};
+pub use project::{
+    CrateEmitConfig, NativeLto, render_cargo_toml, render_generated_mod, render_main_rs,
+};
+
+/// Optional filter limiting native compilation to hot functions identified by
+/// `(unit_source_hash, fn_ordinal)`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum HotFilter {
+    /// Compile every eligible function across all units.
+    #[default]
+    All,
+    /// Compile only functions present in this set of `(unit_source_hash, fn_ordinal)`.
+    Only(BTreeSet<([u8; 16], u32)>),
+}
+
+impl HotFilter {
+    /// Whether `(source_hash, ordinal)` should be compiled under this filter.
+    #[inline]
+    pub fn includes(&self, source_hash: [u8; 16], ordinal: u32) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(set) => set.contains(&(source_hash, ordinal)),
+        }
+    }
+
+    /// Parses a hot-function filter from JSON text.
+    ///
+    /// Accepts either a JSON array of entries or an object with a `"functions"`
+    /// array, where each entry has:
+    /// - `"source_hash"` (or `"unit_hash"`): 32-character hex string (BLAKE2b-128),
+    /// - `"ordinal"` (or `"fn_ordinal"`): non-negative integer (`0` = `{main}`, `1..=N` = functions).
+    pub fn from_json_str(text: &str) -> Result<Self, String> {
+        let value: serde_json::Value =
+            serde_json::from_str(text).map_err(|e| format!("invalid hot-filter JSON: {e}"))?;
+        let items = match &value {
+            serde_json::Value::Array(items) => items,
+            serde_json::Value::Object(map) => map
+                .get("functions")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| {
+                    "hot-filter JSON object must contain a `functions` array".to_owned()
+                })?,
+            _ => {
+                return Err(
+                    "hot-filter JSON must be an array or an object with a `functions` array"
+                        .to_owned(),
+                );
+            }
+        };
+
+        let mut set = BTreeSet::new();
+        for (idx, item) in items.iter().enumerate() {
+            let obj = item
+                .as_object()
+                .ok_or_else(|| format!("hot-filter entry #{idx} must be a JSON object"))?;
+            let hash_hex = obj
+                .get("source_hash")
+                .or_else(|| obj.get("unit_hash"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    format!("hot-filter entry #{idx} missing string `source_hash` / `unit_hash`")
+                })?;
+            let hash =
+                parse_hex_16(hash_hex).map_err(|e| format!("hot-filter entry #{idx}: {e}"))?;
+            let ordinal_u64 = obj
+                .get("ordinal")
+                .or_else(|| obj.get("fn_ordinal"))
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| {
+                    format!("hot-filter entry #{idx} missing integer `ordinal` / `fn_ordinal`")
+                })?;
+            let ordinal = u32::try_from(ordinal_u64).map_err(|_| {
+                format!("hot-filter entry #{idx}: ordinal {ordinal_u64} out of range")
+            })?;
+            set.insert((hash, ordinal));
+        }
+
+        Ok(Self::Only(set))
+    }
+
+    /// Reads and parses a hot-function JSON filter from disk.
+    pub fn from_json_file(path: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(path)
+            .map_err(|e| format!("cannot read hot-filter `{}`: {e}", path.display()))?;
+        Self::from_json_str(&text)
+    }
+}
+
+/// Summary statistics from a native code-generation pass.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct NativeGenStats {
+    pub units_scanned: usize,
+    pub units_emitted: usize,
+    pub functions_compiled: usize,
+    pub functions_skipped_ineligible: usize,
+    pub functions_skipped_filtered: usize,
+    pub lowered_instructions: usize,
+    pub fallback_instructions: usize,
+}
+
+/// Complete output of [`generate_units`].
+#[derive(Debug, Clone)]
+pub struct GeneratedNativeCode {
+    pub runtime_abi_hash: [u8; 16],
+    pub units: Vec<LoweredUnit>,
+    pub mod_rs: String,
+    pub stats: NativeGenStats,
+}
+
+/// Generates deterministic safe-Rust native AOT modules from a slice of
+/// compiled PHP units.
+pub fn generate_units(
+    units: &[&CompiledUnit],
+    runtime_abi_hash: [u8; 16],
+    filter: &HotFilter,
+) -> GeneratedNativeCode {
+    let mut seen_hashes = BTreeSet::new();
+    let mut lowered_units = Vec::new();
+    let mut stats = NativeGenStats::default();
+
+    for &unit in units {
+        stats.units_scanned += 1;
+        let Some(source_hash) = unit.source_hash else {
+            continue;
+        };
+        if !seen_hashes.insert(source_hash) {
+            continue;
+        }
+
+        let mut selected = Vec::new();
+        // Ordinal 0: unit top-level `{main}`.
+        if is_eligible(&unit.main, 0) {
+            if filter.includes(source_hash, 0) {
+                selected.push((0u32, &unit.main));
+            } else {
+                stats.functions_skipped_filtered += 1;
+            }
+        } else {
+            stats.functions_skipped_ineligible += 1;
+        }
+
+        // Ordinals 1..=N: `unit.functions[ordinal - 1]`.
+        for (idx, func) in unit.functions.iter().enumerate() {
+            let ordinal = (idx + 1) as u32;
+            if is_eligible(func, ordinal) {
+                if filter.includes(source_hash, ordinal) {
+                    selected.push((ordinal, func));
+                } else {
+                    stats.functions_skipped_filtered += 1;
+                }
+            } else {
+                stats.functions_skipped_ineligible += 1;
+            }
+        }
+
+        if selected.is_empty() {
+            continue;
+        }
+
+        let unit_index = lowered_units.len();
+        let lowered = lower::lower_unit(unit_index, source_hash, unit, &selected);
+        stats.units_emitted += 1;
+        stats.functions_compiled += lowered.functions.len();
+        stats.lowered_instructions += lowered.stats.lowered_instructions;
+        stats.fallback_instructions += lowered.stats.fallback_instructions;
+        lowered_units.push(lowered);
+    }
+
+    let mod_rs = render_generated_mod(runtime_abi_hash, &lowered_units);
+    GeneratedNativeCode {
+        runtime_abi_hash,
+        units: lowered_units,
+        mod_rs,
+        stats,
+    }
+}
+
+/// Decodes units for `target` from an [`AotImage`] (`.phb`) and generates
+/// deterministic safe-Rust native AOT modules.
+pub fn generate_from_image(
+    image: &AotImage,
+    target: ImageTarget,
+    filter: &HotFilter,
+) -> Result<GeneratedNativeCode, String> {
+    let mut decoded = Vec::new();
+    for file in image.files() {
+        let unit_id = match target {
+            ImageTarget::Web => file.unit_web,
+            ImageTarget::Cli => file.unit_cli,
+        };
+        if let Some(id) = unit_id {
+            let unit = image
+                .load_unit(id)
+                .map_err(|e| format!("failed to decode unit `{}`: {e}", file.relative_path))?;
+            decoded.push(unit);
+        }
+    }
+    let refs: Vec<&CompiledUnit> = decoded.iter().map(std::sync::Arc::as_ref).collect();
+    Ok(generate_units(
+        &refs,
+        image.header().runtime_abi_hash,
+        filter,
+    ))
+}
+
+/// Generates and writes a complete standalone Cargo crate to `output_dir`.
+pub fn emit_crate(
+    output_dir: &Path,
+    config: &CrateEmitConfig,
+    units: &[&CompiledUnit],
+    runtime_abi_hash: [u8; 16],
+    filter: &HotFilter,
+) -> Result<GeneratedNativeCode, String> {
+    let generated = generate_units(units, runtime_abi_hash, filter);
+    project::write_crate_dir(output_dir, config, runtime_abi_hash, &generated.units)?;
+    Ok(generated)
+}
+
+fn parse_hex_16(hex: &str) -> Result<[u8; 16], String> {
+    let trimmed = hex.trim().strip_prefix("0x").unwrap_or(hex.trim());
+    if trimmed.len() != 32 {
+        return Err(format!(
+            "expected 32 hex chars for BLAKE2b-128 hash, got {} chars (`{hex}`)",
+            trimmed.len()
+        ));
+    }
+    let mut out = [0u8; 16];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let byte_str = &trimmed[i * 2..i * 2 + 2];
+        *slot = u8::from_str_radix(byte_str, 16)
+            .map_err(|_| format!("invalid hex byte `{byte_str}` in `{hex}`"))?;
+    }
+    Ok(out)
+}

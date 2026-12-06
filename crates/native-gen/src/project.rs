@@ -1,0 +1,254 @@
+//! Emits a self-contained, 100%-safe-Rust (`#![forbid(unsafe_code)]`) Cargo
+//! binary crate linking the generated [`NativeAotRegistry`] into `phera-cli`.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::lower::LoweredUnit;
+
+/// Release-profile LTO setting for the generated Cargo project.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NativeLto {
+    /// Thin LTO: enables cross-crate inlining of `NativeAotCtx` with fast link times.
+    #[default]
+    Thin,
+    /// Full whole-program LTO for maximum runtime speed.
+    Fat,
+    /// Disable LTO for fastest development builds.
+    Off,
+}
+
+impl NativeLto {
+    fn as_toml_value(self) -> &'static str {
+        match self {
+            Self::Thin => "\"thin\"",
+            Self::Fat => "\"fat\"",
+            Self::Off => "false",
+        }
+    }
+}
+
+/// Configuration for emitting a standalone Cargo project.
+#[derive(Debug, Clone)]
+pub struct CrateEmitConfig {
+    /// Binary crate package & binary name (default: `"phera-app"`).
+    pub package_name: String,
+    /// Path to the Phera workspace root containing `crates/{cli,vm,bytecode,value}`.
+    pub phera_workspace_root: PathBuf,
+    /// Release profile LTO setting.
+    pub lto: NativeLto,
+}
+
+impl CrateEmitConfig {
+    pub fn new(phera_workspace_root: PathBuf) -> Self {
+        Self {
+            package_name: "phera-app".to_owned(),
+            phera_workspace_root,
+            lto: NativeLto::Thin,
+        }
+    }
+}
+
+/// Renders `src/generated/mod.rs` combining all lowered unit submodules into a
+/// single `pub fn registry() -> Arc<NativeAotRegistry>`.
+pub fn render_generated_mod(runtime_abi_hash: [u8; 16], units: &[LoweredUnit]) -> String {
+    let total_functions: usize = units.iter().map(|u| u.functions.len()).sum();
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "//! Generated native AOT registry for {} compiled PHP function(s) across {} unit(s).",
+        total_functions,
+        units.len()
+    );
+    let _ = writeln!(out, "//! Do not edit by hand.\n");
+
+    for unit in units {
+        let _ = writeln!(out, "mod {};", unit.module_name);
+    }
+    if !units.is_empty() {
+        out.push('\n');
+    }
+
+    let _ = writeln!(out, "use std::sync::Arc;\n");
+    if total_functions > 0 {
+        let _ = writeln!(
+            out,
+            "use phera_vm::native_aot::{{CompiledBody, NativeAotRegistry}};\n"
+        );
+    } else {
+        let _ = writeln!(out, "use phera_vm::native_aot::NativeAotRegistry;\n");
+    }
+
+    let _ = writeln!(
+        out,
+        "const RUNTIME_ABI_HASH: [u8; 16] = {};\n",
+        fmt_byte_array(runtime_abi_hash)
+    );
+
+    if total_functions > 0 {
+        let _ = writeln!(out, "const ENTRIES: &[([u8; 16], u32, CompiledBody)] = &[");
+        for unit in units {
+            let hash_lit = fmt_byte_array(unit.source_hash);
+            for func in &unit.functions {
+                let _ = writeln!(
+                    out,
+                    "    ({hash_lit}, {}, {}::{}),",
+                    func.ordinal, unit.module_name, func.rust_name
+                );
+            }
+        }
+        let _ = writeln!(out, "];\n");
+        let _ = writeln!(out, "pub fn registry() -> Arc<NativeAotRegistry> {{");
+        let _ = writeln!(
+            out,
+            "    Arc::new(NativeAotRegistry::from_entries(RUNTIME_ABI_HASH, ENTRIES))"
+        );
+        let _ = writeln!(out, "}}");
+    } else {
+        let _ = writeln!(out, "pub fn registry() -> Arc<NativeAotRegistry> {{");
+        let _ = writeln!(
+            out,
+            "    Arc::new(NativeAotRegistry::new(RUNTIME_ABI_HASH))"
+        );
+        let _ = writeln!(out, "}}");
+    }
+
+    out
+}
+
+/// Renders `src/main.rs` for the standalone binary crate.
+pub fn render_main_rs() -> String {
+    "\
+#![forbid(unsafe_code)]
+
+mod generated;
+
+use std::process::ExitCode;
+
+use mimalloc::MiMalloc;
+
+#[global_allocator]
+static ALLOCATOR: MiMalloc = MiMalloc;
+
+fn main() -> ExitCode {
+    phera_cli::main_with_native(Some(generated::registry()))
+}
+"
+    .to_owned()
+}
+
+/// Renders `Cargo.toml` for the standalone binary crate.
+pub fn render_cargo_toml(config: &CrateEmitConfig) -> String {
+    let root = &config.phera_workspace_root;
+    let cli_path = toml_escape_path(&root.join("crates/cli"));
+    let vm_path = toml_escape_path(&root.join("crates/vm"));
+    let bc_path = toml_escape_path(&root.join("crates/bytecode"));
+    let val_path = toml_escape_path(&root.join("crates/value"));
+
+    let mut out = String::new();
+    let _ = writeln!(out, "[workspace]\n");
+    let _ = writeln!(out, "[package]");
+    let _ = writeln!(out, "name = \"{}\"", config.package_name);
+    let _ = writeln!(out, "version = \"0.1.0\"");
+    let _ = writeln!(out, "edition = \"2024\"\n");
+    let _ = writeln!(out, "[lints.rust]");
+    let _ = writeln!(out, "unsafe_code = \"forbid\"\n");
+    let _ = writeln!(out, "[dependencies]");
+    let _ = writeln!(out, "phera-cli = {{ path = \"{cli_path}\" }}");
+    let _ = writeln!(out, "phera-vm = {{ path = \"{vm_path}\" }}");
+    let _ = writeln!(out, "phera-bytecode = {{ path = \"{bc_path}\" }}");
+    let _ = writeln!(out, "phera-value = {{ path = \"{val_path}\" }}");
+    let _ = writeln!(
+        out,
+        "mimalloc = {{ version = \"0.1\", default-features = false, features = [\"v2\"] }}\n"
+    );
+    let _ = writeln!(out, "[profile.release]");
+    let _ = writeln!(out, "opt-level = 3");
+    let _ = writeln!(out, "lto = {}", config.lto.as_toml_value());
+    out
+}
+
+/// Writes the complete generated Cargo crate to `output_dir`.
+///
+/// Stale `src/generated/u*.rs` files from prior builds are cleaned before
+/// writing so removed PHP files never linger in the crate.
+pub fn write_crate_dir(
+    output_dir: &Path,
+    config: &CrateEmitConfig,
+    runtime_abi_hash: [u8; 16],
+    units: &[LoweredUnit],
+) -> Result<(), String> {
+    let src_dir = output_dir.join("src");
+    let gen_dir = src_dir.join("generated");
+    fs::create_dir_all(&gen_dir)
+        .map_err(|e| format!("cannot create `{}`: {e}", gen_dir.display()))?;
+
+    // Remove stale `u*.rs` files from previous runs.
+    if let Ok(entries) = fs::read_dir(&gen_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && path.extension().and_then(|e| e.to_str()) == Some("rs")
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with('u'))
+            {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+
+    write_if_changed(&output_dir.join("Cargo.toml"), &render_cargo_toml(config))?;
+    write_if_changed(&src_dir.join("main.rs"), &render_main_rs())?;
+    write_if_changed(
+        &gen_dir.join("mod.rs"),
+        &render_generated_mod(runtime_abi_hash, units),
+    )?;
+
+    for unit in units {
+        let path = gen_dir.join(format!("{}.rs", unit.module_name));
+        write_if_changed(&path, &unit.rust_source)?;
+    }
+
+    // Seed `Cargo.lock` from the Phera workspace root when missing so offline
+    // builds reuse pinned crate versions deterministically.
+    let dst_lock = output_dir.join("Cargo.lock");
+    let src_lock = config.phera_workspace_root.join("Cargo.lock");
+    if !dst_lock.exists() && src_lock.is_file() {
+        let _ = fs::copy(&src_lock, &dst_lock);
+    }
+
+    Ok(())
+}
+
+/// Only rewrites `path` when contents changed, preserving cargo incremental
+/// rebuild timestamps when regenerating unchanged units.
+fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
+    if let Ok(existing) = fs::read_to_string(path)
+        && existing == content
+    {
+        return Ok(());
+    }
+    fs::write(path, content).map_err(|e| format!("cannot write `{}`: {e}", path.display()))
+}
+
+fn fmt_byte_array(bytes: [u8; 16]) -> String {
+    let mut s = String::with_capacity(16 * 6 + 2);
+    s.push('[');
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 {
+            s.push_str(", ");
+        }
+        let _ = write!(s, "0x{b:02x}");
+    }
+    s.push(']');
+    s
+}
+
+fn toml_escape_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+}
