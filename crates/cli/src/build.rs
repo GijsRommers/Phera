@@ -1,5 +1,4 @@
-//! `phera build`: closed-world discovery, sound whole-program audit, `.phb`
-//! production image compilation, and `--native` safe-Rust AOT binary builds.
+//! Closed-world discovery, whole-program audit, and native or bytecode AOT builds.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -20,13 +19,16 @@ use phera_native_gen::{CrateEmitConfig, HotFilter, NativeLto, emit_crate};
 
 pub(crate) const HELP: &str = "\
 Usage:
-  phera build [OPTIONS] [PATH]            compile a project into a .phb AOT image or native binary
+  phera build [OPTIONS] [PATH]            compile a project into a native AOT executable
 
 Options:
-  -o, --output FILE                       output .phb image path (default: var/phera/app.phb)
-  --native                                generate a 100%-safe-Rust crate and build a native binary
+  -o, --output FILE                       executable or image path (relative to project root)
+                                          defaults: var/phera/app (app.exe on Windows),
+                                          var/phera/app.phb with --bytecode
+  --bytecode                              write a .phb image without generating or linking Rust
   --native-out DIR                        output directory for generated Rust crate (default: var/phera/native)
-  --emit-rust-only                        emit generated Rust crate without running `cargo build` (implies --native)
+  --emit-rust-only                        emit the Rust crate without linking an executable
+                                          (use --native-out to set the crate directory)
   --hot FILE                              JSON filter limiting native compilation to listed (source_hash, ordinal) functions
   --native-lto thin|fat|off               release LTO mode for the generated binary (default: fat;
                                           also accepted as --lto)
@@ -36,15 +38,16 @@ Options:
   --entry PATH                            entrypoint PHP script (repeatable)
   --include GLOB                          extra PHP files/globs to include (repeatable)
   --exclude GLOB                          paths/globs to exclude (repeatable)
-  --target web|cli|both                   runtime target(s) to compile (default: web; cli for single-file --native)
+  --target web|cli|both                   runtime inventory (default: web, or cli for a native single
+                                          file); native builds with both lower web units to Rust
   --no-dev                                exclude Composer autoload-dev and dev packages
   --allow KIND                            allow a dynamic feature in strict mode (repeatable:
                                           eval, dynamic_include, dynamic_new, dynamic_static_call,
                                           dynamic_method_call, class_alias, extract, compact,
                                           unserialize, reflection, variable_variable)
   --audit[=text|json]                     print the closed-world dynamic-feature audit report
-  --audit-only                            run discovery & audit without writing an image
-  --verify                                reopen and validate every unit in the written image
+  --audit-only                            run discovery & audit without producing build artifacts
+  --verify                                validate every unit in the bytecode image before output
   -h, --help                              show this help";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,12 +78,12 @@ pub(crate) struct BuildOptions {
     pub audit: Option<AuditFormat>,
     pub audit_only: bool,
     pub verify: bool,
-    pub native: bool,
+    pub bytecode: bool,
     pub native_out: Option<PathBuf>,
     pub emit_rust_only: bool,
     pub emit_guarded: bool,
     pub hot_filter: Option<PathBuf>,
-    pub native_lto: NativeLto,
+    pub native_lto: Option<NativeLto>,
 }
 
 impl BuildOptions {
@@ -99,12 +102,12 @@ impl BuildOptions {
             audit: None,
             audit_only: false,
             verify: false,
-            native: false,
+            bytecode: false,
             native_out: None,
             emit_rust_only: false,
             emit_guarded: false,
             hot_filter: None,
-            native_lto: NativeLto::default(),
+            native_lto: None,
         };
         let mut path_given = false;
         while let Some(arg) = arguments.next() {
@@ -113,21 +116,15 @@ impl BuildOptions {
                     let value = arguments.next().ok_or("--output needs a file path.")?;
                     options.output = Some(PathBuf::from(value));
                 }
-                "--native" => options.native = true,
+                "--bytecode" => options.bytecode = true,
                 "--native-out" => {
                     let value = arguments
                         .next()
                         .ok_or("--native-out needs a directory path.")?;
                     options.native_out = Some(PathBuf::from(value));
                 }
-                "--emit-rust-only" => {
-                    options.native = true;
-                    options.emit_rust_only = true;
-                }
-                "--emit-guarded" => {
-                    options.native = true;
-                    options.emit_guarded = true;
-                }
+                "--emit-rust-only" => options.emit_rust_only = true,
+                "--emit-guarded" => options.emit_guarded = true,
                 "--hot" => {
                     let value = arguments.next().ok_or("--hot needs a JSON file path.")?;
                     options.hot_filter = Some(PathBuf::from(value));
@@ -136,7 +133,7 @@ impl BuildOptions {
                     let value = arguments
                         .next()
                         .ok_or("--native-lto needs `thin`, `fat`, or `off`.")?;
-                    options.native_lto = match value.as_str() {
+                    options.native_lto = Some(match value.as_str() {
                         "thin" => NativeLto::Thin,
                         "fat" => NativeLto::Fat,
                         "off" => NativeLto::Off,
@@ -145,7 +142,7 @@ impl BuildOptions {
                                 "Unknown --native-lto `{value}`. Expected `thin`, `fat`, or `off`."
                             ));
                         }
-                    };
+                    });
                 }
                 "--mode" => {
                     let value = arguments
@@ -225,6 +222,22 @@ impl BuildOptions {
                 }
             }
         }
+        if options.bytecode {
+            for (given, option) in [
+                (options.native_out.is_some(), "--native-out"),
+                (options.emit_rust_only, "--emit-rust-only"),
+                (options.emit_guarded, "--emit-guarded"),
+                (options.hot_filter.is_some(), "--hot"),
+                (options.native_lto.is_some(), "--lto/--native-lto"),
+            ] {
+                if given {
+                    return Err(format!("{option} cannot be used with --bytecode."));
+                }
+            }
+        }
+        if options.emit_rust_only && options.output.is_some() {
+            return Err("--output cannot be used with --emit-rust-only. Use --native-out to set the generated crate directory.".into());
+        }
         Ok(options)
     }
 }
@@ -256,18 +269,17 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
     let toml_cfg = read_build_toml(&project_root)?;
 
     let mode = options.mode.or(toml_cfg.mode).unwrap_or(BuildMode::Hybrid);
-    let explicit_phb_output = options.output.is_some();
-    let output_path = options
-        .output
-        .or(toml_cfg.output)
-        .unwrap_or_else(|| PathBuf::from("var/phera/app.phb"));
-    let output_path = if output_path.is_absolute() {
-        output_path
-    } else {
-        project_root.join(output_path)
-    };
+    let output_path = options.output.or(toml_cfg.output).unwrap_or_else(|| {
+        if options.bytecode {
+            PathBuf::from("var/phera/app.phb")
+        } else {
+            Path::new("var/phera").join(format!("app{}", std::env::consts::EXE_SUFFIX))
+        }
+    });
+    let output_path = project_root.join(output_path);
 
-    let effective_target = if !options.target_explicit && options.native && single_file.is_some() {
+    let effective_target = if !options.target_explicit && !options.bytecode && single_file.is_some()
+    {
         BuildTarget::Cli
     } else {
         options.target
@@ -417,69 +429,6 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    if options.native {
-        let native_units: Vec<Arc<phera_bytecode::CompiledUnit>> = analyzed
-            .units
-            .iter()
-            .map(|cu| {
-                if cu.unit.source_hash.is_some() {
-                    cu.unit.clone()
-                } else {
-                    let mut owned = (*cu.unit).clone();
-                    owned.source_hash = Some(cu.source_hash);
-                    Arc::new(owned)
-                }
-            })
-            .collect();
-        let native_out = match &options.native_out {
-            Some(dir) if dir.is_absolute() => dir.clone(),
-            Some(dir) => std::env::current_dir()
-                .unwrap_or_else(|_| project_root.clone())
-                .join(dir),
-            None => project_root.join("var/phera/native"),
-        };
-        let hot_filter = match &options.hot_filter {
-            Some(path) => HotFilter::from_json_file(path)?,
-            None => HotFilter::All,
-        };
-        let workspace_root = find_phera_workspace_root()?;
-        let mut emit_cfg = CrateEmitConfig::new(workspace_root);
-        emit_cfg.lto = options.native_lto;
-        emit_cfg.emit_guarded = options.emit_guarded;
-        let unit_refs: Vec<&phera_bytecode::CompiledUnit> =
-            native_units.iter().map(Arc::as_ref).collect();
-        let generated = emit_crate(
-            &native_out,
-            &emit_cfg,
-            &unit_refs,
-            phera_runtime::image::native_abi(),
-            &hot_filter,
-        )?;
-        eprintln!(
-            "Generated native Rust crate at {} ({} units, {} functions compiled, {} lowered / {} fallback ops) in {} ms",
-            native_out.display(),
-            generated.stats.units_emitted,
-            generated.stats.functions_compiled,
-            generated.stats.lowered_instructions,
-            generated.stats.fallback_instructions,
-            started.elapsed().as_millis()
-        );
-
-        if !options.emit_rust_only {
-            let binary_path = build_native_crate(&native_out, &emit_cfg.package_name)?;
-            println!("{}", binary_path.display());
-            eprintln!(
-                "Built native binary {} in {} ms",
-                binary_path.display(),
-                started.elapsed().as_millis()
-            );
-        }
-
-        if !explicit_phb_output {
-            return Ok(ExitCode::SUCCESS);
-        }
-    }
-
     let skipped_compile = analyzed.compile_failures.len();
     let input = assemble_image_input(
         &project_root,
@@ -504,10 +453,69 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         let verified_units = reopened
             .verify_all_units()
             .map_err(|error| format!("verification failed: {error}"))?;
+        eprintln!("Verified {verified_units} units in the AOT image");
+    }
+
+    if !options.bytecode {
+        let native_out = match &options.native_out {
+            Some(dir) if dir.is_absolute() => dir.clone(),
+            Some(dir) => std::env::current_dir()
+                .unwrap_or_else(|_| project_root.clone())
+                .join(dir),
+            None => project_root.join("var/phera/native"),
+        };
+        let hot_filter = match &options.hot_filter {
+            Some(path) => HotFilter::from_json_file(path)?,
+            None => HotFilter::All,
+        };
+        let workspace_root = find_phera_workspace_root()?;
+        let mut emit_cfg = CrateEmitConfig::new(workspace_root);
+        emit_cfg.lto = options.native_lto.unwrap_or_default();
+        emit_cfg.embedded_target = Some(primary_target);
+        emit_cfg.emit_guarded = options.emit_guarded;
+        let unit_refs: Vec<_> = input
+            .files
+            .iter()
+            .filter_map(|file| match primary_target {
+                ImageTarget::Cli => file.unit_cli,
+                ImageTarget::Web => file.unit_web,
+            })
+            .map(|id| input.units[id as usize].as_ref())
+            .collect();
+        // Keep the generated sources and their matching image together
+        // through compilation when another build uses the same crate directory.
+        let _crate_lock = lock_build_directory(&native_out, ".phera-generate.lock")?;
+        let generated = emit_crate(
+            &native_out,
+            &emit_cfg,
+            &unit_refs,
+            phera_runtime::image::native_abi(),
+            &hot_filter,
+        )?;
+        write_encoded_image(&native_out.join("src/app.phb"), &bytes)
+            .map_err(|error| error.to_string())?;
         eprintln!(
-            "Verified {verified_units} units in {}",
-            output_path.display()
+            "Generated native Rust crate at {} ({} units, {} functions compiled, {} lowered / {} fallback ops) in {} ms",
+            native_out.display(),
+            generated.stats.units_emitted,
+            generated.stats.functions_compiled,
+            generated.stats.lowered_instructions,
+            generated.stats.fallback_instructions,
+            started.elapsed().as_millis()
         );
+
+        if !options.emit_rust_only {
+            build_native_crate(&native_out, &emit_cfg.package_name, &output_path)?;
+            if options.audit.is_none() {
+                println!("{}", output_path.display());
+            }
+            eprintln!(
+                "Built native executable {} in {} ms",
+                output_path.display(),
+                started.elapsed().as_millis()
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
     }
 
     let bytes_written =
@@ -608,6 +616,7 @@ fn assemble_image_input(
         }
 
         let mut primary = (*compiled.unit).clone();
+        primary.source_hash = Some(compiled.source_hash);
         primary.facts = Some(Arc::new(unit_facts));
         let primary_id = units.len() as u32;
         units.push(Arc::new(primary));
@@ -916,12 +925,34 @@ fn find_phera_workspace_root() -> Result<PathBuf, String> {
     }
 
     Err(
-        "cannot locate Phera workspace root for `--native` path dependencies; set PHERA_WORKSPACE_ROOT"
+        "cannot locate Phera workspace root for native build dependencies; set PHERA_WORKSPACE_ROOT or use --bytecode"
             .to_owned(),
     )
 }
 
-fn build_native_crate(crate_dir: &Path, package_name: &str) -> Result<PathBuf, String> {
+fn lock_build_directory(dir: &Path, name: &str) -> Result<std::fs::File, String> {
+    let lock_path = dir.join(name);
+    let lock = (|| -> std::io::Result<_> {
+        std::fs::create_dir_all(dir)?;
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        file.lock()?;
+        Ok(file)
+    })();
+    lock.map_err(|error| format!("cannot lock `{}`: {error}", lock_path.display()))
+}
+
+fn build_native_crate(crate_dir: &Path, package_name: &str, output: &Path) -> Result<(), String> {
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate_dir.join("target"));
+    // Cargo releases its directory lock before we copy the artifact. Keep
+    // other Phera builds using this target directory from replacing it first.
+    let _target_lock = lock_build_directory(&target_dir, ".phera-link.lock")?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| std::ffi::OsString::from("cargo"));
     let manifest_path = crate_dir.join("Cargo.toml");
     let status = Command::new(&cargo)
@@ -929,6 +960,8 @@ fn build_native_crate(crate_dir: &Path, package_name: &str) -> Result<PathBuf, S
         .arg("--release")
         .arg("--manifest-path")
         .arg(&manifest_path)
+        .arg("--target-dir")
+        .arg(&target_dir)
         .status()
         .map_err(|e| format!("failed to invoke cargo: {e}"))?;
     if !status.success() {
@@ -938,9 +971,6 @@ fn build_native_crate(crate_dir: &Path, package_name: &str) -> Result<PathBuf, S
         ));
     }
 
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate_dir.join("target"));
     let exe_name = format!("{package_name}{}", std::env::consts::EXE_SUFFIX);
     let binary = target_dir.join("release").join(exe_name);
     if !binary.is_file() {
@@ -949,7 +979,21 @@ fn build_native_crate(crate_dir: &Path, package_name: &str) -> Result<PathBuf, S
             binary.display()
         ));
     }
-    Ok(binary)
+    install_native_binary(&binary, output).map_err(|error| {
+        format!(
+            "cannot write native executable `{}`: {error}",
+            output.display()
+        )
+    })
+}
+
+fn install_native_binary(source: &Path, destination: &Path) -> std::io::Result<()> {
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let temp = tempfile::NamedTempFile::new_in(parent)?;
+    std::fs::copy(source, temp.path())?;
+    temp.persist(destination)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -960,7 +1004,6 @@ mod tests {
     fn parses_native_build_flags() {
         let opts = BuildOptions::parse(
             [
-                "--native",
                 "--native-out",
                 "/tmp/native-out",
                 "--emit-rust-only",
@@ -975,11 +1018,11 @@ mod tests {
             .map(str::to_owned),
         )
         .expect("parse native options");
-        assert!(opts.native);
+        assert!(!opts.bytecode);
         assert!(opts.emit_rust_only);
         assert_eq!(opts.native_out, Some(PathBuf::from("/tmp/native-out")));
         assert_eq!(opts.hot_filter, Some(PathBuf::from("/tmp/hot.json")));
-        assert_eq!(opts.native_lto, NativeLto::Thin);
+        assert_eq!(opts.native_lto, Some(NativeLto::Thin));
         assert!(opts.emit_guarded);
         assert_eq!(opts.path, PathBuf::from("benchmarks/bench-objects.php"));
     }

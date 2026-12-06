@@ -145,7 +145,7 @@ impl CodeCache {
                     phera_aot::ImageTarget::Cli => "cli",
                 };
                 return Err(RuntimeError::Internal(format!(
-                    "Phera AOT image has no {target_name} units; rebuild with `phera build --target {target_name}` or `--target both`"
+                    "Phera AOT image has no {target_name} units; rebuild with `phera build --bytecode --target {target_name}` or `--target both`"
                 )));
             }
             return Ok(None);

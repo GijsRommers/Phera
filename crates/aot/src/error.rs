@@ -38,11 +38,11 @@ impl fmt::Display for ImageError {
             Self::InvalidMagic => write!(f, "not a Phera AOT image (.phb): invalid file header"),
             Self::UnsupportedVersion { found, expected } => write!(
                 f,
-                "unsupported Phera AOT image format version {found} (this binary supports version {expected}); rebuild with `phera build`"
+                "unsupported Phera AOT image format version {found} (this binary supports version {expected}); rebuild the image"
             ),
             Self::AbiMismatch { .. } => write!(
                 f,
-                "Phera AOT image ABI mismatch: the image was built with a different Phera version, OS, bytecode revision, or extension inventory; rebuild with `phera build`"
+                "Phera AOT image ABI mismatch: the image was built with a different Phera version, OS, bytecode revision, or extension inventory; rebuild the image"
             ),
             Self::ChecksumMismatch => write!(
                 f,

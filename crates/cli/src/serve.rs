@@ -40,37 +40,30 @@ use static_file::Conditions;
 
 pub(crate) fn serve(
     options: ServeOptions,
-    native_registry: Option<Arc<phera_vm::native_aot::NativeAotRegistry>>,
+    native_registry: crate::LinkedRegistry,
+    embedded: Option<&'static [u8]>,
 ) -> ExitCode {
-    let image = if let Some(image_path) = &options.image {
-        if options.dev {
+    let native_registry = native_registry
+        .for_target(phera_aot::ImageTarget::Web)
+        .cloned();
+    let image = if options.dev {
+        if let Some(image_path) = &options.image {
             eprintln!(
                 "phera serve: --dev ignores --image {} and compiles from source",
                 image_path.display()
             );
-            None
-        } else {
-            match phera_runtime::image::open_image(image_path) {
-                Ok(image) => {
-                    if image.mode() == phera_bytecode::facts::BuildMode::Strict
-                        && !image.manifest().has_web
-                    {
-                        eprintln!(
-                            "Image {} has no web units; rebuild with `phera build --target web` or `--target both`.",
-                            image_path.display()
-                        );
-                        return ExitCode::FAILURE;
-                    }
-                    Some(image)
-                }
-                Err(error) => {
-                    eprintln!("Cannot open image {}: {error}", image_path.display());
-                    return ExitCode::FAILURE;
-                }
+        }
+        None
+    } else {
+        match crate::ImageSource::new(options.image.as_deref(), embedded)
+            .load(phera_aot::ImageTarget::Web)
+        {
+            Ok(image) => image,
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
             }
         }
-    } else {
-        None
     };
 
     let mut site = match &image {
@@ -304,7 +297,7 @@ pub(crate) fn serve(
                 .image
                 .as_deref()
                 .map(|p| p.display().to_string())
-                .unwrap_or_default(),
+                .unwrap_or_else(|| "(embedded)".to_owned()),
             image.files().len(),
             match image.mode() {
                 phera_bytecode::facts::BuildMode::Hybrid => "hybrid",

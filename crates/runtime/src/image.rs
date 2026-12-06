@@ -148,7 +148,7 @@ pub fn native_abi_hash(target: ImageTarget) -> [u8; 16] {
     }
 }
 
-/// Both inventories' ABI hashes, which `phera build --native` writes into the
+/// Both inventories' ABI hashes, which `phera build` writes into the
 /// generated registry.
 pub fn native_abi() -> NativeAbi {
     NativeAbi {

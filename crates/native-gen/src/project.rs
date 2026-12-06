@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use phera_aot::ImageTarget;
 use phera_vm::native_aot::NativeAbi;
 
 use crate::lower::LoweredUnit;
@@ -47,6 +48,8 @@ pub struct CrateEmitConfig {
     /// and interprets exactly, and a second instantiation of every body
     /// doubles the generated machine code.
     pub emit_guarded: bool,
+    /// Target of the lowered units when the caller provides `src/app.phb`.
+    pub embedded_target: Option<ImageTarget>,
 }
 
 impl CrateEmitConfig {
@@ -56,6 +59,7 @@ impl CrateEmitConfig {
             phera_workspace_root,
             lto: NativeLto::default(),
             emit_guarded: false,
+            embedded_target: None,
         }
     }
 }
@@ -139,7 +143,12 @@ pub fn render_generated_mod(abi: NativeAbi, units: &[LoweredUnit], emit_guarded:
 
 /// Renders `src/main.rs` for the standalone binary crate.
 pub fn render_main_rs() -> String {
-    "\
+    render_main_with_entry("phera_cli::main_with_native(Some(generated::registry()))")
+}
+
+fn render_main_with_entry(entry: &str) -> String {
+    format!(
+        "\
 #![forbid(unsafe_code)]
 
 mod generated;
@@ -151,11 +160,11 @@ use mimalloc::MiMalloc;
 #[global_allocator]
 static ALLOCATOR: MiMalloc = MiMalloc;
 
-fn main() -> ExitCode {
-    phera_cli::main_with_native(Some(generated::registry()))
-}
+fn main() -> ExitCode {{
+    {entry}
+}}
 "
-    .to_owned()
+    )
 }
 
 /// Renders `Cargo.toml` for the standalone binary crate.
@@ -224,7 +233,19 @@ pub fn write_crate_dir(
     }
 
     write_if_changed(&output_dir.join("Cargo.toml"), &render_cargo_toml(config))?;
-    write_if_changed(&src_dir.join("main.rs"), &render_main_rs())?;
+    let main = match config.embedded_target {
+        Some(target) => {
+            let target = match target {
+                ImageTarget::Cli => "Cli",
+                ImageTarget::Web => "Web",
+            };
+            render_main_with_entry(&format!(
+                "phera_cli::main_with_embedded_image(\n        generated::registry(),\n        include_bytes!(\"app.phb\"),\n        phera_cli::ImageTarget::{target},\n    )"
+            ))
+        }
+        None => render_main_rs(),
+    };
+    write_if_changed(&src_dir.join("main.rs"), &main)?;
     write_if_changed(
         &gen_dir.join("mod.rs"),
         &render_generated_mod(abi, units, config.emit_guarded),

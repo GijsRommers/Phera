@@ -2568,7 +2568,7 @@ language, Hack. Both halves of that story are useful.
   known, every function, class and constant is resolved before the first
   request, class layouts are final, and calls and property accesses compile
   to indexes. Phera's link step (10.5) is the lazy version of this; a
-  `phera build` that produces one resolved image for production is the
+  `phera build --bytecode` that produces one resolved image for production is the
   eager one, and fits section 5 (start requests from a loaded image).
 - **Types that drive the compiler.** HHVM infers types across the whole
   program and emits specialised bytecode. Phera will have the same
