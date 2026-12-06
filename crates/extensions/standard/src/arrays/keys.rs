@@ -3,7 +3,7 @@
 
 use phera_extension_api::{
     ArrayKey, Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, PhpArray,
-    PhpString, Value, args,
+    PhpString, Registry, Value, args,
 };
 
 use super::search;
@@ -23,6 +23,12 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     ARRAY_CHANGE_KEY_CASE,
     KEY_EXISTS,
 ];
+
+pub(super) fn register_sync_selectors(registry: &mut Registry) {
+    registry.register_sync_selector("array_keys", |slots| {
+        matches!(slots, [Some(Value::Array(_))]).then_some(array_keys_unfiltered)
+    });
+}
 
 /// `array_values(array $array): array`, the values as a list.
 ///
@@ -66,15 +72,20 @@ fn array_keys(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'
     Box::pin(collect_keys(context, arguments))
 }
 
+fn array_keys_unfiltered(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+    let array = required_array(arguments, 0);
+    Ok(Value::from(PhpArray::from_values(
+        array.keys().map(Value::from),
+        array.len(),
+    )))
+}
+
 async fn collect_keys(context: &mut dyn Context, arguments: Vec<Value>) -> NativeResult {
     let arguments = &arguments;
-    let array = required_array(arguments, 0);
     let Some(filter) = arguments.get(1) else {
-        return Ok(Value::from(PhpArray::from_values(
-            array.keys().map(Value::from),
-            array.len(),
-        )));
+        return array_keys_unfiltered(context, arguments);
     };
+    let array = required_array(arguments, 0);
     let equality = search::Equality::from_strict_argument(arguments);
     let mut result = PhpArray::new();
     for (key, value) in array.iter() {

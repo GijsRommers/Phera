@@ -136,13 +136,10 @@ impl Vm {
 
     /// A subclass lists inherited interfaces before its own additions.
     pub(crate) fn class_relations(&self, operation: ClassFunction, class: &Class) -> NativeResult {
-        let mut result = PhpArray::new();
         if matches!(operation, ClassFunction::ClassUses) {
-            for name in &class.traits {
-                result.insert(ArrayKey::str(name.as_str()), Value::from(name.as_str()));
-            }
-            return Ok(Value::from(result));
+            return Ok(class_uses(class));
         }
+        let mut result = PhpArray::new();
         let mut ancestors = Vec::new();
         let mut parent = class.parent.as_deref();
         while let Some(class) = parent {
@@ -166,6 +163,21 @@ impl Vm {
         }
         Ok(Value::from(result))
     }
+}
+
+/// Directly used traits, in linking order, using the class names already
+/// stored as PHP strings on the linked traits.
+pub(crate) fn class_uses(class: &Class) -> Value {
+    let mut result = PhpArray::with_capacity(class.traits.len());
+    for used in &class.traits {
+        let key = match &used.name_value {
+            Value::InternedStr(name) => ArrayKey::Interned(name),
+            Value::String(name) => ArrayKey::String(name.clone()),
+            _ => unreachable!("a linked trait has a string name"),
+        };
+        result.insert(key, used.name_value.clone());
+    }
+    Value::from(result)
 }
 
 /// Every interface of `class`, in PHP's linked order. User classes with an

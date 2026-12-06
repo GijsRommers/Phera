@@ -31,7 +31,7 @@ pub(crate) struct Class {
     pub(crate) ancestor_indices: Box<[super::ClassIndex]>,
     pub(crate) parent: Option<Rc<Class>>,
     pub(crate) interfaces: Vec<Rc<Class>>,
-    pub(crate) traits: Vec<String>,
+    pub(crate) traits: Vec<Rc<Class>>,
     pub(crate) enum_info: Option<super::enums::EnumInfo>,
     pub(crate) kind: ClassKind,
     pub(crate) is_abstract: bool,

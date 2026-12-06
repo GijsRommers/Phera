@@ -183,6 +183,10 @@ fn scan_numeric(bytes: &[u8]) -> Option<(NumVal, i8, usize)> {
 
 /// `is_numeric()`: whole string (with surrounding whitespace) numeric.
 pub fn is_numeric(bytes: &[u8]) -> bool {
+    // Whitespace, signs, dot and digits are all at or below ASCII '9'.
+    if bytes.first().is_none_or(|first| *first > b'9') {
+        return false;
+    }
     let p = parse_numeric(bytes);
     p.value.is_some() && p.exact
 }

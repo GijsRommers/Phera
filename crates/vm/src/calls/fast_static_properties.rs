@@ -43,7 +43,7 @@ impl Machine<'_> {
 
     /// The value `path` names: `Some(None)` when a key on the way is
     /// missing, `None` for a path this does not take.
-    fn static_value(&self, position: Position, path: PathId) -> Option<Option<Value>> {
+    pub(super) fn static_value(&self, position: Position, path: PathId) -> Option<Option<Value>> {
         let function = position.frame.function;
         let body = self.code.function(function).paths.get(path.index())?;
         let PathBase::NamedStaticProperty { class, name, .. } = body.base else {

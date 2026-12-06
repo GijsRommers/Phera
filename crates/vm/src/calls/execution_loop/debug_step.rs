@@ -43,6 +43,7 @@ impl Vm {
             class_states: &self.class_states,
             enum_cases: &self.enum_cases,
             globals: &self.globals,
+            static_variables: &self.static_variables,
             constant_epoch,
             property_references: &self.property_references,
             finally_stack: &mut self.finally_stack,

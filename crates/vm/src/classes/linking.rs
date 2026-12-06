@@ -606,10 +606,7 @@ impl Vm {
             has_native_layout: parent.as_ref().is_some_and(|class| class.has_native_layout),
             parent,
             interfaces,
-            traits: traits
-                .into_iter()
-                .map(|used_trait| used_trait.name.clone())
-                .collect(),
+            traits,
             enum_info,
             kind: declaration.kind,
             is_abstract: declaration.is_abstract,

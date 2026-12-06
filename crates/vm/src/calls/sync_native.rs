@@ -65,11 +65,12 @@ pub(crate) enum PureNative {
     ArrayLast,
     ArrayKeyFirst,
     ArrayKeyLast,
+    IsNumeric,
 }
 
 impl PureNative {
     /// Every pure built-in, in declaration order: `ALL[n] as u8 == n`.
-    const ALL: [Self; 41] = [
+    const ALL: [Self; 42] = [
         Self::StrStartsWith,
         Self::StrEndsWith,
         Self::StrContains,
@@ -111,6 +112,7 @@ impl PureNative {
         Self::ArrayLast,
         Self::ArrayKeyFirst,
         Self::ArrayKeyLast,
+        Self::IsNumeric,
     ];
 
     /// The pure built-in whose discriminant is `index`.
@@ -151,6 +153,7 @@ impl PureNative {
             "is_string" => Self::IsString,
             "is_array" => Self::IsArray,
             "is_iterable" => Self::IsIterable,
+            "is_numeric" => Self::IsNumeric,
             "strtolower" => Self::Strtolower,
             "ucfirst" => Self::Ucfirst,
             "lcfirst" => Self::Lcfirst,

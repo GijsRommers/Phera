@@ -11,11 +11,10 @@
 //! the argument is the value the path holds, read as a read of it is: a
 //! declared property through the instruction's property site
 //! (`fast_properties`), an element of an array property
-//! (`fast_property_elements`), or an element of a local array. Then it is
-//! sent as `SendValue` sends it (`fast_calls`). A parameter that takes a
-//! reference, a missing element (which warns), a PHP reference on the way
-//! and anything the reads leave to the VM answer [`Step::Slow`] with
-//! nothing changed.
+//! (`fast_property_elements`), an element of a local array, a static
+//! property, or `$this`. Then it is sent as `SendValue` sends it
+//! (`fast_calls`). A missing element (which warns) and anything the reads
+//! leave to the VM answer [`Step::Slow`] with nothing changed.
 //!
 //! A by-reference parameter of a lean native call, or an untyped one of a
 //! PHP function, takes a declared untyped property of an object as a
@@ -39,7 +38,13 @@ impl Machine<'_> {
         let Some(call) = self.stack.last_call().copied() else {
             return Step::Slow;
         };
+        if call.flags.contains(CallFlags::NAMED) {
+            return Step::Slow;
+        }
         let index = call.sent as usize;
+        if call.base() + index >= self.registers.len() {
+            return Step::Slow;
+        }
         let takes_value = match call.callee {
             PreparedCallee::Php(function) => {
                 !call.flags.contains(CallFlags::DETAILS)
@@ -89,11 +94,13 @@ impl Machine<'_> {
         }
         match (body.base, body.steps.as_slice()) {
             (PathBase::Register(_), [PathStep::Index(_), ..]) => {
-                match self.local_element(position, path)?? {
-                    Value::Reference(_) => None,
-                    value => Some(value.clone()),
-                }
+                self.local_element(position, path)?
             }
+            (PathBase::This { .. }, []) => self
+                .property_object(position, body.base)
+                .cloned()
+                .map(Value::Object),
+            (PathBase::NamedStaticProperty { .. }, _) => self.static_value(position, path)?,
             _ => None,
         }
     }

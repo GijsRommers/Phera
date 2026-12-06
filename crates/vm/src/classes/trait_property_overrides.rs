@@ -26,12 +26,7 @@ impl Vm {
             if !seen.insert(provider.index) {
                 continue;
             }
-            pending.extend(
-                provider
-                    .traits
-                    .iter()
-                    .filter_map(|name| self.classes.get(name)),
-            );
+            pending.extend(provider.traits.iter().cloned());
             let Some((first, index)) = provider.declaration else {
                 continue;
             };

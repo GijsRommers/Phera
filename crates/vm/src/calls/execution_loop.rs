@@ -139,6 +139,7 @@ pub(super) struct Machine<'a> {
     /// The request's global variables that no frame holds, read by
     /// `global $name`.
     pub(super) globals: &'a crate::globals::Globals,
+    pub(super) static_variables: &'a crate::static_variables::StaticVariables,
     /// The constant table's epoch: which cached constant reads still hold.
     pub(super) constant_epoch: u64,
     /// Borrowed lazily only when `Assign` targets an actual PHP reference,
@@ -265,6 +266,7 @@ impl Vm {
                 class_states: &self.class_states,
                 enum_cases: &self.enum_cases,
                 globals: &self.globals,
+                static_variables: &self.static_variables,
                 constant_epoch,
                 property_references: &self.property_references,
                 finally_stack: &mut self.finally_stack,
@@ -582,7 +584,9 @@ impl<'a> Machine<'a> {
                     }
                 }
                 Step::Slow => {
-                    self.executed += executed;
+                    if COUNT {
+                        return self.counted_slow(non_simple, ip, work, executed);
+                    }
                     self.work = work;
                     self.publish(ip);
                     return LoopExit::Slow(*non_simple);
@@ -595,6 +599,22 @@ impl<'a> Machine<'a> {
             }
             continue 'frames;
         }
+    }
+
+    /// Publish the bytecode count on a fallback from the counted loop.
+    #[cold]
+    #[inline(never)]
+    fn counted_slow(
+        &mut self,
+        instruction: &Instruction,
+        ip: usize,
+        work: usize,
+        executed: u64,
+    ) -> LoopExit {
+        self.executed += executed;
+        self.work = work;
+        self.publish(ip);
+        LoopExit::Slow(*instruction)
     }
 
     /// The arms of [`Machine::step`] that the routes rarely run: kept out of
@@ -670,6 +690,14 @@ impl<'a> Machine<'a> {
                 with: None,
             } if !GUARDED => self.clone_object(position, dst, src),
             Instruction::InitDynamicCall { callee } => self.prepare_closure(position, callee),
+            Instruction::DynamicMethodCall { receiver, method } => {
+                self.prepare_dynamic_method::<GUARDED>(position, receiver, method)
+            }
+            Instruction::BindStatic {
+                local,
+                variable,
+                initialized,
+            } => self.bind_initialized_static::<GUARDED>(position, local, variable, initialized),
             Instruction::FinallyCall {
                 state,
                 target,
@@ -888,6 +916,8 @@ impl<'a> Machine<'a> {
             | Instruction::New { .. }
             | Instruction::Clone { with: None, .. }
             | Instruction::InitDynamicCall { .. }
+            | Instruction::DynamicMethodCall { .. }
+            | Instruction::BindStatic { .. }
             | Instruction::FinallyCall { .. }
             | Instruction::FinallyReturn { .. }
             | Instruction::FinallyDiscard { .. } => {

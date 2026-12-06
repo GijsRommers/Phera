@@ -36,13 +36,12 @@ impl Vm {
                     return None;
                 };
                 let provider = if let Some(trait_name) = trait_name {
-                    self.classes.get(trait_name)
+                    self.classes.get_ref(trait_name)
                 } else {
                     let key = method.to_ascii_lowercase();
                     class
                         .traits
                         .iter()
-                        .filter_map(|name| self.classes.get(name))
                         .find(|provider| provider.methods.contains_key(&key))
                 }?;
                 Some((alias.clone(), format!("{}::{method}", provider.name)))
@@ -63,23 +62,12 @@ impl Vm {
                 .map(|declaration| (first, unit.as_ref(), declaration))
         };
         let mut sources: Vec<_> = class.declaration.and_then(compiled).into_iter().collect();
-        let mut pending: Vec<_> = class
-            .traits
-            .iter()
-            .rev()
-            .filter_map(|name| self.classes.get(name))
-            .collect();
+        let mut pending: Vec<_> = class.traits.iter().rev().collect();
         let mut visited = HashSet::new();
         while let Some(provider) = pending.pop() {
             if visited.insert(provider.index) {
                 sources.extend(provider.declaration.and_then(compiled));
-                pending.extend(
-                    provider
-                        .traits
-                        .iter()
-                        .rev()
-                        .filter_map(|name| self.classes.get(name)),
-                );
+                pending.extend(provider.traits.iter().rev());
             }
         }
         sources

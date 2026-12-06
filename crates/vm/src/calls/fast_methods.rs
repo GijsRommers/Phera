@@ -39,6 +39,82 @@ use crate::unit_caches::{
 };
 
 impl Machine<'_> {
+    /// Resolve a computed name before sending arguments, just as a literal
+    /// method call does. The class's string table accepts a borrowed name.
+    #[inline(never)]
+    pub(super) fn prepare_dynamic_method<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        receiver: Reg,
+        method: Reg,
+    ) -> Step {
+        let base = position.frame.base();
+        let [Some(receiver)] = self.registers.window(base + receiver.index(), 1) else {
+            return Step::Slow;
+        };
+        let Ok(receiver) = receiver.try_deref() else {
+            return Step::Slow;
+        };
+        let Value::Object(object) = &*receiver else {
+            return Step::Slow;
+        };
+        let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
+            return Step::Slow;
+        };
+        if class.origin != crate::classes::class::ClassOrigin::User
+            || (self.classes.has_lazy_objects && object.lazy().is_some())
+        {
+            return Step::Slow;
+        }
+        let [Some(name)] = self.registers.window(base + method.index(), 1) else {
+            return Step::Slow;
+        };
+        let Ok(name_value) = name.try_deref() else {
+            return Step::Slow;
+        };
+        let Some(name) = name_value
+            .as_str_bytes()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        else {
+            return Step::Slow;
+        };
+        let mut buffer = [0; 64];
+        let Some(lower) = crate::class_member_queries::lowercase_method(name, &mut buffer) else {
+            return Step::Slow;
+        };
+        let scope = self.caller_scope(position).map(Rc::as_ref);
+        let Some(method) = crate::classes::method_lookup::instance_method(class, lower, scope)
+        else {
+            return Step::Slow;
+        };
+        let MethodBody::User(function) = method.body else {
+            return Step::Slow;
+        };
+        if method.is_abstract
+            || !match method.visibility {
+                Visibility::Public => true,
+                Visibility::Private => scope.is_some_and(|scope| scope.name == method.declaring),
+                Visibility::Protected => scope.is_some_and(|scope| {
+                    scope.is_a(&method.declaring)
+                        || self
+                            .classes
+                            .get_ref(&method.declaring)
+                            .is_some_and(|owner| owner.is_a(&scope.name))
+                }),
+            }
+        {
+            return Step::Slow;
+        }
+        let (this, called) = if method.is_static {
+            (None, Some(class.index))
+        } else {
+            (Some(object.clone()), None)
+        };
+        drop(name_value);
+        drop(receiver);
+        self.prepare_php_method::<GUARDED>(position, function, this, called)
+    }
+
     /// `InitMethodCall` of a public instance method written in PHP: reserve
     /// the method's window with the receiver in its first register.
     #[inline(always)]

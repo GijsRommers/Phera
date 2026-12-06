@@ -18,7 +18,9 @@
 //! them). Each answers [`Step::Slow`], having changed nothing, when its
 //! case is not the plain one, and the VM runs the instruction.
 
-use phera_bytecode::{FetchMode, Instruction, NameId, PathBase, PathId, Reg, SymbolId};
+use phera_bytecode::{
+    FetchMode, Instruction, NameId, PathBase, PathId, Reg, StaticId, SymbolId, Target,
+};
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
@@ -185,6 +187,57 @@ impl Machine<'_> {
             }
             _ => Step::Slow,
         }
+    }
+
+    pub(super) fn bind_initialized_static<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        local: Reg,
+        variable: StaticId,
+        initialized: Target,
+    ) -> Step {
+        let Some(value) = self.initialized_static(position, variable) else {
+            return Step::Slow;
+        };
+        self.store_quiet::<GUARDED>(
+            Position {
+                ip: initialized.index(),
+                ..position
+            },
+            local,
+            value,
+        )
+    }
+
+    fn initialized_static(&self, position: Position, variable: StaticId) -> Option<Value> {
+        use crate::calls::prepared_call::CallKind;
+        use crate::closures::{ClosureOrigin, ClosureState};
+        use crate::references::StaticKey;
+
+        if position.frame.kind() == CallKind::Closure {
+            let native = self
+                .current_context()?
+                .closure()?
+                .native
+                .try_borrow()
+                .ok()?;
+            let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
+            if state.origin == ClosureOrigin::Lexical {
+                return state
+                    .statics
+                    .as_ref()?
+                    .try_borrow()
+                    .ok()?
+                    .get(&variable.0)
+                    .cloned();
+            }
+        }
+        self.static_variables
+            .get(&StaticKey {
+                function: position.frame.function,
+                variable: variable.0,
+            })
+            .cloned()
     }
 
     /// A quiet read of a plain variable (`$value ?? $default`): its value,

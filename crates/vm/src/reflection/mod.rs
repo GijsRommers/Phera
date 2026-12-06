@@ -482,7 +482,7 @@ impl Vm {
                 .into_iter()
                 .map(|interface| interface.name.clone())
                 .collect(),
-            traits: class.traits.clone(),
+            traits: class.traits.iter().map(|used| used.name.clone()).collect(),
             trait_aliases,
             enum_backing: class
                 .enum_info

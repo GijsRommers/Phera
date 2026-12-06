@@ -862,7 +862,7 @@ impl Machine<'_> {
             PreparedCallee::Php(function) => function,
             PreparedCallee::Constructed => return self.finish_construction(position, destination),
             PreparedCallee::General => {
-                return self.finish_direct_method(position, destination, call);
+                return self.finish_general_call(position, destination, call);
             }
             // A pure built-in answers in the loop (`call_prepared_native`;
             // its store is the guarded one, which is right in either loop).

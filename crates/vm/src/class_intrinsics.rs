@@ -1,6 +1,6 @@
 //! `class_exists('A')` may load A, whereas `class_exists('A', false)` only checks the table.
 
-use phera_bytecode::{ClassKind, Visibility};
+use phera_bytecode::ClassKind;
 use phera_extension_api::{NativeError, NativeResult};
 use phera_value::{PhpArray, Value};
 
@@ -230,15 +230,11 @@ impl Vm {
                         class.name != phera_extension_api::serialization::INCOMPLETE_CLASS
                             && self.class_property_exists(&value, &class, &name)
                     } else {
-                        class
-                            .methods
-                            .get(&name.to_ascii_lowercase())
-                            .is_some_and(|method| {
-                                method.visibility != Visibility::Private
-                                    || method.declaring == class.name
-                                    || value.is_object()
-                            })
-                            || (class.name == "Closure" && name.eq_ignore_ascii_case("__invoke"))
+                        crate::class_member_queries::method_exists(
+                            &class,
+                            value.is_object(),
+                            &name.to_ascii_lowercase(),
+                        )
                     }
                 })))
             }
@@ -284,10 +280,14 @@ fn check_object_or_class(function: ClassFunction, value: &Value) -> Result<(), N
     ) {
         return Ok(());
     }
+    let given = match value {
+        Value::Bool(true) => "true".into(),
+        Value::Bool(false) => "false".into(),
+        value => value.type_name(),
+    };
     Err(NativeError::type_error(format!(
-        "{}(): Argument #1 ($object_or_class) must be of type object|string, {} given",
+        "{}(): Argument #1 ($object_or_class) must be of type object|string, {given} given",
         function.name(),
-        value.type_name()
     )))
 }
 
