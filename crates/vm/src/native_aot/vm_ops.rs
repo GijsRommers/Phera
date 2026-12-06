@@ -17,8 +17,11 @@ use phera_bytecode::{
     IterId, MethodSiteId, NameId, PathId, Reg, SymbolId, Target, TypeId,
 };
 
-use super::{CompiledBody, CompiledExit, NativeAotCtx};
+use phera_value::Value;
+
+use super::{CompiledBody, CompiledExit, Entered, NativeAotCtx};
 use crate::calls::execution_loop::Step;
+use crate::calls::prepared_call::CallKind;
 
 impl<const G: bool> NativeAotCtx<'_, '_, G> {
     // -------------------------------------------------------------------------
@@ -26,10 +29,28 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     // -------------------------------------------------------------------------
 
     /// `FetchThis`: `$this` into `dst` (outside an object context the VM
-    /// throws).
+    /// throws). A method keeps its object in the register below its
+    /// window.
     #[inline(never)]
     pub fn fetch_this(&mut self, ip: u32, dst: Reg) -> Result<(), CompiledExit> {
+        if self.frame.kind() != CallKind::Function
+            && let Some(Some(Value::Object(object))) = self
+                .base
+                .checked_sub(1)
+                .and_then(|below| self.machine.registers.slot_at(below))
+        {
+            let this = Value::Object(object.clone());
+            return self.put(ip, dst, this);
+        }
         let step = self.machine.fetch_this(self.position(ip), dst);
+        self.finish_plain(ip, step)
+    }
+
+    /// `Echo` of a string or an integer, collected with what Tier 2
+    /// collects while the output allows it; anything else leaves for the VM.
+    #[inline(never)]
+    pub fn echo(&mut self, ip: u32, src: Reg) -> Result<(), CompiledExit> {
+        let step = self.machine.aot_echo(self.position(ip), src);
         self.finish_plain(ip, step)
     }
 
@@ -592,9 +613,9 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     }
 
     /// [`Self::call_direct`] of a function of the same file whose generated
-    /// body is `callee`: the body is called directly, without a look in the
-    /// code table.
-    #[inline(never)]
+    /// body is `callee`: the body is called directly, a call the optimizer
+    /// sees (and may inline), without a look in the code table.
+    #[inline(always)]
     pub fn call_direct_compiled(
         &mut self,
         ip: u32,
@@ -603,6 +624,26 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         (by_copy, dst): (bool, Reg),
         callee: CompiledBody<G>,
     ) -> Result<(), CompiledExit> {
+        match self.enter_direct_in_place(ip, function, (args, count), (by_copy, dst)) {
+            Entered::Known(next) => {
+                let exit = self.run_known(callee, next);
+                self.returned_plain(ip, exit)
+            }
+            Entered::Finished(result) => result,
+        }
+    }
+
+    /// The call of [`Self::call_direct_compiled`]: `Known` when the callee
+    /// may run here. Its body is the one generated code names, since a
+    /// function of the same file is bound with it.
+    #[inline(never)]
+    fn enter_direct_in_place(
+        &mut self,
+        ip: u32,
+        function: FunctionId,
+        (args, count): (Reg, u16),
+        (by_copy, dst): (bool, Reg),
+    ) -> Entered<()> {
         let unit_first = self.machine.code.facts(self.frame.function).unit_first;
         let mut work = self.machine.work;
         let step = self.machine.enter_direct::<G>(
@@ -614,19 +655,85 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             &mut work,
         );
         self.machine.work = work;
-        let next = match step {
-            Step::Switched(next)
-                if self.machine.stack.depth() == self.stack_depth + 1
-                    && self.runs_in_place(next) =>
-            {
-                self.call_known(callee, next)?
+        if let Step::Switched(next) = step
+            && self.machine.stack.depth() == self.stack_depth + 1
+            && self.runs_in_place(next)
+        {
+            if G && self.machine.ids.has_doomed() {
+                return Entered::Finished(Err(self.leave_for(next)));
             }
-            other => self.finish_at(ip, other)?,
-        };
-        if next == ip + 1 {
-            Ok(())
-        } else {
-            Err(self.resume_at(next))
+            return Entered::Known(next);
+        }
+        Entered::Finished(self.finish_plain(ip, step))
+    }
+
+    /// `Call` of a prepared call that native-gen expects to reach the
+    /// generated body `callee` (a function, method, static method or
+    /// constructor of the same build): when the pushed frame's body is
+    /// `callee`, it is called directly. Any other callee runs as
+    /// [`Self::call_prepared`] runs it.
+    #[inline(always)]
+    pub fn call_prepared_known(
+        &mut self,
+        ip: u32,
+        dst: Reg,
+        callee: CompiledBody<G>,
+    ) -> Result<(), CompiledExit> {
+        match self.enter_prepared_expecting(ip, dst, callee as usize) {
+            Entered::Known(next) => {
+                let exit = self.run_known(callee, next);
+                self.returned_plain(ip, exit)
+            }
+            Entered::Finished(result) => result,
+        }
+    }
+
+    #[inline(never)]
+    fn enter_prepared_expecting(&mut self, ip: u32, dst: Reg, expected: usize) -> Entered<()> {
+        let step = self.machine.aot_call_prepared(self.position(ip), dst);
+        match self.expected_callee(&step, expected) {
+            Some(next) => Entered::Known(next),
+            None => Entered::Finished(self.finish_plain(ip, step)),
+        }
+    }
+
+    /// `CallMethod` whose method native-gen expects to be the generated body
+    /// `callee` (`$this->getKeyName()`, a method only one class defines):
+    /// [`Self::call_method_at`], with that body called directly when the
+    /// site's method turns out to be it.
+    #[inline(always)]
+    pub fn call_method_known(
+        &mut self,
+        ip: u32,
+        site: MethodSiteId,
+        dst: Reg,
+        callee: CompiledBody<G>,
+    ) -> Result<u32, CompiledExit> {
+        match self.enter_method_expecting(ip, site, dst, callee as usize) {
+            Entered::Known(next) => {
+                let exit = self.run_known(callee, next);
+                self.returned_at(exit)
+            }
+            Entered::Finished(result) => result,
+        }
+    }
+
+    #[inline(never)]
+    fn enter_method_expecting(
+        &mut self,
+        ip: u32,
+        site: MethodSiteId,
+        dst: Reg,
+        expected: usize,
+    ) -> Entered<u32> {
+        let mut work = self.machine.work;
+        let step = self
+            .machine
+            .call_method::<G>(self.position(ip), site, dst, &mut work);
+        self.machine.work = work;
+        match self.expected_callee(&step, expected) {
+            Some(next) => Entered::Known(next),
+            None => Entered::Finished(self.finish_at(ip, step)),
         }
     }
 

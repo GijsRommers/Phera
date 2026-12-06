@@ -36,18 +36,51 @@ mod parity_calls;
 #[path = "fixtures/parity_destructors.rs"]
 mod parity_destructors;
 
+#[rustfmt::skip]
+#[allow(clippy::all, unused)]
+#[path = "fixtures/parity_dispatch.rs"]
+mod parity_dispatch;
+
+/// Two files whose bodies call each other's: `u0` is parity_cross.php,
+/// `u1` parity_cross_lib.php.
+#[rustfmt::skip]
+#[allow(clippy::all, unused)]
+#[path = "fixtures/parity_cross/mod.rs"]
+mod parity_cross;
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
+/// The generated units for the scripts `names` (one build), each followed
+/// by the table of its bodies, with the number of functions of each file.
+fn generated_units(names: &[&str]) -> Vec<(String, usize)> {
+    let units: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let bytes =
+                std::fs::read(fixtures().join(format!("{name}.php"))).expect("read fixture");
+            compile_bytes_for_target(&bytes, &format!("{name}.php"), ImageTarget::Cli)
+                .expect("compile fixture")
+        })
+        .collect();
+    let refs: Vec<_> = units.iter().collect();
+    let generated = generate_units(&refs, native_abi(), &HotFilter::All);
+    generated
+        .units
+        .iter()
+        .zip(&units)
+        .map(|(lowered, unit)| (with_entries(lowered), unit.functions.len() + 1))
+        .collect()
+}
+
 /// The generated unit for `name.php`, followed by the table of its bodies.
 fn generated_fixture(name: &str) -> (String, usize) {
-    let script = fixtures().join(format!("{name}.php"));
-    let bytes = std::fs::read(&script).expect("read fixture");
-    let unit = compile_bytes_for_target(&bytes, &format!("{name}.php"), ImageTarget::Cli)
-        .expect("compile fixture");
-    let generated = generate_units(&[&unit], native_abi(), &HotFilter::All);
-    let lowered = &generated.units[0];
+    generated_units(&[name]).remove(0)
+}
+
+/// A generated unit's source with `ENTRIES`, the table of its bodies.
+fn with_entries(lowered: &phera_native_gen::LoweredUnit) -> String {
     let mut source = lowered.rust_source.clone();
     source.push_str("\nuse phera_vm::native_aot::CompiledBodyPair;\n\n");
     source.push_str("/// Every compiled body of this unit by ordinal.\n");
@@ -60,11 +93,16 @@ fn generated_fixture(name: &str) -> (String, usize) {
         ));
     }
     source.push_str("];\n");
-    (source, unit.functions.len() + 1)
+    source
 }
 
 fn check_fixture_is_current(name: &str, all_compiled: bool) {
     let (expected, functions) = generated_fixture(name);
+    check_generated(&format!("{name}.rs"), &expected, functions, all_compiled);
+}
+
+fn check_generated(relative: &str, expected: &str, functions: usize, all_compiled: bool) {
+    let name = relative;
     if all_compiled {
         assert_eq!(
             expected
@@ -74,9 +112,9 @@ fn check_fixture_is_current(name: &str, all_compiled: bool) {
             "{name}: every function of the fixture should be compiled"
         );
     }
-    let path = fixtures().join(format!("{name}.rs"));
+    let path = fixtures().join(relative);
     if std::env::var_os("PHERA_BLESS").is_some() {
-        std::fs::write(&path, &expected).expect("write fixture");
+        std::fs::write(&path, expected).expect("write fixture");
         return;
     }
     let committed = std::fs::read_to_string(&path).unwrap_or_default();
@@ -88,11 +126,18 @@ fn check_fixture_is_current(name: &str, all_compiled: bool) {
 }
 
 fn registry(name: &str, entries: &[(u32, CompiledBodyPair)]) -> Arc<NativeAotRegistry> {
-    let bytes = std::fs::read(fixtures().join(format!("{name}.php"))).expect("read fixture");
-    let hash = blake2b_128(&bytes);
+    registry_of(&[(name, entries)])
+}
+
+/// One registry for the bodies of several files.
+fn registry_of(files: &[(&str, &[(u32, CompiledBodyPair)])]) -> Arc<NativeAotRegistry> {
     let mut registry = NativeAotRegistry::new(native_abi());
-    for &(ordinal, body) in entries {
-        registry.register(hash, ordinal, body);
+    for &(name, entries) in files {
+        let bytes = std::fs::read(fixtures().join(format!("{name}.php"))).expect("read fixture");
+        let hash = blake2b_128(&bytes);
+        for &(ordinal, body) in entries {
+            registry.register(hash, ordinal, body);
+        }
     }
     Arc::new(registry)
 }
@@ -129,9 +174,13 @@ fn run_php85(script: &Path) -> Option<String> {
 }
 
 fn assert_parity(name: &str, entries: &[(u32, CompiledBodyPair)]) -> String {
+    assert_parity_with(name, registry(name, entries))
+}
+
+fn assert_parity_with(name: &str, registry: Arc<NativeAotRegistry>) -> String {
     let script = fixtures().join(format!("{name}.php"));
     let (interp_status, interp_out) = run_phera(&script, None);
-    let (native_status, native_out) = run_phera(&script, Some(registry(name, entries)));
+    let (native_status, native_out) = run_phera(&script, Some(registry));
     assert_eq!(
         native_status, interp_status,
         "{name}: exit status\n{native_out}"
@@ -157,6 +206,77 @@ fn calls_fixture_is_current() {
 #[test]
 fn destructors_fixture_is_current() {
     check_fixture_is_current("parity_destructors", true);
+}
+
+#[test]
+fn dispatch_fixture_is_current() {
+    check_fixture_is_current("parity_dispatch", true);
+}
+
+#[test]
+fn cross_fixture_is_current() {
+    let units = generated_units(&["parity_cross", "parity_cross_lib"]);
+    for (index, (expected, functions)) in units.iter().enumerate() {
+        check_generated(
+            &format!("parity_cross/u{index}.rs"),
+            expected,
+            *functions,
+            true,
+        );
+    }
+}
+
+#[test]
+fn generated_code_calls_named_bodies_and_dispatches_switches() {
+    let (dispatch, _) = generated_fixture("parity_dispatch");
+    // `$this->getKeyName()` names the body of Model::getKeyName.
+    assert!(dispatch.contains("ctx.call_method_known("), "{dispatch}");
+    assert!(dispatch.contains("ctx.call_prepared_known("), "{dispatch}");
+    assert!(dispatch.contains("match ctx.switch_int(Reg("), "{dispatch}");
+    assert!(dispatch.contains("match ctx.switch_str(Reg("), "{dispatch}");
+    assert!(dispatch.contains("ctx.echo("), "{dispatch}");
+    assert!(dispatch.contains("ctx.clear_regs("), "{dispatch}");
+    // A numeric case keeps its comparisons: two string `match`es, not three.
+    assert_eq!(
+        dispatch.matches("match ctx.switch_str(").count(),
+        2,
+        "{dispatch}"
+    );
+
+    let units = generated_units(&["parity_cross", "parity_cross_lib"]);
+    // The script calls the library's function by its generated name.
+    assert!(
+        units[0].0.contains("super::u1::phera_aot_u1_f"),
+        "{}",
+        units[0].0
+    );
+}
+
+#[test]
+fn switches_echo_and_named_calls_match_php() {
+    let out = assert_parity("parity_dispatch", parity_dispatch::ENTRIES);
+    assert!(
+        out.contains("zero one minus two three forty other\n"),
+        "{out}"
+    );
+    assert!(out.contains("\n123450\n51000\n"), "{out}");
+    assert!(out.contains("uuid users.models.uuid User:user\n"), "{out}");
+    assert!(out.contains("\n100\nmagic missing(1,2)\n"), "{out}");
+}
+
+#[test]
+fn calls_across_files_match_php() {
+    let registry = registry_of(&[
+        ("parity_cross", parity_cross::u0::ENTRIES),
+        ("parity_cross_lib", parity_cross::u1::ENTRIES),
+    ]);
+    let out = assert_parity_with("parity_cross", registry);
+    assert!(out.contains("42 lib_trace:16 < use_lib\n"), "{out}");
+    assert!(out.contains("caught negative -1 at line 8\n"), "{out}");
+    assert!(
+        out.contains("LibBase/lib/b Local/local/l lib+local base"),
+        "{out}"
+    );
 }
 
 #[test]
