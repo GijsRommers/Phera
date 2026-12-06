@@ -7,7 +7,7 @@ use phera_extension_api::{FunctionEntry, NativeError, NativeFn, NativeResult};
 use phera_value::Value;
 
 /// How far [`Vm::native_entry_sync`] took a native call.
-enum NativeEntry {
+pub(super) enum NativeEntry {
     /// The synchronous body ran.
     Finished(NativeResult),
     /// The arguments are bound; this asynchronous body runs them.
@@ -16,8 +16,25 @@ enum NativeEntry {
     Waiting(Vec<Value>, Stage),
 }
 
+/// An asynchronous body that has started ([`Vm::start_async_body`]).
+pub(super) struct AsyncBody<'a> {
+    /// The body's own future, as its handler made it.
+    pub(super) future: phera_extension_api::LocalFuture<'a, NativeResult>,
+    /// What the call keeps while the body runs, for
+    /// [`Vm::end_async_body`].
+    pub(super) kept: Option<KeptArguments>,
+}
+
+/// What [`Vm::keep_async_native_arguments`] kept of an asynchronous
+/// body's call.
+pub(super) struct KeptArguments {
+    retained: super::native_frames::NativeArguments,
+    /// The published warning frame's id, when a handler is installed.
+    site: Option<u64>,
+}
+
 /// Where a native call that has to wait goes on.
-enum Stage {
+pub(super) enum Stage {
     /// A deprecation notice or an autoloader may run PHP first.
     Start,
     /// The arguments did not bind as they are; a string conversion may
@@ -33,11 +50,13 @@ impl Vm {
     /// `native_diagnostics`): the successful call copies no argument.
     ///
     /// The common call (a synchronous body whose arguments bind without
-    /// running PHP) finishes in [`Vm::native_entry_sync`] and builds no
-    /// future. The rest is boxed, so that this future, which every native
-    /// call of the interpreter embeds, stays small: a deprecation notice or
-    /// an autoloader can run PHP before the body, a string conversion can
-    /// run `__toString`, and an asynchronous body runs its own future.
+    /// running PHP) finishes in [`Vm::native_entry_sync`]; the rest, in
+    /// [`Vm::native_entry_rest`]: a deprecation notice or an autoloader can
+    /// run PHP before the body, a string conversion can run `__toString`,
+    /// and an asynchronous body runs its own future. The interpreter's own
+    /// native calls take these two steps apart
+    /// (`Vm::finish_native_window_at`), so that a synchronous call builds no
+    /// future at all.
     pub(crate) async fn native_entry_origin(
         &mut self,
         entry: FunctionEntry,
@@ -45,7 +64,22 @@ impl Vm {
         origin: ArgumentOrigin,
         binding: ArgumentBinding,
     ) -> NativeResult {
-        match self.native_entry_sync(entry, arguments, origin, binding) {
+        let stopped = self.native_entry_sync(entry, arguments, origin, binding);
+        self.native_entry_rest(entry, stopped, origin, binding)
+            .await
+    }
+
+    /// The part of a native call after [`Vm::native_entry_sync`] stopped
+    /// short of a result: an asynchronous body, or a call that has to wait
+    /// before its body.
+    pub(super) async fn native_entry_rest(
+        &mut self,
+        entry: FunctionEntry,
+        stopped: NativeEntry,
+        origin: ArgumentOrigin,
+        binding: ArgumentBinding,
+    ) -> NativeResult {
+        match stopped {
             NativeEntry::Finished(result) => result,
             NativeEntry::Asynchronous(handler, arguments) => {
                 let traced = self.traced_native(binding);
@@ -61,7 +95,7 @@ impl Vm {
 
     /// Whether a warning raised by the call gets the call's frame: only
     /// with a PHP error handler installed and not already running.
-    fn traced_native(&self, binding: ArgumentBinding) -> bool {
+    pub(super) fn traced_native(&self, binding: ArgumentBinding) -> bool {
         binding.has_native_frame()
             && self.error_handlers.error.is_some()
             && !self.error_handlers.active
@@ -72,7 +106,7 @@ impl Vm {
     /// would have to wait. Not inlined, so that the future of every native
     /// call holds none of this code.
     #[inline(never)]
-    fn native_entry_sync(
+    pub(super) fn native_entry_sync(
         &mut self,
         entry: FunctionEntry,
         mut arguments: Vec<Value>,
@@ -203,7 +237,7 @@ impl Vm {
     /// The rest of a native call that has to wait, from where
     /// [`Vm::native_entry_sync`] stopped.
     #[cold]
-    async fn native_entry_waiting(
+    pub(super) async fn native_entry_waiting(
         &mut self,
         entry: FunctionEntry,
         mut arguments: Vec<Value>,
@@ -330,18 +364,78 @@ impl Vm {
         binding: ArgumentBinding,
         traced: bool,
     ) -> NativeResult {
-        let name = entry.name;
+        let AsyncBody { future, kept } =
+            self.start_async_body(entry, handler, arguments, binding, traced);
+        let result = future.await;
+        self.end_async_body(entry.name, kept, result)
+    }
+
+    /// Starts an asynchronous body: its own future, which the caller
+    /// awaits, and what the call keeps while it runs. Nothing else is
+    /// boxed for it.
+    pub(super) fn start_async_body(
+        &mut self,
+        entry: FunctionEntry,
+        handler: phera_extension_api::AsyncFn,
+        arguments: Vec<Value>,
+        binding: ArgumentBinding,
+        traced: bool,
+    ) -> AsyncBody<'_> {
         if !binding.has_native_frame() {
-            return handler(self, arguments).await;
+            return AsyncBody {
+                future: handler(self, arguments),
+                kept: None,
+            };
         }
-        if self.registry.has_callback_frame(name) {
-            return self
-                .native_callback_frame(name, handler, arguments, traced)
-                .await;
+        if self.registry.has_callback_frame(entry.name) {
+            return AsyncBody {
+                future: self.native_callback_frame(entry.name, handler, arguments, traced),
+                kept: None,
+            };
         }
-        let mut retained = self.retain_native_arguments(&arguments);
+        let kept = self.keep_async_native_arguments(entry, &arguments, traced);
+        AsyncBody {
+            future: handler(self, arguments),
+            kept: Some(kept),
+        }
+    }
+
+    /// The end of an asynchronous body's call, after its future.
+    pub(super) fn end_async_body(
+        &mut self,
+        name: &'static str,
+        kept: Option<KeptArguments>,
+        result: NativeResult,
+    ) -> NativeResult {
+        match kept {
+            Some(kept) => self.end_async_native_function(name, kept, result),
+            None => result,
+        }
+    }
+
+    /// The copies of an asynchronous body's arguments that its call keeps
+    /// while the body runs, published as a warning's frame when `traced`.
+    /// Built outside the future, which holds only the result.
+    fn keep_async_native_arguments(
+        &mut self,
+        entry: FunctionEntry,
+        arguments: &[Value],
+        traced: bool,
+    ) -> KeptArguments {
+        let mut retained = self.retain_native_arguments(arguments);
         let site = traced.then(|| self.publish_lazy_site(entry, retained.take()));
-        let result = handler(self, arguments).await;
+        KeptArguments { retained, site }
+    }
+
+    /// The end of an asynchronous body's call: the kept arguments back, for
+    /// a second call after a class miss and for an exception's frame.
+    fn end_async_native_function(
+        &mut self,
+        name: &'static str,
+        kept: KeptArguments,
+        result: NativeResult,
+    ) -> NativeResult {
+        let KeptArguments { mut retained, site } = kept;
         if let Some(id) = site {
             retained = self.withdraw_lazy_site(id);
         }

@@ -51,53 +51,75 @@ impl Vm {
     fn continue_execution_path<const DEBUG: bool>(
         &mut self,
         stop: usize,
+        work: usize,
+        pending: Option<Result<BatchExit, NativeError>>,
+    ) -> LocalFuture<'_, NativeResult> {
+        Box::pin(self.execution_path::<DEBUG>(stop, work, pending))
+    }
+
+    /// The interpreter with its exception handling, for
+    /// [`Vm::continue_execution_path`].
+    async fn execution_path<const DEBUG: bool>(
+        &mut self,
+        stop: usize,
         mut work: usize,
         mut pending: Option<Result<BatchExit, NativeError>>,
-    ) -> LocalFuture<'_, NativeResult> {
-        Box::pin(async move {
-            loop {
-                match self
-                    .interpret_frames::<DEBUG>(stop, &mut work, pending.take())
-                    .await
-                {
-                    Ok(value) => return Ok(value),
-                    Err(error) => {
-                        let error = match crate::autoload::ClassMiss::take(error) {
-                            Ok(miss) => match Box::pin(self.resume_class_fetch(miss)).await {
-                                Ok(()) => continue,
-                                Err(error) => error,
-                            },
-                            Err(error) => error,
-                        };
-                        let error = if DEBUG && self.debugger.is_some() {
-                            self.debug_exception(error).await
-                        } else {
-                            error
-                        };
-                        let error = if self.error_handlers.pending.is_empty() {
-                            error
-                        } else {
-                            match self.drain_error_handlers().await {
-                                Ok(()) => error,
-                                Err(handler_error) => handler_error,
-                            }
-                        };
-                        let error = if self.generator_releases_pending() {
-                            self.unwind_generator_releases(error).await
-                        } else {
-                            error
-                        };
-                        if let Err(error) = self.unwind_to_handler(error, stop).await {
-                            return Err(if self.generator_releases_pending() {
-                                self.unwind_generator_releases(error).await
-                            } else {
-                                error
-                            });
-                        }
-                    }
-                }
+    ) -> NativeResult {
+        loop {
+            match self
+                .interpret_frames::<DEBUG>(stop, &mut work, &mut pending)
+                .await
+            {
+                Ok(value) => return Ok(value),
+                // Boxed: an error is rare, and its handling must not make
+                // this future (boxed again at every re-entry from native
+                // code) larger.
+                Err(error) => Box::pin(self.recover::<DEBUG>(error, stop)).await?,
             }
-        })
+        }
+    }
+
+    /// Takes an error out of the interpreter loop: loads the class a
+    /// class miss asked for, or unwinds to the `catch` or `finally` that
+    /// handles the exception. `Ok` means the loop goes on.
+    async fn recover<const DEBUG: bool>(
+        &mut self,
+        error: NativeError,
+        stop: usize,
+    ) -> Result<(), NativeError> {
+        let error = match crate::autoload::ClassMiss::take(error) {
+            Ok(miss) => match self.resume_class_fetch(miss).await {
+                Ok(()) => return Ok(()),
+                Err(error) => error,
+            },
+            Err(error) => error,
+        };
+        let error = if DEBUG && self.debugger.is_some() {
+            self.debug_exception(error).await
+        } else {
+            error
+        };
+        let error = if self.error_handlers.pending.is_empty() {
+            error
+        } else {
+            match self.drain_error_handlers().await {
+                Ok(()) => error,
+                Err(handler_error) => handler_error,
+            }
+        };
+        let error = if self.generator_releases_pending() {
+            self.unwind_generator_releases(error).await
+        } else {
+            error
+        };
+        if let Err(error) = self.unwind_to_handler(error, stop).await {
+            return Err(if self.generator_releases_pending() {
+                self.unwind_generator_releases(error).await
+            } else {
+                error
+            });
+        }
+        Ok(())
     }
 }
 
@@ -107,7 +129,8 @@ impl Vm {
         &mut self,
         stop: usize,
         work: &mut usize,
-        mut pending: Option<Result<BatchExit, NativeError>>,
+        // Borrowed, so that the caller's future holds the only copy.
+        pending: &mut Option<Result<BatchExit, NativeError>>,
     ) -> NativeResult {
         loop {
             let exit = match pending.take() {
@@ -124,7 +147,7 @@ impl Vm {
             match exit {
                 BatchExit::Returned(value) => {
                     if self.generator_releases_pending() {
-                        self.drain_released_generators().await?;
+                        Box::pin(self.drain_released_generators()).await?;
                     }
                     return Ok(value);
                 }
@@ -134,14 +157,14 @@ impl Vm {
                         Box::pin(self.drain_pending_callbacks()).await?;
                     }
                     if self.generator_releases_pending() {
-                        self.drain_released_generators().await?;
+                        Box::pin(self.drain_released_generators()).await?;
                     }
                     self.generator_suspension = suspension;
                     return Ok(phera_value::Value::Null);
                 }
                 BatchExit::Yield => tokio::task::yield_now().await,
                 BatchExit::Handlers => {}
-                BatchExit::Destructors => self.run_destructors().await?,
+                BatchExit::Destructors => Box::pin(self.run_destructors()).await?,
                 BatchExit::GeneratorTracking => {}
                 BatchExit::Compare(pending) => {
                     Box::pin(self.continue_comparison(pending)).await?;
@@ -194,18 +217,20 @@ impl Vm {
                     }
                 }
                 BatchExit::NativeView(destination, error) => {
-                    if let Some(value) = self
-                        .complete_native_view_result(destination, Err(*error))
-                        .await?
+                    if let Some(value) =
+                        Box::pin(self.complete_native_view_result(destination, Err(*error))).await?
                     {
                         self.set(destination, value);
                     }
                 }
                 BatchExit::NativeMethodHook(destination, hook) => {
                     let (error, method) = *hook;
-                    if let Some(value) = self
-                        .finish_native_method_continuation(error, &method, Some(destination))
-                        .await?
+                    if let Some(value) = Box::pin(self.finish_native_method_continuation(
+                        error,
+                        &method,
+                        Some(destination),
+                    ))
+                    .await?
                     {
                         self.set(destination, value);
                     }
@@ -219,13 +244,13 @@ impl Vm {
                 }
             }
             if self.destructors_due() {
-                self.run_destructors().await?;
+                Box::pin(self.run_destructors()).await?;
             }
             if self.pending_callbacks {
                 Box::pin(self.drain_pending_callbacks()).await?;
             }
             if self.generator_releases_pending() {
-                self.drain_released_generators().await?;
+                Box::pin(self.drain_released_generators()).await?;
             }
         }
     }
@@ -283,6 +308,57 @@ impl Vm {
                 Ok(())
             }
             _ => Err(internal_error!("invalid jump")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod future_sizes {
+    //! Every re-entry of the interpreter from native code (a callback, a
+    //! generator) boxes [`Vm::execution_path`], and every exit of the
+    //! interpreter loop to a native call builds the future of
+    //! [`Vm::finish_native_window_at`] inside it. Each byte of these futures
+    //! is allocated and copied on those paths, so rare work (an exception,
+    //! a destructor, a property hook, a class miss) runs in futures boxed
+    //! on their own, and an asynchronous native body in the one its handler
+    //! boxed. These limits keep it that way: a new `.await` that makes one
+    //! of them larger belongs in a `Box::pin`.
+
+    use std::mem::size_of_val;
+    use std::sync::Arc;
+
+    use phera_extension_api::Registry;
+    use phera_value::Value;
+
+    use crate::Vm;
+    use crate::calls::callback_binding::ArgumentOrigin;
+
+    #[test]
+    fn interpreter_futures_stay_small() {
+        let mut vm = Vm::new(Arc::new(Registry::new()));
+        let mut work = 0;
+        let mut pending = None;
+        let callable = Value::Null;
+        // One statement each: every future borrows the VM.
+        let execution = size_of_val(&vm.execution_path::<false>(0, 0, None));
+        let frames = size_of_val(&vm.interpret_frames::<false>(0, &mut work, &mut pending));
+        let window = size_of_val(&vm.finish_native_window_at(None));
+        let native = size_of_val(&vm.finish_native_window());
+        let callback = size_of_val(&vm.finish_callback(Ok(()), 0, 0, ArgumentOrigin::Php));
+        let autoload = size_of_val(&vm.autoload_callable(&callable));
+        let sizes = [
+            ("execution_path", execution, 512),
+            ("interpret_frames", frames, 384),
+            ("finish_native_window_at", window, 224),
+            ("finish_native_window", native, 240),
+            ("finish_callback", callback, 512),
+            ("autoload_callable", autoload, 96),
+        ];
+        for (name, size, limit) in sizes {
+            assert!(
+                size <= limit,
+                "the future of `{name}` is {size} bytes, over its limit of {limit}"
+            );
         }
     }
 }

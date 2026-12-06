@@ -44,10 +44,10 @@ pub(super) fn register(registry: &mut Registry) {
     });
 }
 
+/// The request's settings: one index into the request's slot table. The
+/// first read fills the slot, so that no later read (nor a fork of a
+/// snapshot, which copies it) searches the request's state for one that
+/// `ini_set` never made.
 pub(super) fn read(context: &mut dyn Context) -> Settings {
-    context
-        .state()
-        .slot::<Settings>()
-        .copied()
-        .unwrap_or_default()
+    *context.state().slot_or_default::<Settings>()
 }
