@@ -167,6 +167,7 @@ impl Machine<'_> {
                 self.fetch_class_name::<GUARDED>(position, dst, class)
             }
             Instruction::SendPath { path } => self.send_path_value(position, path),
+            Instruction::SendSpread { src } => self.send_array_spread(position, src),
             Instruction::MakeReference { dst, path } => {
                 self.make_local_reference(position, dst, path)
             }

@@ -1409,8 +1409,7 @@ impl Machine<'_> {
     }
 
     /// `InitStaticCall` of `self::`, `parent::`, `static::` or a named class,
-    /// to a static method, or to an instance method of the running object
-    /// through `self::`, `parent::` or `static::`.
+    /// to a static method, or to an instance method of a compatible `$this`.
     #[inline(never)]
     pub(super) fn prepare_static<const GUARDED: bool>(
         &mut self,
@@ -1533,11 +1532,24 @@ impl Machine<'_> {
         } else {
             return Step::Slow;
         };
+        // Direct calls on a trait emit a deprecation in general lookup.
+        if class_ref.kind == phera_bytecode::ClassKind::Trait {
+            return Step::Slow;
+        }
         let key = self.code.unit_symbol_key(function, method_symbol);
         let table = self.classes.method_table(class_ref);
         let Some(packed) = table.get(key) else {
             return Step::Slow;
         };
+        if packed.kind() == MethodKind::Native
+            && let Some(extra) = table.extra(packed)
+        {
+            let Some(context) = self.native_static_context(class_ref, (packed, extra), binding)
+            else {
+                return Step::Slow;
+            };
+            return self.prepare_native_method(position, context, extra.method.clone());
+        }
         if packed.kind() == MethodKind::Enum
             && let Some(extra) = table.extra(packed)
             && let MethodBody::Enum(
@@ -1564,23 +1576,32 @@ impl Machine<'_> {
         if packed.is_abstract() {
             return Step::Slow;
         }
-        let receiver = match (packed.is_static(), relative) {
-            (true, _) => None,
-            (false, true) => self
-                .current_context()
-                .and_then(|context| context.this())
-                .cloned(),
-            (false, false) => return Step::Slow,
+        let receiver = if packed.is_static() {
+            None
+        } else {
+            let Some(this) = self.current_context().and_then(|context| context.this()) else {
+                return Step::Slow;
+            };
+            // A named target or a rebound closure can have a different
+            // class hierarchy from `$this`.
+            if (!relative || position.frame.kind() == CallKind::Closure)
+                && !self
+                    .classes
+                    .for_object(this)
+                    .is_some_and(|class| class.derives_from_index(class_ref.index))
+            {
+                return Step::Slow;
+            }
+            Some(this.clone())
         };
-        if !may_call(packed, scope, self.classes)
-            || (!packed.is_static() && receiver.is_none())
-            || self.shadowed_by_private(scope, key, packed)
-        {
+        if !may_call(packed, scope, self.classes) || self.shadowed_by_private(scope, key, packed) {
             return Step::Slow;
         }
         let class_index = class_ref.index;
         let (_, cache, facts) = self.code.function_parts(function);
         if position.frame.kind() != CallKind::Closure
+            // A named instance target may only match some receivers of a site.
+            && (relative || receiver.is_none())
             && let Some(at) = cache.site_position(facts, position.ip)
             && let Some(tag) = StaticSite::tag(at)
         {
@@ -1616,6 +1637,39 @@ impl Machine<'_> {
             (false, _) => Some(class_index),
         };
         self.prepare_php_method::<GUARDED>(position, target_function, receiver, called)
+    }
+
+    /// Public native static methods use the ordinary native call window.
+    /// Keep the class used for lookup distinct from the forwarded called class.
+    #[inline(never)]
+    fn native_static_context(
+        &self,
+        class: &Class,
+        (packed, extra): (PackedMethod, &MethodExtra),
+        binding: ClassBinding,
+    ) -> Option<crate::classes::MethodContext> {
+        let MethodBody::Native(entry) = extra.method.body else {
+            return None;
+        };
+        if !packed.is_static()
+            || packed.is_abstract()
+            || packed.visibility() != Visibility::Public
+            || entry.uses_instance_receiver
+        {
+            return None;
+        }
+        let scope = extra.scope.upgrade()?;
+        let forwarded = if binding == ClassBinding::Forward {
+            self.current_context().and_then(|context| context.called())
+        } else {
+            None
+        };
+        Some(crate::classes::MethodContext {
+            receiver: None,
+            scope,
+            called: forwarded.unwrap_or_else(|| self.classes.class(class.index).clone()),
+            invocation: crate::classes::Invocation::Method,
+        })
     }
 
     /// `StaticCall` (`$class::$method(...)`): handles public static PHP methods

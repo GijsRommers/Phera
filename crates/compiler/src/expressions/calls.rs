@@ -3,7 +3,7 @@
 use phera_ast as ast;
 use phera_bytecode::{BuiltinFrame, Reg};
 
-use crate::ir::{Argument, Constant, Instruction, Target};
+use crate::ir::{Argument, Constant, Instruction, PlaceScope, Target};
 use crate::policies::NameKind;
 use crate::{CompileError, Compiler};
 
@@ -224,9 +224,13 @@ impl Compiler<'_> {
             crate::ir::ArgumentSource::Place(place)
         } else if argument.spread && crate::helpers::reference_capable(&argument.value) {
             let place = self.place(&argument.value)?;
-            let destination = self.allocate_register()?;
-            self.emit(Instruction::Reference { destination, place }, line);
-            crate::ir::ArgumentSource::Value(destination)
+            if place.scope == PlaceScope::Local && place.path.is_empty() {
+                crate::ir::ArgumentSource::Place(place)
+            } else {
+                let destination = self.allocate_register()?;
+                self.emit(Instruction::Reference { destination, place }, line);
+                crate::ir::ArgumentSource::Value(destination)
+            }
         } else {
             crate::ir::ArgumentSource::Value(self.compile_expression(&argument.value)?)
         };

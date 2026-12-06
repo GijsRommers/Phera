@@ -12,9 +12,8 @@
 //! every argument already has a type the function takes (a variable sent
 //! to a by-reference parameter that takes any type included, and an
 //! asynchronous function's synchronous body for arguments it selects one
-//! for). Anything else (a named argument, an argument to convert, a
-//! spread) is the general path's: before that path touches the call, the
-//! record is given the full description the general path reads
+//! for). A named argument, an argument to convert or a spread needing
+//! argument binding takes the general path: the record first receives its full description
 //! ([`Vm::describe_native_call`]), and the call goes on as before.
 
 use phera_bytecode::{Instruction, Reg};

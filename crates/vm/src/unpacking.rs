@@ -1,8 +1,8 @@
 //! Array unpacking routes string keys by name and preserves writable element cells.
 
-use crate::Vm;
 use crate::calls::call_view::CallView;
 use crate::calls::prepared_call::CallFlags;
+use crate::{AccessPath, Vm};
 use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
 use phera_value::{ArrayKey, Value};
@@ -17,12 +17,17 @@ struct UnpackedEntry {
 impl Vm {
     /// Writable source arrays receive the same cells bound to by-reference parameters.
     pub(crate) fn spread(&mut self, register: Reg) -> Result<bool, NativeError> {
-        let source = self
-            .current()
-            .and_then(|frame| frame.slots(&self.registers).get(register.index()))
-            .and_then(Option::as_ref)
-            .cloned()
-            .unwrap_or_default();
+        let frame = self.current();
+        let source = if frame.is_some_and(|frame| register.index() < frame.function().locals.len())
+        {
+            self.reference(&AccessPath::local(register))?
+        } else {
+            frame
+                .and_then(|frame| frame.slots(&self.registers).get(register.index()))
+                .and_then(Option::as_ref)
+                .cloned()
+                .unwrap_or_default()
+        };
         let mut array = match &*source.deref() {
             Value::Array(array) => array.clone(),
             Value::Object(object) if object.class.is_traversable() => return Ok(false),

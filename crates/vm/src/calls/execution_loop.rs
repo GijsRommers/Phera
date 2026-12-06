@@ -1045,6 +1045,7 @@ impl<'a> Machine<'a> {
             | Instruction::InstanceOfBranch { .. }
             | Instruction::InstanceOfBranchIf { .. }
             | Instruction::SendPath { .. }
+            | Instruction::SendSpread { .. }
             | Instruction::MakeReference { .. }
             | Instruction::IterStart { .. }
             | Instruction::IterEnd { .. }

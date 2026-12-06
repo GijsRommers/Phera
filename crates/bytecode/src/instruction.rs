@@ -462,7 +462,8 @@ pub enum Instruction {
     SendPath {
         path: PathId,
     },
-    /// `f(...$src)`.
+    /// `f(...$src)`. A named local register also supplies the writable array
+    /// if unpacking needs to bind an element to a reference parameter.
     SendSpread {
         src: Reg,
     },
