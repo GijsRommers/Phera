@@ -145,7 +145,7 @@ phera-ext-streams = { path = "crates/extensions/streams" }
 phera-ext-tokenizer = { path = "crates/extensions/tokenizer" }
 crypto_secretbox = { version = "0.1.1", default-features = false, features = ["alloc", "salsa20"] }
 blake2b_simd = "1"
-curve25519-dalek = "5"
+curve25519-dalek = "5.1"
 hmac = "0.13"
 siphasher = "1"
 poly1305 = { version = "0.9", features = ["zeroize"] }
