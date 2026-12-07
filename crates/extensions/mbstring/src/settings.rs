@@ -94,9 +94,9 @@ fn mb_http_output(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     Ok(Value::Bool(true))
 }
 
-/// `mb_regex_encoding(?string $encoding = null): string|bool`. Phera has no `mb_ereg*` functions, so this is only
-/// remembered. PHP's regex engine knows no transfer encodings, and treats
-/// the Microsoft variants of Shift_JIS as Shift_JIS.
+/// `mb_regex_encoding(?string $encoding = null): string|bool`: the encoding
+/// used by `mb_split()`. PHP's regex engine knows no transfer encodings, and
+/// treats the Microsoft variants of Shift_JIS as Shift_JIS.
 fn mb_regex_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let Some(name) = args::string(a, 0) else {
         let current = ctx.state().slot_or_default::<Settings>().regex;

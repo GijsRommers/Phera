@@ -89,5 +89,6 @@ async fn decoder<'a>(
         options: options::read(context, None).await?,
         last_class: None,
         tracks_references: has_wire_tags(bytes, &[b"R:", b"r:", b"C:"]),
+        quiet: false,
     })
 }

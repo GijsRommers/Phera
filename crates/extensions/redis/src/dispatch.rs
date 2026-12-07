@@ -100,7 +100,14 @@ pub fn dispatch_control<'a>(
                     crate::options::serialize(context, serializer, &a[0]).await?,
                 ));
             }
-            "_unserialize" | "_unpack" => {
+            "_unserialize" => {
+                let serializer = session.options.borrow().reply.serializer;
+                if let Some(value) = a[0].as_str_bytes() {
+                    return crate::options::unserialize_strict(context, serializer, value.to_vec())
+                        .await;
+                }
+            }
+            "_unpack" => {
                 let serializer = session.options.borrow().reply.serializer;
                 if let Some(value) = a[0].as_str_bytes() {
                     return crate::options::deserialize(context, serializer, value.to_vec()).await;

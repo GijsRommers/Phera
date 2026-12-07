@@ -8,6 +8,7 @@ license.workspace = true
 futures-util.workspace = true
 itoa.workspace = true
 memchr.workspace = true
+phera-ext-serialize.workspace = true
 phera-extension-api.workspace = true
 phera-io-pool.workspace = true
 redis.workspace = true

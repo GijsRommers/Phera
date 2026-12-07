@@ -30,7 +30,7 @@ pub(super) fn read(
     policy: &UnserializePolicy,
 ) -> NativeResult {
     let mut reader = Reader::new(bytes);
-    match build(context, &mut reader, policy) {
+    match build(context, &mut reader, policy, true) {
         Ok(value) => {
             super::report_extra(context, reader.offset(), bytes.len());
             Ok(value)
@@ -42,15 +42,25 @@ pub(super) fn read(
     }
 }
 
+pub(super) fn try_read(
+    context: &mut dyn Context,
+    bytes: &[u8],
+    policy: &UnserializePolicy,
+) -> Option<Value> {
+    let mut reader = Reader::new(bytes);
+    build(context, &mut reader, policy, false).ok()
+}
+
 fn build(
     context: &mut dyn Context,
     reader: &mut Reader<'_>,
     policy: &UnserializePolicy,
+    emit_diagnostics: bool,
 ) -> Result<Value, ParseError> {
     let mut frames: Vec<Frame> = Vec::new();
     loop {
         if let Some(frame) = frames.last_mut() {
-            let key = read_token(context, reader, true)?;
+            let key = read_token(context, reader, true, emit_diagnostics)?;
             frame.key = Some(match key {
                 Token::Int(key) => ArrayKey::Int(key),
                 Token::String(key) => {
@@ -59,7 +69,7 @@ fn build(
                 _ => return Err(ParseError),
             });
         }
-        let mut value = match read_token(context, reader, false)? {
+        let mut value = match read_token(context, reader, false, emit_diagnostics)? {
             Token::Null => Value::Null,
             Token::Bool(value) => Value::Bool(value),
             Token::Int(value) => Value::Int(value),
@@ -71,7 +81,9 @@ fn build(
             }
             Token::Array(remaining) => {
                 if policy.depth_exceeded(frames.len()) {
-                    context.warning(policy.depth_warning("unserialize"));
+                    if emit_diagnostics {
+                        context.warning(policy.depth_warning("unserialize"));
+                    }
                     return Err(ParseError);
                 }
                 frames.push(Frame {
@@ -104,8 +116,13 @@ fn read_token<'a>(
     context: &mut dyn Context,
     reader: &mut Reader<'a>,
     key: bool,
+    emit_diagnostics: bool,
 ) -> Result<Token<'a>, ParseError> {
     let token = reader.token(key);
-    emit_diagnostic(context, reader);
+    if emit_diagnostics {
+        emit_diagnostic(context, reader);
+    } else {
+        let _ = reader.take_diagnostic();
+    }
     token
 }
