@@ -122,7 +122,8 @@ fn with_entries(lowered: &phera_native_gen::LoweredUnit) -> String {
                 format!("CompiledBodyPair::lowered_with_guarded({rust}::<false>, {rust}::<true>)")
             }
         };
-        source.push_str(&format!("    ({}, {body}),\n", function.ordinal));
+        let leaf = if function.leaf { ".leaf()" } else { "" };
+        source.push_str(&format!("    ({}, {body}{leaf}),\n", function.ordinal));
     }
     source.push_str("];\n");
     source

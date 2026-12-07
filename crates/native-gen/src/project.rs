@@ -132,6 +132,11 @@ pub fn render_generated_mod(abi: NativeAbi, units: &[LoweredUnit], emit_guarded:
                     ),
                     (None, false) => format!("CompiledBodyPair::lowered({path}::<false>)"),
                 };
+                let body = if func.leaf {
+                    format!("{body}.leaf()")
+                } else {
+                    body
+                };
                 let _ = writeln!(out, "    ({hash_lit}, {}, {body}),", func.ordinal);
             }
         }

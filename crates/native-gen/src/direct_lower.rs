@@ -142,7 +142,7 @@ struct StaticCall {
 struct Scope {
     open: u32,
     close: u32,
-    /// `None` for a block, `Some(())` for a loop.
+    /// `false` for a block, `true` for a loop.
     looping: bool,
     /// The block's target or the loop's head.
     label: u32,
@@ -218,6 +218,15 @@ pub(crate) struct DirectShape {
     /// `switch` finders take for block starts.
     jump_targets: BTreeSet<u32>,
     layout: Layout,
+}
+
+impl DirectShape {
+    /// Whether the form calls no PHP function (built-ins aside) and has no
+    /// loop: the interpreter runs such a function for less than an entry
+    /// into native code costs, so only native callers run the form.
+    pub(crate) fn is_leaf(&self) -> bool {
+        self.calls.is_empty() && !self.layout.scopes.iter().any(|scope| scope.looping)
+    }
 }
 
 /// Whether `inst` is the head of a `foreach` loop, which runs once per

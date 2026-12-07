@@ -481,12 +481,12 @@ use phera_vm::native_aot::CompiledBodyPair;
 /// Every compiled body of this unit by ordinal.
 pub static ENTRIES: &[(u32, CompiledBodyPair)] = &[
     (0, CompiledBodyPair::lowered_with_guarded(phera_aot_u1_f0::<false>, phera_aot_u1_f0::<true>)),
-    (1, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f1::<false>, phera_aot_u1_f1::<true>, &RESTARTS_U1_F1)),
-    (2, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f2::<false>, phera_aot_u1_f2::<true>, &RESTARTS_U1_F2)),
+    (1, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f1::<false>, phera_aot_u1_f1::<true>, &RESTARTS_U1_F1).leaf()),
+    (2, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f2::<false>, phera_aot_u1_f2::<true>, &RESTARTS_U1_F2).leaf()),
     (3, CompiledBodyPair::lowered_with_guarded(phera_aot_u1_f3::<false>, phera_aot_u1_f3::<true>)),
     (4, CompiledBodyPair::lowered_with_guarded(phera_aot_u1_f4::<false>, phera_aot_u1_f4::<true>)),
-    (5, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f5::<false>, phera_aot_u1_f5::<true>, &RESTARTS_U1_F5)),
-    (6, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f6::<false>, phera_aot_u1_f6::<true>, &RESTARTS_U1_F6)),
+    (5, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f5::<false>, phera_aot_u1_f5::<true>, &RESTARTS_U1_F5).leaf()),
+    (6, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f6::<false>, phera_aot_u1_f6::<true>, &RESTARTS_U1_F6).leaf()),
     (7, CompiledBodyPair::lowered_with_guarded(phera_aot_u1_f7::<false>, phera_aot_u1_f7::<true>)),
     (8, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f8::<false>, phera_aot_u1_f8::<true>, &RESTARTS_U1_F8)),
 ];

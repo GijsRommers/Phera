@@ -101,6 +101,9 @@ pub struct LoweredFunction {
     /// unit's module), when it has one: its unguarded body is then compact
     /// and registers with `CompiledBodyPair::compact`.
     pub restarts: Option<String>,
+    /// Whether the direct form is a leaf (no PHP call, no loop): its body
+    /// registers with `.leaf()`, and the interpreter runs the function.
+    pub leaf: bool,
 }
 
 /// Complete lowered Rust module source for one PHP [`CompiledUnit`].
@@ -163,6 +166,9 @@ pub fn lower_unit(
             unit: unit_index,
             ordinal,
         };
+        let leaf = direct
+            .get(own)
+            .is_some_and(direct_lower::DirectShape::is_leaf);
         let restarts = direct.get(own).map(|_| {
             direct_lower::lower_direct(&mut bodies, (unit_index, unit), (ordinal, func), direct);
             stats.direct_functions += 1;
@@ -178,6 +184,7 @@ pub fn lower_unit(
             rust_name,
             php_name: func.name.clone(),
             restarts,
+            leaf,
         });
     }
 

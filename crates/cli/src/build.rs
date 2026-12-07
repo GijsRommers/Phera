@@ -34,9 +34,11 @@ Options:
                                           also accepted as --lto)
   --emit-guarded                          also compile each function for the guarded loop (live
                                           objects with destructors); by default that loop interprets
-  --native-bodies callers|direct|all      which functions get native code (default: callers): those
-                                          with a direct form and those calling one, only those with
-                                          a direct form, or every eligible function
+  --native-bodies auto|all|callers|direct which functions get native code (default: auto): every
+                                          eligible function, those with a direct form and those
+                                          calling one, or only those with a direct form; auto keeps
+                                          all while the compiled functions are small (8192 bytecode
+                                          instructions), else only direct forms
   --pgo-generate DIR                      instrument the native executable for LLVM PGO; running it
                                           writes .profraw files into DIR
   --pgo-use FILE                          compile the native executable with LLVM PGO profile data
@@ -191,10 +193,10 @@ impl BuildOptions {
                 "--native-bodies" => {
                     let value = arguments
                         .next()
-                        .ok_or("--native-bodies needs `callers`, `direct`, or `all`.")?;
+                        .ok_or("--native-bodies needs `auto`, `all`, `callers`, or `direct`.")?;
                     options.native_bodies = Some(NativeBodies::parse(&value).ok_or_else(|| {
                         format!(
-                            "Unknown --native-bodies `{value}`. Expected `callers`, `direct`, or `all`."
+                            "Unknown --native-bodies `{value}`. Expected `auto`, `all`, `callers`, or `direct`."
                         )
                     })?);
                 }
@@ -588,9 +590,10 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         write_encoded_image(&native_out.join("src/app.phb"), &bytes)
             .map_err(|error| error.to_string())?;
         eprintln!(
-            "Generated native Rust crate at {} ({} units, {} functions compiled ({} with a direct form, {} left to the interpreter), {} lowered / {} fallback ops) in {} ms",
+            "Generated native Rust crate at {} ({} units, {} bodies: {} functions compiled ({} with a direct form, {} left to the interpreter), {} lowered / {} fallback ops) in {} ms",
             native_out.display(),
             generated.stats.units_emitted,
+            generated.stats.bodies.name(),
             generated.stats.functions_compiled,
             generated.stats.direct_functions,
             generated.stats.functions_skipped_bodies,
@@ -1162,6 +1165,7 @@ mod tests {
         let parse = |args: &[&str]| BuildOptions::parse(args.iter().map(|arg| (*arg).to_owned()));
         assert_eq!(parse(&["app.php"]).expect("default").native_bodies, None);
         for (text, bodies) in [
+            ("auto", NativeBodies::Auto),
             ("callers", NativeBodies::Callers),
             ("direct", NativeBodies::Direct),
             ("all", NativeBodies::All),

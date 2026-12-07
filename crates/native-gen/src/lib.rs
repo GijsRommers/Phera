@@ -144,6 +144,8 @@ pub struct NativeGenStats {
     pub direct_calls: usize,
     /// Eligible functions left to the interpreter by [`NativeBodies`].
     pub functions_skipped_bodies: usize,
+    /// The bodies kept ([`NativeBodies::Auto`] resolved).
+    pub bodies: NativeBodies,
 }
 
 /// Complete output of [`generate_units`].
@@ -165,25 +167,58 @@ pub struct GeneratedNativeCode {
 /// as its entry from `Machine::run`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NativeBodies {
+    /// [`NativeBodies::All`] while the selected functions have at most
+    /// [`NativeBodies::AUTO_BUDGET`] bytecode instructions, else
+    /// [`NativeBodies::Direct`].
+    #[default]
+    Auto,
     /// Every eligible function: canonical bodies for all, direct forms
     /// where they qualify.
     All,
     /// Functions with a direct form, and functions whose canonical body
     /// calls a direct form; the interpreter runs every other function.
-    #[default]
     Callers,
     /// Only functions with a direct form.
     Direct,
 }
 
 impl NativeBodies {
-    /// Parses `all`, `callers` or `direct`.
+    /// The bytecode instructions [`NativeBodies::Auto`] gives canonical
+    /// bodies to: at roughly 80 bytes of machine code per instruction,
+    /// well under a core's L2 cache. Past it, the canonical bodies of a
+    /// large program (a framework's request path) cost more in
+    /// instruction-cache misses than they save over the interpreter, and
+    /// only direct forms pay off.
+    pub const AUTO_BUDGET: usize = 8192;
+
+    /// Parses `auto`, `all`, `callers` or `direct`.
     pub fn parse(text: &str) -> Option<Self> {
         match text {
+            "auto" => Some(Self::Auto),
             "all" => Some(Self::All),
             "callers" => Some(Self::Callers),
             "direct" => Some(Self::Direct),
             _ => None,
+        }
+    }
+
+    /// The choice for selected functions of `instructions` bytecode
+    /// instructions in all: never [`NativeBodies::Auto`].
+    pub fn resolve(self, instructions: usize) -> Self {
+        match self {
+            Self::Auto if instructions <= Self::AUTO_BUDGET => Self::All,
+            Self::Auto => Self::Direct,
+            chosen => chosen,
+        }
+    }
+
+    /// The flag value naming this choice.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::All => "all",
+            Self::Callers => "callers",
+            Self::Direct => "direct",
         }
     }
 }
@@ -241,6 +276,15 @@ pub fn generate_units_with(
             emitted.push((unit, source_hash, selected));
         }
     }
+
+    let bodies = bodies.resolve(
+        emitted
+            .iter()
+            .flat_map(|(_, _, selected)| selected)
+            .map(|(_, function)| function.instructions.len())
+            .sum(),
+    );
+    stats.bodies = bodies;
 
     // Which bodies are kept depends on the direct forms, and the direct
     // forms on the bodies the index knows: drop the bodies `bodies` leaves
@@ -372,7 +416,7 @@ fn keeps_body(
         ordinal,
     };
     match bodies {
-        NativeBodies::All => true,
+        NativeBodies::All | NativeBodies::Auto => true,
         _ if direct.get(body).is_some() => true,
         NativeBodies::Direct => false,
         NativeBodies::Callers => {

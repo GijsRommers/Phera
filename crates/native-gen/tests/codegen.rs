@@ -461,6 +461,24 @@ shout('a');
     );
     assert!(!source.contains("sum_x"), "{source}");
 
+    // `auto` keeps every body of a small program, and only direct forms
+    // of a large one.
+    let auto = generate(NativeBodies::Auto);
+    assert_eq!(auto.stats.bodies, NativeBodies::All);
+    assert_eq!(names(&auto), names(&all));
+    assert_eq!(
+        NativeBodies::Auto.resolve(NativeBodies::AUTO_BUDGET),
+        NativeBodies::All
+    );
+    assert_eq!(
+        NativeBodies::Auto.resolve(NativeBodies::AUTO_BUDGET + 1),
+        NativeBodies::Direct
+    );
+    assert_eq!(
+        NativeBodies::Callers.resolve(1 << 20),
+        NativeBodies::Callers
+    );
+
     // A build whose functions all stay in the interpreter emits no module.
     let none = generate_units_with(
         &[compile_cli("<?php echo 1;", "none.php").as_ref()],

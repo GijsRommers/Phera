@@ -81,6 +81,11 @@ pub struct CompiledBodyPair {
     /// that turned itself off) it hands the frame straight back. The loop
     /// asks [`Self::runs_at`] first and does not leave its hot path for it.
     pub direct: Option<&'static direct::Restarts>,
+    /// A compact body whose direct form calls nothing and has no loop: the
+    /// interpreter runs such a function for less than an entry into native
+    /// code costs, so `Machine::run` does not enter it (see
+    /// [`Self::entered_at`]); native callers still run it in place.
+    pub leaf: bool,
 }
 
 impl CompiledBodyPair {
@@ -93,6 +98,7 @@ impl CompiledBodyPair {
             guarded: Some(guarded),
             defers_to_fast_tier: false,
             direct: None,
+            leaf: false,
         }
     }
 
@@ -105,6 +111,7 @@ impl CompiledBodyPair {
             guarded: None,
             defers_to_fast_tier: true,
             direct: None,
+            leaf: false,
         }
     }
 
@@ -119,6 +126,7 @@ impl CompiledBodyPair {
             guarded: Some(guarded),
             defers_to_fast_tier: true,
             direct: None,
+            leaf: false,
         }
     }
 
@@ -145,6 +153,18 @@ impl CompiledBodyPair {
             direct: Some(restarts),
             ..Self::lowered_with_guarded(unguarded, guarded)
         }
+    }
+
+    /// Marks a compact body as a leaf (see [`Self::leaf`]).
+    pub const fn leaf(self) -> Self {
+        Self { leaf: true, ..self }
+    }
+
+    /// Whether `Machine::run`, with guard `G`, enters this body at `ip`:
+    /// [`Self::runs_at`], except for a leaf the unguarded loop interprets.
+    #[inline(always)]
+    pub(crate) fn entered_at<const G: bool>(self, ip: usize) -> bool {
+        (G || !self.leaf) && self.runs_at::<G>(ip)
     }
 
     /// Whether the loop with guard `G` has anything to run at `ip`: the
