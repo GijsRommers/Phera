@@ -334,7 +334,10 @@ impl ReadBuf {
 
     /// Reads more bytes from `stream` into `self.buf`. Returns `Err(UnexpectedEof)`
     /// if the peer closed the connection.
-    pub(crate) async fn fill<S: AsyncRead + Unpin>(&mut self, stream: &mut S) -> ClientResult<usize> {
+    pub(crate) async fn fill<S: AsyncRead + Unpin>(
+        &mut self,
+        stream: &mut S,
+    ) -> ClientResult<usize> {
         if self.pos == self.len {
             self.pos = 0;
             self.len = 0;
@@ -1558,7 +1561,10 @@ fn scan_i64_crlf(buf: &[u8], p: &mut usize) -> Result<Option<i64>, ()> {
             if d > 9 {
                 return Err(());
             }
-            acc = acc.checked_mul(10).and_then(|v| v.checked_add(u64::from(d))).ok_or(())?;
+            acc = acc
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(u64::from(d)))
+                .ok_or(())?;
             i += 1;
         }
         return Ok(None);
@@ -1597,7 +1603,10 @@ fn scan_i64_crlf(buf: &[u8], p: &mut usize) -> Result<Option<i64>, ()> {
             if d > 9 {
                 return Err(());
             }
-            acc = acc.checked_mul(10).and_then(|v| v.checked_add(u64::from(d))).ok_or(())?;
+            acc = acc
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(u64::from(d)))
+                .ok_or(())?;
             i += 1;
         }
         return Ok(None);
