@@ -42,7 +42,8 @@ pub const H_GET_ALL: MethodEntry = MethodEntry::public_async(
     "hGetAll",
     &[Param::new("key", ParamType::String)],
     command!(Hgetall, "hgetall", "HGETALL"),
-);
+)
+.with_ready(ready_command!(Hgetall, "hgetall", "HGETALL"));
 
 /// `$redis->hGetWithMeta(string $key, string $member)`
 pub const H_GET_WITH_META: MethodEntry = MethodEntry::public_async(
