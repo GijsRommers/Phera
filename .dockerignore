@@ -1,0 +1,18 @@
+# Keep the build context to what `cargo build -p phera-cli` reads.
+# Release builds also send `dist/` (the downloaded release archives).
+.git
+.github
+target
+**/target
+tests
+benchmarks
+docs
+examples
+tools
+packages
+*.md
+.DS_Store
+.idea
+.vscode
+.env
+.env.*
