@@ -29,6 +29,7 @@ struct Decoder<'a> {
     options: UnserializePolicy,
     last_class: Option<(&'a [u8], Rc<SerializationClass>)>,
     tracks_references: bool,
+    quiet: bool,
 }
 
 struct Frame {
@@ -91,6 +92,7 @@ pub async fn unserialize(context: &mut dyn Context, arguments: &[Value]) -> Nati
         options,
         last_class: None,
         tracks_references: has_wire_tags(input.as_bytes(), &[b"R:", b"r:", b"C:"]),
+        quiet: false,
     };
     let root = decoder.graph.new_place();
     let build = decoder.build(context, root).await;
@@ -120,6 +122,49 @@ pub async fn unserialize(context: &mut dyn Context, arguments: &[Value]) -> Nati
     Ok(result)
 }
 
+/// Attempts to unserialize raw PHP wire bytes without emitting parse warnings
+/// or extra-data notices. Returns `Ok(Some(value))` on valid serialized data
+/// (including `b:0;` -> `Some(Value::Bool(false))`) and `Ok(None)` when `input`
+/// is empty or malformed. Exceptions raised by object hooks still propagate.
+pub async fn try_unserialize(
+    context: &mut dyn Context,
+    input: &[u8],
+) -> Result<Option<Value>, NativeError> {
+    if input.is_empty() {
+        return Ok(None);
+    }
+    let options = ActiveUnserializePolicy::current(context);
+    if plain::applies(input) {
+        return Ok(plain::try_read(context, input, &options));
+    }
+    let mut decoder = Decoder {
+        diagnostic_function: "unserialize",
+        reader: Reader::new(input),
+        graph: Graph::default(),
+        frames: Vec::new(),
+        delayed: Vec::new(),
+        options,
+        last_class: None,
+        tracks_references: has_wire_tags(input, &[b"R:", b"r:", b"C:"]),
+        quiet: true,
+    };
+    let root = decoder.graph.new_place();
+    let build = decoder.build(context, root).await;
+    if build.is_err() {
+        decoder.abandon_unfinished(context);
+    }
+    match build {
+        Ok(()) => {}
+        Err(Failure::Native(error)) => return Err(error),
+        Err(Failure::Parse | Failure::At(_)) => return Ok(None),
+    }
+    decoder.materialize(context)?;
+    decoder.run_hooks(context).await?;
+    let value = decoder.graph.get(root);
+    let result = value.try_deref()?.clone();
+    Ok(Some(result))
+}
+
 /// A tag inside a string may conservatively select the general graph builder.
 fn has_wire_tags(bytes: &[u8], tags: &[&[u8; 2]]) -> bool {
     tags.iter()
@@ -128,7 +173,9 @@ fn has_wire_tags(bytes: &[u8], tags: &[&[u8; 2]]) -> bool {
 
 impl Decoder<'_> {
     fn emit_diagnostic(&mut self, context: &mut dyn Context) {
-        if let Some(diagnostic) = self.reader.take_diagnostic() {
+        if let Some(diagnostic) = self.reader.take_diagnostic()
+            && !self.quiet
+        {
             report_wire_diagnostic(context, diagnostic, self.diagnostic_function);
         }
     }
@@ -213,7 +260,9 @@ impl Decoder<'_> {
         kind: Container,
     ) -> BuildResult<()> {
         if self.options.depth_exceeded(self.frames.len()) {
-            context.warning(self.options.depth_warning(self.diagnostic_function));
+            if !self.quiet {
+                context.warning(self.options.depth_warning(self.diagnostic_function));
+            }
             return Err(Failure::Parse);
         }
         self.frames.push(Frame {

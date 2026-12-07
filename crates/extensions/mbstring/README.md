@@ -12,9 +12,9 @@ mb_convert_encoding('é', 'ISO-8859-1', 'UTF-8');   // "\xE9"
 iconv('UTF-8', 'ASCII//IGNORE', 'aéb');            // "ab"
 ```
 
-The crate registers 59 functions and the `MB_CASE_*` and `ICONV_MIME_DECODE_*`
-constants. Not registered: `mb_send_mail` and the Oniguruma regex family
-`mb_ereg*`. `mb_regex_encoding()` is kept as a setting only.
+The crate registers 60 functions and the `MB_CASE_*` and `ICONV_MIME_DECODE_*`
+constants. Not registered: `mb_send_mail` and the remaining Oniguruma `mb_ereg*`
+functions (`mb_split()` and `mb_regex_encoding()` are implemented).
 
 ## Encodings
 
