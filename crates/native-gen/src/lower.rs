@@ -339,23 +339,34 @@ fn lower_function(
         );
         let _ = writeln!(out, "        let depth = ctx.direct_depth();");
         let _ = writeln!(out, "        let f = ctx.direct_here();");
-        let _ = writeln!(out, "        let this = ctx.direct_this();");
         let _ = writeln!(out, "        let called = ctx.direct_called();");
-        let args: Vec<String> = (0..shape.params)
-            .map(|index| format!("ctx.direct_copy(Reg({index}))"))
+        // `$this` and the parameters the form only reads are lent out of
+        // the frame's registers for the call (two moves, no copy), and put
+        // back before the frame goes on.
+        let _ = writeln!(out, "        let this = ctx.direct_lend_this();");
+        for index in (0..shape.params).filter(|&index| shape.borrows(index)) {
+            let _ = writeln!(out, "        let l{index} = ctx.direct_lend(Reg({index}));");
+        }
+        let args: Vec<(String, String)> = (0..shape.params)
+            .map(|index| {
+                (
+                    format!("ctx.direct_copy(Reg({index}))"),
+                    format!("l{index}.get()"),
+                )
+            })
             .collect();
         let call = direct_lower::call_expr(
             own,
             shape,
             context.unit_index,
-            ("f", "this.as_ref()", "called"),
+            ("f", "this.get()", "called"),
             &args,
         );
         let _ = writeln!(out, "        let value = {call};");
-        let _ = writeln!(
-            out,
-            "        if let Some(this) = this {{ direct::discard(this); }}"
-        );
+        for index in (0..shape.params).filter(|&index| shape.borrows(index)) {
+            let _ = writeln!(out, "        ctx.direct_unlend(Reg({index}), l{index});");
+        }
+        let _ = writeln!(out, "        ctx.direct_unlend_this(this);");
         let _ = writeln!(
             out,
             "        if let Some(value) = value {{ return ctx.direct_entered({}, value); }}",
@@ -634,8 +645,8 @@ impl<'a> Emitter<'a> {
         (setup, (this, called), argc): (&[String], (&str, &str), usize),
         (finish, dst, then): (&[String], Reg, &str),
     ) {
-        let args: Vec<String> = (0..argc.min(shape.params))
-            .map(|index| format!("Some(a{index})"))
+        let args: Vec<(String, String)> = (0..argc.min(shape.params))
+            .map(|index| (format!("Some(a{index})"), format!("Some(&a{index})")))
             .collect();
         let call = direct_lower::call_expr(
             callee,
@@ -723,8 +734,8 @@ impl<'a> Emitter<'a> {
         tail: &str,
     ) {
         let (callee, shape) = target;
-        let args: Vec<String> = (0..argc.min(shape.params))
-            .map(|index| format!("Some(a{index})"))
+        let args: Vec<(String, String)> = (0..argc.min(shape.params))
+            .map(|index| (format!("Some(a{index})"), format!("Some(&a{index})")))
             .collect();
         let call = direct_lower::call_expr(
             callee,
