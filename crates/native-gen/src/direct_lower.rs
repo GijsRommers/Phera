@@ -217,6 +217,25 @@ pub(crate) struct DirectShape {
     /// Every position some instruction of the function jumps to: what the
     /// `switch` finders take for block starts.
     jump_targets: BTreeSet<u32>,
+    /// The form's own property writes (`$this->items = $items`): the first
+    /// write of each run of writes that are checked together, then made
+    /// together, with the positions of the run.
+    writes: BTreeMap<u32, Vec<u32>>,
+    /// Parameters the form only reads (bitset): Rust arguments of type
+    /// `Option<&Value>`, which callers lend instead of copying.
+    pub(crate) borrowed: u64,
+    /// Parameters no instruction of the form writes or clears (bitset):
+    /// they hold their argument everywhere, so returning one after a write
+    /// cannot restart.
+    kept: u64,
+    /// Whether the form may have written a property when it answers (with
+    /// a write of its own or of a callee): a caller's restart after such a
+    /// call would write again, so a caller only makes it where the rest of
+    /// its code cannot restart (see [`tail_safe`]).
+    effectful: bool,
+    /// Whether some code after a write reads `$this`: the form restarts at
+    /// its start when it has none, so that reading it later cannot.
+    guard_this: bool,
     layout: Layout,
 }
 
@@ -226,6 +245,16 @@ impl DirectShape {
     /// into native code costs, so only native callers run the form.
     pub(crate) fn is_leaf(&self) -> bool {
         self.calls.is_empty() && !self.layout.scopes.iter().any(|scope| scope.looping)
+    }
+
+    /// Whether the form borrows parameter `index` (`Option<&Value>`).
+    pub(crate) fn borrows(&self, index: usize) -> bool {
+        index < 64 && self.borrowed & (1 << index) != 0
+    }
+
+    /// How many instructions the form can run.
+    fn live_count(&self) -> u32 {
+        self.layout.live.iter().map(|word| word.count_ones()).sum()
     }
 }
 
@@ -486,6 +515,20 @@ pub(crate) fn analyze(
                     None => Edges::Restart,
                 }
             }
+            // Arrays the form builds and writes in its own locals.
+            I::NewArray { .. }
+            | I::ArraySet { .. }
+            | I::ArrayPush { .. }
+            | I::AppendLocal { .. } => Edges::Next(vec![next]),
+            I::AssignPath { path, .. } if local_index_path(function, path.index()).is_some() => {
+                Edges::Next(vec![next])
+            }
+            // Writes of one declared property: committed effects (see
+            // `DirectShape::writes`).
+            I::AssignProp { .. } => Edges::Next(vec![next]),
+            I::AssignPathFromLocal { path, .. } if single_property(function, path.index()) => {
+                Edges::Next(vec![next])
+            }
             I::SendLocal { .. } | I::SendValue { .. } | I::SendTake { .. } => {
                 Edges::Next(vec![next])
             }
@@ -571,8 +614,161 @@ pub(crate) fn analyze(
             shape.switches.insert(at, jumps);
         }
     }
+    shape.kept = kept_params(function, shape.params, &written);
     shape.graph = graph;
+    shape.writes = write_runs(function, &shape);
     Some(shape)
+}
+
+/// Most property writes one run checks before it makes them.
+const MAX_WRITE_RUN: usize = 8;
+
+/// The property writes of a form, by run: writes of one property each of
+/// the same object (`$this->a = $a; $this->b = $b;`, a promoted
+/// constructor), with only clears between them, that no jump enters after
+/// the first, form one run. A run lists the writes and the clears between
+/// them; the writes are checked, then made, then the clears and the
+/// results of the writes follow in order. A clear in a run unbinds no
+/// register a later write reads, and no write's result is a register the
+/// run reads.
+fn write_runs(function: &Function, shape: &DirectShape) -> BTreeMap<u32, Vec<u32>> {
+    use Instruction as I;
+    let insts = &function.instructions;
+    let runs_here = |at: usize| matches!(shape.graph.get(at), Some(Edges::Next(_)));
+    let mut runs = BTreeMap::new();
+    let mut ip = 0usize;
+    while ip < insts.len() {
+        let Some(first) = prop_write(function, insts[ip]).filter(|_| runs_here(ip)) else {
+            ip += 1;
+            continue;
+        };
+        let mut run = vec![ip as u32];
+        let mut names = vec![first.name];
+        let mut reads: Vec<Reg> = first.object.into_iter().chain([first.src]).collect();
+        let mut set: Vec<Reg> = first.dst.into_iter().collect();
+        let mut end = ip + 1;
+        while names.len() < MAX_WRITE_RUN {
+            let mut cleared = Vec::new();
+            let mut at = end;
+            let next = loop {
+                if shape.jump_targets.contains(&(at as u32)) || !runs_here(at) {
+                    break None;
+                }
+                match insts.get(at) {
+                    Some(&I::Clear { reg }) => cleared.push(reg),
+                    Some(I::ClearSet { registers }) => cleared.extend(registers.iter()),
+                    Some(&inst) => break prop_write(function, inst),
+                    None => break None,
+                }
+                at += 1;
+            };
+            let Some(write) = next else {
+                break;
+            };
+            let touched = |reg: &Reg| cleared.contains(reg) || set.contains(reg);
+            if write.object != first.object
+                || names.contains(&write.name)
+                || write.object.iter().chain([&write.src]).any(touched)
+                || write
+                    .dst
+                    .is_some_and(|dst| reads.contains(&dst) || dst == write.src)
+            {
+                break;
+            }
+            names.push(write.name);
+            run.extend(end as u32..=at as u32);
+            reads.push(write.src);
+            set.extend(cleared);
+            set.extend(write.dst);
+            end = at + 1;
+        }
+        if first.dst.is_some_and(|dst| reads.contains(&dst)) {
+            // The result of the first write is read by itself: a run of its
+            // own keeps the order.
+            run.truncate(1);
+            end = ip + 1;
+        }
+        runs.insert(ip as u32, run);
+        ip = end;
+    }
+    runs
+}
+
+/// Whether the clears right from `at` unbind `reg` (the result of a write
+/// that no one reads).
+fn cleared_next(function: &Function, mut at: u32, reg: Reg) -> bool {
+    loop {
+        match function.instructions.get(at as usize) {
+            Some(&Instruction::Clear { reg: other }) if other == reg => return true,
+            Some(Instruction::ClearSet { registers })
+                if registers.iter().any(|other| other == reg) =>
+            {
+                return true;
+            }
+            Some(Instruction::Clear { .. } | Instruction::ClearSet { .. }) => at += 1,
+            _ => return false,
+        }
+    }
+}
+
+/// A write of one property of `$this` (`object` `None`) or of an object
+/// in a register, from register `src`; an `AssignPathFromLocal` also sets
+/// `dst` to the value.
+#[derive(Debug, Clone, Copy)]
+struct PropWriteInst {
+    object: Option<Reg>,
+    name: u32,
+    src: Reg,
+    dst: Option<Reg>,
+}
+
+/// The property write `inst` makes, if it is one a direct form makes.
+fn prop_write(function: &Function, inst: Instruction) -> Option<PropWriteInst> {
+    let (path, object, src, dst) = match inst {
+        Instruction::AssignProp {
+            object,
+            src,
+            path,
+            is_this,
+        } => (path, (!is_this).then_some(object), src, None),
+        Instruction::AssignPathFromLocal { path, src, dst } => {
+            let object = match function.paths.get(path.index())?.base {
+                PathBase::This { .. } => None,
+                PathBase::Register(object) => Some(object),
+                _ => return None,
+            };
+            (path, object, src, Some(dst))
+        }
+        _ => return None,
+    };
+    let path = function.paths.get(path.index())?;
+    match path.steps.as_slice() {
+        [PathStep::Property(name)] => Some(PropWriteInst {
+            object,
+            name: name.0,
+            src,
+            dst,
+        }),
+        _ => None,
+    }
+}
+
+/// Whether `path` is one declared property of `$this` or of an object in a
+/// register (`$this->connection`, `$model->exists`).
+fn single_property(function: &Function, path: usize) -> bool {
+    function.paths.get(path).is_some_and(|path| {
+        matches!(path.base, PathBase::This { .. } | PathBase::Register(_))
+            && matches!(path.steps.as_slice(), [PathStep::Property(_)])
+    })
+}
+
+/// The local and key register of `$local[$key]` (one index of a register).
+fn local_index_path(function: &Function, path: usize) -> Option<(Reg, Reg)> {
+    let path = function.paths.get(path)?;
+    match (path.base, path.steps.as_slice()) {
+        (PathBase::Register(local), [PathStep::Index(key)]) => Some((local, *key)),
+        _ => None,
+    }
 }
 
 /// Bitset of the registers that the instructions a direct form runs
@@ -599,6 +795,12 @@ fn written_by_form(function: &Function, graph: &[Edges]) -> Vec<u64> {
                 set_bit(&mut written, local.index());
                 set_bit(&mut written, src.index());
             }
+            // `$local[$key] = $value` writes the local.
+            I::AssignPath { path, .. } => {
+                if let Some((local, _)) = local_index_path(function, path.index()) {
+                    set_bit(&mut written, local.index());
+                }
+            }
             _ => {
                 let root = read_path_root(function, inst);
                 let known = phera_compiler::register_operands(
@@ -620,10 +822,40 @@ fn written_by_form(function: &Function, graph: &[Edges]) -> Vec<u64> {
     written
 }
 
+/// The parameters (bitset, the first 64) that neither `written` nor a
+/// `Clear` of the function touches.
+fn kept_params(function: &Function, params: usize, written: &[u64]) -> u64 {
+    use Instruction as I;
+    let mut kept = 0u64;
+    for index in 0..params.min(64) {
+        if !bit(written, index) {
+            kept |= 1 << index;
+        }
+    }
+    for &inst in &function.instructions {
+        match inst {
+            I::Clear { reg } if reg.index() < 64 => kept &= !(1 << reg.index()),
+            I::ClearSet { registers } => {
+                for reg in registers.iter() {
+                    if reg.index() < 64 {
+                        kept &= !(1 << reg.index());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    kept
+}
+
 /// The register a path-reading instruction a direct form runs starts its
 /// path at: the instruction only reads it.
 fn read_path_root(function: &Function, inst: Instruction) -> Option<Reg> {
     use Instruction as I;
+    if let I::AssignPathFromLocal { .. } = inst {
+        // A write of one property changes the object, not the register.
+        return prop_write(function, inst).and_then(|write| write.object);
+    }
     let path = match inst {
         I::Fetch { path, .. }
         | I::FetchIndex { path, .. }
@@ -1089,16 +1321,31 @@ pub(crate) struct DirectSet {
     shapes: HashMap<(usize, u32), DirectShape>,
 }
 
+/// A function that may get a direct form: its shape, the function and its
+/// unit.
+pub(crate) type Candidate<'a> = (DirectShape, &'a Function, &'a CompiledUnit);
+
 impl DirectSet {
     /// Keeps, of the functions that qualify on their own (`shapes`, each
     /// with its function), those that still reach a `return` without a
-    /// restart when calls of functions outside the set restart.
-    pub(crate) fn build(mut shapes: HashMap<(usize, u32), (DirectShape, &Function)>) -> Self {
+    /// restart when calls of functions outside the set restart, and so do
+    /// writes (and calls of forms that may write) that some restart could
+    /// follow.
+    pub(crate) fn build(mut shapes: HashMap<(usize, u32), Candidate<'_>>) -> Self {
         loop {
+            let effectful = effectful_forms(&shapes);
             let mut dropped = Vec::new();
-            for (&key, (shape, function)) in &shapes {
-                let dead = dead_calls(shape, &shapes);
-                if shape.plan(function, dead).is_none() {
+            for (&key, (shape, function, unit)) in &shapes {
+                let (dead, _) = restarts(shape, (function, unit), &shapes, &effectful);
+                if shape.plan(function, dead.clone()).is_none() {
+                    if explaining() {
+                        eprintln!(
+                            "EXPLAIN\t{}\t{}\tRESTARTS {}",
+                            unit.file,
+                            function.name,
+                            restart_reasons(shape, function, &dead)
+                        );
+                    }
                     dropped.push(key);
                 }
             }
@@ -1109,23 +1356,65 @@ impl DirectSet {
                 shapes.remove(&key);
             }
         }
-        let layouts: Vec<((usize, u32), Layout)> = shapes
+        let effectful = effectful_forms(&shapes);
+        let layouts: Vec<((usize, u32), Layout, bool)> = shapes
             .iter()
-            .filter_map(|(&key, (shape, function))| {
-                let dead = dead_calls(shape, &shapes);
-                Some((key, shape.plan(function, dead)?))
+            .filter_map(|(&key, (shape, function, unit))| {
+                let (dead, guard_this) = restarts(shape, (function, unit), &shapes, &effectful);
+                Some((key, shape.plan(function, dead)?, guard_this))
             })
             .collect();
-        let mut shapes: HashMap<(usize, u32), DirectShape> = shapes
-            .into_iter()
-            .map(|(key, (shape, _))| (key, shape))
+        let functions: HashMap<(usize, u32), (&Function, &CompiledUnit)> = shapes
+            .iter()
+            .map(|(&key, (_, function, unit))| (key, (*function, *unit)))
             .collect();
-        for (key, layout) in layouts {
-            if let Some(shape) = shapes.get_mut(&key) {
+        let mut set = Self {
+            shapes: shapes
+                .into_iter()
+                .map(|(key, (shape, _, _))| (key, shape))
+                .collect(),
+        };
+        for (key, layout, guard_this) in layouts {
+            if let Some(shape) = set.shapes.get_mut(&key) {
                 shape.layout = layout;
+                shape.guard_this = guard_this;
+                shape.effectful = effectful.contains(&key);
             }
         }
-        Self { shapes }
+        // Which parameters each form only reads: its code, written as if it
+        // borrowed every parameter, notes the ones it changes.
+        let mut borrowed = Vec::with_capacity(functions.len());
+        for (&key, &(function, unit)) in &functions {
+            let body = BodyRef {
+                unit: key.0,
+                ordinal: key.1,
+            };
+            let changed =
+                probe_changed_params(&mut String::new(), (key.0, unit), (key.1, function), &set);
+            let Some(shape) = set.get(body) else {
+                continue;
+            };
+            let mut mask = 0u64;
+            for (index, parameter) in function.parameters.iter().enumerate().take(shape.params) {
+                // An `int` sent to a `float` parameter becomes a float in
+                // place: such a parameter is the form's own.
+                let widens = parameter.ty.is_none_or(|ty| {
+                    unit.types
+                        .get(ty.index())
+                        .is_none_or(|ty| ty.mask.intersects(phera_bytecode::TypeMask::FLOAT))
+                });
+                if changed & (1 << index) == 0 && !(parameter.ty.is_some() && widens) {
+                    mask |= 1 << index;
+                }
+            }
+            borrowed.push((key, mask));
+        }
+        for (key, mask) in borrowed {
+            if let Some(shape) = set.shapes.get_mut(&key) {
+                shape.borrowed = mask;
+            }
+        }
+        set
     }
 
     /// The shape of `body`'s direct form, if it has one.
@@ -1144,23 +1433,252 @@ fn dead_calls<T>(shape: &DirectShape, shapes: &HashMap<(usize, u32), T>) -> BTre
         .collect()
 }
 
+/// Whether `PHERA_EXPLAIN_DIRECT` asks for each function without a direct
+/// form and why, on standard error (`EXPLAIN\tfile\tname\twhy`).
+pub(crate) fn explaining() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PHERA_EXPLAIN_DIRECT").is_some())
+}
+
+/// Why a function has no shape of a direct form: the first property of it
+/// that rules one out, or the first instruction the form cannot lower.
+pub(crate) fn noshape_reason(function: &Function) -> String {
+    let reasons = [
+        (function.is_generator, "generator"),
+        (function.returns_reference, "returns_reference"),
+        (function.dynamic_scope, "dynamic_scope"),
+        (function.observes_arguments, "observes_args"),
+        (function.captures != 0, "captures"),
+        (function.registers > MAX_DIRECT_REGISTERS, "registers"),
+        (function.name.starts_with('{'), "closure"),
+        (
+            function.argument_layout != ArgumentLayout::Fixed,
+            "argument_layout",
+        ),
+        (function.parameters.len() > MAX_DIRECT_PARAMS, "params"),
+        (
+            function
+                .parameters
+                .iter()
+                .any(|parameter| parameter.by_reference || parameter.variadic),
+            "by_ref_or_variadic",
+        ),
+    ];
+    match reasons.iter().find(|(hit, _)| *hit) {
+        Some((_, why)) => (*why).to_owned(),
+        None => "shape".to_owned(),
+    }
+}
+
+/// The instructions a form restarts at (by opcode), and its calls of
+/// functions without a direct form or of forms that write.
+fn restart_reasons(shape: &DirectShape, function: &Function, dead: &BTreeSet<u32>) -> String {
+    let mut reasons = Vec::new();
+    for (ip, edges) in shape.graph.iter().enumerate() {
+        if matches!(edges, Edges::Restart) {
+            let text = format!("{:?}", function.instructions[ip]);
+            let name = text.split([' ', '{', '(']).next().unwrap_or("?").to_owned();
+            reasons.push(format!("{name}@{ip}"));
+        }
+    }
+    for &ip in dead {
+        let why = if shape.writes.contains_key(&ip) {
+            "write-then-restart"
+        } else {
+            "call-nondirect"
+        };
+        reasons.push(format!("{why}@{ip}"));
+    }
+    reasons.join(",")
+}
+
+/// The forms of `shapes` that may have written a property when they
+/// answer: those with writes of their own, and those calling such a form.
+/// (A form whose writes all restart counts too; that only keeps more of its
+/// callers' code from restarting after the call.)
+fn effectful_forms(shapes: &HashMap<(usize, u32), Candidate<'_>>) -> BTreeSet<(usize, u32)> {
+    let mut effectful: BTreeSet<(usize, u32)> = shapes
+        .iter()
+        .filter(|(_, (shape, _, _))| !shape.writes.is_empty())
+        .map(|(&key, _)| key)
+        .collect();
+    loop {
+        let mut changed = false;
+        for (&key, (shape, _, _)) in shapes {
+            if !effectful.contains(&key)
+                && shape
+                    .calls
+                    .values()
+                    .any(|callee| effectful.contains(&(callee.unit, callee.ordinal)))
+            {
+                effectful.insert(key);
+                changed = true;
+            }
+        }
+        if !changed {
+            return effectful;
+        }
+    }
+}
+
+/// The positions where `shape`'s form restarts besides its restart
+/// instructions: calls of functions without a direct form, and writes or
+/// calls of forms in `effectful` that some restart could follow. Also
+/// whether the code after some write reads `$this`.
+fn restarts(
+    shape: &DirectShape,
+    (function, unit): (&Function, &CompiledUnit),
+    shapes: &HashMap<(usize, u32), Candidate<'_>>,
+    effectful: &BTreeSet<(usize, u32)>,
+) -> (BTreeSet<u32>, bool) {
+    let mut dead = dead_calls(shape, shapes);
+    let mut guard_this = false;
+    let mut effects: Vec<(u32, u32)> = shape
+        .writes
+        .iter()
+        .map(|(&head, run)| (head, run.last().copied().unwrap_or(head) + 1))
+        .collect();
+    for (&at, callee) in &shape.calls {
+        if dead.contains(&at) || !effectful.contains(&(callee.unit, callee.ordinal)) {
+            continue;
+        }
+        let after = match function.instructions.get(at as usize) {
+            Some(Instruction::CallMethod { site, .. }) => function
+                .method_sites
+                .get(site.index())
+                .map_or(at + 1, |site| site.after.0),
+            _ => at + 1,
+        };
+        effects.push((at, after));
+    }
+    for (at, after) in effects {
+        match tail_safe(unit, function, after, shape.kept) {
+            Some(this) => guard_this |= this,
+            None => {
+                dead.insert(at);
+            }
+        }
+    }
+    (dead, guard_this)
+}
+
+/// What a register holds in the code after a write, as far as returning
+/// it needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    Null,
+    Bool(bool),
+    Int,
+    Float,
+    Object,
+}
+
+/// Whether the code from `start` (right after a write, or a call of a form
+/// that may write) returns on every path without a restart: a straight
+/// line of loads of literals and of `$this`, clears and forward jumps that
+/// returns `$this`, a literal or nothing, which the declared return type
+/// takes as it is. `Some(true)` when it reads `$this` (the form then
+/// checks at its start that it has one), `None` when the code could
+/// restart: then the write must not be made there, and restarts instead.
+fn tail_safe(unit: &CompiledUnit, function: &Function, start: u32, kept: u64) -> Option<bool> {
+    use Instruction as I;
+    let insts = &function.instructions;
+    let mut at = start as usize;
+    let mut known: Vec<(Reg, Known)> = Vec::new();
+    let mut this = false;
+    let fits = |value: Known| -> bool {
+        let Some(ty) = function.return_type else {
+            return true;
+        };
+        let Some(ty) = unit.types.get(ty.index()) else {
+            return false;
+        };
+        use phera_bytecode::TypeMask as M;
+        let mask = ty.mask;
+        match value {
+            Known::Null => mask.intersects(M::NULL) || mask.intersects(M::VOID),
+            Known::Bool(true) => mask.intersects(M::TRUE),
+            Known::Bool(false) => mask.intersects(M::FALSE),
+            Known::Int => mask.intersects(M::INT) || mask.intersects(M::FLOAT),
+            Known::Float => mask.intersects(M::FLOAT),
+            Known::Object => mask.intersects(M::OBJECT),
+        }
+    };
+    for _ in 0..64 {
+        let inst = *insts.get(at)?;
+        let mut set = |reg: Reg, value: Known| {
+            known.retain(|&(other, _)| other != reg);
+            known.push((reg, value));
+        };
+        match inst {
+            I::Nop => {}
+            I::Clear { reg } => known.retain(|&(other, _)| other != reg),
+            I::ClearSet { registers } => {
+                known.retain(|&(other, _)| !registers.iter().any(|reg| reg == other));
+            }
+            I::LoadInt { dst, .. } => set(dst, Known::Int),
+            I::LoadBool { dst, value } => set(dst, Known::Bool(value)),
+            I::LoadNull { dst } => set(dst, Known::Null),
+            I::LoadConst { dst, constant } => {
+                let value = match unit.constants.get(constant.index())? {
+                    Constant::Null => Known::Null,
+                    Constant::Bool(value) => Known::Bool(*value),
+                    Constant::Int(_) => Known::Int,
+                    Constant::Float(_) => Known::Float,
+                    _ => return None,
+                };
+                set(dst, value);
+            }
+            I::FetchThis { dst } => {
+                this = true;
+                set(dst, Known::Object);
+            }
+            I::Jump { target } if target.0 as usize > at => {
+                at = target.0 as usize;
+                continue;
+            }
+            I::Return { src } => {
+                // A parameter the form keeps returns as it is when no
+                // return type converts it.
+                if function.return_type.is_none()
+                    && src.index() < 64
+                    && kept & (1 << src.index()) != 0
+                    && !known.iter().any(|&(reg, _)| reg == src)
+                {
+                    return Some(this);
+                }
+                let &(_, value) = known.iter().find(|&&(reg, _)| reg == src)?;
+                return fits(value).then_some(this);
+            }
+            I::ReturnNull => return fits(Known::Null).then_some(this),
+            _ => return None,
+        }
+        at += 1;
+    }
+    None
+}
+
 /// The text of the call of `callee`'s direct form from a canonical body of
-/// unit `from`: the arguments are the expressions `args` (each evaluating
-/// to an `Option<Value>`), `this` an `Option<&Value>` expression, `called`
-/// a `DirectClass` one.
+/// unit `from`: each argument is a pair of expressions, an `Option<Value>`
+/// for a parameter the callee owns and an `Option<&Value>` for one it
+/// borrows; `this` is an `Option<&Value>` expression, `called` a
+/// `DirectClass` one.
 pub(crate) fn call_expr(
     callee: BodyRef,
     shape: &DirectShape,
     from: usize,
     (function, this, called): (&str, &str, &str),
-    args: &[String],
+    args: &[(String, String)],
 ) -> String {
     let fast = item_path(callee.unit, from, &fast_name(callee.unit, callee.ordinal));
     let mut text = format!("{fast}::<G>(ctx, {function}, {this}, {called}, depth");
     for index in 0..shape.params {
         match args.get(index) {
-            Some(arg) => {
-                let _ = write!(text, ", {arg}");
+            Some((_, borrowed)) if shape.borrows(index) => {
+                let _ = write!(text, ", {borrowed}");
+            }
+            Some((owned, _)) => {
+                let _ = write!(text, ", {owned}");
             }
             None => text.push_str(", None"),
         }
@@ -1191,21 +1709,56 @@ pub(crate) fn binds_late(unit: &CompiledUnit, function: &Function, init: u32) ->
     }
 }
 
+/// Direct forms of at most this many instructions are marked `#[inline]`:
+/// small getters and setters fold into their callers across units, while
+/// larger forms stay one copy each (instruction-cache footprint).
+const INLINE_INSTRUCTIONS: u32 = 32;
+
 /// Writes the direct form of function `ordinal` of unit `unit_index`.
 pub(crate) fn lower_direct(
+    out: &mut String,
+    unit: (usize, &CompiledUnit),
+    function: (u32, &Function),
+    set: &DirectSet,
+) {
+    write_direct(out, unit, function, set, false);
+}
+
+/// The parameters (bitset) that the direct form of function `ordinal` of
+/// unit `unit_index` writes, takes or changes, written as if it borrowed
+/// them all into `scratch`.
+fn probe_changed_params(
+    scratch: &mut String,
+    unit: (usize, &CompiledUnit),
+    function: (u32, &Function),
+    set: &DirectSet,
+) -> u64 {
+    write_direct(scratch, unit, function, set, true)
+}
+
+/// Writes a direct form; with `probe`, every parameter is borrowed and the
+/// answer is the parameters the code changes.
+#[allow(clippy::too_many_lines)]
+fn write_direct(
     out: &mut String,
     (unit_index, unit): (usize, &CompiledUnit),
     (ordinal, function): (u32, &Function),
     set: &DirectSet,
-) {
+    probe: bool,
+) -> u64 {
     let body = BodyRef {
         unit: unit_index,
         ordinal,
     };
     let Some(shape) = set.get(body) else {
-        return;
+        return 0;
     };
     let layout = &shape.layout;
+    let all_params = if shape.params >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << shape.params) - 1
+    };
     let mut emitter = Direct {
         out: String::new(),
         unit_index,
@@ -1218,6 +1771,8 @@ pub(crate) fn lower_direct(
         iterators: BTreeSet::new(),
         fused: None,
         budgeted: false,
+        borrowed: if probe { all_params } else { shape.borrowed },
+        changed: 0,
     };
     let insts = &function.instructions;
     // Scope events: closings (innermost first) and openings (outermost
@@ -1297,7 +1852,11 @@ pub(crate) fn lower_direct(
             ip += 1;
             continue;
         }
-        if let Instruction::CallMethod { site, .. } = insts[ip] {
+        if let Some(run) = shape.writes.get(&at) {
+            emitter.write_run(run);
+            // The other writes of the run are made with the first.
+            skip.extend(run.iter().skip(1).copied());
+        } else if let Instruction::CallMethod { site, .. } = insts[ip] {
             emitter.call_method(at, site.index());
         } else {
             emitter.instruction(at, insts[ip]);
@@ -1306,13 +1865,21 @@ pub(crate) fn lower_direct(
     }
     // Falling off the end of the code is never expected.
     let _ = writeln!(emitter.out, "    return None;");
+    if probe {
+        return emitter.changed;
+    }
 
     let fast = fast_name(unit_index, ordinal);
     let restarts = restarts_name(unit_index, ordinal);
     let mut params = String::new();
     let mut args = String::new();
     for index in 0..shape.params {
-        let _ = write!(params, ", a{index}: Option<Value>");
+        let ty = if shape.borrows(index) {
+            "Option<&Value>"
+        } else {
+            "Option<Value>"
+        };
+        let _ = write!(params, ", a{index}: {ty}");
         let _ = write!(args, ", a{index}");
     }
     let signature = format!(
@@ -1327,6 +1894,9 @@ pub(crate) fn lower_direct(
         "// PHP: {} (direct form)",
         function.name.replace(['\n', '\r'], " ")
     );
+    if shape.live_count() <= INLINE_INSTRUCTIONS {
+        let _ = writeln!(out, "#[inline]");
+    }
     let _ = writeln!(out, "pub fn {fast}{signature} {{");
     let _ = writeln!(out, "    if G || {restarts}.off() {{ return None; }}");
     let _ = writeln!(
@@ -1346,7 +1916,22 @@ pub(crate) fn lower_direct(
     );
     let _ = writeln!(out, "#[inline(always)]");
     let _ = writeln!(out, "fn {fast}_body{signature} {{");
+    if shape.guard_this {
+        // Code after a write reads `$this`: check it is there before
+        // anything is written.
+        let _ = writeln!(out, "    if this.is_none() {{ return None; }}");
+    }
     for (index, parameter) in function.parameters.iter().enumerate() {
+        if shape.borrows(index) {
+            let _ = writeln!(out, "    let mut r{index}: Option<&Value> = a{index};");
+            if parameter.ty.is_some() {
+                let _ = writeln!(
+                    out,
+                    "    if let Some(value) = r{index} {{ if !ctx.direct_param_ref(f, {index}, value) {{ return None; }} }}"
+                );
+            }
+            continue;
+        }
         let _ = writeln!(out, "    let mut r{index}: Option<Value> = a{index};");
         if parameter.ty.is_some() {
             let _ = writeln!(
@@ -1374,6 +1959,28 @@ pub(crate) fn lower_direct(
     }
     out.push_str(&emitter.out);
     let _ = writeln!(out, "}}\n");
+    0
+}
+
+/// One argument of a call between direct forms.
+struct CallArg {
+    /// The `Value` passed to a parameter the callee owns.
+    owned: String,
+    /// The `&Value` lent to a parameter the callee borrows.
+    borrowed: String,
+    /// What lets go of a lent temporary after the call.
+    release: Option<String>,
+}
+
+impl CallArg {
+    /// A register the caller keeps: copied, or lent.
+    fn read(read: String) -> Self {
+        Self {
+            owned: format!("direct::copy({read})"),
+            borrowed: read,
+            release: None,
+        }
+    }
 }
 
 /// Writes the code of one direct form.
@@ -1394,6 +2001,10 @@ struct Direct<'a> {
     fused: Option<String>,
     /// Whether a loop other than a `foreach` spends the loop budget.
     budgeted: bool,
+    /// The parameters held as `Option<&Value>` (bitset).
+    borrowed: u64,
+    /// The parameters the code writes, takes or changes (bitset).
+    changed: u64,
 }
 
 impl Direct<'_> {
@@ -1409,18 +2020,122 @@ impl Direct<'_> {
         format!("r{}", reg.index())
     }
 
+    /// Whether register `reg` is a borrowed parameter (`Option<&Value>`).
+    fn is_borrowed(&self, reg: Reg) -> bool {
+        reg.index() < self.shape.params
+            && reg.index() < 64
+            && self.borrowed & (1 << reg.index()) != 0
+    }
+
+    /// The local of register `reg`, for code that writes, takes or changes
+    /// it (an owned `Option<Value>`).
+    fn reg_mut(&mut self, reg: Reg) -> String {
+        if reg.index() < self.shape.params && reg.index() < 64 {
+            self.changed |= 1 << reg.index();
+        }
+        self.reg(reg)
+    }
+
+    /// Register `reg` as an `Option<&Value>`.
+    fn opt(&mut self, reg: Reg) -> String {
+        let local = self.reg(reg);
+        if self.is_borrowed(reg) {
+            local
+        } else {
+            format!("{local}.as_ref()")
+        }
+    }
+
     /// The value register `reg` holds, borrowed (restart when unset: PHP
     /// would warn).
     fn read(&mut self, reg: Reg) -> String {
-        format!("{}.as_ref()?", self.reg(reg))
+        format!("{}?", self.opt(reg))
     }
 
     /// Writes the value of expression `value` into register `reg`.
     fn write(&mut self, reg: Reg, value: &str) {
-        let local = self.reg(reg);
+        let local = self.reg_mut(reg);
         self.line(&format!(
             "{{ let value = {value}; direct::set(&mut {local}, value); }}"
         ));
+    }
+
+    /// Empties register `reg`.
+    fn clear(&mut self, reg: Reg) {
+        if self.is_borrowed(reg) {
+            let local = self.reg(reg);
+            self.line(&format!("{local} = None;"));
+        } else {
+            let local = self.reg_mut(reg);
+            self.line(&format!("direct::clear(&mut {local});"));
+        }
+    }
+
+    /// A run of property writes (see [`DirectShape::writes`]): each is
+    /// checked, then all are made, then the clears of the run and the
+    /// results of the writes follow in order. Nothing after a run can
+    /// restart (see [`tail_safe`]), and a check that fails restarts before
+    /// any write.
+    fn write_run(&mut self, run: &[u32]) {
+        let function = self.function;
+        let mut object = String::new();
+        let mut values = Vec::new();
+        for &at in run {
+            let inst = function.instructions[at as usize];
+            let Some(write) = prop_write(function, inst) else {
+                continue;
+            };
+            if object.is_empty() {
+                object = match write.object {
+                    Some(reg) => self.read(reg),
+                    None => "this?".to_owned(),
+                };
+            }
+            let path = match inst {
+                Instruction::AssignProp { path, .. }
+                | Instruction::AssignPathFromLocal { path, .. } => path.0,
+                _ => unreachable!(),
+            };
+            values.push((path, self.read(write.src)));
+        }
+        let mut text = format!("{{ let object = {object};");
+        for (index, (_, value)) in values.iter().enumerate() {
+            let _ = write!(text, " let v{index} = {value};");
+        }
+        if let [(path, _)] = values.as_slice() {
+            let _ = write!(
+                text,
+                " ctx.direct_assign_prop(f, PathId({path}), object, v0)?;"
+            );
+        } else {
+            for (index, (path, _)) in values.iter().enumerate() {
+                let _ = write!(
+                    text,
+                    " let w{index} = ctx.direct_prop_write(f, PathId({path}), object, v{index})?;"
+                );
+            }
+            for index in 0..values.len() {
+                let _ = write!(text, " direct::commit_prop(object, w{index});");
+            }
+        }
+        self.line(&text);
+        let mut index = 0;
+        for &at in run {
+            let inst = function.instructions[at as usize];
+            match prop_write(function, inst) {
+                Some(write) => {
+                    if let Some(dst) = write.dst
+                        && !cleared_next(function, at + 1, dst)
+                    {
+                        let dst = self.reg_mut(dst);
+                        self.line(&format!("direct::set(&mut {dst}, direct::copy(v{index}));"));
+                    }
+                    index += 1;
+                }
+                None => self.instruction(at, inst),
+            }
+        }
+        self.line("}");
     }
 
     /// The iterator local of `foreach` iterator `iter`.
@@ -1493,10 +2208,18 @@ impl Direct<'_> {
     }
 
     /// The call of `callee`'s direct form with `this`, `called` and
-    /// arguments.
-    fn call(&self, callee: BodyRef, (this, called): (&str, &str), args: &[String]) -> String {
+    /// arguments, and the code to run after it returns: each argument is
+    /// lent to a parameter the callee borrows (a temporary lent that way is
+    /// let go of after the call, as the callee would have) and moved or
+    /// copied into any other.
+    fn call(
+        &self,
+        callee: BodyRef,
+        (this, called): (&str, &str),
+        args: &[CallArg],
+    ) -> (String, String) {
         let Some(shape) = self.set.get(callee) else {
-            return "None::<Value>?".to_owned();
+            return ("None::<Value>?".to_owned(), String::new());
         };
         let fast = item_path(
             callee.unit,
@@ -1504,16 +2227,23 @@ impl Direct<'_> {
             &fast_name(callee.unit, callee.ordinal),
         );
         let mut text = format!("{fast}::<G>(ctx, g, {this}, {called}, depth + 1");
+        let mut after = String::new();
         for index in 0..shape.params {
             match args.get(index) {
+                Some(arg) if shape.borrows(index) => {
+                    let _ = write!(text, ", Some({})", arg.borrowed);
+                    if let Some(clear) = &arg.release {
+                        let _ = write!(after, " {clear}");
+                    }
+                }
                 Some(arg) => {
-                    let _ = write!(text, ", Some({arg})");
+                    let _ = write!(text, ", Some({})", arg.owned);
                 }
                 None => text.push_str(", None"),
             }
         }
         text.push_str(")?");
-        text
+        (text, after)
     }
 
     /// A callee whose form turned itself off restarts the caller before
@@ -1539,26 +2269,23 @@ impl Direct<'_> {
         };
         self.skip_off(callee);
         let receiver = self.read(site.receiver);
-        let args: Vec<String> = function
+        let args: Vec<CallArg> = function
             .site_arguments
             .get(site.argument_range())
             .unwrap_or_default()
             .iter()
-            .map(|argument| {
-                let read = self.read(argument.register());
-                format!("direct::copy({read})")
-            })
+            .map(|argument| CallArg::read(self.read(argument.register())))
             .collect();
         let argc = args.len();
         let expected = expected_body(callee, self.unit_index);
-        let call = self.call(callee, ("Some(receiver)", "DirectClass::NONE"), &args);
+        let (call, after) = self.call(callee, ("Some(receiver)", "DirectClass::NONE"), &args);
         let dst = match function.instructions[ip as usize] {
             Instruction::CallMethod { dst, .. } => dst,
             _ => return,
         };
-        let dst = self.reg(dst);
+        let dst = self.reg_mut(dst);
         self.line(&format!(
-            "{{ let receiver = {receiver}; let g = ctx.direct_method(f, MethodSiteId({site_id}), receiver, {argc}, {expected})?; let value = {call}; direct::set(&mut {dst}, value); }}"
+            "{{ let receiver = {receiver}; let g = ctx.direct_method(f, MethodSiteId({site_id}), receiver, {argc}, {expected})?; let value = {call};{after} direct::set(&mut {dst}, value); }}"
         ));
         if site.after.0 != ip + 1 {
             let goto = self.goto(ip, site.after.0);
@@ -1585,7 +2312,7 @@ impl Direct<'_> {
             Instruction::CallMethod { dst, .. } => dst,
             _ => return,
         };
-        let dst = self.reg(dst);
+        let dst = self.reg_mut(dst);
         self.line(&format!(
             "{{ let value = ctx.direct_native_method(f, MethodSiteId({site_id}), {receiver}, &[{}])?; direct::set(&mut {dst}, value); }}",
             args.join(", ")
@@ -1606,8 +2333,8 @@ impl Direct<'_> {
             return;
         }
         if let Some(switch) = switches::int_switch(self.function, ip) {
-            let subject = self.reg(switch.subject);
-            self.line(&format!("match direct::switch_int(&{subject}) {{"));
+            let subject = self.opt(switch.subject);
+            self.line(&format!("match direct::switch_int({subject}) {{"));
             for (value, target) in switch.cases {
                 let goto = self.goto(ip, target);
                 self.line(&format!("    Some({value}) => {{ {goto} }}"));
@@ -1630,9 +2357,9 @@ impl Direct<'_> {
         else {
             return;
         };
-        let subject = self.reg(switch.subject);
+        let subject = self.opt(switch.subject);
         let temp = switch.temp;
-        self.line(&format!("match direct::switch_str(&{subject}) {{"));
+        self.line(&format!("match direct::switch_str({subject}) {{"));
         // The first case's load already ran; another case leaves its own
         // constant in the case register, as the comparisons would.
         for (arm, case) in switch.cases.iter().enumerate() {
@@ -1642,7 +2369,7 @@ impl Direct<'_> {
                 self.line(&format!("    Some({bytes}) => {{ {goto} }}"));
             } else {
                 let value = self.constant(case.constant as usize);
-                let local = self.reg(temp);
+                let local = self.reg_mut(temp);
                 self.line(&format!(
                     "    Some({bytes}) => {{ direct::set(&mut {local}, {value}); {goto} }}"
                 ));
@@ -1650,7 +2377,7 @@ impl Direct<'_> {
         }
         if let Some(default) = switch.default {
             let value = self.constant(switch.last_load.1 as usize);
-            let local = self.reg(temp);
+            let local = self.reg_mut(temp);
             let goto = self.goto(ip, default);
             self.line(&format!(
                 "    Some(_) => {{ direct::set(&mut {local}, {value}); {goto} }}"
@@ -1765,19 +2492,15 @@ impl Direct<'_> {
                 self.write(local, &format!("direct::copy({src})"));
             }
             I::AssignTake { local, src } => {
-                let src = self.reg(src);
+                let src = self.reg_mut(src);
                 self.write(local, &format!("direct::take(&mut {src})?"));
             }
             I::ClearSet { registers } => {
                 for reg in registers.iter() {
-                    let reg = self.reg(reg);
-                    self.line(&format!("direct::clear(&mut {reg});"));
+                    self.clear(reg);
                 }
             }
-            I::Clear { reg } => {
-                let reg = self.reg(reg);
-                self.line(&format!("direct::clear(&mut {reg});"));
-            }
+            I::Clear { reg } => self.clear(reg),
             I::Binary { op, dst, lhs, rhs } => {
                 let (lhs, rhs) = (self.read(lhs), self.read(rhs));
                 self.write(
@@ -1808,8 +2531,7 @@ impl Direct<'_> {
                     local,
                     &format!("direct::binary({}, {lhs}, {rhs})?", fmt_binary_op(op)),
                 );
-                let src = self.reg(src);
-                self.line(&format!("direct::clear(&mut {src});"));
+                self.clear(src);
             }
             I::Unary { op, dst, src } => {
                 let src = self.read(src);
@@ -1820,7 +2542,7 @@ impl Direct<'_> {
                 self.write(dst, &format!("direct::cast({}, {src})?", fmt_cast_kind(to)));
             }
             I::IncDecLocal { mode, dst, local } => {
-                let local = self.reg(local);
+                let local = self.reg_mut(local);
                 self.write(
                     dst,
                     &format!("direct::inc_dec({}, &mut {local})?", fmt_inc_dec(mode)),
@@ -1831,7 +2553,7 @@ impl Direct<'_> {
                 delta,
                 target,
             } => {
-                let local = self.reg(local);
+                let local = self.reg_mut(local);
                 self.line(&format!("direct::step(&mut {local}, {delta})?;"));
                 let goto = self.goto(ip, target.0);
                 if !goto.is_empty() {
@@ -1941,15 +2663,21 @@ impl Direct<'_> {
                 self.line(&format!("if {param}.is_some() {{ {goto} }}"));
             }
             I::CheckType { local, ty } => {
-                let local = self.reg(local);
+                let local = self.reg_mut(local);
                 self.line(&format!(
                     "if !ctx.direct_check_type(f, TypeId({}), {local}.as_mut()?) {{ return None; }}",
                     ty.0
                 ));
             }
             I::Return { src } => {
-                let src = self.reg(src);
-                self.returning(&format!("direct::take(&mut {src})?"));
+                // A borrowed parameter is returned as a copy.
+                if self.is_borrowed(src) {
+                    let read = self.read(src);
+                    self.returning(&format!("direct::copy({read})"));
+                } else {
+                    let src = self.reg_mut(src);
+                    self.returning(&format!("direct::take(&mut {src})?"));
+                }
             }
             I::BindStatic {
                 local,
@@ -2054,7 +2782,7 @@ impl Direct<'_> {
             }
             I::IterNext { iter, value, end } => {
                 let iterator = self.iterator(u32::from(iter.0));
-                let value = self.reg(value);
+                let value = self.reg_mut(value);
                 let goto = self.goto(ip, end.0);
                 self.line(&format!(
                     "if !direct::iter_next(&mut {iterator}, &mut {value})? {{ {goto} }}"
@@ -2067,7 +2795,7 @@ impl Direct<'_> {
                 end,
             } => {
                 let iterator = self.iterator(u32::from(iter.0));
-                let (key, value) = (self.reg(key), self.reg(value));
+                let (key, value) = (self.reg_mut(key), self.reg_mut(value));
                 let goto = self.goto(ip, end.0);
                 self.line(&format!(
                     "if !direct::iter_next_keyed(&mut {iterator}, &mut {key}, &mut {value})? {{ {goto} }}"
@@ -2087,7 +2815,7 @@ impl Direct<'_> {
                 // The call owns its argument temporaries, as in the VM.
                 let values: Vec<String> = (0..count)
                     .map(|offset| {
-                        let reg = self.reg(Reg(args.0 + offset));
+                        let reg = self.reg_mut(Reg(args.0 + offset));
                         format!("{reg}.take()")
                     })
                     .collect();
@@ -2118,7 +2846,7 @@ impl Direct<'_> {
                 self.send(ip, &format!("direct::copy({src})"));
             }
             I::SendTake { src, .. } => {
-                let src = self.reg(src);
+                let src = self.reg_mut(src);
                 self.send(ip, &format!("direct::take(&mut {src})?"));
             }
             I::SendConst { constant } => {
@@ -2126,9 +2854,42 @@ impl Direct<'_> {
                 self.send(ip, &value);
             }
             I::Call { dst, .. } => self.call_static(ip, dst),
+            I::NewArray { dst, capacity } => {
+                self.write(dst, &format!("direct::new_array({capacity})"));
+            }
+            I::ArraySet { array, key, src } => {
+                self.array_write(array, "array_set", &[key, src]);
+            }
+            I::ArrayPush { array, src } => self.array_write(array, "array_push", &[src]),
+            I::AppendLocal { local, src } => self.array_write(local, "append", &[src]),
+            I::AssignPath { path, src } => match local_index_path(self.function, path.index()) {
+                Some((local, key)) => self.array_write(local, "assign_index", &[key, src]),
+                None => self.line("return None;"),
+            },
             // Never reached: `analyze` makes such instructions restarts.
             _ => self.line("return None;"),
         }
+    }
+
+    /// `direct::{helper}(&mut array, operands...)?` of an array local: an
+    /// operand that is the array itself (`$a[] = $a`) is copied first.
+    fn array_write(&mut self, array: Reg, helper: &str, operands: &[Reg]) {
+        let mut binds = String::new();
+        let mut values = Vec::with_capacity(operands.len());
+        for (index, &operand) in operands.iter().enumerate() {
+            let read = self.read(operand);
+            if operand == array {
+                let _ = write!(binds, " let v{index} = direct::copy({read});");
+                values.push(format!("&v{index}"));
+            } else {
+                values.push(read);
+            }
+        }
+        let array = self.reg_mut(array);
+        self.line(&format!(
+            "{{{binds} direct::{helper}(&mut {array}, {})?; }}",
+            values.join(", ")
+        ));
     }
 
     fn fetch(&mut self, dst: Reg, path: usize, mode: FetchMode) {
@@ -2148,11 +2909,11 @@ impl Direct<'_> {
             (PathBase::This { .. }, []) => return Some("direct::copy(this?)".to_owned()),
             // `$local ?? ...`: an unset variable is null, silently.
             (PathBase::Register(reg), []) => {
-                let local = self.reg(reg);
+                let local = self.opt(reg);
                 return Some(if quiet {
-                    format!("{local}.as_ref().map_or(Value::Null, direct::copy)")
+                    format!("{local}.map_or(Value::Null, direct::copy)")
                 } else {
-                    format!("direct::copy({local}.as_ref()?)")
+                    format!("direct::copy({local}?)")
                 });
             }
             _ => {}
@@ -2230,7 +2991,7 @@ impl Direct<'_> {
                     format!("s{init}_{index}.take()")
                 })
                 .collect();
-            let dst = self.reg(dst);
+            let dst = self.reg_mut(dst);
             self.line(&format!(
                 "{{ let value = ctx.direct_named_native(f, (SymbolId({symbol}), {init}), &[{}])?; direct::set(&mut {dst}, value); }}",
                 args.join(", ")
@@ -2246,7 +3007,7 @@ impl Direct<'_> {
                     format!("s{init}_{index}.take()")
                 })
                 .collect();
-            let dst = self.reg(dst);
+            let dst = self.reg_mut(dst);
             self.line(&format!(
                 "{{ let value = ctx.direct_parent_native(f, (SymbolId({class}), SymbolId({method})), this, &[{}])?; direct::set(&mut {dst}, value); }}",
                 args.join(", ")
@@ -2258,40 +3019,45 @@ impl Direct<'_> {
             return;
         };
         self.skip_off(callee);
-        let args: Vec<String> = (0..argc)
+        let args: Vec<CallArg> = (0..argc)
             .map(|index| {
                 if !self.slots.contains(&(init, index)) {
                     self.slots.push((init, index));
                 }
-                format!("s{init}_{index}.take()?")
+                let slot = format!("s{init}_{index}");
+                CallArg {
+                    owned: format!("{slot}.take()?"),
+                    borrowed: format!("{slot}.as_ref()?"),
+                    release: Some(format!("direct::clear(&mut {slot});")),
+                }
             })
             .collect();
         let expected = expected_body(callee, self.unit_index);
         if let Some((receiver, name)) = method {
             let receiver = self.read(receiver);
-            let call = self.call(callee, ("Some(receiver)", "DirectClass::NONE"), &args);
-            let dst = self.reg(dst);
+            let (call, after) = self.call(callee, ("Some(receiver)", "DirectClass::NONE"), &args);
+            let dst = self.reg_mut(dst);
             self.line(&format!(
-                "{{ let receiver = {receiver}; let g = ctx.direct_method_named(f, NameId({name}), receiver, {argc}, {expected})?; let value = {call}; direct::set(&mut {dst}, value); }}"
+                "{{ let receiver = {receiver}; let g = ctx.direct_method_named(f, NameId({name}), receiver, {argc}, {expected})?; let value = {call};{after} direct::set(&mut {dst}, value); }}"
             ));
             return;
         }
-        let dst = self.reg(dst);
+        let dst = self.reg_mut(dst);
         if let Some(symbol) = named {
-            let call = self.call(callee, ("None", "DirectClass::NONE"), &args);
+            let (call, after) = self.call(callee, ("None", "DirectClass::NONE"), &args);
             self.line(&format!(
-                "{{ let g = ctx.direct_named(f, (SymbolId({symbol}), {init}), ({argc}, {expected}))?; let value = {call}; direct::set(&mut {dst}, value); }}"
+                "{{ let g = ctx.direct_named(f, (SymbolId({symbol}), {init}), ({argc}, {expected}))?; let value = {call};{after} direct::set(&mut {dst}, value); }}"
             ));
             return;
         }
-        let call = self.call(callee, ("this", "gc"), &args);
+        let (call, after) = self.call(callee, ("this", "gc"), &args);
         let find = if late {
             "direct_late_static"
         } else {
             "direct_static"
         };
         self.line(&format!(
-            "{{ let (g, how, gc) = ctx.{find}(f, {init}, ({argc}, {expected}), this, called)?; let this = match how {{ DirectThis::None => None, DirectThis::Caller => Some(this?) }}; let value = {call}; direct::set(&mut {dst}, value); }}"
+            "{{ let (g, how, gc) = ctx.{find}(f, {init}, ({argc}, {expected}), this, called)?; let this = match how {{ DirectThis::None => None, DirectThis::Caller => Some(this?) }}; let value = {call};{after} direct::set(&mut {dst}, value); }}"
         ));
     }
 
@@ -2306,23 +3072,27 @@ impl Direct<'_> {
             return;
         };
         self.skip_off(callee);
-        let values: Vec<String> = (0..count)
+        let values: Vec<CallArg> = (0..count)
             .map(|offset| {
                 let reg = Reg(args.0 + offset);
                 if by_copy {
-                    let read = self.read(reg);
-                    format!("direct::copy({read})")
+                    CallArg::read(self.read(reg))
                 } else {
-                    let reg = self.reg(reg);
-                    format!("direct::take(&mut {reg})?")
+                    let read = self.read(reg);
+                    let local = self.reg_mut(reg);
+                    CallArg {
+                        owned: format!("direct::take(&mut {local})?"),
+                        borrowed: read,
+                        release: Some(format!("direct::clear(&mut {local});")),
+                    }
                 }
             })
             .collect();
         let expected = expected_body(callee, self.unit_index);
-        let call = self.call(callee, ("None", "DirectClass::NONE"), &values);
-        let dst = self.reg(dst);
+        let (call, after) = self.call(callee, ("None", "DirectClass::NONE"), &values);
+        let dst = self.reg_mut(dst);
         self.line(&format!(
-            "{{ let g = ctx.direct_function(f, FunctionId({function}), {count}, {expected})?; let value = {call}; direct::set(&mut {dst}, value); }}"
+            "{{ let g = ctx.direct_function(f, FunctionId({function}), {count}, {expected})?; let value = {call};{after} direct::set(&mut {dst}, value); }}"
         ));
     }
 }

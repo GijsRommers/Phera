@@ -203,6 +203,39 @@ enum IndexKey {
     String(PhpString),
 }
 
+/// `$array[$key] = $value` of an array held in a local, as the loop's
+/// `AssignPath` writes it in place: an integer or string key, the element
+/// not a PHP reference (a shared array is separated first). The replaced
+/// element, or `Err` with nothing changed. For the direct forms of
+/// `phera-native-gen`, which write arrays only in their own locals.
+#[inline(always)]
+pub(crate) fn write_local_index(
+    array: &mut Rc<PhpArray>,
+    key: &Value,
+    value: Value,
+) -> Result<Option<Value>, Value> {
+    let key = match key {
+        Value::Int(integer) => IndexKey::Int(*integer),
+        Value::InternedStr(string) => IndexKey::Interned(string),
+        Value::String(string) => IndexKey::String(string.clone()),
+        _ => return Err(value),
+    };
+    // `write_single_index` drops the value it refuses; keep a cheap handle
+    // to give back instead.
+    if Rc::strong_count(array) == 1 {
+        let target = Rc::make_mut(array);
+        return match key {
+            IndexKey::Int(i) => target.insert_int_if_not_ref(i, value),
+            IndexKey::Interned(s) => target.insert_if_not_ref(s.to_array_key(), value),
+            IndexKey::String(s) => target.insert_if_not_ref(ArrayKey::from_string(s), value),
+        };
+    }
+    match write_single_index(array, key, value) {
+        (true, old) => Ok(old),
+        (false, _) => Err(Value::Null),
+    }
+}
+
 #[inline(always)]
 fn read_index_key(window: &[Option<Value>]) -> Option<IndexKey> {
     let [Some(value)] = window else {
