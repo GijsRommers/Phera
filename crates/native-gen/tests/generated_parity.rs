@@ -70,6 +70,14 @@ mod parity_direct_a10;
 #[path = "fixtures/parity_direct_a11.rs"]
 mod parity_direct_a11;
 
+/// Framed bodies: functions without a direct form that run on Rust locals
+/// and hand their frame to the interpreter at an exact position, generated
+/// with [`NativeBodies::Callers`].
+#[rustfmt::skip]
+#[allow(clippy::all, unused)]
+#[path = "fixtures/parity_direct_a12.rs"]
+mod parity_direct_a12;
+
 /// Two files whose bodies call each other's: `u0` is parity_cross.php,
 /// `u1` parity_cross_lib.php.
 #[rustfmt::skip]
@@ -121,11 +129,14 @@ fn with_entries(lowered: &phera_native_gen::LoweredUnit) -> String {
     source.push_str("pub static ENTRIES: &[(u32, CompiledBodyPair)] = &[\n");
     for function in &lowered.functions {
         let rust = &function.rust_name;
-        let body = match &function.restarts {
-            Some(restarts) => format!(
+        let body = match (&function.restarts, &function.resumes) {
+            (Some(restarts), Some(resumes)) => format!(
+                "CompiledBodyPair::framed_with_guarded({rust}::<false>, {rust}::<true>, &{restarts}, &{resumes})"
+            ),
+            (Some(restarts), None) => format!(
                 "CompiledBodyPair::compact_with_guarded({rust}::<false>, {rust}::<true>, &{restarts})"
             ),
-            None => {
+            (None, _) => {
                 format!("CompiledBodyPair::lowered_with_guarded({rust}::<false>, {rust}::<true>)")
             }
         };
@@ -143,6 +154,9 @@ fn bodies(source: &str) -> usize {
         .count()
         + source
             .matches("CompiledBodyPair::compact_with_guarded(")
+            .count()
+        + source
+            .matches("CompiledBodyPair::framed_with_guarded(")
             .count()
 }
 
@@ -288,6 +302,13 @@ fn direct_a11_fixture_is_current() {
     let (expected, functions) =
         generated_units_with(&["parity_direct_a11"], NativeBodies::Callers).remove(0);
     check_generated("parity_direct_a11.rs", &expected, functions, false);
+}
+
+#[test]
+fn direct_a12_fixture_is_current() {
+    let (expected, functions) =
+        generated_units_with(&["parity_direct_a12"], NativeBodies::Callers).remove(0);
+    check_generated("parity_direct_a12.rs", &expected, functions, false);
 }
 
 #[test]
@@ -778,4 +799,60 @@ fn a10_loops_builtins_native_methods_and_property_reads_match_php() {
         out.ends_with("must not be accessed before initialization\ndone\n"),
         "{out}"
     );
+}
+
+#[test]
+fn a12_frames_functions_without_a_direct_form() {
+    let (a12, _) = generated_units_with(&["parity_direct_a12"], NativeBodies::Callers).remove(0);
+    for helper in [
+        "ctx.framed_take(Reg(",
+        "ctx.framed_put(Reg(",
+        "ctx.framed_return(at, ",
+        "ctx.framed_exit(at)",
+        "CompiledBodyPair::framed_with_guarded(",
+    ] {
+        assert!(a12.contains(helper), "no {helper}\n{a12}");
+    }
+    for name in [
+        "Walker::step",
+        "Walker::deep",
+        "Walker::copyAndMove",
+        "Walker::dynamic",
+        "Walker::argsOf",
+        "Walker::withDestructor",
+        "Walker::guarded",
+        "Walker::counter",
+        "Walker::setterThenCall",
+        "Walker::rethrows",
+    ] {
+        assert!(
+            a12.contains(&format!("// PHP: {name} (framed body)")),
+            "{name} has no framed body\n{a12}"
+        );
+    }
+    // A loop whose calls the form can make itself keeps its direct form.
+    for name in ["Walker::loop", "Walker::countdown"] {
+        assert!(
+            a12.contains(&format!("// PHP: {name} (direct form)")),
+            "{name} has no direct form\n{a12}"
+        );
+    }
+}
+
+#[test]
+fn a12_framed_bodies_match_php() {
+    let out = assert_parity("parity_direct_a12", parity_direct_a12::ENTRIES);
+    assert!(
+        out.starts_with("note step 1\n22\nnote step 2\n23\n14 12\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("caught too big 10 line 109 steps 22\ntrace_line:118 < Walker->deep:260"),
+        "{out}"
+    );
+    assert!(
+        out.contains("(245): Walker->risky(Object(Point), 0)\n#1 "),
+        "{out}"
+    );
+    assert!(out.ends_with("73888 352 5\n"), "{out}");
 }

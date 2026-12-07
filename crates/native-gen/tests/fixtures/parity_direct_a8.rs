@@ -3979,6 +3979,7 @@ pub fn phera_aot_u0_f55<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
 
 // PHP: run
 pub fn phera_aot_u0_f56<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
+    if !G { return framed_u0_f56::<G>(ctx, resume); }
     let mut state = resume;
     'dispatch: loop {
     'b730: {    'b728: {    'b727: {    'b725: {    'b722: {    'b721: {    'b720: {    'b719: {    'b717: {    'b714: {    'b711: {    'b708: {    'b706: {    'b703: {    'b702: {    'b699: {    'b696: {    'b695: {    'b692: {    'b689: {    'b688: {    'b684: {    'b681: {    'b680: {    'b674: {    'b673: {    'b669: {    'b666: {    'b665: {    'b663: {    'b660: {    'b659: {    'b657: {    'b654: {    'b653: {    'b651: {    'b648: {    'b647: {    'b645: {    'b643: {    'b642: {    'b641: {    'b640: {    'b638: {    'b635: {    'b634: {    'b633: {    'b632: {    'b630: {    'b627: {    'b624: {    'b621: {    'b619: {    'b616: {    'b615: {    'b613: {    'b610: {    'b609: {    'b606: {    'b605: {    'b604: {    'b603: {    'b601: {    'b598: {    'b597: {    'b594: {    'b592: {    'b591: {    'b589: {    'b587: {    'b584: {    'b583: {    'b582: {    'b581: {    'b580: {    'b579: {    'b578: {    'b576: {    'b573: {    'b572: {    'b571: {    'b570: {    'b568: {    'b565: {    'b564: {    'b561: {    'b560: {    'b559: {    'b558: {    'b556: {    'b553: {    'b552: {    'b551: {    'b550: {    'b548: {    'b547: {    'b545: {    'b542: {    'b541: {    'b540: {    'b539: {    'b537: {    'b534: {    'b533: {    'b532: {    'b531: {    'b530: {    'b527: {    'b524: {    'b523: {    'b522: {    'b521: {    'b520: {    'b517: {    'b515: {    'b514: {    'b513: {    'b512: {    'b511: {    'b509: {    'b506: {    'b505: {    'b503: {    'b500: {    'b499: {    'b496: {    'b495: {    'b494: {    'b493: {    'b491: {    'b488: {    'b487: {    'b484: {    'b481: {    'b480: {    'b477: {    'b474: {    'b473: {    'b472: {    'b471: {    'b469: {    'b466: {    'b465: {    'b463: {    'b462: {    'b461: {    'b459: {    'b456: {    'b455: {    'b454: {    'b453: {    'b452: {    'b450: {    'b447: {    'b446: {    'b443: {    'b442: {    'b441: {    'b440: {    'b439: {    'b438: {    'b436: {    'b435: {    'b432: {    'b431: {    'b430: {    'b429: {    'b428: {    'b426: {    'b425: {    'b422: {    'b421: {    'b420: {    'b419: {    'b418: {    'b416: {    'b413: {    'b412: {    'b411: {    'b410: {    'b408: {    'b405: {    'b404: {    'b403: {    'b402: {    'b400: {    'b397: {    'b396: {    'b395: {    'b394: {    'b392: {    'b389: {    'b388: {    'b387: {    'b386: {    'b385: {    'b382: {    'b379: {    'b378: {    'b377: {    'b376: {    'b375: {    'b372: {    'b369: {    'b368: {    'b367: {    'b366: {    'b365: {    'b362: {    'b359: {    'b358: {    'b355: {    'b354: {    'b353: {    'b352: {    'b351: {    'b350: {    'b348: {    'b347: {    'b344: {    'b343: {    'b342: {    'b341: {    'b340: {    'b339: {    'b337: {    'b334: {    'b333: {    'b332: {    'b331: {    'b329: {    'b326: {    'b325: {    'b324: {    'b323: {    'b321: {    'b318: {    'b316: {    'b313: {    'b312: {    'b311: {    'b310: {    'b309: {    'b308: {    'b306: {    'b303: {    'b301: {    'b300: {    'b299: {    'b297: {    'b294: {    'b293: {    'b290: {    'b289: {    'b288: {    'b287: {    'b285: {    'b284: {    'b281: {    'b280: {    'b279: {    'b278: {    'b276: {    'b273: {    'b272: {    'b271: {    'b270: {    'b268: {    'b267: {    'b266: {    'b265: {    'b263: {    'b260: {    'b259: {    'b258: {    'b256: {    'b253: {    'b252: {    'b251: {    'b249: {    'b246: {    'b245: {    'b244: {    'b242: {    'b239: {    'b238: {    'b237: {    'b235: {    'b232: {    'b231: {    'b230: {    'b229: {    'b227: {    'b224: {    'b223: {    'b222: {    'b221: {    'b220: {    'b217: {    'b214: {    'b213: {    'b212: {    'b211: {    'b210: {    'b207: {    'b206: {    'b204: {    'b203: {    'b201: {    'b198: {    'b197: {    'b194: {    'b191: {    'b190: {    'b188: {    'b187: {    'b184: {    'b181: {    'b180: {    'b178: {    'b177: {    'b174: {    'b171: {    'b170: {    'b168: {    'b165: {    'b164: {    'b161: {    'b159: {    'b158: {    'b156: {    'b153: {    'b152: {    'b148: {    'b145: {    'b144: {    'b141: {    'b138: {    'b137: {    'b134: {    'b131: {    'b130: {    'b128: {    'b125: {    'b124: {    'b120: {    'b117: {    'b116: {    'b112: {    'b109: {    'b108: {    'b104: {    'b101: {    'b100: {    'b97: {    'b95: {    'b94: {    'b92: {    'b89: {    'b88: {    'b83: {    'b80: {    'b79: {    'b76: {    'b73: {    'b72: {    'b69: {    'b66: {    'b65: {    'b62: {    'b59: {    'b58: {    'b55: {    'b53: {    'b51: {    'b49: {    'b46: {    'b45: {    'b43: {    'b41: {    'b40: {    'b25: {    'b22: {    'b21: {    'b18: {    'b15: {    'b14: {    'b12: {    'b8: {    'b6: {    'b5: {    'b3: {    'b2: {    'b1: {    'b0: {
@@ -7068,6 +7069,365 @@ pub fn phera_aot_u0_f56<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
 }
 
+pub(crate) static RESTARTS_U0_F56: Restarts = Restarts::new();
+pub(crate) static RESUMES_U0_F56: [u64; 12] = [0x108, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x4c48092602600000, 0x8912120624924920, 0x4262404];
+
+// PHP: run (framed body)
+#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]
+#[inline(always)]
+fn framed_u0_f56<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, resume: u32) -> CompiledExit {
+    if G { return CompiledExit::InterpretFrame { ip: resume }; }
+    let depth = ctx.direct_depth();
+    let f = ctx.direct_here();
+    let called = ctx.direct_called();
+    let lent = ctx.direct_lend_this();
+    let this = lent.get();
+    let mut refs = false;
+    let mut r0: Option<Value> = ctx.framed_take(Reg(0), &mut refs);
+    let mut r8: Option<Value> = ctx.framed_take(Reg(8), &mut refs);
+    let mut r9: Option<Value> = ctx.framed_take(Reg(9), &mut refs);
+    let mut r10: Option<Value> = ctx.framed_take(Reg(10), &mut refs);
+    let mut r11: Option<Value> = ctx.framed_take(Reg(11), &mut refs);
+    let mut r23: Option<Value> = ctx.framed_take(Reg(23), &mut refs);
+    let mut r24: Option<Value> = ctx.framed_take(Reg(24), &mut refs);
+    let mut r25: Option<Value> = ctx.framed_take(Reg(25), &mut refs);
+    let mut r26: Option<Value> = ctx.framed_take(Reg(26), &mut refs);
+    let mut r27: Option<Value> = ctx.framed_take(Reg(27), &mut refs);
+    let mut r28: Option<Value> = ctx.framed_take(Reg(28), &mut refs);
+    let mut r29: Option<Value> = ctx.framed_take(Reg(29), &mut refs);
+    let mut r30: Option<Value> = ctx.framed_take(Reg(30), &mut refs);
+    let mut r31: Option<Value> = ctx.framed_take(Reg(31), &mut refs);
+    let mut budget: u32 = direct::LOOP_BUDGET;
+    let mut skip589 = false;
+    let mut at: u32 = resume;
+    let done: Option<Value> = if refs { RESTARTS_U0_F56.tally(false); None } else { (|| -> Option<Value> {
+    let mut entry = resume;
+    'b730: {
+    'b728: {
+    'b725: {
+    'b722: {
+    'b721: {
+    'b717: {
+    'b714: {
+    'b706: {
+    'b703: {
+    'b699: {
+    'b696: {
+    'b692: {
+    'b689: {
+    'b684: {
+    'b681: {
+    'b674: {
+    'b673: {
+    'b669: {
+    'b666: {
+    'b663: {
+    'b660: {
+    'b657: {
+    'b654: {
+    'b651: {
+    'b648: {
+    'b645: {
+    'b641: {
+    'b638: {
+    'b635: {
+    'b634: {
+    'b630: {
+    'b627: {
+    'b619: {
+    'b616: {
+    'b613: {
+    'b610: {
+    'b609: {
+    'b601: {
+    'b598: {
+    'b597: {
+    'b8: {
+    'b3: {
+    match core::mem::replace(&mut entry, 0) { 0 => {} 3 => break 'b3, 8 => break 'b8, 597 => break 'b597, 598 => break 'b598, 601 => break 'b601, 609 => break 'b609, 610 => break 'b610, 613 => break 'b613, 616 => break 'b616, 619 => break 'b619, 627 => break 'b627, 630 => break 'b630, 634 => break 'b634, 635 => break 'b635, 638 => break 'b638, 645 => break 'b645, 648 => break 'b648, 651 => break 'b651, 654 => break 'b654, 657 => break 'b657, 660 => break 'b660, 663 => break 'b663, 666 => break 'b666, 669 => break 'b669, 673 => break 'b673, 674 => break 'b674, 681 => break 'b681, 684 => break 'b684, 689 => break 'b689, 692 => break 'b692, 696 => break 'b696, 699 => break 'b699, 703 => break 'b703, 706 => break 'b706, 714 => break 'b714, 717 => break 'b717, 721 => break 'b721, 722 => break 'b722, 725 => break 'b725, 730 => break 'b730, _ => return None, }
+    at = 0; return None;
+    }
+    at = 3;
+    direct::clear(&mut r10);
+    at = 4; return None;
+    }
+    at = 8;
+    direct::clear(&mut r10);
+    at = 9;
+    { let value = Value::Int(0i64); direct::set(&mut r10, value); }
+    at = 10;
+    { let value = direct::copy(r10.as_ref()?); direct::set(&mut r0, value); }
+    at = 11;
+    skip589 = true;
+    'l12: loop {
+    'b589: {
+    if skip589 { skip589 = false; break 'b589; }
+    at = 12;
+    { let value = ctx.direct_const(f, ConstId(47))?; direct::set(&mut r30, value); }
+    at = 13;
+    if RESTARTS_U0_F3.off() { return None; }
+    { let g = ctx.direct_function(f, FunctionId(2), 1, phera_aot_u0_f3::<false>)?; let value = fast_u0_f3::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r30.as_ref()?))?; direct::clear(&mut r30); direct::set(&mut r11, value); }
+    at = 2147483662; return None;
+    }
+    at = 589;
+    if direct::holds(BinaryOp::Less, r0.as_ref()?, &Value::Int(2i64))? { budget = budget.checked_sub(1)?; continue 'l12; }
+    break 'l12; }
+    at = 590; return None;
+    }
+    at = 2147484245; return None;
+    }
+    at = 598;
+    direct::clear(&mut r23);
+    at = 599;
+    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r23, value); }
+    at = 2147484248; return None;
+    }
+    at = 601;
+    direct::clear(&mut r23);
+    at = 602; return None;
+    }
+    at = 2147484257; return None;
+    }
+    at = 610;
+    direct::clear(&mut r23);
+    at = 611;
+    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r23, value); }
+    at = 2147484260; return None;
+    }
+    at = 613;
+    direct::clear(&mut r23);
+    at = 614;
+    if RESTARTS_U0_F9.off() { return None; }
+    { let g = ctx.direct_function(f, FunctionId(8), 0, phera_aot_u0_f9::<false>)?; let value = fast_u0_f9::<G>(ctx, g, None, DirectClass::NONE, depth + 1)?; direct::set(&mut r24, value); }
+    at = 2147484263; return None;
+    }
+    at = 616;
+    direct::clear(&mut r24);
+    at = 617;
+    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r24, value); }
+    at = 2147484266; return None;
+    }
+    at = 619;
+    direct::clear(&mut r24);
+    at = 620;
+    break 'b641;
+    }
+    at = 627;
+    direct::clear(&mut r25);
+    at = 628;
+    { let value = ctx.direct_const(f, ConstId(44))?; direct::set(&mut r25, value); }
+    at = 2147484277; return None;
+    }
+    at = 630;
+    direct::clear(&mut r25);
+    at = 2147484279; return None;
+    }
+    at = 2147484282; return None;
+    }
+    at = 635;
+    direct::clear(&mut r25);
+    at = 636;
+    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r25, value); }
+    at = 2147484285; return None;
+    }
+    at = 638;
+    direct::clear(&mut r25);
+    at = 639;
+    break 'b641;
+    }
+    at = 641; return None;
+    }
+    at = 645;
+    direct::clear(&mut r25);
+    at = 646;
+    if RESTARTS_U0_F9.off() { return None; }
+    { let g = ctx.direct_function(f, FunctionId(8), 0, phera_aot_u0_f9::<false>)?; let value = fast_u0_f9::<G>(ctx, g, None, DirectClass::NONE, depth + 1)?; direct::set(&mut r25, value); }
+    at = 2147484295; return None;
+    }
+    at = 648;
+    direct::clear(&mut r25);
+    at = 649;
+    { let value = ctx.direct_const(f, ConstId(48))?; direct::set(&mut r25, value); }
+    at = 2147484298; return None;
+    }
+    at = 651;
+    direct::clear(&mut r25);
+    at = 652;
+    if RESTARTS_U0_F9.off() { return None; }
+    { let g = ctx.direct_function(f, FunctionId(8), 0, phera_aot_u0_f9::<false>)?; let value = fast_u0_f9::<G>(ctx, g, None, DirectClass::NONE, depth + 1)?; direct::set(&mut r25, value); }
+    at = 2147484301; return None;
+    }
+    at = 654;
+    direct::clear(&mut r25);
+    at = 655;
+    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r25, value); }
+    at = 2147484304; return None;
+    }
+    at = 657;
+    direct::clear(&mut r25);
+    at = 658;
+    if RESTARTS_U0_F54.off() { return None; }
+    { let g = ctx.direct_function(f, FunctionId(53), 0, phera_aot_u0_f54::<false>)?; let value = fast_u0_f54::<G>(ctx, g, None, DirectClass::NONE, depth + 1)?; direct::set(&mut r25, value); }
+    at = 2147484307; return None;
+    }
+    at = 660;
+    direct::clear(&mut r25);
+    at = 661;
+    { let value = ctx.direct_const(f, ConstId(48))?; direct::set(&mut r25, value); }
+    at = 2147484310; return None;
+    }
+    at = 663;
+    direct::clear(&mut r25);
+    at = 664;
+    if RESTARTS_U0_F54.off() { return None; }
+    { let g = ctx.direct_function(f, FunctionId(53), 0, phera_aot_u0_f54::<false>)?; let value = fast_u0_f54::<G>(ctx, g, None, DirectClass::NONE, depth + 1)?; direct::set(&mut r25, value); }
+    at = 2147484313; return None;
+    }
+    at = 666;
+    direct::clear(&mut r25);
+    at = 667;
+    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r25, value); }
+    at = 2147484316; return None;
+    }
+    at = 669;
+    direct::clear(&mut r25);
+    at = 670;
+    { let value = ctx.direct_const(f, ConstId(59))?; direct::set(&mut r8, value); }
+    at = 671;
+    { let value = Value::Int(1i64); direct::set(&mut r26, value); }
+    at = 2147484320; return None;
+    }
+    at = 2147484321; return None;
+    }
+    at = 674;
+    direct::clear(&mut r29);
+    at = 675;
+    { let value = direct::copy(r9.as_ref()?); direct::set(&mut r27, value); }
+    at = 676;
+    direct::clear(&mut r27);
+    at = 677;
+    { let value = Value::Int(20i64); direct::set(&mut r26, value); }
+    at = 678;
+    { let value = direct::copy(r26.as_ref()?); direct::set(&mut r9, value); }
+    at = 679;
+    if RESTARTS_U0_F10.off() { return None; }
+    { let g = ctx.direct_function(f, FunctionId(9), 1, phera_aot_u0_f10::<false>)?; let value = fast_u0_f10::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r8.as_ref()?))?; direct::set(&mut r26, value); }
+    at = 2147484328; return None;
+    }
+    at = 681;
+    direct::clear(&mut r26);
+    at = 682;
+    { let value = ctx.direct_const(f, ConstId(48))?; direct::set(&mut r26, value); }
+    at = 2147484331; return None;
+    }
+    at = 684;
+    direct::clear(&mut r26);
+    at = 685;
+    { let value = direct::copy(r8.as_ref()?); direct::set(&mut r30, value); }
+    at = 686;
+    { let value = Value::Int(20i64); direct::set(&mut r31, value); }
+    at = 687;
+    if RESTARTS_U0_F11.off() { return None; }
+    { let g = ctx.direct_function(f, FunctionId(10), 2, phera_aot_u0_f11::<false>)?; let value = fast_u0_f11::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r30.as_ref()?), Some(r31.as_ref()?))?; direct::clear(&mut r30); direct::clear(&mut r31); direct::set(&mut r26, value); }
+    at = 2147484336; return None;
+    }
+    at = 689;
+    direct::clear(&mut r26);
+    at = 690;
+    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r26, value); }
+    at = 2147484339; return None;
+    }
+    at = 692;
+    direct::clear(&mut r26);
+    at = 693;
+    { let value = ctx.direct_const(f, ConstId(77))?; direct::set(&mut r30, value); }
+    at = 694;
+    if RESTARTS_U0_F10.off() { return None; }
+    { let g = ctx.direct_function(f, FunctionId(9), 1, phera_aot_u0_f10::<false>)?; let value = fast_u0_f10::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r30.as_ref()?))?; direct::clear(&mut r30); direct::set(&mut r26, value); }
+    at = 2147484343; return None;
+    }
+    at = 696;
+    direct::clear(&mut r26);
+    at = 697;
+    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r26, value); }
+    at = 2147484346; return None;
+    }
+    at = 699;
+    direct::clear(&mut r26);
+    at = 700;
+    { let value = ctx.direct_const(f, ConstId(78))?; direct::set(&mut r30, value); }
+    at = 701;
+    if RESTARTS_U0_F10.off() { return None; }
+    { let g = ctx.direct_function(f, FunctionId(9), 1, phera_aot_u0_f10::<false>)?; let value = fast_u0_f10::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r30.as_ref()?))?; direct::clear(&mut r30); direct::set(&mut r27, value); }
+    at = 2147484350; return None;
+    }
+    at = 703;
+    direct::clear(&mut r27);
+    at = 704;
+    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r27, value); }
+    at = 2147484353; return None;
+    }
+    at = 706;
+    direct::clear(&mut r27);
+    at = 707;
+    break 'b728;
+    }
+    at = 714;
+    direct::clear(&mut r28);
+    at = 715;
+    { let value = ctx.direct_const(f, ConstId(44))?; direct::set(&mut r28, value); }
+    at = 2147484364; return None;
+    }
+    at = 717;
+    direct::clear(&mut r28);
+    at = 2147484366; return None;
+    }
+    at = 2147484369; return None;
+    }
+    at = 722;
+    direct::clear(&mut r28);
+    at = 723;
+    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r28, value); }
+    at = 2147484372; return None;
+    }
+    at = 725;
+    direct::clear(&mut r28);
+    at = 726;
+    break 'b728;
+    }
+    at = 728;
+    { let value = ctx.direct_const(f, ConstId(79))?; direct::set(&mut r28, value); }
+    at = 2147484377; return None;
+    }
+    at = 730;
+    direct::clear(&mut r28);
+    at = 731;
+    { let mut value = Value::Null; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    return None;
+    })() };
+    if let Some(value) = done {
+        RESTARTS_U0_F56.tally(true);
+        ctx.direct_unlend_this(lent);
+        return ctx.framed_return(at, value);
+    }
+    if let Some(value) = r0 { ctx.framed_put(Reg(0), value); }
+    if let Some(value) = r8 { ctx.framed_put(Reg(8), value); }
+    if let Some(value) = r9 { ctx.framed_put(Reg(9), value); }
+    if let Some(value) = r10 { ctx.framed_put(Reg(10), value); }
+    if let Some(value) = r11 { ctx.framed_put(Reg(11), value); }
+    if let Some(value) = r23 { ctx.framed_put(Reg(23), value); }
+    if let Some(value) = r24 { ctx.framed_put(Reg(24), value); }
+    if let Some(value) = r25 { ctx.framed_put(Reg(25), value); }
+    if let Some(value) = r26 { ctx.framed_put(Reg(26), value); }
+    if let Some(value) = r27 { ctx.framed_put(Reg(27), value); }
+    if let Some(value) = r28 { ctx.framed_put(Reg(28), value); }
+    if let Some(value) = r29 { ctx.framed_put(Reg(29), value); }
+    if let Some(value) = r30 { ctx.framed_put(Reg(30), value); }
+    if let Some(value) = r31 { ctx.framed_put(Reg(31), value); }
+    ctx.direct_unlend_this(lent);
+    ctx.framed_exit(at)
+}
+
 // PHP: {closure:run():149}
 pub fn phera_aot_u0_f57<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     'b12: {    'b11: {    'b8: {    'b7: {    'b0: {
@@ -7296,7 +7656,7 @@ pub static ENTRIES: &[(u32, CompiledBodyPair)] = &[
     (53, CompiledBodyPair::compact_with_guarded(phera_aot_u0_f53::<false>, phera_aot_u0_f53::<true>, &RESTARTS_U0_F53).leaf()),
     (54, CompiledBodyPair::compact_with_guarded(phera_aot_u0_f54::<false>, phera_aot_u0_f54::<true>, &RESTARTS_U0_F54).leaf()),
     (55, CompiledBodyPair::lowered_with_guarded(phera_aot_u0_f55::<false>, phera_aot_u0_f55::<true>)),
-    (56, CompiledBodyPair::lowered_with_guarded(phera_aot_u0_f56::<false>, phera_aot_u0_f56::<true>)),
+    (56, CompiledBodyPair::framed_with_guarded(phera_aot_u0_f56::<false>, phera_aot_u0_f56::<true>, &RESTARTS_U0_F56, &RESUMES_U0_F56)),
     (57, CompiledBodyPair::lowered_with_guarded(phera_aot_u0_f57::<false>, phera_aot_u0_f57::<true>)),
     (58, CompiledBodyPair::lowered_with_guarded(phera_aot_u0_f58::<false>, phera_aot_u0_f58::<true>)),
     (59, CompiledBodyPair::compact_with_guarded(phera_aot_u0_f59::<false>, phera_aot_u0_f59::<true>, &RESTARTS_U0_F59)),

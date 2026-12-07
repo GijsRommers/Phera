@@ -86,6 +86,22 @@ pub struct CompiledBodyPair {
     /// code costs, so `Machine::run` does not enter it (see
     /// [`Self::entered_at`]); native callers still run it in place.
     pub leaf: bool,
+    /// For a *framed* unguarded body (a function whose code runs on Rust
+    /// locals on its own frame, see `phera-native-gen`'s `direct_lower`):
+    /// bitset of the positions besides the entry it resumes at, each right
+    /// after an instruction it leaves to the interpreter (a call of a
+    /// function without a direct form, a `new`, a `clone`...). The frame is
+    /// real the whole time, so the interpreter takes over at any position
+    /// and hands back at these. Empty for every other body.
+    pub resumes: &'static [u64],
+}
+
+/// Whether bitset `resumes` holds position `ip`.
+#[inline(always)]
+fn resumes_at(resumes: &[u64], ip: usize) -> bool {
+    resumes
+        .get(ip / 64)
+        .is_some_and(|word| word & (1 << (ip % 64)) != 0)
 }
 
 impl CompiledBodyPair {
@@ -99,6 +115,7 @@ impl CompiledBodyPair {
             defers_to_fast_tier: false,
             direct: None,
             leaf: false,
+            resumes: &[],
         }
     }
 
@@ -112,6 +129,7 @@ impl CompiledBodyPair {
             defers_to_fast_tier: true,
             direct: None,
             leaf: false,
+            resumes: &[],
         }
     }
 
@@ -127,6 +145,7 @@ impl CompiledBodyPair {
             defers_to_fast_tier: true,
             direct: None,
             leaf: false,
+            resumes: &[],
         }
     }
 
@@ -155,6 +174,36 @@ impl CompiledBodyPair {
         }
     }
 
+    /// The framed unguarded body of a function without a direct form (see
+    /// [`Self::resumes`]): it runs from the entry and from each position of
+    /// `resumes` while `restarts` is on.
+    pub const fn framed(
+        unguarded: CompiledBody<false>,
+        restarts: &'static direct::Restarts,
+        resumes: &'static [u64],
+    ) -> Self {
+        Self {
+            direct: Some(restarts),
+            resumes,
+            ..Self::lowered(unguarded)
+        }
+    }
+
+    /// [`Self::framed`] with a guarded body too (`phera build
+    /// --emit-guarded`), which keeps the canonical code.
+    pub const fn framed_with_guarded(
+        unguarded: CompiledBody<false>,
+        guarded: CompiledBody<true>,
+        restarts: &'static direct::Restarts,
+        resumes: &'static [u64],
+    ) -> Self {
+        Self {
+            direct: Some(restarts),
+            resumes,
+            ..Self::lowered_with_guarded(unguarded, guarded)
+        }
+    }
+
     /// Marks a compact body as a leaf (see [`Self::leaf`]).
     pub const fn leaf(self) -> Self {
         Self { leaf: true, ..self }
@@ -169,7 +218,8 @@ impl CompiledBodyPair {
 
     /// Whether the loop with guard `G` has anything to run at `ip`: the
     /// guarded loop needs a guarded body, and a compact unguarded body runs
-    /// only its direct form, from the entry, while the form is on.
+    /// only its direct form, from the entry, while the form is on (a framed
+    /// one also at its [`Self::resumes`]).
     #[inline(always)]
     pub(crate) fn runs_at<const G: bool>(self, ip: usize) -> bool {
         if G {
@@ -177,7 +227,7 @@ impl CompiledBodyPair {
         }
         match self.direct {
             None => true,
-            Some(restarts) => ip == 0 && !restarts.off(),
+            Some(restarts) => (ip == 0 || resumes_at(self.resumes, ip)) && !restarts.off(),
         }
     }
 

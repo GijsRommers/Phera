@@ -156,6 +156,7 @@ fn fast_u1_f2_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 
 // PHP: lib_trace
 pub fn phera_aot_u1_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
+    if !G { return framed_u1_f3::<G>(ctx, resume); }
     'b18: {    'b16: {    'b10: {    'b5: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -191,6 +192,88 @@ pub fn phera_aot_u1_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(17, Some(Reg(4)));
     }
     return ctx.return_at(18, None);
+}
+
+pub(crate) static RESTARTS_U1_F3: Restarts = Restarts::new();
+pub(crate) static RESUMES_U1_F3: [u64; 1] = [0x2];
+
+// PHP: lib_trace (framed body)
+#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]
+#[inline(always)]
+fn framed_u1_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, resume: u32) -> CompiledExit {
+    if G { return CompiledExit::InterpretFrame { ip: resume }; }
+    let depth = ctx.direct_depth();
+    let f = ctx.direct_here();
+    let called = ctx.direct_called();
+    let lent = ctx.direct_lend_this();
+    let this = lent.get();
+    let mut refs = false;
+    let mut r0: Option<Value> = ctx.framed_take(Reg(0), &mut refs);
+    let mut r1: Option<Value> = ctx.framed_take(Reg(1), &mut refs);
+    let mut r2: Option<Value> = ctx.framed_take(Reg(2), &mut refs);
+    let mut r3: Option<Value> = ctx.framed_take(Reg(3), &mut refs);
+    let mut r4: Option<Value> = ctx.framed_take(Reg(4), &mut refs);
+    let mut r5: Option<Value> = ctx.framed_take(Reg(5), &mut refs);
+    let mut r6: Option<Value> = ctx.framed_take(Reg(6), &mut refs);
+    let mut r7: Option<Value> = ctx.framed_take(Reg(7), &mut refs);
+    let mut at: u32 = resume;
+    let done: Option<Value> = if refs { RESTARTS_U1_F3.tally(false); None } else { (|| -> Option<Value> {
+    let mut entry = resume;
+    'b1: {
+    match core::mem::replace(&mut entry, 0) { 0 => {} 1 => break 'b1, _ => return None, }
+    at = 2147483648; return None;
+    }
+    at = 1;
+    { let value = direct::take(&mut r1)?; direct::set(&mut r0, value); }
+    at = 2;
+    { let value = Value::Int(0i64); direct::set(&mut r2, value); }
+    at = 3;
+    { let value = ctx.direct_const(f, ConstId(2))?; direct::set(&mut r3, value); }
+    at = 4;
+    { let value = direct::index(&direct::index(r0.as_ref()?, r2.as_ref()?, FetchMode::Read)?, r3.as_ref()?, FetchMode::Read)?; direct::set(&mut r4, value); }
+    at = 5;
+    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r5, value); }
+    at = 6;
+    { let value = direct::binary(BinaryOp::Concat, r4.as_ref()?, r5.as_ref()?)?; direct::set(&mut r4, value); }
+    at = 7;
+    { let value = Value::Int(0i64); direct::set(&mut r5, value); }
+    at = 8;
+    { let value = ctx.direct_const(f, ConstId(4))?; direct::set(&mut r6, value); }
+    at = 9;
+    { let value = direct::index(&direct::index(r0.as_ref()?, r5.as_ref()?, FetchMode::Read)?, r6.as_ref()?, FetchMode::Read)?; direct::set(&mut r7, value); }
+    at = 10;
+    { let value = direct::binary(BinaryOp::Concat, r4.as_ref()?, r7.as_ref()?)?; direct::set(&mut r4, value); }
+    at = 11;
+    { let value = ctx.direct_const(f, ConstId(5))?; direct::set(&mut r5, value); }
+    at = 12;
+    { let value = direct::binary(BinaryOp::Concat, r4.as_ref()?, r5.as_ref()?)?; direct::set(&mut r4, value); }
+    at = 13;
+    { let value = Value::Int(1i64); direct::set(&mut r5, value); }
+    at = 14;
+    { let value = ctx.direct_const(f, ConstId(2))?; direct::set(&mut r6, value); }
+    at = 15;
+    { let value = direct::index(&direct::index(r0.as_ref()?, r5.as_ref()?, FetchMode::Read)?, r6.as_ref()?, FetchMode::Read)?; direct::set(&mut r7, value); }
+    at = 16;
+    { let value = direct::binary(BinaryOp::Concat, r4.as_ref()?, r7.as_ref()?)?; direct::set(&mut r4, value); }
+    at = 17;
+    { let mut value = direct::take(&mut r4)?; if !ctx.direct_return(f, &mut value) { r4 = Some(value); return None; } return Some(value); }
+    return None;
+    })() };
+    if let Some(value) = done {
+        RESTARTS_U1_F3.tally(true);
+        ctx.direct_unlend_this(lent);
+        return ctx.framed_return(at, value);
+    }
+    if let Some(value) = r0 { ctx.framed_put(Reg(0), value); }
+    if let Some(value) = r1 { ctx.framed_put(Reg(1), value); }
+    if let Some(value) = r2 { ctx.framed_put(Reg(2), value); }
+    if let Some(value) = r3 { ctx.framed_put(Reg(3), value); }
+    if let Some(value) = r4 { ctx.framed_put(Reg(4), value); }
+    if let Some(value) = r5 { ctx.framed_put(Reg(5), value); }
+    if let Some(value) = r6 { ctx.framed_put(Reg(6), value); }
+    if let Some(value) = r7 { ctx.framed_put(Reg(7), value); }
+    ctx.direct_unlend_this(lent);
+    ctx.framed_exit(at)
 }
 
 // PHP: LibBase::__construct
@@ -529,7 +612,7 @@ pub static ENTRIES: &[(u32, CompiledBodyPair)] = &[
     (0, CompiledBodyPair::lowered_with_guarded(phera_aot_u1_f0::<false>, phera_aot_u1_f0::<true>)),
     (1, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f1::<false>, phera_aot_u1_f1::<true>, &RESTARTS_U1_F1).leaf()),
     (2, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f2::<false>, phera_aot_u1_f2::<true>, &RESTARTS_U1_F2).leaf()),
-    (3, CompiledBodyPair::lowered_with_guarded(phera_aot_u1_f3::<false>, phera_aot_u1_f3::<true>)),
+    (3, CompiledBodyPair::framed_with_guarded(phera_aot_u1_f3::<false>, phera_aot_u1_f3::<true>, &RESTARTS_U1_F3, &RESUMES_U1_F3)),
     (4, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f4::<false>, phera_aot_u1_f4::<true>, &RESTARTS_U1_F4).leaf()),
     (5, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f5::<false>, phera_aot_u1_f5::<true>, &RESTARTS_U1_F5).leaf()),
     (6, CompiledBodyPair::compact_with_guarded(phera_aot_u1_f6::<false>, phera_aot_u1_f6::<true>, &RESTARTS_U1_F6).leaf()),

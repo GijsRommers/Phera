@@ -142,6 +142,8 @@ pub struct NativeGenStats {
     pub direct_functions: usize,
     /// Calls that try their callee's direct form first.
     pub direct_calls: usize,
+    /// Functions without a direct form that got a framed body.
+    pub framed_functions: usize,
     /// Eligible functions left to the interpreter by [`NativeBodies`].
     pub functions_skipped_bodies: usize,
     /// The bodies kept ([`NativeBodies::Auto`] resolved).
@@ -349,6 +351,7 @@ pub fn generate_units_with(
         stats.switches += lowered.stats.switches;
         stats.direct_functions += lowered.stats.direct_functions;
         stats.direct_calls += lowered.stats.direct_calls;
+        stats.framed_functions += lowered.stats.framed_functions;
         lowered_units.push(lowered);
     }
 
@@ -424,7 +427,7 @@ fn keeps_body(
     };
     match bodies {
         NativeBodies::All | NativeBodies::Auto => true,
-        _ if direct.get(body).is_some() => true,
+        _ if direct.get(body).is_some() || direct.framed(body).is_some() => true,
         NativeBodies::Direct => false,
         NativeBodies::Callers => {
             let targets = CallTargets::find(index, unit, function, index.class_of(body));
