@@ -642,7 +642,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     ) -> Result<(), CompiledExit> {
         let unit_first = self.machine.code.facts(self.frame.function).unit_first;
         let mut work = self.machine.work;
-        let step = self.machine.enter_direct::<G, false>(
+        let step = self.machine.enter_direct::<G>(
             self.position(ip),
             unit_first,
             function,
@@ -688,7 +688,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     ) -> Entered<()> {
         let unit_first = self.machine.code.facts(self.frame.function).unit_first;
         let mut work = self.machine.work;
-        let step = self.machine.enter_direct::<G, false>(
+        let step = self.machine.enter_direct::<G>(
             self.position(ip),
             unit_first,
             function,
@@ -771,7 +771,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         let mut work = self.machine.work;
         let step = self
             .machine
-            .call_method::<G, false>(self.position(ip), site, dst, &mut work);
+            .call_method::<G>(self.position(ip), site, dst, &mut work);
         self.machine.work = work;
         match self.expected_callee(&step, expected) {
             Some(next) => Entered::Known(next),
@@ -791,7 +791,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         let mut work = self.machine.work;
         let step = self
             .machine
-            .call_method::<G, false>(self.position(ip), site, dst, &mut work);
+            .call_method::<G>(self.position(ip), site, dst, &mut work);
         self.machine.work = work;
         self.finish_at(ip, step)
     }
@@ -823,9 +823,9 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     ) -> Result<u32, CompiledExit> {
         let mut work = self.machine.work;
         let facts = self.machine.code.facts(self.frame.function);
-        let step = self
-            .machine
-            .step::<G, false>(&instruction, self.position(ip), facts, &mut work);
+        let step =
+            self.machine
+                .step_outlined::<G>(&instruction, self.position(ip), facts, &mut work);
         self.machine.work = work;
         self.finish_at(ip, step)
     }

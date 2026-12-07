@@ -245,12 +245,10 @@ impl Vm {
         stop: usize,
         work: &mut usize,
     ) -> Result<BatchExit, NativeError> {
-        let exit = if self.code.records_hot() {
-            self.run_batch_hot(stop, work)
-        } else if self.generator_releases.is_some() {
-            self.run_batch_loop::<true, false>(stop, work)
+        let exit = if self.generator_releases.is_some() {
+            self.run_batch_loop::<true>(stop, work)
         } else {
-            self.run_batch_loop::<false, false>(stop, work)
+            self.run_batch_loop::<false>(stop, work)
         }?;
         if matches!(exit, BatchExit::Yield) || *work >= YIELD_AFTER_STEPS {
             *work = 0;
@@ -259,18 +257,8 @@ impl Vm {
         Ok(exit)
     }
 
-    #[cold]
     #[inline(never)]
-    fn run_batch_hot(&mut self, stop: usize, work: &mut usize) -> Result<BatchExit, NativeError> {
-        if self.generator_releases.is_some() {
-            self.run_batch_loop::<true, true>(stop, work)
-        } else {
-            self.run_batch_loop::<false, true>(stop, work)
-        }
-    }
-
-    #[inline(never)]
-    fn run_batch_loop<const TRACK_GENERATORS: bool, const HOT: bool>(
+    fn run_batch_loop<const TRACK_GENERATORS: bool>(
         &mut self,
         stop: usize,
         work: &mut usize,
@@ -318,20 +306,18 @@ impl Vm {
             // `crate::destructors`). Making such an object leaves the loop,
             // so the next batch is guarded.
             let guarded = self.object_ids.has_due();
-            // Generated crates carry unguarded bodies only: the guarded loop
-            // then interprets, and need not look for compiled bodies.
-            let exit = if HOT {
-                machine.run_hot(guarded, count_instructions)
-            } else if self.code.has_compiled_bodies()
-                && (!guarded || self.code.has_guarded_bodies())
-            {
-                machine.run_compiled(guarded, count_instructions)
-            } else if count_instructions {
-                machine.run_counted(self.object_ids.has_due())
-            } else if self.object_ids.has_due() {
+            let hot = self.code.records_hot();
+            let compiled = !hot
+                && self.code.has_compiled_bodies()
+                && (!guarded || self.code.has_guarded_bodies());
+            let exit = if hot || count_instructions {
+                machine.run_instrumented(guarded, count_instructions, compiled, hot)
+            } else if compiled {
+                machine.run_compiled(guarded)
+            } else if guarded {
                 machine.run_guarded()
             } else {
-                machine.run::<false, false, false, false>()
+                machine.run::<false, false>()
             };
             *work = machine.work;
             self.executed_instructions += machine.executed;
@@ -469,20 +455,7 @@ impl<'a> Machine<'a> {
     #[cold]
     #[inline(never)]
     fn run_guarded(&mut self) -> LoopExit {
-        self.run::<true, false, false, false>()
-    }
-
-    /// The loop that counts every instruction it runs, for
-    /// `PHERA_INSTRUCTION_COUNT`. Out of line, as `run_guarded` is: the
-    /// plain loop keeps no counter.
-    #[cold]
-    #[inline(never)]
-    fn run_counted(&mut self, guarded: bool) -> LoopExit {
-        if guarded {
-            self.run::<true, true, false, false>()
-        } else {
-            self.run::<false, true, false, false>()
-        }
+        self.run::<true, false>()
     }
 
     /// The loop when at least one loaded function has a native AOT compiled
@@ -490,23 +463,11 @@ impl<'a> Machine<'a> {
     /// zero AOT dispatch checks or register pressure.
     #[cold]
     #[inline(never)]
-    fn run_compiled(&mut self, guarded: bool, count: bool) -> LoopExit {
-        match (guarded, count) {
-            (false, false) => self.run::<false, false, true, false>(),
-            (true, false) => self.run::<true, false, true, false>(),
-            (false, true) => self.run::<false, true, true, false>(),
-            (true, true) => self.run::<true, true, true, false>(),
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn run_hot(&mut self, guarded: bool, count: bool) -> LoopExit {
-        match (guarded, count) {
-            (false, false) => self.run::<false, false, false, true>(),
-            (true, false) => self.run::<true, false, false, true>(),
-            (false, true) => self.run::<false, true, false, true>(),
-            (true, true) => self.run::<true, true, false, true>(),
+    fn run_compiled(&mut self, guarded: bool) -> LoopExit {
+        if guarded {
+            self.run::<true, true>()
+        } else {
+            self.run::<false, true>()
         }
     }
 
@@ -514,32 +475,86 @@ impl<'a> Machine<'a> {
     /// callee's first opcode. Returns never re-count the caller or a native
     /// loop's next callback (that path records its own entries).
     #[cold]
-    fn record_new_frames(&self, previous_depth: usize) {
+    #[inline(never)]
+    pub(super) fn record_new_frames(&self, previous_depth: usize) {
         for frame in self.stack.frames().iter().skip(previous_depth) {
             self.code.record_hot(frame.function);
         }
     }
 
-    /// Unified interpreter loop: scalar instructions, inline property sites,
-    /// direct calls, monomorphic method calls, and plain returns run inside
-    /// one `'frames` loop with `ip`, `work`, and 1-entry inline site caches
-    /// kept in registers across calls and returns.
-    ///
-    /// `COUNT` counts the instructions run into `executed`; the plain loop
-    /// (`COUNT == false`) has no counter at all. `COMPILED` enables dispatch
-    /// to registered native AOT bodies (`COMPILED == false` compiles out all
-    /// AOT hooks completely). `HOT` records PHP entries, including leaf
-    /// calls completed without a frame.
-    fn run<const GUARDED: bool, const COUNT: bool, const COMPILED: bool, const HOT: bool>(
+    /// Scalar step helper for the cold instrumented loop so it does not
+    /// duplicate the hot `Machine::run` body.
+    #[cold]
+    #[inline(never)]
+    fn scalar_step_instrumented(
         &mut self,
+        guarded: bool,
+        instruction: &Instruction,
+        base: usize,
+        ip: &mut usize,
+    ) -> ScalarStep {
+        let slots = self.registers.tail_mut(base);
+        if guarded {
+            match scalar_step::<true, _>(instruction, slots, ip) {
+                ScalarStep::Fallback => match *instruction {
+                    Instruction::FetchIndex {
+                        dst,
+                        base,
+                        index,
+                        mode,
+                        ..
+                    } => array_index_step::<true, _>(dst, base, index, mode, slots),
+                    Instruction::ClearSet { registers } => {
+                        crate::fast::clear_set::<true, _>(registers, slots, ip)
+                    }
+                    _ => ScalarStep::Fallback,
+                },
+                complete => complete,
+            }
+        } else {
+            match scalar_step::<false, _>(instruction, slots, ip) {
+                ScalarStep::Fallback => match *instruction {
+                    Instruction::FetchIndex {
+                        dst,
+                        base,
+                        index,
+                        mode,
+                        ..
+                    } => array_index_step::<false, _>(dst, base, index, mode, slots),
+                    Instruction::ClearSet { registers } => {
+                        crate::fast::clear_set::<false, _>(registers, slots, ip)
+                    }
+                    _ => ScalarStep::Fallback,
+                },
+                complete => complete,
+            }
+        }
+    }
+
+    /// Diagnostic / offline-profiling loop for `PHERA_INSTRUCTION_COUNT` and
+    /// `--record-hot`. Kept as a single cold copy so diagnostic modes never
+    /// multiply the hot `Machine::run` machine code or pollute L1I layout.
+    #[cold]
+    #[inline(never)]
+    fn run_instrumented(
+        &mut self,
+        guarded: bool,
+        count: bool,
+        compiled: bool,
+        hot: bool,
     ) -> LoopExit {
         let [.., frame] = self.stack.frames() else {
             return LoopExit::Invalid;
         };
         let mut frame = *frame;
         let mut ip = frame.ip();
-        if COMPILED {
-            match self.try_run_compiled_chain::<GUARDED, COUNT>(Position { frame, ip }) {
+        if compiled {
+            let res = if guarded {
+                self.try_run_compiled_chain::<true>(Position { frame, ip }, count)
+            } else {
+                self.try_run_compiled_chain::<false>(Position { frame, ip }, count)
+            };
+            match res {
                 Ok(next) => {
                     frame = next.frame;
                     ip = next.ip;
@@ -548,14 +563,12 @@ impl<'a> Machine<'a> {
             }
         }
         let mut facts = self.code.facts(frame.function);
-        // Tier 2 can fold away whole PHP calls and recursive subtrees.
-        // For profiling, execute their calls through the counting loop.
-        if !HOT
-            && !GUARDED
+        if !hot
+            && !guarded
             && facts.fast_candidate != crate::function_facts::FastCandidate::None
             && !facts.fast_disabled.get()
         {
-            match self.try_run_fast_chain::<COUNT, COMPILED>(Position { frame, ip }) {
+            match self.try_run_fast_chain(Position { frame, ip }, compiled, count) {
                 Ok(next) => {
                     frame = next.frame;
                     ip = next.ip;
@@ -567,6 +580,166 @@ impl<'a> Machine<'a> {
         let mut executed: u64 = 0;
         let mut work = self.work;
 
+        loop {
+            let instructions: &'a [Instruction] = &facts.instructions;
+            let Some(instruction) = instructions.get(ip) else {
+                self.executed += executed;
+                self.work = work;
+                self.publish(ip);
+                return LoopExit::Invalid;
+            };
+            let previous = ip;
+            ip += 1;
+            if count {
+                executed += 1;
+            }
+            let scalar = self.scalar_step_instrumented(guarded, instruction, frame.base(), &mut ip);
+            if scalar != ScalarStep::Fallback {
+                if guarded && scalar == ScalarStep::Released && self.ids.has_doomed() {
+                    self.executed += executed;
+                    self.work = work;
+                    self.publish(ip);
+                    return destructors_due();
+                }
+                if ip <= previous {
+                    work += 1;
+                    if work >= YIELD_AFTER_STEPS {
+                        self.executed += executed;
+                        self.work = 0;
+                        self.publish(ip);
+                        return LoopExit::Yield;
+                    }
+                }
+                continue;
+            }
+            let previous_depth = if hot { self.stack.depth() } else { 0 };
+            let step = if guarded {
+                self.step_outlined::<true>(instruction, Position { frame, ip }, facts, &mut work)
+            } else {
+                self.step_outlined::<false>(instruction, Position { frame, ip }, facts, &mut work)
+            };
+            if hot && self.stack.depth() > previous_depth {
+                self.record_new_frames(previous_depth);
+            }
+            match step {
+                Step::Done(next_ip) => {
+                    if guarded && self.ids.has_doomed() {
+                        self.executed += executed;
+                        self.work = work;
+                        self.publish(next_ip);
+                        return destructors_due();
+                    }
+                    ip = next_ip;
+                }
+                Step::Switched(next) => {
+                    if guarded && self.ids.has_doomed() {
+                        self.executed += executed;
+                        self.work = work;
+                        return destructors_due();
+                    }
+                    let same_function = next.frame.function == frame.function
+                        && next.frame.kind() != CallKind::Closure;
+                    frame = next.frame;
+                    ip = next.ip;
+                    if !same_function {
+                        if compiled {
+                            self.executed += executed;
+                            executed = 0;
+                            self.work = work;
+                            let res = if guarded {
+                                self.try_run_compiled_chain::<true>(Position { frame, ip }, count)
+                            } else {
+                                self.try_run_compiled_chain::<false>(Position { frame, ip }, count)
+                            };
+                            match res {
+                                Ok(after) => {
+                                    frame = after.frame;
+                                    ip = after.ip;
+                                    work = self.work;
+                                }
+                                Err(exit) => return exit,
+                            }
+                        }
+                        facts = self.code.facts(frame.function);
+                        if !hot && !guarded && !facts.fast_disabled.get() {
+                            let fc = facts.fast_candidate;
+                            if fc >= crate::function_facts::FastCandidate::EntryLoop
+                                && (fc == crate::function_facts::FastCandidate::All || ip == 0)
+                            {
+                                self.executed += executed;
+                                executed = 0;
+                                self.work = work;
+                                match self.try_run_fast_chain(
+                                    Position { frame, ip },
+                                    compiled,
+                                    count,
+                                ) {
+                                    Ok(after) => {
+                                        frame = after.frame;
+                                        ip = after.ip;
+                                        work = self.work;
+                                        facts = self.code.facts(frame.function);
+                                    }
+                                    Err(exit) => return exit,
+                                }
+                            }
+                        }
+                    }
+                }
+                Step::Slow => {
+                    self.executed += executed;
+                    self.work = work;
+                    self.publish(ip);
+                    return LoopExit::Slow(*instruction);
+                }
+                Step::Yield => {
+                    self.executed += executed;
+                    self.work = work;
+                    return LoopExit::Yield;
+                }
+            }
+        }
+    }
+
+    /// Unified interpreter loop: scalar instructions, inline property sites,
+    /// direct calls, monomorphic method calls, and plain returns run inside
+    /// one `'frames` loop with `ip`, `work`, and 1-entry inline site caches
+    /// kept in registers across calls and returns.
+    ///
+    /// Monomorphized only on `(GUARDED, COMPILED)` (4 hot/AOT copies total);
+    /// diagnostic counting and `--record-hot` run in
+    /// [`Machine::run_instrumented`].
+    fn run<const GUARDED: bool, const COMPILED: bool>(&mut self) -> LoopExit {
+        let [.., frame] = self.stack.frames() else {
+            return LoopExit::Invalid;
+        };
+        let mut frame = *frame;
+        let mut ip = frame.ip();
+        if COMPILED {
+            match self.try_run_compiled_chain::<GUARDED>(Position { frame, ip }, false) {
+                Ok(next) => {
+                    frame = next.frame;
+                    ip = next.ip;
+                }
+                Err(exit) => return exit,
+            }
+        }
+        let mut facts = self.code.facts(frame.function);
+        if !GUARDED
+            && facts.fast_candidate != crate::function_facts::FastCandidate::None
+            && !facts.fast_disabled.get()
+        {
+            match self.try_run_fast_chain(Position { frame, ip }, COMPILED, false) {
+                Ok(next) => {
+                    frame = next.frame;
+                    ip = next.ip;
+                    facts = self.code.facts(frame.function);
+                }
+                Err(exit) => return exit,
+            }
+        }
+        let mut work = self.work;
+
         'frames: loop {
             let instructions: &'a [Instruction] = &facts.instructions;
             let windowed = facts.registers as usize <= WINDOW;
@@ -575,13 +748,9 @@ impl<'a> Machine<'a> {
                 match instructions.get(ip) {
                     Some(instruction) => {
                         ip += 1;
-                        if COUNT {
-                            executed += 1;
-                        }
                         instruction
                     }
                     None => {
-                        self.executed += executed;
                         self.work = work;
                         self.publish(ip);
                         return LoopExit::Invalid;
@@ -589,23 +758,18 @@ impl<'a> Machine<'a> {
                 }
             } else {
                 let Some(slots) = self.registers.window_at(frame.base()) else {
-                    self.executed += executed;
                     self.work = work;
                     self.publish(ip);
                     return LoopExit::Invalid;
                 };
                 loop {
                     let Some(instruction) = instructions.get(ip) else {
-                        self.executed += executed;
                         self.work = work;
                         self.publish(ip);
                         return LoopExit::Invalid;
                     };
                     let previous = ip;
                     ip += 1;
-                    if COUNT {
-                        executed += 1;
-                    }
                     let step = match scalar_step::<GUARDED, _>(instruction, slots, &mut ip) {
                         ScalarStep::Fallback => match *instruction {
                             Instruction::FetchIndex {
@@ -625,7 +789,6 @@ impl<'a> Machine<'a> {
                     // Only the guarded loop's writes answer `Released`: freeing
                     // what a register held may have queued a destructor.
                     if GUARDED && step == ScalarStep::Released && self.ids.has_doomed() {
-                        self.executed += executed;
                         self.work = work;
                         self.publish(ip);
                         return destructors_due();
@@ -635,7 +798,6 @@ impl<'a> Machine<'a> {
                     if ip <= previous {
                         work += 1;
                         if work >= YIELD_AFTER_STEPS {
-                            self.executed += executed;
                             self.work = 0;
                             self.publish(ip);
                             return LoopExit::Yield;
@@ -644,17 +806,11 @@ impl<'a> Machine<'a> {
                 }
             };
 
-            let step = self.step_with_hot::<GUARDED, HOT>(
-                non_simple,
-                Position { frame, ip },
-                facts,
-                &mut work,
-            );
+            let step = self.step::<GUARDED>(non_simple, Position { frame, ip }, facts, &mut work);
 
             match step {
                 Step::Done(next_ip) => {
                     if GUARDED && self.ids.has_doomed() {
-                        self.executed += executed;
                         self.work = work;
                         self.publish(next_ip);
                         return destructors_due();
@@ -663,7 +819,6 @@ impl<'a> Machine<'a> {
                 }
                 Step::Switched(next) => {
                     if GUARDED && self.ids.has_doomed() {
-                        self.executed += executed;
                         self.work = work;
                         return destructors_due();
                     }
@@ -676,11 +831,9 @@ impl<'a> Machine<'a> {
                         // a compact body (see `CompiledBodyPair::direct`)
                         // has nothing for a frame a return resumes.
                         if COMPILED && self.code.runs_compiled::<GUARDED>(frame.function, ip) {
-                            self.executed += executed;
-                            executed = 0;
                             self.work = work;
                             match self
-                                .try_run_compiled_chain::<GUARDED, COUNT>(Position { frame, ip })
+                                .try_run_compiled_chain::<GUARDED>(Position { frame, ip }, false)
                             {
                                 Ok(after) => {
                                     frame = after.frame;
@@ -691,17 +844,17 @@ impl<'a> Machine<'a> {
                             }
                         }
                         facts = self.code.facts(frame.function);
-                        if !HOT && !GUARDED && !facts.fast_disabled.get() {
+                        if !GUARDED && !facts.fast_disabled.get() {
                             let fc = facts.fast_candidate;
                             if fc >= crate::function_facts::FastCandidate::EntryLoop
                                 && (fc == crate::function_facts::FastCandidate::All || ip == 0)
                             {
-                                self.executed += executed;
-                                executed = 0;
                                 self.work = work;
-                                match self
-                                    .try_run_fast_chain::<COUNT, COMPILED>(Position { frame, ip })
-                                {
+                                match self.try_run_fast_chain(
+                                    Position { frame, ip },
+                                    COMPILED,
+                                    false,
+                                ) {
                                     Ok(after) => {
                                         frame = after.frame;
                                         ip = after.ip;
@@ -715,13 +868,11 @@ impl<'a> Machine<'a> {
                     }
                 }
                 Step::Slow => {
-                    self.executed += executed;
                     self.work = work;
                     self.publish(ip);
                     return LoopExit::Slow(*non_simple);
                 }
                 Step::Yield => {
-                    self.executed += executed;
                     self.work = work;
                     return LoopExit::Yield;
                 }
@@ -734,7 +885,7 @@ impl<'a> Machine<'a> {
     /// its line, so that `step`, which `run` inlines, stays small (see the
     /// rule for `step`'s arms in `LOOP-PLAN.md`).
     #[inline(never)]
-    fn cold_step<const GUARDED: bool, const HOT: bool>(
+    fn cold_step<const GUARDED: bool>(
         &mut self,
         instruction: Instruction,
         position: Position,
@@ -785,16 +936,11 @@ impl<'a> Machine<'a> {
             Instruction::AppendLocal { local, src } => {
                 self.write_native_dimension(position, local, None, src)
             }
-            Instruction::InitStaticCall {
-                class,
-                method,
-                binding,
-            } => self.prepare_static::<GUARDED, HOT>(position, (class, method), binding),
             Instruction::StaticCall {
                 class,
                 method,
                 binding,
-            } => self.prepare_dynamic_static::<GUARDED, HOT>(position, class, method, binding),
+            } => self.prepare_dynamic_static::<GUARDED>(position, class, method, binding),
             Instruction::CheckType { local, ty } => self.check_type(position, local, ty),
             Instruction::New { class } => self.new_object::<GUARDED>(position, class),
             Instruction::Clone {
@@ -806,7 +952,7 @@ impl<'a> Machine<'a> {
                 self.prepare_closure::<GUARDED>(position, callee)
             }
             Instruction::DynamicMethodCall { receiver, method } => {
-                self.prepare_dynamic_method::<GUARDED, HOT>(position, receiver, method)
+                self.prepare_dynamic_method::<GUARDED>(position, receiver, method)
             }
             Instruction::BindStatic {
                 local,
@@ -941,9 +1087,10 @@ impl<'a> Machine<'a> {
     /// [`CompiledBodyPair`]: crate::native_aot::CompiledBodyPair
     #[cold]
     #[inline(never)]
-    fn try_run_compiled_chain<const GUARDED: bool, const COUNT: bool>(
+    fn try_run_compiled_chain<const GUARDED: bool>(
         &mut self,
         mut position: Position,
+        count: bool,
     ) -> Result<Position, LoopExit> {
         use crate::native_aot::CompiledExit;
         loop {
@@ -961,11 +1108,7 @@ impl<'a> Machine<'a> {
             };
             match exit {
                 CompiledExit::Return(src) => {
-                    match self.leave_plain::<GUARDED, false>(
-                        top,
-                        src,
-                        self.code.facts(top.function),
-                    ) {
+                    match self.leave_plain::<GUARDED>(top, src, self.code.facts(top.function)) {
                         Step::Switched(next) => {
                             if GUARDED && self.ids.has_doomed() {
                                 return Err(destructors_due());
@@ -1023,7 +1166,7 @@ impl<'a> Machine<'a> {
                     return Err(LoopExit::Slow(instruction));
                 }
                 CompiledExit::Interpret { ip } => {
-                    position = self.interpret_one::<GUARDED, COUNT>(top, ip as usize)?;
+                    position = self.interpret_one::<GUARDED>(top, ip as usize, count)?;
                 }
                 CompiledExit::InterpretFrame { ip } => {
                     return Ok(Position {
@@ -1038,17 +1181,18 @@ impl<'a> Machine<'a> {
     /// Runs the one instruction at `ip` of `frame` (on top of the stack) that
     /// compiled code left to the interpreter, and answers where to go on.
     #[inline(never)]
-    fn interpret_one<const GUARDED: bool, const COUNT: bool>(
+    fn interpret_one<const GUARDED: bool>(
         &mut self,
         frame: Frame,
         ip: usize,
+        count: bool,
     ) -> Result<Position, LoopExit> {
         let Some(&instruction) = self.code.instructions(frame.function).get(ip) else {
             self.publish(ip);
             return Err(LoopExit::Invalid);
         };
         let mut next_ip = ip + 1;
-        if COUNT {
+        if count {
             self.executed += 1;
         }
         let step = {
@@ -1083,7 +1227,7 @@ impl<'a> Machine<'a> {
         }
         let mut work = self.work;
         let facts = self.code.facts(frame.function);
-        let step = self.step::<GUARDED, false>(
+        let step = self.step_outlined::<GUARDED>(
             &instruction,
             Position { frame, ip: next_ip },
             facts,
@@ -1121,13 +1265,15 @@ impl<'a> Machine<'a> {
     /// goes on in the compiled chain.
     #[cold]
     #[inline(never)]
-    fn try_run_fast_chain<const COUNT: bool, const COMPILED: bool>(
+    fn try_run_fast_chain(
         &mut self,
         mut position: Position,
+        compiled: bool,
+        count: bool,
     ) -> Result<Position, LoopExit> {
         loop {
             let Some(exit) = self.try_run_fast(position) else {
-                return self.after_fast_chain::<COUNT, COMPILED>(position);
+                return self.after_fast_chain(position, compiled, count);
             };
             match exit {
                 crate::fast_tier::FastExit::Returned(next) => {
@@ -1138,7 +1284,7 @@ impl<'a> Machine<'a> {
                     {
                         continue;
                     }
-                    return self.after_fast_chain::<COUNT, COMPILED>(position);
+                    return self.after_fast_chain(position, compiled, count);
                 }
                 crate::fast_tier::FastExit::Deopt {
                     position: next,
@@ -1157,25 +1303,27 @@ impl<'a> Machine<'a> {
                     if yield_now {
                         return Err(LoopExit::Yield);
                     }
-                    return self.after_fast_chain::<COUNT, COMPILED>(position);
+                    return self.after_fast_chain(position, compiled, count);
                 }
             }
         }
     }
 
     /// Where Tier 2 stopped: the interpreter goes on at `position`, or, with
-    /// `COMPILED`, the compiled chain when the frame has a compiled body.
+    /// `compiled`, the compiled chain when the frame has a compiled body.
     #[inline(always)]
-    fn after_fast_chain<const COUNT: bool, const COMPILED: bool>(
+    fn after_fast_chain(
         &mut self,
         position: Position,
+        compiled: bool,
+        count: bool,
     ) -> Result<Position, LoopExit> {
-        if COMPILED
+        if compiled
             && self
                 .code
                 .runs_compiled::<false>(position.frame.function, position.ip)
         {
-            return self.try_run_compiled_chain::<false, COUNT>(position);
+            return self.try_run_compiled_chain::<false>(position, count);
         }
         Ok(position)
     }
@@ -1239,33 +1387,30 @@ impl<'a> Machine<'a> {
         ))
     }
 
-    #[inline(always)]
-    fn step_with_hot<const GUARDED: bool, const HOT: bool>(
+    /// Out-of-line entry to [`Machine::step`] for cold callers (`interpret_one`,
+    /// `debug_step`, `run_instrumented`, AOT fallbacks) so they do not each
+    /// inline their own copy of `step`.
+    #[inline(never)]
+    pub(crate) fn step_outlined<const GUARDED: bool>(
         &mut self,
         instruction: &Instruction,
         position: Position,
         facts: &crate::function_facts::FunctionFacts,
         work: &mut usize,
     ) -> Step {
-        let previous_depth = if HOT { self.stack.depth() } else { 0 };
-        let step = self.step::<GUARDED, HOT>(instruction, position, facts, work);
-        if HOT && self.stack.depth() > previous_depth {
-            self.record_new_frames(previous_depth);
-        }
-        step
+        self.step::<GUARDED>(instruction, position, facts, work)
     }
 
     /// The instructions that are not simple but need only the borrowed
     /// state: `foreach` over a snapshot, direct calls and plain returns.
     #[inline(always)]
-    pub(crate) fn step<const GUARDED: bool, const HOT: bool>(
+    pub(crate) fn step<const GUARDED: bool>(
         &mut self,
         instruction: &Instruction,
         position: Position,
         facts: &crate::function_facts::FunctionFacts,
         work: &mut usize,
     ) -> Step {
-        let base = position.frame.base();
         match *instruction {
             // Rare on the routes: out of `step`'s line (see `cold_step`).
             Instruction::IterNext { .. }
@@ -1282,7 +1427,7 @@ impl<'a> Machine<'a> {
             | Instruction::FinallyReturn { .. }
             | Instruction::FinallyDiscard { .. } => {
                 self.work = *work;
-                let step = self.cold_step::<GUARDED, HOT>(*instruction, position);
+                let step = self.cold_step::<GUARDED>(*instruction, position);
                 *work = self.work;
                 step
             }
@@ -1292,7 +1437,7 @@ impl<'a> Machine<'a> {
                 binding,
             } => {
                 self.work = *work;
-                let step = self.prepare_static::<GUARDED, HOT>(position, (class, method), binding);
+                let step = self.prepare_static::<GUARDED>(position, (class, method), binding);
                 *work = self.work;
                 step
             }
@@ -1342,7 +1487,7 @@ impl<'a> Machine<'a> {
                 ..
             } => {
                 let unit_first = self.code.facts(position.frame.function).unit_first;
-                self.enter_direct::<GUARDED, HOT>(
+                self.enter_direct::<GUARDED>(
                     position,
                     unit_first,
                     function,
@@ -1353,43 +1498,25 @@ impl<'a> Machine<'a> {
             }
             Instruction::InitMethodCall { receiver, method } => {
                 self.work = *work;
-                let step = self.prepare_method::<GUARDED, HOT>(position, receiver, method);
+                let step = self.prepare_method::<GUARDED>(position, receiver, method);
                 *work = self.work;
                 step
             }
             Instruction::CallMethod { site, dst, .. } => {
-                self.call_method::<GUARDED, HOT>(position, site, dst, work)
+                self.call_method::<GUARDED>(position, site, dst, work)
             }
-            Instruction::SendValue { src, .. } => self.send(position, src),
-            // A temporary read once: moved into the callee's window. A
-            // reference, or a call on the general path, gets it back.
-            Instruction::SendTake { src, .. } => {
-                let slot = base + src.index();
-                match self.registers.take_defined(slot) {
-                    Some(value) if !matches!(value, Value::Reference(_)) => {
-                        match self.send_owned(position, value) {
-                            Ok(step) => step,
-                            Err(value) => {
-                                self.registers.put(slot, value);
-                                Step::Slow
-                            }
-                        }
+            Instruction::SendValue { src, .. } | Instruction::SendLocal { local: src } => {
+                match self.send(position, src) {
+                    Step::Slow if matches!(*instruction, Instruction::SendLocal { .. }) => {
+                        self.send_reference(position, src)
                     }
-                    other => {
-                        if let Some(value) = other {
-                            self.registers.put(slot, value);
-                        }
-                        Step::Slow
-                    }
+                    done => done,
                 }
             }
+            Instruction::SendTake { src, .. } => self.send_take(position, src),
             Instruction::AssignConst { .. } | Instruction::SendConst { .. } => {
                 self.literal_step::<GUARDED>(*instruction, position)
             }
-            Instruction::SendLocal { local } => match self.send(position, local) {
-                Step::Slow => self.send_reference(position, local),
-                done => done,
-            },
             Instruction::ReceiveDefault { param, passed } => {
                 self.receive_default(position, param, passed)
             }
@@ -1404,11 +1531,9 @@ impl<'a> Machine<'a> {
                 self.fetch_this(position, dst)
             }
             Instruction::Return { src } => {
-                self.leave_plain::<GUARDED, HOT>(position.frame, Some(src), facts)
+                self.leave_plain::<GUARDED>(position.frame, Some(src), facts)
             }
-            Instruction::ReturnNull => {
-                self.leave_plain::<GUARDED, HOT>(position.frame, None, facts)
-            }
+            Instruction::ReturnNull => self.leave_plain_general::<GUARDED>(position.frame, None),
             // The value operators (`crate::fast_values`), straight to their
             // own out-of-line step.
             Instruction::Binary { .. }

@@ -119,15 +119,8 @@ pub(crate) fn value_step<const GUARDED: bool>(
             lhs,
             rhs,
             target,
-        } => {
-            let (Some(Some(left)), Some(Some(right))) =
-                (slots.get(lhs.index()), slots.get(rhs.index()))
-            else {
-                return ScalarStep::Fallback;
-            };
-            branch_on_binary::<false>(op, &left.deref(), &right.deref(), target, ip)
         }
-        Instruction::BinaryBranchIf {
+        | Instruction::BinaryBranchIf {
             op,
             lhs,
             rhs,
@@ -138,20 +131,16 @@ pub(crate) fn value_step<const GUARDED: bool>(
             else {
                 return ScalarStep::Fallback;
             };
-            branch_on_binary::<true>(op, &left.deref(), &right.deref(), target, ip)
+            let when = matches!(instruction, Instruction::BinaryBranchIf { .. });
+            branch_on_binary(op, &left.deref(), &right.deref(), target, when, ip)
         }
         Instruction::BinaryIntBranch {
             op,
             lhs,
             rhs,
             target,
-        } => {
-            let Some(Some(left)) = slots.get(lhs.index()) else {
-                return ScalarStep::Fallback;
-            };
-            branch_on_binary::<false>(op, &left.deref(), &Value::Int(i64::from(rhs)), target, ip)
         }
-        Instruction::BinaryIntBranchIf {
+        | Instruction::BinaryIntBranchIf {
             op,
             lhs,
             rhs,
@@ -160,7 +149,15 @@ pub(crate) fn value_step<const GUARDED: bool>(
             let Some(Some(left)) = slots.get(lhs.index()) else {
                 return ScalarStep::Fallback;
             };
-            branch_on_binary::<true>(op, &left.deref(), &Value::Int(i64::from(rhs)), target, ip)
+            let when = matches!(instruction, Instruction::BinaryIntBranchIf { .. });
+            branch_on_binary(
+                op,
+                &left.deref(),
+                &Value::Int(i64::from(rhs)),
+                target,
+                when,
+                ip,
+            )
         }
         Instruction::Unary { op, dst, src } => unary_value::<GUARDED>(slots, op, dst, src),
         Instruction::Cast { to, dst, src } => cast_value::<GUARDED>(slots, to, dst, src),
@@ -313,6 +310,7 @@ pub(crate) fn cast_value<const GUARDED: bool>(
     let value = match to {
         CastKind::String => cast_to_string(slots.get(src.index())),
         CastKind::Int => match slots.get(src.index()) {
+            Some(Some(Value::Int(value))) => Some(Value::Int(*value)),
             Some(Some(Value::Float(value)))
                 if value.is_finite()
                     && *value >= -9223372036854775808.0
@@ -324,7 +322,12 @@ pub(crate) fn cast_value<const GUARDED: bool>(
         },
         CastKind::Bool => cast_to_bool(slots.get(src.index())),
         CastKind::Float => match slots.get(src.index()) {
+            Some(Some(Value::Float(value))) => Some(Value::Float(*value)),
             Some(Some(Value::Int(value))) => Some(Value::Float(*value as f64)),
+            _ => None,
+        },
+        CastKind::Array => match slots.get(src.index()) {
+            Some(Some(Value::Array(value))) => Some(Value::Array(value.clone())),
             _ => None,
         },
         _ => None,
@@ -767,18 +770,19 @@ fn may_be_numeric(bytes: &[u8]) -> bool {
     )
 }
 
-/// Run a comparison in the value tier and jump when its truthiness equals WHEN.
+/// Run a comparison in the value tier and jump when its truthiness equals `when`.
 #[inline(always)]
-fn branch_on_binary<const WHEN: bool>(
+fn branch_on_binary(
     op: BinaryOp,
     left: &Value,
     right: &Value,
     target: Target,
+    when: bool,
     ip: &mut usize,
 ) -> ScalarStep {
     match binary_condition(op, left, right) {
         Some(holds) => {
-            if holds == WHEN {
+            if holds == when {
                 *ip = target.index();
             }
             ScalarStep::Complete

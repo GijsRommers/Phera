@@ -128,11 +128,12 @@ impl Machine<'_> {
         let mut work = self.work;
         let facts = self.code.facts(frame.function);
         let position = Position { frame, ip };
-        let stepped = if self.code.records_hot() {
-            self.step_with_hot::<true, true>(&instruction, position, facts, &mut work)
-        } else {
-            self.step::<true, false>(&instruction, position, facts, &mut work)
-        };
+        let record_hot = self.code.records_hot();
+        let previous_depth = if record_hot { self.stack.depth() } else { 0 };
+        let stepped = self.step_outlined::<true>(&instruction, position, facts, &mut work);
+        if record_hot && self.stack.depth() > previous_depth {
+            self.record_new_frames(previous_depth);
+        }
         self.work = work;
         Ok(match stepped {
             Step::Done(ip) => {

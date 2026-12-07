@@ -43,6 +43,7 @@ impl Keys {
 impl Machine<'_> {
     /// `AssignPath`, or with `result` `AssignPathFromLocal`, of an array
     /// element.
+    #[inline(never)]
     pub(super) fn assign_element<const GUARDED: bool>(
         &mut self,
         position: Position,
@@ -128,6 +129,7 @@ impl Machine<'_> {
 
     /// `UnsetPath` for single-index local array `unset($arr[$k])` (including
     /// reference-wrapped arrays) without leaving `Machine::run`.
+    #[inline(never)]
     pub(super) fn unset_element<const GUARDED: bool>(
         &mut self,
         position: Position,

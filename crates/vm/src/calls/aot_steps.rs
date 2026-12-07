@@ -118,7 +118,7 @@ impl Machine<'_> {
         receiver: Reg,
         method: NameId,
     ) -> Step {
-        self.prepare_method::<G, false>(position, receiver, method)
+        self.prepare_method::<G>(position, receiver, method)
     }
 
     #[inline(always)]
@@ -133,7 +133,7 @@ impl Machine<'_> {
         (class, method): (SymbolId, SymbolId),
         binding: ClassBinding,
     ) -> Step {
-        self.prepare_static::<G, false>(position, (class, method), binding)
+        self.prepare_static::<G>(position, (class, method), binding)
     }
 
     #[inline(always)]
@@ -152,7 +152,7 @@ impl Machine<'_> {
         (class, method): (Reg, Reg),
         binding: ClassBinding,
     ) -> Step {
-        self.prepare_dynamic_static::<G, false>(position, class, method, binding)
+        self.prepare_dynamic_static::<G>(position, class, method, binding)
     }
 
     /// `DynamicMethodCall` (`$object->$name(...)`): a computed name
@@ -165,7 +165,7 @@ impl Machine<'_> {
         receiver: Reg,
         method: Reg,
     ) -> Step {
-        self.prepare_dynamic_method::<G, false>(position, receiver, method)
+        self.prepare_dynamic_method::<G>(position, receiver, method)
     }
 
     /// `BindStatic` of a static variable that already has a value: the

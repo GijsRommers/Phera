@@ -42,7 +42,7 @@ impl Machine<'_> {
     /// Resolve a computed name before sending arguments, just as a literal
     /// method call does. The class's string table accepts a borrowed name.
     #[inline(never)]
-    pub(super) fn prepare_dynamic_method<const GUARDED: bool, const HOT: bool>(
+    pub(super) fn prepare_dynamic_method<const GUARDED: bool>(
         &mut self,
         position: Position,
         receiver: Reg,
@@ -112,13 +112,13 @@ impl Machine<'_> {
         };
         drop(name_value);
         drop(receiver);
-        self.prepare_php_method::<GUARDED, HOT>(position, function, this, called)
+        self.prepare_php_method::<GUARDED>(position, function, this, called)
     }
 
     /// `InitMethodCall` of a public instance method written in PHP: reserve
     /// the method's window with the receiver in its first register.
-    #[inline(always)]
-    pub(super) fn prepare_method<const GUARDED: bool, const HOT: bool>(
+    #[inline(never)]
+    pub(super) fn prepare_method<const GUARDED: bool>(
         &mut self,
         position: Position,
         receiver: Reg,
@@ -153,41 +153,58 @@ impl Machine<'_> {
                     return Step::Slow;
                 }
                 let receiver = Some(object.clone());
-                self.prepare_php_method::<GUARDED, HOT>(position, function, receiver, None)
+                self.prepare_php_method::<GUARDED>(position, function, receiver, None)
             }
             // `Closure::__invoke` and the methods of a generator have their
             // own preparation in the VM.
-            MethodKind::Native if class.name == "Closure" || class.name == "Generator" => {
-                Step::Slow
-            }
-            MethodKind::Native => {
-                let Some(extra) = table.extra(packed) else {
-                    return Step::Slow;
-                };
-                let MethodBody::Native(entry) = extra.method.body else {
-                    return Step::Slow;
-                };
-                // A getter with no parameters whose call comes next runs here.
-                if entry.direct.is_some()
-                    && entry.params.is_empty()
-                    && let Some((destination, value)) =
-                        self.run_direct_getter(position, object, (packed, extra, key))
-                {
-                    self.registers
-                        .put(position.frame.base() + destination.index(), value);
-                    return Step::Done(position.ip + 1);
-                }
-                let Some((context, method)) =
-                    self.native_class_method((object, class), (packed, extra), key)
-                else {
-                    return Step::Slow;
-                };
-                match entry.direct {
-                    Some(_) => self.prepare_direct_method(position, context, method, entry),
-                    None => self.prepare_native_method(position, context, method),
-                }
-            }
+            MethodKind::Native => self.prepare_method_native(position, slot, packed, key),
             _ => Step::Slow,
+        }
+    }
+
+    #[inline(never)]
+    fn prepare_method_native(
+        &mut self,
+        position: Position,
+        slot: usize,
+        packed: PackedMethod,
+        key: NameKey,
+    ) -> Step {
+        let object = match self.registers.window(slot, 1) {
+            [Some(Value::Object(object))] => object,
+            _ => return Step::Slow,
+        };
+        let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
+            return Step::Slow;
+        };
+        if class.name == "Closure" || class.name == "Generator" {
+            return Step::Slow;
+        }
+        let table = self.classes.method_table(class);
+        let Some(extra) = table.extra(packed) else {
+            return Step::Slow;
+        };
+        let MethodBody::Native(entry) = extra.method.body else {
+            return Step::Slow;
+        };
+        // A getter with no parameters whose call comes next runs here.
+        if entry.direct.is_some()
+            && entry.params.is_empty()
+            && let Some((destination, value)) =
+                self.run_direct_getter(position, object, (packed, extra, key))
+        {
+            self.registers
+                .put(position.frame.base() + destination.index(), value);
+            return Step::Done(position.ip + 1);
+        }
+        let Some((context, method)) =
+            self.native_class_method((object, class), (packed, extra), key)
+        else {
+            return Step::Slow;
+        };
+        match entry.direct {
+            Some(_) => self.prepare_direct_method(position, context, method, entry),
+            None => self.prepare_native_method(position, context, method),
         }
     }
 
@@ -198,7 +215,7 @@ impl Machine<'_> {
     /// `SiteOutcome::EnterPlain` (with inline `param0_mask` for 1-arg typed
     /// and untyped methods).
     #[inline(never)]
-    pub(crate) fn call_method<const GUARDED: bool, const HOT: bool>(
+    pub(crate) fn call_method<const GUARDED: bool>(
         &mut self,
         position: Position,
         site_id: MethodSiteId,
@@ -227,7 +244,7 @@ impl Machine<'_> {
         if let Some(record) = site_records.get(site_id.index()) {
             let cached = record.get();
             if cached.class == address && cached.scope == scope_index {
-                match cached.outcome {
+                let slow_enter_function = match cached.outcome {
                     SiteOutcome::Vm => return Step::Slow,
                     SiteOutcome::PropGetter {
                         function,
@@ -243,25 +260,16 @@ impl Machine<'_> {
                             && !(self.classes.has_lazy_objects && object.lazy().is_some())
                         {
                             let untyped = (flags & SiteOutcome::LEAF_UNTYPED_RETURN) != 0;
-                            match object.read_slot_fast(slot as usize) {
+                            let dst_idx = base + destination.index();
+                            let hit = match object.read_slot_fast(slot as usize) {
                                 SlotRead::Int(integer)
                                     if untyped || return_mask.intersects(TypeMask::INT) =>
                                 {
                                     if site.receiver_taken {
                                         drop(self.registers.take_defined(receiver));
                                     }
-                                    self.registers
-                                        .put_fast(base + destination.index(), Value::Int(integer));
-                                    if HOT {
-                                        self.code.record_hot(function);
-                                    }
-                                    *work += 1;
-                                    if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
-                                        *work = 0;
-                                        self.publish(site.after.index());
-                                        return Step::Yield;
-                                    }
-                                    return Step::Done(site.after.index());
+                                    self.registers.put_fast(dst_idx, Value::Int(integer));
+                                    true
                                 }
                                 SlotRead::Float(float)
                                     if untyped || return_mask.intersects(TypeMask::FLOAT) =>
@@ -269,22 +277,12 @@ impl Machine<'_> {
                                     if site.receiver_taken {
                                         drop(self.registers.take_defined(receiver));
                                     }
-                                    let dst_idx = base + destination.index();
                                     match self.registers.slot_mut_at(dst_idx) {
                                         Some(Some(Value::Float(target))) => *target = float,
                                         Some(slot @ None) => *slot = Some(Value::Float(float)),
                                         _ => self.registers.put_fast(dst_idx, Value::Float(float)),
                                     }
-                                    if HOT {
-                                        self.code.record_hot(function);
-                                    }
-                                    *work += 1;
-                                    if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
-                                        *work = 0;
-                                        self.publish(site.after.index());
-                                        return Step::Yield;
-                                    }
-                                    return Step::Done(site.after.index());
+                                    true
                                 }
                                 SlotRead::Value(value)
                                     if untyped
@@ -294,91 +292,13 @@ impl Machine<'_> {
                                     if site.receiver_taken {
                                         drop(self.registers.take_defined(receiver));
                                     }
-                                    self.registers.put_fast(base + destination.index(), value);
-                                    if HOT {
-                                        self.code.record_hot(function);
-                                    }
-                                    *work += 1;
-                                    if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
-                                        *work = 0;
-                                        self.publish(site.after.index());
-                                        return Step::Yield;
-                                    }
-                                    return Step::Done(site.after.index());
+                                    self.registers.put_fast(dst_idx, value);
+                                    true
                                 }
-                                _ => {}
-                            }
-                        }
-                        self.work = *work;
-                        let step = self.call_method_slow_enter(
-                            position,
-                            site_arguments,
-                            site,
-                            receiver,
-                            function,
-                            destination,
-                        );
-                        *work = self.work;
-                        return step;
-                    }
-                    SiteOutcome::LeafParam {
-                        function,
-                        param0_mask,
-                        return_mask,
-                        parameters,
-                        flags,
-                    } => {
-                        if !GUARDED
-                            && site.arguments == 1
-                            && parameters == 1
-                            && self.stack.depth() < self.frame_limit
-                            && !(self.classes.has_lazy_objects && object.lazy().is_some())
-                            && let Some(&argument) =
-                                site_arguments.get(site.first_argument as usize)
-                        {
-                            let arg_slot = base + argument.register().index();
-                            let untyped_p0 = (flags & SiteOutcome::LEAF_UNTYPED_PARAM0) != 0;
-                            let untyped_ret = (flags & SiteOutcome::LEAF_UNTYPED_RETURN) != 0;
-                            let leaf_val = match self.registers.slot_at(arg_slot) {
-                                Some(Some(Value::Int(integer)))
-                                    if (untyped_p0 || param0_mask.intersects(TypeMask::INT))
-                                        && (untyped_ret
-                                            || return_mask.intersects(TypeMask::INT)) =>
-                                {
-                                    Some(Value::Int(*integer))
-                                }
-                                Some(Some(Value::Float(float)))
-                                    if (untyped_p0 || param0_mask.intersects(TypeMask::FLOAT))
-                                        && (untyped_ret
-                                            || return_mask.intersects(TypeMask::FLOAT)) =>
-                                {
-                                    Some(Value::Float(*float))
-                                }
-                                Some(Some(value)) if !value.is_reference() => {
-                                    let own = crate::types::own_type(value);
-                                    let p0_ok = untyped_p0 || param0_mask.intersects(own);
-                                    let ret_ok = untyped_ret || return_mask.intersects(own);
-                                    if (p0_ok && ret_ok)
-                                        || (matches!(value, Value::Object(_))
-                                            && self.leaf_param_class_matches(
-                                                function, value, p0_ok, ret_ok,
-                                            ))
-                                    {
-                                        Some(crate::fast::duplicate(value))
-                                    } else {
-                                        None
-                                    }
-                                }
-                                _ => None,
+                                _ => false,
                             };
-                            if let Some(value) = leaf_val {
-                                if site.receiver_taken {
-                                    drop(self.registers.take_defined(receiver));
-                                }
-                                self.registers.put_fast(base + destination.index(), value);
-                                if HOT {
-                                    self.code.record_hot(function);
-                                }
+                            if hit {
+                                self.code.record_hot_if_enabled(function);
                                 *work += 1;
                                 if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
                                     *work = 0;
@@ -388,17 +308,22 @@ impl Machine<'_> {
                                 return Step::Done(site.after.index());
                             }
                         }
-                        self.work = *work;
-                        let step = self.call_method_slow_enter(
+                        Some(function)
+                    }
+                    SiteOutcome::LeafParam {
+                        function,
+                        param0_mask,
+                        return_mask,
+                        parameters,
+                        flags,
+                    } => {
+                        return self.call_method_leaf_param::<GUARDED>(
                             position,
-                            site_arguments,
-                            site,
-                            receiver,
-                            function,
-                            destination,
+                            (site_arguments, site),
+                            (receiver, destination),
+                            (function, param0_mask, return_mask, parameters, flags),
+                            work,
                         );
-                        *work = self.work;
-                        return step;
                     }
                     SiteOutcome::LeafInt {
                         function,
@@ -420,9 +345,7 @@ impl Machine<'_> {
                             }
                             self.registers
                                 .put_fast(base + destination.index(), Value::Int(i64::from(value)));
-                            if HOT {
-                                self.code.record_hot(function);
-                            }
+                            self.code.record_hot_if_enabled(function);
                             *work += 1;
                             if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
                                 *work = 0;
@@ -431,17 +354,7 @@ impl Machine<'_> {
                             }
                             return Step::Done(site.after.index());
                         }
-                        self.work = *work;
-                        let step = self.call_method_slow_enter(
-                            position,
-                            site_arguments,
-                            site,
-                            receiver,
-                            function,
-                            destination,
-                        );
-                        *work = self.work;
-                        return step;
+                        Some(function)
                     }
                     SiteOutcome::Getter(getter) => {
                         if self.classes.has_lazy_objects && object.lazy().is_some() {
@@ -478,7 +391,41 @@ impl Machine<'_> {
                             && count <= parameters as usize
                             && self.stack.depth() < self.frame_limit
                         {
-                            if count == 0 {
+                            let arg0 = if count == 0 {
+                                Some(None)
+                            } else if count == 1
+                                && (flags & SiteOutcome::PLAIN_VALUES_ONLY) != 0
+                                && let Some(&argument) =
+                                    site_arguments.get(site.first_argument as usize)
+                            {
+                                let arg_slot = base + argument.register().index();
+                                match self.registers.slot_at(arg_slot) {
+                                    Some(Some(Value::Int(integer)))
+                                        if (flags & SiteOutcome::PLAIN_UNTYPED) != 0
+                                            || param0_mask.intersects(TypeMask::INT) =>
+                                    {
+                                        Some(Some(Value::Int(*integer)))
+                                    }
+                                    Some(Some(Value::Float(float)))
+                                        if (flags & SiteOutcome::PLAIN_UNTYPED) != 0
+                                            || param0_mask.intersects(TypeMask::FLOAT) =>
+                                    {
+                                        Some(Some(Value::Float(*float)))
+                                    }
+                                    Some(Some(value))
+                                        if !value.is_reference()
+                                            && ((flags & SiteOutcome::PLAIN_UNTYPED) != 0
+                                                || param0_mask
+                                                    .intersects(crate::types::own_type(value))) =>
+                                    {
+                                        Some(Some(crate::fast::duplicate(value)))
+                                    }
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            };
+                            if let Some(arg0) = arg0 {
                                 let object = if site.receiver_taken {
                                     match self.registers.take_defined(receiver) {
                                         Some(Value::Object(object)) => object,
@@ -497,6 +444,9 @@ impl Machine<'_> {
                                 let window = (registers.max(u16::from(parameters)) as usize).max(1);
                                 self.registers.grow_to(first + window);
                                 self.registers.put_empty(start, Value::Object(object));
+                                if let Some(arg_value) = arg0 {
+                                    self.registers.put_empty(first, arg_value);
+                                }
                                 self.publish(site.after.index());
                                 let mut frame = Frame::of_kind(
                                     function,
@@ -505,8 +455,8 @@ impl Machine<'_> {
                                     Some(destination),
                                 )
                                 .with_fast_return(fast_return);
-                                if parameters > 0 {
-                                    frame = frame.with_passed(0);
+                                if count < parameters as usize {
+                                    frame = frame.with_passed(count);
                                 }
                                 self.stack.push(frame);
                                 *work += 1;
@@ -516,95 +466,113 @@ impl Machine<'_> {
                                 }
                                 return Step::Switched(Position { frame, ip: 0 });
                             }
-                            if count == 1
-                                && (flags & SiteOutcome::PLAIN_VALUES_ONLY) != 0
-                                && let Some(&argument) =
-                                    site_arguments.get(site.first_argument as usize)
-                            {
-                                let arg_slot = base + argument.register().index();
-                                let arg_value = match self.registers.slot_at(arg_slot) {
-                                    Some(Some(Value::Int(integer)))
-                                        if (flags & SiteOutcome::PLAIN_UNTYPED) != 0
-                                            || param0_mask.intersects(TypeMask::INT) =>
-                                    {
-                                        Some(Value::Int(*integer))
-                                    }
-                                    Some(Some(Value::Float(float)))
-                                        if (flags & SiteOutcome::PLAIN_UNTYPED) != 0
-                                            || param0_mask.intersects(TypeMask::FLOAT) =>
-                                    {
-                                        Some(Value::Float(*float))
-                                    }
-                                    Some(Some(value))
-                                        if !value.is_reference()
-                                            && ((flags & SiteOutcome::PLAIN_UNTYPED) != 0
-                                                || param0_mask
-                                                    .intersects(crate::types::own_type(value))) =>
-                                    {
-                                        Some(crate::fast::duplicate(value))
-                                    }
-                                    _ => None,
-                                };
-                                if let Some(arg_value) = arg_value {
-                                    let object = if site.receiver_taken {
-                                        match self.registers.take_defined(receiver) {
-                                            Some(Value::Object(object)) => object,
-                                            other => {
-                                                if let Some(value) = other {
-                                                    self.registers.put(receiver, value);
-                                                }
-                                                return Step::Done(position.ip);
-                                            }
-                                        }
-                                    } else {
-                                        object.clone()
-                                    };
-                                    let start = self.registers.len();
-                                    let first = start + CallKind::Method.prefix();
-                                    let window =
-                                        (registers.max(u16::from(parameters)) as usize).max(1);
-                                    self.registers.grow_to(first + window);
-                                    self.registers.put_empty(start, Value::Object(object));
-                                    self.registers.put_empty(first, arg_value);
-                                    self.publish(site.after.index());
-                                    let mut frame = Frame::of_kind(
-                                        function,
-                                        CallKind::Method,
-                                        first,
-                                        Some(destination),
-                                    )
-                                    .with_fast_return(fast_return);
-                                    if 1 < parameters as usize {
-                                        frame = frame.with_passed(1);
-                                    }
-                                    self.stack.push(frame);
-                                    *work += 1;
-                                    if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
-                                        *work = 0;
-                                        return Step::Yield;
-                                    }
-                                    return Step::Switched(Position { frame, ip: 0 });
-                                }
-                            }
                         }
-                        self.work = *work;
-                        let step = self.call_method_slow_enter(
-                            position,
-                            site_arguments,
-                            site,
-                            receiver,
-                            function,
-                            destination,
-                        );
-                        *work = self.work;
-                        return step;
+                        Some(function)
                     }
-                    _ => {}
+                    _ => None,
+                };
+                if let Some(function) = slow_enter_function {
+                    self.work = *work;
+                    let step = self.call_method_slow_enter(
+                        position,
+                        site_arguments,
+                        site,
+                        receiver,
+                        function,
+                        destination,
+                    );
+                    *work = self.work;
+                    return step;
                 }
             }
         }
         self.work = *work;
-        let step = self.call_method_slow::<GUARDED, HOT>(position, site_id, destination);
+        let step = self.call_method_slow::<GUARDED>(position, site_id, destination);
+        *work = self.work;
+        step
+    }
+
+    /// Out-of-line handler for [`SiteOutcome::LeafParam`] so [`Self::call_method`]
+    /// stays compact in the L1I cache.
+    #[inline(never)]
+    fn call_method_leaf_param<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (site_arguments, site): (&[phera_bytecode::SiteArgument], &MethodSite),
+        (receiver, destination): (usize, Reg),
+        (function, param0_mask, return_mask, parameters, flags): (
+            FunctionIndex,
+            TypeMask,
+            TypeMask,
+            u8,
+            u8,
+        ),
+        work: &mut usize,
+    ) -> Step {
+        let base = position.frame.base();
+        if !GUARDED
+            && site.arguments == 1
+            && parameters == 1
+            && self.stack.depth() < self.frame_limit
+            && let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver)
+            && !(self.classes.has_lazy_objects && object.lazy().is_some())
+            && let Some(&argument) = site_arguments.get(site.first_argument as usize)
+        {
+            let arg_slot = base + argument.register().index();
+            let untyped_p0 = (flags & SiteOutcome::LEAF_UNTYPED_PARAM0) != 0;
+            let untyped_ret = (flags & SiteOutcome::LEAF_UNTYPED_RETURN) != 0;
+            let leaf_val = match self.registers.slot_at(arg_slot) {
+                Some(Some(Value::Int(integer)))
+                    if (untyped_p0 || param0_mask.intersects(TypeMask::INT))
+                        && (untyped_ret || return_mask.intersects(TypeMask::INT)) =>
+                {
+                    Some(Value::Int(*integer))
+                }
+                Some(Some(Value::Float(float)))
+                    if (untyped_p0 || param0_mask.intersects(TypeMask::FLOAT))
+                        && (untyped_ret || return_mask.intersects(TypeMask::FLOAT)) =>
+                {
+                    Some(Value::Float(*float))
+                }
+                Some(Some(value)) if !value.is_reference() => {
+                    let own = crate::types::own_type(value);
+                    let p0_ok = untyped_p0 || param0_mask.intersects(own);
+                    let ret_ok = untyped_ret || return_mask.intersects(own);
+                    if (p0_ok && ret_ok)
+                        || (matches!(value, Value::Object(_))
+                            && self.leaf_param_class_matches(function, value, p0_ok, ret_ok))
+                    {
+                        Some(crate::fast::duplicate(value))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some(value) = leaf_val {
+                if site.receiver_taken {
+                    drop(self.registers.take_defined(receiver));
+                }
+                self.registers.put_fast(base + destination.index(), value);
+                self.code.record_hot_if_enabled(function);
+                *work += 1;
+                if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
+                    *work = 0;
+                    self.publish(site.after.index());
+                    return Step::Yield;
+                }
+                return Step::Done(site.after.index());
+            }
+        }
+        self.work = *work;
+        let step = self.call_method_slow_enter(
+            position,
+            site_arguments,
+            site,
+            receiver,
+            function,
+            destination,
+        );
         *work = self.work;
         step
     }
@@ -612,7 +580,7 @@ impl Machine<'_> {
     /// A [`SiteOutcome::LeafLiteral`] site: the method's literal goes where
     /// the call's result goes, with no frame, when the call passes no
     /// arguments; otherwise the method is entered as usual.
-    fn call_leaf_literal<const GUARDED: bool, const HOT: bool>(
+    fn call_leaf_literal<const GUARDED: bool>(
         &mut self,
         position: Position,
         (site_arguments, site): (&[phera_bytecode::SiteArgument], &MethodSite),
@@ -629,9 +597,7 @@ impl Machine<'_> {
             }
             self.registers
                 .put_fast(position.frame.base() + destination.index(), value);
-            if HOT {
-                self.code.record_hot(function);
-            }
+            self.code.record_hot_if_enabled(function);
             if self.spend_work() {
                 self.publish(site.after.index());
                 return Step::Yield;
@@ -732,7 +698,7 @@ impl Machine<'_> {
     /// made `call_method` save more registers on every call it enters.
     #[cold]
     #[inline(never)]
-    fn call_method_slow<const GUARDED: bool, const HOT: bool>(
+    fn call_method_slow<const GUARDED: bool>(
         &mut self,
         position: Position,
         site_id: MethodSiteId,
@@ -778,13 +744,12 @@ impl Machine<'_> {
         };
         match outcome {
             SiteOutcome::Vm => Step::Slow,
-            SiteOutcome::LeafLiteral { function, literal } => self
-                .call_leaf_literal::<GUARDED, HOT>(
-                    position,
-                    (&body.site_arguments, site),
-                    (receiver, destination),
-                    (function, literal),
-                ),
+            SiteOutcome::LeafLiteral { function, literal } => self.call_leaf_literal::<GUARDED>(
+                position,
+                (&body.site_arguments, site),
+                (receiver, destination),
+                (function, literal),
+            ),
             SiteOutcome::EnterPlain { function, .. }
             | SiteOutcome::PropGetter { function, .. }
             | SiteOutcome::LeafParam { function, .. }
@@ -1432,11 +1397,12 @@ impl Machine<'_> {
     pub(super) fn caller_scope(&self, position: Position) -> Option<&Rc<Class>> {
         match position.frame.kind() {
             CallKind::Function => None,
-            CallKind::Method | CallKind::Constructor => self
-                .code
-                .facts(position.frame.function)
-                .class()
-                .map(|index| self.classes.class(index)),
+            CallKind::Method | CallKind::Constructor => {
+                match self.code.facts(position.frame.function).class() {
+                    Some(index) => Some(self.classes.class(index)),
+                    None => None,
+                }
+            }
             CallKind::Closure => self.running_scope(),
         }
     }
@@ -1539,7 +1505,7 @@ impl Machine<'_> {
     /// `InitStaticCall` of `self::`, `parent::`, `static::` or a named class,
     /// to a static method, or to an instance method of a compatible `$this`.
     #[inline(never)]
-    pub(super) fn prepare_static<const GUARDED: bool, const HOT: bool>(
+    pub(super) fn prepare_static<const GUARDED: bool>(
         &mut self,
         position: Position,
         symbols: (SymbolId, SymbolId),
@@ -1548,13 +1514,8 @@ impl Machine<'_> {
         if position.frame.kind() != CallKind::Closure
             && let Some(cached) = self.known_static_call(position)
         {
-            return match cached.mode {
-                StaticCallMode::Static => self.prepare_php_method::<GUARDED, HOT>(
-                    position,
-                    cached.function,
-                    None,
-                    Some(cached.called),
-                ),
+            let (receiver, called) = match cached.mode {
+                StaticCallMode::Static => (None, Some(cached.called)),
                 StaticCallMode::Forward => {
                     let called = if !position.frame.has_extras()
                         && matches!(
@@ -1575,7 +1536,7 @@ impl Machine<'_> {
                             None => Some(cached.called),
                         }
                     };
-                    self.prepare_php_method::<GUARDED, HOT>(position, cached.function, None, called)
+                    (None, called)
                 }
                 StaticCallMode::Instance => {
                     // Check `$this` exists; if this is a 0-arg leaf constant call,
@@ -1586,8 +1547,7 @@ impl Machine<'_> {
                         return Step::Slow;
                     };
                     if !GUARDED
-                        && let Some(step) =
-                            self.try_leaf_zero_arg_call::<HOT>(position, cached.function)
+                        && let Some(step) = self.try_leaf_zero_arg_call(position, cached.function)
                     {
                         return step;
                     }
@@ -1595,16 +1555,12 @@ impl Machine<'_> {
                         Some(Some(Value::Object(this))) => Some(this.clone()),
                         _ => return Step::Slow,
                     };
-                    self.prepare_php_method::<GUARDED, HOT>(
-                        position,
-                        cached.function,
-                        receiver,
-                        None,
-                    )
+                    (receiver, None)
                 }
             };
+            return self.prepare_php_method::<GUARDED>(position, cached.function, receiver, called);
         }
-        self.resolve_static_call::<GUARDED, HOT>(position, symbols, binding)
+        self.resolve_static_call::<GUARDED>(position, symbols, binding)
     }
 
     /// What the file's record for this call site says to call, if it was
@@ -1628,7 +1584,7 @@ impl Machine<'_> {
 
     #[cold]
     #[inline(never)]
-    fn resolve_static_call<const GUARDED: bool, const HOT: bool>(
+    fn resolve_static_call<const GUARDED: bool>(
         &mut self,
         position: Position,
         symbols: (SymbolId, SymbolId),
@@ -1791,7 +1747,7 @@ impl Machine<'_> {
             },
             (false, _) => Some(class_index),
         };
-        self.prepare_php_method::<GUARDED, HOT>(position, target_function, receiver, called)
+        self.prepare_php_method::<GUARDED>(position, target_function, receiver, called)
     }
 
     /// Public native static methods use the ordinary native call window.
@@ -1863,7 +1819,7 @@ impl Machine<'_> {
     /// `StaticCall` (`$class::$method(...)`): handles public static PHP methods
     /// without leaving the interpreter loop or allocating class/method strings.
     #[inline(never)]
-    pub(super) fn prepare_dynamic_static<const GUARDED: bool, const HOT: bool>(
+    pub(super) fn prepare_dynamic_static<const GUARDED: bool>(
         &mut self,
         position: Position,
         class_reg: Reg,
@@ -1959,7 +1915,7 @@ impl Machine<'_> {
                 .or_else(|| context.called().map(|called| called.index)),
             _ => Some(class_ref.index),
         };
-        self.prepare_php_method::<GUARDED, HOT>(position, callee, None, called)
+        self.prepare_php_method::<GUARDED>(position, callee, None, called)
     }
 
     /// Execute `Enum::from($x)` / `Enum::tryFrom($x)` directly inside the loop
@@ -2042,7 +1998,7 @@ impl Machine<'_> {
     /// Fast-path a 0-arg leaf constant/null call (`return 1;`, `return;`)
     /// directly after `InitStaticCall`/`InitMethodCall` when followed by `Call`.
     #[inline(always)]
-    fn try_leaf_zero_arg_call<const HOT: bool>(
+    fn try_leaf_zero_arg_call(
         &mut self,
         position: Position,
         function: FunctionIndex,
@@ -2080,9 +2036,7 @@ impl Machine<'_> {
         };
         self.registers
             .put_fast(position.frame.base() + dst.index(), value);
-        if HOT {
-            self.code.record_hot(function);
-        }
+        self.code.record_hot_if_enabled(function);
         if self.spend_work() {
             self.publish(position.ip + 1);
             return Some(Step::Yield);
@@ -2094,7 +2048,7 @@ impl Machine<'_> {
     /// or enter immediately when the next instruction is a 0-argument `Call`.
     /// Static calls supply `called` for late static binding.
     #[inline(always)]
-    fn prepare_php_method<const GUARDED: bool, const HOT: bool>(
+    fn prepare_php_method<const GUARDED: bool>(
         &mut self,
         position: Position,
         function: FunctionIndex,
@@ -2103,7 +2057,7 @@ impl Machine<'_> {
     ) -> Step {
         if !GUARDED
             && receiver.is_none()
-            && let Some(step) = self.try_leaf_zero_arg_call::<HOT>(position, function)
+            && let Some(step) = self.try_leaf_zero_arg_call(position, function)
         {
             return step;
         }

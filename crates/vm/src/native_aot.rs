@@ -596,9 +596,9 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
         };
         let mut work = self.machine.work;
         let facts = self.machine.code.facts(self.frame.function);
-        let step = self
-            .machine
-            .step::<G, false>(&instruction, self.position(ip), facts, &mut work);
+        let step =
+            self.machine
+                .step_outlined::<G>(&instruction, self.position(ip), facts, &mut work);
         self.machine.work = work;
         self.finish_plain(ip, step)
     }
@@ -808,7 +808,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
             return Err(CompiledExit::Return(source));
         };
         let facts = self.machine.code.facts(callee.function);
-        match self.machine.leave_plain::<G, false>(callee, source, facts) {
+        match self.machine.leave_plain::<G>(callee, source, facts) {
             Step::Switched(back)
                 if self.machine.stack.depth() == self.stack_depth
                     && back.frame.base() == self.base =>

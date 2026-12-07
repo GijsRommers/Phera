@@ -42,6 +42,7 @@ struct Update {
 
 impl Machine<'_> {
     /// `AssignOpPath` of a declared property or of an array element.
+    #[inline(never)]
     pub(super) fn assign_operation<const GUARDED: bool>(
         &mut self,
         position: Position,
@@ -71,6 +72,7 @@ impl Machine<'_> {
 
     /// `IncDecPath` of an array element holding an integer or a float.
     /// (`++` of a property is `fast_properties::increment_property`.)
+    #[inline(never)]
     pub(super) fn increment_element<const GUARDED: bool>(
         &mut self,
         position: Position,
