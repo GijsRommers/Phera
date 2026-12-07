@@ -753,14 +753,7 @@ impl Machine<'_> {
     ) -> bool {
         let facts = self.code.facts(function);
         if let Value::Object(_) = value {
-            return facts.takes_value(index)
-                && self
-                    .code
-                    .function(function)
-                    .parameters
-                    .get(index)
-                    .and_then(|parameter| parameter.ty)
-                    .is_some_and(|declared| self.class_type_matches(function, declared, value));
+            return self.accepts_object_argument(function, index, value);
         }
         let Value::Int(integer) = *value else {
             return false;
@@ -793,6 +786,25 @@ impl Machine<'_> {
         }
         !facts.is_typed(index)
             || self.code.parameter_masks(function)[index].intersects(crate::types::own_type(value))
+    }
+
+    /// Whether object `value` passes parameter `index` of `function` by its
+    /// class: the second look's test of an object, which changes nothing.
+    #[inline(never)]
+    pub(crate) fn accepts_object_argument(
+        &self,
+        function: FunctionIndex,
+        index: usize,
+        value: &Value,
+    ) -> bool {
+        self.code.facts(function).takes_value(index)
+            && self
+                .code
+                .function(function)
+                .parameters
+                .get(index)
+                .and_then(|parameter| parameter.ty)
+                .is_some_and(|declared| self.class_type_matches(function, declared, value))
     }
 
     /// Whether `value` is an object of a class that the absolute class, union,

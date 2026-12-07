@@ -22,7 +22,6 @@ $values = [
     [],
     [1, 2, 3],
     ['nested' => [1, true, false, null, 'x' => "z\0y"]],
-    $obj,
 ];
 
 foreach ($values as $value) {
@@ -35,6 +34,18 @@ foreach ($values as $value) {
     check(fn() => $r->_pack($value));
     check(fn() => $r->_unpack($r->_pack($value)));
 }
+
+$summarize = static fn($v) => $v instanceof stdClass
+    ? [get_class($v), get_object_vars($v), $v == $obj, $v !== $obj]
+    : $v;
+check(fn() => $r->set('k', $obj));
+check(fn() => $summarize($r->get('k')));
+check(fn() => $r->hSet('h', 'f', $obj));
+check(fn() => $summarize($r->hGet('h', 'f')));
+check(fn() => $r->_serialize($obj));
+check(fn() => $summarize($r->_unserialize($r->_serialize($obj))));
+check(fn() => $r->_pack($obj));
+check(fn() => $summarize($r->_unpack($r->_pack($obj))));
 
 check(fn() => $r->mSet(['m1' => ['a' => 1], 'm2' => false, 'm3' => null]));
 check(fn() => $r->mGet(['m1', 'm2', 'm3', 'missing']));

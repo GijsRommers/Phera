@@ -97,6 +97,13 @@ pub struct LoweredFunction {
     pub ordinal: u32,
     pub rust_name: String,
     pub php_name: String,
+    /// The restart tally of the function's direct form (a static of its
+    /// unit's module), when it has one: its unguarded body is then compact
+    /// and registers with `CompiledBodyPair::compact`.
+    pub restarts: Option<String>,
+    /// Whether the direct form is a leaf (no PHP call, no loop): its body
+    /// registers with `.leaf()`, and the interpreter runs the function.
+    pub leaf: bool,
 }
 
 /// Complete lowered Rust module source for one PHP [`CompiledUnit`].
@@ -155,16 +162,18 @@ pub fn lower_unit(
             (ordinal, &rust_name),
             func,
         );
-        if direct
-            .get(BodyRef {
-                unit: unit_index,
-                ordinal,
-            })
-            .is_some()
-        {
+        let own = BodyRef {
+            unit: unit_index,
+            ordinal,
+        };
+        let leaf = direct
+            .get(own)
+            .is_some_and(direct_lower::DirectShape::is_leaf);
+        let restarts = direct.get(own).map(|_| {
             direct_lower::lower_direct(&mut bodies, (unit_index, unit), (ordinal, func), direct);
             stats.direct_functions += 1;
-        }
+            direct_lower::restarts_path(own, unit_index)
+        });
         stats.lowered_instructions += fn_stats.lowered_instructions;
         stats.fallback_instructions += fn_stats.fallback_instructions;
         stats.known_calls += fn_stats.known_calls;
@@ -174,6 +183,8 @@ pub fn lower_unit(
             ordinal,
             rust_name,
             php_name: func.name.clone(),
+            restarts,
+            leaf,
         });
     }
 
@@ -328,23 +339,34 @@ fn lower_function(
         );
         let _ = writeln!(out, "        let depth = ctx.direct_depth();");
         let _ = writeln!(out, "        let f = ctx.direct_here();");
-        let _ = writeln!(out, "        let this = ctx.direct_this();");
         let _ = writeln!(out, "        let called = ctx.direct_called();");
-        let args: Vec<String> = (0..shape.params)
-            .map(|index| format!("ctx.direct_copy(Reg({index}))"))
+        // `$this` and the parameters the form only reads are lent out of
+        // the frame's registers for the call (two moves, no copy), and put
+        // back before the frame goes on.
+        let _ = writeln!(out, "        let this = ctx.direct_lend_this();");
+        for index in (0..shape.params).filter(|&index| shape.borrows(index)) {
+            let _ = writeln!(out, "        let l{index} = ctx.direct_lend(Reg({index}));");
+        }
+        let args: Vec<(String, String)> = (0..shape.params)
+            .map(|index| {
+                (
+                    format!("ctx.direct_copy(Reg({index}))"),
+                    format!("l{index}.get()"),
+                )
+            })
             .collect();
         let call = direct_lower::call_expr(
             own,
             shape,
             context.unit_index,
-            ("f", "this.as_ref()", "called"),
+            ("f", "this.get()", "called"),
             &args,
         );
         let _ = writeln!(out, "        let value = {call};");
-        let _ = writeln!(
-            out,
-            "        if let Some(this) = this {{ direct::discard(this); }}"
-        );
+        for index in (0..shape.params).filter(|&index| shape.borrows(index)) {
+            let _ = writeln!(out, "        ctx.direct_unlend(Reg({index}), l{index});");
+        }
+        let _ = writeln!(out, "        ctx.direct_unlend_this(this);");
         let _ = writeln!(
             out,
             "        if let Some(value) = value {{ return ctx.direct_entered({}, value); }}",
@@ -623,8 +645,8 @@ impl<'a> Emitter<'a> {
         (setup, (this, called), argc): (&[String], (&str, &str), usize),
         (finish, dst, then): (&[String], Reg, &str),
     ) {
-        let args: Vec<String> = (0..argc.min(shape.params))
-            .map(|index| format!("Some(a{index})"))
+        let args: Vec<(String, String)> = (0..argc.min(shape.params))
+            .map(|index| (format!("Some(a{index})"), format!("Some(&a{index})")))
             .collect();
         let call = direct_lower::call_expr(
             callee,
@@ -712,8 +734,8 @@ impl<'a> Emitter<'a> {
         tail: &str,
     ) {
         let (callee, shape) = target;
-        let args: Vec<String> = (0..argc.min(shape.params))
-            .map(|index| format!("Some(a{index})"))
+        let args: Vec<(String, String)> = (0..argc.min(shape.params))
+            .map(|index| (format!("Some(a{index})"), format!("Some(&a{index})")))
             .collect();
         let call = direct_lower::call_expr(
             callee,

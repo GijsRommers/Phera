@@ -10,18 +10,20 @@ mod strings;
 use crate::connection::{exception, string};
 use crate::options::{Options, Serializer};
 use crate::reply::Shape;
+use crate::resp::{
+    WireArg, WireCmd, write_array_header, write_bulk, write_bulk_pair, write_cmd_incr,
+    write_cmd_key, write_cmd_set,
+};
 use phera_extension_api::{Context, NativeError, Value};
-use redis::RedisWrite;
-use std::io::Write;
 
 pub struct Plan {
-    pub command: redis::Cmd,
+    pub command: WireCmd,
     pub shape: Shape,
     pub fields: Vec<Vec<u8>>,
 }
 
 pub struct Builder<'a> {
-    pub command: redis::Cmd,
+    pub command: WireCmd,
     pub shape: Shape,
     pub fields: Vec<Vec<u8>>,
     pub options: &'a Options,
@@ -34,8 +36,7 @@ impl<'a> Builder<'a> {
             .filter_map(Value::as_str_bytes)
             .map(<[u8]>::len)
             .sum::<usize>();
-        let mut command = redis::Cmd::with_capacity(args.len() + 1, verb.len() + payload);
-        command.arg(verb);
+        let command = WireCmd::with_capacity(payload + args.len() * 8, verb);
         Self {
             command,
             shape: Shape::Raw,
@@ -63,24 +64,22 @@ impl<'a> Builder<'a> {
     fn key_bytes(&mut self, bytes: &[u8]) {
         let prefix = &self.options.prefix;
         if prefix.is_empty() {
-            self.command.write_arg(bytes);
+            self.command.arg_bytes(bytes);
         } else {
-            self.command
-                .reserve_space_for_args([prefix.len() + bytes.len()]);
-            let mut arg = self.command.writer_for_next_arg();
-            arg.write_all(prefix)
-                .expect("writing to a Redis command is infallible");
-            arg.write_all(bytes)
-                .expect("writing to a Redis command is infallible");
+            self.command.arg_pair(prefix, bytes);
         }
     }
+
     pub fn arg(&mut self, value: &Value) {
         match value {
             Value::InternedStr(s) => {
-                self.command.arg(s.as_bytes());
+                self.command.arg_bytes(s.as_bytes());
             }
             Value::String(s) => {
-                self.command.arg(s.as_bytes());
+                self.command.arg_bytes(s.as_bytes());
+            }
+            Value::Int(i) => {
+                self.command.arg(*i);
             }
             Value::Bool(v) => {
                 self.command.arg(i32::from(*v));
@@ -90,9 +89,11 @@ impl<'a> Builder<'a> {
             }
         }
     }
-    pub fn token(&mut self, value: impl redis::ToRedisArgs) {
+
+    pub fn token(&mut self, value: impl WireArg) {
         self.command.arg(value);
     }
+
     pub async fn value(
         &mut self,
         context: &mut dyn Context,
@@ -100,13 +101,14 @@ impl<'a> Builder<'a> {
     ) -> Result<(), NativeError> {
         let serializer = self.options.reply.serializer;
         if let (Serializer::None, Some(bytes)) = (serializer, value.as_str_bytes()) {
-            self.command.write_arg(bytes);
+            self.command.arg_bytes(bytes);
         } else {
             self.command
                 .arg(crate::options::serialize(context, serializer, value).await?);
         }
         Ok(())
     }
+
     pub fn keys(&mut self, args: &[Value]) {
         for value in args {
             if let Value::Array(values) = value {
@@ -118,6 +120,7 @@ impl<'a> Builder<'a> {
             }
         }
     }
+
     pub fn args(&mut self, args: &[Value]) {
         for value in args {
             if let Value::Array(values) = value {
@@ -155,13 +158,87 @@ pub struct Command {
 }
 
 impl Command {
+    /// Returns the reply `Shape` if this command can be encoded directly into a
+    /// target wire buffer (socket `write_buf` or pipeline `wire`) without
+    /// allocating an intermediate `WireCmd` or `Plan`.
+    #[inline]
+    pub fn can_encode_direct(self, args: &[Value], options: &Options) -> Option<Shape> {
+        match self.family {
+            Family::Get => args.first()?.as_str_bytes().map(|_| Shape::Value),
+            Family::Hgetall => args.first()?.as_str_bytes().map(|_| Shape::Pairs),
+            Family::Set
+                if args.len() == 2 && matches!(options.reply.serializer, Serializer::None) =>
+            {
+                let _ = args[0].as_str_bytes()?;
+                let _ = args[1].as_str_bytes()?;
+                Some(Shape::Raw)
+            }
+            Family::Increment => args.first()?.as_str_bytes().map(|_| Shape::Raw),
+            Family::Mget => match args {
+                [Value::Array(_)] => Some(Shape::Values),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Encodes a command previously validated by `can_encode_direct` directly
+    /// into `out` in RESP2 wire format.
+    #[inline]
+    pub fn encode_direct_into(self, args: &[Value], prefix: &[u8], out: &mut Vec<u8>) {
+        match self.family {
+            Family::Get => {
+                let key = args[0].as_str_bytes().unwrap_or_default();
+                write_cmd_key(out, b"GET", prefix, key);
+            }
+            Family::Hgetall => {
+                let key = args[0].as_str_bytes().unwrap_or_default();
+                write_cmd_key(out, b"HGETALL", prefix, key);
+            }
+            Family::Set => {
+                let key = args[0].as_str_bytes().unwrap_or_default();
+                let val = args[1].as_str_bytes().unwrap_or_default();
+                write_cmd_set(out, prefix, key, val);
+            }
+            Family::Increment => {
+                let key = args[0].as_str_bytes().unwrap_or_default();
+                let by = crate::connection::number(args.get(1), 1.0) as i64;
+                write_cmd_incr(out, self.verb.as_bytes(), prefix, key, by);
+            }
+            Family::Mget => {
+                let Value::Array(keys) = &args[0] else {
+                    unreachable!("validated by can_encode_direct")
+                };
+                write_array_header(out, (keys.len() + 1) as u32);
+                write_bulk(out, b"MGET");
+                for (_, value) in keys.iter() {
+                    if let Some(bytes) = value.as_str_bytes() {
+                        if prefix.is_empty() {
+                            write_bulk(out, bytes);
+                        } else {
+                            write_bulk_pair(out, prefix, bytes);
+                        }
+                    } else {
+                        let owned = string(value);
+                        if prefix.is_empty() {
+                            write_bulk(out, owned.as_bytes());
+                        } else {
+                            write_bulk_pair(out, prefix, owned.as_bytes());
+                        }
+                    }
+                }
+            }
+            _ => unreachable!("only direct families reach encode_direct_into"),
+        }
+    }
+
     pub fn build_ready(self, args: &[Value], options: &Options) -> Option<Plan> {
         let mut builder = match self.family {
             Family::Set if matches!(options.reply.serializer, Serializer::None) => {
                 let bytes = args[1].as_str_bytes()?;
                 let mut builder = Builder::new(self.verb, args, options);
                 builder.key(&args[0]);
-                builder.command.write_arg(bytes);
+                builder.command.arg_bytes(bytes);
                 strings::set_options(&mut builder, args.get(2));
                 return Some(builder.finish());
             }

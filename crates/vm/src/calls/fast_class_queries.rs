@@ -57,7 +57,33 @@ impl Machine<'_> {
         if window.len() != count {
             return None;
         }
-        let answer = match (function, window) {
+        let answer = self.object_class_answer(function, window)?;
+        if self
+            .registers
+            .window(position.frame.base() + destination.index(), 1)
+            .is_empty()
+        {
+            return None;
+        }
+        self.stack.pop_plain();
+        self.registers.truncate(call.start());
+        let slots = self.registers.tail_mut(position.frame.base());
+        let _ = store::<true, _>(slots, destination, answer);
+        if self.spend_work() {
+            self.publish(position.ip);
+            return Some(Step::Yield);
+        }
+        Some(Step::Done(position.ip))
+    }
+
+    /// The answer of class query `function` to `args` whose first argument
+    /// is an object: it needs nothing but the class table.
+    pub(crate) fn object_class_answer(
+        &self,
+        function: ClassFunction,
+        args: &[Option<Value>],
+    ) -> Option<Value> {
+        Some(match (function, args) {
             (ClassFunction::GetClass, [Some(Value::Object(object))]) => {
                 self.classes.for_object(object)?.name_value.clone()
             }
@@ -109,22 +135,47 @@ impl Machine<'_> {
                 Value::Bool(relation_holds(self.classes, query, class, target))
             }
             _ => return None,
-        };
-        if self
-            .registers
-            .window(position.frame.base() + destination.index(), 1)
-            .is_empty()
-        {
-            return None;
+        })
+    }
+
+    /// [`Self::object_class_answer`], `spl_object_id($object)`, and
+    /// `class_uses` / `method_exists` of the name of a class the request
+    /// has already loaded: answers that no autoloader, conversion or
+    /// diagnostic can change. `None` for anything else.
+    pub(crate) fn plain_class_answer(
+        &self,
+        function: ClassFunction,
+        args: &[Option<Value>],
+    ) -> Option<Value> {
+        match (function, args) {
+            (ClassFunction::ObjectId, [Some(Value::Object(object))]) => {
+                Some(Value::Int(object.id.into()))
+            }
+            (_, [Some(Value::Object(_)), ..]) => self.object_class_answer(function, args),
+            (
+                ClassFunction::ClassUses,
+                [Some(name @ (Value::String(_) | Value::InternedStr(_)))]
+                | [
+                    Some(name @ (Value::String(_) | Value::InternedStr(_))),
+                    Some(Value::Bool(_)),
+                ],
+            ) => Some(crate::class_listings::class_uses(self.loaded_class(name)?)),
+            (
+                ClassFunction::MethodExists,
+                [
+                    Some(class @ (Value::String(_) | Value::InternedStr(_))),
+                    Some(name),
+                ],
+            ) => {
+                let class = self.loaded_class(class)?;
+                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+                let mut buffer = [0; 64];
+                let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
+                Some(Value::Bool(crate::class_member_queries::method_exists(
+                    class, false, lower,
+                )))
+            }
+            _ => None,
         }
-        self.stack.pop_plain();
-        self.registers.truncate(call.start());
-        let slots = self.registers.tail_mut(position.frame.base());
-        let _ = store::<true, _>(slots, destination, answer);
-        if self.spend_work() {
-            self.publish(position.ip);
-            return Some(Step::Yield);
-        }
-        Some(Step::Done(position.ip))
     }
 }

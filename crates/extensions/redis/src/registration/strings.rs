@@ -75,7 +75,8 @@ pub const DECR: MethodEntry = MethodEntry::public_async(
         Param::new("by", ParamType::Int).optional(),
     ],
     command!(Increment, "decr", "DECRBY"),
-);
+)
+.with_ready(ready_command!(Increment, "decr", "DECRBY"));
 
 /// `$redis->decrBy(string $key, int $value)`
 pub const DECR_BY: MethodEntry = MethodEntry::public_async(
@@ -202,7 +203,8 @@ pub const GET: MethodEntry = MethodEntry::public_async(
     "get",
     &[Param::new("key", ParamType::String)],
     command!(Get, "get", "GET"),
-);
+)
+.with_ready(ready_command!(Get, "get", "GET"));
 
 /// `$redis->getWithMeta(string $key)`
 pub const GET_WITH_META: MethodEntry = MethodEntry::public_async(
@@ -280,7 +282,8 @@ pub const INCR: MethodEntry = MethodEntry::public_async(
         Param::new("by", ParamType::Int).optional(),
     ],
     command!(Increment, "incr", "INCRBY"),
-);
+)
+.with_ready(ready_command!(Increment, "incr", "INCRBY"));
 
 /// `$redis->incrBy(string $key, int $value)`
 pub const INCR_BY: MethodEntry = MethodEntry::public_async(
@@ -314,7 +317,8 @@ pub const MGET: MethodEntry = MethodEntry::public_async(
     "mget",
     &[Param::new("keys", ParamType::Array)],
     command!(Mget, "mget", "MGET"),
-);
+)
+.with_ready(ready_command!(Mget, "mget", "MGET"));
 
 /// `$redis->mset(array $key_values)`
 pub const MSET: MethodEntry = MethodEntry::public_async(
@@ -427,7 +431,8 @@ pub const SET: MethodEntry = MethodEntry::public_async(
         Param::new("options", ParamType::Mixed).optional(),
     ],
     command!(Set, "set", "SET"),
-);
+)
+.with_ready(ready_command!(Set, "set", "SET"));
 
 /// `$redis->setBit(string $key, int $idx, bool $value)`
 pub const SET_BIT: MethodEntry = MethodEntry::public_async(

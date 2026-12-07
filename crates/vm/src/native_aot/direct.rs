@@ -57,6 +57,13 @@ use crate::unit_caches::{
 /// canonical way runs it without Rust recursion.
 pub const MAX_DIRECT_DEPTH: u32 = 64;
 
+/// How many rounds the loops of one direct form call may run, together,
+/// besides `foreach` loops (which run once per element): a loop still
+/// running then restarts, and the canonical code runs it. That bounds the
+/// work a restart throws away and keeps a loop that would run for ever
+/// (or past `max_execution_time`) in the interpreter, which checks for it.
+pub const LOOP_BUDGET: u32 = 1 << 14;
+
 /// Whether a direct form's `CallNativeDirect` of the built-in `name` can
 /// finish there: only the pure built-ins (`str_contains`, `substr`,
 /// `in_array`...) answer in a direct form, any other restarts on every
@@ -69,6 +76,61 @@ pub fn is_pure_native(name: &str) -> bool {
     [name, last].iter().any(|candidate| {
         crate::calls::sync_native::PureNative::for_name(&candidate.to_ascii_lowercase()).is_some()
     })
+}
+
+/// Whether a direct form may call the built-in `name` by name (an
+/// `InitCall` that no PHP function of the build is expected to answer):
+/// a pure built-in, or a class query that reads the class table
+/// (`class_uses`, `method_exists`, `get_class`, `spl_object_id`...). The
+/// call restarts at run time unless the name is linked to that built-in
+/// and it answers its arguments without autoloading, converting or
+/// raising anything ([`NativeAotCtx::direct_named_native`]).
+pub fn is_read_only_native(name: &str) -> bool {
+    use crate::class_function::ClassFunction;
+    let name = name.trim_start_matches('\\');
+    let last = name
+        .rsplit('\\')
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    is_pure_native(name)
+        || matches!(
+            ClassFunction::resolve(&last),
+            Some(
+                ClassFunction::GetClass
+                    | ClassFunction::GetParentClass
+                    | ClassFunction::MethodExists
+                    | ClassFunction::IsA
+                    | ClassFunction::IsSubclassOf
+                    | ClassFunction::ObjectId
+                    | ClassFunction::ClassParents
+                    | ClassFunction::ClassImplements
+                    | ClassFunction::ClassUses
+            )
+        )
+}
+
+/// The native methods whose direct handler only reads
+/// (`MethodEntry::direct_reads_only`), by lowercase name: a direct form
+/// calls such a method on an object whose class has the native method
+/// itself (not a PHP override) through
+/// [`NativeAotCtx::direct_native_method`], and treats any other method
+/// call without a PHP target as a restart.
+pub const READING_NATIVE_METHODS: &[&str] = &[
+    "format",
+    "getmicrosecond",
+    "getoffset",
+    "gettimestamp",
+    "offsetexists",
+    "offsetget",
+];
+
+/// Whether a method call named `name` without a PHP target may be a
+/// native method that only reads (see [`READING_NATIVE_METHODS`]).
+pub fn is_reading_native_method(name: &str) -> bool {
+    READING_NATIVE_METHODS
+        .iter()
+        .any(|method| method.eq_ignore_ascii_case(name))
 }
 
 /// The restart tally of one direct form. A restart costs the work the form
@@ -146,6 +208,51 @@ impl DirectClass {
     }
 }
 
+/// A value lent out of a frame register to a direct form that borrows it
+/// ([`NativeAotCtx::direct_lend`]): the value, and whether it was moved out
+/// of the register (and goes back there) or is a copy (of a reference's
+/// value, dropped when it comes back).
+pub struct Lent(Option<Value>, bool);
+
+impl Lent {
+    const NONE: Self = Self(None, false);
+
+    /// The lent value, as the borrowed argument of a direct form.
+    #[inline(always)]
+    pub fn get(&self) -> Option<&Value> {
+        self.0.as_ref()
+    }
+}
+
+#[inline(always)]
+fn lend_slot(slot: Option<&mut Option<Value>>) -> Lent {
+    match slot {
+        Some(Some(Value::Reference(cell))) => match cell.try_borrow() {
+            Ok(inner) => Lent(Some(crate::fast::duplicate(&inner)), false),
+            Err(_) => Lent::NONE,
+        },
+        Some(slot) => Lent(slot.take(), true),
+        None => Lent::NONE,
+    }
+}
+
+#[inline(always)]
+fn unlend_slot(slot: Option<&mut Option<Value>>, lent: Lent) {
+    match (slot, lent) {
+        (Some(slot), Lent(value, true)) => *slot = value,
+        (_, Lent(value, _)) => discard_option(value),
+    }
+}
+
+#[inline(always)]
+fn discard_option(value: Option<Value>) {
+    if crate::fast::holds_plain(&value) {
+        std::mem::forget(value);
+    } else {
+        super::values::release(value);
+    }
+}
+
 /// How a static call (`self::f()`, `parent::f()`, `Foo::f()`) passes
 /// `$this` to the method it calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +308,55 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             }
             Some(value) => Some(crate::fast::duplicate(value)),
             None => None,
+        }
+    }
+
+    /// Lends the value of register `reg` to a direct form that only reads
+    /// that parameter (it never writes, takes or returns the local by move):
+    /// the value moves out of the frame's register into a [`Lent`] the
+    /// caller borrows from, and [`Self::direct_unlend`] puts it back. That
+    /// costs two moves where a copy costs a reference count up and down.
+    /// Nothing reads the frame's registers while its direct form runs (the
+    /// form has no frame of its own and restarts before anything that
+    /// could look). A PHP reference is lent as a copy of its value, as a
+    /// by-value send passes it.
+    #[inline(always)]
+    pub fn direct_lend(&mut self, reg: Reg) -> Lent {
+        let index = self.base + reg.index();
+        lend_slot(self.machine.registers.slot_mut_at(index))
+    }
+
+    /// Puts back what [`Self::direct_lend`] lent from register `reg`.
+    #[inline(always)]
+    pub fn direct_unlend(&mut self, reg: Reg, lent: Lent) {
+        let index = self.base + reg.index();
+        unlend_slot(self.machine.registers.slot_mut_at(index), lent);
+    }
+
+    /// [`Self::direct_lend`] of `$this` of the running canonical method
+    /// (nothing outside a method, or when the slot holds no object).
+    #[inline(always)]
+    pub fn direct_lend_this(&mut self) -> Lent {
+        if self.frame.kind() == CallKind::Function {
+            return Lent::NONE;
+        }
+        let Some(index) = self.base.checked_sub(1) else {
+            return Lent::NONE;
+        };
+        match self.machine.registers.slot_mut_at(index) {
+            Some(slot @ Some(Value::Object(_))) => Lent(slot.take(), true),
+            _ => Lent::NONE,
+        }
+    }
+
+    /// Puts back what [`Self::direct_lend_this`] lent.
+    #[inline(always)]
+    pub fn direct_unlend_this(&mut self, lent: Lent) {
+        if !lent.1 {
+            return;
+        }
+        if let Some(index) = self.base.checked_sub(1) {
+            unlend_slot(self.machine.registers.slot_mut_at(index), lent);
         }
     }
 
@@ -466,6 +622,133 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(DirectFn(function))
     }
 
+    /// A call by name of a built-in that only reads (`class_uses($class)`,
+    /// `method_exists($object, 'name')`, `spl_object_id($this)`, or a pure
+    /// one such as `is_null($value)` reached through a namespace's
+    /// fallback): its value, when the file's record of the name (and, for
+    /// an unqualified name in a namespace, of the site of the `InitCall` at
+    /// `ip`) links that built-in and it answers `args` from the class
+    /// table or the values alone. A name not linked yet, a PHP function, a
+    /// class to autoload, a conversion or a diagnostic: `None`.
+    #[inline(never)]
+    pub fn direct_named_native(
+        &self,
+        caller: DirectFn,
+        (symbol, ip): (SymbolId, u32),
+        args: &[Option<Value>],
+    ) -> Option<Value> {
+        use crate::calls::call_state::CallTarget;
+        use crate::calls::callback_binding::ArgumentBinding;
+        use crate::calls::pending::LinkedFunction;
+        use crate::intrinsics::Intrinsic;
+
+        if args.iter().any(Option::is_none) {
+            return None;
+        }
+        let (_, cache, facts) = self.machine.code.function_parts(caller.0);
+        let calls = cache.named_calls()?;
+        let link = calls.links.get(symbol.index())?.get();
+        let after = ip as usize + 1;
+        if link.per_site
+            && !cache
+                .site_position(facts, after)
+                .is_some_and(|at| calls.is_bound(at))
+        {
+            return None;
+        }
+        match link.target {
+            NamedTarget::Native(id, _) => {
+                let entry = self.machine.registry.function_at(id)?;
+                let pure = crate::calls::sync_native::PureNative::for_name(entry.name)?;
+                // Only by-value parameters, as the pure built-ins have.
+                if args.len() > entry.params.len()
+                    || entry.params[..args.len()]
+                        .iter()
+                        .any(|param| param.by_ref || param.variadic)
+                {
+                    return None;
+                }
+                crate::calls::fast_natives::eval_pure_native(pure, args)
+            }
+            NamedTarget::Other | NamedTarget::Diverged => {
+                let function = self
+                    .machine
+                    .linked_at((caller.0, after), symbol, |linked| match linked {
+                        LinkedFunction::Other(callee)
+                            if matches!(
+                                callee.argument_binding,
+                                ArgumentBinding::Caller | ArgumentBinding::Frameless
+                            ) =>
+                        {
+                            match callee.target {
+                                CallTarget::Intrinsic(Intrinsic::Class(function)) => Some(function),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    })
+                    .flatten()?;
+                self.machine.plain_class_answer(function, args)
+            }
+            NamedTarget::Unknown | NamedTarget::Php(_) => None,
+        }
+    }
+
+    /// `$receiver->name(...)` at method site `site` of `function`, when
+    /// the receiver's class has the public native instance method `name`
+    /// itself and its direct handler only reads and takes `args` as they
+    /// are (`$cache->offsetExists($model)` on a `WeakMap`,
+    /// `$date->format('Y')` on a `DateTime`): the handler's value. A PHP
+    /// method, `__call`, a lazy object, a conversion or a handler that
+    /// declines restarts.
+    #[inline(never)]
+    pub fn direct_native_method(
+        &self,
+        function: DirectFn,
+        site: MethodSiteId,
+        receiver: &Value,
+        args: &[Option<Value>],
+    ) -> Option<Value> {
+        let Value::Object(object) = receiver else {
+            return None;
+        };
+        if self.machine.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        let (body, _, _) = self.machine.code.function_parts(function.0);
+        let method = body.method_sites.get(site.index())?.method;
+        let name = self
+            .machine
+            .code
+            .unit(function.0)
+            .names
+            .get(method.index())?
+            .as_str();
+        let class = self.machine.classes.for_object(object)?;
+        let found = if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            class.methods.get(&name.to_ascii_lowercase())
+        } else {
+            class.methods.get(name)
+        }?;
+        let crate::classes::MethodBody::Native(entry) = &found.body else {
+            return None;
+        };
+        let direct = entry.direct?;
+        let required = entry.params.iter().filter(|param| !param.optional).count();
+        if !entry.direct_reads_only
+            || found.is_static
+            || found.is_abstract
+            || found.visibility != phera_bytecode::Visibility::Public
+            || args.len() < required
+            || args.len() > entry.params.len()
+            || args.iter().any(Option::is_none)
+            || !crate::calls::native_signature::accepts_direct(entry.params, args)
+        {
+            return None;
+        }
+        direct(object, args)
+    }
+
     /// `parent::format($f)` or `self::name()` of a native method on `$this`
     /// (`class` and `method` are symbols of `function`'s file): the value
     /// of the method's direct handler, when the method is a public instance
@@ -555,6 +838,18 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             || self
                 .machine
                 .accepts_on_second_look(function.0, index, value)
+    }
+
+    /// [`Self::direct_param`] of a borrowed parameter, which cannot change:
+    /// the value passes as it is, or the form restarts (`phera-native-gen`
+    /// borrows no parameter whose type an integer would widen to `float`).
+    #[inline(always)]
+    pub fn direct_param_ref(&self, function: DirectFn, index: usize, value: &Value) -> bool {
+        self.machine.accepts_argument(function.0, index, value)
+            || (matches!(value, Value::Object(_))
+                && self
+                    .machine
+                    .accepts_object_argument(function.0, index, value))
     }
 
     /// Whether `value` passes the declared type `ty` of `function` as it is
@@ -893,6 +1188,183 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         }
         Some((site.slot as usize, site.scope_flags))
     }
+
+    // -------------------------------------------------------------------------
+    // Property writes (committed effects)
+    // -------------------------------------------------------------------------
+
+    /// The write of `value` into the single property that `path` of
+    /// `function` names on `object`, checked and not yet made: a declared
+    /// property this scope may write plainly (no hook, not readonly, no
+    /// asymmetric visibility), through the path's property site, whose
+    /// type takes `value` as it is (an `int` for a `float` property becomes
+    /// that float), in a slot that holds no PHP reference and is filled or
+    /// may be. That is exactly what the interpreter's `AssignProp` writes
+    /// in place; anything else is `None` and the form restarts with
+    /// nothing written. [`commit_prop`] then makes the write, which cannot
+    /// fail: so a form can check several writes before it makes any.
+    #[inline(never)]
+    pub fn direct_prop_write(
+        &self,
+        function: DirectFn,
+        path: PathId,
+        object: &Value,
+        value: &Value,
+    ) -> Option<PropWrite> {
+        let Value::Object(object) = object else {
+            return None;
+        };
+        let (body, cache, facts) = self.machine.code.function_parts(function.0);
+        let mut site = cache
+            .prop_sites_slice(facts, body.paths.len())
+            .get(path.index())?
+            .get();
+        let expected = PropSite::scope_bits(facts.class()) | PropSite::PROP_WRITABLE;
+        if self.machine.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        if site.class != SiteRecord::address(&object.class)
+            || (site.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE)) != expected
+        {
+            site = self.direct_prop_write_resolve(function, path, object)?;
+        }
+        let untyped = site.scope_flags & PropSite::PROP_UNTYPED != 0;
+        let stored = match value {
+            Value::Reference(_) => return None,
+            Value::Int(integer) => {
+                if untyped || site.scope_flags & PropSite::PROP_ALLOWS_INT != 0 {
+                    Value::Int(*integer)
+                } else if site.type_mask.intersects(phera_bytecode::TypeMask::FLOAT) {
+                    Value::Float(*integer as f64)
+                } else {
+                    return None;
+                }
+            }
+            Value::Float(float) => {
+                if untyped || site.type_mask.intersects(phera_bytecode::TypeMask::FLOAT) {
+                    Value::Float(*float)
+                } else {
+                    return None;
+                }
+            }
+            other => {
+                if !untyped
+                    && !site.type_mask.intersects(crate::types::own_type(other))
+                    && !self.class_typed_accepts(site, object, other)
+                {
+                    return None;
+                }
+                crate::fast::duplicate(other)
+            }
+        };
+        let slot = site.slot as usize;
+        let fill = site.scope_flags & PropSite::PROP_FILLS_MISSING != 0;
+        let writable = object
+            .with_properties(|properties| match properties.slot_entry_fast(slot) {
+                Some(Some(Value::Reference(_))) | None => false,
+                Some(Some(_)) => true,
+                Some(None) => fill,
+            })
+            .unwrap_or(false);
+        if !writable {
+            discard(stored);
+            return None;
+        }
+        Some(PropWrite {
+            slot,
+            fill,
+            value: stored,
+        })
+    }
+
+    /// Whether the class-typed property of `site` on `object` takes object
+    /// `value` by its class (`private ?WrapperClock $clock`), as the typed
+    /// loop checks it.
+    #[inline(never)]
+    fn class_typed_accepts(
+        &self,
+        site: PropSite,
+        object: &phera_value::Object,
+        value: &Value,
+    ) -> bool {
+        if site.scope_flags & PropSite::PROP_HAS_CLASS_TYPE == 0 {
+            return false;
+        }
+        let Value::Object(value) = value else {
+            return false;
+        };
+        let (Some(value_class), Some(owner)) = (
+            value.class.as_any().downcast_ref::<Class>(),
+            object.class.as_any().downcast_ref::<Class>(),
+        ) else {
+            return false;
+        };
+        owner.property_table().allows_object_class(
+            site.slot as usize,
+            value_class,
+            &*self.machine.classes,
+        )
+    }
+
+    /// [`Self::direct_prop_write`] for an object the site does not describe:
+    /// the site is filled for the object's class, as the canonical code
+    /// fills it, and used when it says the property is plainly writable.
+    #[cold]
+    #[inline(never)]
+    fn direct_prop_write_resolve(
+        &self,
+        function: DirectFn,
+        path: PathId,
+        object: &phera_value::Object,
+    ) -> Option<PropSite> {
+        let scope = self.machine.code.facts(function.0).class();
+        let site = self
+            .machine
+            .fill_prop_site(function.0, path, object, scope)?;
+        (site.scope_flags & PropSite::PROP_WRITABLE != 0).then_some(site)
+    }
+
+    /// `$object->property = $value` in one step: [`Self::direct_prop_write`],
+    /// then [`commit_prop`].
+    #[inline(always)]
+    pub fn direct_assign_prop(
+        &self,
+        function: DirectFn,
+        path: PathId,
+        object: &Value,
+        value: &Value,
+    ) -> Option<()> {
+        let write = self.direct_prop_write(function, path, object, value)?;
+        commit_prop(object, write);
+        Some(())
+    }
+}
+
+/// A checked property write ([`NativeAotCtx::direct_prop_write`]) that
+/// [`commit_prop`] makes.
+pub struct PropWrite {
+    slot: usize,
+    fill: bool,
+    value: Value,
+}
+
+/// Makes a write [`NativeAotCtx::direct_prop_write`] checked, on the same
+/// object. Nothing between the check and this runs PHP code (no destructor
+/// runs outside the guarded loop, the only loop direct forms run in), and a
+/// write changes only its own slot, so the slot still takes the value.
+/// The old value is let go of here.
+#[inline(never)]
+pub fn commit_prop(object: &Value, write: PropWrite) {
+    let Value::Object(object) = object else {
+        return;
+    };
+    match object.write_slot_plain_fast(write.slot, write.value, write.fill) {
+        Ok(old) => discard_option(old),
+        Err(value) => {
+            debug_assert!(false, "a checked property write failed");
+            discard(value);
+        }
+    }
 }
 
 /// `$value[$k1][$k2]...` of an array, for integer and string keys.
@@ -976,6 +1448,99 @@ pub fn take(slot: &mut Option<Value>) -> Option<Value> {
 #[inline(always)]
 pub fn copy(value: &Value) -> Value {
     crate::fast::duplicate(value)
+}
+
+// -----------------------------------------------------------------------------
+// Arrays in locals
+// -----------------------------------------------------------------------------
+//
+// A direct form's locals are Rust locals: writing an array one holds is a
+// copy-on-write change of that local alone (a shared array is separated
+// first), which nobody else sees, so a restart after it is as exact as one
+// before it. The writes below are the interpreter's in-place ones; anything
+// they do not take (a key other than an integer or a string, an element
+// that is a PHP reference, a local that holds no array, the next index
+// already used) restarts.
+
+/// `[]` or the start of an array literal with room for `capacity` elements.
+#[inline(always)]
+pub fn new_array(capacity: u16) -> Value {
+    crate::arrays::new_array(capacity)
+}
+
+/// `ArraySet` of an array literal under construction: `[$key => $value]`.
+#[inline(never)]
+pub fn array_set(array: &mut Option<Value>, key: &Value, value: &Value) -> Option<()> {
+    let key = match key {
+        Value::Int(integer) => phera_value::ArrayKey::Int(*integer),
+        Value::InternedStr(string) => match string.numeric_key() {
+            Some(integer) => phera_value::ArrayKey::Int(integer),
+            None => phera_value::ArrayKey::Interned(string),
+        },
+        Value::String(string) => phera_value::ArrayKey::from_string(string.clone()),
+        _ => return None,
+    };
+    if value.is_reference() {
+        return None;
+    }
+    let Some(Value::Array(target)) = array else {
+        return None;
+    };
+    discard_option(std::rc::Rc::make_mut(target).insert(key, value.clone()));
+    Some(())
+}
+
+/// `ArrayPush` of an array literal under construction: `[$value]`.
+#[inline(never)]
+pub fn array_push(array: &mut Option<Value>, value: &Value) -> Option<()> {
+    if value.is_reference() {
+        return None;
+    }
+    let Some(Value::Array(target)) = array else {
+        return None;
+    };
+    std::rc::Rc::make_mut(target).push(value.clone()).ok()?;
+    Some(())
+}
+
+/// `$local[] = $value` (`AppendLocal`) of an array local.
+#[inline(never)]
+pub fn append(local: &mut Option<Value>, value: &Value) -> Option<()> {
+    if value.is_reference() {
+        return None;
+    }
+    let Some(Value::Array(target)) = local else {
+        return None;
+    };
+    std::rc::Rc::make_mut(target)
+        .push(crate::fast::duplicate(value))
+        .ok()?;
+    Some(())
+}
+
+/// `$local[$key] = $value` (`AssignPath` of one index) of an array local.
+#[inline(never)]
+pub fn assign_index(local: &mut Option<Value>, key: &Value, value: &Value) -> Option<()> {
+    if value.is_reference() {
+        return None;
+    }
+    let Some(Value::Array(target)) = local else {
+        return None;
+    };
+    match crate::calls::fast_element_writes::write_local_index(
+        target,
+        key,
+        crate::fast::duplicate(value),
+    ) {
+        Ok(old) => {
+            discard_option(old);
+            Some(())
+        }
+        Err(value) => {
+            discard(value);
+            None
+        }
+    }
 }
 
 /// `lhs <op> rhs` when it raises nothing: integers and floats inline, any
@@ -1087,7 +1652,7 @@ pub fn is_null(value: &Value) -> bool {
 /// The integer a `switch` subject holds, for a `match` over integer cases;
 /// `None` (unset or anything but an integer) runs the comparisons.
 #[inline(always)]
-pub fn switch_int(slot: &Option<Value>) -> Option<i64> {
+pub fn switch_int(slot: Option<&Value>) -> Option<i64> {
     match slot {
         Some(Value::Int(value)) => Some(*value),
         _ => None,
@@ -1098,7 +1663,7 @@ pub fn switch_int(slot: &Option<Value>) -> Option<i64> {
 /// cases that are not numeric strings (so that `==` is byte equality);
 /// `None` runs the comparisons.
 #[inline(always)]
-pub fn switch_str(slot: &Option<Value>) -> Option<&[u8]> {
+pub fn switch_str(slot: Option<&Value>) -> Option<&[u8]> {
     match slot {
         Some(Value::InternedStr(text)) => Some(text.as_bytes()),
         Some(Value::String(text)) => Some(text.as_bytes()),
@@ -1124,6 +1689,18 @@ pub fn inc_dec(mode: IncDec, slot: &mut Option<Value>) -> Option<Value> {
         IncDec::PostIncrement | IncDec::PostDecrement => old,
         IncDec::PreIncrement | IncDec::PreDecrement => new,
     }))
+}
+
+/// The `$local += delta` of a counting loop's `IncLocalJump` on an
+/// integer local, in place. Overflow (PHP's int-to-float promotion) and
+/// anything but an integer are the canonical path's.
+#[inline(always)]
+pub fn step(slot: &mut Option<Value>, delta: i8) -> Option<()> {
+    let Some(Value::Int(current)) = slot else {
+        return None;
+    };
+    *current = current.checked_add(i64::from(delta))?;
+    Some(())
 }
 
 /// `$base[$key]` of an array (or a string offset) in `mode`: a read gives

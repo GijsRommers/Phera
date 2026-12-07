@@ -1,7 +1,7 @@
 //! Subscription sockets are dedicated and never returned to a pool.
 //! `$r->subscribe(["news"], function ($r, $channel, $message) { $r->unsubscribe(["news"]); });`
 use crate::connection::{Session, exception, string};
-use crate::pool::Socket;
+use crate::pool::PubSubSocket;
 use phera_extension_api::{Context, NativeResult, Object, PhpArray, Value};
 use redis::{PushKind, Value as Reply};
 use std::collections::HashSet;
@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 pub struct Subscription {
-    socket: Socket,
+    socket: PubSubSocket,
     channels: HashSet<Vec<u8>>,
 }
 
@@ -68,7 +68,7 @@ pub async fn subscribe(
     let mut socket = handle
         .spawn(async move {
             endpoint
-                .open(
+                .open_pubsub(
                     settings,
                     redis::AsyncConnectionConfig::new().set_push_sender(sender),
                     Some(Duration::from_secs(1)),
@@ -113,7 +113,7 @@ pub async fn subscribe(
             }
             let mut arguments = vec![Value::Object(object.clone())];
             for item in message.data {
-                arguments.push(Value::from(crate::reply::bytes(item)));
+                arguments.push(Value::from(push_bytes(item)));
             }
             c.call(&a[1], arguments).await?;
         }
@@ -177,4 +177,14 @@ pub async fn unsubscribe(name: &str, s: &Session, a: &[Value]) -> NativeResult {
         );
     }
     Ok(Value::from(result))
+}
+
+fn push_bytes(reply: Reply) -> Vec<u8> {
+    match reply {
+        Reply::BulkString(b) | Reply::BigNumber(b) => b,
+        Reply::SimpleString(s) => s.into_bytes(),
+        Reply::Int(i) => i.to_string().into_bytes(),
+        Reply::Double(f) => f.to_string().into_bytes(),
+        _ => Vec::new(),
+    }
 }

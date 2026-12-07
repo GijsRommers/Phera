@@ -50,6 +50,8 @@ pub struct CrateEmitConfig {
     pub emit_guarded: bool,
     /// Target of the lowered units when the caller provides `src/app.phb`.
     pub embedded_target: Option<ImageTarget>,
+    /// Which functions get a generated body.
+    pub bodies: crate::NativeBodies,
 }
 
 impl CrateEmitConfig {
@@ -60,6 +62,7 @@ impl CrateEmitConfig {
             lto: NativeLto::default(),
             emit_guarded: false,
             embedded_target: None,
+            bodies: crate::NativeBodies::default(),
         }
     }
 }
@@ -109,18 +112,30 @@ pub fn render_generated_mod(abi: NativeAbi, units: &[LoweredUnit], emit_guarded:
     if total_functions > 0 {
         let _ = writeln!(
             out,
-            "const ENTRIES: &[([u8; 16], u32, CompiledBodyPair)] = &["
+            "static ENTRIES: &[([u8; 16], u32, CompiledBodyPair)] = &["
         );
         for unit in units {
             let hash_lit = fmt_byte_array(unit.source_hash);
             for func in &unit.functions {
                 let path = format!("{}::{}", unit.module_name, func.rust_name);
-                let body = if emit_guarded {
-                    format!(
+                let body = match (&func.restarts, emit_guarded) {
+                    (Some(restarts), true) => format!(
+                        "CompiledBodyPair::compact_with_guarded({path}::<false>, {path}::<true>, &{}::{restarts})",
+                        unit.module_name
+                    ),
+                    (Some(restarts), false) => format!(
+                        "CompiledBodyPair::compact({path}::<false>, &{}::{restarts})",
+                        unit.module_name
+                    ),
+                    (None, true) => format!(
                         "CompiledBodyPair::lowered_with_guarded({path}::<false>, {path}::<true>)"
-                    )
+                    ),
+                    (None, false) => format!("CompiledBodyPair::lowered({path}::<false>)"),
+                };
+                let body = if func.leaf {
+                    format!("{body}.leaf()")
                 } else {
-                    format!("CompiledBodyPair::lowered({path}::<false>)")
+                    body
                 };
                 let _ = writeln!(out, "    ({hash_lit}, {}, {body}),", func.ordinal);
             }

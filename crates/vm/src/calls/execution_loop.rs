@@ -134,7 +134,7 @@ pub(crate) struct Machine<'a> {
     /// The request's object ids, which say whether a destructor is due.
     pub(crate) ids: &'a phera_value::ObjectIds,
     /// The native functions, for the parameters of a lean native call.
-    pub(super) registry: &'a phera_extension_api::Registry,
+    pub(crate) registry: &'a phera_extension_api::Registry,
     /// The request's evaluated class constants, read by the loop's
     /// class constant reads.
     pub(super) class_states: &'a crate::classes::class_state::ClassStates,
@@ -827,7 +827,10 @@ impl<'a> Machine<'a> {
                     frame = next.frame;
                     ip = next.ip;
                     if !same_function {
-                        if COMPILED {
+                        // Out of line only when there is a body to run here:
+                        // a compact body (see `CompiledBodyPair::direct`)
+                        // has nothing for a frame a return resumes.
+                        if COMPILED && self.code.runs_compiled::<GUARDED>(frame.function, ip) {
                             self.work = work;
                             match self
                                 .try_run_compiled_chain::<GUARDED>(Position { frame, ip }, false)
@@ -1094,7 +1097,7 @@ impl<'a> Machine<'a> {
             let Some(body) = self.code.compiled_body(position.frame.function) else {
                 return Ok(position);
             };
-            if !body.has_form::<GUARDED>()
+            if !body.runs_at::<GUARDED>(position.ip)
                 || (!GUARDED && body.yields_to_fast_tier(self.code.facts(position.frame.function)))
             {
                 return Ok(position);
@@ -1315,7 +1318,11 @@ impl<'a> Machine<'a> {
         compiled: bool,
         count: bool,
     ) -> Result<Position, LoopExit> {
-        if compiled && self.code.compiled_body(position.frame.function).is_some() {
+        if compiled
+            && self
+                .code
+                .runs_compiled::<false>(position.frame.function, position.ip)
+        {
             return self.try_run_compiled_chain::<false>(position, count);
         }
         Ok(position)

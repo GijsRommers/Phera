@@ -32,6 +32,9 @@ echo $a->total, "\n";
         .args([
             "build",
             "--emit-rust-only",
+            // Neither function has a direct form: keep both bodies.
+            "--native-bodies",
+            "all",
             "--native-out",
             out_dir.to_str().unwrap(),
             script.to_str().unwrap(),

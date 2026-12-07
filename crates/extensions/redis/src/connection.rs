@@ -1,7 +1,9 @@
 //! PHP-visible connection state stays in Object::native on its worker thread.
-use crate::options::Options;
+use crate::options::{Options, ReplyOptions};
 use crate::pool::{Endpoint, Lease};
-use crate::transaction::Batch;
+use crate::reply::Shape;
+use crate::resp::{DirectReply, RespValue, WireCmd};
+use crate::transaction::{Batch, ReplyMeta};
 use phera_extension_api::{NativeError, NativeResult, Object, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -16,6 +18,9 @@ pub struct Session {
     pub error: RefCell<Option<String>>,
     pub batch: RefCell<Option<Batch>>,
     pub subscriptions: RefCell<Option<crate::pubsub::Subscription>>,
+    /// Reusable pipeline wire & reply-metadata buffers recycled across `EXEC`s.
+    pub scratch_wire: RefCell<Vec<u8>>,
+    pub scratch_replies: RefCell<Vec<ReplyMeta>>,
 }
 
 impl Default for Session {
@@ -30,6 +35,8 @@ impl Default for Session {
             error: RefCell::new(None),
             batch: RefCell::new(None),
             subscriptions: RefCell::new(None),
+            scratch_wire: RefCell::new(Vec::new()),
+            scratch_replies: RefCell::new(Vec::new()),
         }
     }
 }
@@ -49,18 +56,21 @@ pub fn session(object: &Rc<Object>) -> Rc<Session> {
     session
 }
 
+/// Fast non-initializing lookup for ready-method pipeline queueing.
+#[inline]
+pub fn existing_session(object: &Rc<Object>) -> Option<Rc<Session>> {
+    object
+        .native
+        .borrow()
+        .as_ref()
+        .and_then(|n| n.downcast_ref::<Rc<Session>>())
+        .cloned()
+}
+
 /// The fork hook of `Redis`: a fork's copy has the boot's endpoint,
 /// credentials, database and options but no socket; its first command
 /// borrows one from the pool and sends `AUTH` and `SELECT` again (see
 /// [`Session::ensure`]). The pool resets a socket before lending it again.
-///
-/// ```php
-/// $redis = new Redis();
-/// $redis->connect('127.0.0.1');
-/// $redis->select(2);
-/// Phera\snapshot();
-/// $redis->get('key');   // each request: its own socket, database 2
-/// ```
 pub fn fork_session(
     _object: &Object,
     state: &dyn std::any::Any,
@@ -86,6 +96,8 @@ pub fn fork_session(
         error: RefCell::new(session.error.borrow().clone()),
         batch: RefCell::new(None),
         subscriptions: RefCell::new(None),
+        scratch_wire: RefCell::new(Vec::new()),
+        scratch_replies: RefCell::new(Vec::new()),
     };
     Ok(Box::new(Rc::new(copy)) as Box<dyn std::any::Any>)
 }
@@ -101,6 +113,7 @@ impl Session {
             .clone()
             .ok_or_else(|| exception("Redis server went away"))
     }
+
     pub async fn ensure(&self) -> Result<Lease, NativeError> {
         if let Some(lease) = self.lease.borrow().as_ref() {
             return Ok(lease.clone());
@@ -124,7 +137,7 @@ impl Session {
         let auth = self.auth.borrow().clone();
         let read_timeout = self.options.borrow().read_timeout;
         if !matches!(auth, Value::Null) {
-            let mut command = redis::cmd("AUTH");
+            let mut command = WireCmd::new("AUTH");
             match auth {
                 Value::Array(values) => {
                     for (_, v) in values.iter() {
@@ -136,55 +149,115 @@ impl Session {
                 }
             }
             let reply = lease
-                .query(command, read_timeout)
+                .query(&command, read_timeout)
                 .await
                 .map_err(|e| exception(system_message(&e)))?;
-            if let redis::Value::ServerError(error) = reply {
-                return Err(exception(format!(
-                    "{} {}",
-                    error.code(),
-                    error.details().unwrap_or_default()
-                )));
+            if let RespValue::ServerError(message) = reply {
+                return Err(exception(message));
             }
         }
         if self.database.get() != 0 {
-            let mut command = redis::cmd("SELECT");
+            let mut command = WireCmd::new("SELECT");
             command.arg(self.database.get());
             let reply = lease
-                .query(command, read_timeout)
+                .query(&command, read_timeout)
                 .await
                 .map_err(|e| exception(system_message(&e)))?;
-            if let redis::Value::ServerError(error) = reply {
-                return Err(exception(format!(
-                    "{} {}",
-                    error.code(),
-                    error.details().unwrap_or_default()
-                )));
+            if let RespValue::ServerError(message) = reply {
+                return Err(exception(message));
             }
         }
         *self.lease.borrow_mut() = Some(lease.clone());
         Ok(lease)
     }
 
-    pub async fn query(&self, command: redis::Cmd) -> Result<redis::Value, NativeError> {
+    pub async fn query(&self, command: &WireCmd) -> Result<RespValue, NativeError> {
         let lease = self.ensure().await?;
         let timeout = self.options.borrow().read_timeout;
         let result = lease.query(command, timeout).await.map_err(|error| {
-            let message = match (error.code(), error.detail()) {
-                (Some(code), Some(detail)) => format!("{code} {detail}"),
-                _ => error.to_string(),
-            };
+            let message = system_message(&error);
             *self.error.borrow_mut() = Some(message.clone());
             exception(message)
         })?;
-        if let redis::Value::ServerError(error) = &result {
-            let message = format!("{} {}", error.code(), error.details().unwrap_or_default());
+        self.check_server_error(result)
+    }
+
+    pub async fn query_raw_wire(&self, wire: &[u8]) -> Result<RespValue, NativeError> {
+        let lease = self.ensure().await?;
+        let timeout = self.options.borrow().read_timeout;
+        let result = lease.query_raw_wire(wire, timeout).await.map_err(|error| {
+            let message = system_message(&error);
             *self.error.borrow_mut() = Some(message.clone());
-            if throws(&message) {
-                return Err(exception(message));
+            exception(message)
+        })?;
+        self.check_server_error(result)
+    }
+
+    /// Direct zero-copy encode into socket `write_buf` and decode straight into
+    /// a PHP `Value` from socket `read_buf`.
+    pub async fn query_direct_encode(
+        &self,
+        encode: impl FnOnce(&mut Vec<u8>),
+        shape: Shape,
+        options: &ReplyOptions,
+    ) -> NativeResult {
+        let lease = self.ensure().await?;
+        let timeout = self.options.borrow().read_timeout;
+        let result = lease
+            .query_direct_encode(encode, shape, options, timeout)
+            .await
+            .map_err(|error| {
+                let message = system_message(&error);
+                *self.error.borrow_mut() = Some(message.clone());
+                exception(message)
+            })?;
+        self.finish_direct(result)
+    }
+
+    /// Direct zero-copy decode of a pre-built `WireCmd` straight into a PHP `Value`.
+    pub async fn query_direct_cmd(
+        &self,
+        command: &WireCmd,
+        shape: Shape,
+        options: &ReplyOptions,
+    ) -> NativeResult {
+        let lease = self.ensure().await?;
+        let timeout = self.options.borrow().read_timeout;
+        let result = lease
+            .query_direct_cmd(command, shape, options, timeout)
+            .await
+            .map_err(|error| {
+                let message = system_message(&error);
+                *self.error.borrow_mut() = Some(message.clone());
+                exception(message)
+            })?;
+        self.finish_direct(result)
+    }
+
+    #[inline]
+    fn check_server_error(&self, result: RespValue) -> Result<RespValue, NativeError> {
+        if let RespValue::ServerError(message) = &result {
+            *self.error.borrow_mut() = Some(message.clone());
+            if throws(message) {
+                return Err(exception(message.clone()));
             }
         }
         Ok(result)
+    }
+
+    #[inline]
+    fn finish_direct(&self, result: DirectReply) -> NativeResult {
+        match result {
+            DirectReply::Value(value) | DirectReply::Okay(value) => Ok(value),
+            DirectReply::ServerError(message) => {
+                *self.error.borrow_mut() = Some(message.clone());
+                if throws(&message) {
+                    Err(exception(message))
+                } else {
+                    Ok(Value::Bool(false))
+                }
+            }
+        }
     }
 }
 
@@ -238,7 +311,7 @@ pub async fn connect(name: &str, session: &Session, arguments: &[Value]) -> Nati
 }
 
 pub async fn auth(session: &Session, value: &Value) -> NativeResult {
-    let mut command = redis::cmd("AUTH");
+    let mut command = WireCmd::new("AUTH");
     match value {
         Value::Array(values) => {
             for (_, value) in values.iter() {
@@ -250,10 +323,10 @@ pub async fn auth(session: &Session, value: &Value) -> NativeResult {
         }
     }
     // phpredis remembers the attempted credentials even when AUTH is rejected.
-    let result = session.query(command).await;
+    let result = session.query(&command).await;
     *session.auth.borrow_mut() = value.clone();
     let reply = result?;
-    if !matches!(reply, redis::Value::Okay) {
+    if !matches!(reply, RespValue::Okay) {
         return Ok(Value::Bool(false));
     }
     Ok(Value::Bool(true))
@@ -261,10 +334,10 @@ pub async fn auth(session: &Session, value: &Value) -> NativeResult {
 
 pub async fn select(session: &Session, value: &Value) -> NativeResult {
     let db = number(Some(value), 0.0) as i64;
-    let mut command = redis::cmd("SELECT");
+    let mut command = WireCmd::new("SELECT");
     command.arg(db);
-    let reply = session.query(command).await?;
-    if !matches!(reply, redis::Value::Okay) {
+    let reply = session.query(&command).await?;
+    if !matches!(reply, RespValue::Okay) {
         return Ok(Value::Bool(false));
     }
     session.database.set(db);
@@ -311,7 +384,7 @@ pub fn throws(message: &str) -> bool {
 
 /// An error's text as PHP shows it: Rust adds " (os error 61)" to a message
 /// from the operating system, phpredis prints "Connection refused" alone.
-fn system_message(error: &impl std::fmt::Display) -> String {
+pub fn system_message(error: &impl std::fmt::Display) -> String {
     let message = error.to_string();
     match message.rfind(" (os error ") {
         Some(start) if message.ends_with(')') => message[..start].to_owned(),
