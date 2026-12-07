@@ -26,6 +26,7 @@ mod mail;
 mod mime;
 mod names;
 mod query;
+mod regex;
 mod search;
 mod settings;
 mod state;
@@ -75,6 +76,7 @@ impl Extension for Mbstring {
         mail::register(registry);
         mime::register(registry);
         query::register(registry);
+        regex::register(registry);
         iconv::register(registry);
         for case in unicode::Case::ALL {
             registry.constant(&format!("MB_CASE_{}", case.constant_name()), case as i64);

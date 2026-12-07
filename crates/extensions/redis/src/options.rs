@@ -7,6 +7,7 @@ use std::rc::Rc;
 pub enum Serializer {
     #[default]
     None,
+    Php,
     Json,
 }
 
@@ -31,6 +32,7 @@ pub fn set(_: &mut dyn Context, session: &Session, option: i64, value: &Value) -
         1 => {
             options.reply.serializer = match number(Some(value), -1.0) as i64 {
                 0 => Serializer::None,
+                1 => Serializer::Php,
                 4 => Serializer::Json,
                 _ => return Err(exception("Invalid serializer")),
             }
@@ -69,6 +71,7 @@ pub fn get(session: &Session, option: i64) -> NativeResult {
     Ok(match option {
         1 => Value::Int(match options.reply.serializer {
             Serializer::None => 0,
+            Serializer::Php => 1,
             Serializer::Json => 4,
         }),
         2 if options.prefix.is_empty() => Value::Null,
@@ -95,6 +98,7 @@ pub async fn serialize(
         )?
         .as_bytes()
         .to_vec()),
+        Serializer::Php => phera_ext_serialize::encode_value(context, value).await,
         Serializer::Json => {
             let value = context
                 .call(&Value::from("json_encode"), vec![value.clone()])
@@ -115,6 +119,10 @@ pub async fn deserialize(
 ) -> NativeResult {
     match serializer {
         Serializer::None => Ok(crate::reply::bulk_string(bytes)),
+        Serializer::Php => match phera_ext_serialize::try_unserialize(context, &bytes).await? {
+            Some(value) => Ok(value),
+            None => Ok(crate::reply::bulk_string(bytes)),
+        },
         Serializer::Json => {
             context
                 .call(
@@ -123,5 +131,22 @@ pub async fn deserialize(
                 )
                 .await
         }
+    }
+}
+
+pub async fn unserialize_strict(
+    context: &mut dyn Context,
+    serializer: Serializer,
+    bytes: Vec<u8>,
+) -> NativeResult {
+    match serializer {
+        Serializer::None => Ok(crate::reply::bulk_string(bytes)),
+        Serializer::Php => match phera_ext_serialize::try_unserialize(context, &bytes).await? {
+            Some(value) => Ok(value),
+            None => Err(exception(
+                "Invalid serialized data, or unserialization error",
+            )),
+        },
+        Serializer::Json => deserialize(context, serializer, bytes).await,
     }
 }
