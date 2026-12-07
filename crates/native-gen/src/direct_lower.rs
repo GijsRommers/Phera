@@ -653,7 +653,7 @@ fn prepared_call(
             I::Return { .. }
             | I::ReturnNull
             | I::ReturnChecked { .. }
-            | I::ReturnMissing { .. }
+            | I::ReturnMissing
             | I::ReturnReference { .. }
             | I::Throw { .. }
             | I::Raise { .. }
