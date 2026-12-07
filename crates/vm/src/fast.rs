@@ -13,8 +13,6 @@
 use phera_bytecode::{BinaryOp, IncDec, Instruction, Reg, RegisterSet, Target};
 use phera_value::{Value, to_bool};
 
-use crate::operators::fast_binary;
-
 /// A fast instruction either completes or delegates PHP coercion to the slow handler.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScalarStep {
@@ -335,36 +333,6 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots
             };
             store_integer::<GUARDED, _>(slots, dst, negative)
         }
-        Instruction::Cast { to, dst, src } => {
-            // Identity casts need no conversion and cannot warn.
-            use phera_bytecode::CastKind;
-            match (to, slots.slot(src)) {
-                (CastKind::Bool, Some(Some(Value::Bool(value)))) => {
-                    let value = *value;
-                    store::<GUARDED, _>(slots, dst, Value::Bool(value))
-                }
-                (CastKind::Int, Some(Some(Value::Int(value)))) => {
-                    let value = *value;
-                    store_integer::<GUARDED, _>(slots, dst, value)
-                }
-                (CastKind::Float, Some(Some(Value::Float(value)))) => {
-                    let value = *value;
-                    store::<GUARDED, _>(slots, dst, Value::Float(value))
-                }
-                (CastKind::String, Some(Some(Value::InternedStr(value)))) => {
-                    store::<GUARDED, _>(slots, dst, Value::InternedStr(value))
-                }
-                (CastKind::String, Some(Some(Value::String(value)))) => {
-                    let value = Value::String(value.clone());
-                    store::<GUARDED, _>(slots, dst, value)
-                }
-                (CastKind::Array, Some(Some(Value::Array(value)))) => {
-                    let value = Value::Array(value.clone());
-                    store::<GUARDED, _>(slots, dst, value)
-                }
-                _ => ScalarStep::Fallback,
-            }
-        }
         Instruction::Move { dst, src } => {
             if let Some(integer) = integer_at(slots, src) {
                 return store_integer::<GUARDED, _>(slots, dst, integer);
@@ -430,17 +398,10 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots
             target,
         } => binary_int_branch_step::<GUARDED, true, _>(slots, op, lhs, rhs, target, ip),
         Instruction::BinaryInt { op, dst, lhs, rhs } => {
-            let right = i64::from(rhs);
-            if let Some(left) = integer_at(slots, lhs) {
-                return integer_binary::<GUARDED, _>(slots, op, dst, left, right);
-            }
-            let Some(Some(left)) = slots.slot(lhs) else {
+            let Some(left) = integer_at(slots, lhs) else {
                 return ScalarStep::Fallback;
             };
-            match fast_binary(op, left, &Value::Int(right)) {
-                Some(value) => store::<GUARDED, _>(slots, dst, value),
-                None => ScalarStep::Fallback,
-            }
+            integer_binary::<GUARDED, _>(slots, op, dst, left, i64::from(rhs))
         }
         Instruction::Binary { op, dst, lhs, rhs } => {
             if let Some(left) = integer_at(slots, lhs)
@@ -448,10 +409,12 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots
             {
                 return integer_binary::<GUARDED, _>(slots, op, dst, left, right);
             }
-            let (Some(Some(left)), Some(Some(right))) = (slots.slot(lhs), slots.slot(rhs)) else {
+            let (Some(Some(Value::Float(left))), Some(Some(Value::Float(right)))) =
+                (slots.slot(lhs), slots.slot(rhs))
+            else {
                 return ScalarStep::Fallback;
             };
-            match fast_binary(op, left, right) {
+            match float_binary(op, *left, *right) {
                 Some(value) => store::<GUARDED, _>(slots, dst, value),
                 None => ScalarStep::Fallback,
             }
@@ -484,26 +447,20 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots
                 // overwrite `Int` in place without drop glue.
                 return ScalarStep::Complete;
             }
-            let is_take = matches!(instruction, Instruction::AssignOpTake { .. });
-            if is_take && GUARDED && slots.slot(src).is_some_and(owns_heap_values) {
-                return ScalarStep::Fallback;
-            }
-            let (Some(Some(left)), Some(Some(right))) = (slots.slot(local), slots.slot(src)) else {
-                return ScalarStep::Fallback;
-            };
-            match fast_binary(op, left, right) {
-                Some(value) => {
-                    let step = store::<GUARDED, _>(slots, local, value);
-                    if is_take
-                        && step != ScalarStep::Fallback
-                        && let Some(slot) = slots.slot_mut(src)
-                    {
-                        *slot = None;
-                    }
-                    step
+            if let Some(Some(Value::Float(right))) = slots.slot(src) {
+                let right = *right;
+                if let Some(Some(Value::Float(left))) = slots.slot_mut(local) {
+                    let result = match op {
+                        BinaryOp::Add => *left + right,
+                        BinaryOp::Subtract => *left - right,
+                        BinaryOp::Multiply => *left * right,
+                        _ => return ScalarStep::Fallback,
+                    };
+                    *left = result;
+                    return ScalarStep::Complete;
                 }
-                None => ScalarStep::Fallback,
             }
+            ScalarStep::Fallback
         }
         Instruction::IncLocalJump {
             local,
@@ -666,6 +623,33 @@ pub(crate) fn integer_condition(operator: BinaryOp, left: i64, right: i64) -> Op
     })
 }
 
+/// Float arithmetic and ordered comparisons without the duplicated integer
+/// overflow/modulo machinery in `fast_binary`.
+#[inline(always)]
+fn float_binary(operator: BinaryOp, left: f64, right: f64) -> Option<Value> {
+    Some(match operator {
+        BinaryOp::Add => Value::Float(left + right),
+        BinaryOp::Subtract => Value::Float(left - right),
+        BinaryOp::Multiply => Value::Float(left * right),
+        BinaryOp::Less => Value::Bool(left < right),
+        BinaryOp::LessEqual => Value::Bool(left <= right),
+        BinaryOp::Greater => Value::Bool(left > right),
+        BinaryOp::GreaterEqual => Value::Bool(left >= right),
+        _ => return None,
+    })
+}
+
+#[inline(always)]
+fn float_condition(operator: BinaryOp, left: f64, right: f64) -> Option<bool> {
+    Some(match operator {
+        BinaryOp::Less => left < right,
+        BinaryOp::LessEqual => left <= right,
+        BinaryOp::Greater => left > right,
+        BinaryOp::GreaterEqual => left >= right,
+        _ => return None,
+    })
+}
+
 /// Compare a register to an integer literal and branch. `WHEN` selects the
 /// `BinaryIntBranch`/`BinaryIntBranchIf` pair, so each arm compiles like the
 /// plain false case.
@@ -682,25 +666,15 @@ fn binary_int_branch_step<
     target: Target,
     ip: &mut usize,
 ) -> ScalarStep {
-    let right = i64::from(rhs);
     if let Some(left) = integer_at(slots, lhs)
-        && let Some(condition) = integer_condition(op, left, right)
+        && let Some(condition) = integer_condition(op, left, i64::from(rhs))
     {
         if condition == WHEN {
             *ip = target.index();
         }
         return ScalarStep::Complete;
     }
-    let Some(Some(left)) = slots.slot(lhs) else {
-        return ScalarStep::Fallback;
-    };
-    let Some(value) = fast_binary(op, left, &Value::Int(right)) else {
-        return ScalarStep::Fallback;
-    };
-    if to_bool(&value) == WHEN {
-        *ip = target.index();
-    }
-    ScalarStep::Complete
+    ScalarStep::Fallback
 }
 
 /// Compare two registers and branch on the result.
@@ -729,14 +703,10 @@ fn binary_branch_step<
     let (Some(Some(left)), Some(Some(right))) = (slots.slot(lhs), slots.slot(rhs)) else {
         return ScalarStep::Fallback;
     };
-    let left = left.deref();
-    let right = right.deref();
-    if let Some(value) = fast_binary(op, &left, &right) {
-        let truthy = match value {
-            Value::Bool(boolean) => boolean,
-            other => to_bool(&other),
-        };
-        if truthy == WHEN {
+    if let (Value::Float(left), Value::Float(right)) = (left, right)
+        && let Some(condition) = float_condition(op, *left, *right)
+    {
+        if condition == WHEN {
             *ip = target.index();
         }
         return ScalarStep::Complete;
@@ -745,7 +715,7 @@ fn binary_branch_step<
     // runs no PHP code, so the answer is decided here. An unset
     // register fell back above: the general handler warns for it.
     if matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
-        && let Some(same) = identity_condition(&left, &right)
+        && let Some(same) = identity_condition(&left.deref(), &right.deref())
     {
         let condition = if op == BinaryOp::Identical {
             same
@@ -803,7 +773,7 @@ pub(crate) fn assign_literal<const GUARDED: bool, S: crate::calls::registers::Sl
 
 /// Keep this out of scalar_step's arithmetic dispatch; every failed guard uses
 /// the normal PHP offset/reference/diagnostic handler.
-#[inline]
+#[inline(never)]
 pub(crate) fn array_index_step<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
     destination: Reg,
     base: Reg,

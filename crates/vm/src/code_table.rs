@@ -184,6 +184,7 @@ impl CodeTable {
     }
 
     #[cold]
+    #[inline(never)]
     pub(crate) fn record_hot(&self, function: FunctionIndex) {
         self.hot_recorder
             .as_ref()

@@ -349,6 +349,19 @@ impl Machine<'_> {
             let scope = self.caller_scope_index(position);
             return self.read_prop_value(position, object, *name, scope, quiet);
         }
+        self.read_path_chain(position, path_body, steps, quiet)
+    }
+
+    /// Out-of-line multi-step and dynamic property path reader so
+    /// [`Self::read_path_fast`] stays compact for single-step `$obj->prop` reads.
+    #[inline(never)]
+    fn read_path_chain(
+        &self,
+        position: Position,
+        path_body: &phera_bytecode::Path,
+        steps: &[PathStep],
+        quiet: bool,
+    ) -> Option<Value> {
         if let [PathStep::DynamicProperty(name_reg)] = steps {
             return self.read_dynamic_name_prop(position, path_body.base, *name_reg, quiet);
         }

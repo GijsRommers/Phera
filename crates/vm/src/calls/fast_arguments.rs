@@ -165,7 +165,8 @@ impl Machine<'_> {
     /// one, and the parameter shares it. Top-level code (whose variables
     /// may be globals), frames with variables made by name and typed PHP
     /// parameters take the general path.
-    #[inline(always)]
+    #[cold]
+    #[inline(never)]
     pub(super) fn send_reference(&mut self, position: Position, local: Reg) -> Step {
         let Some(call) = self.stack.last_call().copied() else {
             return Step::Slow;

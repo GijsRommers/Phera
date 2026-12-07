@@ -30,7 +30,7 @@ impl Machine<'_> {
     /// an argument that fails its type's bit test, the frame limit) takes the
     /// general path.
     #[inline(always)]
-    pub(crate) fn enter_direct<const GUARDED: bool, const HOT: bool>(
+    pub(crate) fn enter_direct<const GUARDED: bool>(
         &mut self,
         caller: Position,
         unit_first: FunctionIndex,
@@ -90,7 +90,7 @@ impl Machine<'_> {
             }
             return Step::Switched(Position { frame, ip: 0 });
         }
-        self.enter_direct_general::<GUARDED, HOT>(
+        self.enter_direct_general::<GUARDED>(
             caller,
             (function, facts),
             (from, base, size, count, by_copy),
@@ -100,7 +100,7 @@ impl Machine<'_> {
     }
 
     #[inline(never)]
-    fn enter_direct_general<const GUARDED: bool, const HOT: bool>(
+    fn enter_direct_general<const GUARDED: bool>(
         &mut self,
         caller: Position,
         (function, facts): (FunctionIndex, &FunctionFacts),
@@ -177,9 +177,7 @@ impl Machine<'_> {
             }
             self.registers
                 .put_fast(caller.frame.base() + destination.index(), Value::Null);
-            if HOT {
-                self.code.record_hot(function);
-            }
+            self.code.record_hot_if_enabled(function);
             *work += 1;
             if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
                 *work = 0;
@@ -212,7 +210,7 @@ impl Machine<'_> {
     /// return type's bit test: write the value (for a constructor, the new
     /// object) into the caller's register and empty the callee's.
     #[inline(always)]
-    pub(crate) fn leave_plain<const GUARDED: bool, const HOT: bool>(
+    pub(crate) fn leave_plain<const GUARDED: bool>(
         &mut self,
         frame: Frame,
         source: Option<Reg>,
@@ -263,7 +261,7 @@ impl Machine<'_> {
                         .then_some(Value::Null),
                 };
                 let Some(value) = accepted else {
-                    return self.leave_plain_general::<GUARDED, HOT>(frame, source);
+                    return self.leave_plain_general::<GUARDED>(frame, source);
                 };
                 value
             };
@@ -285,11 +283,11 @@ impl Machine<'_> {
                 ip: caller.ip(),
             });
         }
-        self.leave_plain_general::<GUARDED, HOT>(frame, source)
+        self.leave_plain_general::<GUARDED>(frame, source)
     }
 
     #[inline(never)]
-    fn leave_plain_general<const GUARDED: bool, const HOT: bool>(
+    pub(super) fn leave_plain_general<const GUARDED: bool>(
         &mut self,
         frame: Frame,
         source: Option<Reg>,
@@ -298,7 +296,7 @@ impl Machine<'_> {
             return if frame.discards_result() {
                 self.leave_discarded(frame, source)
             } else if frame.returns_to_native_loop() {
-                self.leave_to_native_loop::<GUARDED, HOT>(frame, source)
+                self.leave_to_native_loop::<GUARDED>(frame, source)
             } else if !GUARDED && self.stack.depth() == self.stop + 1 {
                 self.leave_to_native(frame, source)
             } else {
@@ -524,7 +522,7 @@ impl Machine<'_> {
     /// (`calls::native_loops`). The cases `leave_to_native` leaves to the
     /// VM stay with it here too.
     #[inline(never)]
-    fn leave_to_native_loop<const GUARDED: bool, const HOT: bool>(
+    fn leave_to_native_loop<const GUARDED: bool>(
         &mut self,
         frame: Frame,
         source: Option<Reg>,
@@ -574,9 +572,7 @@ impl Machine<'_> {
                 &mut value,
             )
         {
-            if HOT {
-                self.code.record_hot(next_frame.function);
-            }
+            self.code.record_hot_if_enabled(next_frame.function);
             if self.spend_work() {
                 return Step::Yield;
             }
@@ -670,7 +666,7 @@ impl crate::Vm {
 impl Machine<'_> {
     /// `SendValue` or `SendLocal` to a by-value parameter whose declared
     /// type accepts the value as it is: write it into the window.
-    #[inline(always)]
+    #[inline(never)]
     pub(super) fn send(&mut self, position: Position, source: Reg) -> Step {
         let value = match self
             .registers
@@ -684,7 +680,7 @@ impl Machine<'_> {
 
     /// `SendTake`: a temporary read once, moved into the callee's window.
     /// A reference, or a call on the general path, gets it back.
-    #[inline(always)]
+    #[inline(never)]
     pub(super) fn send_take(&mut self, position: Position, source: Reg) -> Step {
         let slot = position.frame.base() + source.index();
         match self.registers.take_defined(slot) {
@@ -737,7 +733,7 @@ impl Machine<'_> {
         let Some(call) = self.stack.last_call_mut() else {
             return Err(value);
         };
-        self.registers.put(call.base() + index, value);
+        self.registers.put_empty(call.base() + index, value);
         call.mark_sent(index, true);
         Ok(Step::Done(position.ip))
     }
@@ -861,7 +857,7 @@ impl Machine<'_> {
     /// [`Machine::general_accepts`] for a described callee; for a lean
     /// native call, [`Machine::native_accepts`]. Inline, so that a
     /// described callee costs what it did before lean records existed.
-    #[inline(always)]
+    #[inline(never)]
     pub(super) fn other_accepts(
         &self,
         callee: PreparedCallee,
@@ -895,7 +891,7 @@ impl Machine<'_> {
     /// `Call` of a prepared function, method or closure written in PHP whose
     /// arguments all arrived positionally and passed their checks: push the
     /// frame. `$this` and a closure's captures are in the window already.
-    #[inline(always)]
+    #[inline(never)]
     pub(super) fn enter_prepared<const GUARDED: bool>(
         &mut self,
         position: Position,
@@ -980,7 +976,8 @@ impl Machine<'_> {
 impl Machine<'_> {
     /// `Call` after `new` of a class without a constructor: the object is the
     /// result, and the arguments, already evaluated, are dropped.
-    #[inline(always)]
+    #[cold]
+    #[inline(never)]
     fn finish_construction(&mut self, position: Position, destination: Reg) -> Step {
         let Some(call) = self.stack.pop_plain() else {
             return Step::Slow;
