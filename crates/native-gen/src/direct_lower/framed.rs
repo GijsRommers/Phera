@@ -627,18 +627,20 @@ impl DirectShape {
     }
 }
 
-/// The smallest score ([`DirectShape::plan_framed`]) a function needs for a
-/// framed body: Rust instructions, plus 12 per call of a direct form, less 3
-/// per resume position. `PHERA_FRAMED=off` builds none, `all` every one
-/// that lays out, a number sets the bar.
-pub(crate) fn min_score() -> Option<i64> {
+/// The score `PHERA_FRAMED` asks framed bodies to reach: none (off) unless
+/// it is set; `on` for the default score, `all` for every function that
+/// lays out, or a number.
+pub(crate) fn framed_score() -> Option<i64> {
     static SCORE: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
     *SCORE.get_or_init(|| match std::env::var("PHERA_FRAMED").ok().as_deref() {
-        Some("off") => None,
+        None | Some("" | "off" | "0") => None,
+        Some("on") => Some(DEFAULT_SCORE),
         Some("all") => Some(i64::MIN),
         Some(number) => Some(number.parse().unwrap_or(DEFAULT_SCORE)),
-        None => Some(DEFAULT_SCORE),
     })
 }
 
-const DEFAULT_SCORE: i64 = 12;
+/// The score a framed body needs by default (`PHERA_FRAMED=on`): its native
+/// instructions, 12 for each call of a direct form, less 3 per resume
+/// position, at least 12.
+pub const DEFAULT_SCORE: i64 = 12;

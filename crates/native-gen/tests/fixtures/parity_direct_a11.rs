@@ -1360,7 +1360,6 @@ pub fn phera_aot_u0_f26<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
 
 // PHP: A11\Box::renameAndBump
 pub fn phera_aot_u0_f27<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G { return framed_u0_f27::<G>(ctx, resume); }
     'b10: {    'b7: {    'b6: {    'b5: {    'b4: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1417,61 +1416,6 @@ pub fn phera_aot_u0_f27<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(9, Some(Reg(1)));
     }
     return ctx.return_at(10, None);
-}
-
-pub(crate) static RESTARTS_U0_F27: Restarts = Restarts::new();
-pub(crate) static RESUMES_U0_F27: [u64; 1] = [0x80];
-
-// PHP: A11\Box::renameAndBump (framed body)
-#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]
-#[inline(always)]
-fn framed_u0_f27<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, resume: u32) -> CompiledExit {
-    if G { return CompiledExit::InterpretFrame { ip: resume }; }
-    let depth = ctx.direct_depth();
-    let f = ctx.direct_here();
-    let called = ctx.direct_called();
-    let lent = ctx.direct_lend_this();
-    let this = lent.get();
-    let mut refs = false;
-    let mut r0: Option<Value> = ctx.framed_take(Reg(0), &mut refs);
-    let mut r1: Option<Value> = ctx.framed_take(Reg(1), &mut refs);
-    let mut r2: Option<Value> = ctx.framed_take(Reg(2), &mut refs);
-    let mut at: u32 = resume;
-    let done: Option<Value> = if refs { RESTARTS_U0_F27.tally(false); None } else { (|| -> Option<Value> {
-    let mut entry = resume;
-    'b7: {
-    match core::mem::replace(&mut entry, 0) { 0 => {} 7 => break 'b7, _ => return None, }
-    at = 0;
-    { let object = this?; let v0 = r0.as_ref()?; ctx.direct_assign_prop(f, PathId(0), object, v0)?;
-    }
-    at = 1;
-    direct::clear(&mut r1);
-    direct::clear(&mut r2);
-    at = 2;
-    { let value = direct::copy(this?); direct::set(&mut r1, value); }
-    at = 3;
-    if RESTARTS_U0_F23.off() { return None; }
-    { let receiver = r1.as_ref()?; let g = ctx.direct_method(f, MethodSiteId(0), receiver, 0, phera_aot_u0_f23::<false>)?; let value = fast_u0_f23::<G>(ctx, g, Some(receiver), DirectClass::NONE, depth + 1)?; direct::clear(&mut r1); direct::set(&mut r2, value); }
-    break 'b7;
-    }
-    at = 7;
-    direct::clear(&mut r2);
-    at = 8;
-    { let value = direct::copy(this?); direct::set(&mut r1, value); }
-    at = 9;
-    return Some(direct::take(&mut r1)?);
-    return None;
-    })() };
-    if let Some(value) = done {
-        RESTARTS_U0_F27.tally(true);
-        ctx.direct_unlend_this(lent);
-        return ctx.framed_return(at, value);
-    }
-    if let Some(value) = r0 { ctx.framed_put(Reg(0), value); }
-    if let Some(value) = r1 { ctx.framed_put(Reg(1), value); }
-    if let Some(value) = r2 { ctx.framed_put(Reg(2), value); }
-    ctx.direct_unlend_this(lent);
-    ctx.framed_exit(at)
 }
 
 // PHP: A11\Box::done
@@ -5393,7 +5337,7 @@ pub static ENTRIES: &[(u32, CompiledBodyPair)] = &[
     (24, CompiledBodyPair::compact_with_guarded(phera_aot_u0_f24::<false>, phera_aot_u0_f24::<true>, &RESTARTS_U0_F24).leaf()),
     (25, CompiledBodyPair::compact_with_guarded(phera_aot_u0_f25::<false>, phera_aot_u0_f25::<true>, &RESTARTS_U0_F25)),
     (26, CompiledBodyPair::lowered_with_guarded(phera_aot_u0_f26::<false>, phera_aot_u0_f26::<true>)),
-    (27, CompiledBodyPair::framed_with_guarded(phera_aot_u0_f27::<false>, phera_aot_u0_f27::<true>, &RESTARTS_U0_F27, &RESUMES_U0_F27)),
+    (27, CompiledBodyPair::lowered_with_guarded(phera_aot_u0_f27::<false>, phera_aot_u0_f27::<true>)),
     (29, CompiledBodyPair::compact_with_guarded(phera_aot_u0_f29::<false>, phera_aot_u0_f29::<true>, &RESTARTS_U0_F29).leaf()),
     (30, CompiledBodyPair::compact_with_guarded(phera_aot_u0_f30::<false>, phera_aot_u0_f30::<true>, &RESTARTS_U0_F30).leaf()),
     (32, CompiledBodyPair::compact_with_guarded(phera_aot_u0_f32::<false>, phera_aot_u0_f32::<true>, &RESTARTS_U0_F32).leaf()),

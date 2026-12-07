@@ -53,6 +53,9 @@ use crate::switches;
 
 mod framed;
 
+pub use framed::DEFAULT_SCORE as FRAMED_DEFAULT_SCORE;
+pub(crate) use framed::framed_score;
+
 /// Most parameters a function with a direct form takes: each is one Rust
 /// argument.
 pub(crate) const MAX_DIRECT_PARAMS: usize = 6;
@@ -1340,7 +1343,10 @@ impl DirectSet {
     /// restart when calls of functions outside the set restart, and so do
     /// writes (and calls of forms that may write) that some restart could
     /// follow.
-    pub(crate) fn build(mut shapes: HashMap<(usize, u32), Candidate<'_>>) -> Self {
+    pub(crate) fn build(
+        mut shapes: HashMap<(usize, u32), Candidate<'_>>,
+        framed: Option<i64>,
+    ) -> Self {
         let mut outside: Vec<((usize, u32), Candidate<'_>)> = Vec::new();
         loop {
             let effectful = effectful_forms(&shapes);
@@ -1383,7 +1389,7 @@ impl DirectSet {
         // Functions left without a direct form get a framed body when
         // enough of their code runs in Rust (calls of forms above all).
         let mut framed_bodies = HashMap::new();
-        if let Some(min_score) = framed::min_score() {
+        if let Some(min_score) = framed {
             for (key, (mut shape, function, unit)) in outside {
                 let dead = dead_calls(&shape, &shapes);
                 let writing: BTreeSet<u32> = shape

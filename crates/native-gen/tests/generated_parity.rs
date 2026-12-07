@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use phera_aot::{ImageTarget, blake2b_128};
 use phera_extension_api::testing::oracle::{find_php, php_version_id};
-use phera_native_gen::{HotFilter, NativeBodies, generate_units_with};
+use phera_native_gen::{FRAMED_DEFAULT_SCORE, HotFilter, NativeBodies, generate_units_framed};
 use phera_runtime::Runtime;
 use phera_runtime::image::{compile_bytes_for_target, native_abi};
 use phera_vm::native_aot::{CompiledBodyPair, NativeAotRegistry};
@@ -95,8 +95,18 @@ fn generated_units(names: &[&str]) -> Vec<(String, usize)> {
     generated_units_with(names, NativeBodies::All)
 }
 
-/// [`generated_units`] keeping the bodies `bodies` selects.
+/// [`generated_units`] keeping the bodies `bodies` selects (no framed
+/// bodies, whatever `PHERA_FRAMED` says).
 fn generated_units_with(names: &[&str], bodies: NativeBodies) -> Vec<(String, usize)> {
+    generated_units_framed(names, bodies, None)
+}
+
+/// [`generated_units_with`] with framed bodies reaching the score `framed`.
+fn generated_units_framed(
+    names: &[&str],
+    bodies: NativeBodies,
+    framed: Option<i64>,
+) -> Vec<(String, usize)> {
     let units: Vec<_> = names
         .iter()
         .map(|name| {
@@ -107,7 +117,7 @@ fn generated_units_with(names: &[&str], bodies: NativeBodies) -> Vec<(String, us
         })
         .collect();
     let refs: Vec<_> = units.iter().collect();
-    let generated = generate_units_with(&refs, native_abi(), &HotFilter::All, bodies);
+    let generated = generate_units_framed(&refs, native_abi(), &HotFilter::All, bodies, framed);
     generated
         .units
         .iter()
@@ -306,8 +316,12 @@ fn direct_a11_fixture_is_current() {
 
 #[test]
 fn direct_a12_fixture_is_current() {
-    let (expected, functions) =
-        generated_units_with(&["parity_direct_a12"], NativeBodies::Callers).remove(0);
+    let (expected, functions) = generated_units_framed(
+        &["parity_direct_a12"],
+        NativeBodies::Callers,
+        Some(FRAMED_DEFAULT_SCORE),
+    )
+    .remove(0);
     check_generated("parity_direct_a12.rs", &expected, functions, false);
 }
 
@@ -803,7 +817,12 @@ fn a10_loops_builtins_native_methods_and_property_reads_match_php() {
 
 #[test]
 fn a12_frames_functions_without_a_direct_form() {
-    let (a12, _) = generated_units_with(&["parity_direct_a12"], NativeBodies::Callers).remove(0);
+    let (a12, _) = generated_units_framed(
+        &["parity_direct_a12"],
+        NativeBodies::Callers,
+        Some(FRAMED_DEFAULT_SCORE),
+    )
+    .remove(0);
     for helper in [
         "ctx.framed_take(Reg(",
         "ctx.framed_put(Reg(",
