@@ -51,6 +51,11 @@ mod parity_direct;
 #[path = "fixtures/parity_direct_a8.rs"]
 mod parity_direct_a8;
 
+#[rustfmt::skip]
+#[allow(clippy::all, unused)]
+#[path = "fixtures/parity_direct_a9.rs"]
+mod parity_direct_a9;
+
 /// Two files whose bodies call each other's: `u0` is parity_cross.php,
 /// `u1` parity_cross_lib.php.
 #[rustfmt::skip]
@@ -231,6 +236,11 @@ fn direct_fixture_is_current() {
 #[test]
 fn direct_a8_fixture_is_current() {
     check_fixture_is_current("parity_direct_a8", true);
+}
+
+#[test]
+fn direct_a9_fixture_is_current() {
+    check_fixture_is_current("parity_direct_a9", true);
 }
 
 #[test]
@@ -484,4 +494,61 @@ fn direct_forms_restart_on_shadows_warnings_autoload_and_magic() {
         out.ends_with("24 1\n3.5\nTypeError: Unsupported operand types: int + array\ndone\na\nb\n"),
         "{out}"
     );
+}
+
+#[test]
+fn a9_lowers_statics_dynamic_calls_and_spreads() {
+    let (a9, _) = generated_fixture("parity_direct_a9");
+    // The canonical bodies run the three instructions in the loop's own
+    // handlers instead of handing the frame to the interpreter.
+    for helper in [
+        "ctx.bind_static(",
+        "ctx.dynamic_method_call(",
+        "ctx.send_spread(",
+    ] {
+        assert!(a9.contains(helper), "no {helper}\n{a9}");
+    }
+    // Read-only statics: Date::get and the lookup table get direct forms
+    // that read the static's value.
+    for name in [
+        "A9\\Stamp::get",
+        "A9\\Stamp::__get",
+        "A9\\table",
+        "A9\\Unit::toName",
+    ] {
+        assert!(
+            a9.contains(&format!("// PHP: {name} (direct form)")),
+            "{name} has no direct form\n{a9}"
+        );
+    }
+    assert!(a9.contains("ctx.direct_static_var(f, StaticId("), "{a9}");
+    // A static the function writes, and a native only the canonical body
+    // runs: no direct form.
+    for name in ["A9\\counter", "A9\\normalize"] {
+        assert!(
+            !a9.contains(&format!("// PHP: {name} (direct form)")),
+            "{name} should have no direct form\n{a9}"
+        );
+    }
+    // A form that turned itself off is skipped before its arguments are
+    // copied.
+    assert!(a9.contains("&& !RESTARTS_U0_F"), "{a9}");
+    assert!(a9.contains("pub(crate) static RESTARTS_U0_F"), "{a9}");
+}
+
+#[test]
+fn a9_statics_dynamic_calls_and_spreads_match_php() {
+    let out = assert_parity("parity_direct_a9", parity_direct_a9::ENTRIES);
+    assert!(out.starts_with("int(2026)\nint(2026)\nint(12)\n"), "{out}");
+    assert!(
+        out.contains("caught boom inside get @58\"\n613500\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Unknown getter 'nope' line 64\n  get:172\n  A9\\run:216\n"),
+        "{out}"
+    );
+    assert!(out.contains("\n123\n600\nbase<1<2<3 base<1\n"), "{out}");
+    assert!(out.contains("missing(1,2) secret 4+5\n"), "{out}");
+    assert!(out.ends_with("?\ndone\n"), "{out}");
 }

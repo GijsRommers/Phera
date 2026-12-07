@@ -50,7 +50,7 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
 
 // PHP: fib
 pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F1.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -59,6 +59,7 @@ pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(9, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b9: {    'b7: {    'b5: {    'b3: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -81,7 +82,7 @@ pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if let Err(exit) = ctx.binary_int(3, BinaryOp::Subtract, Reg(5), Reg(0), 1i32) { return exit; }
     'c4: {
-    if !G {
+    if !G && !RESTARTS_U0_F1.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -100,7 +101,7 @@ pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if let Err(exit) = ctx.binary_int(5, BinaryOp::Subtract, Reg(5), Reg(0), 2i32) { return exit; }
     'c6: {
-    if !G {
+    if !G && !RESTARTS_U0_F1.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -123,7 +124,7 @@ pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(9, None);
 }
 
-static RESTARTS_U0_F1: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F1: Restarts = Restarts::new();
 
 // PHP: fib (direct form)
 pub fn fast_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>) -> Option<Value> {
@@ -146,8 +147,10 @@ fn fast_u0_f1_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     return Some(direct::take(&mut r0)?);
     }
     { let value = direct::binary(BinaryOp::Subtract, r0.as_ref()?, &Value::Int(1i64))?; direct::set(&mut r5, value); }
+    if RESTARTS_U0_F1.off() { return None; }
     { let g = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>)?; let value = fast_u0_f1::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(direct::take(&mut r5)?))?; direct::set(&mut r1, value); }
     { let value = direct::binary(BinaryOp::Subtract, r0.as_ref()?, &Value::Int(2i64))?; direct::set(&mut r5, value); }
+    if RESTARTS_U0_F1.off() { return None; }
     { let g = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>)?; let value = fast_u0_f1::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(direct::take(&mut r5)?))?; direct::set(&mut r2, value); }
     { let value = direct::binary(BinaryOp::Add, r1.as_ref()?, r2.as_ref()?)?; direct::set(&mut r1, value); }
     return Some(direct::take(&mut r1)?);
@@ -156,7 +159,7 @@ fn fast_u0_f1_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 
 // PHP: add
 pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F2.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -165,6 +168,7 @@ pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -178,7 +182,7 @@ pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(2, None);
 }
 
-static RESTARTS_U0_F2: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F2: Restarts = Restarts::new();
 
 // PHP: add (direct form)
 pub fn fast_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>, a1: Option<Value>) -> Option<Value> {
@@ -204,7 +208,7 @@ fn fast_u0_f2_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 
 // PHP: half
 pub fn phera_aot_u0_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F3.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -213,6 +217,7 @@ pub fn phera_aot_u0_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -226,7 +231,7 @@ pub fn phera_aot_u0_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(2, None);
 }
 
-static RESTARTS_U0_F3: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F3: Restarts = Restarts::new();
 
 // PHP: half (direct form)
 pub fn fast_u0_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>) -> Option<Value> {
@@ -250,7 +255,7 @@ fn fast_u0_f3_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 
 // PHP: widen
 pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F4.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -259,6 +264,7 @@ pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(1, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -271,7 +277,7 @@ pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(1, None);
 }
 
-static RESTARTS_U0_F4: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F4: Restarts = Restarts::new();
 
 // PHP: widen (direct form)
 pub fn fast_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>) -> Option<Value> {
@@ -293,7 +299,7 @@ fn fast_u0_f4_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 
 // PHP: label
 pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F5.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -302,6 +308,7 @@ pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(10, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b10: {    'b8: {    'b6: {    'b4: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -345,7 +352,7 @@ pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(10, None);
 }
 
-static RESTARTS_U0_F5: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F5: Restarts = Restarts::new();
 
 // PHP: label (direct form)
 pub fn fast_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>, a1: Option<Value>, a2: Option<Value>) -> Option<Value> {
@@ -388,7 +395,7 @@ fn fast_u0_f5_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 
 // PHP: divide
 pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F6.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -397,6 +404,7 @@ pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(4, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b4: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -408,7 +416,7 @@ pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     if let Err(exit) = ctx.move_reg(0, Reg(4), Reg(0)) { return exit; }
     if let Err(exit) = ctx.move_reg(1, Reg(5), Reg(1)) { return exit; }
     'c2: {
-    if !G {
+    if !G && !RESTARTS_U0_F7.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -432,7 +440,7 @@ pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(4, None);
 }
 
-static RESTARTS_U0_F6: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F6: Restarts = Restarts::new();
 
 // PHP: divide (direct form)
 pub fn fast_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>, a1: Option<Value>) -> Option<Value> {
@@ -455,6 +463,7 @@ fn fast_u0_f6_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     let mut r5: Option<Value> = None;
     { let value = direct::copy(r0.as_ref()?); direct::set(&mut r4, value); }
     { let value = direct::copy(r1.as_ref()?); direct::set(&mut r5, value); }
+    if RESTARTS_U0_F7.off() { return None; }
     { let g = ctx.direct_function(f, FunctionId(6), 2, phera_aot_u0_f7::<false>)?; let value = fast_u0_f7::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(direct::take(&mut r4)?), Some(direct::take(&mut r5)?))?; direct::set(&mut r2, value); }
     { let mut value = direct::take(&mut r2)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
     return None;
@@ -462,7 +471,7 @@ fn fast_u0_f6_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 
 // PHP: intdiv_like
 pub fn phera_aot_u0_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F7.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -471,6 +480,7 @@ pub fn phera_aot_u0_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -484,7 +494,7 @@ pub fn phera_aot_u0_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(2, None);
 }
 
-static RESTARTS_U0_F7: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F7: Restarts = Restarts::new();
 
 // PHP: intdiv_like (direct form)
 pub fn fast_u0_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>, a1: Option<Value>) -> Option<Value> {
@@ -510,7 +520,7 @@ fn fast_u0_f7_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 
 // PHP: outer_divide
 pub fn phera_aot_u0_f8<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F8.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -519,6 +529,7 @@ pub fn phera_aot_u0_f8<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(5, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b5: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -530,7 +541,7 @@ pub fn phera_aot_u0_f8<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     if let Err(exit) = ctx.move_reg(0, Reg(5), Reg(0)) { return exit; }
     if let Err(exit) = ctx.move_reg(1, Reg(6), Reg(1)) { return exit; }
     'c2: {
-    if !G {
+    if !G && !RESTARTS_U0_F6.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -555,7 +566,7 @@ pub fn phera_aot_u0_f8<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(5, None);
 }
 
-static RESTARTS_U0_F8: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F8: Restarts = Restarts::new();
 
 // PHP: outer_divide (direct form)
 pub fn fast_u0_f8<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>, a1: Option<Value>) -> Option<Value> {
@@ -578,6 +589,7 @@ fn fast_u0_f8_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     let mut r6: Option<Value> = None;
     { let value = direct::copy(r0.as_ref()?); direct::set(&mut r5, value); }
     { let value = direct::copy(r1.as_ref()?); direct::set(&mut r6, value); }
+    if RESTARTS_U0_F6.off() { return None; }
     { let g = ctx.direct_function(f, FunctionId(5), 2, phera_aot_u0_f6::<false>)?; let value = fast_u0_f6::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(direct::take(&mut r5)?), Some(direct::take(&mut r6)?))?; direct::set(&mut r2, value); }
     { let value = direct::binary(BinaryOp::Add, r2.as_ref()?, &Value::Int(1i64))?; direct::set(&mut r2, value); }
     { let mut value = direct::take(&mut r2)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
@@ -586,7 +598,7 @@ fn fast_u0_f8_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 
 // PHP: depth
 pub fn phera_aot_u0_f9<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F9.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -595,6 +607,7 @@ pub fn phera_aot_u0_f9<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(9, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b9: {    'b7: {    'b4: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -618,7 +631,7 @@ pub fn phera_aot_u0_f9<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     if ctx.load_int(Reg(2), 1i64) { return CompiledExit::Destructors { ip: 5 }; }
     if let Err(exit) = ctx.binary_int(5, BinaryOp::Subtract, Reg(6), Reg(0), 1i32) { return exit; }
     'c6: {
-    if !G {
+    if !G && !RESTARTS_U0_F9.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -641,7 +654,7 @@ pub fn phera_aot_u0_f9<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     return ctx.return_at(9, None);
 }
 
-static RESTARTS_U0_F9: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F9: Restarts = Restarts::new();
 
 // PHP: depth (direct form)
 pub fn fast_u0_f9<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>) -> Option<Value> {
@@ -666,6 +679,7 @@ fn fast_u0_f9_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     }
     { let value = Value::Int(1i64); direct::set(&mut r2, value); }
     { let value = direct::binary(BinaryOp::Subtract, r0.as_ref()?, &Value::Int(1i64))?; direct::set(&mut r6, value); }
+    if RESTARTS_U0_F9.off() { return None; }
     { let g = ctx.direct_function(f, FunctionId(8), 1, phera_aot_u0_f9::<false>)?; let value = fast_u0_f9::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(direct::take(&mut r6)?))?; direct::set(&mut r3, value); }
     { let value = direct::binary(BinaryOp::Add, r2.as_ref()?, r3.as_ref()?)?; direct::set(&mut r2, value); }
     { let mut value = direct::take(&mut r2)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
@@ -674,7 +688,7 @@ fn fast_u0_f9_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 
 // PHP: overflow
 pub fn phera_aot_u0_f10<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F10.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -683,6 +697,7 @@ pub fn phera_aot_u0_f10<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -696,7 +711,7 @@ pub fn phera_aot_u0_f10<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(2, None);
 }
 
-static RESTARTS_U0_F10: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F10: Restarts = Restarts::new();
 
 // PHP: overflow (direct form)
 pub fn fast_u0_f10<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>) -> Option<Value> {
@@ -758,7 +773,7 @@ pub fn phera_aot_u0_f13<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
 
 // PHP: Shape::name
 pub fn phera_aot_u0_f14<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F14.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -767,6 +782,7 @@ pub fn phera_aot_u0_f14<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -782,7 +798,7 @@ pub fn phera_aot_u0_f14<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(2, None);
 }
 
-static RESTARTS_U0_F14: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F14: Restarts = Restarts::new();
 
 // PHP: Shape::name (direct form)
 pub fn fast_u0_f14<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32) -> Option<Value> {
@@ -804,7 +820,7 @@ fn fast_u0_f14_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 
 // PHP: Shape::describe
 pub fn phera_aot_u0_f15<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F15.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -813,6 +829,7 @@ pub fn phera_aot_u0_f15<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(11, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b11: {    'b9: {    'b8: {    'b7: {    'b6: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -836,7 +853,7 @@ pub fn phera_aot_u0_f15<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.load_const(2, Reg(2), ConstId(5)) { return exit; }
     if let Err(exit) = ctx.concat(3, Reg(1), Reg(0), Reg(2)) { return exit; }
     if let Err(exit) = ctx.fetch_this(4, Reg(2)) { return exit; }
-    if !G {
+    if !G && !RESTARTS_U0_F14.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -875,7 +892,7 @@ pub fn phera_aot_u0_f15<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(11, None);
 }
 
-static RESTARTS_U0_F15: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F15: Restarts = Restarts::new();
 
 // PHP: Shape::describe (direct form)
 pub fn fast_u0_f15<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>) -> Option<Value> {
@@ -902,6 +919,7 @@ fn fast_u0_f15_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
     { let value = direct::binary(BinaryOp::Concat, r0.as_ref()?, r2.as_ref()?)?; direct::set(&mut r1, value); }
     { let value = direct::copy(this?); direct::set(&mut r2, value); }
     'b9: {
+    if RESTARTS_U0_F14.off() { return None; }
     { let receiver = r2.as_ref()?; let g = ctx.direct_method(f, MethodSiteId(0), receiver, 0, phera_aot_u0_f14::<false>)?; let value = fast_u0_f14::<G>(ctx, g, Some(receiver), DirectClass::NONE, depth + 1)?; direct::set(&mut r3, value); }
     break 'b9;
     }
@@ -912,7 +930,7 @@ fn fast_u0_f15_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 
 // PHP: Shape::has
 pub fn phera_aot_u0_f16<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F16.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -921,6 +939,7 @@ pub fn phera_aot_u0_f16<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(5, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b5: {    'b4: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -945,7 +964,7 @@ pub fn phera_aot_u0_f16<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(5, None);
 }
 
-static RESTARTS_U0_F16: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F16: Restarts = Restarts::new();
 
 // PHP: Shape::has (direct form)
 pub fn fast_u0_f16<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>) -> Option<Value> {
@@ -975,7 +994,7 @@ fn fast_u0_f16_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 
 // PHP: Shape::get
 pub fn phera_aot_u0_f17<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F17.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -984,6 +1003,7 @@ pub fn phera_aot_u0_f17<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(6, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b6: {    'b5: {    'b3: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1016,7 +1036,7 @@ pub fn phera_aot_u0_f17<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(6, None);
 }
 
-static RESTARTS_U0_F17: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F17: Restarts = Restarts::new();
 
 // PHP: Shape::get (direct form)
 pub fn fast_u0_f17<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>, a1: Option<Value>, a2: Option<Value>) -> Option<Value> {
@@ -1051,7 +1071,7 @@ fn fast_u0_f17_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 
 // PHP: Shape::enabled
 pub fn phera_aot_u0_f18<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F18.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -1060,6 +1080,7 @@ pub fn phera_aot_u0_f18<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(15, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b15: {    'b14: {    'b11: {    'b7: {    'b5: {    'b4: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1075,7 +1096,7 @@ pub fn phera_aot_u0_f18<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     if ctx.load_bool(Reg(1), false) { return CompiledExit::Destructors { ip: 1 }; }
     if let Err(exit) = ctx.fetch_this(1, Reg(2)) { return exit; }
-    if !G {
+    if !G && !RESTARTS_U0_F16.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -1132,7 +1153,7 @@ pub fn phera_aot_u0_f18<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(15, None);
 }
 
-static RESTARTS_U0_F18: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F18: Restarts = Restarts::new();
 
 // PHP: Shape::enabled (direct form)
 pub fn fast_u0_f18<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<Value>) -> Option<Value> {
@@ -1156,6 +1177,7 @@ fn fast_u0_f18_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
     { let value = Value::Bool(false); direct::set(&mut r1, value); }
     { let value = direct::copy(this?); direct::set(&mut r2, value); }
     'b7: {
+    if RESTARTS_U0_F16.off() { return None; }
     { let receiver = r2.as_ref()?; let g = ctx.direct_method(f, MethodSiteId(0), receiver, 1, phera_aot_u0_f16::<false>)?; let value = fast_u0_f16::<G>(ctx, g, Some(receiver), DirectClass::NONE, depth + 1, Some(direct::copy(r0.as_ref()?)))?; direct::set(&mut r3, value); }
     break 'b7;
     }
@@ -1174,7 +1196,7 @@ fn fast_u0_f18_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 
 // PHP: Shape::count
 pub fn phera_aot_u0_f19<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F19.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -1183,6 +1205,7 @@ pub fn phera_aot_u0_f19<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1198,7 +1221,7 @@ pub fn phera_aot_u0_f19<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(2, None);
 }
 
-static RESTARTS_U0_F19: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F19: Restarts = Restarts::new();
 
 // PHP: Shape::count (direct form)
 pub fn fast_u0_f19<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32) -> Option<Value> {
@@ -1220,7 +1243,7 @@ fn fast_u0_f19_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 
 // PHP: Shape::unit
 pub fn phera_aot_u0_f20<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F20.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -1229,6 +1252,7 @@ pub fn phera_aot_u0_f20<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1242,7 +1266,7 @@ pub fn phera_aot_u0_f20<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(2, None);
 }
 
-static RESTARTS_U0_F20: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F20: Restarts = Restarts::new();
 
 // PHP: Shape::unit (direct form)
 pub fn fast_u0_f20<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32) -> Option<Value> {
@@ -1262,7 +1286,7 @@ fn fast_u0_f20_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 
 // PHP: Shape::both
 pub fn phera_aot_u0_f21<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F21.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -1271,6 +1295,7 @@ pub fn phera_aot_u0_f21<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(9, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b9: {    'b7: {    'b6: {    'b5: {    'b4: {    'b3: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1285,7 +1310,7 @@ pub fn phera_aot_u0_f21<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
-    if !G {
+    if !G && !RESTARTS_U0_F20.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -1313,7 +1338,7 @@ pub fn phera_aot_u0_f21<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     if let Err(exit) = ctx.fetch_this(2, Reg(1)) { return exit; }
     }
-    if !G {
+    if !G && !RESTARTS_U0_F19.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -1352,7 +1377,7 @@ pub fn phera_aot_u0_f21<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(9, None);
 }
 
-static RESTARTS_U0_F21: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F21: Restarts = Restarts::new();
 
 // PHP: Shape::both (direct form)
 pub fn fast_u0_f21<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32) -> Option<Value> {
@@ -1369,9 +1394,11 @@ fn fast_u0_f21_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
     let mut r0: Option<Value> = None;
     let mut r1: Option<Value> = None;
     let mut r2: Option<Value> = None;
+    if RESTARTS_U0_F20.off() { return None; }
     { let (g, how, gc) = ctx.direct_static(f, 0, (0, phera_aot_u0_f20::<false>), this, called)?; let this = match how { DirectThis::None => None, DirectThis::Caller => Some(this?) }; let value = fast_u0_f20::<G>(ctx, g, this, gc, depth + 1)?; direct::set(&mut r0, value); }
     { let value = direct::copy(this?); direct::set(&mut r1, value); }
     'b7: {
+    if RESTARTS_U0_F19.off() { return None; }
     { let receiver = r1.as_ref()?; let g = ctx.direct_method(f, MethodSiteId(0), receiver, 0, phera_aot_u0_f19::<false>)?; let value = fast_u0_f19::<G>(ctx, g, Some(receiver), DirectClass::NONE, depth + 1)?; direct::set(&mut r2, value); }
     break 'b7;
     }
@@ -1382,7 +1409,7 @@ fn fast_u0_f21_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 
 // PHP: Square::name
 pub fn phera_aot_u0_f22<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F22.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -1391,6 +1418,7 @@ pub fn phera_aot_u0_f22<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(4, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b4: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1408,7 +1436,7 @@ pub fn phera_aot_u0_f22<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(4, None);
 }
 
-static RESTARTS_U0_F22: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F22: Restarts = Restarts::new();
 
 // PHP: Square::name (direct form)
 pub fn fast_u0_f22<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32) -> Option<Value> {
@@ -1433,7 +1461,7 @@ fn fast_u0_f22_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 
 // PHP: Square::parentName
 pub fn phera_aot_u0_f23<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F23.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -1442,6 +1470,7 @@ pub fn phera_aot_u0_f23<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(3, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b3: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1451,7 +1480,7 @@ pub fn phera_aot_u0_f23<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
-    if !G {
+    if !G && !RESTARTS_U0_F14.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -1482,7 +1511,7 @@ pub fn phera_aot_u0_f23<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(3, None);
 }
 
-static RESTARTS_U0_F23: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F23: Restarts = Restarts::new();
 
 // PHP: Square::parentName (direct form)
 pub fn fast_u0_f23<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32) -> Option<Value> {
@@ -1497,6 +1526,7 @@ pub fn fast_u0_f23<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 #[inline(always)]
 fn fast_u0_f23_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32) -> Option<Value> {
     let mut r0: Option<Value> = None;
+    if RESTARTS_U0_F14.off() { return None; }
     { let (g, how, gc) = ctx.direct_static(f, 0, (0, phera_aot_u0_f14::<false>), this, called)?; let this = match how { DirectThis::None => None, DirectThis::Caller => Some(this?) }; let value = fast_u0_f14::<G>(ctx, g, this, gc, depth + 1)?; direct::set(&mut r0, value); }
     { let mut value = direct::take(&mut r0)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
     return None;
@@ -1504,7 +1534,7 @@ fn fast_u0_f23_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 
 // PHP: Untyped::value
 pub fn phera_aot_u0_f24<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F24.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -1513,6 +1543,7 @@ pub fn phera_aot_u0_f24<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1528,7 +1559,7 @@ pub fn phera_aot_u0_f24<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(2, None);
 }
 
-static RESTARTS_U0_F24: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F24: Restarts = Restarts::new();
 
 // PHP: Untyped::value (direct form)
 pub fn fast_u0_f24<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32) -> Option<Value> {
@@ -1564,7 +1595,7 @@ pub fn phera_aot_u0_f25<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
 
 // PHP: Dies::tag
 pub fn phera_aot_u0_f26<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F26.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -1573,6 +1604,7 @@ pub fn phera_aot_u0_f26<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1588,7 +1620,7 @@ pub fn phera_aot_u0_f26<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(2, None);
 }
 
-static RESTARTS_U0_F26: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F26: Restarts = Restarts::new();
 
 // PHP: Dies::tag (direct form)
 pub fn fast_u0_f26<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32) -> Option<Value> {
@@ -1636,7 +1668,7 @@ pub fn phera_aot_u0_f27<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
 
 // PHP: Named::label
 pub fn phera_aot_u0_f28<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F28.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -1645,6 +1677,7 @@ pub fn phera_aot_u0_f28<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(0, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b0: {
     match resume {
         0 => break 'b0,
@@ -1654,7 +1687,7 @@ pub fn phera_aot_u0_f28<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(0, None);
 }
 
-static RESTARTS_U0_F28: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F28: Restarts = Restarts::new();
 
 // PHP: Named::label (direct form)
 pub fn fast_u0_f28<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32) -> Option<Value> {
@@ -1713,7 +1746,7 @@ pub fn phera_aot_u0_f29<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
 
 // PHP: First::label
 pub fn phera_aot_u0_f30<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F30.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -1722,6 +1755,7 @@ pub fn phera_aot_u0_f30<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1735,7 +1769,7 @@ pub fn phera_aot_u0_f30<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(2, None);
 }
 
-static RESTARTS_U0_F30: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F30: Restarts = Restarts::new();
 
 // PHP: First::label (direct form)
 pub fn fast_u0_f30<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32) -> Option<Value> {
@@ -1755,7 +1789,7 @@ fn fast_u0_f30_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 
 // PHP: Second::label
 pub fn phera_aot_u0_f31<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F31.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -1764,6 +1798,7 @@ pub fn phera_aot_u0_f31<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1777,7 +1812,7 @@ pub fn phera_aot_u0_f31<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(2, None);
 }
 
-static RESTARTS_U0_F31: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F31: Restarts = Restarts::new();
 
 // PHP: Second::label (direct form)
 pub fn fast_u0_f31<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32) -> Option<Value> {
@@ -1809,7 +1844,7 @@ pub fn phera_aot_u0_f32<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
 
 // PHP: Keyed::keyType
 pub fn phera_aot_u0_f33<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    if !G && resume == 0 {
+    if !G && resume == 0 && !RESTARTS_U0_F33.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let this = ctx.direct_this();
@@ -1818,6 +1853,7 @@ pub fn phera_aot_u0_f33<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1833,7 +1869,7 @@ pub fn phera_aot_u0_f33<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.return_at(2, None);
 }
 
-static RESTARTS_U0_F33: Restarts = Restarts::new();
+pub(crate) static RESTARTS_U0_F33: Restarts = Restarts::new();
 
 // PHP: Keyed::keyType (direct form)
 pub fn fast_u0_f33<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32) -> Option<Value> {
@@ -2144,7 +2180,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     if ctx.load_int(Reg(46), 20i64) { return CompiledExit::Destructors { ip: 1 }; }
     'c1: {
-    if !G {
+    if !G && !RESTARTS_U0_F1.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2171,7 +2207,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if ctx.load_int(Reg(46), 2i64) { return CompiledExit::Destructors { ip: 8 }; }
     if ctx.load_int(Reg(47), 3i64) { return CompiledExit::Destructors { ip: 9 }; }
     'c9: {
-    if !G {
+    if !G && !RESTARTS_U0_F2.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2199,7 +2235,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if ctx.clear_reg(Reg(12)) { return CompiledExit::Destructors { ip: 15 }; }
     if let Err(exit) = ctx.load_const(15, Reg(46), ConstId(17)) { return exit; }
     'c16: {
-    if !G {
+    if !G && !RESTARTS_U0_F3.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2225,7 +2261,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if ctx.clear_reg(Reg(12)) { return CompiledExit::Destructors { ip: 22 }; }
     if ctx.load_int(Reg(46), 7i64) { return CompiledExit::Destructors { ip: 23 }; }
     'c23: {
-    if !G {
+    if !G && !RESTARTS_U0_F4.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2259,7 +2295,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if ctx.load_int(Reg(46), 7i64) { return CompiledExit::Destructors { ip: 31 }; }
     }
     'c31: {
-    if !G {
+    if !G && !RESTARTS_U0_F4.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2282,7 +2318,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if ctx.clear_reg(Reg(12)) { return CompiledExit::Destructors { ip: 35 }; }
     if let Err(exit) = ctx.load_const(35, Reg(46), ConstId(18)) { return exit; }
     'c36: {
-    if !G {
+    if !G && !RESTARTS_U0_F5.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2309,7 +2345,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.load_const(42, Reg(46), ConstId(19)) { return exit; }
     if let Err(exit) = ctx.load_const(43, Reg(47), ConstId(20)) { return exit; }
     'c44: {
-    if !G {
+    if !G && !RESTARTS_U0_F5.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2339,7 +2375,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.load_const(51, Reg(47), ConstId(22)) { return exit; }
     if let Err(exit) = ctx.load_const(52, Reg(48), ConstId(23)) { return exit; }
     'c53: {
-    if !G {
+    if !G && !RESTARTS_U0_F5.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2441,7 +2477,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.echo(84, Reg(15)) { return exit; }
     }
     if ctx.clear_reg(Reg(15)) { return CompiledExit::Destructors { ip: 86 }; }
-    if !G {
+    if !G && !RESTARTS_U0_F23.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2478,7 +2514,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.echo(92, Reg(15)) { return exit; }
     }
     if ctx.clear_reg(Reg(15)) { return CompiledExit::Destructors { ip: 94 }; }
-    if !G {
+    if !G && !RESTARTS_U0_F15.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2516,7 +2552,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     if ctx.clear_reg(Reg(15)) { return CompiledExit::Destructors { ip: 102 }; }
     if let Err(exit) = ctx.load_const(102, Reg(15), ConstId(25)) { return exit; }
-    if !G {
+    if !G && !RESTARTS_U0_F15.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2565,7 +2601,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     if let Err(exit) = ctx.load_const(113, Reg(15), ConstId(18)) { return exit; }
     }
-    if !G {
+    if !G && !RESTARTS_U0_F16.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2618,7 +2654,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     if let Err(exit) = ctx.load_const(127, Reg(15), ConstId(26)) { return exit; }
     }
-    if !G {
+    if !G && !RESTARTS_U0_F16.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2664,7 +2700,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if ctx.clear_reg(Reg(15)) { return CompiledExit::Destructors { ip: 140 }; }
     if let Err(exit) = ctx.load_const(140, Reg(15), ConstId(18)) { return exit; }
     if let Err(exit) = ctx.load_const(141, Reg(49), ConstId(27)) { return exit; }
-    if !G {
+    if !G && !RESTARTS_U0_F17.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2709,7 +2745,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.load_const(152, Reg(15), ConstId(18)) { return exit; }
     if let Err(exit) = ctx.load_const(153, Reg(50), ConstId(28)) { return exit; }
     if let Err(exit) = ctx.load_const(154, Reg(51), ConstId(29)) { return exit; }
-    if !G {
+    if !G && !RESTARTS_U0_F17.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2763,7 +2799,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.load_const(167, Reg(15), ConstId(30)) { return exit; }
     }
     if let Err(exit) = ctx.load_const(168, Reg(52), ConstId(28)) { return exit; }
-    if !G {
+    if !G && !RESTARTS_U0_F17.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2818,7 +2854,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     if let Err(exit) = ctx.load_const(183, Reg(15), ConstId(18)) { return exit; }
     }
-    if !G {
+    if !G && !RESTARTS_U0_F18.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2867,7 +2903,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     if let Err(exit) = ctx.load_const(194, Reg(15), ConstId(19)) { return exit; }
     }
-    if !G {
+    if !G && !RESTARTS_U0_F18.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2916,7 +2952,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     if let Err(exit) = ctx.load_const(205, Reg(15), ConstId(21)) { return exit; }
     }
-    if !G {
+    if !G && !RESTARTS_U0_F18.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -2963,7 +2999,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.assign_path_from_local(218, PathId(0), Reg(2), Reg(15)) { return exit; }
     }
     if ctx.clear_reg(Reg(15)) { return CompiledExit::Destructors { ip: 220 }; }
-    if !G {
+    if !G && !RESTARTS_U0_F21.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3000,7 +3036,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.echo(226, Reg(15)) { return exit; }
     }
     if ctx.clear_reg(Reg(15)) { return CompiledExit::Destructors { ip: 228 }; }
-    if !G {
+    if !G && !RESTARTS_U0_F20.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3043,7 +3079,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.load_const(237, Reg(46), ConstId(31)) { return exit; }
     if ctx.load_int(Reg(47), 5i64) { return CompiledExit::Destructors { ip: 239 }; }
     'c239: {
-    if !G {
+    if !G && !RESTARTS_U0_F2.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3072,7 +3108,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.load_const(245, Reg(46), ConstId(32)) { return exit; }
     if ctx.load_int(Reg(47), 5i64) { return CompiledExit::Destructors { ip: 247 }; }
     'c247: {
-    if !G {
+    if !G && !RESTARTS_U0_F2.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3147,7 +3183,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if ctx.load_int(Reg(46), 7i64) { return CompiledExit::Destructors { ip: 275 }; }
     if ctx.load_int(Reg(47), 0i64) { return CompiledExit::Destructors { ip: 276 }; }
     'c276: {
-    if !G {
+    if !G && !RESTARTS_U0_F8.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3305,7 +3341,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if ctx.load_int(Reg(46), 7i64) { return CompiledExit::Destructors { ip: 340 }; }
     if ctx.load_int(Reg(47), 3i64) { return CompiledExit::Destructors { ip: 341 }; }
     'c341: {
-    if !G {
+    if !G && !RESTARTS_U0_F8.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3333,7 +3369,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if ctx.clear_reg(Reg(23)) { return CompiledExit::Destructors { ip: 347 }; }
     if ctx.load_int(Reg(46), 1i64) { return CompiledExit::Destructors { ip: 348 }; }
     'c348: {
-    if !G {
+    if !G && !RESTARTS_U0_F2.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3397,7 +3433,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         Err(exit) => return exit,
     }
     }
-    if !G {
+    if !G && !RESTARTS_U0_F24.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3442,7 +3478,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         Err(exit) => return exit,
     }
     }
-    if !G {
+    if !G && !RESTARTS_U0_F24.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3478,7 +3514,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if ctx.clear_reg(Reg(26)) { return CompiledExit::Destructors { ip: 387 }; }
     if ctx.load_int(Reg(46), 300i64) { return CompiledExit::Destructors { ip: 388 }; }
     'c388: {
-    if !G {
+    if !G && !RESTARTS_U0_F9.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3513,7 +3549,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     if let Err(exit) = ctx.move_reg(396, Reg(46), Reg(26)) { return exit; }
     'c397: {
-    if !G {
+    if !G && !RESTARTS_U0_F10.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3536,7 +3572,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if ctx.clear_reg(Reg(26)) { return CompiledExit::Destructors { ip: 401 }; }
     if ctx.load_int(Reg(46), 41i64) { return CompiledExit::Destructors { ip: 402 }; }
     'c402: {
-    if !G {
+    if !G && !RESTARTS_U0_F10.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3593,7 +3629,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.load_const(423, Reg(46), ConstId(31)) { return exit; }
     if let Err(exit) = ctx.move_reg(424, Reg(47), Reg(2)) { return exit; }
     'c425: {
-    if !G {
+    if !G && !RESTARTS_U0_F2.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3664,7 +3700,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if ctx.load_int(Reg(46), 1i64) { return CompiledExit::Destructors { ip: 452 }; }
     if ctx.load_int(Reg(47), 2i64) { return CompiledExit::Destructors { ip: 453 }; }
     'c453: {
-    if !G {
+    if !G && !RESTARTS_U0_F2.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3720,7 +3756,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     if let Err(exit) = ctx.binary_int(472, BinaryOp::Modulo, Reg(39), Reg(2), 2i32) { return exit; }
     if let Err(exit) = ctx.fetch_index_at(473, Reg(40), (Reg(9), Reg(39)), PathId(5), FetchMode::Read) { return exit; }
-    if !G {
+    if !G && !RESTARTS_U0_F33.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3785,7 +3821,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.call_prepared_known(492, Reg(43), phera_aot_u0_f25::<G>) { return exit; }
     }
     if let Err(exit) = ctx.assign_take(493, Reg(11), Reg(43)) { return exit; }
-    if !G {
+    if !G && !RESTARTS_U0_F26.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
@@ -3834,7 +3870,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.call_prepared_known(504, Reg(44), phera_aot_u0_f25::<G>) { return exit; }
     }
     if let Err(exit) = ctx.assign_take(505, Reg(11), Reg(44)) { return exit; }
-    if !G {
+    if !G && !RESTARTS_U0_F26.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {

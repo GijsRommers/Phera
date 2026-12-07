@@ -14,7 +14,7 @@
 
 use phera_bytecode::{
     BinaryOp, CallResult, ClassBinding, ConstId, FetchMode, FinallyEntry, IncDec, Instruction,
-    IterId, NameId, PathId, Reg, SymbolId, Target, TypeId,
+    IterId, NameId, PathId, Reg, StaticId, SymbolId, Target, TypeId,
 };
 use phera_value::Value;
 
@@ -153,6 +153,39 @@ impl Machine<'_> {
         binding: ClassBinding,
     ) -> Step {
         self.prepare_dynamic_static::<G, false>(position, class, method, binding)
+    }
+
+    /// `DynamicMethodCall` (`$object->$name(...)`): a computed name
+    /// resolved on a PHP class, its window reserved as `InitMethodCall`
+    /// reserves one.
+    #[inline(always)]
+    pub(crate) fn aot_dynamic_method_call<const G: bool>(
+        &mut self,
+        position: Position,
+        receiver: Reg,
+        method: Reg,
+    ) -> Step {
+        self.prepare_dynamic_method::<G, false>(position, receiver, method)
+    }
+
+    /// `BindStatic` of a static variable that already has a value: the
+    /// local is bound and code continues at `initialized`. The first run
+    /// (the initializer) is the general path's.
+    #[inline(always)]
+    pub(crate) fn aot_bind_static<const G: bool>(
+        &mut self,
+        position: Position,
+        local: Reg,
+        variable: StaticId,
+        initialized: Target,
+    ) -> Step {
+        self.bind_initialized_static::<G>(position, local, variable, initialized)
+    }
+
+    /// `SendSpread` of a list array into a positional call.
+    #[inline(always)]
+    pub(crate) fn aot_send_spread(&mut self, position: Position, src: Reg) -> Step {
+        self.send_array_spread(position, src)
     }
 
     #[inline(always)]

@@ -1441,6 +1441,36 @@ impl Machine<'_> {
         }
     }
 
+    /// The PHP method `InitMethodCall` of `name` in `caller` (not a
+    /// closure) would prepare on `object`, by the same lookup and
+    /// visibility checks as [`Self::prepare_method`]: a public method, or
+    /// one the caller's class may call, not shadowed by a private one of
+    /// that class, neither abstract nor static. Anything else is `None`.
+    pub(crate) fn direct_named_method(
+        &self,
+        caller: crate::code_table::FunctionIndex,
+        name: NameId,
+        object: &phera_value::Object,
+    ) -> Option<crate::code_table::FunctionIndex> {
+        let class = object.class.as_any().downcast_ref::<Class>()?;
+        let key = self.code.unit_name_key(caller, name);
+        let packed = self.classes.method_table(class).get(key)?;
+        if packed.is_abstract() || packed.is_static() || !matches!(packed.kind(), MethodKind::User)
+        {
+            return None;
+        }
+        let function = packed.user_function()?;
+        let scope = self
+            .code
+            .facts(caller)
+            .class()
+            .map(|index| self.classes.class(index));
+        if !may_call(packed, scope, self.classes) || self.shadowed_by_private(scope, key, packed) {
+            return None;
+        }
+        Some(function)
+    }
+
     /// `$object->getter()` of a public native method with no parameters
     /// and a direct handler (`$method->getName()`), when the instruction
     /// after this `InitMethodCall` is its `Call`: the handler runs now and

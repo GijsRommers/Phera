@@ -14,7 +14,7 @@
 
 use phera_bytecode::{
     BinaryOp, CallResult, ClassBinding, ConstId, FetchMode, FinallyEntry, FunctionId, IncDec,
-    IterId, MethodSiteId, NameId, PathId, Reg, SymbolId, Target, TypeId,
+    IterId, MethodSiteId, NameId, PathId, Reg, StaticId, SymbolId, Target, TypeId,
 };
 
 use phera_value::Value;
@@ -516,6 +516,48 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             .machine
             .aot_static_call::<G>(self.position(ip), (class, method), binding);
         self.finish_at(ip, step)
+    }
+
+    /// `DynamicMethodCall` (`$this->$method(...$args)`): answers `ip + 1`,
+    /// or `ip + 2` when the VM finished the call.
+    #[inline(never)]
+    pub fn dynamic_method_call(
+        &mut self,
+        ip: u32,
+        receiver: Reg,
+        method: Reg,
+    ) -> Result<u32, CompiledExit> {
+        let step = self
+            .machine
+            .aot_dynamic_method_call::<G>(self.position(ip), receiver, method);
+        self.finish_at(ip, step)
+    }
+
+    /// `BindStatic` (`static $cache = [...];`): answers `initialized` once
+    /// the static variable has a value. Its first run, which computes the
+    /// initial value, is the interpreter's.
+    #[inline(never)]
+    pub fn bind_static(
+        &mut self,
+        ip: u32,
+        local: Reg,
+        variable: StaticId,
+        initialized: Target,
+    ) -> Result<u32, CompiledExit> {
+        let step =
+            self.machine
+                .aot_bind_static::<G>(self.position(ip), local, variable, initialized);
+        if matches!(step, Step::Slow) {
+            return Err(self.interpret_at(ip));
+        }
+        self.finish_at(ip, step)
+    }
+
+    /// `SendSpread` (`f(...$args)`) of a list array into a positional call.
+    #[inline(never)]
+    pub fn send_spread(&mut self, ip: u32, src: Reg) -> Result<(), CompiledExit> {
+        let step = self.machine.aot_send_spread(self.position(ip), src);
+        self.finish_plain(ip, step)
     }
 
     /// `SendValue` into the prepared call.

@@ -36,8 +36,8 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use phera_bytecode::{
-    BinaryOp, CastKind, ConstId, FetchMode, FunctionId, IncDec, MethodSiteId, PathId, Reg, TypeId,
-    UnaryOp,
+    BinaryOp, CastKind, ConstId, FetchMode, FunctionId, IncDec, MethodSiteId, PathId, Reg,
+    StaticId, TypeId, UnaryOp,
 };
 pub use phera_bytecode::{BuiltinUnary, NameId, SymbolId, TypeMask};
 pub use phera_value::Value;
@@ -56,6 +56,20 @@ use crate::unit_caches::{
 /// the canonical bodies below them. A deeper call restarts, and the
 /// canonical way runs it without Rust recursion.
 pub const MAX_DIRECT_DEPTH: u32 = 64;
+
+/// Whether a direct form's `CallNativeDirect` of the built-in `name` can
+/// finish there: only the pure built-ins (`str_contains`, `substr`,
+/// `in_array`...) answer in a direct form, any other restarts on every
+/// call, so `phera-native-gen` treats such a call as a restart when it
+/// plans the form. A name written in a namespace counts by its last part
+/// too (the global fallback the VM links).
+pub fn is_pure_native(name: &str) -> bool {
+    let name = name.trim_start_matches('\\');
+    let last = name.rsplit('\\').next().unwrap_or(name);
+    [name, last].iter().any(|candidate| {
+        crate::calls::sync_native::PureNative::for_name(&candidate.to_ascii_lowercase()).is_some()
+    })
+}
 
 /// The restart tally of one direct form. A restart costs the work the form
 /// did before it, done again the canonical way, so a form that restarts on
@@ -302,6 +316,35 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         };
         if (self.machine.classes.has_lazy_objects && object.lazy().is_some())
             || !self.runs_body(function, expected)
+            || argc < u32::from(self.machine.code.facts(function).required)
+        {
+            return None;
+        }
+        Some(DirectFn(function))
+    }
+
+    /// The method that `$receiver->name(...)` prepared by `InitMethodCall`
+    /// in `caller` calls with `argc` arguments, when it is a plain PHP
+    /// method the caller may call whose canonical body is `expected`
+    /// (anything else — `__call`, a native method, a lazy object, too few
+    /// arguments — is `None`).
+    #[inline(never)]
+    pub fn direct_method_named(
+        &self,
+        caller: DirectFn,
+        name: NameId,
+        receiver: &Value,
+        argc: u32,
+        expected: CompiledBody<false>,
+    ) -> Option<DirectFn> {
+        let Value::Object(object) = receiver else {
+            return None;
+        };
+        if self.machine.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        let function = self.machine.direct_named_method(caller.0, name, object)?;
+        if !self.runs_body(function, expected)
             || argc < u32::from(self.machine.code.facts(function).required)
         {
             return None;
@@ -707,6 +750,15 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             return Some(root);
         }
         elements(&root, keys, quiet)
+    }
+
+    /// `BindStatic` (`static $formats = [...];`) of a static variable that
+    /// already has a value: a copy of it. The function's first run, which
+    /// computes the initial value, restarts. Only a static whose local the
+    /// form never writes is read this way (`phera-native-gen` checks).
+    #[inline(never)]
+    pub fn direct_static_var(&self, function: DirectFn, variable: StaticId) -> Option<Value> {
+        self.machine.direct_static_value(function.0, variable)
     }
 
     /// `CallNativeDirect` of a pure built-in (`str_contains`, `substr`,

@@ -31,6 +31,11 @@
 //! body for the loop without destructors (`G == false`, every destructor
 //! check folds away); the guarded form is only built on request
 //! (`--emit-guarded`), and otherwise the guarded loop interprets.
+//!
+//! A function with a direct form gets a compact unguarded body: it tries
+//! the direct form and hands the frame to the interpreter otherwise
+//! (`CompiledExit::InterpretFrame`); only the guarded form keeps the
+//! canonical code.
 
 use std::fmt::Write as _;
 
@@ -62,6 +67,7 @@ const BYTECODE_NAMES: &[(&str, &str)] = &[
     ("NameId", "NameId("),
     ("PathId", "PathId("),
     ("Reg", "Reg("),
+    ("StaticId", "StaticId("),
     ("SymbolId", "SymbolId("),
     ("Target", "Target("),
     ("TypeId", "TypeId("),
@@ -313,7 +319,13 @@ fn lower_function(
     if let Some(shape) = context.direct.get(own) {
         // Entered with a frame: the direct form computes the result first,
         // and the canonical code runs from the start when it restarts.
-        let _ = writeln!(out, "    if !G && resume == 0 {{");
+        // A form that turned itself off costs one load here, before any
+        // argument is copied.
+        let _ = writeln!(
+            out,
+            "    if !G && resume == 0 && !{}.off() {{",
+            direct_lower::restarts_path(own, context.unit_index)
+        );
         let _ = writeln!(out, "        let depth = ctx.direct_depth();");
         let _ = writeln!(out, "        let f = ctx.direct_here();");
         let _ = writeln!(out, "        let this = ctx.direct_this();");
@@ -339,6 +351,15 @@ fn lower_function(
             insts.len().saturating_sub(1)
         );
         let _ = writeln!(out, "    }}");
+        // A compact body: the interpreter runs what the direct form leaves
+        // (a restart, a form that is off, a frame resumed after a call), so
+        // the canonical code is not built a second time beside the direct
+        // form. Only the guarded loop, which never runs direct forms, keeps
+        // the canonical code.
+        let _ = writeln!(
+            out,
+            "    if !G {{ return CompiledExit::InterpretFrame {{ ip: resume }}; }}"
+        );
     }
     if emitter.uses_loop {
         let _ = writeln!(out, "    let mut state = resume;");
@@ -612,7 +633,8 @@ impl<'a> Emitter<'a> {
             ("g", this, called),
             &args,
         );
-        self.line("if !G {");
+        let restarts = direct_lower::restarts_path(callee, self.context.unit_index);
+        self.line(&format!("if !G && !{restarts}.off() {{"));
         self.line("    let depth = ctx.direct_depth();");
         self.line("    let f = ctx.direct_here();");
         self.line("    let direct = 'direct: {");
@@ -705,17 +727,21 @@ impl<'a> Emitter<'a> {
             last.push_str(&format!(" {call};"));
         }
         setup.push(tail.to_owned());
-        self.direct_attempt_raw(ip, &setup, (finish, dst, then));
+        let restarts = direct_lower::restarts_path(callee, self.context.unit_index);
+        self.direct_attempt_raw(ip, &restarts, &setup, (finish, dst, then));
     }
 
-    /// Writes a direct attempt whose `'direct` block is `body`.
+    /// Writes a direct attempt whose `'direct` block is `body`, skipped at
+    /// once (before any argument is copied) while the callee's form is off
+    /// (`restarts`, its tally).
     fn direct_attempt_raw(
         &mut self,
         ip: u32,
+        restarts: &str,
         body: &[String],
         (finish, dst, then): (&[String], Reg, &str),
     ) {
-        self.line("if !G {");
+        self.line(&format!("if !G && !{restarts}.off() {{"));
         self.line("    let depth = ctx.direct_depth();");
         self.line("    let f = ctx.direct_here();");
         self.line("    let direct = 'direct: {");
@@ -1486,6 +1512,31 @@ impl<'a> Emitter<'a> {
                 };
                 self.branching(ip, &call, after.as_slice())
             }
+
+            // `$object->$name(...)`: the computed name resolved in the loop.
+            I::DynamicMethodCall { receiver, method } => self.branching(
+                ip,
+                &format!(
+                    "ctx.dynamic_method_call({ip}, Reg({}), Reg({}))",
+                    receiver.0, method.0
+                ),
+                &[ip + 2],
+            ),
+            I::SendSpread { src } => self.plain(&format!("ctx.send_spread({ip}, Reg({}))", src.0)),
+            // `static $cache = [...];` once the static has its value; the
+            // first run, the initializer, is the interpreter's.
+            I::BindStatic {
+                local,
+                variable,
+                initialized,
+            } => self.branching(
+                ip,
+                &format!(
+                    "ctx.bind_static({ip}, Reg({}), StaticId({}), Target({}))",
+                    local.0, variable.0, initialized.0
+                ),
+                &[initialized.0],
+            ),
 
             // ---- References and globals ----------------------------------------
             I::MakeReference { dst, path } => self.plain(&format!(
