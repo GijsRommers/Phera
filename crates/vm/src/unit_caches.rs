@@ -797,6 +797,19 @@ impl UnitCache {
             .clone()
     }
 
+    /// A registry attached after execution may replace a previously elided
+    /// method with a mandatory native body. Invalidate warmed forks locally.
+    pub(crate) fn forget_leaf_sites(&mut self) {
+        if let Some(records) = self.records.get_mut() {
+            records.fill(Cell::new(SiteRecord::EMPTY));
+        } else if let Some(inherited) = self.base.as_ref().and_then(|base| base.records.get()) {
+            self.records = OnceCell::from(
+                vec![Cell::new(SiteRecord::EMPTY); inherited.len()].into_boxed_slice(),
+            );
+        }
+        self.static0_sites.take();
+    }
+
     /// The record of method site `site` of the function `facts` describes,
     /// which has `sites` method sites.
     pub(crate) fn site_record(

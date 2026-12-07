@@ -242,6 +242,18 @@ impl CodeTable {
             for (unit, first) in loaded {
                 self.bind_unit_compiled_bodies(&unit, first);
             }
+            if self
+                .compiled_bodies
+                .iter()
+                .flatten()
+                .any(|body| !body.defers_to_fast_tier)
+            {
+                for loaded in &mut self.units {
+                    loaded.cache.forget_leaf_sites();
+                }
+                self.fast_tier.get_mut().clear();
+                self.has_fast_tier.set(false);
+            }
         }
     }
 
@@ -308,7 +320,14 @@ impl CodeTable {
         for entry in entries {
             let ordinal = entry.ordinal as usize;
             if ordinal < total {
-                self.compiled_bodies[start + ordinal] = Some(entry.body);
+                let index = start + ordinal;
+                self.compiled_bodies[index] = Some(entry.body);
+                // A hand-written ABI body owns entry even when its PHP source
+                // is a leaf. Generated bodies may defer to the interpreter.
+                if !entry.body.defers_to_fast_tier {
+                    self.functions[index].leaf = crate::function_facts::FunctionLeaf::None;
+                    self.functions[index].call_flags &= !FunctionFacts::CALL_DIRECT_LEAF;
+                }
                 self.has_compiled_bodies = true;
                 self.has_guarded_bodies |= entry.body.guarded.is_some();
             }
