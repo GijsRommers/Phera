@@ -418,6 +418,14 @@ pub(crate) enum SiteOutcome {
         parameters: u8,
         flags: u8,
     },
+    /// A one-argument method testing an element of a declared array property.
+    /// The key operand belongs to the caller. Visibility is checked in the callee.
+    IssetElement {
+        function: crate::code_table::FunctionIndex,
+        slot: u16,
+        key: phera_bytecode::Reg,
+        accepts: phera_bytecode::TypeMask,
+    },
     /// A plain PHP 1-arg identity leaf (`return $x;`) evaluated in-place with
     /// zero frame push/pop or `$this` refcount traffic.
     LeafParam {
@@ -543,6 +551,8 @@ impl SiteOutcome {
     pub(crate) const PLAIN_FAST_RETURN: u8 = 1 << 2;
     pub(crate) const LEAF_UNTYPED_RETURN: u8 = 1 << 3;
     pub(crate) const LEAF_UNTYPED_PARAM0: u8 = 1 << 4;
+    /// The next caller instruction can consume a getter result directly.
+    pub(crate) const LEAF_CONSUMER: u8 = 1 << 6;
     /// Receiver's own class satisfies both `param0` and `return_type` on a
     /// class-typed `LeafParam`, so `arg.class == receiver.class` passes in 1 compare.
     pub(crate) const LEAF_ARG0_IS_SELF_CLASS: u8 = 1 << 5;
@@ -785,6 +795,19 @@ impl UnitCache {
         self.trace_file
             .get_or_init(|| Value::interned(unit.file.as_bytes()))
             .clone()
+    }
+
+    /// A registry attached after execution may replace a previously elided
+    /// method with a mandatory native body. Invalidate warmed forks locally.
+    pub(crate) fn forget_leaf_sites(&mut self) {
+        if let Some(records) = self.records.get_mut() {
+            records.fill(Cell::new(SiteRecord::EMPTY));
+        } else if let Some(inherited) = self.base.as_ref().and_then(|base| base.records.get()) {
+            self.records = OnceCell::from(
+                vec![Cell::new(SiteRecord::EMPTY); inherited.len()].into_boxed_slice(),
+            );
+        }
+        self.static0_sites.take();
     }
 
     /// The record of method site `site` of the function `facts` describes,

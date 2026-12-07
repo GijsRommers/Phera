@@ -16,67 +16,31 @@ use crate::element_writes::{writable_creating, write_creating};
 use crate::{classes::operations::NativeDimension, dimensions};
 
 impl Machine<'_> {
-    /// `FetchIndex` of an array element by a string literal key, in any
-    /// mode: `$route['method']`, `$row['id'] ?? null`. An integer key was
-    /// tried by the inner loop already (`fast::array_index_step`); anything
-    /// else (an object base, another key, a missing key outside a quiet
-    /// mode) goes to `further_step`.
+    /// Handle the remaining single-index reads after the inner loop's integer
+    /// case. Dispatch on the base once. String offsets and array keys use the
+    /// same lookup as the scalar value instructions.
     #[inline(never)]
     pub(super) fn fetch_index<const GUARDED: bool>(
         &mut self,
-        instruction: &phera_bytecode::Instruction,
         position: Position,
         (destination, base, index, mode): (Reg, Reg, Reg, phera_bytecode::FetchMode),
     ) -> Step {
-        let frame = position.frame.base();
-        let slots = self.registers.tail_mut(frame);
-        let found = match (
-            slots.get(base.index()).and_then(Option::as_ref),
-            slots.get(index.index()).and_then(Option::as_ref),
-        ) {
-            (Some(Value::Array(array)), Some(Value::InternedStr(key))) => {
-                match array.get_interned(key) {
-                    Some(Value::Reference(cell)) => Some(cell.borrow().clone()),
-                    Some(value) => Some(crate::fast::duplicate(value)),
-                    None if mode != phera_bytecode::FetchMode::Read
-                        && mode != phera_bytecode::FetchMode::Destructure =>
-                    {
-                        Some(Value::Null)
-                    }
-                    None => None,
+        let slots = self.registers.tail_mut(position.frame.base());
+        if matches!(slots.get(base.index()), Some(Some(Value::Object(_)))) {
+            return match mode {
+                phera_bytecode::FetchMode::Read => {
+                    self.fetch_native_dimension(position, destination, base, index)
                 }
-            }
-            // An `ArrayAccess` object goes straight to its native read, as
-            // `further_step` would send it.
-            (Some(Value::Object(_)), _) if mode == phera_bytecode::FetchMode::Read => {
-                return match self.fetch_native_dimension(position, destination, base, index) {
-                    Step::Slow => self.further_step::<GUARDED>(instruction, position),
-                    done => done,
-                };
-            }
-            // `isset($map[$key])`, `$map[$key] ?? $default`, `empty(...)`.
-            (Some(Value::Object(_)), _) if mode != phera_bytecode::FetchMode::Destructure => {
-                return match self.fetch_native_dimension_quietly(
-                    position,
-                    destination,
-                    (base, index),
-                    mode,
-                ) {
-                    Step::Slow => self.further_step::<GUARDED>(instruction, position),
-                    done => done,
-                };
-            }
-            _ => None,
-        };
-        if let Some(value) = found {
-            return match crate::fast::store::<GUARDED, _>(slots, destination, value) {
-                crate::fast::ScalarStep::Complete | crate::fast::ScalarStep::Released => {
-                    Step::Done(position.ip)
+                phera_bytecode::FetchMode::Destructure => Step::Slow,
+                _ => {
+                    self.fetch_native_dimension_quietly(position, destination, (base, index), mode)
                 }
-                crate::fast::ScalarStep::Fallback => Step::Slow,
             };
         }
-        self.further_step::<GUARDED>(instruction, position)
+        let Some(value) = crate::fast_values::array_element(slots, base, index, mode) else {
+            return Step::Slow;
+        };
+        self.store_path_read::<GUARDED>(position, destination, mode, value)
     }
 
     pub(super) fn fetch_native_dimension(

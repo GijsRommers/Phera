@@ -86,6 +86,14 @@ pub(crate) enum FunctionLeaf {
     ReturnParam(u8),
     /// `[FetchProp { dst, path, mode: Read, is_this: true }, Return { src }]` with `dst == src`
     ReturnThisProp(phera_bytecode::PathId),
+    /// `return isset($this->map[$key]);` when the path resolves to a plain slot.
+    ReturnIsset(phera_bytecode::PathId),
+    /// The non-null arm of a quiet fetch returns its result directly.
+    ReturnNonNullPath(phera_bytecode::PathId),
+    /// A non-object first argument takes the false arm of instanceof and returns unchanged.
+    ReturnNonObjectParam,
+    /// The sole argument goes to a parent method whose result is returned unchanged.
+    ReturnParentCall,
     /// One scalar binary operation over parameters or closure captures.
     ReturnBinary(
         phera_bytecode::BinaryOp,
@@ -164,17 +172,14 @@ impl FunctionFacts {
     pub(crate) const CALL_PLAIN: u8 = 1 << 0;
     pub(crate) const CALL_UNTYPED: u8 = 1 << 1;
     pub(crate) const CALL_FAST_RETURN: u8 = 1 << 2;
-    pub(crate) const CALL_EMPTY_RETURN_NULL: u8 = 1 << 3;
     pub(crate) const CALL_VALUES_ONLY: u8 = 1 << 4;
+
+    /// A direct call can return a value without entering its frame.
+    pub(crate) const CALL_DIRECT_LEAF: u8 = 1 << 3;
 
     #[inline(always)]
     pub(crate) fn is_fast_return(&self) -> bool {
         self.call_flags & Self::CALL_FAST_RETURN != 0
-    }
-
-    #[inline(always)]
-    pub(crate) fn is_empty_return_null(&self) -> bool {
-        self.call_flags & Self::CALL_EMPTY_RETURN_NULL != 0
     }
 
     /// Declared-type bits for a caller checking positional arguments in order.
@@ -255,9 +260,6 @@ impl FunctionFacts {
         if local.is_some() && signature.return_mask.is_none() {
             call_flags |= Self::CALL_FAST_RETURN;
         }
-        if instructions.as_ref() == [phera_bytecode::Instruction::ReturnNull] {
-            call_flags |= Self::CALL_EMPTY_RETURN_NULL;
-        }
         if signature.special == 0 && signature.parameters <= 64 {
             call_flags |= Self::CALL_VALUES_ONLY;
         }
@@ -299,6 +301,67 @@ impl FunctionFacts {
                     },
                     I::Return { src },
                 ] if dst == src => FunctionLeaf::ReturnThisProp(*path),
+                [
+                    I::LoadBool {
+                        dst: result,
+                        value: false,
+                    },
+                    I::Fetch {
+                        dst,
+                        path,
+                        mode: FetchMode::Isset,
+                    },
+                    I::JumpIfNull { value, target },
+                    I::LoadBool {
+                        dst: yes,
+                        value: true,
+                    },
+                    I::Return { src },
+                ] if result == yes
+                    && result.index() >= usize::from(signature.parameters)
+                    && src == result
+                    && dst == value
+                    && dst != result
+                    && target.index() == 4 =>
+                {
+                    FunctionLeaf::ReturnIsset(*path)
+                }
+                [
+                    I::Fetch {
+                        dst,
+                        path,
+                        mode: FetchMode::Quiet,
+                    },
+                    I::JumpIfNull { value, target },
+                    I::Jump { target: done },
+                    ..,
+                ] if dst == value
+                    && target.index() == 3
+                    && matches!(body.get(done.index()), Some(I::Return { src }) if src == dst) =>
+                {
+                    FunctionLeaf::ReturnNonNullPath(*path)
+                }
+                [I::InstanceOfBranch { src, target, .. }, ..]
+                    if src.index() == 0
+                        && signature.parameters == 1
+                        && matches!(body.get(target.index()), Some(I::Return { src: result }) if result == src) =>
+                {
+                    FunctionLeaf::ReturnNonObjectParam
+                }
+                [
+                    I::InitStaticCall {
+                        binding: phera_bytecode::ClassBinding::Forward,
+                        ..
+                    },
+                    I::SendLocal { local },
+                    I::Call {
+                        dst,
+                        result: phera_bytecode::CallResult::Used,
+                    },
+                    I::Return { src },
+                ] if signature.parameters == 1 && local.index() == 0 && dst == src => {
+                    FunctionLeaf::ReturnParentCall
+                }
                 [I::Binary { op, dst, lhs, rhs }, I::Return { src }] if dst == src => {
                     FunctionLeaf::ReturnBinary(*op, *lhs, *rhs)
                 }
@@ -307,6 +370,21 @@ impl FunctionFacts {
         } else {
             FunctionLeaf::None
         };
+        if signature.special == 0
+            && matches!(
+                leaf,
+                FunctionLeaf::ReturnParam(_)
+                    | FunctionLeaf::ReturnNonObjectParam
+                    | FunctionLeaf::ReturnBinary(..)
+                    | FunctionLeaf::ReturnNull
+                    | FunctionLeaf::ReturnExplicitNull
+                    | FunctionLeaf::ReturnInt(_)
+                    | FunctionLeaf::ReturnConst(_)
+                    | FunctionLeaf::ReturnBool(_)
+            )
+        {
+            call_flags |= Self::CALL_DIRECT_LEAF;
+        }
         let hot = Self {
             instructions,
             unit,
