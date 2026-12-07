@@ -244,6 +244,25 @@ impl Machine<'_> {
         )
     }
 
+    /// The value of static variable `variable` of `function` (not a
+    /// closure's own statics) once it has one, seen through the reference
+    /// cell it lives in: what a direct form reads in place of binding the
+    /// local to that cell.
+    pub(crate) fn direct_static_value(
+        &self,
+        function: crate::code_table::FunctionIndex,
+        variable: StaticId,
+    ) -> Option<Value> {
+        let value = self.static_variables.get(&crate::references::StaticKey {
+            function,
+            variable: variable.0,
+        })?;
+        Some(match value {
+            Value::Reference(cell) => crate::fast::duplicate(&*cell.try_borrow().ok()?),
+            value => crate::fast::duplicate(value),
+        })
+    }
+
     fn initialized_static(&self, position: Position, variable: StaticId) -> Option<Value> {
         use crate::calls::prepared_call::CallKind;
         use crate::closures::{ClosureOrigin, ClosureState};

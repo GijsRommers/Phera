@@ -55,8 +55,11 @@ use crate::switches;
 /// argument.
 pub(crate) const MAX_DIRECT_PARAMS: usize = 6;
 
-/// Most registers of a function with a direct form: each is one Rust local.
-pub(crate) const MAX_DIRECT_REGISTERS: u16 = 64;
+/// Most registers of a function with a direct form. Only the registers
+/// the form's live code mentions become Rust locals, so a large function
+/// whose hot path is short (Carbon's `Date::get`: 131 registers, a handful
+/// on the path that returns) keeps a small frame.
+pub(crate) const MAX_DIRECT_REGISTERS: u16 = crate::eligibility::MAX_NATIVE_REGISTERS;
 
 /// Most scopes (forward-jump targets and `foreach` loops) of a function
 /// with a direct form: each is one nested labeled block or loop.
@@ -123,6 +126,10 @@ struct StaticCall {
     /// `parent::format()` of a method no PHP class of the build declares
     /// (a native one): the class and method symbols.
     native: Option<(u32, u32)>,
+    /// `$object->name(...)` prepared by `InitMethodCall` (its arguments
+    /// computed between it and the `Call`): the receiver register and the
+    /// method's name.
+    method: Option<(Reg, u32)>,
 }
 
 /// One scope of the generated Rust: a labeled block that a forward jump
@@ -229,7 +236,6 @@ pub(crate) fn analyze(
         && !function.dynamic_scope
         && !function.observes_arguments
         && function.captures == 0
-        && function.statics.is_empty()
         && function.registers <= MAX_DIRECT_REGISTERS
         && !function.name.starts_with('{')
         && function.argument_layout == ArgumentLayout::Fixed
@@ -251,13 +257,14 @@ pub(crate) fn analyze(
     };
     let constant = |id: usize| unit.constants.get(id).is_some();
 
-    // Static calls and calls by name: `InitStaticCall` / `InitCall`, only
-    // sends, then its `Call`.
-    // By `InitStaticCall` / `InitCall`: its `Call`, and the call with
-    // `init` and `argc` still to fill in.
-    let mut groups: HashMap<u32, (u32, StaticCall)> = HashMap::new();
+    // Static calls, calls by name and method calls: `InitStaticCall` /
+    // `InitCall` / `InitMethodCall`, straight-line code computing and
+    // sending the arguments (other calls nested in it), then its `Call`.
+    // By prepare: its `Call`, the call, and the sends of its arguments.
+    let mut groups: HashMap<u32, (u32, StaticCall, Vec<u32>)> = HashMap::new();
+    let jumps = jump_edges(function);
     for (ip, inst) in insts.iter().enumerate() {
-        let (late, named, native) = match *inst {
+        let (late, named, native, method) = match *inst {
             I::InitStaticCall { class, method, .. } => {
                 let Some(symbol) = unit.symbols.get(class.index()) else {
                     continue;
@@ -266,34 +273,31 @@ pub(crate) fn analyze(
                 let late = written.eq_ignore_ascii_case("static");
                 let own =
                     written.eq_ignore_ascii_case("parent") || written.eq_ignore_ascii_case("self");
-                (late, None, own.then_some((class.0, method.0)))
+                (late, None, own.then_some((class.0, method.0)), None)
             }
-            I::InitCall { function } => (false, Some(function.0), None),
+            I::InitCall { function } => (false, Some(function.0), None, None),
+            I::InitMethodCall { receiver, method } => {
+                (false, None, None, Some((receiver, method.0)))
+            }
             _ => continue,
         };
-        let mut call = ip + 1;
-        while matches!(
-            insts.get(call),
-            Some(
-                I::SendLocal { .. }
-                    | I::SendValue { .. }
-                    | I::SendTake { .. }
-                    | I::SendConst { .. }
-                    | I::SendPath { .. }
-            )
-        ) {
-            call += 1;
+        let Some((call, sends)) = prepared_call(function, ip, &jumps) else {
+            continue;
+        };
+        if let Some((receiver, _)) = method
+            && writes_between(function, (ip + 1, call), receiver)
+        {
+            continue;
         }
-        if matches!(insts.get(call), Some(I::Call { .. })) {
-            let group = StaticCall {
-                init: ip as u32,
-                argc: call - ip - 1,
-                late,
-                named,
-                native,
-            };
-            groups.insert(ip as u32, (call as u32, group));
-        }
+        let group = StaticCall {
+            init: ip as u32,
+            argc: sends.len(),
+            late,
+            named,
+            native,
+            method,
+        };
+        groups.insert(ip as u32, (call as u32, group, sends));
     }
 
     let mut graph = Vec::with_capacity(len);
@@ -347,6 +351,10 @@ pub(crate) fn analyze(
                 Edges::Next(vec![next])
             }
             I::Return { .. } | I::ReturnNull => Edges::Return,
+            // `static $formats = [...];` once the static has its value (the
+            // initializer, on the fall-through path, restarts), for a local
+            // the function only reads.
+            I::BindStatic { initialized, .. } => Edges::Next(vec![initialized.0]),
             I::Cast { to, .. } if to != CastKind::Array && to != CastKind::Object => {
                 Edges::Next(vec![next])
             }
@@ -406,8 +414,11 @@ pub(crate) fn analyze(
                 }
                 None => Edges::Restart,
             },
-            I::InitStaticCall { .. } | I::InitCall { .. } => match groups.get(&at) {
-                Some(&(call, group)) => {
+            I::InitStaticCall { .. } | I::InitCall { .. } | I::InitMethodCall { .. } => match groups
+                .get(&at)
+            {
+                Some((call, group, sends)) => {
+                    let (call, group) = (*call, *group);
                     let callee = targets.at(call);
                     let native = group.native;
                     // A native method is called only when no PHP method
@@ -416,7 +427,7 @@ pub(crate) fn analyze(
                     if callee.is_none() && native.is_none() {
                         Edges::Restart
                     } else {
-                        for (index, send) in (at + 1..call).enumerate() {
+                        for (index, &send) in sends.iter().enumerate() {
                             shape.sends.insert(send, (at, index));
                         }
                         if let Some(callee) = callee {
@@ -439,6 +450,16 @@ pub(crate) fn analyze(
             _ => Edges::Restart,
         };
         graph.push(edges);
+    }
+    // A static whose local the form's own code writes would need the
+    // reference the interpreter binds: its `BindStatic` restarts.
+    let written = written_by_form(function, &graph);
+    for (ip, inst) in insts.iter().enumerate() {
+        if let I::BindStatic { local, .. } = *inst
+            && bit(&written, local.index())
+        {
+            graph[ip] = Edges::Restart;
+        }
     }
     // Sends and calls that belong to no static call this form makes (their
     // `InitStaticCall` restarts) are never reached; any other is a restart.
@@ -507,6 +528,174 @@ pub(crate) fn analyze(
     }
     shape.graph = graph;
     Some(shape)
+}
+
+/// Bitset of the registers that the instructions a direct form runs
+/// (`graph`'s `Next` ones) write, other than by `BindStatic` or a `Clear`
+/// (which only unbinds). A path those instructions walk is only read, so
+/// its root counts as read. Every register when an instruction's operands
+/// are unknown.
+fn written_by_form(function: &Function, graph: &[Edges]) -> Vec<u64> {
+    use Instruction as I;
+    let words = (function.registers as usize).div_ceil(64) + 1;
+    let mut written = vec![0u64; words];
+    for (&inst, edges) in function.instructions.iter().zip(graph) {
+        if !matches!(edges, Edges::Next(_)) {
+            continue;
+        }
+        match inst {
+            I::BindStatic { .. } | I::Clear { .. } | I::ClearSet { .. } | I::SendConst { .. } => {}
+            // What `register_operands` leaves out: a call's result, a
+            // temporary a send moves away, a literal assigned to a local.
+            I::CallMethod { dst, .. } => set_bit(&mut written, dst.index()),
+            I::SendTake { src, .. } => set_bit(&mut written, src.index()),
+            I::AssignConst { local, .. } => set_bit(&mut written, local.index()),
+            I::AssignTake { local, src } => {
+                set_bit(&mut written, local.index());
+                set_bit(&mut written, src.index());
+            }
+            _ => {
+                let root = read_path_root(function, inst);
+                let known = phera_compiler::register_operands(
+                    function,
+                    inst,
+                    |_| {},
+                    |reg| {
+                        if Some(reg) != root {
+                            set_bit(&mut written, reg.index());
+                        }
+                    },
+                );
+                if !known {
+                    return vec![u64::MAX; words];
+                }
+            }
+        }
+    }
+    written
+}
+
+/// The register a path-reading instruction a direct form runs starts its
+/// path at: the instruction only reads it.
+fn read_path_root(function: &Function, inst: Instruction) -> Option<Reg> {
+    use Instruction as I;
+    let path = match inst {
+        I::Fetch { path, .. }
+        | I::FetchIndex { path, .. }
+        | I::FetchProp { path, .. }
+        | I::SendPath { path } => path,
+        _ => return None,
+    };
+    match function.paths.get(path.index())?.base {
+        PathBase::Register(root) | PathBase::Named(root) => Some(root),
+        _ => None,
+    }
+}
+
+/// Every jump of `function`: `(source, target)`.
+fn jump_edges(function: &Function) -> Vec<(usize, usize)> {
+    function
+        .instructions
+        .iter()
+        .enumerate()
+        .filter_map(|(ip, &inst)| Some((ip, crate::cfg::branch_target(function, inst)?)))
+        .collect()
+}
+
+/// The `Call` of the call that the instruction at `init` prepares, and the
+/// sends of its arguments, when the code between them only computes and
+/// sends the arguments: no return, no jump into it from elsewhere or out
+/// of it, calls nested in it complete (a `CallMethod` with its fallback
+/// sequence, a prepared call with its own `Call`).
+fn prepared_call(function: &Function, init: usize, jumps: &[(usize, usize)]) -> Option<(usize, Vec<u32>)> {
+    use Instruction as I;
+    let insts = &function.instructions;
+    let mut depth = 0usize;
+    let mut sends = Vec::new();
+    let mut call = None;
+    for (at, &inst) in insts.iter().enumerate().skip(init + 1) {
+        match inst {
+            I::InitCall { .. }
+            | I::InitStaticCall { .. }
+            | I::InitMethodCall { .. }
+            | I::InitDynamicCall { .. }
+            | I::StaticCall { .. }
+            | I::New { .. }
+            | I::NewDynamic { .. }
+            | I::DynamicMethodCall { .. }
+            | I::InitUserCallback { .. } => depth += 1,
+            I::Call { .. } if depth == 0 => {
+                call = Some(at);
+                break;
+            }
+            I::Call { .. } => depth -= 1,
+            I::SendLocal { .. }
+            | I::SendValue { .. }
+            | I::SendTake { .. }
+            | I::SendConst { .. }
+            | I::SendPath { .. } => {
+                if depth == 0 {
+                    sends.push(at as u32);
+                }
+            }
+            // Spreads, named arguments, callbacks: the canonical way.
+            I::SendSpread { .. } | I::NameArgument { .. } | I::SendUserCallback { .. }
+                if depth == 0 =>
+            {
+                return None;
+            }
+            I::Return { .. }
+            | I::ReturnNull
+            | I::ReturnChecked { .. }
+            | I::ReturnMissing { .. }
+            | I::ReturnReference { .. }
+            | I::Throw { .. }
+            | I::Raise { .. }
+            | I::Exit { .. }
+            | I::Yield { .. }
+            | I::YieldFrom { .. }
+            | I::GeneratorReturn { .. }
+            | I::IncLocalJump { .. }
+            | I::FinallyCall { .. }
+            | I::FinallyReturn { .. }
+            | I::FinallyDiscard { .. } => return None,
+            _ => {}
+        }
+    }
+    let call = call?;
+    let inside = |ip: usize| ip > init && ip <= call;
+    for &(source, target) in jumps {
+        if inside(source) != inside(target) {
+            return None;
+        }
+    }
+    Some((call, sends))
+}
+
+/// Whether an instruction in `from..to` writes register `reg` (or has
+/// operands nobody knows).
+fn writes_between(function: &Function, (from, to): (usize, usize), reg: Reg) -> bool {
+    use Instruction as I;
+    function.instructions[from..to].iter().any(|&inst| {
+        let mut written = false;
+        let mut mark = |at: Reg| written |= at == reg;
+        match inst {
+            I::CallMethod { dst, .. } => mark(dst),
+            I::SendTake { src, .. } => mark(src),
+            I::AssignConst { local, .. } => mark(local),
+            I::AssignTake { local, src } => {
+                mark(local);
+                mark(src);
+            }
+            I::SendConst { .. } => {}
+            _ => {
+                if !phera_compiler::register_operands(function, inst, |_| {}, &mut mark) {
+                    return true;
+                }
+            }
+        }
+        written
+    })
 }
 
 /// A path the direct form reads: `$this->a` / `$obj->a` followed by up to
@@ -1603,6 +1792,20 @@ impl Direct<'_> {
                 let src = self.reg(src);
                 self.returning(&format!("direct::take(&mut {src})?"));
             }
+            I::BindStatic {
+                local,
+                variable,
+                initialized,
+            } => {
+                self.write(
+                    local,
+                    &format!("ctx.direct_static_var(f, StaticId({}))?", variable.0),
+                );
+                let goto = self.goto(ip, initialized.0);
+                if !goto.is_empty() {
+                    self.line(&goto);
+                }
+            }
             I::ReturnNull => self.returning("Value::Null"),
             I::FetchThis { dst } => self.write(dst, "direct::copy(this?)"),
             I::ThisOrNull { dst } => {
@@ -1746,7 +1949,7 @@ impl Direct<'_> {
                 by_copy,
                 ..
             } => self.call_direct(ip, (function.0, args, count), (by_copy, dst)),
-            I::InitStaticCall { .. } | I::InitCall { .. } => {}
+            I::InitStaticCall { .. } | I::InitCall { .. } | I::InitMethodCall { .. } => {}
             I::SendPath { path } => match self.path_value(path.index(), FetchMode::Read) {
                 Some(value) => self.send(ip, &value),
                 None => self.line("return None;"),
@@ -1856,6 +2059,7 @@ impl Direct<'_> {
             late,
             named,
             native,
+            method,
         } = call;
         if let Some((class, method)) = native {
             let args: Vec<String> = (0..argc)
@@ -1887,6 +2091,15 @@ impl Direct<'_> {
             })
             .collect();
         let expected = expected_body(callee, self.unit_index);
+        if let Some((receiver, name)) = method {
+            let receiver = self.read(receiver);
+            let call = self.call(callee, ("Some(receiver)", "DirectClass::NONE"), &args);
+            let dst = self.reg(dst);
+            self.line(&format!(
+                "{{ let receiver = {receiver}; let g = ctx.direct_method_named(f, NameId({name}), receiver, {argc}, {expected})?; let value = {call}; direct::set(&mut {dst}, value); }}"
+            ));
+            return;
+        }
         let dst = self.reg(dst);
         if let Some(symbol) = named {
             let call = self.call(callee, ("None", "DirectClass::NONE"), &args);

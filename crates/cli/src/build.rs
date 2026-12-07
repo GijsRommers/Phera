@@ -34,6 +34,11 @@ Options:
                                           also accepted as --lto)
   --emit-guarded                          also compile each function for the guarded loop (live
                                           objects with destructors); by default that loop interprets
+  --pgo-generate DIR                      instrument the native executable for LLVM PGO; running it
+                                          writes .profraw files into DIR
+  --pgo-use FILE                          compile the native executable with LLVM PGO profile data
+                                          (a .profdata merged from a --pgo-generate build of the same
+                                          project and Phera version)
   --mode hybrid|strict                    build mode (default: hybrid)
   --entry PATH                            entrypoint PHP script (repeatable)
   --include GLOB                          extra PHP files/globs to include (repeatable)
@@ -84,6 +89,58 @@ pub(crate) struct BuildOptions {
     pub emit_guarded: bool,
     pub hot_filter: Option<PathBuf>,
     pub native_lto: Option<NativeLto>,
+    pub pgo: Option<Pgo>,
+}
+
+/// LLVM profile-guided optimization of the generated crate's build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Pgo {
+    /// `-Cprofile-generate=DIR`: an instrumented executable.
+    Generate(PathBuf),
+    /// `-Cprofile-use=FILE`: optimized with merged profile data.
+    Use(PathBuf),
+}
+
+impl Pgo {
+    /// The rustc flag for the generated crate's build, with an absolute
+    /// path (cargo runs rustc from each package's directory).
+    fn rustc_flag(&self) -> Result<String, String> {
+        let absolute = |path: &Path| -> Result<PathBuf, String> {
+            if path.is_absolute() {
+                Ok(path.to_path_buf())
+            } else {
+                std::env::current_dir()
+                    .map(|dir| dir.join(path))
+                    .map_err(|error| format!("cannot resolve `{}`: {error}", path.display()))
+            }
+        };
+        let (flag, path) = match self {
+            Self::Generate(dir) => {
+                let dir = absolute(dir)?;
+                std::fs::create_dir_all(&dir).map_err(|error| {
+                    format!("cannot create PGO directory `{}`: {error}", dir.display())
+                })?;
+                ("-Cprofile-generate=", dir)
+            }
+            Self::Use(file) => {
+                let file = absolute(file)?;
+                if !file.is_file() {
+                    return Err(format!(
+                        "PGO profile `{}` does not exist (merge .profraw files with `llvm-profdata merge -o FILE DIR`)",
+                        file.display()
+                    ));
+                }
+                ("-Cprofile-use=", file)
+            }
+        };
+        let path = path.to_str().ok_or_else(|| {
+            format!("PGO path `{}` is not valid UTF-8", path.display())
+        })?;
+        if path.contains(char::is_whitespace) {
+            return Err(format!("PGO path `{path}` must not contain whitespace"));
+        }
+        Ok(format!("{flag}{path}"))
+    }
 }
 
 impl BuildOptions {
@@ -108,6 +165,7 @@ impl BuildOptions {
             emit_guarded: false,
             hot_filter: None,
             native_lto: None,
+            pgo: None,
         };
         let mut path_given = false;
         while let Some(arg) = arguments.next() {
@@ -128,6 +186,19 @@ impl BuildOptions {
                 "--hot" => {
                     let value = arguments.next().ok_or("--hot needs a JSON file path.")?;
                     options.hot_filter = Some(PathBuf::from(value));
+                }
+                "--pgo-generate" | "--pgo-use" => {
+                    let value = arguments
+                        .next()
+                        .ok_or_else(|| format!("{arg} needs a path."))?;
+                    if options.pgo.is_some() {
+                        return Err("--pgo-generate and --pgo-use can be given once, not both.".into());
+                    }
+                    options.pgo = Some(if arg == "--pgo-use" {
+                        Pgo::Use(PathBuf::from(value))
+                    } else {
+                        Pgo::Generate(PathBuf::from(value))
+                    });
                 }
                 "--native-lto" | "--lto" => {
                     let value = arguments
@@ -229,6 +300,7 @@ impl BuildOptions {
                 (options.emit_guarded, "--emit-guarded"),
                 (options.hot_filter.is_some(), "--hot"),
                 (options.native_lto.is_some(), "--lto/--native-lto"),
+                (options.pgo.is_some(), "--pgo-generate/--pgo-use"),
             ] {
                 if given {
                     return Err(format!("{option} cannot be used with --bytecode."));
@@ -505,7 +577,13 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         );
 
         if !options.emit_rust_only {
-            build_native_crate(&native_out, &emit_cfg.package_name, &output_path)?;
+            let pgo = options.pgo.as_ref().map(Pgo::rustc_flag).transpose()?;
+            build_native_crate(
+                &native_out,
+                &emit_cfg.package_name,
+                &output_path,
+                pgo.as_deref(),
+            )?;
             if options.audit.is_none() {
                 println!("{}", output_path.display());
             }
@@ -946,7 +1024,12 @@ fn lock_build_directory(dir: &Path, name: &str) -> Result<std::fs::File, String>
     lock.map_err(|error| format!("cannot lock `{}`: {error}", lock_path.display()))
 }
 
-fn build_native_crate(crate_dir: &Path, package_name: &str, output: &Path) -> Result<(), String> {
+fn build_native_crate(
+    crate_dir: &Path,
+    package_name: &str,
+    output: &Path,
+    pgo: Option<&str>,
+) -> Result<(), String> {
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| crate_dir.join("target"));
@@ -955,13 +1038,23 @@ fn build_native_crate(crate_dir: &Path, package_name: &str, output: &Path) -> Re
     let _target_lock = lock_build_directory(&target_dir, ".phera-link.lock")?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| std::ffi::OsString::from("cargo"));
     let manifest_path = crate_dir.join("Cargo.toml");
-    let status = Command::new(&cargo)
+    let mut command = Command::new(&cargo);
+    command
         .arg("build")
         .arg("--release")
         .arg("--manifest-path")
         .arg(&manifest_path)
         .arg("--target-dir")
-        .arg(&target_dir)
+        .arg(&target_dir);
+    if let Some(flag) = pgo {
+        // Profile flags go to every crate of the build, as the release
+        // build of `phera` itself gets them; they leave cargo's crate
+        // hashes alone, so a profile from a `--pgo-generate` build of the
+        // same crate matches the `--pgo-use` build.
+        command.env("CARGO_ENCODED_RUSTFLAGS", encoded_rustflags(flag));
+        command.env_remove("RUSTFLAGS");
+    }
+    let status = command
         .status()
         .map_err(|e| format!("failed to invoke cargo: {e}"))?;
     if !status.success() {
@@ -985,6 +1078,19 @@ fn build_native_crate(crate_dir: &Path, package_name: &str, output: &Path) -> Re
             output.display()
         )
     })
+}
+
+/// The caller's rustc flags (`CARGO_ENCODED_RUSTFLAGS`, else `RUSTFLAGS`)
+/// followed by `extra`, in cargo's encoded form.
+fn encoded_rustflags(extra: &str) -> String {
+    let mut flags: Vec<String> = match std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+        Ok(encoded) if !encoded.is_empty() => encoded.split('\x1f').map(str::to_owned).collect(),
+        _ => std::env::var("RUSTFLAGS")
+            .map(|flags| flags.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default(),
+    };
+    flags.push(extra.to_owned());
+    flags.join("\x1f")
 }
 
 fn install_native_binary(source: &Path, destination: &Path) -> std::io::Result<()> {
@@ -1025,5 +1131,39 @@ mod tests {
         assert_eq!(opts.native_lto, Some(NativeLto::Thin));
         assert!(opts.emit_guarded);
         assert_eq!(opts.path, PathBuf::from("benchmarks/bench-objects.php"));
+        assert_eq!(opts.pgo, None);
+    }
+
+    #[test]
+    fn parses_pgo_flags() {
+        let parse = |args: &[&str]| BuildOptions::parse(args.iter().map(|arg| (*arg).to_owned()));
+        let opts = parse(&["--pgo-use", "/tmp/app.profdata", "app.php"]).expect("pgo use");
+        assert_eq!(opts.pgo, Some(Pgo::Use(PathBuf::from("/tmp/app.profdata"))));
+        let opts = parse(&["--pgo-generate", "/tmp/pgo"]).expect("pgo generate");
+        assert_eq!(opts.pgo, Some(Pgo::Generate(PathBuf::from("/tmp/pgo"))));
+        assert!(parse(&["--pgo-use", "a", "--pgo-generate", "b"]).is_err());
+        assert!(parse(&["--pgo-use"]).is_err());
+        assert!(parse(&["--bytecode", "--pgo-use", "a"]).is_err());
+        let missing = Pgo::Use(PathBuf::from("/nonexistent/phera.profdata"));
+        assert!(missing.rustc_flag().is_err());
+        let dir = tempfile::tempdir().expect("temp dir");
+        let profile = dir.path().join("app.profdata");
+        std::fs::write(&profile, b"").expect("write profile");
+        assert_eq!(
+            Pgo::Use(profile.clone()).rustc_flag().expect("flag"),
+            format!("-Cprofile-use={}", profile.display())
+        );
+        let generate = dir.path().join("raw");
+        assert_eq!(
+            Pgo::Generate(generate.clone()).rustc_flag().expect("flag"),
+            format!("-Cprofile-generate={}", generate.display())
+        );
+        assert!(generate.is_dir());
+    }
+
+    #[test]
+    fn appends_pgo_flag_to_encoded_rustflags() {
+        let flags = encoded_rustflags("-Cprofile-use=/p");
+        assert!(flags.ends_with("-Cprofile-use=/p"), "{flags}");
     }
 }

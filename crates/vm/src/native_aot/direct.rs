@@ -36,8 +36,8 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use phera_bytecode::{
-    BinaryOp, CastKind, ConstId, FetchMode, FunctionId, IncDec, MethodSiteId, PathId, Reg, TypeId,
-    UnaryOp,
+    BinaryOp, CastKind, ConstId, FetchMode, FunctionId, IncDec, MethodSiteId, PathId, Reg,
+    StaticId, TypeId, UnaryOp,
 };
 pub use phera_bytecode::{BuiltinUnary, NameId, SymbolId, TypeMask};
 pub use phera_value::Value;
@@ -316,6 +316,35 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         };
         if (self.machine.classes.has_lazy_objects && object.lazy().is_some())
             || !self.runs_body(function, expected)
+            || argc < u32::from(self.machine.code.facts(function).required)
+        {
+            return None;
+        }
+        Some(DirectFn(function))
+    }
+
+    /// The method that `$receiver->name(...)` prepared by `InitMethodCall`
+    /// in `caller` calls with `argc` arguments, when it is a plain PHP
+    /// method the caller may call whose canonical body is `expected`
+    /// (anything else — `__call`, a native method, a lazy object, too few
+    /// arguments — is `None`).
+    #[inline(never)]
+    pub fn direct_method_named(
+        &self,
+        caller: DirectFn,
+        name: NameId,
+        receiver: &Value,
+        argc: u32,
+        expected: CompiledBody<false>,
+    ) -> Option<DirectFn> {
+        let Value::Object(object) = receiver else {
+            return None;
+        };
+        if self.machine.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        let function = self.machine.direct_named_method(caller.0, name, object)?;
+        if !self.runs_body(function, expected)
             || argc < u32::from(self.machine.code.facts(function).required)
         {
             return None;
@@ -721,6 +750,15 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             return Some(root);
         }
         elements(&root, keys, quiet)
+    }
+
+    /// `BindStatic` (`static $formats = [...];`) of a static variable that
+    /// already has a value: a copy of it. The function's first run, which
+    /// computes the initial value, restarts. Only a static whose local the
+    /// form never writes is read this way (`phera-native-gen` checks).
+    #[inline(never)]
+    pub fn direct_static_var(&self, function: DirectFn, variable: StaticId) -> Option<Value> {
+        self.machine.direct_static_value(function.0, variable)
     }
 
     /// `CallNativeDirect` of a pure built-in (`str_contains`, `substr`,

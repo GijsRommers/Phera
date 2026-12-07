@@ -524,9 +524,24 @@ fn fast_u0_f4_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     let mut r0: Option<Value> = a0;
     if let Some(value) = r0.as_mut() { if !ctx.direct_param(f, 0, value) { return None; } }
     let mut r2: Option<Value> = None;
-    if !direct::holds(BinaryOp::Identical, r0.as_ref()?, &Value::Int(0i64))? { return None; }
+    let mut r3: Option<Value> = None;
+    let mut r4: Option<Value> = None;
+    let mut r5: Option<Value> = None;
+    let mut s5_0: Option<Value> = None;
+    'b4: {
+    if !direct::holds(BinaryOp::Identical, r0.as_ref()?, &Value::Int(0i64))? { break 'b4; }
     { let value = ctx.direct_prop(f, PathId(0), this?)?; direct::set(&mut r2, value); }
     { let mut value = direct::take(&mut r2)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    }
+    { let value = direct::copy(this?); direct::set(&mut r3, value); }
+    { let value = direct::binary(BinaryOp::Subtract, r0.as_ref()?, &Value::Int(1i64))?; direct::set(&mut r4, value); }
+    s5_0 = Some(direct::copy(r4.as_ref()?));
+    if RESTARTS_U0_F4.off() { return None; }
+    { let receiver = r3.as_ref()?; let g = ctx.direct_method_named(f, NameId(1), receiver, 1, phera_aot_u0_f4::<false>)?; let value = fast_u0_f4::<G>(ctx, g, Some(receiver), DirectClass::NONE, depth + 1, Some(s5_0.take()?))?; direct::set(&mut r4, value); }
+    direct::clear(&mut r3);
+    { let value = ctx.direct_const(f, ConstId(5))?; direct::set(&mut r5, value); }
+    { let value = direct::binary(BinaryOp::Concat, r4.as_ref()?, r5.as_ref()?)?; direct::set(&mut r4, value); }
+    { let mut value = direct::take(&mut r4)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
     return None;
 }
 
