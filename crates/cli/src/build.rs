@@ -590,12 +590,13 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         write_encoded_image(&native_out.join("src/app.phb"), &bytes)
             .map_err(|error| error.to_string())?;
         eprintln!(
-            "Generated native Rust crate at {} ({} units, {} bodies: {} functions compiled ({} with a direct form, {} left to the interpreter), {} lowered / {} fallback ops) in {} ms",
+            "Generated native Rust crate at {} ({} units, {} bodies: {} functions compiled ({} with a direct form, {} framed, {} left to the interpreter), {} lowered / {} fallback ops) in {} ms",
             native_out.display(),
             generated.stats.units_emitted,
             generated.stats.bodies.name(),
             generated.stats.functions_compiled,
             generated.stats.direct_functions,
+            generated.stats.framed_functions,
             generated.stats.functions_skipped_bodies,
             generated.stats.lowered_instructions,
             generated.stats.fallback_instructions,

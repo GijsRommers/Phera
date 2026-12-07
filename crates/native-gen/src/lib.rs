@@ -30,6 +30,7 @@ pub use cfg::{BasicBlock, partition_blocks};
 use direct_lower::DirectSet;
 use index::{BodyRef, CallTargets, IndexedUnit, ProjectIndex};
 
+pub use direct_lower::FRAMED_DEFAULT_SCORE;
 pub use eligibility::{
     MAX_NATIVE_BLOCKS, MAX_NATIVE_REGISTERS, SkipReason, check_eligibility, is_eligible,
 };
@@ -142,6 +143,8 @@ pub struct NativeGenStats {
     pub direct_functions: usize,
     /// Calls that try their callee's direct form first.
     pub direct_calls: usize,
+    /// Functions without a direct form that got a framed body.
+    pub framed_functions: usize,
     /// Eligible functions left to the interpreter by [`NativeBodies`].
     pub functions_skipped_bodies: usize,
     /// The bodies kept ([`NativeBodies::Auto`] resolved).
@@ -237,12 +240,29 @@ pub fn generate_units(
 /// A unit to emit: its bytecode, source hash and the functions it compiles.
 type SelectedUnit<'a> = (&'a CompiledUnit, [u8; 16], Vec<(u32, &'a Function)>);
 
-/// [`generate_units`] keeping the bodies `bodies` selects.
+/// [`generate_units`] keeping the bodies `bodies` selects, with framed
+/// bodies as `PHERA_FRAMED` asks (off unless it is set: see
+/// [`generate_units_framed`]).
 pub fn generate_units_with(
     units: &[&CompiledUnit],
     abi: NativeAbi,
     filter: &HotFilter,
     bodies: NativeBodies,
+) -> GeneratedNativeCode {
+    generate_units_framed(units, abi, filter, bodies, direct_lower::framed_score())
+}
+
+/// [`generate_units_with`] giving the functions without a direct form a
+/// framed body when `framed` is set and their score reaches it (`i64::MIN`:
+/// every one that lays out). Framed bodies are off by default: on Laravel
+/// they run twice as much generated code but cost as much in hand-overs to
+/// the interpreter as they save.
+pub fn generate_units_framed(
+    units: &[&CompiledUnit],
+    abi: NativeAbi,
+    filter: &HotFilter,
+    bodies: NativeBodies,
+    framed: Option<i64>,
 ) -> GeneratedNativeCode {
     let mut seen_hashes = BTreeSet::new();
     let mut stats = NativeGenStats::default();
@@ -295,7 +315,7 @@ pub fn generate_units_with(
         .collect();
     let before: usize = compiled.iter().map(Vec::len).sum();
     let (index, direct) = loop {
-        let (index, direct) = plan_direct(&emitted, &compiled);
+        let (index, direct) = plan_direct(&emitted, &compiled, framed);
         if bodies == NativeBodies::All {
             break (index, direct);
         }
@@ -349,6 +369,7 @@ pub fn generate_units_with(
         stats.switches += lowered.stats.switches;
         stats.direct_functions += lowered.stats.direct_functions;
         stats.direct_calls += lowered.stats.direct_calls;
+        stats.framed_functions += lowered.stats.framed_functions;
         lowered_units.push(lowered);
     }
 
@@ -366,6 +387,7 @@ pub fn generate_units_with(
 fn plan_direct<'a>(
     emitted: &[SelectedUnit<'a>],
     compiled: &[Vec<u32>],
+    framed: Option<i64>,
 ) -> (ProjectIndex, DirectSet) {
     let indexed: Vec<IndexedUnit<'_>> = emitted
         .iter()
@@ -406,7 +428,7 @@ fn plan_direct<'a>(
             }
         }
     }
-    (index, DirectSet::build(shapes))
+    (index, DirectSet::build(shapes, framed))
 }
 
 /// Whether function `ordinal` of unit `unit_index` keeps its body under
@@ -424,7 +446,7 @@ fn keeps_body(
     };
     match bodies {
         NativeBodies::All | NativeBodies::Auto => true,
-        _ if direct.get(body).is_some() => true,
+        _ if direct.get(body).is_some() || direct.framed(body).is_some() => true,
         NativeBodies::Direct => false,
         NativeBodies::Callers => {
             let targets = CallTargets::find(index, unit, function, index.class_of(body));

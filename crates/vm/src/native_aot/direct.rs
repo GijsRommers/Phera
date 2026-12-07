@@ -64,6 +64,25 @@ pub const MAX_DIRECT_DEPTH: u32 = 64;
 /// (or past `max_execution_time`) in the interpreter, which checks for it.
 pub const LOOP_BUDGET: u32 = 1 << 14;
 
+/// The bit of a framed body's exit position that asks the loop to run only
+/// that one instruction ([`NativeAotCtx::framed_exit`]).
+///
+/// A *framed* body is the code of a function without a direct form, on Rust
+/// locals like a direct form, but run on the function's own frame: it takes
+/// the registers it uses out of the frame when it starts
+/// ([`NativeAotCtx::framed_take`]), and wherever it cannot go on (a call of
+/// a function without a direct form, a `new`, a `clone`, a value its code
+/// does not take) it puts every local back ([`NativeAotCtx::framed_put`])
+/// and hands the frame to the interpreter at that exact instruction. That is
+/// a deopt, not a restart: whatever the body already did (property writes,
+/// calls of direct forms) stays done, and the interpreter goes on from
+/// there. The frame is real the whole time, so backtraces, exceptions,
+/// `func_get_args()` and destructors are the interpreter's own. When the
+/// call it handed over returns into the frame, the loop enters the body
+/// again at the position after it
+/// ([`CompiledBodyPair::resumes`](super::CompiledBodyPair::resumes)).
+pub const FRAMED_STEP: u32 = 1 << 31;
+
 /// Whether a direct form's `CallNativeDirect` of the built-in `name` can
 /// finish there: only the pure built-ins (`str_contains`, `substr`,
 /// `in_array`...) answer in a direct form, any other restarts on every
@@ -394,6 +413,73 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         match self.put(ip, Reg(0), value) {
             Ok(()) => self.return_at(ip, Some(Reg(0))),
             Err(_) => CompiledExit::Interpret { ip: 0 },
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Framed bodies: Rust locals on the function's own frame
+    // -------------------------------------------------------------------------
+
+    /// Moves register `reg` of the running frame into a local of its framed
+    /// body (see [`FRAMED_STEP`]). A PHP reference stays in the register and
+    /// sets `refs`: framed code only runs on plain values, so the body then
+    /// hands the frame straight back. Nothing reads the frame's registers
+    /// while the body runs: it leaves to the interpreter (putting every local
+    /// back first) before anything that could look.
+    #[inline(always)]
+    pub fn framed_take(&mut self, reg: Reg, refs: &mut bool) -> Option<Value> {
+        let slot = self
+            .machine
+            .registers
+            .slot_mut_at(self.base + reg.index())?;
+        if let Some(Value::Reference(_)) = slot {
+            *refs = true;
+            return None;
+        }
+        slot.take()
+    }
+
+    /// Puts a framed body's local back into register `reg`, which
+    /// [`Self::framed_take`] emptied (a local that is unset leaves the
+    /// register unset, as the interpreter would have it).
+    #[inline(always)]
+    pub fn framed_put(&mut self, reg: Reg, value: Value) {
+        if let Some(slot) = self.machine.registers.slot_mut_at(self.base + reg.index()) {
+            *slot = Some(value);
+        }
+    }
+
+    /// A framed body returns `value` from the `return` at `ip`: the frame
+    /// leaves through its first register, as a compact body's does.
+    #[inline(never)]
+    pub fn framed_return(&mut self, ip: u32, value: Value) -> CompiledExit {
+        match self.machine.registers.slot_mut_at(self.base) {
+            Some(slot) => {
+                // The frame is leaving: whatever the register held (a
+                // reference the interpreter bound) is let go of, not
+                // written through.
+                let old = slot.replace(value);
+                discard_option(old);
+                self.return_at(ip, Some(Reg(0)))
+            }
+            // No registers: only `return;` / `return null;` get here.
+            None => self.return_at(ip, None),
+        }
+    }
+
+    /// A framed body hands its frame to the interpreter at `at` (its locals
+    /// already back in the registers): the whole frame from there, or with
+    /// [`FRAMED_STEP`] set, only the instruction there, after which the loop
+    /// resumes the body if `at + 1` is one of its resume positions.
+    #[cold]
+    #[inline(never)]
+    pub fn framed_exit(&mut self, at: u32) -> CompiledExit {
+        let ip = at & !FRAMED_STEP;
+        self.machine.publish(ip as usize);
+        if at & FRAMED_STEP != 0 {
+            CompiledExit::Interpret { ip }
+        } else {
+            CompiledExit::InterpretFrame { ip }
         }
     }
 

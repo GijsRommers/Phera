@@ -119,6 +119,16 @@ pub fn render_generated_mod(abi: NativeAbi, units: &[LoweredUnit], emit_guarded:
             for func in &unit.functions {
                 let path = format!("{}::{}", unit.module_name, func.rust_name);
                 let body = match (&func.restarts, emit_guarded) {
+                    (Some(restarts), true) if func.resumes.is_some() => format!(
+                        "CompiledBodyPair::framed_with_guarded({path}::<false>, {path}::<true>, &{module}::{restarts}, &{module}::{resumes})",
+                        module = unit.module_name,
+                        resumes = func.resumes.as_deref().unwrap_or_default()
+                    ),
+                    (Some(restarts), false) if func.resumes.is_some() => format!(
+                        "CompiledBodyPair::framed({path}::<false>, &{module}::{restarts}, &{module}::{resumes})",
+                        module = unit.module_name,
+                        resumes = func.resumes.as_deref().unwrap_or_default()
+                    ),
                     (Some(restarts), true) => format!(
                         "CompiledBodyPair::compact_with_guarded({path}::<false>, {path}::<true>, &{}::{restarts})",
                         unit.module_name
