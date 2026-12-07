@@ -335,7 +335,9 @@ pub(crate) fn analyze(
             | I::IterEnd { .. } => Edges::Next(vec![next]),
             // Only a pure built-in answers in a direct form; any other
             // native would restart on every call.
-            I::CallNativeDirect { function: native, .. } => {
+            I::CallNativeDirect {
+                function: native, ..
+            } => {
                 let pure = unit.symbols.get(native.index()).is_some_and(|symbol| {
                     phera_vm::native_aot::direct::is_pure_native(&symbol.name)
                 });
@@ -414,31 +416,31 @@ pub(crate) fn analyze(
                 }
                 None => Edges::Restart,
             },
-            I::InitStaticCall { .. } | I::InitCall { .. } | I::InitMethodCall { .. } => match groups
-                .get(&at)
-            {
-                Some((call, group, sends)) => {
-                    let (call, group) = (*call, *group);
-                    let callee = targets.at(call);
-                    let native = group.native;
-                    // A native method is called only when no PHP method
-                    // was found: the direct handler checks the rest.
-                    let native = if callee.is_none() { native } else { None };
-                    if callee.is_none() && native.is_none() {
-                        Edges::Restart
-                    } else {
-                        for (index, &send) in sends.iter().enumerate() {
-                            shape.sends.insert(send, (at, index));
+            I::InitStaticCall { .. } | I::InitCall { .. } | I::InitMethodCall { .. } => {
+                match groups.get(&at) {
+                    Some((call, group, sends)) => {
+                        let (call, group) = (*call, *group);
+                        let callee = targets.at(call);
+                        let native = group.native;
+                        // A native method is called only when no PHP method
+                        // was found: the direct handler checks the rest.
+                        let native = if callee.is_none() { native } else { None };
+                        if callee.is_none() && native.is_none() {
+                            Edges::Restart
+                        } else {
+                            for (index, &send) in sends.iter().enumerate() {
+                                shape.sends.insert(send, (at, index));
+                            }
+                            if let Some(callee) = callee {
+                                shape.calls.insert(call, callee);
+                            }
+                            shape.statics.insert(call, StaticCall { native, ..group });
+                            Edges::Next(vec![next])
                         }
-                        if let Some(callee) = callee {
-                            shape.calls.insert(call, callee);
-                        }
-                        shape.statics.insert(call, StaticCall { native, ..group });
-                        Edges::Next(vec![next])
                     }
+                    None => Edges::Restart,
                 }
-                None => Edges::Restart,
-            },
+            }
             I::SendLocal { .. } | I::SendValue { .. } | I::SendTake { .. } => {
                 Edges::Next(vec![next])
             }
@@ -607,7 +609,11 @@ fn jump_edges(function: &Function) -> Vec<(usize, usize)> {
 /// sends the arguments: no return, no jump into it from elsewhere or out
 /// of it, calls nested in it complete (a `CallMethod` with its fallback
 /// sequence, a prepared call with its own `Call`).
-fn prepared_call(function: &Function, init: usize, jumps: &[(usize, usize)]) -> Option<(usize, Vec<u32>)> {
+fn prepared_call(
+    function: &Function,
+    init: usize,
+    jumps: &[(usize, usize)],
+) -> Option<(usize, Vec<u32>)> {
     use Instruction as I;
     let insts = &function.instructions;
     let mut depth = 0usize;
@@ -867,9 +873,9 @@ impl DirectShape {
                             .get(&(ip as u32))
                             .map(Vec::as_slice)
                             .unwrap_or(&[]);
-                        next.iter()
-                            .chain(switch)
-                            .any(|&target| (target as usize) < len && bit(&returning, target as usize))
+                        next.iter().chain(switch).any(|&target| {
+                            (target as usize) < len && bit(&returning, target as usize)
+                        })
                     }
                 };
                 if reaches {

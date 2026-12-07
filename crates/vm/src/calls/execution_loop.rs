@@ -1022,6 +1022,12 @@ impl<'a> Machine<'a> {
                 CompiledExit::Interpret { ip } => {
                     position = self.interpret_one::<GUARDED, COUNT>(top, ip as usize)?;
                 }
+                CompiledExit::InterpretFrame { ip } => {
+                    return Ok(Position {
+                        frame: top,
+                        ip: ip as usize,
+                    });
+                }
             }
         }
     }

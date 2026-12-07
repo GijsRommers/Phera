@@ -164,6 +164,7 @@ pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -207,6 +208,7 @@ pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(5, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b5: {    'b4: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -283,6 +285,7 @@ pub fn phera_aot_u0_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(7, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b7: {    'b6: {    'b5: {    'b4: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -355,6 +358,7 @@ pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(88, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b88: {    'b86: {    'b85: {    'b84: {    'b83: {    'b79: {    'b78: {    'b77: {    'b73: {    'b72: {    'b71: {    'b70: {    'b67: {    'b66: {    'b65: {    'b62: {    'b61: {    'b60: {    'b59: {    'b58: {    'b55: {    'b54: {    'b53: {    'b49: {    'b48: {    'b47: {    'b46: {    'b43: {    'b42: {    'b41: {    'b39: {    'b38: {    'b37: {    'b36: {    'b30: {    'b29: {    'b28: {    'b27: {    'b24: {    'b23: {    'b22: {    'b18: {    'b17: {    'b16: {    'b15: {    'b12: {    'b11: {    'b10: {    'b6: {    'b5: {    'b4: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -781,6 +785,7 @@ pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(96, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b96: {    'b95: {    'b94: {    'b93: {    'b92: {    'b90: {    'b87: {    'b86: {    'b85: {    'b84: {    'b78: {    'b77: {    'b76: {    'b74: {    'b72: {    'b70: {    'b69: {    'b68: {    'b67: {    'b58: {    'b56: {    'b55: {    'b54: {    'b53: {    'b49: {    'b48: {    'b47: {    'b46: {    'b45: {    'b44: {    'b43: {    'b38: {    'b36: {    'b35: {    'b34: {    'b33: {    'b29: {    'b28: {    'b27: {    'b26: {    'b25: {    'b24: {    'b23: {    'b22: {    'b17: {    'b15: {    'b14: {    'b13: {    'b12: {    'b7: {    'b6: {    'b5: {    'b4: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1211,6 +1216,7 @@ pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(42, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b42: {    'b41: {    'b36: {    'b30: {    'b29: {    'b28: {    'b24: {    'b21: {    'b20: {    'b19: {    'b15: {    'b14: {    'b13: {    'b8: {    'b6: {    'b5: {    'b4: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1410,6 +1416,7 @@ pub fn phera_aot_u0_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1457,6 +1464,7 @@ pub fn phera_aot_u0_f8<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1501,6 +1509,7 @@ pub fn phera_aot_u0_f9<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1545,6 +1554,7 @@ pub fn phera_aot_u0_f10<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(10, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     let mut state = resume;
     'dispatch: loop {
     'b10: {    'b7: {    'b4: {    'b0: {
@@ -1627,6 +1637,7 @@ pub fn phera_aot_u0_f11<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(11, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     let mut state = resume;
     'dispatch: loop {
     'b11: {    'b7: {    'b6: {    'b5: {    'b2: {    'b0: {
@@ -1719,6 +1730,7 @@ pub fn phera_aot_u0_f12<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(4, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b4: {    'b3: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1780,6 +1792,7 @@ pub fn phera_aot_u0_f13<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(4, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b4: {    'b3: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1841,6 +1854,7 @@ pub fn phera_aot_u0_f14<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(10, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b10: {    'b8: {    'b7: {    'b4: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -1921,6 +1935,7 @@ pub fn phera_aot_u0_f15<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(0, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b0: {
     match resume {
         0 => break 'b0,
@@ -1959,6 +1974,7 @@ pub fn phera_aot_u0_f16<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(8, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b8: {    'b7: {    'b6: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2092,6 +2108,7 @@ pub fn phera_aot_u0_f22<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(4, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b4: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2145,6 +2162,7 @@ pub fn phera_aot_u0_f23<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(3, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b3: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2213,6 +2231,7 @@ pub fn phera_aot_u0_f24<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(6, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b6: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2269,6 +2288,7 @@ pub fn phera_aot_u0_f25<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(4, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b4: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2318,6 +2338,7 @@ pub fn phera_aot_u0_f26<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(3, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b3: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2390,6 +2411,7 @@ pub fn phera_aot_u0_f27<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(5, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b5: {    'b4: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2453,6 +2475,7 @@ pub fn phera_aot_u0_f28<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(6, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b6: {    'b5: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2519,6 +2542,7 @@ pub fn phera_aot_u0_f29<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(3, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b3: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2570,6 +2594,7 @@ pub fn phera_aot_u0_f30<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(8, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b8: {    'b7: {    'b6: {    'b5: {    'b4: {    'b3: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2645,6 +2670,7 @@ pub fn phera_aot_u0_f31<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(11, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b11: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2709,6 +2735,7 @@ pub fn phera_aot_u0_f32<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(5, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b5: {    'b4: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2772,6 +2799,7 @@ pub fn phera_aot_u0_f33<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(4, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b4: {    'b3: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2832,6 +2860,7 @@ pub fn phera_aot_u0_f34<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(4, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b4: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2883,6 +2912,7 @@ pub fn phera_aot_u0_f35<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(3, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -2931,6 +2961,7 @@ pub fn phera_aot_u0_f36<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(5, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b5: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -3000,6 +3031,7 @@ pub fn phera_aot_u0_f38<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(4, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b4: {    'b3: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -3080,6 +3112,7 @@ pub fn phera_aot_u0_f39<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(7, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b7: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -3136,6 +3169,7 @@ pub fn phera_aot_u0_f40<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(3, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b3: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -3204,6 +3238,7 @@ pub fn phera_aot_u0_f41<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(4, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b4: {    'b3: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -3266,6 +3301,7 @@ pub fn phera_aot_u0_f42<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(9, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b9: {    'b7: {    'b5: {    'b4: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -3509,6 +3545,7 @@ pub fn phera_aot_u0_f48<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -3555,6 +3592,7 @@ pub fn phera_aot_u0_f49<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(5, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b5: {    'b4: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -3616,6 +3654,7 @@ pub fn phera_aot_u0_f50<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -3674,6 +3713,7 @@ pub fn phera_aot_u0_f52<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(4, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b4: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -3725,6 +3765,7 @@ pub fn phera_aot_u0_f53<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -3771,6 +3812,7 @@ pub fn phera_aot_u0_f54<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(2, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -6986,6 +7028,7 @@ pub fn phera_aot_u0_f59<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(17, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     let mut state = resume;
     'dispatch: loop {
     'b17: {    'b14: {    'b13: {    'b11: {    'b8: {    'b4: {    'b0: {

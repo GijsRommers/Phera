@@ -133,9 +133,9 @@ impl Pgo {
                 ("-Cprofile-use=", file)
             }
         };
-        let path = path.to_str().ok_or_else(|| {
-            format!("PGO path `{}` is not valid UTF-8", path.display())
-        })?;
+        let path = path
+            .to_str()
+            .ok_or_else(|| format!("PGO path `{}` is not valid UTF-8", path.display()))?;
         if path.contains(char::is_whitespace) {
             return Err(format!("PGO path `{path}` must not contain whitespace"));
         }
@@ -192,7 +192,9 @@ impl BuildOptions {
                         .next()
                         .ok_or_else(|| format!("{arg} needs a path."))?;
                     if options.pgo.is_some() {
-                        return Err("--pgo-generate and --pgo-use can be given once, not both.".into());
+                        return Err(
+                            "--pgo-generate and --pgo-use can be given once, not both.".into()
+                        );
                     }
                     options.pgo = Some(if arg == "--pgo-use" {
                         Pgo::Use(PathBuf::from(value))

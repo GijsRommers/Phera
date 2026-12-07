@@ -169,6 +169,11 @@ pub enum CompiledExit {
     Return(Option<Reg>),
     /// Hand off to `Machine::run` starting at exact bytecode `ip` (for unsupported ops or deopt).
     Interpret { ip: u32 },
+    /// Hand the whole frame to `Machine::run` at `ip`: the interpreter runs
+    /// it, and compiled code takes over again only at a call or a return.
+    /// The compact body of a function with a direct form leaves this way
+    /// when the direct form restarts or is off.
+    InterpretFrame { ip: u32 },
     /// A callee frame was pushed onto `CallStack` (with caller's resume `ip`
     /// already published); switch execution to the new top frame iteratively
     /// without Rust stack recursion.

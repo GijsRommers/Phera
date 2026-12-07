@@ -349,6 +349,7 @@ pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(3, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -462,6 +463,7 @@ pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(13, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b13: {    'b9: {    'b7: {    'b6: {    'b4: {    'b3: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -584,6 +586,7 @@ pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(8, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b8: {    'b6: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
@@ -670,6 +673,7 @@ pub fn phera_aot_u0_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(this) = this { direct::discard(this); }
         if let Some(value) = value { return ctx.direct_entered(13, value); }
     }
+    if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     'b13: {    'b12: {    'b11: {    'b10: {    'b9: {    'b3: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,

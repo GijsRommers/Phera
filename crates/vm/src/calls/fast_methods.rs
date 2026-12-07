@@ -1455,7 +1455,8 @@ impl Machine<'_> {
         let class = object.class.as_any().downcast_ref::<Class>()?;
         let key = self.code.unit_name_key(caller, name);
         let packed = self.classes.method_table(class).get(key)?;
-        if packed.is_abstract() || packed.is_static() || !matches!(packed.kind(), MethodKind::User) {
+        if packed.is_abstract() || packed.is_static() || !matches!(packed.kind(), MethodKind::User)
+        {
             return None;
         }
         let function = packed.user_function()?;

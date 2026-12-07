@@ -31,6 +31,11 @@
 //! body for the loop without destructors (`G == false`, every destructor
 //! check folds away); the guarded form is only built on request
 //! (`--emit-guarded`), and otherwise the guarded loop interprets.
+//!
+//! A function with a direct form gets a compact unguarded body: it tries
+//! the direct form and hands the frame to the interpreter otherwise
+//! (`CompiledExit::InterpretFrame`); only the guarded form keeps the
+//! canonical code.
 
 use std::fmt::Write as _;
 
@@ -346,6 +351,15 @@ fn lower_function(
             insts.len().saturating_sub(1)
         );
         let _ = writeln!(out, "    }}");
+        // A compact body: the interpreter runs what the direct form leaves
+        // (a restart, a form that is off, a frame resumed after a call), so
+        // the canonical code is not built a second time beside the direct
+        // form. Only the guarded loop, which never runs direct forms, keeps
+        // the canonical code.
+        let _ = writeln!(
+            out,
+            "    if !G {{ return CompiledExit::InterpretFrame {{ ip: resume }}; }}"
+        );
     }
     if emitter.uses_loop {
         let _ = writeln!(out, "    let mut state = resume;");
@@ -1508,9 +1522,7 @@ impl<'a> Emitter<'a> {
                 ),
                 &[ip + 2],
             ),
-            I::SendSpread { src } => {
-                self.plain(&format!("ctx.send_spread({ip}, Reg({}))", src.0))
-            }
+            I::SendSpread { src } => self.plain(&format!("ctx.send_spread({ip}, Reg({}))", src.0)),
             // `static $cache = [...];` once the static has its value; the
             // first run, the initializer, is the interpreter's.
             I::BindStatic {

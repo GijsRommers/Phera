@@ -540,7 +540,10 @@ fn a9_lowers_statics_dynamic_calls_and_spreads() {
 fn a9_statics_dynamic_calls_and_spreads_match_php() {
     let out = assert_parity("parity_direct_a9", parity_direct_a9::ENTRIES);
     assert!(out.starts_with("int(2026)\nint(2026)\nint(12)\n"), "{out}");
-    assert!(out.contains("caught boom inside get @58\"\n613500\n"), "{out}");
+    assert!(
+        out.contains("caught boom inside get @58\"\n613500\n"),
+        "{out}"
+    );
     assert!(
         out.contains("Unknown getter 'nope' line 64\n  get:172\n  A9\\run:216\n"),
         "{out}"
