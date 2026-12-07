@@ -18,11 +18,13 @@ pub const MULTI: MethodEntry = MethodEntry::public_async(
     "multi",
     &[Param::new("value", ParamType::Int).optional()],
     |c, o, a| dispatch("multi", c, o, a),
-);
+)
+.with_ready(|c, r, a| crate::transaction::ready_pipeline("multi", c, r, a));
 
 /// `$redis->pipeline()`
 pub const PIPELINE: MethodEntry =
-    MethodEntry::public_async("pipeline", &[], |c, o, a| dispatch("pipeline", c, o, a));
+    MethodEntry::public_async("pipeline", &[], |c, o, a| dispatch("pipeline", c, o, a))
+        .with_ready(|c, r, a| crate::transaction::ready_pipeline("pipeline", c, r, a));
 
 /// `$redis->unwatch()`
 pub const UNWATCH: MethodEntry =

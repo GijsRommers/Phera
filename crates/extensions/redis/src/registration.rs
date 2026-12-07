@@ -28,6 +28,23 @@ macro_rules! command {
     };
 }
 
+macro_rules! ready_command {
+    ($family:ident, $name:literal, $verb:literal) => {
+        |context, receiver, arguments| {
+            crate::dispatch::ready_pipeline_command(
+                crate::commands::Command {
+                    family: crate::commands::Family::$family,
+                    name: $name,
+                    verb: $verb,
+                },
+                context,
+                receiver,
+                arguments,
+            )
+        }
+    };
+}
+
 mod connection;
 mod constants;
 mod geo;

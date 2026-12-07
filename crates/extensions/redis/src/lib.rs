@@ -10,6 +10,7 @@ mod pool;
 mod pubsub;
 mod registration;
 mod reply;
+mod resp;
 mod scan;
 mod transaction;
 

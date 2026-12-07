@@ -1,6 +1,7 @@
 //! Live tests against the dedicated Redis container (port 16399), each with
 //! its own pool, keys and persistent id.
 use super::*;
+use crate::resp::{RespValue, WireCmd};
 use std::time::Duration;
 
 fn endpoint() -> Endpoint {
@@ -13,10 +14,10 @@ fn endpoint() -> Endpoint {
 }
 
 async fn id(lease: &Lease) -> i64 {
-    let mut command = redis::cmd("CLIENT");
+    let mut command = WireCmd::new("CLIENT");
     command.arg("ID");
-    match lease.query(command, 2.0).await.unwrap() {
-        Value::Int(id) => id,
+    match lease.query(&command, 2.0).await.unwrap() {
+        RespValue::Int(id) => id,
         value => panic!("unexpected id {value:?}"),
     }
 }
@@ -48,25 +49,30 @@ async fn reuse_and_cleanup_after_multi_watch_database_and_client_name() {
         vec!["WATCH", &watched],
         vec!["MULTI"],
     ] {
-        let mut command = redis::cmd(args[0]);
-        command.arg(&args[1..]);
-        first.query(command, 2.0).await.unwrap();
+        let mut command = WireCmd::new(args[0]);
+        for arg in &args[1..] {
+            command.arg(*arg);
+        }
+        first.query(&command, 2.0).await.unwrap();
     }
     drop(first);
     let second = lease(&pool).await;
     assert_eq!(id(&second).await, original);
-    let mut name = redis::cmd("CLIENT");
+    let mut name = WireCmd::new("CLIENT");
     name.arg("GETNAME");
-    assert!(matches!(second.query(name, 2.0).await.unwrap(), Value::Nil));
-    let mut info = redis::cmd("CLIENT");
+    assert!(matches!(
+        second.query(&name, 2.0).await.unwrap(),
+        RespValue::Nil
+    ));
+    let mut info = WireCmd::new("CLIENT");
     info.arg("INFO");
-    let Value::BulkString(info) = second.query(info, 2.0).await.unwrap() else {
+    let RespValue::BulkString(info) = second.query(&info, 2.0).await.unwrap() else {
         panic!("info");
     };
     assert!(String::from_utf8_lossy(&info).contains("db=0"));
     assert!(matches!(
-        second.query(redis::cmd("PING"), 2.0).await.unwrap(),
-        Value::SimpleString(_)
+        second.query(&WireCmd::new("PING"), 2.0).await.unwrap(),
+        RespValue::SimpleString(_)
     ));
 }
 
@@ -82,9 +88,9 @@ async fn limit_and_killed_connection_replacement() {
         "a second borrower waits while the only socket is lent"
     );
     let killer = acquire(endpoint()).await.unwrap();
-    let mut kill = redis::cmd("CLIENT");
+    let mut kill = WireCmd::new("CLIENT");
     kill.arg("KILL").arg("ID").arg(original);
-    killer.query(kill, 2.0).await.unwrap();
+    killer.query(&kill, 2.0).await.unwrap();
     drop(first);
     let second = lease(&pool).await;
     assert_ne!(id(&second).await, original);
@@ -100,18 +106,18 @@ async fn cancelled_blocking_command_retires_the_socket() {
     let first = lease(&pool).await;
     let original = id(&first).await;
     let observer = acquire(endpoint()).await.unwrap();
-    let mut command = redis::cmd("BLPOP");
+    let mut command = WireCmd::new("BLPOP");
     command
         .arg(format!("phera:pool:cancel:{}", std::process::id()))
-        .arg(0);
+        .arg(0i64);
     {
-        let blocking = first.query(command, 0.0);
+        let blocking = first.query(&command, 0.0);
         tokio::pin!(blocking);
         let wait_until_sent = timeout(Duration::from_secs(2), async {
             loop {
-                let mut list = redis::cmd("CLIENT");
+                let mut list = WireCmd::new("CLIENT");
                 list.arg("LIST").arg("ID").arg(original);
-                let Value::BulkString(info) = observer.query(list, 2.0).await.unwrap() else {
+                let RespValue::BulkString(info) = observer.query(&list, 2.0).await.unwrap() else {
                     panic!("expected CLIENT LIST output");
                 };
                 if String::from_utf8_lossy(&info).contains("cmd=blpop") {
@@ -139,8 +145,12 @@ fn connection_survives_its_opening_worker() {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(acquire(endpoint()))
-            .unwrap()
+            .block_on(async {
+                let lease = acquire(endpoint()).await.unwrap();
+                // Also exercise attaching on worker 1 before worker 1 shuts down.
+                assert!(id(&lease).await > 0);
+                lease
+            })
     })
     .join()
     .unwrap();
@@ -160,38 +170,27 @@ fn connection_survives_its_opening_worker() {
 #[tokio::test]
 async fn subscribed_socket_is_cleaned_before_reuse() {
     let pool = isolated(1);
-    // A socket that receives pushes, as a subscription would use.
-    let subscriber = async {
-        let settings =
-            redis::RedisConnectionInfo::default().set_protocol(redis::ProtocolVersion::RESP3);
-        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        endpoint()
-            .open(
-                settings,
-                redis::AsyncConnectionConfig::new()
-                    .set_push_sender(sender)
-                    .set_response_timeout(None),
-                Some(Duration::from_secs(1)),
-            )
-            .await
-    };
-    let first = Lease(pool.acquire(endpoint(), subscriber).await.unwrap());
-    let mut subscribe = redis::cmd("SUBSCRIBE");
+    let first = lease(&pool).await;
+    let mut hello = WireCmd::new("HELLO");
+    hello.arg(3i64);
+    first.query(&hello, 2.0).await.unwrap();
+    let mut subscribe = WireCmd::new("SUBSCRIBE");
     subscribe.arg(format!("phera:pool:subscribe:{}", std::process::id()));
-    first.query(subscribe, 2.0).await.unwrap();
+    first.query(&subscribe, 2.0).await.unwrap();
     drop(first);
     let second = lease(&pool).await;
-    let mut info = redis::cmd("CLIENT");
+    let mut info = WireCmd::new("CLIENT");
     info.arg("INFO");
-    let Value::BulkString(info) = second.query(info, 2.0).await.unwrap() else {
+    let RespValue::BulkString(info) = second.query(&info, 2.0).await.unwrap() else {
         panic!("info");
     };
     assert!(String::from_utf8_lossy(&info).contains("sub=0"));
     assert!(matches!(
-        second.query(redis::cmd("PING"), 2.0).await.unwrap(),
-        Value::SimpleString(_)
+        second.query(&WireCmd::new("PING"), 2.0).await.unwrap(),
+        RespValue::SimpleString(_)
     ));
 }
+
 #[tokio::test]
 async fn rejects_a_server_restricted_to_tls_1_0() {
     use phera_extension_api::Value as PhpValue;
