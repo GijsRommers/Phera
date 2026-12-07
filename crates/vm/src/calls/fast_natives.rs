@@ -110,7 +110,7 @@ impl Machine<'_> {
 
     /// Only resolve classes already present in the request. A miss may
     /// autoload a class or emit a warning through the general intrinsic.
-    fn loaded_class<'a>(&'a self, value: &'a Value) -> Option<&'a Class> {
+    pub(crate) fn loaded_class<'a>(&'a self, value: &'a Value) -> Option<&'a Class> {
         match value {
             Value::Object(object) => object.class.as_any().downcast_ref::<Class>(),
             name => self
@@ -145,7 +145,7 @@ impl Machine<'_> {
         let base = position.frame.base();
         let arg_base = base + args.index();
         let Some(pure) = link.pure else {
-            return self.lean_direct::<GUARDED>(position, link, (arg_base, count), destination);
+            return self.lean_direct(position, link, (arg_base, count), destination);
         };
         let values = self.registers.window(arg_base, count);
         if values.len() != count {
@@ -175,7 +175,7 @@ impl Machine<'_> {
     /// `CallNativeDirect` of a lean native function (see
     /// `calls::lean_natives`) on arguments its parameters take as they are.
     #[inline(never)]
-    fn lean_direct<const GUARDED: bool>(
+    fn lean_direct(
         &mut self,
         position: Position,
         link: NativeLink,
@@ -199,7 +199,7 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        self.run_lean::<GUARDED>(
+        self.run_lean(
             position,
             (body, name, link.id),
             (arg_base, count),
@@ -211,7 +211,7 @@ impl Machine<'_> {
     /// `Call` of a lean native function prepared by `InitCall` on arguments
     /// its parameters take as they are (see `Vm::call_lean_native`).
     #[inline(never)]
-    fn lean_prepared<const GUARDED: bool>(
+    fn lean_prepared(
         &mut self,
         position: Position,
         destination: Reg,
@@ -248,7 +248,7 @@ impl Machine<'_> {
             _ => return None,
         };
         self.stack.pop_plain();
-        Some(self.run_lean::<GUARDED>(
+        Some(self.run_lean(
             position,
             (body, entry.name, id),
             (call.base(), count),
@@ -282,7 +282,7 @@ impl Machine<'_> {
             answer => answer,
         };
         if answer == 1
-            && let Some(step) = self.lean_prepared::<GUARDED>(position, destination, call, id)
+            && let Some(step) = self.lean_prepared(position, destination, call, id)
         {
             return step;
         }
@@ -471,7 +471,7 @@ fn prepared_pure(answer: u8) -> Option<PreparedPure> {
     }
 }
 
-fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value> {
+pub(crate) fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value> {
     match pure {
         PureNative::StrStartsWith => {
             let [h, n] = values else { return None };

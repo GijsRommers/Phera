@@ -32,7 +32,7 @@ impl ClassDefinitions {
                 parent: None,
                 interfaces: Vec::new(),
                 trait_names: phera_value::PhpArray::empty_rc(),
-                traits: Vec::new(),
+                traits: Box::default(),
                 enum_info: None,
                 kind: ClassKind::Class,
                 is_abstract: false,
@@ -275,7 +275,7 @@ impl ClassDefinitions {
                     parent,
                     interfaces,
                     trait_names: phera_value::PhpArray::empty_rc(),
-                    traits: Vec::new(),
+                    traits: Box::default(),
                     enum_info,
                     kind: match entry.kind {
                         NativeKind::Interface => ClassKind::Interface,

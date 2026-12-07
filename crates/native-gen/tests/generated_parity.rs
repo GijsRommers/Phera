@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use phera_aot::{ImageTarget, blake2b_128};
 use phera_extension_api::testing::oracle::{find_php, php_version_id};
-use phera_native_gen::{HotFilter, generate_units};
+use phera_native_gen::{HotFilter, NativeBodies, generate_units_with};
 use phera_runtime::Runtime;
 use phera_runtime::image::{compile_bytes_for_target, native_abi};
 use phera_vm::native_aot::{CompiledBodyPair, NativeAotRegistry};
@@ -56,6 +56,13 @@ mod parity_direct_a8;
 #[path = "fixtures/parity_direct_a9.rs"]
 mod parity_direct_a9;
 
+/// Generated with [`NativeBodies::Callers`]: only functions with a direct
+/// form and functions calling one have native code.
+#[rustfmt::skip]
+#[allow(clippy::all, unused)]
+#[path = "fixtures/parity_direct_a10.rs"]
+mod parity_direct_a10;
+
 /// Two files whose bodies call each other's: `u0` is parity_cross.php,
 /// `u1` parity_cross_lib.php.
 #[rustfmt::skip]
@@ -70,6 +77,11 @@ fn fixtures() -> PathBuf {
 /// The generated units for the scripts `names` (one build), each followed
 /// by the table of its bodies, with the number of functions of each file.
 fn generated_units(names: &[&str]) -> Vec<(String, usize)> {
+    generated_units_with(names, NativeBodies::All)
+}
+
+/// [`generated_units`] keeping the bodies `bodies` selects.
+fn generated_units_with(names: &[&str], bodies: NativeBodies) -> Vec<(String, usize)> {
     let units: Vec<_> = names
         .iter()
         .map(|name| {
@@ -80,7 +92,7 @@ fn generated_units(names: &[&str]) -> Vec<(String, usize)> {
         })
         .collect();
     let refs: Vec<_> = units.iter().collect();
-    let generated = generate_units(&refs, native_abi(), &HotFilter::All);
+    let generated = generate_units_with(&refs, native_abi(), &HotFilter::All, bodies);
     generated
         .units
         .iter()
@@ -99,16 +111,32 @@ fn with_entries(lowered: &phera_native_gen::LoweredUnit) -> String {
     let mut source = lowered.rust_source.clone();
     source.push_str("\nuse phera_vm::native_aot::CompiledBodyPair;\n\n");
     source.push_str("/// Every compiled body of this unit by ordinal.\n");
-    source.push_str("pub const ENTRIES: &[(u32, CompiledBodyPair)] = &[\n");
+    source.push_str("pub static ENTRIES: &[(u32, CompiledBodyPair)] = &[\n");
     for function in &lowered.functions {
         let rust = &function.rust_name;
-        source.push_str(&format!(
-            "    ({}, CompiledBodyPair::lowered_with_guarded({rust}::<false>, {rust}::<true>)),\n",
-            function.ordinal
-        ));
+        let body = match &function.restarts {
+            Some(restarts) => format!(
+                "CompiledBodyPair::compact_with_guarded({rust}::<false>, {rust}::<true>, &{restarts})"
+            ),
+            None => {
+                format!("CompiledBodyPair::lowered_with_guarded({rust}::<false>, {rust}::<true>)")
+            }
+        };
+        let leaf = if function.leaf { ".leaf()" } else { "" };
+        source.push_str(&format!("    ({}, {body}{leaf}),\n", function.ordinal));
     }
     source.push_str("];\n");
     source
+}
+
+/// The number of bodies a generated unit registers in `ENTRIES`.
+fn bodies(source: &str) -> usize {
+    source
+        .matches("CompiledBodyPair::lowered_with_guarded(")
+        .count()
+        + source
+            .matches("CompiledBodyPair::compact_with_guarded(")
+            .count()
 }
 
 fn check_fixture_is_current(name: &str, all_compiled: bool) {
@@ -120,9 +148,7 @@ fn check_generated(relative: &str, expected: &str, functions: usize, all_compile
     let name = relative;
     if all_compiled {
         assert_eq!(
-            expected
-                .matches("CompiledBodyPair::lowered_with_guarded(")
-                .count(),
+            bodies(expected),
             functions,
             "{name}: every function of the fixture should be compiled"
         );
@@ -244,6 +270,13 @@ fn direct_a9_fixture_is_current() {
 }
 
 #[test]
+fn direct_a10_fixture_is_current() {
+    let (expected, functions) =
+        generated_units_with(&["parity_direct_a10"], NativeBodies::Callers).remove(0);
+    check_generated("parity_direct_a10.rs", &expected, functions, false);
+}
+
+#[test]
 fn cross_fixture_is_current() {
     let units = generated_units(&["parity_cross", "parity_cross_lib"]);
     for (index, (expected, functions)) in units.iter().enumerate() {
@@ -335,7 +368,15 @@ fn guarded_destructor_order_matches_php() {
 fn guarded_loop_interprets_without_guarded_bodies() {
     let unguarded: Vec<(u32, CompiledBodyPair)> = parity_destructors::ENTRIES
         .iter()
-        .map(|&(ordinal, body)| (ordinal, CompiledBodyPair::lowered(body.unguarded)))
+        .map(|&(ordinal, body)| {
+            (
+                ordinal,
+                CompiledBodyPair {
+                    guarded: None,
+                    ..body
+                },
+            )
+        })
         .collect();
     let out = assert_parity("parity_destructors", &unguarded);
     assert!(
@@ -551,4 +592,90 @@ fn a9_statics_dynamic_calls_and_spreads_match_php() {
     assert!(out.contains("\n123\n600\nbase<1<2<3 base<1\n"), "{out}");
     assert!(out.contains("missing(1,2) secret 4+5\n"), "{out}");
     assert!(out.ends_with("?\ndone\n"), "{out}");
+}
+
+#[test]
+fn a10_keeps_direct_forms_and_their_callers_only() {
+    let (a10, functions) =
+        generated_units_with(&["parity_direct_a10"], NativeBodies::Callers).remove(0);
+    let bodies = bodies(&a10);
+    assert!(
+        bodies < functions,
+        "{bodies} of {functions} bodies kept\n{a10}"
+    );
+    // Loops: a `for` counter steps in place and a jump back spends the
+    // budget; a `foreach` does not.
+    for helper in [
+        "direct::step(&mut r",
+        "budget = budget.checked_sub(1)?; continue 'l",
+        "let mut budget: u32 = direct::LOOP_BUDGET;",
+        "ctx.direct_named_native(f, (SymbolId(",
+        "ctx.direct_native_method(f, MethodSiteId(",
+    ] {
+        assert!(a10.contains(helper), "no {helper}\n{a10}");
+    }
+    for name in [
+        "A10\\sum_to",
+        "A10\\open_for",
+        "A10\\digits",
+        "A10\\halvings",
+        "A10\\grow",
+        "A10\\long_sum",
+        "A10\\grid",
+        "A10\\cached_or_search",
+        "A10\\traits_of",
+        "A10\\traits_recursive",
+        "A10\\has_method",
+        "A10\\object_id",
+        "A10\\class_of",
+        "A10\\nullish",
+        "A10\\seen",
+        "A10\\year_of",
+        "A10\\n_of",
+    ] {
+        assert!(
+            a10.contains(&format!("// PHP: {name} (direct form)")),
+            "{name} has no direct form\n{a10}"
+        );
+    }
+    // `drive` has no direct form (it adds to `$total` from calls in a
+    // loop it may leave), but calls direct forms: it keeps its body.
+    assert!(a10.contains("// PHP: A10\\drive\n"), "{a10}");
+    // `run` makes objects and echoes and calls no direct form directly
+    // from code that has one... it calls them all: it keeps its body too,
+    // while the class methods that only `run` reaches the canonical way
+    // are left to the interpreter.
+    assert!(!a10.contains("// PHP: A10\\Magic::__get"), "{a10}");
+}
+
+#[test]
+fn a10_loops_builtins_native_methods_and_property_reads_match_php() {
+    let out = assert_parity("parity_direct_a10", parity_direct_a10::ENTRIES);
+    assert!(
+        out.starts_with("55 0 5 9\n55 0 5 9\n55 0 5 9\nint(1024)\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("float(9.223372036854776E+18)\nfloat(5.5)\n"),
+        "{out}"
+    );
+    // `open_for('a', 'c')` increments a string: deprecated, and the
+    // canonical path's.
+    assert!(
+        out.contains("int(20)\nint(0)\nint(4)\nint(6)\nint(13)\nint(30000)\nint(60000)\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("autoload A10\\Later\nA10\\LaterTrait\nA10\\LaterTrait\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("first unseen first\nfirst unseen first\nError: Object A10\\Base#"),
+        "{out}"
+    );
+    assert!(out.contains("2026 stamp:2025\n2026 stamp:2025\n"), "{out}");
+    assert!(
+        out.ends_with("must not be accessed before initialization\ndone\n"),
+        "{out}"
+    );
 }

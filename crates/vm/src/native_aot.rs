@@ -74,6 +74,18 @@ pub struct CompiledBodyPair {
     /// `phera-native-gen`: Tier 2's typed loop beats a lowering that calls
     /// one helper per instruction on the loops it takes.
     pub defers_to_fast_tier: bool,
+    /// For a compact unguarded body (a function with a direct form, see
+    /// `phera-native-gen`'s `lower`): the restart tally of its direct form.
+    /// Such a body runs nothing but that form, from the entry, while the
+    /// form is on; everywhere else (a frame resumed after a call, a form
+    /// that turned itself off) it hands the frame straight back. The loop
+    /// asks [`Self::runs_at`] first and does not leave its hot path for it.
+    pub direct: Option<&'static direct::Restarts>,
+    /// A compact body whose direct form calls nothing and has no loop: the
+    /// interpreter runs such a function for less than an entry into native
+    /// code costs, so `Machine::run` does not enter it (see
+    /// [`Self::entered_at`]); native callers still run it in place.
+    pub leaf: bool,
 }
 
 impl CompiledBodyPair {
@@ -85,6 +97,8 @@ impl CompiledBodyPair {
             unguarded,
             guarded: Some(guarded),
             defers_to_fast_tier: false,
+            direct: None,
+            leaf: false,
         }
     }
 
@@ -96,6 +110,8 @@ impl CompiledBodyPair {
             unguarded,
             guarded: None,
             defers_to_fast_tier: true,
+            direct: None,
+            leaf: false,
         }
     }
 
@@ -109,13 +125,60 @@ impl CompiledBodyPair {
             unguarded,
             guarded: Some(guarded),
             defers_to_fast_tier: true,
+            direct: None,
+            leaf: false,
         }
     }
 
-    /// Whether the loop with guard `G` has a body to run.
+    /// The compact unguarded body of a function with a direct form, whose
+    /// direct form keeps its restart tally in `restarts`.
+    pub const fn compact(
+        unguarded: CompiledBody<false>,
+        restarts: &'static direct::Restarts,
+    ) -> Self {
+        Self {
+            direct: Some(restarts),
+            ..Self::lowered(unguarded)
+        }
+    }
+
+    /// [`Self::compact`] with a guarded body too (`phera build
+    /// --emit-guarded`), which keeps the canonical code.
+    pub const fn compact_with_guarded(
+        unguarded: CompiledBody<false>,
+        guarded: CompiledBody<true>,
+        restarts: &'static direct::Restarts,
+    ) -> Self {
+        Self {
+            direct: Some(restarts),
+            ..Self::lowered_with_guarded(unguarded, guarded)
+        }
+    }
+
+    /// Marks a compact body as a leaf (see [`Self::leaf`]).
+    pub const fn leaf(self) -> Self {
+        Self { leaf: true, ..self }
+    }
+
+    /// Whether `Machine::run`, with guard `G`, enters this body at `ip`:
+    /// [`Self::runs_at`], except for a leaf the unguarded loop interprets.
     #[inline(always)]
-    pub(crate) fn has_form<const G: bool>(self) -> bool {
-        !G || self.guarded.is_some()
+    pub(crate) fn entered_at<const G: bool>(self, ip: usize) -> bool {
+        (G || !self.leaf) && self.runs_at::<G>(ip)
+    }
+
+    /// Whether the loop with guard `G` has anything to run at `ip`: the
+    /// guarded loop needs a guarded body, and a compact unguarded body runs
+    /// only its direct form, from the entry, while the form is on.
+    #[inline(always)]
+    pub(crate) fn runs_at<const G: bool>(self, ip: usize) -> bool {
+        if G {
+            return self.guarded.is_some();
+        }
+        match self.direct {
+            None => true,
+            Some(restarts) => ip == 0 && !restarts.off(),
+        }
     }
 
     /// Whether the unguarded loop leaves the function with `facts` to the
@@ -138,7 +201,7 @@ impl CompiledBodyPair {
     }
 
     /// Runs the form matching `G` on `frame`, at nesting depth `depth`.
-    /// Callers check [`Self::has_form`] first; a missing guarded form
+    /// Callers check [`Self::runs_at`] first; a missing guarded form
     /// interprets from `resume`.
     #[inline(always)]
     pub(crate) fn run<const G: bool>(
@@ -624,7 +687,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
             return None;
         }
         let body = self.machine.code.compiled_body(next.frame.function)?;
-        if !body.has_form::<G>()
+        if !body.runs_at::<G>(next.ip)
             || (!G && body.yields_to_fast_tier(self.machine.code.facts(next.frame.function)))
         {
             return None;

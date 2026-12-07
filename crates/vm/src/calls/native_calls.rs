@@ -132,7 +132,7 @@ impl Vm {
                 }
             }
             self.call_stack.pop_call()?;
-            self.registers.truncate(call.start());
+            self.registers.release_prepared(call.start(), call.base());
             let arguments = arguments.get(..count).unwrap_or_default();
             return self.invoke_sync_function(
                 entry.name,
@@ -150,7 +150,7 @@ impl Vm {
             }
         }
         self.call_stack.pop_call()?;
-        self.registers.truncate(call.start());
+        self.registers.release_prepared(call.start(), call.base());
         let result = self.invoke_sync_function(
             entry.name,
             handler,

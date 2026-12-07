@@ -130,6 +130,9 @@ struct StaticCall {
     /// computed between it and the `Call`): the receiver register and the
     /// method's name.
     method: Option<(Reg, u32)>,
+    /// `class_uses($class)`: a call by name of a built-in that only reads,
+    /// no PHP function of the build being expected there.
+    builtin: bool,
 }
 
 /// One scope of the generated Rust: a labeled block that a forward jump
@@ -139,7 +142,7 @@ struct StaticCall {
 struct Scope {
     open: u32,
     close: u32,
-    /// `None` for a block, `Some(())` for a loop.
+    /// `false` for a block, `true` for a loop.
     looping: bool,
     /// The block's target or the loop's head.
     label: u32,
@@ -161,6 +164,10 @@ struct Layout {
     /// Instructions computing a boolean that only the branch right after
     /// them reads: the branch tests the Rust `bool`, and no local holds it.
     fused: BTreeSet<u32>,
+    /// `Jump`s right before a loop into the loop's test, with the test's
+    /// position: the jump sets the flag `skip{test}`, and the block that
+    /// closes at the test, opening at the loop's head, skips the body.
+    entries: BTreeMap<u32, u32>,
 }
 
 impl Layout {
@@ -199,6 +206,9 @@ pub(crate) struct DirectShape {
     sends: HashMap<u32, (u32, usize)>,
     /// For each `Call` of a static call: the call.
     statics: HashMap<u32, StaticCall>,
+    /// `CallMethod`s without a PHP target that may reach a native method
+    /// that only reads (`$map->offsetExists($key)`).
+    native_methods: BTreeSet<u32>,
     /// Where control goes after each instruction.
     graph: Vec<Edges>,
     /// The first comparison of each `switch` the form dispatches with one
@@ -210,8 +220,18 @@ pub(crate) struct DirectShape {
     layout: Layout,
 }
 
-/// Whether `inst` is the head of a `foreach` loop, the only instruction a
-/// direct form jumps back to.
+impl DirectShape {
+    /// Whether the form calls no PHP function (built-ins aside) and has no
+    /// loop: the interpreter runs such a function for less than an entry
+    /// into native code costs, so only native callers run the form.
+    pub(crate) fn is_leaf(&self) -> bool {
+        self.calls.is_empty() && !self.layout.scopes.iter().any(|scope| scope.looping)
+    }
+}
+
+/// Whether `inst` is the head of a `foreach` loop, which runs once per
+/// element: a jump back to any other instruction counts against the
+/// form's loop budget.
 fn is_loop_head(inst: Instruction) -> bool {
     matches!(
         inst,
@@ -296,6 +316,7 @@ pub(crate) fn analyze(
             named,
             native,
             method,
+            builtin: false,
         };
         groups.insert(ip as u32, (call as u32, group, sends));
     }
@@ -353,6 +374,9 @@ pub(crate) fn analyze(
                 Edges::Next(vec![next])
             }
             I::Return { .. } | I::ReturnNull => Edges::Return,
+            // `for ($i = 0; $i < $n; $i++)`: the increment and the jump back
+            // to the loop's test.
+            I::IncLocalJump { target, .. } => Edges::Next(vec![target.0]),
             // `static $formats = [...];` once the static has its value (the
             // initializer, on the fall-through path, restarts), for a local
             // the function only reads.
@@ -398,6 +422,14 @@ pub(crate) fn analyze(
                         shape.calls.insert(at, callee);
                         Edges::Next(vec![site.after.0])
                     }
+                    (Some(site), None)
+                        if unit.names.get(site.method.index()).is_some_and(|name| {
+                            phera_vm::native_aot::direct::is_reading_native_method(name)
+                        }) =>
+                    {
+                        shape.native_methods.insert(at);
+                        Edges::Next(vec![site.after.0])
+                    }
                     _ => Edges::Restart,
                 }
             }
@@ -425,7 +457,13 @@ pub(crate) fn analyze(
                         // A native method is called only when no PHP method
                         // was found: the direct handler checks the rest.
                         let native = if callee.is_none() { native } else { None };
-                        if callee.is_none() && native.is_none() {
+                        let builtin = callee.is_none()
+                            && group.named.is_some_and(|symbol| {
+                                unit.symbols.get(symbol as usize).is_some_and(|symbol| {
+                                    phera_vm::native_aot::direct::is_read_only_native(&symbol.name)
+                                })
+                            });
+                        if callee.is_none() && native.is_none() && !builtin {
                             Edges::Restart
                         } else {
                             for (index, &send) in sends.iter().enumerate() {
@@ -434,7 +472,14 @@ pub(crate) fn analyze(
                             if let Some(callee) = callee {
                                 shape.calls.insert(call, callee);
                             }
-                            shape.statics.insert(call, StaticCall { native, ..group });
+                            shape.statics.insert(
+                                call,
+                                StaticCall {
+                                    native,
+                                    builtin,
+                                    ..group
+                                },
+                            );
                             Edges::Next(vec![next])
                         }
                     }
@@ -447,8 +492,6 @@ pub(crate) fn analyze(
             I::SendConst { constant: id } if constant(id.index()) => Edges::Next(vec![next]),
             I::SendPath { path } if path_read(function, path.index()) => Edges::Next(vec![next]),
             I::Call { .. } => Edges::Next(vec![next]),
-            // A loop other than `foreach` could run for ever: no direct form.
-            I::IncLocalJump { .. } => return None,
             _ => Edges::Restart,
         };
         graph.push(edges);
@@ -481,21 +524,20 @@ pub(crate) fn analyze(
         }
     }
 
-    for (ip, edges) in graph.iter().enumerate() {
+    // A jump out of the code restarts. A jump back is a loop: a `foreach`
+    // runs once per element, any other loop at most `direct::LOOP_BUDGET`
+    // rounds before it restarts (a loop that could run for ever costs that
+    // much, and the canonical code runs it).
+    for (ip, edges) in graph.iter_mut().enumerate() {
         let Edges::Next(next) = edges else {
             continue;
         };
-        for &target in next {
-            let target = target as usize;
-            if target == ip + 1 {
-                // Falling off the end restarts.
-                continue;
-            }
-            if target >= len || (target <= ip && !is_loop_head(insts[target])) {
-                return None;
-            }
-            shape.jump_targets.insert(target as u32);
+        if next.iter().any(|&target| target as usize >= len) {
+            *edges = Edges::Restart;
+            continue;
         }
+        let jumps = next.iter().filter(|&&target| target as usize != ip + 1);
+        shape.jump_targets.extend(jumps);
     }
     for (ip, inst) in insts.iter().enumerate() {
         if let Some(target) = crate::cfg::branch_target(function, *inst) {
@@ -520,13 +562,14 @@ pub(crate) fn analyze(
                 None => continue,
             }
         };
+        // A `match` only jumps forward; the comparisons run a `switch` that
+        // jumps back.
         if jumps
             .iter()
-            .any(|&target| target <= at || target as usize >= len)
+            .all(|&target| target > at && (target as usize) < len)
         {
-            return None;
+            shape.switches.insert(at, jumps);
         }
-        shape.switches.insert(at, jumps);
     }
     shape.graph = graph;
     Some(shape)
@@ -769,10 +812,7 @@ impl DirectShape {
         let mut targets = BTreeSet::new();
         for &(source, target) in &edges {
             targets.insert(target);
-            if target > source {
-                let open = blocks.entry(target).or_insert(source);
-                *open = (*open).min(source);
-            } else {
+            if target <= source {
                 let last = loops.entry(target).or_insert(source);
                 *last = (*last).max(source);
             }
@@ -781,6 +821,33 @@ impl DirectShape {
             .into_iter()
             .map(|(head, last)| (head, last + 1))
             .collect();
+        // `for` and `while` loops test at the bottom: a `Jump` right before
+        // the loop enters it at the test. That jump sets a flag, and a
+        // block opening at the loop's head skips the body once.
+        let mut entries = BTreeMap::new();
+        for &(source, target) in &edges {
+            if target <= source {
+                continue;
+            }
+            let entry = loops.iter().find(|&&(head, end)| {
+                source + 1 == head
+                    && head < target
+                    && target < end
+                    && matches!(
+                        function.instructions.get(source as usize),
+                        Some(Instruction::Jump { .. })
+                    )
+            });
+            let open = match entry {
+                Some(&(head, _)) => {
+                    entries.insert(source, target);
+                    head
+                }
+                None => source,
+            };
+            let first = blocks.entry(target).or_insert(open);
+            *first = (*first).min(open);
+        }
         // Make the scopes nest: a block that starts inside another scope
         // and ends after it opens before that scope instead.
         loop {
@@ -800,6 +867,13 @@ impl DirectShape {
             }
             if !changed {
                 break;
+            }
+        }
+        // An entry's block must still open at its loop's head, where the
+        // skip test goes.
+        for (&source, &test) in &entries {
+            if blocks.get(&test) != Some(&(source + 1)) {
+                return None;
             }
         }
         for (&close, &open) in &blocks {
@@ -848,6 +922,7 @@ impl DirectShape {
             scopes,
             targets,
             fused: BTreeSet::new(),
+            entries,
         };
         layout.fused = self.fusable(function, &layout);
         Some(layout)
@@ -1142,6 +1217,7 @@ pub(crate) fn lower_direct(
         slots: Vec::new(),
         iterators: BTreeSet::new(),
         fused: None,
+        budgeted: false,
     };
     let insts = &function.instructions;
     // Scope events: closings (innermost first) and openings (outermost
@@ -1178,6 +1254,17 @@ pub(crate) fn lower_direct(
                 let _ = writeln!(emitter.out, "    'l{}: loop {{", scope.label);
             } else {
                 let _ = writeln!(emitter.out, "    'b{}: {{", scope.label);
+                if layout.entries.values().any(|&test| test == scope.label)
+                    && layout.scopes.iter().any(|other| {
+                        other.looping && other.open == scope.open && other.close > scope.close
+                    })
+                {
+                    let _ = writeln!(
+                        emitter.out,
+                        "    if skip{0} {{ skip{0} = false; break 'b{0}; }}",
+                        scope.label
+                    );
+                }
             }
         }
         if ip == insts.len() {
@@ -1279,6 +1366,12 @@ pub(crate) fn lower_direct(
     for iterator in &emitter.iterators {
         let _ = writeln!(out, "    let mut it{iterator} = Iter::new();");
     }
+    if emitter.budgeted {
+        let _ = writeln!(out, "    let mut budget: u32 = direct::LOOP_BUDGET;");
+    }
+    for test in layout.entries.values().collect::<BTreeSet<_>>() {
+        let _ = writeln!(out, "    let mut skip{test} = false;");
+    }
     out.push_str(&emitter.out);
     let _ = writeln!(out, "}}\n");
 }
@@ -1299,6 +1392,8 @@ struct Direct<'a> {
     iterators: BTreeSet<u32>,
     /// The boolean of a fused instruction, for the branch that follows it.
     fused: Option<String>,
+    /// Whether a loop other than a `foreach` spends the loop budget.
+    budgeted: bool,
 }
 
 impl Direct<'_> {
@@ -1335,16 +1430,28 @@ impl Direct<'_> {
     }
 
     /// The jump from `from` to `target`: out of a block, or back to the
-    /// head of a loop.
-    fn goto(&self, from: u32, target: u32) -> String {
-        if target != from + 1 && self.shape.layout.doomed(target) {
+    /// head of a loop (a round of a loop other than a `foreach` spends one
+    /// unit of the budget, and the form restarts once it has none left).
+    fn goto(&mut self, from: u32, target: u32) -> String {
+        if self.shape.layout.entries.get(&from) == Some(&target)
+            && !self.shape.layout.doomed(target)
+        {
+            // Into the loop below at its test (see `Layout::entries`).
+            format!("skip{target} = true;")
+        } else if target != from + 1 && self.shape.layout.doomed(target) {
             // Every path from there restarts: restart here.
             "return None;".to_owned()
         } else if target == from + 1 {
             // The planner treats this edge as fallthrough and gives it no label.
             String::new()
         } else if target <= from {
-            format!("continue 'l{target};")
+            let head = self.function.instructions[target as usize];
+            if is_loop_head(head) {
+                format!("continue 'l{target};")
+            } else {
+                self.budgeted = true;
+                format!("budget = budget.checked_sub(1)?; continue 'l{target};")
+            }
         } else {
             format!("break 'b{target};")
         }
@@ -1422,6 +1529,10 @@ impl Direct<'_> {
         let function = self.function;
         let site_id = site;
         let site = function.method_sites[site];
+        if self.shape.native_methods.contains(&ip) {
+            self.native_method(ip, site_id);
+            return;
+        }
         let Some(&callee) = self.shape.calls.get(&ip) else {
             self.line("return None;");
             return;
@@ -1448,6 +1559,36 @@ impl Direct<'_> {
         let dst = self.reg(dst);
         self.line(&format!(
             "{{ let receiver = {receiver}; let g = ctx.direct_method(f, MethodSiteId({site_id}), receiver, {argc}, {expected})?; let value = {call}; direct::set(&mut {dst}, value); }}"
+        ));
+        if site.after.0 != ip + 1 {
+            let goto = self.goto(ip, site.after.0);
+            self.line(&goto);
+        }
+    }
+
+    /// `CallMethod` of a native method that only reads.
+    fn native_method(&mut self, ip: u32, site_id: usize) {
+        let function = self.function;
+        let site = function.method_sites[site_id];
+        let receiver = self.read(site.receiver);
+        let args: Vec<String> = function
+            .site_arguments
+            .get(site.argument_range())
+            .unwrap_or_default()
+            .iter()
+            .map(|argument| {
+                let read = self.read(argument.register());
+                format!("Some(direct::copy({read}))")
+            })
+            .collect();
+        let dst = match function.instructions[ip as usize] {
+            Instruction::CallMethod { dst, .. } => dst,
+            _ => return,
+        };
+        let dst = self.reg(dst);
+        self.line(&format!(
+            "{{ let value = ctx.direct_native_method(f, MethodSiteId({site_id}), {receiver}, &[{}])?; direct::set(&mut {dst}, value); }}",
+            args.join(", ")
         ));
         if site.after.0 != ip + 1 {
             let goto = self.goto(ip, site.after.0);
@@ -1684,6 +1825,18 @@ impl Direct<'_> {
                     dst,
                     &format!("direct::inc_dec({}, &mut {local})?", fmt_inc_dec(mode)),
                 );
+            }
+            I::IncLocalJump {
+                local,
+                delta,
+                target,
+            } => {
+                let local = self.reg(local);
+                self.line(&format!("direct::step(&mut {local}, {delta})?;"));
+                let goto = self.goto(ip, target.0);
+                if !goto.is_empty() {
+                    self.line(&goto);
+                }
             }
             I::Jump { target } => {
                 let goto = self.goto(ip, target.0);
@@ -2066,7 +2219,24 @@ impl Direct<'_> {
             named,
             native,
             method,
+            builtin,
         } = call;
+        if builtin && let Some(symbol) = named {
+            let args: Vec<String> = (0..argc)
+                .map(|index| {
+                    if !self.slots.contains(&(init, index)) {
+                        self.slots.push((init, index));
+                    }
+                    format!("s{init}_{index}.take()")
+                })
+                .collect();
+            let dst = self.reg(dst);
+            self.line(&format!(
+                "{{ let value = ctx.direct_named_native(f, (SymbolId({symbol}), {init}), &[{}])?; direct::set(&mut {dst}, value); }}",
+                args.join(", ")
+            ));
+            return;
+        }
         if let Some((class, method)) = native {
             let args: Vec<String> = (0..argc)
                 .map(|index| {

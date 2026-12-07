@@ -82,6 +82,14 @@ impl DeferredRegistration {
     }
 }
 
+/// A checked argument shape can select an async function's synchronous
+/// implementation, or borrow the registers of a lean native directly.
+#[derive(Clone, Copy)]
+enum ArgumentHandler {
+    Select(crate::Selector),
+    Window(crate::WindowFn),
+}
+
 #[derive(Clone, Default)]
 struct Registration {
     iconv_converter: Option<crate::IconvConverter>,
@@ -96,9 +104,7 @@ struct Registration {
     sync_selectors: HashMap<&'static str, crate::Selector>,
     /// The same selectors by function number, next to `functions`, so that
     /// a call finds its function's selector without hashing the name.
-    function_sync_selectors: Vec<Option<crate::Selector>>,
-    /// Lean bodies that can read a checked register slice directly, indexed by native ID.
-    window_bodies: Vec<Option<crate::WindowFn>>,
+    argument_handlers: Vec<Option<ArgumentHandler>>,
     /// The few functions whose callbacks can run on the VM's frame stack
     /// (`callback_loop`), by function number: a short list, scanned.
     callback_loops: Vec<(crate::NativeId, crate::CallbackLoopFn)>,
@@ -347,7 +353,9 @@ impl Registry {
         entries.function_ids.insert(key, id);
         entries.functions.push(FunctionEntry { id, ..entry });
         let selector = entries.sync_selectors.get(entry.name).copied();
-        entries.function_sync_selectors.push(selector);
+        entries
+            .argument_handlers
+            .push(selector.map(ArgumentHandler::Select));
     }
 
     /// Register the same lean implementation for bound values and a contiguous
@@ -355,20 +363,18 @@ impl Registry {
     pub fn window_function(&mut self, entry: FunctionEntry, body: crate::WindowFn) {
         self.function(entry);
         let entries = self.entries_mut();
-        entries.window_bodies.resize(entries.functions.len(), None);
         *entries
-            .window_bodies
+            .argument_handlers
             .last_mut()
-            .expect("registered function") = Some(body);
+            .expect("registered function") = Some(ArgumentHandler::Window(body));
     }
 
     #[inline]
     pub fn window_body(&self, id: crate::NativeId) -> Option<crate::WindowFn> {
-        self.entries()
-            .window_bodies
-            .get(id.0 as usize)
-            .copied()
-            .flatten()
+        match self.entries().argument_handlers.get(id.0 as usize)? {
+            Some(ArgumentHandler::Window(body)) => Some(*body),
+            _ => None,
+        }
     }
 
     /// Panics on a duplicate name, like [`Registry::function`].
@@ -575,9 +581,10 @@ impl Registry {
         let entries = self.entries_mut();
         entries.sync_selectors.insert(name, selector);
         if let Some(id) = entries.function_ids.get(&name.to_ascii_lowercase())
-            && let Some(slot) = entries.function_sync_selectors.get_mut(id.0 as usize)
+            && let Some(slot) = entries.argument_handlers.get_mut(id.0 as usize)
+            && !matches!(slot, Some(ArgumentHandler::Window(_)))
         {
-            *slot = Some(selector);
+            *slot = Some(ArgumentHandler::Select(selector));
         }
     }
 
@@ -590,11 +597,17 @@ impl Registry {
     #[inline]
     pub fn sync_selector_at(&self, id: crate::NativeId) -> Option<crate::Selector> {
         let entries = self.entries();
-        entries
-            .function_sync_selectors
-            .get(id.0 as usize)
-            .copied()
-            .flatten()
+        let index = id.0 as usize;
+        match entries.argument_handlers.get(index)? {
+            Some(ArgumentHandler::Select(selector)) => Some(*selector),
+            // Preserve explicit selector registrations on window handlers.
+            // Lean calls already have their body and do not query this path.
+            Some(ArgumentHandler::Window(_)) => entries
+                .sync_selectors
+                .get(entries.functions[index].name)
+                .copied(),
+            None => None,
+        }
     }
 
     /// Provide an alternate body when a native variadic call supplies extra names.

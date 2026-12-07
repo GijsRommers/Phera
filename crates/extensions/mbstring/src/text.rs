@@ -138,7 +138,24 @@ fn mb_substr(ctx: &mut dyn NativeEnv, a: &[impl args::Slot]) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 3, "mb_substr")?;
     let start = args::int(a, 1).unwrap_or(0);
     let length = args::int(a, 2);
-    let string = args::string(a, 0);
+    Ok(substring_value(
+        ctx,
+        args::string(a, 0),
+        start,
+        length,
+        encoding,
+    ))
+}
+
+/// Both native entry points finish a substring from the same borrowed input.
+#[inline(never)]
+fn substring_value(
+    ctx: &mut dyn NativeEnv,
+    string: Option<StrRef<'_>>,
+    start: i64,
+    length: Option<i64>,
+    encoding: Encoding,
+) -> Value {
     let bytes = string.map_or(&[][..], StrRef::as_bytes);
     let text = if encoding == Encoding::Utf8 {
         string.and_then(|string| {
@@ -150,7 +167,7 @@ fn mb_substr(ctx: &mut dyn NativeEnv, a: &[impl args::Slot]) -> NativeResult {
         None
     };
     let substring = substring_of(ctx, bytes, text, start, length, encoding);
-    Ok(match (substring, string) {
+    match (substring, string) {
         (Cow::Borrowed(slice), Some(string)) if slice.len() == bytes.len() => string.to_value(),
         // Borrowing a UTF-8 slice means its character boundaries were checked.
         (Cow::Borrowed(slice), _) if encoding == Encoding::Utf8 => {
@@ -165,7 +182,7 @@ fn mb_substr(ctx: &mut dyn NativeEnv, a: &[impl args::Slot]) -> NativeResult {
         }
         (Cow::Borrowed(slice), _) => Value::from(slice),
         (Cow::Owned(owned), _) => Value::from(owned),
-    })
+    }
 }
 
 /// Whether finding the kind of the whole string costs about what slicing
