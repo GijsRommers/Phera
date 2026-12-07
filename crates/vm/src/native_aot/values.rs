@@ -799,7 +799,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         ip: u32,
         dst: Reg,
         (base, index): (Reg, Reg),
-        path: PathId,
+        _path: PathId,
         mode: FetchMode,
     ) -> Result<(), CompiledExit> {
         let slots = self.machine.registers.tail_mut(self.base);
@@ -809,7 +809,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             ScalarStep::Fallback => {
                 let step = self
                     .machine
-                    .aot_fetch_index::<G>(self.position(ip), (dst, base, index, path, mode));
+                    .aot_fetch_index::<G>(self.position(ip), (dst, base, index, mode));
                 self.finish_plain(ip, step)
             }
         }

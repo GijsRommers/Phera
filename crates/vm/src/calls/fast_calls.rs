@@ -57,7 +57,10 @@ impl Machine<'_> {
             return Step::Slow;
         }
         // Fast path: 1-argument untyped call (`f($k)`, `fibo($n)`, etc.).
-        if count == 1 && facts.typed_parameters() == 0 && !facts.is_empty_return_null() {
+        if count == 1
+            && facts.typed_parameters() == 0
+            && facts.call_flags & FunctionFacts::CALL_DIRECT_LEAF == 0
+        {
             let value = if by_copy {
                 match self.registers.window(from, 1) {
                     [Some(Value::Int(integer))] => Value::Int(*integer),
@@ -143,48 +146,18 @@ impl Machine<'_> {
             }
         }
         if !GUARDED
-            && let Some(leaf) = super::fast_leaf::BinaryLeaf::of(facts)
-            && let Some(value) = leaf.evaluate(|i| arguments.get(i)?.as_ref(), &[])
+            && facts.call_flags & FunctionFacts::CALL_DIRECT_LEAF != 0
+            && let Some(value) = self.direct_leaf_value(function, facts, arguments)
         {
             if !by_copy {
                 for slot in self.registers.window_mut(from, count) {
                     *slot = None;
                 }
             }
-            self.registers
-                .put_fast(caller.frame.base() + destination.index(), value);
-            *work += 1;
-            if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
-                *work = 0;
-                self.publish(caller.ip);
-                return Step::Yield;
-            }
-            return Step::Done(caller.ip);
-        }
-        // Empty-body plain function (`[ReturnNull]`): arguments already passed
-        // type and frame-limit checks, and the body has no side effects or
-        // observable stack frame. Skip pushing/popping a frame entirely.
-        if !GUARDED
-            && facts.is_empty_return_null()
-            && facts
-                .return_mask
-                .is_none_or(|mask| return_fits(mask, &Value::Null))
-        {
-            if !by_copy {
-                for index in 0..count {
-                    let _ = self.registers.take_defined(from + index);
-                }
-            }
-            self.registers
-                .put_fast(caller.frame.base() + destination.index(), Value::Null);
-            self.code.record_hot_if_enabled(function);
-            *work += 1;
-            if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
-                *work = 0;
-                self.publish(caller.ip);
-                return Step::Yield;
-            }
-            return Step::Done(caller.ip);
+            self.work = *work;
+            let step = self.finish_leaf(caller, destination, value, function);
+            *work = self.work;
+            return step;
         }
         self.registers.grow_to(base + size);
         self.registers
@@ -274,16 +247,28 @@ impl Machine<'_> {
             {
                 return self.leave_in_order(frame, caller, (source, destination), value);
             }
-            self.stack.pop_for_return();
-            self.registers.release_returned(start, frame.base());
-            self.registers
-                .put_fast(caller.base() + destination.index(), value);
-            return Step::Switched(Position {
-                frame: caller,
-                ip: caller.ip(),
-            });
+            return self.finish_plain_return(frame, caller, destination, value);
         }
         self.leave_plain_general::<GUARDED>(frame, source)
+    }
+
+    #[inline(always)]
+    pub(super) fn finish_plain_return(
+        &mut self,
+        frame: Frame,
+        caller: Frame,
+        destination: Reg,
+        value: Value,
+    ) -> Step {
+        let start = frame.base() - frame.kind().prefix();
+        self.stack.pop_for_return();
+        self.registers.release_returned(start, frame.base());
+        self.registers
+            .put_fast(caller.base() + destination.index(), value);
+        Step::Switched(Position {
+            frame: caller,
+            ip: caller.ip(),
+        })
     }
 
     #[inline(never)]
@@ -936,12 +921,29 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        if !GUARDED
-            && call.kind == CallKind::Method
-            && let Some(leaf) = super::fast_leaf::BinaryLeaf::of(facts)
-            && let Some(step) = self.try_return_prepared_leaf(position, destination, call, leaf)
-        {
-            return step;
+        if !GUARDED && call.kind == CallKind::Method {
+            let value = match facts.leaf {
+                crate::function_facts::FunctionLeaf::ReturnParentCall
+                    if sent == 1
+                        && facts.takes_value(0)
+                        && self.stack.depth().saturating_add(1) < self.frame_limit =>
+                {
+                    self.prepared_parent_value(function, call)
+                }
+                crate::function_facts::FunctionLeaf::ReturnBinary(..) => {
+                    let args = self.registers.window(call.base(), sent);
+                    super::fast_leaf::BinaryLeaf::of(facts)
+                        .and_then(|leaf| leaf.evaluate(|i| args.get(i)?.as_ref(), &[]))
+                }
+                _ => None,
+            };
+            if let Some(value) = value {
+                if self.stack.pop_plain().is_none() {
+                    return Step::Slow;
+                }
+                self.registers.truncate(call.start());
+                return self.finish_leaf(position, destination, value, function);
+            }
         }
         let Some(call) = self.stack.pop_plain() else {
             return Step::Slow;
@@ -964,24 +966,37 @@ impl Machine<'_> {
     }
 
     #[inline(never)]
-    fn try_return_prepared_leaf(
-        &mut self,
-        position: Position,
-        destination: Reg,
+    fn prepared_parent_value(
+        &self,
+        function: FunctionIndex,
         call: super::prepared_call::PreparedCall,
-        leaf: super::fast_leaf::BinaryLeaf,
-    ) -> Option<Step> {
-        let args = self.registers.window(call.base(), call.sent as usize);
-        let value = leaf.evaluate(|i| args.get(i)?.as_ref(), &[])?;
-        self.stack.pop_plain()?;
-        self.registers.truncate(call.start());
-        self.registers
-            .put_fast(position.frame.base() + destination.index(), value);
-        if self.spend_work() {
-            self.publish(position.ip);
-            return Some(Step::Yield);
+    ) -> Option<Value> {
+        let facts = self.code.facts(function);
+        let (handler, mask) = self.parent_reader(function)?;
+        let [Some(Value::Object(this))] = self.registers.window(call.start(), 1) else {
+            return None;
+        };
+        if (self.classes.has_lazy_objects && this.lazy().is_some())
+            || !this
+                .class
+                .as_any()
+                .downcast_ref::<crate::classes::Class>()?
+                .derives_from_index(facts.class()?)
+        {
+            return None;
         }
-        Some(Step::Done(position.ip))
+        let args = self.registers.window(call.base(), 1);
+        let [Some(arg)] = args else {
+            return None;
+        };
+        if !mask.intersects(super::native_signature::native_type(arg)) {
+            return None;
+        }
+        let value = handler(this, args)?;
+        facts
+            .return_mask
+            .is_none_or(|mask| return_fits(mask, &value))
+            .then_some(value)
     }
 }
 

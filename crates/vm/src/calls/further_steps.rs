@@ -301,13 +301,22 @@ impl Machine<'_> {
     /// where an empty register does not prove the variable unset.
     fn quiet_variable(&self, path: PathId, position: Position) -> Option<Value> {
         let function = self.code.function(position.frame.function);
-        if function.dynamic_scope {
-            return None;
-        }
         let path = function.paths.get(path.index())?;
         let (PathBase::Register(register), []) = (path.base, path.steps.as_slice()) else {
             return None;
         };
+        self.quiet_local(position, register, function)
+    }
+
+    pub(super) fn quiet_local(
+        &self,
+        position: Position,
+        register: Reg,
+        function: &phera_bytecode::Function,
+    ) -> Option<Value> {
+        if function.dynamic_scope {
+            return None;
+        }
         match self
             .registers
             .window(position.frame.base() + register.index(), 1)

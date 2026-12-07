@@ -944,15 +944,32 @@ impl Machine<'_> {
         position: Position,
         (destination, path, mode): (Reg, PathId, FetchMode),
     ) -> Step {
+        let function = self.code.function(position.frame.function);
+        let Some(path_body) = function.paths.get(path.index()) else {
+            return Step::Slow;
+        };
+        match (path_body.base, path_body.steps.as_slice()) {
+            (PathBase::NamedStaticProperty { .. }, _) if mode != FetchMode::Destructure => {
+                return self.fetch_static::<GUARDED>(position, destination, (path, mode));
+            }
+            (PathBase::This { .. }, []) if !GUARDED && mode == FetchMode::Read => {
+                return self.fetch_this(position, destination);
+            }
+            (PathBase::Register(register), [])
+                if matches!(mode, FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty) =>
+            {
+                let Some(value) = self.quiet_local(position, register, function) else {
+                    return Step::Slow;
+                };
+                return self.store_path_read::<GUARDED>(position, destination, mode, value);
+            }
+            _ => {}
+        }
         if mode != FetchMode::Destructure
             && let Some(value) =
-                self.read_property_elements(position, path, mode != FetchMode::Read)
+                self.read_property_elements(position, path, path_body, mode != FetchMode::Read)
         {
-            let slots = self.registers.tail_mut(position.frame.base());
-            return match store::<GUARDED, _>(slots, destination, value) {
-                ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
-                ScalarStep::Fallback => Step::Slow,
-            };
+            return self.store_path_read::<GUARDED>(position, destination, mode, value);
         }
         // `$this->values[$object]` of a `WeakMap`, which the read above
         // declines: tried once it has, so that the read stays as it is.
@@ -976,10 +993,10 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         path: PathId,
+        path_body: &phera_bytecode::Path,
         quiet: bool,
     ) -> Option<Value> {
         let function = position.frame.function;
-        let path_body = self.code.function(function).paths.get(path.index())?;
         let [PathStep::Property(_), indices @ ..] = path_body.steps.as_slice() else {
             return None;
         };
@@ -1572,6 +1589,77 @@ fn write_dynamic_key(object: &Object, key: ArrayKey, value: &mut Option<Value>) 
             }
         })
         .unwrap_or(false)
+}
+
+impl Machine<'_> {
+    /// A quiet read is often followed by the null branch for isset or ??.
+    /// The compiler can clear the index temporary between them. Only move a
+    /// clear of a scalar, and only across an unguarded, forward null test.
+    pub(super) fn store_path_read<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        dst: Reg,
+        mode: FetchMode,
+        value: Value,
+    ) -> Step {
+        if !GUARDED && matches!(mode, FetchMode::Quiet | FetchMode::Isset) {
+            self.store_and_test_null(position, dst, value)
+        } else {
+            self.store_quiet::<GUARDED>(position, dst, value)
+        }
+    }
+
+    #[inline(never)]
+    fn store_and_test_null(&mut self, position: Position, dst: Reg, value: Value) -> Step {
+        use phera_bytecode::Instruction as I;
+        let code = self.code.instructions(position.frame.function);
+        let mut branch = position.ip;
+        let base = position.frame.base();
+        let clear = match code.get(branch) {
+            Some(I::Clear { reg })
+                if *reg != dst
+                    && matches!(
+                        self.registers.slot_at(base + reg.index()),
+                        Some(Some(
+                            Value::Int(_) | Value::String(_) | Value::InternedStr(_)
+                        ))
+                    ) =>
+            {
+                branch += 1;
+                Some(*reg)
+            }
+            _ => None,
+        };
+        if let Some(
+            test @ (I::JumpIfNull {
+                value: operand,
+                target,
+            }
+            | I::JumpIfNotNull {
+                value: operand,
+                target,
+            }),
+        ) = code.get(branch)
+            && *operand == dst
+            && target.index() > branch
+            && matches!(self.registers.slot_at(base + dst.index()), Some(None))
+        {
+            if let Some(reg) = clear {
+                drop(self.registers.take_defined(base + reg.index()));
+            }
+            let next = if value.is_null() == matches!(test, I::JumpIfNull { .. }) {
+                target.index()
+            } else {
+                branch + 1
+            };
+            if matches!(code.get(next), Some(I::Clear { reg }) if *reg == dst) {
+                return Step::Done(next + 1);
+            }
+            self.registers.put_fast(base + dst.index(), value);
+            return Step::Done(next);
+        }
+        self.store_quiet::<false>(position, dst, value)
+    }
 }
 
 #[cfg(test)]

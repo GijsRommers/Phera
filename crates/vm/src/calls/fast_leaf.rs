@@ -1,7 +1,10 @@
 //! A leaf expression can return without a frame if its operands and result
 //! need no coercion, diagnostics, or user code.
 
-use phera_bytecode::{BinaryOp, Reg};
+use super::execution_loop::{Machine, Position, Step};
+use crate::classes::ClassIndex;
+use crate::code_table::FunctionIndex;
+use phera_bytecode::{BinaryOp, Instruction, Reg};
 use phera_value::Value;
 
 use crate::function_facts::{FunctionFacts, FunctionLeaf};
@@ -60,4 +63,223 @@ pub(super) fn evaluate_binary(
     return_mask
         .is_none_or(|mask| super::fast_calls::return_fits(mask, &result))
         .then_some(result)
+}
+
+impl Machine<'_> {
+    /// The caller has already checked these positional arguments. Default
+    /// expressions and calls returning a reference need their ordinary frame.
+    #[inline(never)]
+    pub(super) fn direct_leaf_value(
+        &self,
+        function: FunctionIndex,
+        facts: &FunctionFacts,
+        arguments: &[Option<Value>],
+    ) -> Option<Value> {
+        let body = self.code.function(function);
+        if arguments.len() != usize::from(facts.parameters)
+            || body.returns_reference
+            || body.is_generator
+        {
+            return None;
+        }
+        let argument = |index: usize| arguments.get(index)?.as_ref();
+        let value = match facts.leaf {
+            FunctionLeaf::ReturnParam(index) => argument(usize::from(index))?.clone(),
+            FunctionLeaf::ReturnNonObjectParam => {
+                let value = argument(0)?;
+                if matches!(value, Value::Object(_) | Value::Reference(_)) {
+                    return None;
+                }
+                value.clone()
+            }
+            FunctionLeaf::ReturnBinary(..) => {
+                return BinaryLeaf::of(facts)?.evaluate(argument, &[]);
+            }
+            FunctionLeaf::ReturnInt(value) => Value::Int(i64::from(value)),
+            FunctionLeaf::ReturnExplicitNull => Value::Null,
+            FunctionLeaf::ReturnNull => {
+                return facts
+                    .return_mask
+                    .is_none_or(|mask| mask.intersects(phera_bytecode::TypeMask::VOID))
+                    .then_some(Value::Null);
+            }
+            FunctionLeaf::ReturnBool(value) => Value::Bool(value),
+            FunctionLeaf::ReturnConst(id) => {
+                self.code.cache(function).constants.get(id.index())?.clone()
+            }
+            _ => return None,
+        };
+        facts
+            .return_mask
+            .is_none_or(|mask| super::fast_calls::return_fits(mask, &value))
+            .then_some(value)
+    }
+
+    /// Finish an unguarded leaf call. A consuming send takes the owned result
+    /// directly. A branch can discard its condition if its taken edge clears
+    /// the temporary. In both cases an occupied destination keeps the ordinary
+    /// store and its release order.
+    #[inline(never)]
+    pub(super) fn finish_leaf(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        value: Value,
+        function: FunctionIndex,
+    ) -> Step {
+        use phera_bytecode::Instruction as I;
+        let slot = position.frame.base() + destination.index();
+        self.code.record_hot_if_enabled(function);
+        if self.spend_work() {
+            self.registers.put_fast(slot, value);
+            self.publish(position.ip);
+            return Step::Yield;
+        }
+        let code = self.code.instructions(position.frame.function);
+        let mut value = value;
+        if matches!(self.registers.slot_at(slot), Some(None)) {
+            match code.get(position.ip) {
+                Some(I::SendTake { src, .. }) if *src == destination && !value.is_reference() => {
+                    let after = Position {
+                        ip: position.ip + 1,
+                        ..position
+                    };
+                    match self.send_owned(after, value) {
+                        Ok(step) => return step,
+                        Err(unsent) => value = unsent,
+                    }
+                }
+                Some(I::JumpIf { condition, target } | I::JumpIfNot { condition, target })
+                    if *condition == destination
+                        && target.index() > position.ip
+                        && !matches!(value, Value::Object(_) | Value::Reference(_)) =>
+                {
+                    let positive = matches!(code[position.ip], I::JumpIf { .. });
+                    let next = if phera_value::to_bool(&value) == positive {
+                        target.index()
+                    } else {
+                        position.ip + 1
+                    };
+                    if matches!(code.get(next), Some(I::Clear { reg }) if *reg == destination) {
+                        return Step::Done(next + 1);
+                    }
+                    self.registers.put_fast(slot, value);
+                    return Step::Done(next);
+                }
+                Some(I::Return { src }) if *src == destination => {
+                    let frame = position.frame;
+                    let start = frame.base() - frame.kind().prefix();
+                    if !frame.has_extras()
+                        && frame.is_fast_return()
+                        && frame.kind() != super::prepared_call::CallKind::Constructor
+                        && self.stack.depth() > self.stop + 1
+                        && !self.stack.has_calls_from(start)
+                        && let Some(dst) = frame.destination()
+                        && let Some(caller) = self.stack.caller().copied()
+                    {
+                        return self.finish_plain_return(frame, caller, dst, value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.registers.put_fast(slot, value);
+        Step::Done(position.ip)
+    }
+}
+
+impl Machine<'_> {
+    /// Resolve only the executed arm. The initialization expression and object
+    /// arm can call arbitrary PHP, and always run with their ordinary frame.
+    #[inline(never)]
+    pub(super) fn call_static_leaf(
+        &mut self,
+        position: Position,
+        function: FunctionIndex,
+        called: Option<ClassIndex>,
+    ) -> Option<Step> {
+        let facts = self.code.facts(function);
+        let body = self.code.function(function);
+        if body.returns_reference || body.is_generator || self.stack.depth() >= self.frame_limit {
+            return None;
+        }
+        let code = self
+            .code
+            .instructions(position.frame.function)
+            .get(position.ip..)?;
+        let (value, dst, after, take) = match (facts.leaf, code) {
+            (FunctionLeaf::ReturnNonNullPath(path), [Instruction::Call { dst, .. }, ..])
+                if facts.parameters == 0 && body.paths.get(path.index())?.steps.is_empty() =>
+            {
+                let value = self.with_static_property(
+                    function,
+                    &body.paths[path.index()],
+                    facts.class(),
+                    || called,
+                    |v| Some(v.clone()),
+                )?;
+                if value.is_null() {
+                    return None;
+                }
+                (value, *dst, position.ip + 1, None)
+            }
+            (FunctionLeaf::ReturnNonObjectParam, [send, Instruction::Call { dst, .. }, ..])
+                if facts.takes_value(0) && facts.required == 1 =>
+            {
+                let (value, take) = match *send {
+                    Instruction::SendLocal { local: src }
+                    | Instruction::SendValue { src, .. }
+                    | Instruction::SendTake { src, .. } => {
+                        let slot = position.frame.base() + src.index();
+                        (
+                            self.registers.slot_at(slot)?.as_ref()?,
+                            matches!(send, Instruction::SendTake { .. }).then_some(slot),
+                        )
+                    }
+                    Instruction::SendConst { constant } => (
+                        self.code
+                            .cache(position.frame.function)
+                            .constants
+                            .get(constant.index())?,
+                        None,
+                    ),
+                    _ => return None,
+                };
+                if matches!(value, Value::Object(_) | Value::Reference(_))
+                    || !self.accepts_argument(function, 0, value)
+                {
+                    return None;
+                }
+                (value.clone(), *dst, position.ip + 2, take)
+            }
+            _ => return None,
+        };
+        if let Some(mask) = facts.return_mask
+            && !super::fast_calls::return_fits(mask, &value)
+            && !body.return_type.is_some_and(|ty| {
+                crate::class_types::fast_class_type_matches_in(
+                    self.code,
+                    self.classes,
+                    function,
+                    ty,
+                    &value,
+                    called,
+                )
+            })
+        {
+            return None;
+        }
+        if let Some(slot) = take {
+            drop(self.registers.take_defined(slot));
+        }
+        Some(self.finish_leaf(
+            Position {
+                ip: after,
+                ..position
+            },
+            dst,
+            value,
+            function,
+        ))
+    }
 }

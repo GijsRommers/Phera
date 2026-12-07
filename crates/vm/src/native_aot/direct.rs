@@ -464,6 +464,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         let function = match record.outcome {
             SiteOutcome::EnterPlain { function, .. }
             | SiteOutcome::PropGetter { function, .. }
+            | SiteOutcome::IssetElement { function, .. }
             | SiteOutcome::LeafParam { function, .. }
             | SiteOutcome::LeafInt { function, .. }
             | SiteOutcome::LeafLiteral { function, .. }
@@ -769,36 +770,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         if self.machine.classes.has_lazy_objects && object.lazy().is_some() {
             return None;
         }
-        let symbols = &self.machine.code.unit(function.0).symbols;
-        let written = symbols.get(class.index())?.written.as_str();
-        let scope = self.machine.classes.class(self.scope_class(function)?);
-        let target: &Class = if written.eq_ignore_ascii_case("parent") {
-            scope.parent.as_deref()?
-        } else if written.eq_ignore_ascii_case("self") {
-            scope
-        } else {
-            return None;
-        };
-        let name = symbols.get(method.index())?.name.as_str();
-        let found = if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
-            target.methods.get(&name.to_ascii_lowercase())
-        } else {
-            target.methods.get(name)
-        }?;
-        let crate::classes::MethodBody::Native(entry) = &found.body else {
-            return None;
-        };
+        let entry = self
+            .machine
+            .relative_native_reader(function.0, class, method)?;
         let direct = entry.direct?;
-        let required = entry.params.iter().filter(|param| !param.optional).count();
-        if !entry.direct_reads_only
-            || found.is_static
-            || found.is_abstract
-            || found.visibility != phera_bytecode::Visibility::Public
-            || args.len() < required
-            || args.len() > entry.params.len()
-            || args.iter().any(Option::is_none)
-            || !crate::calls::native_signature::accepts_direct(entry.params, args)
-        {
+        if !crate::calls::native_signature::accepts_direct(entry.params, args) {
             return None;
         }
         direct(object, args)
@@ -1036,15 +1012,25 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         keys: &[&Value],
         quiet: bool,
     ) -> Option<Value> {
-        let scope = self.scope_class(function);
-        let called = self.called_class(function, this, called);
-        let root = self
+        let body = self
             .machine
-            .direct_static_root(function.0, path, scope, called)?;
-        if keys.is_empty() {
-            return Some(root);
-        }
-        elements(&root, keys, quiet)
+            .code
+            .function(function.0)
+            .paths
+            .get(path.index())?;
+        self.machine.with_static_property(
+            function.0,
+            body,
+            self.scope_class(function),
+            || self.called_class(function, this, called),
+            |root| {
+                if keys.is_empty() {
+                    Some(root.clone())
+                } else {
+                    elements(root, keys, quiet)
+                }
+            },
+        )
     }
 
     /// `BindStatic` (`static $formats = [...];`) of a static variable that

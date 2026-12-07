@@ -552,7 +552,12 @@ fn jump_on_null(
 /// then tested of the value is the next instruction's business. A string
 /// offset, an object with `ArrayAccess`, any other key type: `None`.
 #[inline(always)]
-fn array_element(slots: &[Option<Value>], base: Reg, index: Reg, mode: FetchMode) -> Option<Value> {
+pub(crate) fn array_element(
+    slots: &[Option<Value>],
+    base: Reg,
+    index: Reg,
+    mode: FetchMode,
+) -> Option<Value> {
     let quiet = match mode {
         FetchMode::Read | FetchMode::Destructure => false,
         FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty => true,

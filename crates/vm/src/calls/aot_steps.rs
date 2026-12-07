@@ -41,19 +41,9 @@ impl Machine<'_> {
     pub(crate) fn aot_fetch_index<const G: bool>(
         &mut self,
         position: Position,
-        (dst, base, index, path, mode): (Reg, Reg, Reg, PathId, FetchMode),
+        (dst, base, index, mode): (Reg, Reg, Reg, FetchMode),
     ) -> Step {
-        self.fetch_index::<G>(
-            &Instruction::FetchIndex {
-                dst,
-                base,
-                index,
-                path,
-                mode,
-            },
-            position,
-            (dst, base, index, mode),
-        )
+        self.fetch_index::<G>(position, (dst, base, index, mode))
     }
 
     #[inline(always)]

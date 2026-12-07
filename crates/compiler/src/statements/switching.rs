@@ -29,6 +29,24 @@ impl Compiler<'_> {
         for (i, case) in cases.iter().enumerate() {
             if let Some(expression) = &case.condition {
                 let mark = self.mark_temporaries();
+                // A boolean switch compares two booleans exactly when its case
+                // is isset/empty. Branch on the quiet read in the case itself.
+                if let ast::ExpressionKind::Literal(ast::Literal::Bool(when)) = subject.kind
+                    && matches!(
+                        expression.kind,
+                        ast::ExpressionKind::Isset(_) | ast::ExpressionKind::Empty(_)
+                    )
+                {
+                    let case_line = self.lines.line(expression.span.start);
+                    for instruction in self.compile_condition(expression, when, case_line)? {
+                        jumps.push(CaseJump {
+                            case_index: i,
+                            instruction,
+                        });
+                    }
+                    self.release_temporaries(mark);
+                    continue;
+                }
                 let rhs = self.compile_expression(expression)?;
                 let dst = self.allocate_register()?;
                 self.emit(

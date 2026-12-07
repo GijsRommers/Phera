@@ -261,52 +261,105 @@ impl Machine<'_> {
                         {
                             let untyped = (flags & SiteOutcome::LEAF_UNTYPED_RETURN) != 0;
                             let dst_idx = base + destination.index();
-                            let hit = match object.read_slot_fast(slot as usize) {
-                                SlotRead::Int(integer)
-                                    if untyped || return_mask.intersects(TypeMask::INT) =>
+                            if flags & SiteOutcome::LEAF_CONSUMER != 0 {
+                                if let Some(value) =
+                                    Self::consumed_property(object, slot, untyped, return_mask)
                                 {
                                     if site.receiver_taken {
                                         drop(self.registers.take_defined(receiver));
                                     }
-                                    self.registers.put_fast(dst_idx, Value::Int(integer));
-                                    true
+                                    self.work = *work;
+                                    let step = self.finish_leaf(
+                                        Position {
+                                            ip: site.after.index(),
+                                            ..position
+                                        },
+                                        destination,
+                                        value,
+                                        function,
+                                    );
+                                    *work = self.work;
+                                    return step;
                                 }
-                                SlotRead::Float(float)
-                                    if untyped || return_mask.intersects(TypeMask::FLOAT) =>
-                                {
-                                    if site.receiver_taken {
-                                        drop(self.registers.take_defined(receiver));
+                            } else {
+                                let hit = match object.read_slot_fast(slot as usize) {
+                                    SlotRead::Int(integer)
+                                        if untyped || return_mask.intersects(TypeMask::INT) =>
+                                    {
+                                        if site.receiver_taken {
+                                            drop(self.registers.take_defined(receiver));
+                                        }
+                                        self.registers.put_fast(dst_idx, Value::Int(integer));
+                                        true
                                     }
-                                    match self.registers.slot_mut_at(dst_idx) {
-                                        Some(Some(Value::Float(target))) => *target = float,
-                                        Some(slot @ None) => *slot = Some(Value::Float(float)),
-                                        _ => self.registers.put_fast(dst_idx, Value::Float(float)),
+                                    SlotRead::Float(float)
+                                        if untyped || return_mask.intersects(TypeMask::FLOAT) =>
+                                    {
+                                        if site.receiver_taken {
+                                            drop(self.registers.take_defined(receiver));
+                                        }
+                                        match self.registers.slot_mut_at(dst_idx) {
+                                            Some(Some(Value::Float(target))) => *target = float,
+                                            Some(slot @ None) => *slot = Some(Value::Float(float)),
+                                            _ => self
+                                                .registers
+                                                .put_fast(dst_idx, Value::Float(float)),
+                                        }
+                                        true
                                     }
-                                    true
-                                }
-                                SlotRead::Value(value)
-                                    if untyped
-                                        || return_mask
-                                            .intersects(crate::types::own_type(&value)) =>
-                                {
-                                    if site.receiver_taken {
-                                        drop(self.registers.take_defined(receiver));
+                                    SlotRead::Value(value)
+                                        if untyped
+                                            || return_mask
+                                                .intersects(crate::types::own_type(&value)) =>
+                                    {
+                                        if site.receiver_taken {
+                                            drop(self.registers.take_defined(receiver));
+                                        }
+                                        self.registers.put_fast(dst_idx, value);
+                                        true
                                     }
-                                    self.registers.put_fast(dst_idx, value);
-                                    true
+                                    _ => false,
+                                };
+                                if hit {
+                                    self.code.record_hot_if_enabled(function);
+                                    *work += 1;
+                                    if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
+                                        *work = 0;
+                                        self.publish(site.after.index());
+                                        return Step::Yield;
+                                    }
+                                    return Step::Done(site.after.index());
                                 }
-                                _ => false,
-                            };
-                            if hit {
-                                self.code.record_hot_if_enabled(function);
-                                *work += 1;
-                                if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
-                                    *work = 0;
-                                    self.publish(site.after.index());
-                                    return Step::Yield;
-                                }
-                                return Step::Done(site.after.index());
                             }
+                        }
+                        Some(function)
+                    }
+                    SiteOutcome::IssetElement {
+                        function,
+                        slot,
+                        key,
+                        accepts,
+                    } => {
+                        if !GUARDED
+                            && self.stack.depth() < self.frame_limit
+                            && let Some(result) =
+                                self.isset_element(position, object, slot, key, accepts)
+                        {
+                            if site.receiver_taken {
+                                drop(self.registers.take_defined(receiver));
+                            }
+                            self.work = *work;
+                            let step = self.finish_leaf(
+                                Position {
+                                    ip: site.after.index(),
+                                    ..position
+                                },
+                                destination,
+                                Value::Bool(result),
+                                function,
+                            );
+                            *work = self.work;
+                            return step;
                         }
                         Some(function)
                     }
@@ -490,6 +543,115 @@ impl Machine<'_> {
         let step = self.call_method_slow::<GUARDED>(position, site_id, destination);
         *work = self.work;
         step
+    }
+
+    #[inline(never)]
+    fn isset_element(
+        &self,
+        position: Position,
+        object: &Object,
+        slot: u16,
+        key: Reg,
+        accepts: TypeMask,
+    ) -> Option<bool> {
+        if self.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        let key = self.array_key_ref(position, key)?;
+        let ty = match key {
+            super::fast_property_elements::FastKey::Int(_) => TypeMask::INT,
+            _ => TypeMask::STRING,
+        };
+        if !accepts.intersects(ty) {
+            return None;
+        }
+        object.with_properties(|props| {
+            let Value::Array(array) = props.slot_entry_fast(usize::from(slot))?.as_ref()? else {
+                return None;
+            };
+            match key.get(array) {
+                Some(Value::Reference(_)) => None,
+                Some(value) => Some(!value.is_null()),
+                None => Some(false),
+            }
+        })?
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn isset_element_site(
+        &self,
+        position: Position,
+        site: &MethodSite,
+        function: FunctionIndex,
+        class: &Class,
+        path: phera_bytecode::PathId,
+    ) -> Option<SiteOutcome> {
+        let facts = self.code.facts(function);
+        let body = self.code.function(function);
+        if site.arguments != 1
+            || facts.required != 1
+            || facts.parameters != 1
+            || !facts.takes_value(0)
+            || body.returns_reference
+            || body.is_generator
+            || class.property_table().has_native_props()
+            || facts.return_mask.is_some_and(|mask| {
+                !mask.intersects(TypeMask::TRUE) || !mask.intersects(TypeMask::FALSE)
+            })
+        {
+            return None;
+        }
+        let path = body.paths.get(path.index())?;
+        let (
+            phera_bytecode::PathBase::This { .. },
+            [PathStep::Property(property), PathStep::Index(index)],
+        ) = (path.base, path.steps.as_slice())
+        else {
+            return None;
+        };
+        if index.index() != 0 {
+            return None;
+        }
+        let prop = class
+            .property_table()
+            .resolve(self.code.unit_prop_key(function, *property), facts.class())?;
+        if !prop.visible_to(facts.class(), self.classes) || !prop.is_plain_readable() {
+            return None;
+        }
+        let key = self
+            .code
+            .function(position.frame.function)
+            .site_arguments
+            .get(site.first_argument as usize)?
+            .register();
+        let accepts = if facts.is_typed(0) {
+            *self.code.parameter_masks(function).first()?
+        } else {
+            TypeMask::MIXED
+        };
+        Some(SiteOutcome::IssetElement {
+            function,
+            slot: u16::try_from(prop.slot()).ok()?,
+            key,
+            accepts,
+        })
+    }
+
+    #[inline(never)]
+    fn consumed_property(
+        object: &Object,
+        slot: u16,
+        untyped: bool,
+        mask: TypeMask,
+    ) -> Option<Value> {
+        let value = match object.read_slot_fast(usize::from(slot)) {
+            SlotRead::Int(i) => Value::Int(i),
+            SlotRead::Float(f) => Value::Float(f),
+            SlotRead::Value(v) => v,
+            SlotRead::Slow | SlotRead::Missing => return None,
+        };
+        (untyped || mask.intersects(crate::types::own_type(&value))).then_some(value)
     }
 
     /// Out-of-line handler for [`SiteOutcome::LeafParam`] so [`Self::call_method`]
@@ -752,6 +914,7 @@ impl Machine<'_> {
             ),
             SiteOutcome::EnterPlain { function, .. }
             | SiteOutcome::PropGetter { function, .. }
+            | SiteOutcome::IssetElement { function, .. }
             | SiteOutcome::LeafParam { function, .. }
             | SiteOutcome::LeafInt { function, .. }
             | SiteOutcome::Enter(function) => {
@@ -824,6 +987,57 @@ impl Machine<'_> {
         }
     }
 
+    #[inline(never)]
+    pub(super) fn parent_reader(
+        &self,
+        function: FunctionIndex,
+    ) -> Option<(phera_extension_api::DirectMethod, TypeMask)> {
+        let callee = self.code.function(function);
+        if callee.returns_reference || callee.is_generator {
+            return None;
+        }
+        let Instruction::InitStaticCall { class, method, .. } = *callee.instructions.first()?
+        else {
+            return None;
+        };
+        let entry = self.relative_native_reader(function, class, method)?;
+        let (handler, masks) = direct_site(entry, 1)?;
+        let mut accepts = masks[0];
+        if self.code.facts(function).is_typed(0) {
+            accepts.0 &= self.code.parameter_masks(function).first()?.0;
+        }
+        Some((handler, accepts))
+    }
+
+    pub(crate) fn relative_native_reader(
+        &self,
+        function: FunctionIndex,
+        class: SymbolId,
+        method: SymbolId,
+    ) -> Option<phera_extension_api::MethodEntry> {
+        let scope = self.classes.class(self.code.facts(function).class()?);
+        let key = self.code.unit_symbol_key(function, class);
+        let target = if key == phera_bytecode::name_keys::key_parent() {
+            scope.parent.as_deref()?
+        } else if key == phera_bytecode::name_keys::key_self() {
+            scope.as_ref()
+        } else {
+            return None;
+        };
+        let methods = self.classes.method_table(target);
+        let packed = methods.get(self.code.unit_symbol_key(function, method))?;
+        if packed.visibility() != Visibility::Public || packed.is_static() || packed.is_abstract() {
+            return None;
+        }
+        let MethodBody::Native(entry) = methods.extra(packed)?.method.body else {
+            return None;
+        };
+        if !entry.direct_reads_only || entry.preparation.is_some() {
+            return None;
+        }
+        Some(entry)
+    }
+
     /// What method site `site` does for a receiver of class `class`: the
     /// method found by name, and whether the site's scope may call it. It
     /// depends on nothing else, so the site records it.
@@ -862,6 +1076,13 @@ impl Machine<'_> {
                             0
                         };
                         match callee_facts.leaf {
+                            FunctionLeaf::ReturnIsset(path) => {
+                                if let Some(outcome) =
+                                    self.isset_element_site(position, site, function, class, path)
+                                {
+                                    return outcome;
+                                }
+                            }
                             FunctionLeaf::ReturnThisProp(path)
                                 if callee_facts.parameters == 0
                                     && callee_facts.required == 0
@@ -881,12 +1102,28 @@ impl Machine<'_> {
                                     && packed.is_plain_readable()
                                     && packed.slot() <= u16::MAX as usize
                                 {
+                                    let consumer = matches!(
+                                        self.code
+                                            .instructions(position.frame.function)
+                                            .get(site.after.index()),
+                                        Some(
+                                            Instruction::JumpIf { .. }
+                                                | Instruction::JumpIfNot { .. }
+                                                | Instruction::Return { .. }
+                                                | Instruction::SendTake { .. }
+                                        )
+                                    );
                                     return SiteOutcome::PropGetter {
                                         function,
                                         slot: packed.slot() as u16,
                                         return_mask,
                                         parameters: 0,
-                                        flags: leaf_ret_flag,
+                                        flags: leaf_ret_flag
+                                            | if consumer {
+                                                SiteOutcome::LEAF_CONSUMER
+                                            } else {
+                                                0
+                                            },
                                     };
                                 }
                             }
@@ -2055,11 +2292,16 @@ impl Machine<'_> {
         receiver: Option<Rc<Object>>,
         called: Option<ClassIndex>,
     ) -> Step {
-        if !GUARDED
-            && receiver.is_none()
-            && let Some(step) = self.try_leaf_zero_arg_call(position, function)
-        {
-            return step;
+        if !GUARDED && receiver.is_none() {
+            let step = match self.code.facts(function).leaf {
+                FunctionLeaf::ReturnNonNullPath(_) | FunctionLeaf::ReturnNonObjectParam => {
+                    self.call_static_leaf(position, function, called)
+                }
+                _ => self.try_leaf_zero_arg_call(position, function),
+            };
+            if let Some(step) = step {
+                return step;
+            }
         }
         let this = receiver.map(Value::Object);
         let has_this = this.is_some();
