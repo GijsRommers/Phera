@@ -1714,6 +1714,18 @@ pub(crate) fn binds_late(unit: &CompiledUnit, function: &Function, init: u32) ->
 /// larger forms stay one copy each (instruction-cache footprint).
 const INLINE_INSTRUCTIONS: u32 = 32;
 
+/// [`INLINE_INSTRUCTIONS`], or `PHERA_DIRECT_INLINE` when set (a knob for
+/// measuring the instruction-cache trade-off; `0` inlines nothing).
+fn inline_instructions() -> u32 {
+    static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::env::var("PHERA_DIRECT_INLINE")
+            .ok()
+            .and_then(|limit| limit.parse().ok())
+            .unwrap_or(INLINE_INSTRUCTIONS)
+    })
+}
+
 /// Writes the direct form of function `ordinal` of unit `unit_index`.
 pub(crate) fn lower_direct(
     out: &mut String,
@@ -1894,7 +1906,7 @@ fn write_direct(
         "// PHP: {} (direct form)",
         function.name.replace(['\n', '\r'], " ")
     );
-    if shape.live_count() <= INLINE_INSTRUCTIONS {
+    if shape.live_count() <= inline_instructions() {
         let _ = writeln!(out, "#[inline]");
     }
     let _ = writeln!(out, "pub fn {fast}{signature} {{");
