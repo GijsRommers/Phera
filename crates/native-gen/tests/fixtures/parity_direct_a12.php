@@ -69,6 +69,12 @@ function arg_values($a, $b)
     return implode(',', func_get_args());
 }
 
+// No direct form (it reads its arguments): a call of it is an island.
+function plain_value($v = null)
+{
+    return func_num_args() > 0 ? $v : null;
+}
+
 class Noisy
 {
     public function __construct(public string $name)
@@ -244,6 +250,19 @@ class Walker
         $v = $p->getX() + $p->sum();
         return $v + $this->risky($p, 0);
     }
+
+    public function twice(int $n): int
+    {
+        return $n * 2;
+    }
+
+    // A call of a direct form whose argument holds a call without one and a
+    // `?:`: the body must not resume between the two.
+    public function ternaryArg(Point $p, $name = null): int
+    {
+        $v = $p->getX() + $p->sum();
+        return $this->twice($name = plain_value($name) ?: $p->getY()) + $v + $name;
+    }
 }
 
 $p = new Point(3, 4);
@@ -277,12 +296,14 @@ try {
 } catch (RuntimeException $e) {
     echo $e->getMessage(), "\n", $e->getTraceAsString(), "\n";
 }
+echo $w->ternaryArg($p), ' ', $w->ternaryArg($p, 5), ' ', $w->ternaryArg($p, '6'), "\n";
 // Many rounds: the bodies stay on and keep matching.
 $sum = 0;
 $q = new Point(1, 2);
 for ($i = 0; $i < 300; $i++) {
     ob_start();
-    $sum += $w->step($q) + $w->viaClosure($q) + $w->setterThenCall($q, $i % 7);
+    $sum += $w->step($q) + $w->viaClosure($q) + $w->setterThenCall($q, $i % 7)
+        + $w->ternaryArg($q, $i % 3) + $w->ternaryArg($q, (string) ($i % 4));
     ob_end_clean();
 }
 echo $sum, ' ', $w->steps, ' ', $q->x, "\n";

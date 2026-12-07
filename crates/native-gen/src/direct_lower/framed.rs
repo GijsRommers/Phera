@@ -107,8 +107,10 @@ fn leaves(inst: Instruction) -> bool {
 }
 
 /// Every call the function prepares: its start (`InitStaticCall`, `new`...)
-/// and its `Call`, by start. A start whose `Call` cannot be found (a return
-/// or a jump in between) is left out.
+/// and its `Call`, by start. The compiler lays a call out in one piece (its
+/// start, the code of its arguments with any `?:`, `??` or `throw` jumps
+/// kept inside, then its `Call`), so starts and `Call`s nest like brackets.
+/// A start whose `Call` cannot be found is left out.
 fn call_spans(function: &Function) -> BTreeMap<u32, u32> {
     let insts = &function.instructions;
     let mut spans = BTreeMap::new();
@@ -126,12 +128,28 @@ fn call_spans(function: &Function) -> BTreeMap<u32, u32> {
                     break;
                 }
                 depth -= 1;
-            } else if leaves(inner) || crate::cfg::branch_target(function, inner).is_some() {
+            } else if returns(inner) {
                 break;
             }
         }
     }
     spans
+}
+
+/// Whether `inst` leaves the function (no call is prepared across it).
+fn returns(inst: Instruction) -> bool {
+    use Instruction as I;
+    matches!(
+        inst,
+        I::Return { .. }
+            | I::ReturnNull
+            | I::ReturnChecked { .. }
+            | I::ReturnMissing
+            | I::ReturnReference { .. }
+            | I::Exit { .. }
+            | I::GeneratorReturn { .. }
+            | I::FinallyReturn { .. }
+    )
 }
 
 /// Whether the argument code strictly between `init` and `call` may run a
@@ -257,13 +275,21 @@ impl DirectShape {
             return None;
         }
         let spans = call_spans(function);
-        let inside = |ip: u32| spans.iter().any(|(&init, &call)| init < ip && ip <= call);
         // The `Call` of each prepared call the form recognized, by start.
         let prepared: BTreeMap<u32, u32> = self
             .statics
             .iter()
             .map(|(&call, group)| (group.init, call))
             .collect();
+        // Whether `ip` is inside a call being prepared: the interpreter
+        // holds the call there (it ran the start), so the body cannot take
+        // over at `ip`.
+        let inside = |ip: u32| {
+            spans
+                .iter()
+                .chain(prepared.iter())
+                .any(|(&init, &call)| init < ip && ip <= call)
+        };
 
         // Islands: what the body leaves to the interpreter.
         let mut islands: BTreeMap<u32, u32> = BTreeMap::new();

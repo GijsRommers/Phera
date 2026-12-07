@@ -847,12 +847,12 @@ fn a12_framed_bodies_match_php() {
         "{out}"
     );
     assert!(
-        out.contains("caught too big 10 line 109 steps 22\ntrace_line:118 < Walker->deep:260"),
+        out.contains("caught too big 10 line 115 steps 22\ntrace_line:124 < Walker->deep:279"),
         "{out}"
     );
     assert!(
-        out.contains("(245): Walker->risky(Object(Point), 0)\n#1 "),
+        out.contains("(251): Walker->risky(Object(Point), 0)\n#1 "),
         "{out}"
     );
-    assert!(out.ends_with("73888 352 5\n"), "{out}");
+    assert!(out.ends_with("34 37 40\n81976 352 5\n"), "{out}");
 }
