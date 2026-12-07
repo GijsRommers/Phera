@@ -351,3 +351,122 @@ impl Instruction {
         }
     }
 }
+
+/// Neighboring temporaries with disjoint, explicitly cleared lifetimes can
+/// occupy the same slot. Keeping the map monotone preserves release order
+/// even if an instruction aborts before the end of one of those lifetimes.
+/// Only ranges contained in one basic block participate: on every edge the
+/// shared slot is empty. Exception and generator continuations keep their
+/// original allocation.
+pub(crate) fn coalesce(function: &mut crate::ir::Function) {
+    use Instruction as I;
+    let locals = function.locals.len();
+    let count = function.registers;
+    if count <= locals + 1
+        || function.dynamic_scope
+        || function.is_generator
+        || !function.handlers.is_empty()
+    {
+        return;
+    }
+    let code = &mut function.instructions;
+    let mut boundaries = vec![0u64; (code.len() + 1).div_ceil(64)];
+    for (ip, op) in code.iter().enumerate() {
+        let target = match op {
+            I::Jump(t)
+            | I::Branch { target: t, .. }
+            | I::BranchNull { target: t, .. }
+            | I::BranchNotNull { target: t, .. }
+            | I::BranchCompare { target: t, .. }
+            | I::BranchCompareInt { target: t, .. }
+            | I::BranchInstanceOf { target: t, .. }
+            | I::BranchDynamicInstanceOf { target: t, .. }
+            | I::GuardBuiltin { call: t, .. }
+            | I::IterNext { end: t, .. }
+            | I::DefaultCheck { passed: t, .. }
+            | I::StaticCheck { initialized: t, .. } => t.0,
+            _ => continue,
+        };
+        for edge in [target, ip + 1] {
+            boundaries[edge / 64] |= 1 << (edge % 64);
+        }
+    }
+
+    let mut ranges = vec![(usize::MAX, 0, 0); count - locals];
+    let mut block = 0;
+    for (ip, op) in code.iter_mut().enumerate() {
+        if boundaries[ip / 64] & (1 << (ip % 64)) != 0 {
+            block = ip;
+        }
+        op.map_registers(|reg| {
+            if let Some(index) = reg.index().checked_sub(locals) {
+                let (first, last, last_block) = &mut ranges[index];
+                *first = (*first).min(ip);
+                *last = ip;
+                *last_block = block;
+            }
+            reg
+        });
+    }
+    let mut slots = locals;
+    let mut previous_end = None;
+    let mut mapping = Vec::with_capacity(ranges.len());
+    for (offset, (first, last, last_block)) in ranges.into_iter().enumerate() {
+        let reg = Reg((locals + offset) as u16);
+        // No instruction or continuation mentions an unallocated gap.
+        if first == usize::MAX {
+            mapping.push(reg);
+            continue;
+        }
+        let closed =
+            first >= last_block && matches!(code[last], I::Clear { register } if register == reg);
+        if !(closed && previous_end.is_some_and(|end| end < first)) {
+            slots += 1;
+        }
+        mapping.push(Reg((slots - 1) as u16));
+        previous_end = closed.then_some(last);
+    }
+    if slots != count {
+        for op in code {
+            op.map_registers(|reg| reg.index().checked_sub(locals).map_or(reg, |i| mapping[i]));
+        }
+        function.registers = slots;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{Function, Target};
+
+    #[test]
+    fn disjoint_cleared_intervals_can_share_a_slot() {
+        let mut f = Function {
+            registers: 2,
+            instructions: vec![
+                Instruction::Load {
+                    destination: Reg(0),
+                    constant: 0,
+                },
+                Instruction::Clear { register: Reg(0) },
+                Instruction::Jump(Target(3)),
+                Instruction::Load {
+                    destination: Reg(1),
+                    constant: 0,
+                },
+                Instruction::Clear { register: Reg(1) },
+            ],
+            ..Function::default()
+        };
+        let mut bypass = f.clone();
+        bypass.instructions.insert(1, Instruction::Jump(Target(3)));
+        coalesce(&mut bypass);
+        assert_eq!(bypass.registers, 2);
+        coalesce(&mut f);
+        assert_eq!(f.registers, 1);
+        assert!(matches!(
+            f.instructions[4],
+            Instruction::Clear { register: Reg(0) }
+        ));
+    }
+}

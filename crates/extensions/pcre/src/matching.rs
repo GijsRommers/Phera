@@ -6,6 +6,8 @@
 //! preg_match('/\d+/', 'ab 12 cd 34', $m, 0, -2);  // 1, $m = ['34']
 //! ```
 
+use std::{cell::RefCell, rc::Rc};
+
 use crate::errors::Error;
 use crate::flags::{self, CaptureFlags, Order};
 use crate::scan::Scanner;
@@ -14,7 +16,7 @@ use phera_extension_api::{
     InternedStr, NativeEnv, NativeError, NativeResult, PhpArray, StrRef, Value, args,
 };
 
-pub(crate) fn single(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+pub(crate) fn single(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     run(context, arguments, Function::Match)
 }
 
@@ -58,30 +60,63 @@ impl Function {
     }
 }
 
-fn run(context: &mut dyn NativeEnv, arguments: &[Value], function: Function) -> NativeResult {
+fn run(
+    context: &mut dyn NativeEnv,
+    arguments: &[impl args::Slot],
+    function: Function,
+) -> NativeResult {
+    execute(
+        context,
+        function,
+        MatchArguments {
+            pattern: args::value(arguments, 0),
+            subject: args::string(arguments, 1).unwrap_or(StrRef::Interned(InternedStr::empty())),
+            captures: args::reference(arguments, 2),
+            flags: args::int(arguments, 3).unwrap_or(0),
+            offset: args::int(arguments, 4).unwrap_or(0),
+            omitted_captures: arguments.len() < 3,
+        },
+    )
+}
+
+/// Bound PHP values and register windows share the scanner and capture writer.
+struct MatchArguments<'a> {
+    pattern: &'a Value,
+    subject: StrRef<'a>,
+    captures: Option<&'a Rc<RefCell<Value>>>,
+    flags: i64,
+    offset: i64,
+    omitted_captures: bool,
+}
+
+#[inline(never)]
+fn execute(
+    context: &mut dyn NativeEnv,
+    function: Function,
+    args: MatchArguments<'_>,
+) -> NativeResult {
     let name = function.name();
-    let Some(compiled) = cache::get_value(context, name, args::value(arguments, 0)) else {
+    let Some(compiled) = cache::get_value(context, name, args.pattern) else {
         return Ok(Value::Bool(false));
     };
-    let offset = args::int(arguments, 4).unwrap_or(0);
+    let offset = args.offset;
     if offset == i64::MIN {
         return Err(NativeError::value_error(format!(
             "{name}(): Argument #5 ($offset) must be greater than {}",
             i64::MIN
         )));
     }
-    let captures_requested = args::reference(arguments, 2).is_some();
     // PHP empties `$matches` before anything can fail. Only the failures
     // below leave it at that; every other path assigns the result once, as
     // nothing in between can observe `$matches`.
     let empty_matches = || {
-        if captures_requested {
-            matches::assign(arguments, 2, Value::from(PhpArray::new()));
+        if let Some(cell) = args.captures {
+            *cell.borrow_mut() = Value::from(PhpArray::new());
         }
     };
-    let flags = args::int(arguments, 3).unwrap_or(0);
+    let flags = args.flags;
     let order = function.order(flags).inspect_err(|_| empty_matches())?;
-    let subject = args::string(arguments, 1).unwrap_or(StrRef::Interned(InternedStr::empty()));
+    let subject = args.subject;
     // A negative offset counts from the end, and stops at the start.
     let position = if offset < 0 {
         subject.len().saturating_sub(offset.unsigned_abs() as usize)
@@ -95,9 +130,9 @@ fn run(context: &mut dyn NativeEnv, arguments: &[Value], function: Function) -> 
     }
     errors::set(context, Error::None);
     let mut scanner = Scanner::new(&compiled, subject.as_bytes(), position);
-    if !captures_requested {
+    let Some(captures) = args.captures else {
         let count = scanner.count_up_to(function.limit()).and_then(|count| {
-            if function == Function::Match && arguments.len() < 3 {
+            if function == Function::Match && args.omitted_captures {
                 scanner.check_empty_retry()?;
             }
             Ok(count)
@@ -109,7 +144,7 @@ fn run(context: &mut dyn NativeEnv, arguments: &[Value], function: Function) -> 
                 Value::Bool(false)
             }
         });
-    }
+    };
     let capture_flags = CaptureFlags::parse(flags);
     let row = |locations: &pcre2::bytes::CaptureLocations, mark: Option<&[u8]>| {
         matches::row_from_locations(subject, locations, &compiled, capture_flags, mark)
@@ -123,7 +158,7 @@ fn run(context: &mut dyn NativeEnv, arguments: &[Value], function: Function) -> 
                 (Value::Bool(false), Value::from(PhpArray::new()))
             }
         };
-        matches::assign(arguments, 2, row);
+        *captures.borrow_mut() = row;
         return Ok(count);
     };
     let mut count = 0;
@@ -172,6 +207,6 @@ fn run(context: &mut dyn NativeEnv, arguments: &[Value], function: Function) -> 
         }
         None => Value::Int(count as i64),
     };
-    matches::assign(arguments, 2, table);
+    *captures.borrow_mut() = table;
     Ok(result)
 }

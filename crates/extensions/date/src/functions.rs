@@ -32,9 +32,7 @@ fn formatted(context: &mut dyn Context, arguments: &[Value], gmt: bool) -> Nativ
     } else {
         zone::current(context)
     };
-    Ok(Value::from(
-        DateFormat::new(timestamp, &zone, gmt).render(args::bytes(arguments, 0)),
-    ))
+    Ok(DateFormat::new(timestamp, &zone, gmt).render(args::bytes(arguments, 0)))
 }
 
 pub fn idate(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
@@ -49,7 +47,7 @@ pub fn idate(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let value = match format[0] {
         b'd' | b'j' | b'N' | b'w' | b'z' | b'W' | b'm' | b'n' | b't' | b'L' | b'y' | b'B'
         | b'g' | b'h' | b'H' | b'G' | b'i' | b's' | b'I' | b'Z' => {
-            std::str::from_utf8(&date.render(format))
+            std::str::from_utf8(date.render(format).as_str_bytes().unwrap_or_default())
                 .ok()
                 .and_then(|text| text.parse().ok())
                 .unwrap_or_default()

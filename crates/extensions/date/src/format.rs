@@ -3,8 +3,71 @@
 
 use std::borrow::Cow;
 
+use phera_extension_api::Value;
+
 use crate::calendar::{Civil, leap, month_days};
 use crate::zone::{Offset, Zone};
+
+/// Date functions finish directly into a PHP string. Zone labels and
+/// strftime append the same directives to an existing buffer.
+pub(crate) trait FormatOutput: Sized {
+    fn extend_from_slice(&mut self, bytes: &[u8]);
+
+    fn push(&mut self, byte: u8);
+
+    #[inline]
+    fn calendar(&mut self, date: &DateFormat<'_>, letter: u8) {
+        date.write_calendar(self, letter);
+    }
+}
+
+/// Writes into the unused suffix of a fixed buffer. A long result is
+/// rendered once more into a growable buffer. Formats already longer than
+/// the scratch capacity go straight to that buffer.
+struct Scratch<'a> {
+    remaining: &'a mut [u8],
+    overflow: bool,
+}
+
+impl FormatOutput for Scratch<'_> {
+    // Short formats usually never ask for weekday or ISO week. Keep their
+    // Gregorian divisions behind the directive. In the growable renderer,
+    // LLVM can share those calculations across a long series of directives.
+    #[inline(never)]
+    fn calendar(&mut self, date: &DateFormat<'_>, letter: u8) {
+        date.write_calendar(self, letter);
+    }
+
+    #[inline]
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        if let Some(out) = self.remaining.split_off_mut(..bytes.len()) {
+            out.copy_from_slice(bytes);
+        } else {
+            self.overflow = true;
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, byte: u8) {
+        if let Some(out) = self.remaining.split_off_first_mut() {
+            *out = byte;
+        } else {
+            self.overflow = true;
+        }
+    }
+}
+
+impl FormatOutput for Vec<u8> {
+    #[inline]
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        Vec::extend_from_slice(self, bytes);
+    }
+
+    #[inline]
+    fn push(&mut self, byte: u8) {
+        Vec::push(self, byte);
+    }
+}
 
 pub const DAYS: [&str; 7] = [
     "Sunday",
@@ -56,18 +119,26 @@ impl<'a> DateFormat<'a> {
         }
     }
 
-    pub fn render(&self, format: &[u8]) -> Vec<u8> {
-        let capacity = match format {
-            [] => 0,
-            [b'c' | b'r' | b'e'] => 40,
-            _ => format.len().saturating_mul(2).saturating_add(16),
-        };
-        let mut output = Vec::with_capacity(capacity);
+    pub fn render(&self, format: &[u8]) -> Value {
+        const CAPACITY: usize = 64;
+        if format.len() <= CAPACITY {
+            let mut buffer = [0; CAPACITY];
+            let mut scratch = Scratch {
+                remaining: &mut buffer,
+                overflow: false,
+            };
+            self.render_into(format, &mut scratch);
+            if !scratch.overflow {
+                let length = CAPACITY - scratch.remaining.len();
+                return Value::from_bytes(&buffer[..length]);
+            }
+        }
+        let mut output = Vec::with_capacity(format.len().saturating_mul(2).saturating_add(16));
         self.render_into(format, &mut output);
-        output
+        Value::from_vec(output)
     }
 
-    pub fn render_into(&self, format: &[u8], output: &mut Vec<u8>) {
+    pub(crate) fn render_into(&self, format: &[u8], output: &mut impl FormatOutput) {
         let mut bytes = format.iter();
         while let Some(&byte) = bytes.next() {
             if byte == b'\\' {
@@ -78,27 +149,22 @@ impl<'a> DateFormat<'a> {
         }
     }
 
-    fn write_letter(&self, output: &mut Vec<u8>, letter: u8) {
+    fn write_letter(&self, output: &mut impl FormatOutput, letter: u8) {
         let c = self.civil;
         let month = || MONTHS[(c.month - 1) as usize].as_bytes();
-        let day = || DAYS[c.weekday() as usize].as_bytes();
         let twelve_hour = || (c.hour + 11) % 12 + 1;
         match letter {
             b'd' => two_digits(output, c.day as u8),
             b'j' => unsigned(output, c.day as u64, 0),
-            b'D' => output.extend_from_slice(&day()[..3]),
-            b'l' => output.extend_from_slice(day()),
+            b'D' | b'l' | b'w' | b'N' | b'z' | b'W' | b'o' | b'r' => {
+                output.calendar(self, letter);
+            }
             b'S' => output.extend_from_slice(match c.day {
                 1 | 21 | 31 => b"st",
                 2 | 22 => b"nd",
                 3 | 23 => b"rd",
                 _ => b"th",
             }),
-            b'w' => output.push(b'0' + c.weekday() as u8),
-            b'N' => output.push(b'1' + ((c.weekday() + 6) % 7) as u8),
-            b'z' => unsigned(output, c.yearday() as u64, 0),
-            b'W' => two_digits(output, c.iso_week().1 as u8),
-            b'o' => signed(output, c.iso_week().0, 0),
             b'F' => output.extend_from_slice(month()),
             b'M' => output.extend_from_slice(&month()[..3]),
             b'm' => two_digits(output, c.month as u8),
@@ -167,12 +233,29 @@ impl<'a> DateFormat<'a> {
                 write_clock(output, c);
                 write_offset(output, self.offset.seconds, true);
             }
+            b'U' => signed(output, self.timestamp, 0),
+            _ => output.push(letter),
+        }
+    }
+
+    #[inline(always)]
+    fn write_calendar(&self, output: &mut impl FormatOutput, letter: u8) {
+        let c = self.civil;
+        let day = || DAYS[c.weekday() as usize].as_bytes();
+        match letter {
+            b'D' => output.extend_from_slice(&day()[..3]),
+            b'l' => output.extend_from_slice(day()),
+            b'w' => output.push(b'0' + c.weekday() as u8),
+            b'N' => output.push(b'1' + ((c.weekday() + 6) % 7) as u8),
+            b'z' => unsigned(output, c.yearday() as u64, 0),
+            b'W' => two_digits(output, c.iso_week().1 as u8),
+            b'o' => signed(output, c.iso_week().0, 0),
             b'r' => {
                 output.extend_from_slice(&day()[..3]);
                 output.extend_from_slice(b", ");
                 two_digits(output, c.day as u8);
                 output.push(b' ');
-                output.extend_from_slice(&month()[..3]);
+                output.extend_from_slice(&MONTHS[(c.month - 1) as usize].as_bytes()[..3]);
                 output.push(b' ');
                 write_composite_year(output, c.year);
                 output.push(b' ');
@@ -180,8 +263,7 @@ impl<'a> DateFormat<'a> {
                 output.push(b' ');
                 write_offset(output, self.offset.seconds, false);
             }
-            b'U' => signed(output, self.timestamp, 0),
-            _ => output.push(letter),
+            _ => unreachable!("calendar directive"),
         }
     }
 
@@ -190,7 +272,7 @@ impl<'a> DateFormat<'a> {
     }
 }
 
-fn write_year(output: &mut Vec<u8>, year: i64, letter: u8) {
+fn write_year(output: &mut impl FormatOutput, year: i64, letter: u8) {
     if year < 0 {
         output.push(b'-');
     } else if letter == b'X' || (letter == b'x' && year >= 10_000) {
@@ -204,7 +286,7 @@ fn write_year(output: &mut Vec<u8>, year: i64, letter: u8) {
     }
 }
 
-fn write_composite_year(output: &mut Vec<u8>, year: i64) {
+fn write_composite_year(output: &mut impl FormatOutput, year: i64) {
     // c and r count the sign toward the four-character field width.
     if (0..10_000).contains(&year) {
         four_digits(output, year as u16);
@@ -213,29 +295,36 @@ fn write_composite_year(output: &mut Vec<u8>, year: i64) {
     }
 }
 
-fn write_clock(output: &mut Vec<u8>, civil: Civil) {
+fn write_clock(output: &mut impl FormatOutput, civil: Civil) {
     let [h1, h2] = digit_pair(civil.hour as u8);
     let [m1, m2] = digit_pair(civil.minute as u8);
     let [s1, s2] = digit_pair(civil.second as u8);
     output.extend_from_slice(&[h1, h2, b':', m1, m2, b':', s1, s2]);
 }
 
-pub(crate) fn write_offset(output: &mut Vec<u8>, offset: i32, colon: bool) {
-    output.push(if offset < 0 { b'-' } else { b'+' });
+pub(crate) fn write_offset(output: &mut impl FormatOutput, offset: i32, colon: bool) {
+    let sign = if offset < 0 { b'-' } else { b'+' };
     let offset = offset.unsigned_abs();
     let hours = offset / 3600;
+    let [m1, m2] = digit_pair((offset / 60 % 60) as u8);
     if hours < 100 {
-        two_digits(output, hours as u8);
+        let [h1, h2] = digit_pair(hours as u8);
+        if colon {
+            output.extend_from_slice(&[sign, h1, h2, b':', m1, m2]);
+        } else {
+            output.extend_from_slice(&[sign, h1, h2, m1, m2]);
+        }
     } else {
+        output.push(sign);
         unsigned(output, u64::from(hours), 2);
+        if colon {
+            output.push(b':');
+        }
+        output.extend_from_slice(&[m1, m2]);
     }
-    if colon {
-        output.push(b':');
-    }
-    two_digits(output, (offset / 60 % 60) as u8);
 }
 
-pub(crate) fn write_fixed_zone(output: &mut Vec<u8>, offset: i32) {
+pub(crate) fn write_fixed_zone(output: &mut impl FormatOutput, offset: i32) {
     write_offset(output, offset, true);
     let seconds = offset.unsigned_abs() % 60;
     if seconds != 0 {
@@ -244,11 +333,11 @@ pub(crate) fn write_fixed_zone(output: &mut Vec<u8>, offset: i32) {
     }
 }
 
-fn two_digits(output: &mut Vec<u8>, number: u8) {
+fn two_digits(output: &mut impl FormatOutput, number: u8) {
     output.extend_from_slice(&digit_pair(number));
 }
 
-fn four_digits(output: &mut Vec<u8>, number: u16) {
+fn four_digits(output: &mut impl FormatOutput, number: u16) {
     let [a, b] = digit_pair((number / 100) as u8);
     let [c, d] = digit_pair((number % 100) as u8);
     output.extend_from_slice(&[a, b, c, d]);
@@ -258,7 +347,7 @@ fn digit_pair(number: u8) -> [u8; 2] {
     [b'0' + number / 10, b'0' + number % 10]
 }
 
-fn signed(output: &mut Vec<u8>, number: i64, mut width: usize) {
+fn signed(output: &mut impl FormatOutput, number: i64, mut width: usize) {
     if number < 0 {
         output.push(b'-');
         width = width.saturating_sub(1);
@@ -266,7 +355,7 @@ fn signed(output: &mut Vec<u8>, number: i64, mut width: usize) {
     unsigned(output, number.unsigned_abs(), width);
 }
 
-fn unsigned(output: &mut Vec<u8>, mut number: u64, width: usize) {
+fn unsigned(output: &mut impl FormatOutput, mut number: u64, width: usize) {
     let mut buffer = [b'0'; 20];
     let mut start = buffer.len();
     loop {

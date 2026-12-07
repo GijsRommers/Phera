@@ -637,6 +637,26 @@ pub mod args {
 
     use phera_value::{Object, PhpArray, StrRef, Value};
 
+    /// An argument after parameter binding, either owned by a native call or
+    /// borrowed directly from a checked VM register window.
+    pub trait Slot {
+        fn argument(&self) -> &Value;
+    }
+
+    impl Slot for Value {
+        #[inline]
+        fn argument(&self) -> &Value {
+            self
+        }
+    }
+
+    impl Slot for Option<Value> {
+        #[inline]
+        fn argument(&self) -> &Value {
+            self.as_ref().unwrap_or(&Value::Null)
+        }
+    }
+
     pub fn bool(arguments: &[Value], index: usize) -> Option<bool> {
         match arguments.get(index)? {
             Value::Bool(value) => Some(*value),
@@ -644,8 +664,8 @@ pub mod args {
         }
     }
 
-    pub fn int(arguments: &[Value], index: usize) -> Option<i64> {
-        match arguments.get(index)? {
+    pub fn int(arguments: &[impl Slot], index: usize) -> Option<i64> {
+        match arguments.get(index)?.argument() {
             Value::Int(value) => Some(*value),
             _ => None,
         }
@@ -660,15 +680,15 @@ pub mod args {
         }
     }
 
-    pub fn string(arguments: &[Value], index: usize) -> Option<StrRef<'_>> {
-        arguments.get(index)?.str_ref()
+    pub fn string(arguments: &[impl Slot], index: usize) -> Option<StrRef<'_>> {
+        arguments.get(index)?.argument().str_ref()
     }
 
     /// The bytes of a string argument; empty when it was left out or is null.
-    pub fn bytes(arguments: &[Value], index: usize) -> &[u8] {
+    pub fn bytes(arguments: &[impl Slot], index: usize) -> &[u8] {
         arguments
             .get(index)
-            .and_then(Value::as_str_bytes)
+            .and_then(|slot| slot.argument().as_str_bytes())
             .unwrap_or(&[])
     }
 
@@ -687,16 +707,16 @@ pub mod args {
     }
 
     /// The caller's variable behind a by-reference parameter.
-    pub fn reference(arguments: &[Value], index: usize) -> Option<&Rc<RefCell<Value>>> {
-        match arguments.get(index)? {
+    pub fn reference(arguments: &[impl Slot], index: usize) -> Option<&Rc<RefCell<Value>>> {
+        match arguments.get(index)?.argument() {
             Value::Reference(value) => Some(value),
             _ => None,
         }
     }
 
     /// The argument as it is; null when it was left out.
-    pub fn value(arguments: &[Value], index: usize) -> &Value {
-        arguments.get(index).unwrap_or(&Value::Null)
+    pub fn value(arguments: &[impl Slot], index: usize) -> &Value {
+        arguments.get(index).map_or(&Value::Null, Slot::argument)
     }
 
     /// Whether the caller passed this argument at all (null counts as passed).

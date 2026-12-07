@@ -145,7 +145,7 @@ impl Machine<'_> {
         let base = position.frame.base();
         let arg_base = base + args.index();
         let Some(pure) = link.pure else {
-            return self.lean_direct::<GUARDED>(position, link, (arg_base, count), destination);
+            return self.lean_direct(position, link, (arg_base, count), destination);
         };
         let values = self.registers.window(arg_base, count);
         if values.len() != count {
@@ -175,7 +175,7 @@ impl Machine<'_> {
     /// `CallNativeDirect` of a lean native function (see
     /// `calls::lean_natives`) on arguments its parameters take as they are.
     #[inline(never)]
-    fn lean_direct<const GUARDED: bool>(
+    fn lean_direct(
         &mut self,
         position: Position,
         link: NativeLink,
@@ -199,19 +199,19 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        // `CallNativeDirect` owns its argument registers: the values move
-        // to the call, as in `Vm::call_native_direct`.
-        let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
-        for (offset, argument) in arguments[..count].iter_mut().enumerate() {
-            *argument = self.registers.take(arg_base + offset);
-        }
-        self.run_lean::<GUARDED>(position, (body, name), (arguments, count), destination)
+        self.run_lean(
+            position,
+            (body, name, link.id),
+            (arg_base, count),
+            None,
+            destination,
+        )
     }
 
     /// `Call` of a lean native function prepared by `InitCall` on arguments
     /// its parameters take as they are (see `Vm::call_lean_native`).
     #[inline(never)]
-    fn lean_prepared<const GUARDED: bool>(
+    fn lean_prepared(
         &mut self,
         position: Position,
         destination: Reg,
@@ -247,21 +247,12 @@ impl Machine<'_> {
             },
             _ => return None,
         };
-        let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
-        for (argument, slot) in arguments
-            .iter_mut()
-            .zip(self.registers.window_mut(call.base(), count))
-        {
-            if let Some(value) = slot.take() {
-                *argument = value;
-            }
-        }
         self.stack.pop_plain();
-        self.registers.truncate(call.start());
-        Some(self.run_lean::<GUARDED>(
+        Some(self.run_lean(
             position,
-            (body, entry.name),
-            (arguments, count),
+            (body, entry.name, id),
+            (call.base(), count),
+            Some(call.start()),
             destination,
         ))
     }
@@ -291,7 +282,7 @@ impl Machine<'_> {
             answer => answer,
         };
         if answer == 1
-            && let Some(step) = self.lean_prepared::<GUARDED>(position, destination, call, id)
+            && let Some(step) = self.lean_prepared(position, destination, call, id)
         {
             return step;
         }

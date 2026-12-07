@@ -29,7 +29,9 @@ pub(crate) struct Class {
     pub(super) ancestry: ClassAncestry,
     pub(crate) parent: Option<Rc<Class>>,
     pub(crate) interfaces: Vec<Rc<Class>>,
-    pub(crate) traits: Vec<Rc<Class>>,
+    /// Ordered direct trait names shared with PHP callers through array COW.
+    pub(crate) trait_names: Rc<phera_value::PhpArray>,
+    pub(crate) traits: Box<[Rc<Class>]>,
     pub(crate) enum_info: Option<super::enums::EnumInfo>,
     pub(crate) kind: ClassKind,
     pub(crate) is_abstract: bool,

@@ -57,7 +57,10 @@ pub(crate) fn register(registry: &mut Registry) {
         Param::new("array", ParamType::Array),
         Param::new("flags", ParamType::Int).optional(),
     ];
-    registry.function(FunctionEntry::lean("preg_match", MATCH, matching::single));
+    registry.window_function(
+        FunctionEntry::lean("preg_match", MATCH, matching::single),
+        matching::single,
+    );
     registry.register_lean_selector("preg_replace", replace::select_replace);
     registry.register_lean_selector("preg_filter", replace::select_filter);
     registry.function(FunctionEntry::lean("preg_match_all", MATCH, matching::all));

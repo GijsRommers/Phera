@@ -184,7 +184,7 @@ fn datetime_view(
     Ok(append(
         stored,
         &assoc([
-            ("date", date.format().render(b"x-m-d H:i:s.u").into()),
+            ("date", date.format().render(b"x-m-d H:i:s.u")),
             ("timezone_type", Value::Int(date.zone().kind())),
             ("timezone", date.zone().name().into()),
         ]),

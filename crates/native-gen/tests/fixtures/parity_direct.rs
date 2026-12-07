@@ -41,7 +41,7 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     return ctx.interpret_at(8);
     }
-    if let Err(exit) = ctx.call_direct_compiled(9, FunctionId(34), (Reg(2), 0), (false, Reg(0)), phera_aot_u0_f35::<G>) { return exit; }
+    if let Err(exit) = ctx.call_direct_compiled(9, FunctionId(34), (Reg(1), 0), (false, Reg(0)), phera_aot_u0_f35::<G>) { return exit; }
     }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 11 }; }
     if ctx.load_int(Reg(0), 1i64) { return CompiledExit::Destructors { ip: 12 }; }
@@ -82,42 +82,42 @@ pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     break 'b3;
     }
-    if let Err(exit) = ctx.binary_int(3, BinaryOp::Subtract, Reg(5), Reg(0), 1i32) { return exit; }
+    if let Err(exit) = ctx.binary_int(3, BinaryOp::Subtract, Reg(4), Reg(0), 1i32) { return exit; }
     'c4: {
     if !G && !RESTARTS_U0_F1.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
             let Some(g) = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>) else { break 'direct None };
-            let Some(a0) = ctx.direct_copy(Reg(5)) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(4)) else { break 'direct None };
             fast_u0_f1::<G>(ctx, g, None, DirectClass::NONE, depth, Some(&a0))
         };
         if let Some(value) = direct {
-            ctx.direct_consume(Reg(5));
+            ctx.direct_consume(Reg(4));
             if let Err(exit) = ctx.direct_result(4, Reg(1), value) { return exit; }
             break 'c4;
         }
     }
-    if let Err(exit) = ctx.call_direct_compiled(4, FunctionId(0), (Reg(5), 1), (false, Reg(1)), phera_aot_u0_f1::<G>) { return exit; }
+    if let Err(exit) = ctx.call_direct_compiled(4, FunctionId(0), (Reg(4), 1), (false, Reg(1)), phera_aot_u0_f1::<G>) { return exit; }
     }
     }
-    if let Err(exit) = ctx.binary_int(5, BinaryOp::Subtract, Reg(5), Reg(0), 2i32) { return exit; }
+    if let Err(exit) = ctx.binary_int(5, BinaryOp::Subtract, Reg(4), Reg(0), 2i32) { return exit; }
     'c6: {
     if !G && !RESTARTS_U0_F1.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
             let Some(g) = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>) else { break 'direct None };
-            let Some(a0) = ctx.direct_copy(Reg(5)) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(4)) else { break 'direct None };
             fast_u0_f1::<G>(ctx, g, None, DirectClass::NONE, depth, Some(&a0))
         };
         if let Some(value) = direct {
-            ctx.direct_consume(Reg(5));
+            ctx.direct_consume(Reg(4));
             if let Err(exit) = ctx.direct_result(6, Reg(2), value) { return exit; }
             break 'c6;
         }
     }
-    if let Err(exit) = ctx.call_direct_compiled(6, FunctionId(0), (Reg(5), 1), (false, Reg(2)), phera_aot_u0_f1::<G>) { return exit; }
+    if let Err(exit) = ctx.call_direct_compiled(6, FunctionId(0), (Reg(4), 1), (false, Reg(2)), phera_aot_u0_f1::<G>) { return exit; }
     }
     }
     if let Err(exit) = ctx.binary_op(7, BinaryOp::Add, Reg(1), Reg(1), Reg(2)) { return exit; }
@@ -144,17 +144,17 @@ fn fast_u0_f1_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     let mut r0: Option<&Value> = a0;
     let mut r1: Option<Value> = None;
     let mut r2: Option<Value> = None;
-    let mut r5: Option<Value> = None;
+    let mut r4: Option<Value> = None;
     'b3: {
     if !direct::holds(BinaryOp::Less, r0?, &Value::Int(2i64))? { break 'b3; }
     return Some(direct::copy(r0?));
     }
-    { let value = direct::binary(BinaryOp::Subtract, r0?, &Value::Int(1i64))?; direct::set(&mut r5, value); }
+    { let value = direct::binary(BinaryOp::Subtract, r0?, &Value::Int(1i64))?; direct::set(&mut r4, value); }
     if RESTARTS_U0_F1.off() { return None; }
-    { let g = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>)?; let value = fast_u0_f1::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r5.as_ref()?))?; direct::clear(&mut r5); direct::set(&mut r1, value); }
-    { let value = direct::binary(BinaryOp::Subtract, r0?, &Value::Int(2i64))?; direct::set(&mut r5, value); }
+    { let g = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>)?; let value = fast_u0_f1::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r4.as_ref()?))?; direct::clear(&mut r4); direct::set(&mut r1, value); }
+    { let value = direct::binary(BinaryOp::Subtract, r0?, &Value::Int(2i64))?; direct::set(&mut r4, value); }
     if RESTARTS_U0_F1.off() { return None; }
-    { let g = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>)?; let value = fast_u0_f1::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r5.as_ref()?))?; direct::clear(&mut r5); direct::set(&mut r2, value); }
+    { let g = ctx.direct_function(f, FunctionId(0), 1, phera_aot_u0_f1::<false>)?; let value = fast_u0_f1::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r4.as_ref()?))?; direct::clear(&mut r4); direct::set(&mut r2, value); }
     { let value = direct::binary(BinaryOp::Add, r1.as_ref()?, r2.as_ref()?)?; direct::set(&mut r1, value); }
     return Some(direct::take(&mut r1)?);
     return None;
@@ -432,26 +432,26 @@ pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
-    if let Err(exit) = ctx.move_reg(0, Reg(4), Reg(0)) { return exit; }
-    if let Err(exit) = ctx.move_reg(1, Reg(5), Reg(1)) { return exit; }
+    if let Err(exit) = ctx.move_reg(0, Reg(3), Reg(0)) { return exit; }
+    if let Err(exit) = ctx.move_reg(1, Reg(4), Reg(1)) { return exit; }
     'c2: {
     if !G && !RESTARTS_U0_F7.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
             let Some(g) = ctx.direct_function(f, FunctionId(6), 2, phera_aot_u0_f7::<false>) else { break 'direct None };
-            let Some(a0) = ctx.direct_copy(Reg(4)) else { break 'direct None };
-            let Some(a1) = ctx.direct_copy(Reg(5)) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(3)) else { break 'direct None };
+            let Some(a1) = ctx.direct_copy(Reg(4)) else { break 'direct None };
             fast_u0_f7::<G>(ctx, g, None, DirectClass::NONE, depth, Some(&a0), Some(&a1))
         };
         if let Some(value) = direct {
+            ctx.direct_consume(Reg(3));
             ctx.direct_consume(Reg(4));
-            ctx.direct_consume(Reg(5));
             if let Err(exit) = ctx.direct_result(2, Reg(2), value) { return exit; }
             break 'c2;
         }
     }
-    if let Err(exit) = ctx.call_direct_compiled(2, FunctionId(6), (Reg(4), 2), (false, Reg(2)), phera_aot_u0_f7::<G>) { return exit; }
+    if let Err(exit) = ctx.call_direct_compiled(2, FunctionId(6), (Reg(3), 2), (false, Reg(2)), phera_aot_u0_f7::<G>) { return exit; }
     }
     }
     return ctx.return_at(3, Some(Reg(2)));
@@ -479,12 +479,12 @@ fn fast_u0_f6_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     let mut r1: Option<&Value> = a1;
     if let Some(value) = r1 { if !ctx.direct_param_ref(f, 1, value) { return None; } }
     let mut r2: Option<Value> = None;
+    let mut r3: Option<Value> = None;
     let mut r4: Option<Value> = None;
-    let mut r5: Option<Value> = None;
-    { let value = direct::copy(r0?); direct::set(&mut r4, value); }
-    { let value = direct::copy(r1?); direct::set(&mut r5, value); }
+    { let value = direct::copy(r0?); direct::set(&mut r3, value); }
+    { let value = direct::copy(r1?); direct::set(&mut r4, value); }
     if RESTARTS_U0_F7.off() { return None; }
-    { let g = ctx.direct_function(f, FunctionId(6), 2, phera_aot_u0_f7::<false>)?; let value = fast_u0_f7::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r4.as_ref()?), Some(r5.as_ref()?))?; direct::clear(&mut r4); direct::clear(&mut r5); direct::set(&mut r2, value); }
+    { let g = ctx.direct_function(f, FunctionId(6), 2, phera_aot_u0_f7::<false>)?; let value = fast_u0_f7::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r3.as_ref()?), Some(r4.as_ref()?))?; direct::clear(&mut r3); direct::clear(&mut r4); direct::set(&mut r2, value); }
     { let mut value = direct::take(&mut r2)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
     return None;
 }
@@ -567,26 +567,26 @@ pub fn phera_aot_u0_f8<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
-    if let Err(exit) = ctx.move_reg(0, Reg(5), Reg(0)) { return exit; }
-    if let Err(exit) = ctx.move_reg(1, Reg(6), Reg(1)) { return exit; }
+    if let Err(exit) = ctx.move_reg(0, Reg(4), Reg(0)) { return exit; }
+    if let Err(exit) = ctx.move_reg(1, Reg(5), Reg(1)) { return exit; }
     'c2: {
     if !G && !RESTARTS_U0_F6.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
             let Some(g) = ctx.direct_function(f, FunctionId(5), 2, phera_aot_u0_f6::<false>) else { break 'direct None };
-            let Some(a0) = ctx.direct_copy(Reg(5)) else { break 'direct None };
-            let Some(a1) = ctx.direct_copy(Reg(6)) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(4)) else { break 'direct None };
+            let Some(a1) = ctx.direct_copy(Reg(5)) else { break 'direct None };
             fast_u0_f6::<G>(ctx, g, None, DirectClass::NONE, depth, Some(&a0), Some(&a1))
         };
         if let Some(value) = direct {
+            ctx.direct_consume(Reg(4));
             ctx.direct_consume(Reg(5));
-            ctx.direct_consume(Reg(6));
             if let Err(exit) = ctx.direct_result(2, Reg(2), value) { return exit; }
             break 'c2;
         }
     }
-    if let Err(exit) = ctx.call_direct_compiled(2, FunctionId(5), (Reg(5), 2), (false, Reg(2)), phera_aot_u0_f6::<G>) { return exit; }
+    if let Err(exit) = ctx.call_direct_compiled(2, FunctionId(5), (Reg(4), 2), (false, Reg(2)), phera_aot_u0_f6::<G>) { return exit; }
     }
     }
     if let Err(exit) = ctx.binary_int(3, BinaryOp::Add, Reg(2), Reg(2), 1i32) { return exit; }
@@ -615,12 +615,12 @@ fn fast_u0_f8_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     let mut r1: Option<&Value> = a1;
     if let Some(value) = r1 { if !ctx.direct_param_ref(f, 1, value) { return None; } }
     let mut r2: Option<Value> = None;
+    let mut r4: Option<Value> = None;
     let mut r5: Option<Value> = None;
-    let mut r6: Option<Value> = None;
-    { let value = direct::copy(r0?); direct::set(&mut r5, value); }
-    { let value = direct::copy(r1?); direct::set(&mut r6, value); }
+    { let value = direct::copy(r0?); direct::set(&mut r4, value); }
+    { let value = direct::copy(r1?); direct::set(&mut r5, value); }
     if RESTARTS_U0_F6.off() { return None; }
-    { let g = ctx.direct_function(f, FunctionId(5), 2, phera_aot_u0_f6::<false>)?; let value = fast_u0_f6::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r5.as_ref()?), Some(r6.as_ref()?))?; direct::clear(&mut r5); direct::clear(&mut r6); direct::set(&mut r2, value); }
+    { let g = ctx.direct_function(f, FunctionId(5), 2, phera_aot_u0_f6::<false>)?; let value = fast_u0_f6::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r4.as_ref()?), Some(r5.as_ref()?))?; direct::clear(&mut r4); direct::clear(&mut r5); direct::set(&mut r2, value); }
     { let value = direct::binary(BinaryOp::Add, r2.as_ref()?, &Value::Int(1i64))?; direct::set(&mut r2, value); }
     { let mut value = direct::take(&mut r2)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
     return None;
@@ -661,23 +661,23 @@ pub fn phera_aot_u0_f9<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     break 'b4;
     }
     if ctx.load_int(Reg(2), 1i64) { return CompiledExit::Destructors { ip: 5 }; }
-    if let Err(exit) = ctx.binary_int(5, BinaryOp::Subtract, Reg(6), Reg(0), 1i32) { return exit; }
+    if let Err(exit) = ctx.binary_int(5, BinaryOp::Subtract, Reg(5), Reg(0), 1i32) { return exit; }
     'c6: {
     if !G && !RESTARTS_U0_F9.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
             let Some(g) = ctx.direct_function(f, FunctionId(8), 1, phera_aot_u0_f9::<false>) else { break 'direct None };
-            let Some(a0) = ctx.direct_copy(Reg(6)) else { break 'direct None };
+            let Some(a0) = ctx.direct_copy(Reg(5)) else { break 'direct None };
             fast_u0_f9::<G>(ctx, g, None, DirectClass::NONE, depth, Some(&a0))
         };
         if let Some(value) = direct {
-            ctx.direct_consume(Reg(6));
+            ctx.direct_consume(Reg(5));
             if let Err(exit) = ctx.direct_result(6, Reg(3), value) { return exit; }
             break 'c6;
         }
     }
-    if let Err(exit) = ctx.call_direct_compiled(6, FunctionId(8), (Reg(6), 1), (false, Reg(3)), phera_aot_u0_f9::<G>) { return exit; }
+    if let Err(exit) = ctx.call_direct_compiled(6, FunctionId(8), (Reg(5), 1), (false, Reg(3)), phera_aot_u0_f9::<G>) { return exit; }
     }
     }
     if let Err(exit) = ctx.binary_op(7, BinaryOp::Add, Reg(2), Reg(2), Reg(3)) { return exit; }
@@ -705,15 +705,15 @@ fn fast_u0_f9_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     if let Some(value) = r0 { if !ctx.direct_param_ref(f, 0, value) { return None; } }
     let mut r2: Option<Value> = None;
     let mut r3: Option<Value> = None;
-    let mut r6: Option<Value> = None;
+    let mut r5: Option<Value> = None;
     'b4: {
     if !direct::holds(BinaryOp::Identical, r0?, &Value::Int(0i64))? { break 'b4; }
     { let mut value = Value::Int(0i64); if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
     }
     { let value = Value::Int(1i64); direct::set(&mut r2, value); }
-    { let value = direct::binary(BinaryOp::Subtract, r0?, &Value::Int(1i64))?; direct::set(&mut r6, value); }
+    { let value = direct::binary(BinaryOp::Subtract, r0?, &Value::Int(1i64))?; direct::set(&mut r5, value); }
     if RESTARTS_U0_F9.off() { return None; }
-    { let g = ctx.direct_function(f, FunctionId(8), 1, phera_aot_u0_f9::<false>)?; let value = fast_u0_f9::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r6.as_ref()?))?; direct::clear(&mut r6); direct::set(&mut r3, value); }
+    { let g = ctx.direct_function(f, FunctionId(8), 1, phera_aot_u0_f9::<false>)?; let value = fast_u0_f9::<G>(ctx, g, None, DirectClass::NONE, depth + 1, Some(r5.as_ref()?))?; direct::clear(&mut r5); direct::set(&mut r3, value); }
     { let value = direct::binary(BinaryOp::Add, r2.as_ref()?, r3.as_ref()?)?; direct::set(&mut r2, value); }
     { let mut value = direct::take(&mut r2)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
     return None;

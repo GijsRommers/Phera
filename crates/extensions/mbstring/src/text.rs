@@ -23,8 +23,14 @@ use crate::state::Settings;
 use crate::{ENCODING, STRING, unicode};
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::lean("mb_strlen", MB_STRLEN, mb_strlen));
-    registry.function(FunctionEntry::lean("mb_substr", MB_SUBSTR, mb_substr));
+    registry.window_function(
+        FunctionEntry::lean("mb_strlen", MB_STRLEN, mb_strlen),
+        mb_strlen,
+    );
+    registry.window_function(
+        FunctionEntry::lean("mb_substr", MB_SUBSTR, mb_substr),
+        mb_substr,
+    );
     registry.function(FunctionEntry::lean(
         "mb_str_split",
         MB_STR_SPLIT,
@@ -56,7 +62,7 @@ pub fn encode_result(ctx: &mut dyn NativeEnv, points: &[u32], encoding: Encoding
 const MB_STRLEN: &[Param] = &[STRING, ENCODING];
 
 /// `mb_strlen(string $string, ?string $encoding = null): int`
-fn mb_strlen(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
+fn mb_strlen(ctx: &mut dyn NativeEnv, a: &[impl args::Slot]) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 1, "mb_strlen")?;
     let text = if encoding == Encoding::Utf8 {
         // Counting reads the whole UTF-8 string anyway, so keep its kind.
@@ -117,7 +123,7 @@ const MB_SUBSTR: &[Param] = &[
 ];
 
 /// `mb_substr(string $string, int $start, ?int $length = null, ?string $encoding = null): string`
-fn mb_substr(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
+fn mb_substr(ctx: &mut dyn NativeEnv, a: &[impl args::Slot]) -> NativeResult {
     // PHP negates offsets, which `PHP_INT_MIN` does not survive.
     for (index, parameter) in [(1, "start"), (2, "length")] {
         if args::int(a, index) == Some(i64::MIN) {
@@ -132,7 +138,24 @@ fn mb_substr(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 3, "mb_substr")?;
     let start = args::int(a, 1).unwrap_or(0);
     let length = args::int(a, 2);
-    let string = args::string(a, 0);
+    Ok(substring_value(
+        ctx,
+        args::string(a, 0),
+        start,
+        length,
+        encoding,
+    ))
+}
+
+/// Both native entry points finish a substring from the same borrowed input.
+#[inline(never)]
+fn substring_value(
+    ctx: &mut dyn NativeEnv,
+    string: Option<StrRef<'_>>,
+    start: i64,
+    length: Option<i64>,
+    encoding: Encoding,
+) -> Value {
     let bytes = string.map_or(&[][..], StrRef::as_bytes);
     let text = if encoding == Encoding::Utf8 {
         string.and_then(|string| {
@@ -144,7 +167,7 @@ fn mb_substr(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
         None
     };
     let substring = substring_of(ctx, bytes, text, start, length, encoding);
-    Ok(match (substring, string) {
+    match (substring, string) {
         (Cow::Borrowed(slice), Some(string)) if slice.len() == bytes.len() => string.to_value(),
         // Borrowing a UTF-8 slice means its character boundaries were checked.
         (Cow::Borrowed(slice), _) if encoding == Encoding::Utf8 => {
@@ -159,7 +182,7 @@ fn mb_substr(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
         }
         (Cow::Borrowed(slice), _) => Value::from(slice),
         (Cow::Owned(owned), _) => Value::from(owned),
-    })
+    }
 }
 
 /// Whether finding the kind of the whole string costs about what slicing

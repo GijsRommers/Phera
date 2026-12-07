@@ -143,10 +143,7 @@ mod tests {
 
     use crate::classes::{datetime_factory::parse_in_zone, interval};
     use crate::{classes::zone_kind::ZoneKind, zone::Zone};
-    use phera_extension_api::{
-        Value,
-        testing::{TestContext, oracle},
-    };
+    use phera_extension_api::testing::{TestContext, oracle};
 
     use super::*;
 
@@ -225,7 +222,7 @@ echo \"\\n\";"
                             labels.push(format!("{name}; {start}; {relative}; {bound}; {options}"));
                             let mut line = String::new();
                             for date in dates(&period) {
-                                let text = Value::from(date.format().render(FORMAT.as_bytes()));
+                                let text = date.format().render(FORMAT.as_bytes());
                                 let encoded = oracle::encode(&text);
                                 line.push_str(encoded.strip_prefix("S:").expect("encoded string"));
                                 line.push(',');

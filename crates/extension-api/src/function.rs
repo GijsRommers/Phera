@@ -24,6 +24,9 @@ pub type SyncFn = fn(&mut dyn Context, &[Value]) -> NativeResult;
 /// the environment.
 pub type LeanFn = fn(&mut dyn NativeEnv, &[Value]) -> NativeResult;
 
+/// A lean body reading a VM register window whose signature has already been checked.
+pub type WindowFn = fn(&mut dyn NativeEnv, &[Option<Value>]) -> NativeResult;
+
 /// Select a synchronous body for already typed arguments. For example,
 /// `str_replace('a', 'b', $text)` cannot call PHP when all three are strings.
 pub type SyncSelector = fn(&[Option<Value>]) -> Option<SyncFn>;

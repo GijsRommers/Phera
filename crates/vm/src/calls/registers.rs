@@ -169,6 +169,15 @@ impl Registers {
         }
     }
 
+    /// A plain positional call has initialized arguments only up to `end`.
+    /// Its remaining reservation is already empty. Drop the prefix in order.
+    #[inline]
+    pub(crate) fn release_prepared(&mut self, start: usize, end: usize) {
+        debug_assert!(self.slots[end..self.top].iter().all(Option::is_none));
+        self.top = end;
+        self.truncate(start);
+    }
+
     /// Empty the registers of a frame that the interpreter loop returns
     /// from, its result already taken: its variables from `base` up, in
     /// order, then what it keeps below `base` (`$this`, the closure). That
