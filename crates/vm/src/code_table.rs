@@ -275,6 +275,14 @@ impl CodeTable {
             .flatten()
     }
 
+    /// Whether the loop with guard `G` has a native AOT body to run for
+    /// `function` at `ip` (see [`crate::native_aot::CompiledBodyPair::runs_at`]).
+    #[inline(always)]
+    pub(crate) fn runs_compiled<const G: bool>(&self, function: FunctionIndex, ip: usize) -> bool {
+        self.compiled_body(function)
+            .is_some_and(|body| body.runs_at::<G>(ip))
+    }
+
     /// Populates `compiled_bodies` for all functions in `unit` whose source
     /// hash matches the attached [`NativeAotRegistry`].
     #[cold]

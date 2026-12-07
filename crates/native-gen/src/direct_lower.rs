@@ -519,12 +519,12 @@ pub(crate) fn analyze(
     // runs once per element, any other loop at most `direct::LOOP_BUDGET`
     // rounds before it restarts (a loop that could run for ever costs that
     // much, and the canonical code runs it).
-    for ip in 0..len {
-        let Edges::Next(next) = &graph[ip] else {
+    for (ip, edges) in graph.iter_mut().enumerate() {
+        let Edges::Next(next) = edges else {
             continue;
         };
         if next.iter().any(|&target| target as usize >= len) {
-            graph[ip] = Edges::Restart;
+            *edges = Edges::Restart;
             continue;
         }
         let jumps = next.iter().filter(|&&target| target as usize != ip + 1);

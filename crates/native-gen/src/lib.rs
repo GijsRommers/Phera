@@ -199,6 +199,9 @@ pub fn generate_units(
     generate_units_with(units, abi, filter, NativeBodies::All)
 }
 
+/// A unit to emit: its bytecode, source hash and the functions it compiles.
+type SelectedUnit<'a> = (&'a CompiledUnit, [u8; 16], Vec<(u32, &'a Function)>);
+
 /// [`generate_units`] keeping the bodies `bodies` selects.
 pub fn generate_units_with(
     units: &[&CompiledUnit],
@@ -211,7 +214,6 @@ pub fn generate_units_with(
 
     // First the functions each unit compiles, so that every unit knows the
     // bodies of all the others before any is lowered.
-    type SelectedUnit<'a> = (&'a CompiledUnit, [u8; 16], Vec<(u32, &'a Function)>);
     let mut emitted: Vec<SelectedUnit<'_>> = Vec::new();
     for &unit in units {
         stats.units_scanned += 1;
@@ -318,7 +320,7 @@ pub fn generate_units_with(
 /// The index of the bodies `compiled` names (per unit of `emitted`) and the
 /// direct forms planned with it.
 fn plan_direct<'a>(
-    emitted: &[(&'a CompiledUnit, [u8; 16], Vec<(u32, &'a Function)>)],
+    emitted: &[SelectedUnit<'a>],
     compiled: &[Vec<u32>],
 ) -> (ProjectIndex, DirectSet) {
     let indexed: Vec<IndexedUnit<'_>> = emitted

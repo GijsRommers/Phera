@@ -111,16 +111,31 @@ fn with_entries(lowered: &phera_native_gen::LoweredUnit) -> String {
     let mut source = lowered.rust_source.clone();
     source.push_str("\nuse phera_vm::native_aot::CompiledBodyPair;\n\n");
     source.push_str("/// Every compiled body of this unit by ordinal.\n");
-    source.push_str("pub const ENTRIES: &[(u32, CompiledBodyPair)] = &[\n");
+    source.push_str("pub static ENTRIES: &[(u32, CompiledBodyPair)] = &[\n");
     for function in &lowered.functions {
         let rust = &function.rust_name;
-        source.push_str(&format!(
-            "    ({}, CompiledBodyPair::lowered_with_guarded({rust}::<false>, {rust}::<true>)),\n",
-            function.ordinal
-        ));
+        let body = match &function.restarts {
+            Some(restarts) => format!(
+                "CompiledBodyPair::compact_with_guarded({rust}::<false>, {rust}::<true>, &{restarts})"
+            ),
+            None => {
+                format!("CompiledBodyPair::lowered_with_guarded({rust}::<false>, {rust}::<true>)")
+            }
+        };
+        source.push_str(&format!("    ({}, {body}),\n", function.ordinal));
     }
     source.push_str("];\n");
     source
+}
+
+/// The number of bodies a generated unit registers in `ENTRIES`.
+fn bodies(source: &str) -> usize {
+    source
+        .matches("CompiledBodyPair::lowered_with_guarded(")
+        .count()
+        + source
+            .matches("CompiledBodyPair::compact_with_guarded(")
+            .count()
 }
 
 fn check_fixture_is_current(name: &str, all_compiled: bool) {
@@ -132,9 +147,7 @@ fn check_generated(relative: &str, expected: &str, functions: usize, all_compile
     let name = relative;
     if all_compiled {
         assert_eq!(
-            expected
-                .matches("CompiledBodyPair::lowered_with_guarded(")
-                .count(),
+            bodies(expected),
             functions,
             "{name}: every function of the fixture should be compiled"
         );
@@ -354,7 +367,15 @@ fn guarded_destructor_order_matches_php() {
 fn guarded_loop_interprets_without_guarded_bodies() {
     let unguarded: Vec<(u32, CompiledBodyPair)> = parity_destructors::ENTRIES
         .iter()
-        .map(|&(ordinal, body)| (ordinal, CompiledBodyPair::lowered(body.unguarded)))
+        .map(|&(ordinal, body)| {
+            (
+                ordinal,
+                CompiledBodyPair {
+                    guarded: None,
+                    ..body
+                },
+            )
+        })
         .collect();
     let out = assert_parity("parity_destructors", &unguarded);
     assert!(
@@ -576,9 +597,7 @@ fn a9_statics_dynamic_calls_and_spreads_match_php() {
 fn a10_keeps_direct_forms_and_their_callers_only() {
     let (a10, functions) =
         generated_units_with(&["parity_direct_a10"], NativeBodies::Callers).remove(0);
-    let bodies = a10
-        .matches("CompiledBodyPair::lowered_with_guarded(")
-        .count();
+    let bodies = bodies(&a10);
     assert!(
         bodies < functions,
         "{bodies} of {functions} bodies kept\n{a10}"
