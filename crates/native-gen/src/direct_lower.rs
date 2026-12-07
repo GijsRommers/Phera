@@ -77,6 +77,17 @@ fn restarts_name(unit: usize, ordinal: u32) -> String {
     format!("RESTARTS_U{unit}_F{ordinal}")
 }
 
+/// The restart tally of `callee`'s direct form, named from unit `from`: a
+/// caller checks it before it copies any argument, so a form that turned
+/// itself off costs one load.
+pub(crate) fn restarts_path(callee: BodyRef, from: usize) -> String {
+    item_path(
+        callee.unit,
+        from,
+        &restarts_name(callee.unit, callee.ordinal),
+    )
+}
+
 /// A path from the module of unit `from` to item `name` of unit `unit`.
 fn item_path(unit: usize, from: usize, name: &str) -> String {
     if unit == from {
@@ -132,6 +143,9 @@ struct Scope {
 struct Layout {
     /// Bitset of the instructions the form can run.
     live: Vec<u64>,
+    /// Bitset of the instructions from which some path returns without a
+    /// restart; any other instruction the form reaches is a restart.
+    returning: Vec<u64>,
     /// Calls of functions without a direct form: restarts.
     dead_calls: BTreeSet<u32>,
     scopes: Vec<Scope>,
@@ -145,6 +159,11 @@ struct Layout {
 impl Layout {
     fn is_live(&self, ip: u32) -> bool {
         bit(&self.live, ip as usize)
+    }
+
+    /// Whether every path from `ip` restarts.
+    fn doomed(&self, ip: u32) -> bool {
+        !bit(&self.returning, ip as usize)
     }
 }
 
@@ -309,8 +328,19 @@ pub(crate) fn analyze(
             | I::FetchNamedClassConstant { .. }
             | I::FetchClassConstant { .. }
             | I::IterStart { .. }
-            | I::IterEnd { .. }
-            | I::CallNativeDirect { .. } => Edges::Next(vec![next]),
+            | I::IterEnd { .. } => Edges::Next(vec![next]),
+            // Only a pure built-in answers in a direct form; any other
+            // native would restart on every call.
+            I::CallNativeDirect { function: native, .. } => {
+                let pure = unit.symbols.get(native.index()).is_some_and(|symbol| {
+                    phera_vm::native_aot::direct::is_pure_native(&symbol.name)
+                });
+                if pure {
+                    Edges::Next(vec![next])
+                } else {
+                    Edges::Restart
+                }
+            }
             I::BuiltinUnary { op, .. } | I::NamespacedBuiltin { op, .. }
                 if op != BuiltinUnary::Defined =>
             {
@@ -502,26 +532,32 @@ impl DirectShape {
     fn plan(&self, function: &Function, dead: BTreeSet<u32>) -> Option<Layout> {
         let len = self.graph.len();
         let words = len.div_ceil(64);
+        let returning = self.returning(&dead);
+        if !bit(&returning, 0) {
+            return None;
+        }
         let mut live = vec![0u64; words];
-        let mut returns = false;
         let mut stack = vec![0u32];
         set_bit(&mut live, 0);
         let mut edges: Vec<(u32, u32)> = Vec::new();
         while let Some(ip) = stack.pop() {
-            if dead.contains(&ip) {
+            // Code from which every path restarts is one restart: its
+            // first instruction, where control falls into it, and a jump
+            // to it restarts at the jump.
+            if dead.contains(&ip) || !bit(&returning, ip as usize) {
                 continue;
             }
             let next: &[u32] = match &self.graph[ip as usize] {
-                Edges::Restart => continue,
-                Edges::Return => {
-                    returns = true;
-                    continue;
-                }
+                Edges::Restart | Edges::Return => continue,
                 Edges::Next(next) => next,
             };
             let switch = self.switches.get(&ip).map(Vec::as_slice).unwrap_or(&[]);
             for &target in next.iter().chain(switch) {
+                let doomed = !bit(&returning, target as usize);
                 if target != ip + 1 {
+                    if doomed {
+                        continue;
+                    }
                     edges.push((ip, target));
                 }
                 if (target as usize) < len && !bit(&live, target as usize) {
@@ -529,9 +565,6 @@ impl DirectShape {
                     stack.push(target);
                 }
             }
-        }
-        if !returns {
-            return None;
         }
 
         // Blocks open before the first jump that leaves them; a loop runs
@@ -615,6 +648,7 @@ impl DirectShape {
 
         let mut layout = Layout {
             live,
+            returning,
             dead_calls: dead,
             scopes,
             targets,
@@ -622,6 +656,42 @@ impl DirectShape {
         };
         layout.fused = self.fusable(function, &layout);
         Some(layout)
+    }
+
+    /// Bitset of the instructions from which some path reaches a `return`
+    /// without a restart (the calls `dead` restart).
+    fn returning(&self, dead: &BTreeSet<u32>) -> Vec<u64> {
+        let len = self.graph.len();
+        let mut returning = vec![0u64; len.div_ceil(64) + 1];
+        loop {
+            let mut changed = false;
+            for ip in (0..len).rev() {
+                if bit(&returning, ip) || dead.contains(&(ip as u32)) {
+                    continue;
+                }
+                let reaches = match &self.graph[ip] {
+                    Edges::Restart => false,
+                    Edges::Return => true,
+                    Edges::Next(next) => {
+                        let switch = self
+                            .switches
+                            .get(&(ip as u32))
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        next.iter()
+                            .chain(switch)
+                            .any(|&target| (target as usize) < len && bit(&returning, target as usize))
+                    }
+                };
+                if reaches {
+                    set_bit(&mut returning, ip);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return returning;
+            }
+        }
     }
 
     /// The instructions computing a boolean that only the `JumpIf` /
@@ -922,7 +992,10 @@ pub(crate) fn lower_direct(
             ip += 1;
             continue;
         }
-        if matches!(shape.graph[ip], Edges::Restart) || layout.dead_calls.contains(&at) {
+        if matches!(shape.graph[ip], Edges::Restart)
+            || layout.dead_calls.contains(&at)
+            || layout.doomed(at)
+        {
             emitter.line("return None;");
             ip += 1;
             continue;
@@ -963,7 +1036,10 @@ pub(crate) fn lower_direct(
     let signature = format!(
         "<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32{params}) -> Option<Value>"
     );
-    let _ = writeln!(out, "static {restarts}: Restarts = Restarts::new();\n");
+    let _ = writeln!(
+        out,
+        "pub(crate) static {restarts}: Restarts = Restarts::new();\n"
+    );
     let _ = writeln!(
         out,
         "// PHP: {} (direct form)",
@@ -1066,7 +1142,10 @@ impl Direct<'_> {
     /// The jump from `from` to `target`: out of a block, or back to the
     /// head of a loop.
     fn goto(&self, from: u32, target: u32) -> String {
-        if target == from + 1 {
+        if target != from + 1 && self.shape.layout.doomed(target) {
+            // Every path from there restarts: restart here.
+            "return None;".to_owned()
+        } else if target == from + 1 {
             // The planner treats this edge as fallthrough and gives it no label.
             String::new()
         } else if target <= from {
@@ -1135,6 +1214,15 @@ impl Direct<'_> {
         text
     }
 
+    /// A callee whose form turned itself off restarts the caller before
+    /// it looks anything up or copies an argument.
+    fn skip_off(&mut self, callee: BodyRef) {
+        if self.set.get(callee).is_some() {
+            let restarts = restarts_path(callee, self.unit_index);
+            self.line(&format!("if {restarts}.off() {{ return None; }}"));
+        }
+    }
+
     fn call_method(&mut self, ip: u32, site: usize) {
         let function = self.function;
         let site_id = site;
@@ -1143,6 +1231,7 @@ impl Direct<'_> {
             self.line("return None;");
             return;
         };
+        self.skip_off(callee);
         let receiver = self.read(site.receiver);
         let args: Vec<String> = function
             .site_arguments
@@ -1788,6 +1877,7 @@ impl Direct<'_> {
             self.line("return None;");
             return;
         };
+        self.skip_off(callee);
         let args: Vec<String> = (0..argc)
             .map(|index| {
                 if !self.slots.contains(&(init, index)) {
@@ -1826,6 +1916,7 @@ impl Direct<'_> {
             self.line("return None;");
             return;
         };
+        self.skip_off(callee);
         let values: Vec<String> = (0..count)
             .map(|offset| {
                 let reg = Reg(args.0 + offset);

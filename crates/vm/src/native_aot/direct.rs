@@ -57,6 +57,20 @@ use crate::unit_caches::{
 /// canonical way runs it without Rust recursion.
 pub const MAX_DIRECT_DEPTH: u32 = 64;
 
+/// Whether a direct form's `CallNativeDirect` of the built-in `name` can
+/// finish there: only the pure built-ins (`str_contains`, `substr`,
+/// `in_array`...) answer in a direct form, any other restarts on every
+/// call, so `phera-native-gen` treats such a call as a restart when it
+/// plans the form. A name written in a namespace counts by its last part
+/// too (the global fallback the VM links).
+pub fn is_pure_native(name: &str) -> bool {
+    let name = name.trim_start_matches('\\');
+    let last = name.rsplit('\\').next().unwrap_or(name);
+    [name, last].iter().any(|candidate| {
+        crate::calls::sync_native::PureNative::for_name(&candidate.to_ascii_lowercase()).is_some()
+    })
+}
+
 /// The restart tally of one direct form. A restart costs the work the form
 /// did before it, done again the canonical way, so a form that restarts on
 /// most calls (a callee that differs from call to call, an argument that is
