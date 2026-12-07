@@ -35,7 +35,7 @@ mod fast_class_names;
 mod fast_class_queries;
 mod fast_compound_assignments;
 mod fast_dimensions;
-mod fast_element_writes;
+pub(crate) mod fast_element_writes;
 mod fast_foreach;
 mod fast_instance_of;
 mod fast_leaf;

@@ -63,6 +63,13 @@ mod parity_direct_a9;
 #[path = "fixtures/parity_direct_a10.rs"]
 mod parity_direct_a10;
 
+/// Borrowed parameters, arrays written in locals and property writes,
+/// generated with [`NativeBodies::Callers`].
+#[rustfmt::skip]
+#[allow(clippy::all, unused)]
+#[path = "fixtures/parity_direct_a11.rs"]
+mod parity_direct_a11;
+
 /// Two files whose bodies call each other's: `u0` is parity_cross.php,
 /// `u1` parity_cross_lib.php.
 #[rustfmt::skip]
@@ -274,6 +281,13 @@ fn direct_a10_fixture_is_current() {
     let (expected, functions) =
         generated_units_with(&["parity_direct_a10"], NativeBodies::Callers).remove(0);
     check_generated("parity_direct_a10.rs", &expected, functions, false);
+}
+
+#[test]
+fn direct_a11_fixture_is_current() {
+    let (expected, functions) =
+        generated_units_with(&["parity_direct_a11"], NativeBodies::Callers).remove(0);
+    check_generated("parity_direct_a11.rs", &expected, functions, false);
 }
 
 #[test]
@@ -646,6 +660,92 @@ fn a10_keeps_direct_forms_and_their_callers_only() {
     // while the class methods that only `run` reaches the canonical way
     // are left to the interpreter.
     assert!(!a10.contains("// PHP: A10\\Magic::__get"), "{a10}");
+}
+
+#[test]
+fn a11_borrows_parameters_and_writes_arrays_and_properties() {
+    let (a11, _) = generated_units_with(&["parity_direct_a11"], NativeBodies::Callers).remove(0);
+    for helper in [
+        // A parameter the form only reads is borrowed.
+        "a0: Option<&Value>",
+        // Entering from `Machine::run` lends the registers.
+        "ctx.direct_lend(Reg(",
+        "ctx.direct_unlend(Reg(",
+        "ctx.direct_lend_this()",
+        // Arrays written in locals.
+        "direct::array_set(&mut r",
+        "direct::array_push(&mut r",
+        "direct::append(&mut r",
+        // Property writes: one write, and a run checked before any commits.
+        "ctx.direct_assign_prop(f, PathId(",
+        "ctx.direct_prop_write(f, PathId(",
+        "direct::commit_prop(",
+    ] {
+        assert!(a11.contains(helper), "no {helper}\n{a11}");
+    }
+    for name in [
+        "A11\\first_key",
+        "A11\\same",
+        "A11\\pick",
+        "A11\\chain",
+        "A11\\halve",
+        "A11\\name_of",
+        "A11\\twice",
+        "A11\\build",
+        "A11\\literal",
+        "A11\\grow",
+        "A11\\overwrite",
+        "A11\\set_on",
+        "A11\\Box::setName",
+        "A11\\Box::setRatio",
+        "A11\\Box::setNext",
+        "A11\\Box::setLabel",
+        "A11\\Box::bump",
+        "A11\\Box::setAll",
+        "A11\\Box::bumpTwice",
+        "A11\\Box::done",
+        "A11\\Box::nothing",
+        "A11\\Box::__clone",
+        "A11\\Point::__construct",
+        "A11\\Holder::hold",
+    ] {
+        assert!(
+            a11.contains(&format!("// PHP: {name} (direct form)")),
+            "{name} has no direct form\n{a11}"
+        );
+    }
+    // A call of a form that writes followed by code that can restart, and
+    // a write followed by a call, have no direct form: a restart would
+    // write twice.
+    for name in ["A11\\Box::bumpThenNew", "A11\\Box::renameAndBump"] {
+        assert!(
+            !a11.contains(&format!("// PHP: {name} (direct form)")),
+            "{name} has a direct form\n{a11}"
+        );
+    }
+}
+
+#[test]
+fn a11_borrowed_parameters_and_writes_match_php() {
+    let out = assert_parity("parity_direct_a11", parity_direct_a11::ENTRIES);
+    assert!(
+        out.starts_with("a 2 none seven\n1.5 2.5 dflt given x|x\n"),
+        "{out}"
+    );
+    assert!(out.contains("\n1 changed\nbox\nTypeError: A11\\twice(): Argument #2 ($b) must be of type string, array given\n"), "{out}");
+    assert!(out.contains("[1,2] {\"0\":1,\"1\":2,\"2\":3,\"last\":3} 3\nnew [\"new\",\"plain\"]\nError: Cannot add element"), "{out}");
+    assert!(out.contains("TypeError: Cannot assign string to property A11\\Box::$count of type int\nall 3 42\nall 7 L\n9 r2\nboth2 both2\n"), "{out}");
+    assert!(
+        out.contains("100 16\nafter-unset\nthrough-ref\no2\n"),
+        "{out}"
+    );
+    assert!(out.contains("Error: Cannot modify readonly property A11\\Locked::$id\n1 you\nABC\n__set(hidden)\nsecret\n"), "{out}");
+    assert!(out.contains("::$made is deprecated"), "{out}");
+    assert!(out.contains("\nmade\nlazy made\ninit lazy\n5\n"), "{out}");
+    assert!(
+        out.ends_with("destruct first\ndestruct second\nheld\n2\ndone\n"),
+        "{out}"
+    );
 }
 
 #[test]
