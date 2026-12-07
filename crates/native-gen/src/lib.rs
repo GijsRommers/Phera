@@ -142,6 +142,8 @@ pub struct NativeGenStats {
     pub direct_functions: usize,
     /// Calls that try their callee's direct form first.
     pub direct_calls: usize,
+    /// Eligible functions left to the interpreter by [`NativeBodies`].
+    pub functions_skipped_bodies: usize,
 }
 
 /// Complete output of [`generate_units`].
@@ -153,12 +155,56 @@ pub struct GeneratedNativeCode {
     pub stats: NativeGenStats,
 }
 
+/// Which functions get a generated body.
+///
+/// A canonical body runs a PHP function on Phera's frames and registers,
+/// one out-of-line `NativeAotCtx` helper call per instruction; it pays off
+/// as the *caller* of direct forms (a loop calling small methods without a
+/// frame each time) and costs instruction-cache room everywhere else. A
+/// direct form runs on Rust locals and needs a (compact) canonical body only
+/// as its entry from `Machine::run`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NativeBodies {
+    /// Every eligible function: canonical bodies for all, direct forms
+    /// where they qualify.
+    All,
+    /// Functions with a direct form, and functions whose canonical body
+    /// calls a direct form; the interpreter runs every other function.
+    #[default]
+    Callers,
+    /// Only functions with a direct form.
+    Direct,
+}
+
+impl NativeBodies {
+    /// Parses `all`, `callers` or `direct`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "all" => Some(Self::All),
+            "callers" => Some(Self::Callers),
+            "direct" => Some(Self::Direct),
+            _ => None,
+        }
+    }
+}
+
 /// Generates deterministic safe-Rust native AOT modules from a slice of
-/// compiled PHP units.
+/// compiled PHP units, with a body for every eligible function
+/// ([`NativeBodies::All`]).
 pub fn generate_units(
     units: &[&CompiledUnit],
     abi: NativeAbi,
     filter: &HotFilter,
+) -> GeneratedNativeCode {
+    generate_units_with(units, abi, filter, NativeBodies::All)
+}
+
+/// [`generate_units`] keeping the bodies `bodies` selects.
+pub fn generate_units_with(
+    units: &[&CompiledUnit],
+    abi: NativeAbi,
+    filter: &HotFilter,
+    bodies: NativeBodies,
 ) -> GeneratedNativeCode {
     let mut seen_hashes = BTreeSet::new();
     let mut stats = NativeGenStats::default();
@@ -194,44 +240,61 @@ pub fn generate_units(
         }
     }
 
-    let compiled: Vec<Vec<u32>> = emitted
+    // Which bodies are kept depends on the direct forms, and the direct
+    // forms on the bodies the index knows: drop the bodies `bodies` leaves
+    // out and plan again, until nothing more is dropped.
+    let mut compiled: Vec<Vec<u32>> = emitted
         .iter()
         .map(|(_, _, selected)| selected.iter().map(|&(ordinal, _)| ordinal).collect())
         .collect();
-    let indexed: Vec<IndexedUnit<'_>> = emitted
-        .iter()
-        .zip(&compiled)
-        .enumerate()
-        .map(|(unit_index, ((unit, _, _), compiled))| IndexedUnit {
-            unit_index,
-            unit,
-            compiled,
-        })
-        .collect();
-    let index = ProjectIndex::build(&indexed);
-
-    // Which functions also get a direct form: those that qualify on their
-    // own and whose callees all have one too.
-    let mut shapes = std::collections::HashMap::new();
-    for (unit_index, (unit, _, selected)) in emitted.iter().enumerate() {
-        for &(ordinal, function) in selected {
-            let body = BodyRef {
-                unit: unit_index,
-                ordinal,
-            };
-            let targets = CallTargets::find(&index, unit, function, index.class_of(body));
-            if let Some(shape) =
-                direct_lower::analyze(unit_index, unit, function, ordinal, &targets)
-            {
-                shapes.insert((unit_index, ordinal), (shape, function));
-            }
+    let before: usize = compiled.iter().map(Vec::len).sum();
+    let (index, direct) = loop {
+        let (index, direct) = plan_direct(&emitted, &compiled);
+        if bodies == NativeBodies::All {
+            break (index, direct);
         }
-    }
-    let direct = DirectSet::build(shapes);
+        let kept: Vec<Vec<u32>> = emitted
+            .iter()
+            .zip(&compiled)
+            .enumerate()
+            .map(|(unit_index, ((unit, _, selected), ordinals))| {
+                selected
+                    .iter()
+                    .filter(|&&(ordinal, function)| {
+                        ordinals.binary_search(&ordinal).is_ok()
+                            && keeps_body(
+                                bodies,
+                                (&index, &direct),
+                                (unit_index, unit),
+                                (ordinal, function),
+                            )
+                    })
+                    .map(|&(ordinal, _)| ordinal)
+                    .collect()
+            })
+            .collect();
+        if kept == compiled {
+            break (index, direct);
+        }
+        compiled = kept;
+    };
+    stats.functions_skipped_bodies = before - compiled.iter().map(Vec::len).sum::<usize>();
 
     let mut lowered_units = Vec::with_capacity(emitted.len());
-    for (unit_index, (unit, source_hash, selected)) in emitted.iter().enumerate() {
-        let lowered = lower::lower_unit(unit_index, *source_hash, unit, selected, &index, &direct);
+    for (unit_index, ((unit, source_hash, selected), ordinals)) in
+        emitted.iter().zip(&compiled).enumerate()
+    {
+        let selected: Vec<(u32, &Function)> = selected
+            .iter()
+            .copied()
+            .filter(|(ordinal, _)| ordinals.binary_search(ordinal).is_ok())
+            .collect();
+        let lowered = lower::lower_unit(unit_index, *source_hash, unit, &selected, &index, &direct);
+        if lowered.functions.is_empty() {
+            // Every body of the file was left to the interpreter; the other
+            // modules name units by index, so the rest keep theirs.
+            continue;
+        }
         stats.units_emitted += 1;
         stats.functions_compiled += lowered.functions.len();
         stats.lowered_instructions += lowered.stats.lowered_instructions;
@@ -249,6 +312,82 @@ pub fn generate_units(
         units: lowered_units,
         mod_rs,
         stats,
+    }
+}
+
+/// The index of the bodies `compiled` names (per unit of `emitted`) and the
+/// direct forms planned with it.
+fn plan_direct<'a>(
+    emitted: &[(&'a CompiledUnit, [u8; 16], Vec<(u32, &'a Function)>)],
+    compiled: &[Vec<u32>],
+) -> (ProjectIndex, DirectSet) {
+    let indexed: Vec<IndexedUnit<'_>> = emitted
+        .iter()
+        .zip(compiled)
+        .enumerate()
+        .map(|(unit_index, ((unit, _, _), compiled))| IndexedUnit {
+            unit_index,
+            unit,
+            compiled,
+        })
+        .collect();
+    let index = ProjectIndex::build(&indexed);
+
+    // Which functions also get a direct form: those that qualify on their
+    // own and whose callees all have one too.
+    let mut shapes = std::collections::HashMap::new();
+    for (unit_index, ((unit, _, selected), compiled)) in emitted.iter().zip(compiled).enumerate() {
+        for &(ordinal, function) in selected {
+            if compiled.binary_search(&ordinal).is_err() {
+                continue;
+            }
+            let body = BodyRef {
+                unit: unit_index,
+                ordinal,
+            };
+            let targets = CallTargets::find(&index, unit, function, index.class_of(body));
+            if let Some(shape) =
+                direct_lower::analyze(unit_index, unit, function, ordinal, &targets)
+            {
+                shapes.insert((unit_index, ordinal), (shape, function));
+            }
+        }
+    }
+    (index, DirectSet::build(shapes))
+}
+
+/// Whether function `ordinal` of unit `unit_index` keeps its body under
+/// `bodies`: it has a direct form, or (for [`NativeBodies::Callers`]) one of
+/// its calls is expected to reach a direct form.
+fn keeps_body(
+    bodies: NativeBodies,
+    (index, direct): (&ProjectIndex, &DirectSet),
+    (unit_index, unit): (usize, &CompiledUnit),
+    (ordinal, function): (u32, &Function),
+) -> bool {
+    let body = BodyRef {
+        unit: unit_index,
+        ordinal,
+    };
+    match bodies {
+        NativeBodies::All => true,
+        _ if direct.get(body).is_some() => true,
+        NativeBodies::Direct => false,
+        NativeBodies::Callers => {
+            let targets = CallTargets::find(index, unit, function, index.class_of(body));
+            function.instructions.iter().enumerate().any(|(ip, inst)| {
+                let callee = match *inst {
+                    phera_bytecode::Instruction::CallDirect {
+                        function: callee, ..
+                    } => callee.0.checked_add(1).map(|ordinal| BodyRef {
+                        unit: unit_index,
+                        ordinal,
+                    }),
+                    _ => targets.at(ip as u32),
+                };
+                callee.is_some_and(|callee| direct.get(callee).is_some())
+            })
+        }
     }
 }
 
@@ -285,7 +424,7 @@ pub fn emit_crate(
     abi: NativeAbi,
     filter: &HotFilter,
 ) -> Result<GeneratedNativeCode, String> {
-    let generated = generate_units(units, abi, filter);
+    let generated = generate_units_with(units, abi, filter, config.bodies);
     project::write_crate_dir(output_dir, config, abi, &generated.units)?;
     Ok(generated)
 }

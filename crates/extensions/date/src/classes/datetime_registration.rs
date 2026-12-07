@@ -118,13 +118,13 @@ const FORMAT_DATE: MethodEntry = MethodEntry::public("format", &[FORMAT], dateti
 const TIMEZONE: MethodEntry = MethodEntry::public("getTimezone", &[], datetime::timezone)
     .tentative_return("DateTimeZone|false");
 const OFFSET: MethodEntry = MethodEntry::public("getOffset", &[], datetime::offset)
-    .with_direct(datetime::direct_offset)
+    .with_reading_direct(datetime::direct_offset)
     .tentative_return("int");
 const GET_TIMESTAMP: MethodEntry = MethodEntry::public("getTimestamp", &[], datetime::timestamp)
-    .with_direct(datetime::direct_timestamp)
+    .with_reading_direct(datetime::direct_timestamp)
     .tentative_return("int");
 const GET_MICROS: MethodEntry = MethodEntry::public("getMicrosecond", &[], datetime::micros)
-    .with_direct(datetime::direct_micros)
+    .with_reading_direct(datetime::direct_micros)
     .returning("int");
 const LAST_ERRORS: MethodEntry = MethodEntry::public("getLastErrors", &[], factory::last_errors)
     .static_()

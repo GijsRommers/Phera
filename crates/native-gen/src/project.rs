@@ -50,6 +50,8 @@ pub struct CrateEmitConfig {
     pub emit_guarded: bool,
     /// Target of the lowered units when the caller provides `src/app.phb`.
     pub embedded_target: Option<ImageTarget>,
+    /// Which functions get a generated body.
+    pub bodies: crate::NativeBodies,
 }
 
 impl CrateEmitConfig {
@@ -60,6 +62,7 @@ impl CrateEmitConfig {
             lto: NativeLto::default(),
             emit_guarded: false,
             embedded_target: None,
+            bodies: crate::NativeBodies::default(),
         }
     }
 }

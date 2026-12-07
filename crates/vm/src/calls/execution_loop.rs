@@ -134,7 +134,7 @@ pub(crate) struct Machine<'a> {
     /// The request's object ids, which say whether a destructor is due.
     pub(crate) ids: &'a phera_value::ObjectIds,
     /// The native functions, for the parameters of a lean native call.
-    pub(super) registry: &'a phera_extension_api::Registry,
+    pub(crate) registry: &'a phera_extension_api::Registry,
     /// The request's evaluated class constants, read by the loop's
     /// class constant reads.
     pub(super) class_states: &'a crate::classes::class_state::ClassStates,
