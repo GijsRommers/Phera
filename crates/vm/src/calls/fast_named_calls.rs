@@ -106,7 +106,17 @@ impl Machine<'_> {
         symbol: SymbolId,
         decide: impl FnOnce(&LinkedFunction) -> R,
     ) -> Option<R> {
-        let function = position.frame.function;
+        self.linked_at((position.frame.function, position.ip), symbol, decide)
+    }
+
+    /// [`Self::linked`] for the instruction before position `ip` of
+    /// `function`.
+    pub(crate) fn linked_at<R>(
+        &self,
+        (function, ip): (FunctionIndex, usize),
+        symbol: SymbolId,
+        decide: impl FnOnce(&LinkedFunction) -> R,
+    ) -> Option<R> {
         let cache = self.code.cache(function);
         let symbols = cache.symbols.try_borrow().ok()?;
         let linked = symbols.get(symbol.index())?.as_ref()?;
@@ -116,7 +126,7 @@ impl Machine<'_> {
         // The VM keys the site by the position after the instruction,
         // which is where the loop stands now.
         self.code
-            .read_site(function, position.ip, |site| match site {
+            .read_site(function, ip, |site| match site {
                 CachedSite::Function(linked) => Some(decide(linked)),
                 _ => None,
             })

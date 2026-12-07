@@ -57,6 +57,13 @@ use crate::unit_caches::{
 /// canonical way runs it without Rust recursion.
 pub const MAX_DIRECT_DEPTH: u32 = 64;
 
+/// How many rounds the loops of one direct form call may run, together,
+/// besides `foreach` loops (which run once per element): a loop still
+/// running then restarts, and the canonical code runs it. That bounds the
+/// work a restart throws away and keeps a loop that would run for ever
+/// (or past `max_execution_time`) in the interpreter, which checks for it.
+pub const LOOP_BUDGET: u32 = 1 << 14;
+
 /// Whether a direct form's `CallNativeDirect` of the built-in `name` can
 /// finish there: only the pure built-ins (`str_contains`, `substr`,
 /// `in_array`...) answer in a direct form, any other restarts on every
@@ -69,6 +76,61 @@ pub fn is_pure_native(name: &str) -> bool {
     [name, last].iter().any(|candidate| {
         crate::calls::sync_native::PureNative::for_name(&candidate.to_ascii_lowercase()).is_some()
     })
+}
+
+/// Whether a direct form may call the built-in `name` by name (an
+/// `InitCall` that no PHP function of the build is expected to answer):
+/// a pure built-in, or a class query that reads the class table
+/// (`class_uses`, `method_exists`, `get_class`, `spl_object_id`...). The
+/// call restarts at run time unless the name is linked to that built-in
+/// and it answers its arguments without autoloading, converting or
+/// raising anything ([`NativeAotCtx::direct_named_native`]).
+pub fn is_read_only_native(name: &str) -> bool {
+    use crate::class_function::ClassFunction;
+    let name = name.trim_start_matches('\\');
+    let last = name
+        .rsplit('\\')
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    is_pure_native(name)
+        || matches!(
+            ClassFunction::resolve(&last),
+            Some(
+                ClassFunction::GetClass
+                    | ClassFunction::GetParentClass
+                    | ClassFunction::MethodExists
+                    | ClassFunction::IsA
+                    | ClassFunction::IsSubclassOf
+                    | ClassFunction::ObjectId
+                    | ClassFunction::ClassParents
+                    | ClassFunction::ClassImplements
+                    | ClassFunction::ClassUses
+            )
+        )
+}
+
+/// The native methods whose direct handler only reads
+/// (`MethodEntry::direct_reads_only`), by lowercase name: a direct form
+/// calls such a method on an object whose class has the native method
+/// itself (not a PHP override) through
+/// [`NativeAotCtx::direct_native_method`], and treats any other method
+/// call without a PHP target as a restart.
+pub const READING_NATIVE_METHODS: &[&str] = &[
+    "format",
+    "getmicrosecond",
+    "getoffset",
+    "gettimestamp",
+    "offsetexists",
+    "offsetget",
+];
+
+/// Whether a method call named `name` without a PHP target may be a
+/// native method that only reads (see [`READING_NATIVE_METHODS`]).
+pub fn is_reading_native_method(name: &str) -> bool {
+    READING_NATIVE_METHODS
+        .iter()
+        .any(|method| method.eq_ignore_ascii_case(name))
 }
 
 /// The restart tally of one direct form. A restart costs the work the form
@@ -464,6 +526,133 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             return None;
         }
         Some(DirectFn(function))
+    }
+
+    /// A call by name of a built-in that only reads (`class_uses($class)`,
+    /// `method_exists($object, 'name')`, `spl_object_id($this)`, or a pure
+    /// one such as `is_null($value)` reached through a namespace's
+    /// fallback): its value, when the file's record of the name (and, for
+    /// an unqualified name in a namespace, of the site of the `InitCall` at
+    /// `ip`) links that built-in and it answers `args` from the class
+    /// table or the values alone. A name not linked yet, a PHP function, a
+    /// class to autoload, a conversion or a diagnostic: `None`.
+    #[inline(never)]
+    pub fn direct_named_native(
+        &self,
+        caller: DirectFn,
+        (symbol, ip): (SymbolId, u32),
+        args: &[Option<Value>],
+    ) -> Option<Value> {
+        use crate::calls::call_state::CallTarget;
+        use crate::calls::callback_binding::ArgumentBinding;
+        use crate::calls::pending::LinkedFunction;
+        use crate::intrinsics::Intrinsic;
+
+        if args.iter().any(Option::is_none) {
+            return None;
+        }
+        let (_, cache, facts) = self.machine.code.function_parts(caller.0);
+        let calls = cache.named_calls()?;
+        let link = calls.links.get(symbol.index())?.get();
+        let after = ip as usize + 1;
+        if link.per_site
+            && !cache
+                .site_position(facts, after)
+                .is_some_and(|at| calls.is_bound(at))
+        {
+            return None;
+        }
+        match link.target {
+            NamedTarget::Native(id, _) => {
+                let entry = self.machine.registry.function_at(id)?;
+                let pure = crate::calls::sync_native::PureNative::for_name(entry.name)?;
+                // Only by-value parameters, as the pure built-ins have.
+                if args.len() > entry.params.len()
+                    || entry.params[..args.len()]
+                        .iter()
+                        .any(|param| param.by_ref || param.variadic)
+                {
+                    return None;
+                }
+                crate::calls::fast_natives::eval_pure_native(pure, args)
+            }
+            NamedTarget::Other | NamedTarget::Diverged => {
+                let function = self
+                    .machine
+                    .linked_at((caller.0, after), symbol, |linked| match linked {
+                        LinkedFunction::Other(callee)
+                            if matches!(
+                                callee.argument_binding,
+                                ArgumentBinding::Caller | ArgumentBinding::Frameless
+                            ) =>
+                        {
+                            match callee.target {
+                                CallTarget::Intrinsic(Intrinsic::Class(function)) => Some(function),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    })
+                    .flatten()?;
+                self.machine.plain_class_answer(function, args)
+            }
+            NamedTarget::Unknown | NamedTarget::Php(_) => None,
+        }
+    }
+
+    /// `$receiver->name(...)` at method site `site` of `function`, when
+    /// the receiver's class has the public native instance method `name`
+    /// itself and its direct handler only reads and takes `args` as they
+    /// are (`$cache->offsetExists($model)` on a `WeakMap`,
+    /// `$date->format('Y')` on a `DateTime`): the handler's value. A PHP
+    /// method, `__call`, a lazy object, a conversion or a handler that
+    /// declines restarts.
+    #[inline(never)]
+    pub fn direct_native_method(
+        &self,
+        function: DirectFn,
+        site: MethodSiteId,
+        receiver: &Value,
+        args: &[Option<Value>],
+    ) -> Option<Value> {
+        let Value::Object(object) = receiver else {
+            return None;
+        };
+        if self.machine.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        let (body, _, _) = self.machine.code.function_parts(function.0);
+        let method = body.method_sites.get(site.index())?.method;
+        let name = self
+            .machine
+            .code
+            .unit(function.0)
+            .names
+            .get(method.index())?
+            .as_str();
+        let class = self.machine.classes.for_object(object)?;
+        let found = if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            class.methods.get(&name.to_ascii_lowercase())
+        } else {
+            class.methods.get(name)
+        }?;
+        let crate::classes::MethodBody::Native(entry) = &found.body else {
+            return None;
+        };
+        let direct = entry.direct?;
+        let required = entry.params.iter().filter(|param| !param.optional).count();
+        if !entry.direct_reads_only
+            || found.is_static
+            || found.is_abstract
+            || found.visibility != phera_bytecode::Visibility::Public
+            || args.len() < required
+            || args.len() > entry.params.len()
+            || args.iter().any(Option::is_none)
+            || !crate::calls::native_signature::accepts_direct(entry.params, args)
+        {
+            return None;
+        }
+        direct(object, args)
     }
 
     /// `parent::format($f)` or `self::name()` of a native method on `$this`
@@ -1124,6 +1313,18 @@ pub fn inc_dec(mode: IncDec, slot: &mut Option<Value>) -> Option<Value> {
         IncDec::PostIncrement | IncDec::PostDecrement => old,
         IncDec::PreIncrement | IncDec::PreDecrement => new,
     }))
+}
+
+/// The `$local += delta` of a counting loop's `IncLocalJump` on an
+/// integer local, in place. Overflow (PHP's int-to-float promotion) and
+/// anything but an integer are the canonical path's.
+#[inline(always)]
+pub fn step(slot: &mut Option<Value>, delta: i8) -> Option<()> {
+    let Some(Value::Int(current)) = slot else {
+        return None;
+    };
+    *current = current.checked_add(i64::from(delta))?;
+    Some(())
 }
 
 /// `$base[$key]` of an array (or a string offset) in `mode`: a read gives

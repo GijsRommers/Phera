@@ -10,8 +10,8 @@ use phera_aot::{
 };
 use phera_bytecode::facts::{BuildMode, DynamicAudit};
 use phera_native_gen::{
-    CrateEmitConfig, HotFilter, SkipReason, check_eligibility, emit_crate, generate_from_image,
-    generate_units, partition_blocks,
+    CrateEmitConfig, HotFilter, NativeBodies, SkipReason, check_eligibility, emit_crate,
+    generate_from_image, generate_units, generate_units_with, partition_blocks,
 };
 use phera_runtime::image::{compile_bytes_for_target, native_abi, runtime_abi_hash};
 
@@ -139,7 +139,9 @@ echo run(10);
     assert!(!g1.units[0].rust_source.contains("unsafe"));
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let cfg = CrateEmitConfig::new(workspace_root());
+    let mut cfg = CrateEmitConfig::new(workspace_root());
+    // Every body, whether or not a direct form calls for it.
+    cfg.bodies = NativeBodies::All;
     emit_crate(dir.path(), &cfg, &[unit.as_ref()], abi, &HotFilter::All).expect("emit crate");
 
     let cargo_toml = std::fs::read_to_string(dir.path().join("Cargo.toml")).unwrap();
@@ -400,4 +402,93 @@ echo middle(10);
     let guarded = phera_native_gen::render_generated_mod(native_abi(), &generated.units, true);
     assert!(guarded.contains("CompiledBodyPair::lowered_with_guarded("));
     assert!(guarded.contains("::<false>") && guarded.contains("::<true>"));
+}
+
+#[test]
+fn native_bodies_keep_direct_forms_and_their_callers() {
+    let php = r#"<?php
+class Point {
+    public int $x = 1;
+    public function x() { return $this->x; }
+}
+function sum_x(array $points) {
+    $total = 0;
+    foreach ($points as $point) {
+        $total += $point->x();
+    }
+    echo $total, "\n";
+}
+function shout(string $text) {
+    echo strtoupper($text), "\n";
+}
+sum_x([new Point(), new Point()]);
+shout('a');
+"#;
+    let unit = compile_cli(php, "bodies.php");
+    let generate =
+        |bodies| generate_units_with(&[unit.as_ref()], native_abi(), &HotFilter::All, bodies);
+    let names = |code: &phera_native_gen::GeneratedNativeCode| -> Vec<String> {
+        code.units
+            .iter()
+            .flat_map(|unit| unit.functions.iter().map(|f| f.php_name.clone()))
+            .collect()
+    };
+
+    let all = generate(NativeBodies::All);
+    assert_eq!(all.stats.functions_skipped_bodies, 0);
+    assert!(
+        names(&all).contains(&"shout".to_owned()),
+        "{:?}",
+        names(&all)
+    );
+
+    // `Point::x` has a direct form; `sum_x` calls it (and echoes, so has
+    // none itself); `shout` and `{main}` call no direct form.
+    let callers = generate(NativeBodies::Callers);
+    assert_eq!(names(&callers), ["Point::x", "sum_x"]);
+    assert_eq!(callers.stats.direct_functions, 1);
+    assert_eq!(
+        callers.stats.functions_skipped_bodies,
+        all.stats.functions_compiled - 2
+    );
+
+    let direct = generate(NativeBodies::Direct);
+    assert_eq!(names(&direct), ["Point::x"]);
+    let source = &direct.units[0].rust_source;
+    assert!(
+        source.contains("// PHP: Point::x (direct form)"),
+        "{source}"
+    );
+    assert!(!source.contains("sum_x"), "{source}");
+
+    // `auto` keeps every body of a small program, and only direct forms
+    // of a large one.
+    let auto = generate(NativeBodies::Auto);
+    assert_eq!(auto.stats.bodies, NativeBodies::All);
+    assert_eq!(names(&auto), names(&all));
+    assert_eq!(
+        NativeBodies::Auto.resolve(NativeBodies::AUTO_BUDGET),
+        NativeBodies::All
+    );
+    assert_eq!(
+        NativeBodies::Auto.resolve(NativeBodies::AUTO_BUDGET + 1),
+        NativeBodies::Direct
+    );
+    assert_eq!(
+        NativeBodies::Callers.resolve(1 << 20),
+        NativeBodies::Callers
+    );
+
+    // A build whose functions all stay in the interpreter emits no module.
+    let none = generate_units_with(
+        &[compile_cli("<?php echo 1;", "none.php").as_ref()],
+        native_abi(),
+        &HotFilter::All,
+        NativeBodies::Direct,
+    );
+    assert!(none.units.is_empty());
+    assert!(
+        none.mod_rs
+            .contains("pub fn registry() -> Arc<NativeAotRegistry>")
+    );
 }

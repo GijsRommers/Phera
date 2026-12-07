@@ -110,7 +110,7 @@ impl Machine<'_> {
 
     /// Only resolve classes already present in the request. A miss may
     /// autoload a class or emit a warning through the general intrinsic.
-    fn loaded_class<'a>(&'a self, value: &'a Value) -> Option<&'a Class> {
+    pub(crate) fn loaded_class<'a>(&'a self, value: &'a Value) -> Option<&'a Class> {
         match value {
             Value::Object(object) => object.class.as_any().downcast_ref::<Class>(),
             name => self
@@ -480,7 +480,7 @@ fn prepared_pure(answer: u8) -> Option<PreparedPure> {
     }
 }
 
-fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value> {
+pub(crate) fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value> {
     match pure {
         PureNative::StrStartsWith => {
             let [h, n] = values else { return None };
