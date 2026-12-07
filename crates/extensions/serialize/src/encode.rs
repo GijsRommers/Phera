@@ -64,6 +64,25 @@ pub async fn serialize(context: &mut dyn Context, arguments: &[Value]) -> Native
     encoder.write_value(context, Some(value)).await
 }
 
+/// Serializes a single value inline (without suspending for property views)
+/// and returns its PHP wire bytes.
+pub async fn encode_value(
+    context: &mut dyn Context,
+    value: &Value,
+) -> Result<Vec<u8>, NativeError> {
+    let value = value.try_deref()?.clone();
+    let inherited = context.state().take::<SerializationSlots>();
+    let mut encoder = Encoder {
+        restore_slots: inherited.is_some(),
+        slots: inherited.unwrap_or_default(),
+        ..Encoder::default()
+    };
+    let result = encoder.write_values(context, value, Views::Inline).await;
+    encoder.finish_step(context, result)?;
+    encoder.restore_slots(context);
+    Ok(encoder.output.finish())
+}
+
 struct PendingProperties {
     encoder: Encoder,
     object: Rc<Object>,

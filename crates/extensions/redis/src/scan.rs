@@ -1,6 +1,7 @@
 //! SCAN writes its cursor through the PHP reference; retry only repeats empty non-final pages.
 use crate::connection::{Session, exception, number};
 use crate::reply::{Shape, items};
+use crate::resp::RespValue;
 use phera_extension_api::{Context, NativeResult, Value};
 
 pub async fn scan(name: &str, c: &mut dyn Context, s: &Session, a: &[Value]) -> NativeResult {
@@ -49,7 +50,7 @@ pub async fn scan(name: &str, c: &mut dyn Context, s: &Session, a: &[Value]) -> 
             b.token("TYPE");
             b.arg(kind);
         }
-        let mut reply = items(s.query(b.command).await?).into_iter();
+        let mut reply = items(s.query(&b.command).await?).into_iter();
         cursor = reply
             .next()
             .map(crate::reply::bytes)
@@ -57,8 +58,8 @@ pub async fn scan(name: &str, c: &mut dyn Context, s: &Session, a: &[Value]) -> 
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         *reference.borrow_mut() = Value::Int(cursor as i64);
-        let values = reply.next().unwrap_or(redis::Value::Array(Vec::new()));
-        let empty = matches!(&values, redis::Value::Array(v) if v.is_empty());
+        let values = reply.next().unwrap_or(RespValue::Array(Vec::new()));
+        let empty = matches!(&values, RespValue::Array(v) if v.is_empty());
         if empty && cursor != 0 && options.scan & 1 != 0 {
             continue;
         }

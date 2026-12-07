@@ -42,8 +42,7 @@ They are read once, on first use; a script cannot change them.
 ## What is not there
 
 - RedisCluster, RedisSentinel and RedisArray are not registered.
-- Serializers NONE and JSON only (Phera has no `serialize()` yet, so not
-  SERIALIZER_PHP; no igbinary or msgpack). Compression NONE only (no LZF,
+- Serializers NONE, PHP, and JSON (no igbinary or msgpack). Compression NONE only (no LZF,
   ZSTD, LZ4).
 - No SSL context options, custom trust roots or client certificates. The
   `retryInterval`, `maxRetries` and `backoff` options are checked, not used.

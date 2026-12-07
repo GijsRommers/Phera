@@ -26,7 +26,7 @@ fn scalar(reply: Reply, literal: bool) -> Result<Value, Reply> {
         Reply::Okay if literal => Value::from("OK"),
         Reply::SimpleString(s) if literal => Value::from(s),
         Reply::Okay | Reply::SimpleString(_) => Value::Bool(true),
-        Reply::VerbatimString { text, .. } => Value::from(text),
+        Reply::VerbatimString(text) => bulk_string(text),
         other => return Err(other),
     })
 }
@@ -47,8 +47,7 @@ fn nested(reply: Reply, literal: bool, zip: bool) -> NativeResult {
         match task {
             Task::Visit(reply) => match scalar(reply, literal) {
                 Ok(value) => results.push(value),
-                Err(Reply::Attribute { data, .. }) => tasks.push(Task::Visit(*data)),
-                Err(Reply::Array(items) | Reply::Set(items) | Reply::Push { data: items, .. }) => {
+                Err(Reply::Array(items)) => {
                     tasks.push(if zip {
                         Task::Zip(items.len())
                     } else {

@@ -1,9 +1,9 @@
 //! Redis nil becomes PHP false; associative and serialized replies are method-specific.
-mod raw;
+pub(crate) mod raw;
 mod streams;
 use crate::options::{ReplyOptions, deserialize};
+use crate::resp::RespValue as Reply;
 use phera_extension_api::{ArrayKey, Context, NativeResult, PhpArray, PhpString, Value};
-use redis::Value as Reply;
 
 #[derive(Clone, Copy)]
 pub enum Shape {
@@ -204,7 +204,7 @@ async fn value(context: &mut dyn Context, options: &ReplyOptions, reply: Reply) 
 
 pub fn items(reply: Reply) -> Vec<Reply> {
     match reply {
-        Reply::Array(items) | Reply::Set(items) => items,
+        Reply::Array(items) => items,
         Reply::Map(items) => items.into_iter().flat_map(|(k, v)| [k, v]).collect(),
         _ => Vec::new(),
     }
@@ -212,16 +212,17 @@ pub fn items(reply: Reply) -> Vec<Reply> {
 
 pub fn bytes(reply: Reply) -> Vec<u8> {
     match reply {
-        Reply::BulkString(b) | Reply::BigNumber(b) => b,
+        Reply::BulkString(b) | Reply::BigNumber(b) | Reply::VerbatimString(b) => b,
         Reply::SimpleString(s) => s.into_bytes(),
+        Reply::Okay => b"OK".to_vec(),
         Reply::Int(i) => i.to_string().into_bytes(),
         Reply::Double(f) => f.to_string().into_bytes(),
         _ => Vec::new(),
     }
 }
 
-fn float(reply: Reply) -> NativeResult {
-    Ok(match reply {
+pub fn float_value(reply: Reply) -> Value {
+    match reply {
         Reply::Nil => Value::Bool(false),
         Reply::Double(f) => Value::Float(f),
         Reply::Int(i) => Value::Float(i as f64),
@@ -230,7 +231,11 @@ fn float(reply: Reply) -> NativeResult {
                 .parse()
                 .unwrap_or(0.0),
         ),
-    })
+    }
+}
+
+fn float(reply: Reply) -> NativeResult {
+    Ok(float_value(reply))
 }
 
 pub fn bulk_string(bytes: Vec<u8>) -> Value {
@@ -239,6 +244,10 @@ pub fn bulk_string(bytes: Vec<u8>) -> Value {
     } else {
         Value::from(PhpString::from_compact_vec(bytes))
     }
+}
+
+pub fn key_from_bytes(bytes: Vec<u8>) -> ArrayKey {
+    key(bytes)
 }
 
 fn key(bytes: Vec<u8>) -> ArrayKey {

@@ -3276,6 +3276,7 @@ dependencies = [
  "encoding_rs",
  "iconv-native",
  "memchr",
+ "pcre2",
  "phera-ext-process",
  "phera-extension-api",
  "tokio",
@@ -3394,6 +3395,9 @@ name = "phera-ext-redis"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "itoa",
+ "memchr",
+ "phera-ext-serialize",
  "phera-extension-api",
  "phera-io-pool",
  "redis",
