@@ -231,6 +231,7 @@ impl<'ast> Compiler<'ast> {
             }
         }
         self.function.registers = self.peak;
+        crate::passes::register_mapping::coalesce(&mut self.function);
         Ok(std::mem::take(&mut self.function))
     }
 

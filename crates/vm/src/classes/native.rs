@@ -31,6 +31,7 @@ impl ClassDefinitions {
                 name: "stdClass".into(),
                 parent: None,
                 interfaces: Vec::new(),
+                trait_names: phera_value::PhpArray::empty_rc(),
                 traits: Vec::new(),
                 enum_info: None,
                 kind: ClassKind::Class,
@@ -273,6 +274,7 @@ impl ClassDefinitions {
                     name: entry.name.into(),
                     parent,
                     interfaces,
+                    trait_names: phera_value::PhpArray::empty_rc(),
                     traits: Vec::new(),
                     enum_info,
                     kind: match entry.kind {

@@ -67,6 +67,18 @@ pub(crate) fn rewrite(function: &mut Function) {
             function.instructions[index] = taking;
             function.instructions[clear] = Instruction::Nop;
             changed = true;
+        } else if !function.dynamic_scope
+            && !function.is_generator
+            && function.handlers.is_empty()
+            && let Some(previous) = index.checked_sub(1)
+            && !targets.contains(&index)
+            && string_result(function.instructions[previous]) == Some(temporary)
+            && dead_after(function, index, temporary)
+        {
+            // The producer cannot return a reference or a value with a PHP
+            // destructor. Follow both sides of branches through to the next
+            // overwrite or frame exit. Shared cleanup on other paths stays.
+            function.instructions[index] = taking;
         }
     }
     for index in 0..function.instructions.len() {
@@ -108,6 +120,30 @@ pub(crate) fn rewrite(function: &mut Function) {
         remove_nops(function);
     }
     mark_taken_receivers(function);
+}
+
+/// A fresh string can change owners without scheduling any PHP cleanup.
+fn string_result(instruction: Instruction) -> Option<Reg> {
+    use phera_bytecode::{BinaryOp, BuiltinUnary, CastKind};
+    match instruction {
+        Instruction::Binary {
+            op: BinaryOp::Concat,
+            dst,
+            ..
+        }
+        | Instruction::Cast {
+            to: CastKind::String,
+            dst,
+            ..
+        }
+        | Instruction::BuiltinUnary {
+            op: BuiltinUnary::StrToLower | BuiltinUnary::GetType,
+            dst,
+            ..
+        }
+        | Instruction::FetchClassName { dst, .. } => Some(dst),
+        _ => None,
+    }
 }
 
 /// A site whose receiver is a temporary cleared right after its `Call`
@@ -273,4 +309,43 @@ pub(crate) fn remove_nops(function: &mut Function) {
     // `compact_nops` renumbers the instructions' own targets, the `try`
     // ranges, the `catch` and `finally` entries, and the lines.
     crate::passes::optimize::compact_nops(function);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use phera_bytecode::{CastKind, NameId};
+
+    #[test]
+    fn taking_a_string_requires_it_to_be_dead_on_both_successors() {
+        use Instruction as I;
+        let src = Reg(2);
+        let mut f = Function {
+            locals: vec![NameId(0), NameId(1)],
+            registers: 3,
+            instructions: vec![
+                I::Cast {
+                    to: CastKind::String,
+                    dst: src,
+                    src: Reg(0),
+                },
+                I::Assign { local: Reg(1), src },
+                I::JumpIf {
+                    condition: Reg(0),
+                    target: Target(4),
+                },
+                I::ReturnNull,
+                I::ReturnNull,
+            ]
+            .into(),
+            lines: vec![1; 5],
+            ..Function::default()
+        };
+        let mut read = f.clone();
+        read.instructions[4] = I::Return { src };
+        rewrite(&mut read);
+        assert!(matches!(read.instructions[1], I::Assign { .. }));
+        rewrite(&mut f);
+        assert!(matches!(f.instructions[1], I::AssignTake { .. }));
+    }
 }

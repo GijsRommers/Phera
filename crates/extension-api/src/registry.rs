@@ -97,6 +97,8 @@ struct Registration {
     /// The same selectors by function number, next to `functions`, so that
     /// a call finds its function's selector without hashing the name.
     function_sync_selectors: Vec<Option<crate::Selector>>,
+    /// Lean bodies that can read a checked register slice directly, indexed by native ID.
+    window_bodies: Vec<Option<crate::WindowFn>>,
     /// The few functions whose callbacks can run on the VM's frame stack
     /// (`callback_loop`), by function number: a short list, scanned.
     callback_loops: Vec<(crate::NativeId, crate::CallbackLoopFn)>,
@@ -346,6 +348,27 @@ impl Registry {
         entries.functions.push(FunctionEntry { id, ..entry });
         let selector = entries.sync_selectors.get(entry.name).copied();
         entries.function_sync_selectors.push(selector);
+    }
+
+    /// Register the same lean implementation for bound values and a contiguous
+    /// window of checked argument registers.
+    pub fn window_function(&mut self, entry: FunctionEntry, body: crate::WindowFn) {
+        self.function(entry);
+        let entries = self.entries_mut();
+        entries.window_bodies.resize(entries.functions.len(), None);
+        *entries
+            .window_bodies
+            .last_mut()
+            .expect("registered function") = Some(body);
+    }
+
+    #[inline]
+    pub fn window_body(&self, id: crate::NativeId) -> Option<crate::WindowFn> {
+        self.entries()
+            .window_bodies
+            .get(id.0 as usize)
+            .copied()
+            .flatten()
     }
 
     /// Panics on a duplicate name, like [`Registry::function`].

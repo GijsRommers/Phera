@@ -10,7 +10,7 @@
 //! PHP 8.5 knows 79 encodings; Phera supports the 48 below. Every one of them
 //! exists in PHP with the same aliases and MIME name, which a test checks.
 
-use phera_extension_api::{NativeEnv, NativeError, Value, args};
+use phera_extension_api::{NativeEnv, NativeError, args};
 
 use crate::state::Settings;
 
@@ -363,7 +363,7 @@ fn single(table: &'static [u8; 1024]) -> Family {
 /// internal encoding when it is left out or null.
 pub fn argument(
     context: &mut dyn NativeEnv,
-    arguments: &[Value],
+    arguments: &[impl args::Slot],
     index: usize,
     function: &str,
 ) -> Result<Encoding, NativeError> {

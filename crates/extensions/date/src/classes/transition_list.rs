@@ -94,7 +94,7 @@ fn append(
     result.push(
         assoc([
             ("ts", Value::Int(timestamp)),
-            ("time", time.into()),
+            ("time", time),
             ("offset", Value::Int(i64::from(offset.seconds))),
             ("isdst", Value::Bool(offset.daylight)),
             ("abbr", offset.abbreviation.into_owned().into()),

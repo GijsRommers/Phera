@@ -13,7 +13,7 @@ pub fn serialize(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResu
     let object = receiver(this)?;
     let date = Instant::borrow(object)?;
     let mut properties = assoc([
-        ("date", date.format().render(b"x-m-d H:i:s.u").into()),
+        ("date", date.format().render(b"x-m-d H:i:s.u")),
         ("timezone_type", Value::Int(date.zone().kind())),
         ("timezone", date.zone().name().into()),
     ]);

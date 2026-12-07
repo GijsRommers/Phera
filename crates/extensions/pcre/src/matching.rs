@@ -14,11 +14,11 @@ use phera_extension_api::{
     InternedStr, NativeEnv, NativeError, NativeResult, PhpArray, StrRef, Value, args,
 };
 
-pub(crate) fn single(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+pub(crate) fn single(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     run(context, arguments, Function::Match)
 }
 
-pub(crate) fn all(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+pub(crate) fn all(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     run(context, arguments, Function::MatchAll)
 }
 
@@ -58,7 +58,11 @@ impl Function {
     }
 }
 
-fn run(context: &mut dyn NativeEnv, arguments: &[Value], function: Function) -> NativeResult {
+fn run(
+    context: &mut dyn NativeEnv,
+    arguments: &[impl args::Slot],
+    function: Function,
+) -> NativeResult {
     let name = function.name();
     let Some(compiled) = cache::get_value(context, name, args::value(arguments, 0)) else {
         return Ok(Value::Bool(false));

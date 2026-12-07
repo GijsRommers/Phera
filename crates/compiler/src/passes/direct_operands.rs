@@ -297,6 +297,20 @@ pub(super) fn retarget(
             lhs,
             rhs,
         },
+        I::Cast { dst, to: kind, src }
+            if can_throw
+                && dst == from
+                && !matches!(
+                    kind,
+                    phera_bytecode::CastKind::Array | phera_bytecode::CastKind::Object
+                ) =>
+        {
+            I::Cast {
+                dst: to,
+                to: kind,
+                src,
+            }
+        }
         I::Unary { dst, op, src } if can_throw && dst == from => I::Unary { dst: to, op, src },
         I::IssetLocal { dst, local } if can_throw && dst == from => {
             I::IssetLocal { dst: to, local }

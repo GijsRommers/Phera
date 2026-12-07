@@ -283,19 +283,19 @@ pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if let Err(exit) = ctx.send_const(5, ConstId(11)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared_known(6, Reg(2), phera_aot_u0_f1::<G>) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(6, Reg(1), phera_aot_u0_f1::<G>) { return exit; }
     }
-    if let Err(exit) = ctx.assign_take(7, Reg(0), Reg(2)) { return exit; }
-    if let Err(exit) = ctx.load_const(8, Reg(2), ConstId(12)) { return exit; }
-    if let Err(exit) = ctx.echo(9, Reg(2)) { return exit; }
+    if let Err(exit) = ctx.assign_take(7, Reg(0), Reg(1)) { return exit; }
+    if let Err(exit) = ctx.load_const(8, Reg(1), ConstId(12)) { return exit; }
+    if let Err(exit) = ctx.echo(9, Reg(1)) { return exit; }
     }
-    if ctx.clear_reg(Reg(2)) { return CompiledExit::Destructors { ip: 11 }; }
+    if ctx.clear_reg(Reg(1)) { return CompiledExit::Destructors { ip: 11 }; }
     if let Err(exit) = ctx.unset_path(11, PathId(0)) { return exit; }
     }
-    if let Err(exit) = ctx.load_const(12, Reg(2), ConstId(13)) { return exit; }
-    if let Err(exit) = ctx.echo(13, Reg(2)) { return exit; }
+    if let Err(exit) = ctx.load_const(12, Reg(1), ConstId(13)) { return exit; }
+    if let Err(exit) = ctx.echo(13, Reg(1)) { return exit; }
     }
-    if ctx.clear_reg(Reg(2)) { return CompiledExit::Destructors { ip: 15 }; }
+    if ctx.clear_reg(Reg(1)) { return CompiledExit::Destructors { ip: 15 }; }
     return ctx.return_at(15, None);
 }
 
@@ -326,7 +326,7 @@ pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     if let Err(exit) = ctx.load_const(2, Reg(3), ConstId(14)) { return exit; }
     if let Err(exit) = ctx.concat(3, Reg(2), Reg(2), Reg(3)) { return exit; }
     if let Err(exit) = ctx.concat(4, Reg(2), Reg(2), Reg(0)) { return exit; }
-    if let Err(exit) = ctx.send_value(5, Reg(2)) { return exit; }
+    if let Err(exit) = ctx.send_take(5, Reg(2)) { return exit; }
     if let Err(exit) = ctx.call_prepared_known(6, Reg(2), phera_aot_u0_f1::<G>) { return exit; }
     }
     if let Err(exit) = ctx.assign_take(7, Reg(1), Reg(2)) { return exit; }
@@ -342,8 +342,8 @@ pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     break 'b13;
     }
     if ctx.load_int(Reg(5), 1i64) { return CompiledExit::Destructors { ip: 14 }; }
-    if let Err(exit) = ctx.binary_int(14, BinaryOp::Subtract, Reg(9), Reg(0), 1i32) { return exit; }
-    if let Err(exit) = ctx.call_direct_compiled(15, FunctionId(4), (Reg(9), 1), (false, Reg(6)), phera_aot_u0_f5::<G>) { return exit; }
+    if let Err(exit) = ctx.binary_int(14, BinaryOp::Subtract, Reg(8), Reg(0), 1i32) { return exit; }
+    if let Err(exit) = ctx.call_direct_compiled(15, FunctionId(4), (Reg(8), 1), (false, Reg(6)), phera_aot_u0_f5::<G>) { return exit; }
     }
     if let Err(exit) = ctx.binary_op(16, BinaryOp::Add, Reg(5), Reg(5), Reg(6)) { return exit; }
     return ctx.return_at(17, Some(Reg(5)));
@@ -353,7 +353,7 @@ pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
 
 // PHP: throws_with_watch
 pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    'b9: {    'b8: {    'b7: {    'b6: {    'b5: {    'b3: {    'b2: {    'b1: {    'b0: {
+    'b8: {    'b7: {    'b6: {    'b5: {    'b3: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
         1 => break 'b1,
@@ -363,7 +363,6 @@ pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         6 => break 'b6,
         7 => break 'b7,
         8 => break 'b8,
-        9 => break 'b9,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
@@ -388,12 +387,11 @@ pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if let Err(exit) = ctx.send_const(5, ConstId(16)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared(6, Reg(2)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(6, Reg(1)) { return exit; }
     }
     return ctx.interpret_at(7);
     }
-    if let Err(exit) = ctx.clear_set(8, phera_bytecode::RegisterSet { first: Reg(2), others: 1 }) { return exit; }
-    }
+    if ctx.clear_reg(Reg(1)) { return CompiledExit::Destructors { ip: 9 }; }
     return ctx.return_at(9, None);
 }
 

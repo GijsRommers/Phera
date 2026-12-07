@@ -93,7 +93,22 @@ pub(crate) fn rewrite(
         return None;
     }
     let boundaries = crate::passes::optimize::block_boundaries(function);
-    let first = function.registers as usize;
+    // Lowering reserves one last slot for reference binding and the slow
+    // comparison branch. When neither can run, the first argument window
+    // can start in that slot. A truthiness jump can still fuse with its
+    // producer into a comparison branch in the next pass.
+    let uses_scratch = function.instructions.iter().any(|op| {
+        matches!(
+            op,
+            Instruction::BindReference { .. }
+                | Instruction::BinaryBranch { .. }
+                | Instruction::BinaryBranchIf { .. }
+                | Instruction::JumpIf { .. }
+                | Instruction::JumpIfNot { .. }
+        )
+    });
+    let first = usize::from(function.registers)
+        - usize::from(!uses_scratch && function.handlers.is_empty());
     let mut areas = Vec::new();
     for call in &calls {
         if direct_local_copy(function, call, &boundaries).is_some() {

@@ -606,6 +606,7 @@ impl Vm {
             has_native_layout: parent.as_ref().is_some_and(|class| class.has_native_layout),
             parent,
             interfaces,
+            trait_names: crate::class_listings::trait_names(&traits),
             traits,
             enum_info,
             kind: declaration.kind,

@@ -21,7 +21,7 @@ pub(crate) fn list(values: impl IntoIterator<Item = Value>) -> Value {
 
 /// Writes `value` into the by-reference argument at `index`, if the
 /// caller passed one.
-pub(crate) fn assign(arguments: &[Value], index: usize, value: Value) {
+pub(crate) fn assign(arguments: &[impl args::Slot], index: usize, value: Value) {
     if let Some(reference) = args::reference(arguments, index) {
         *reference.borrow_mut() = value;
     }

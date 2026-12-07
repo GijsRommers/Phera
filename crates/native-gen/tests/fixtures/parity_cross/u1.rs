@@ -110,7 +110,7 @@ pub fn phera_aot_u1_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     if let Err(exit) = ctx.concat(4, Reg(1), Reg(1), Reg(2)) { return exit; }
     if let Err(exit) = ctx.move_reg(5, Reg(2), Reg(0)) { return exit; }
     if let Err(exit) = ctx.concat(6, Reg(1), Reg(1), Reg(2)) { return exit; }
-    if let Err(exit) = ctx.send_value(7, Reg(1)) { return exit; }
+    if let Err(exit) = ctx.send_take(7, Reg(1)) { return exit; }
     if let Err(exit) = ctx.call_prepared(8, Reg(1)) { return exit; }
     }
     return ctx.interpret_at(9);
@@ -161,7 +161,7 @@ pub fn phera_aot_u1_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
-    if let Err(exit) = ctx.call_native_direct(0, SymbolId(1), (Reg(9), 0), Reg(1), CallResult::Used) { return exit; }
+    if let Err(exit) = ctx.call_native_direct(0, SymbolId(1), (Reg(8), 0), Reg(1), CallResult::Used) { return exit; }
     }
     if let Err(exit) = ctx.assign_take(1, Reg(0), Reg(1)) { return exit; }
     if ctx.load_int(Reg(2), 0i64) { return CompiledExit::Destructors { ip: 3 }; }

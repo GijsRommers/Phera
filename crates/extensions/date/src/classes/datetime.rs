@@ -22,7 +22,7 @@ pub(super) fn direct_format(
 
 fn format_object(object: &phera_extension_api::Object, format: &[u8]) -> NativeResult {
     let date = Instant::borrow(object)?;
-    Ok(date.format().render(format).into())
+    Ok(date.format().render(format))
 }
 
 /// `getTimestamp()` run by a method site on its receiver: an object whose

@@ -199,13 +199,13 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        // `CallNativeDirect` owns its argument registers: the values move
-        // to the call, as in `Vm::call_native_direct`.
-        let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
-        for (offset, argument) in arguments[..count].iter_mut().enumerate() {
-            *argument = self.registers.take(arg_base + offset);
-        }
-        self.run_lean::<GUARDED>(position, (body, name), (arguments, count), destination)
+        self.run_lean::<GUARDED>(
+            position,
+            (body, name, link.id),
+            (arg_base, count),
+            None,
+            destination,
+        )
     }
 
     /// `Call` of a lean native function prepared by `InitCall` on arguments
@@ -247,21 +247,12 @@ impl Machine<'_> {
             },
             _ => return None,
         };
-        let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
-        for (argument, slot) in arguments
-            .iter_mut()
-            .zip(self.registers.window_mut(call.base(), count))
-        {
-            if let Some(value) = slot.take() {
-                *argument = value;
-            }
-        }
         self.stack.pop_plain();
-        self.registers.truncate(call.start());
         Some(self.run_lean::<GUARDED>(
             position,
-            (body, entry.name),
-            (arguments, count),
+            (body, entry.name, id),
+            (call.base(), count),
+            Some(call.start()),
             destination,
         ))
     }

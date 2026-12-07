@@ -23,8 +23,14 @@ use crate::state::Settings;
 use crate::{ENCODING, STRING, unicode};
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::lean("mb_strlen", MB_STRLEN, mb_strlen));
-    registry.function(FunctionEntry::lean("mb_substr", MB_SUBSTR, mb_substr));
+    registry.window_function(
+        FunctionEntry::lean("mb_strlen", MB_STRLEN, mb_strlen),
+        mb_strlen,
+    );
+    registry.window_function(
+        FunctionEntry::lean("mb_substr", MB_SUBSTR, mb_substr),
+        mb_substr,
+    );
     registry.function(FunctionEntry::lean(
         "mb_str_split",
         MB_STR_SPLIT,
@@ -56,7 +62,7 @@ pub fn encode_result(ctx: &mut dyn NativeEnv, points: &[u32], encoding: Encoding
 const MB_STRLEN: &[Param] = &[STRING, ENCODING];
 
 /// `mb_strlen(string $string, ?string $encoding = null): int`
-fn mb_strlen(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
+fn mb_strlen(ctx: &mut dyn NativeEnv, a: &[impl args::Slot]) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 1, "mb_strlen")?;
     let text = if encoding == Encoding::Utf8 {
         // Counting reads the whole UTF-8 string anyway, so keep its kind.
@@ -117,7 +123,7 @@ const MB_SUBSTR: &[Param] = &[
 ];
 
 /// `mb_substr(string $string, int $start, ?int $length = null, ?string $encoding = null): string`
-fn mb_substr(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
+fn mb_substr(ctx: &mut dyn NativeEnv, a: &[impl args::Slot]) -> NativeResult {
     // PHP negates offsets, which `PHP_INT_MIN` does not survive.
     for (index, parameter) in [(1, "start"), (2, "length")] {
         if args::int(a, index) == Some(i64::MIN) {

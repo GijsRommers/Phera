@@ -22,7 +22,7 @@
 //! the same `set_error_handler`, `@` and `error_get_last()` behaviour.
 
 use phera_bytecode::Reg;
-use phera_extension_api::{LeanFn, NativeEnv, NativeError, NativeResult, RequestState};
+use phera_extension_api::{LeanFn, NativeEnv, NativeError, NativeId, NativeResult, RequestState};
 use phera_value::{Diagnostics, PhpString, Value};
 
 use super::callback_binding::ArgumentBinding;
@@ -150,15 +150,15 @@ pub(crate) struct LeanReplay {
 }
 
 impl Machine<'_> {
-    /// Run the lean function `body` on the arguments in `arguments` (the
-    /// first `count`, already out of their registers) and store its result
-    /// in `destination`, which the caller has checked exists.
+    /// Run checked arguments in their registers when the body accepts a
+    /// window. Diagnostics retain the original arguments for the native frame.
     #[inline(never)]
     pub(super) fn run_lean<const GUARDED: bool>(
         &mut self,
         position: Position,
-        (body, name): (LeanFn, &'static str),
-        (arguments, count): ([Value; LEAN_ARGUMENTS], usize),
+        (body, name, id): (LeanFn, &'static str, NativeId),
+        (base, count): (usize, usize),
+        prepared: Option<usize>,
         destination: Reg,
     ) -> Step {
         let strict_types = self.code.function(position.frame.function).strict_types;
@@ -166,18 +166,41 @@ impl Machine<'_> {
         let web_dev = self.echo.and_then(|echo| echo.output.web_diagnostics_dev());
         let ini = IniView::new(self.registry, self.ini_overrides, web_dev);
         let mut env = LoopEnv::new(self.state, ini, strict_types);
-        let result = body(&mut env, &arguments[..count]);
+        let take_arguments = |registers: &mut super::registers::Registers| {
+            let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
+            for (out, slot) in arguments.iter_mut().zip(registers.window_mut(base, count)) {
+                *out = slot.take().unwrap_or_default();
+            }
+            arguments
+        };
+        let window_body = self.registry.window_body(id);
+        let mut owned = None;
+        let result = if let Some(window_body) = window_body {
+            window_body(&mut env, self.registers.window(base, count))
+        } else {
+            let arguments = owned.insert(take_arguments(self.registers));
+            body(&mut env, &arguments[..count])
+        };
         if env.is_quiet()
             && let Ok(value) = result
         {
-            // The arguments go before the result is stored, as in the VM:
-            // in the guarded loop, `run` sees a destructor they made due.
-            drop(arguments);
+            if let Some(start) = prepared {
+                self.registers.truncate(start);
+            } else if owned.is_none() {
+                for slot in self.registers.window_mut(base, count) {
+                    drop(slot.take());
+                }
+            }
+            drop(owned);
             let slots = self.registers.tail_mut(position.frame.base());
             let _ = store::<GUARDED, _>(slots, destination, value);
             return Step::Done(position.ip);
         }
         let LoopEnv { raised, failed, .. } = env;
+        let arguments = owned.unwrap_or_else(|| take_arguments(self.registers));
+        if let Some(start) = prepared {
+            self.registers.truncate(start);
+        }
         self.publish(position.ip);
         self.stack.handed_back = Some(HandedBack::Lean(Box::new(LeanReplay {
             name,
