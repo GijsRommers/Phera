@@ -108,6 +108,25 @@ impl Iterators {
         }
     }
 
+    /// Transfer the snapshots FastVm can continue. Live references and
+    /// object cursors stay in the interpreter.
+    pub(crate) fn take_array_snapshots(
+        &mut self,
+    ) -> impl Iterator<Item = (u16, IteratorState)> + '_ {
+        self.slots.iter_mut().enumerate().filter_map(|(id, slot)| {
+            let state = slot.as_ref()?;
+            if state.snapshot.is_some()
+                && state.source.is_none()
+                && state.traversal.is_none()
+                && state.property_hooks.is_none()
+            {
+                Some((id as u16, slot.take()?))
+            } else {
+                None
+            }
+        })
+    }
+
     /// A compiler-assigned slot replaces any traversal already stored there.
     pub(crate) fn insert(&mut self, index: u16, state: IteratorState) {
         let index = index as usize;
