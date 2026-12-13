@@ -3,10 +3,12 @@
 //!
 //! # Architecture
 //!
-//! Every AOT-compiled PHP function operates directly on Phera's canonical
+//! Framed AOT functions operate directly on Phera's canonical
 //! [`Registers`](crate::calls::registers::Registers) window and 16-byte
 //! [`Frame`](crate::calls::frame::Frame) on [`CallStack`](crate::calls::call_stack::CallStack).
-//! Because every PHP-visible local lives in its canonical register slot:
+//! [Committed bodies](committed) use the same frame records with virtual
+//! register bases. They restore their Rust locals before any VM operation
+//! that can inspect a frame. For conventional framed bodies:
 //!
 //! - Leaving compiled code at any point (`Interpret`, `Call`, `Yield`,
 //!   `Destructors`, `Unwind`) simply publishes `ip` and returns a
@@ -29,6 +31,7 @@ use crate::calls::execution_loop::{Machine, Position, Step, YIELD_AFTER_STEPS as
 use crate::calls::frame::Frame;
 use crate::function_facts::{FastCandidate, FunctionFacts};
 
+pub mod committed;
 pub mod direct;
 mod values;
 mod vm_ops;
@@ -86,6 +89,8 @@ pub struct CompiledBodyPair {
     /// code costs, so `Machine::run` does not enter it (see
     /// [`Self::entered_at`]); native callers still run it in place.
     pub leaf: bool,
+    /// Stack-local entry, used only by unguarded committed callers.
+    pub committed: Option<committed::AotCommittedFn>,
 }
 
 impl CompiledBodyPair {
@@ -99,6 +104,7 @@ impl CompiledBodyPair {
             defers_to_fast_tier: false,
             direct: None,
             leaf: false,
+            committed: None,
         }
     }
 
@@ -112,6 +118,7 @@ impl CompiledBodyPair {
             defers_to_fast_tier: true,
             direct: None,
             leaf: false,
+            committed: None,
         }
     }
 
@@ -127,6 +134,7 @@ impl CompiledBodyPair {
             defers_to_fast_tier: true,
             direct: None,
             leaf: false,
+            committed: None,
         }
     }
 
@@ -152,6 +160,14 @@ impl CompiledBodyPair {
         Self {
             direct: Some(restarts),
             ..Self::lowered_with_guarded(unguarded, guarded)
+        }
+    }
+
+    /// Attach the entry resolved by a committed call site.
+    pub const fn with_committed(self, body: committed::AotCommittedFn) -> Self {
+        Self {
+            committed: Some(body),
+            ..self
         }
     }
 

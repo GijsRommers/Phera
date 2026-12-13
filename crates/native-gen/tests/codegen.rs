@@ -492,3 +492,21 @@ shout('a');
             .contains("pub fn registry() -> Arc<NativeAotRegistry>")
     );
 }
+
+#[test]
+fn committed_profile_ranks_calls_and_preserves_explicit_allowlists() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hot.json");
+    let hash = "11111111111111111111111111111111";
+    let items = format!(
+        r#"[{{"source_hash":"{hash}","ordinal":1,"calls":1}},{{"source_hash":"{hash}","ordinal":2,"calls":8}}]"#
+    );
+    std::fs::write(&path, format!(r#"{{"total_calls":9,"functions":{items}}}"#)).unwrap();
+    let ranked = HotFilter::from_profile(&path, Some(1)).unwrap();
+    assert!(ranked.includes([0x11; 16], 2));
+    assert!(!ranked.includes([0x11; 16], 1));
+    std::fs::write(&path, items).unwrap();
+    let explicit = HotFilter::from_profile(&path, Some(1)).unwrap();
+    assert!(explicit.includes([0x11; 16], 1));
+    assert!(explicit.includes([0x11; 16], 2));
+}

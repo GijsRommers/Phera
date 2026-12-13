@@ -11,6 +11,7 @@
 //! guaranteeing 100% PHP 8.5 parity across every PHP program.
 
 mod cfg;
+mod committed_lower;
 mod direct_lower;
 mod eligibility;
 mod index;
@@ -66,8 +67,24 @@ impl HotFilter {
     /// - `"source_hash"` (or `"unit_hash"`): 32-character hex string (BLAKE2b-128),
     /// - `"ordinal"` (or `"fn_ordinal"`): non-negative integer (`0` = `{main}`, `1..=N` = functions).
     pub fn from_json_str(text: &str) -> Result<Self, String> {
-        let value: serde_json::Value =
+        Self::parse_profile(text, None)
+    }
+
+    fn parse_profile(text: &str, limit: Option<usize>) -> Result<Self, String> {
+        let mut value: serde_json::Value =
             serde_json::from_str(text).map_err(|e| format!("invalid hot-filter JSON: {e}"))?;
+        // --record-hot profiles have counts. A hand-written allowlist has
+        // no ranking, so it remains exact however long it is.
+        if let Some(limit) = limit
+            && value.get("total_calls").is_some()
+            && let Some(entries) = value
+                .get_mut("functions")
+                .and_then(serde_json::Value::as_array_mut)
+            && entries.iter().all(|e| e["calls"].is_u64())
+        {
+            entries.sort_by_key(|e| std::cmp::Reverse(e["calls"].as_u64()));
+            entries.truncate(limit);
+        }
         let items = match &value {
             serde_json::Value::Array(items) => items,
             serde_json::Value::Object(map) => map
@@ -116,9 +133,15 @@ impl HotFilter {
 
     /// Reads and parses a hot-function JSON filter from disk.
     pub fn from_json_file(path: &Path) -> Result<Self, String> {
+        Self::from_profile(path, None)
+    }
+
+    /// Limit a ranked call profile to its hottest entries. Explicit
+    /// allowlists are always preserved.
+    pub fn from_profile(path: &Path, limit: Option<usize>) -> Result<Self, String> {
         let text = fs::read_to_string(path)
             .map_err(|e| format!("cannot read hot-filter `{}`: {e}", path.display()))?;
-        Self::from_json_str(&text)
+        Self::parse_profile(&text, limit)
     }
 }
 
@@ -140,6 +163,7 @@ pub struct NativeGenStats {
     /// Functions that also got a direct form: Rust locals on the Rust
     /// stack, Rust arguments, a Rust return value.
     pub direct_functions: usize,
+    pub committed_functions: usize,
     /// Calls that try their callee's direct form first.
     pub direct_calls: usize,
     /// Eligible functions left to the interpreter by [`NativeBodies`].
@@ -180,6 +204,8 @@ pub enum NativeBodies {
     Callers,
     /// Only functions with a direct form.
     Direct,
+    /// Stack-local bodies with exact instruction continuations.
+    Committed,
 }
 
 impl NativeBodies {
@@ -191,13 +217,14 @@ impl NativeBodies {
     /// only direct forms pay off.
     pub const AUTO_BUDGET: usize = 8192;
 
-    /// Parses `auto`, `all`, `callers` or `direct`.
+    /// Parses the --native-bodies option.
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "auto" => Some(Self::Auto),
             "all" => Some(Self::All),
             "callers" => Some(Self::Callers),
             "direct" => Some(Self::Direct),
+            "committed" => Some(Self::Committed),
             _ => None,
         }
     }
@@ -219,6 +246,7 @@ impl NativeBodies {
             Self::All => "all",
             Self::Callers => "callers",
             Self::Direct => "direct",
+            Self::Committed => "committed",
         }
     }
 }
@@ -264,7 +292,9 @@ pub fn generate_units_with(
         // `unit.functions[ordinal - 1]`.
         let candidates = std::iter::once(&unit.main).chain(&unit.functions);
         for (ordinal, func) in (0u32..).zip(candidates) {
-            if !is_eligible(func, ordinal) {
+            if !is_eligible(func, ordinal)
+                || (bodies == NativeBodies::Committed && !committed_lower::eligible(ordinal, func))
+            {
                 stats.functions_skipped_ineligible += 1;
             } else if filter.includes(source_hash, ordinal) {
                 selected.push((ordinal, func));
@@ -295,6 +325,9 @@ pub fn generate_units_with(
         .collect();
     let before: usize = compiled.iter().map(Vec::len).sum();
     let (index, direct) = loop {
+        if bodies == NativeBodies::Committed {
+            break (ProjectIndex::default(), DirectSet::default());
+        }
         let (index, direct) = plan_direct(&emitted, &compiled);
         if bodies == NativeBodies::All {
             break (index, direct);
@@ -335,7 +368,15 @@ pub fn generate_units_with(
             .copied()
             .filter(|(ordinal, _)| ordinals.binary_search(ordinal).is_ok())
             .collect();
-        let lowered = lower::lower_unit(unit_index, *source_hash, unit, &selected, &index, &direct);
+        let lowered = lower::lower_unit(
+            unit_index,
+            *source_hash,
+            unit,
+            &selected,
+            &index,
+            &direct,
+            bodies == NativeBodies::Committed,
+        );
         if lowered.functions.is_empty() {
             // Every body of the file was left to the interpreter; the other
             // modules name units by index, so the rest keep theirs.
@@ -348,6 +389,7 @@ pub fn generate_units_with(
         stats.known_calls += lowered.stats.known_calls;
         stats.switches += lowered.stats.switches;
         stats.direct_functions += lowered.stats.direct_functions;
+        stats.committed_functions += lowered.stats.committed_functions;
         stats.direct_calls += lowered.stats.direct_calls;
         lowered_units.push(lowered);
     }
@@ -423,7 +465,7 @@ fn keeps_body(
         ordinal,
     };
     match bodies {
-        NativeBodies::All | NativeBodies::Auto => true,
+        NativeBodies::All | NativeBodies::Auto | NativeBodies::Committed => true,
         _ if direct.get(body).is_some() => true,
         NativeBodies::Direct => false,
         NativeBodies::Callers => {

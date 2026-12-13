@@ -77,6 +77,11 @@ mod parity_direct_a11;
 #[path = "fixtures/parity_cross/mod.rs"]
 mod parity_cross;
 
+#[rustfmt::skip]
+#[allow(clippy::all, unused)]
+#[path = "fixtures/parity_committed.rs"]
+mod parity_committed;
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
@@ -128,6 +133,11 @@ fn with_entries(lowered: &phera_native_gen::LoweredUnit) -> String {
             None => {
                 format!("CompiledBodyPair::lowered_with_guarded({rust}::<false>, {rust}::<true>)")
             }
+        };
+        let body = if function.committed {
+            format!("{body}.with_committed({rust}_stack)")
+        } else {
+            body
         };
         let leaf = if function.leaf { ".leaf()" } else { "" };
         source.push_str(&format!("    ({}, {body}{leaf}),\n", function.ordinal));
@@ -778,4 +788,92 @@ fn a10_loops_builtins_native_methods_and_property_reads_match_php() {
         out.ends_with("must not be accessed before initialization\ndone\n"),
         "{out}"
     );
+}
+
+#[test]
+fn committed_fixture_is_current() {
+    let (source, count) =
+        generated_units_with(&["parity_committed"], NativeBodies::Committed).remove(0);
+    assert!(source.contains("ctx.committed_call("));
+    assert!(source.contains("ctx.committed_method("));
+    assert!(source.contains("ctx.direct_assign_prop("));
+    assert!(!source.contains("Restarts"));
+    check_generated("parity_committed.rs", &source, count, false);
+}
+
+#[test]
+fn committed_calls_and_materialized_traces_match_php() {
+    use phera_vm::native_aot::committed::{AotCommittedFn, Outcome};
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    // Only nested calls use the descriptor's stack entry. Replacing it
+    // also probes the identity guard on a statically named CallDirect.
+    static INNER: OnceLock<AotCommittedFn> = OnceLock::new();
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let mut entries = parity_committed::ENTRIES.to_vec();
+    let inner = &mut entries
+        .iter_mut()
+        .find(|(ord, _)| *ord == 1)
+        .expect("inner")
+        .1;
+    INNER.set(inner.committed.expect("stack body")).unwrap();
+    inner.committed = Some(|ctx, frame, args| {
+        let result = INNER.get().unwrap()(ctx, frame, args);
+        if matches!(result, Outcome::Value(_)) {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+        result
+    });
+    assert_parity("parity_committed", &entries);
+    assert!(
+        CALLS.load(Ordering::Relaxed) > 0,
+        "inner never returned directly"
+    );
+}
+
+#[test]
+fn committed_depth_fixture_is_current() {
+    let (source, count) =
+        generated_units_with(&["parity_depth"], NativeBodies::Committed).remove(0);
+    assert!(source.contains("ctx.committed_call("));
+    check_generated("parity_depth.rs", &source, count, false);
+}
+
+#[rustfmt::skip]
+#[allow(clippy::all, unused)]
+#[path = "fixtures/parity_depth.rs"]
+mod parity_depth;
+
+#[test]
+fn committed_recursion_obeys_php_frame_limit() {
+    use phera_extension_api::{ClassEntry, Registry};
+    use std::task::{Context, Poll, Waker};
+
+    let source = include_bytes!("fixtures/parity_depth.php");
+    let unit =
+        Arc::new(compile_bytes_for_target(source, "parity_depth.php", ImageTarget::Cli).unwrap());
+    let mut classes = Registry::new();
+    classes.class(ClassEntry::interface("Throwable"));
+    classes.class(ClassEntry {
+        interfaces: &["Throwable"],
+        ..ClassEntry::class("Error")
+    });
+    let classes = Arc::new(classes);
+    for native in [false, true] {
+        let mut vm = phera_vm::Vm::new(classes.clone());
+        vm.frame_limit = 8;
+        if native {
+            vm.set_native_registry(registry("parity_depth", parity_depth::ENTRIES));
+        }
+        // No extensions or asynchronous operations in this fixture.
+        {
+            let mut run = std::pin::pin!(vm.run(unit.clone()));
+            let mut context = Context::from_waker(Waker::noop());
+            assert_eq!(run.as_mut().poll(&mut context), Poll::Ready(0));
+        }
+        assert_eq!(vm.output, b"5\n6\n7\nlimit\nlimit\n");
+    }
 }

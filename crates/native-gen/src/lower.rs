@@ -87,6 +87,7 @@ pub struct LoweredUnitStats {
     pub switches: usize,
     /// Functions that also got a direct form (Rust locals, Rust calls).
     pub direct_functions: usize,
+    pub committed_functions: usize,
     /// Calls from canonical bodies that try a callee's direct form first.
     pub direct_calls: usize,
 }
@@ -104,6 +105,7 @@ pub struct LoweredFunction {
     /// Whether the direct form is a leaf (no PHP call, no loop): its body
     /// registers with `.leaf()`, and the interpreter runs the function.
     pub leaf: bool,
+    pub committed: bool,
 }
 
 /// Complete lowered Rust module source for one PHP [`CompiledUnit`].
@@ -133,6 +135,7 @@ pub fn lower_unit(
     selected: &[(u32, &Function)],
     index: &ProjectIndex,
     direct: &DirectSet,
+    committed: bool,
 ) -> LoweredUnit {
     let module_name = format!("u{unit_index}");
     let mut bodies = String::new();
@@ -145,6 +148,22 @@ pub fn lower_unit(
 
     for &(ordinal, func) in selected {
         let rust_name = rust_name(unit_index, ordinal);
+        if committed {
+            let count =
+                crate::committed_lower::lower(&mut bodies, &rust_name, func, unit_index, &compiled);
+            stats.lowered_instructions += count;
+            stats.fallback_instructions += func.instructions.len() - count;
+            stats.committed_functions += 1;
+            functions.push(LoweredFunction {
+                ordinal,
+                rust_name,
+                php_name: func.name.clone(),
+                restarts: None,
+                leaf: false,
+                committed,
+            });
+            continue;
+        }
         let class = index.class_of(BodyRef {
             unit: unit_index,
             ordinal,
@@ -185,6 +204,7 @@ pub fn lower_unit(
             php_name: func.name.clone(),
             restarts,
             leaf,
+            committed,
         });
     }
 
@@ -233,6 +253,9 @@ pub fn lower_unit(
         rust_source,
         "use phera_vm::native_aot::{{CompiledExit, NativeAotCtx}};\n"
     );
+    if committed && !functions.is_empty() {
+        rust_source.push_str("use phera_vm::native_aot::committed;\n");
+    }
     rust_source.push_str(&bodies);
 
     LoweredUnit {
