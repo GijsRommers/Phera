@@ -3,7 +3,7 @@
 use phera_ast as ast;
 use phera_bytecode::{BuiltinFrame, Reg};
 
-use crate::ir::{Argument, Constant, Instruction, PlaceScope, Target};
+use crate::ir::{Argument, Constant, Instruction, Target};
 use crate::policies::NameKind;
 use crate::{CompileError, Compiler};
 
@@ -231,22 +231,15 @@ impl Compiler<'_> {
         argument: &ast::Argument,
         line: usize,
     ) -> Result<Option<Reg>, CompileError> {
-        let place = if !argument.spread && crate::helpers::reference_capable(&argument.value) {
-            Some(self.readable_place(&argument.value)?)
-        } else {
-            None
-        };
-        let source = if let Some(place) = place {
-            crate::ir::ArgumentSource::Place(place)
-        } else if argument.spread && crate::helpers::reference_capable(&argument.value) {
-            let place = self.place(&argument.value)?;
-            if place.scope == PlaceScope::Local && place.path.is_empty() {
-                crate::ir::ArgumentSource::Place(place)
-            } else {
-                let destination = self.allocate_register()?;
-                self.emit(Instruction::Reference { destination, place }, line);
-                crate::ir::ArgumentSource::Value(destination)
-            }
+        let source = if !argument.spread && crate::helpers::reference_capable(&argument.value) {
+            crate::ir::ArgumentSource::Place(self.readable_place(&argument.value)?)
+        } else if argument.spread
+            && let Some(local) = self.compiled_variable(&argument.value)?
+        {
+            // PHP can promote elements of a compiled variable when unpacking
+            // by reference. An offset or property is instead read by value:
+            // f(...$row[1]) must not turn $row[1] into a reference.
+            crate::ir::ArgumentSource::Value(local)
         } else {
             crate::ir::ArgumentSource::Value(self.compile_expression(&argument.value)?)
         };

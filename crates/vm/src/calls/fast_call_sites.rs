@@ -19,7 +19,7 @@
 //! changed nothing. So PHP's order of finding the callee and evaluating the
 //! arguments, every warning and every `try` range stay as they were.
 
-use phera_bytecode::{Instruction, SymbolId};
+use phera_bytecode::Instruction;
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
@@ -116,38 +116,183 @@ impl Machine<'_> {
     }
 }
 
-impl Machine<'_> {
-    /// `InitCall`: the call prepared by name, and for a function written in
-    /// PHP, its sends and `Call` too. The loop has handed over its count of
-    /// work, so the function may be entered here.
-    #[inline(never)]
-    pub(super) fn init_call<const GUARDED: bool>(
-        &mut self,
-        position: Position,
-        symbol: SymbolId,
-    ) -> Step {
-        match self.prepare_named_call(position, symbol) {
-            Step::Done(_) if self.prepared_php_call() => {
-                self.continue_call::<GUARDED>(position, true)
-            }
-            step => step,
-        }
-    }
-
-    /// Whether the innermost prepared call is to a function written in PHP.
-    #[inline(always)]
-    pub(super) fn prepared_php_call(&self) -> bool {
-        self.stack
-            .last_call()
-            .is_some_and(|call| matches!(call.callee, PreparedCallee::Php(_)))
-    }
-}
-
 /// What a literal load the scalar step makes means for the call.
 #[inline(always)]
 fn scalar(stored: ScalarStep, at: Position) -> Step {
     match stored {
         ScalarStep::Fallback => Step::Slow,
         ScalarStep::Complete | ScalarStep::Released => Step::Done(at.ip),
+    }
+}
+
+impl Machine<'_> {
+    /// Index operands are often copied into temporaries after resolution.
+    /// Complete those scalar instructions once, advancing the fallback IP
+    /// with each store so a rejected send never re-evaluates an operand.
+    #[inline(never)]
+    pub(super) fn path_operands(&mut self, mut position: Position) -> Position {
+        use Instruction as I;
+        let code = self.code.instructions(position.frame.function);
+        let Some(tail) = code.get(position.ip..) else {
+            return position;
+        };
+        let operands = match tail {
+            [I::Move { .. } | I::LoadInt { .. }, I::SendPath { .. }, ..] => 1,
+            [
+                I::Move { .. } | I::LoadInt { .. },
+                I::Move { .. } | I::LoadInt { .. },
+                I::SendPath { .. },
+                ..,
+            ] => 2,
+            _ => return position,
+        };
+        let slots = self.registers.tail_mut(position.frame.base());
+        for instruction in &tail[..operands] {
+            let result = match *instruction {
+                I::LoadInt { dst, value } => {
+                    store_integer::<false, _>(slots, dst, i64::from(value))
+                }
+                I::Move { dst, src } => {
+                    let Some(Some(value)) = slots.get(src.index()) else {
+                        break;
+                    };
+                    let value = crate::fast::duplicate(&value.deref());
+                    store::<false, _>(slots, dst, value)
+                }
+                _ => break,
+            };
+            if result == ScalarStep::Fallback {
+                break;
+            }
+            position.ip += 1;
+        }
+        position
+    }
+
+    /// Fuse a resolved Init and a short run of positional sends through Call.
+    /// Keep the original instructions as the deoptimization path (also for
+    /// generated bodies). No register changes until every send has passed.
+    #[inline(never)]
+    pub(super) fn enter_positional(
+        &mut self,
+        position: Position,
+        function: crate::code_table::FunctionIndex,
+        kind: super::prepared_call::CallKind,
+        receiver: Option<&Value>,
+        called: Option<crate::classes::ClassIndex>,
+    ) -> Option<Step> {
+        use super::frame::Frame;
+        use crate::code_table::FunctionShape;
+        use crate::function_facts::FunctionFacts;
+        use Instruction as I;
+
+        let caller = position.frame.function;
+        let code = self.code.instructions(caller).get(position.ip..)?;
+        let (count, dst) = match code {
+            [I::Call { dst, .. }, ..] => (0, *dst),
+            [_, I::Call { dst, .. }, ..] => (1, *dst),
+            [_, _, I::Call { dst, .. }, ..] => (2, *dst),
+            [_, _, _, I::Call { dst, .. }, ..] => (3, *dst),
+            _ => return None,
+        };
+        let facts = self.code.facts(function);
+        // The prepared path can complete a native parent-reader wrapper
+        // without entering either frame. Preserve that specialization.
+        if facts.shape != FunctionShape::Plain
+            || facts.leaf == crate::function_facts::FunctionLeaf::ReturnParentCall
+            || count < usize::from(facts.required)
+            || count > usize::from(facts.parameters)
+            || self.stack.depth() >= self.frame_limit
+        {
+            return None;
+        }
+        let mut arguments = [None, None, None];
+        let mut take = None;
+        for (index, send) in code[..count].iter().enumerate() {
+            if !facts.takes_value(index) {
+                return None;
+            }
+            let mut value = match *send {
+                I::SendLocal { local: src }
+                | I::SendValue { src, .. }
+                | I::SendTake { src, .. } => {
+                    let slot = position.frame.base() + src.index();
+                    let value = self.registers.slot_at(slot)?.as_ref()?;
+                    if value.is_reference() {
+                        return None;
+                    }
+                    if matches!(send, I::SendTake { .. }) {
+                        // A later argument could read the consumed register.
+                        if index + 1 != count {
+                            return None;
+                        }
+                        take = Some(slot);
+                    }
+                    crate::fast::duplicate(value)
+                }
+                I::SendConst { constant } => self
+                    .code
+                    .cache(caller)
+                    .constants
+                    .get(constant.index())?
+                    .clone(),
+                I::SendPath { path } => self.path_value(
+                    Position {
+                        ip: position.ip + index + 1,
+                        ..position
+                    },
+                    path,
+                )?,
+                _ => return None,
+            };
+            if facts.is_typed(index)
+                && !self.code.parameter_masks(function)[index]
+                    .intersects(crate::types::own_type(&value))
+                && !self.accepts_on_second_look(function, index, &mut value)
+            {
+                return None;
+            }
+            arguments[index] = Some(value);
+        }
+        let after = Position {
+            ip: position.ip + count + 1,
+            ..position
+        };
+        if let Some(slot) = take {
+            drop(self.registers.take_defined(slot));
+        }
+        if facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF != 0
+            && let Some(value) = self.direct_leaf_value(function, facts, &arguments[..count])
+        {
+            return Some(self.finish_leaf(after, dst, value, function));
+        }
+        let start = self.registers.len();
+        let base = start + kind.prefix();
+        self.registers
+            .grow_to(base + super::pending::php_window(self.code, function));
+        if let Some(this) = receiver {
+            self.registers.put_empty(start, this.clone());
+        }
+        for (i, argument) in arguments.into_iter().take(count).enumerate() {
+            if let Some(value) = argument {
+                self.registers.put_empty(base + i, value);
+            }
+        }
+        self.publish(after.ip);
+        let mut frame = Frame::of_kind(function, kind, base, Some(dst))
+            .with_fast_return(facts.is_fast_return());
+        if count < usize::from(facts.parameters) {
+            frame = frame.with_passed(count);
+        }
+        self.stack.push(frame);
+        if called.is_some() && called != facts.class() {
+            self.stack.current_extras_mut().called = called;
+            frame.mark_extras();
+        }
+        Some(if self.spend_work() {
+            Step::Yield
+        } else {
+            Step::Switched(Position { frame, ip: 0 })
+        })
     }
 }

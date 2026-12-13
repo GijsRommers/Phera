@@ -128,9 +128,9 @@ pub(crate) struct FunctionFacts {
     /// The declared return type's built-in types, when there is a return type.
     pub(crate) return_mask: Option<TypeMask>,
     pub(crate) shape: FunctionShape,
-    /// Packed immutable call/return flags computed once at load time so hot
+    /// Packed call/return flags, including the first-binding shortcut, so hot
     /// call/return checks need a single byte test instead of loading multiple fields.
-    pub(crate) call_flags: u8,
+    pub(crate) call_flags: std::cell::Cell<u8>,
     /// Tier-2 eligibility computed once at unit load time so non-candidate
     /// routes and dirty loops inside mixed functions pay zero Tier-2 overhead.
     pub(crate) fast_candidate: FastCandidate,
@@ -169,17 +169,31 @@ impl ColdFacts {
 impl FunctionFacts {
     const NO_LOCAL: u32 = u32::MAX;
 
+    /// One bit per group of guard positions, keyed by the low two bits
+    /// of the post-instruction IP. A bit is set only when *every* guard
+    /// mapping to it has bound the global function.
+    pub(crate) const BUILTINS_BOUND: u8 = 0xf0;
+
+    #[inline(always)]
+    pub(crate) fn builtin_bit(ip: usize) -> u8 {
+        0x10 << (ip & 3)
+    }
+
+    #[inline(always)]
+    pub(crate) fn builtin_bound(&self, ip: usize) -> bool {
+        self.call_flags.get() & Self::builtin_bit(ip) != 0
+    }
+
     pub(crate) const CALL_PLAIN: u8 = 1 << 0;
     pub(crate) const CALL_UNTYPED: u8 = 1 << 1;
     pub(crate) const CALL_FAST_RETURN: u8 = 1 << 2;
-    pub(crate) const CALL_VALUES_ONLY: u8 = 1 << 4;
 
     /// A direct call can return a value without entering its frame.
     pub(crate) const CALL_DIRECT_LEAF: u8 = 1 << 3;
 
     #[inline(always)]
     pub(crate) fn is_fast_return(&self) -> bool {
-        self.call_flags & Self::CALL_FAST_RETURN != 0
+        self.call_flags.get() & Self::CALL_FAST_RETURN != 0
     }
 
     /// Declared-type bits for a caller checking positional arguments in order.
@@ -259,9 +273,6 @@ impl FunctionFacts {
         }
         if local.is_some() && signature.return_mask.is_none() {
             call_flags |= Self::CALL_FAST_RETURN;
-        }
-        if signature.special == 0 && signature.parameters <= 64 {
-            call_flags |= Self::CALL_VALUES_ONLY;
         }
         let leaf = if signature.shape == FunctionShape::Plain {
             use phera_bytecode::{FetchMode, Instruction as I};
@@ -397,7 +408,7 @@ impl FunctionFacts {
             special: signature.special,
             return_mask: signature.return_mask,
             shape: signature.shape,
-            call_flags,
+            call_flags: std::cell::Cell::new(call_flags),
             fast_candidate: FastCandidate::None,
             fast_disabled: std::cell::Cell::new(false),
             leaf,

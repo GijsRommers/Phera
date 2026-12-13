@@ -40,6 +40,7 @@ impl Vm {
             frame_limit: self.frame_limit,
             ids: &self.object_ids,
             registry: &self.registry,
+            functions: &self.function_table,
             class_states: &self.class_states,
             enum_cases: &self.enum_cases,
             globals: &self.globals,

@@ -252,7 +252,12 @@ pub(crate) fn assign_op_value<const GUARDED: bool>(
     {
         return ScalarStep::Fallback;
     }
-    let step = if op == BinaryOp::Concat {
+    let step = if op == BinaryOp::Add
+        && matches!(slots.get(local.index()), Some(Some(Value::Array(_))))
+        && crate::operators::assign_array_union(slots, local, src)
+    {
+        ScalarStep::Complete
+    } else if op == BinaryOp::Concat {
         assign_concat_plain(slots, local, src)
     } else {
         let (Some(Some(left)), Some(Some(right))) =

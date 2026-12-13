@@ -28,10 +28,18 @@ impl Machine<'_> {
     /// names, references, type coercion and arguments beyond the parameters.
     #[inline(never)]
     pub(super) fn send_array_spread(&mut self, position: Position, source: Reg) -> Step {
-        let Some(Some(Value::Array(array))) = self
+        let Some(Some(source)) = self
             .registers
             .slot_at(position.frame.base() + source.index())
         else {
+            return Step::Slow;
+        };
+        // A local unpack operand can itself be a reference.
+        // Release its borrow before writing the first positional argument.
+        let Ok(borrowed) = source.try_deref() else {
+            return Step::Slow;
+        };
+        let Value::Array(array) = &*borrowed else {
             return Step::Slow;
         };
         let count = array.len();
@@ -93,6 +101,7 @@ impl Machine<'_> {
             return Step::Slow;
         }
         let array = array.clone();
+        drop(borrowed);
         let mut write = |(offset, value)| {
             self.registers
                 .put_empty(base + offset, crate::fast::duplicate(value));

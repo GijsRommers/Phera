@@ -298,6 +298,49 @@ impl Machine<'_> {
         (!dynamic).then_some((object, key, site.magic_function()))
     }
 
+    /// A computed name cannot share a named property's site. Recheck the
+    /// live name and object on every read, and enter only for a missing key.
+    #[inline(never)]
+    fn dynamic_magic_target(
+        &self,
+        position: Position,
+        path: PathId,
+    ) -> Option<(Rc<Object>, ArrayKey, FunctionIndex)> {
+        let path = self
+            .code
+            .function(position.frame.function)
+            .paths
+            .get(path.index())?;
+        let [PathStep::DynamicProperty(reg)] = path.steps.as_slice() else {
+            return None;
+        };
+        let object = self.property_object(position, path.base)?;
+        let class = object.class.as_any().downcast_ref::<Class>()?;
+        if self.stack.depth() >= self.frame_limit
+            || (self.classes.has_lazy_objects && object.lazy().is_some())
+            || class.property_access.is_some()
+        {
+            return None;
+        }
+        let callee = plain_magic_get(self.code, class)?;
+        let (name, key) = self.dynamic_prop_name(position, *reg)?;
+        let scope = self.caller_scope(position).map(|scope| scope.name.as_str());
+        if class.instance_property_named(name, scope).is_some()
+            || class
+                .static_properties
+                .iter()
+                .any(|property| property.name == name)
+            || object.with_properties(|properties| {
+                properties
+                    .others()
+                    .is_some_and(|others| others.get(&key).is_some())
+            })?
+        {
+            return None;
+        }
+        Some((object.clone(), key, callee))
+    }
+
     /// A read at a `__get` site: enters `__get($name)` on the receiver with
     /// the read's register as its result. `None` when the site does not
     /// hold a `__get` for this receiver and scope, or when PHP would not
@@ -312,7 +355,9 @@ impl Machine<'_> {
         destination: Reg,
         path: PathId,
     ) -> Option<Step> {
-        let (object, key, callee) = self.magic_site_target(position, path)?;
+        let (object, key, callee) = self
+            .magic_site_target(position, path)
+            .or_else(|| self.dynamic_magic_target(position, path))?;
         if !self.property_guards.is_empty()
             && crate::magic_properties::guarded(
                 self.property_guards,

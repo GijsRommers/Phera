@@ -79,7 +79,7 @@ impl Machine<'_> {
     }
 
     /// The value `path` holds, when a plain read of it gives one.
-    fn path_value(&self, position: Position, path: PathId) -> Option<Value> {
+    pub(super) fn path_value(&self, position: Position, path: PathId) -> Option<Value> {
         let body = self
             .code
             .function(position.frame.function)

@@ -1,6 +1,6 @@
 //! Dynamic scope grows locals before any reserved call windows.
 
-use crate::{Vm, intrinsics::Intrinsic};
+use crate::Vm;
 use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
 
@@ -37,9 +37,6 @@ impl Vm {
 
     /// Namespace fallbacks test user declarations, natives and VM intrinsics.
     pub(crate) fn exists(&self, name: &str) -> bool {
-        let name = phera_extension_api::folded_name(name);
-        self.function_table.contains(&name)
-            || self.registry.get_folded_function(&name).is_some()
-            || Intrinsic::resolve_folded(&name).is_some()
+        self.function_table.exists(&self.registry, name)
     }
 }

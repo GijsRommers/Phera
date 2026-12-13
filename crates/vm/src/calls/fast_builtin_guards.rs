@@ -5,32 +5,36 @@
 //! if (is_null($value)) { ... }   // GuardBuiltin, then BuiltinUnary
 //! ```
 //!
-//! Once the site has run and found the global built-in (see
-//! `crate::builtin_guards`), the loop steps past the guard to the built-in's
-//! own instruction. A site that has not run yet, or that found a function of
-//! the namespace, goes to the VM ([`Step::Slow`]).
+//! Remember the first global binding even before any namespace shadows
+//! exist. A later eval can change the answer only for sites still unseen.
 
 use crate::builtin_guards::Resolution;
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::unit_caches::CachedSite;
+use phera_bytecode::Instruction;
 
 impl Machine<'_> {
-    /// `GuardBuiltin`, when the site found the global built-in.
-    #[inline(always)]
+    #[inline(never)]
     pub(super) fn builtin_guard(&self, position: Position) -> Step {
         let function = position.frame.function;
-        // The VM keys the site by the position after the instruction,
-        // which is where the loop stands now.
-        let builtin = self
-            .code
-            .read_site(function, position.ip, |site| {
-                matches!(*site, CachedSite::BuiltinGuard(Resolution::Builtin))
-            })
-            .unwrap_or(false);
-        if builtin {
-            Step::Done(position.ip)
-        } else {
-            Step::Slow
+        let ip = position.ip;
+        let result = self.code.builtin_resolution(function, ip);
+        if matches!(result, Some(Resolution::Builtin)) {
+            return Step::Done(ip);
+        }
+        let Some(&Instruction::GuardBuiltin {
+            function: symbol,
+            call,
+        }) = self.code.instructions(function).get(ip - 1)
+        else {
+            return Step::Slow;
+        };
+        match result.or_else(|| {
+            self.code
+                .bind_builtin(self.functions, self.registry, function, ip, symbol)
+        }) {
+            Some(Resolution::Builtin) => Step::Done(ip),
+            Some(Resolution::Namespaced) => Step::Done(call.index()),
+            None => Step::Slow,
         }
     }
 }

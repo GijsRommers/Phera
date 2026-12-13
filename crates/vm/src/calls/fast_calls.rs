@@ -59,7 +59,7 @@ impl Machine<'_> {
         // Fast path: 1-argument untyped call (`f($k)`, `fibo($n)`, etc.).
         if count == 1
             && facts.typed_parameters() == 0
-            && facts.call_flags & FunctionFacts::CALL_DIRECT_LEAF == 0
+            && facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF == 0
         {
             let value = if by_copy {
                 match self.registers.window(from, 1) {
@@ -146,7 +146,7 @@ impl Machine<'_> {
             }
         }
         if !GUARDED
-            && facts.call_flags & FunctionFacts::CALL_DIRECT_LEAF != 0
+            && facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF != 0
             && let Some(value) = self.direct_leaf_value(function, facts, arguments)
         {
             if !by_copy {

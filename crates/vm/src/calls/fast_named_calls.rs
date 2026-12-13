@@ -42,7 +42,11 @@ enum NamedCall {
 impl Machine<'_> {
     /// `InitCall` of a function the file has linked already.
     #[inline(never)]
-    pub(super) fn prepare_named_call(&mut self, position: Position, symbol: SymbolId) -> Step {
+    pub(super) fn init_call<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        symbol: SymbolId,
+    ) -> Step {
         let call = match self.named_target(position, symbol) {
             NamedTarget::Php(function) => NamedCall::Php(function),
             NamedTarget::Native(id, slots) => NamedCall::Native(id, slots as usize),
@@ -58,19 +62,37 @@ impl Machine<'_> {
             }
             NamedTarget::Unknown => return Step::Slow,
         };
-        let parts = (&mut *self.stack, &mut *self.registers);
+
         match call {
             NamedCall::Php(function) => {
-                push_php_call(self.code, parts, function, CallKind::Function, []);
+                let position = if GUARDED {
+                    position
+                } else {
+                    self.path_operands(position)
+                };
+                if !GUARDED
+                    && let Some(step) =
+                        self.enter_positional(position, function, CallKind::Function, None, None)
+                {
+                    return step;
+                }
+                push_php_call(
+                    self.code,
+                    (self.stack, self.registers),
+                    function,
+                    CallKind::Function,
+                    [],
+                );
+                return self.continue_call::<GUARDED>(position, true);
             }
             // A lean record (see `calls::native_calls`).
             NamedCall::Native(id, slots) => {
-                let (stack, registers) = parts;
+                let (stack, registers) = (&mut *self.stack, &mut *self.registers);
                 let base = registers.len();
                 registers.grow_to(base + slots);
                 stack.push_call(PreparedCall::new(PreparedCallee::Native(id), base), None);
             }
-            NamedCall::General(callee) => prepare_general(parts.0, parts.1, callee),
+            NamedCall::General(callee) => prepare_general(self.stack, self.registers, callee),
         }
         Step::Done(position.ip)
     }

@@ -477,7 +477,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// `InitCall` of a function by name.
     #[inline(never)]
     pub fn init_call(&mut self, ip: u32, function: SymbolId) -> Result<u32, CompiledExit> {
-        let step = self.machine.aot_init_call(self.position(ip), function);
+        let step = self.machine.aot_init_call::<G>(self.position(ip), function);
         self.finish_at(ip, step)
     }
 

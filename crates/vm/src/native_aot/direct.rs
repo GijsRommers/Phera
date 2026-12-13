@@ -49,7 +49,7 @@ use crate::calls::prepared_call::CallKind;
 use crate::classes::{Class, ClassIndex};
 use crate::code_table::FunctionIndex;
 use crate::unit_caches::{
-    CachedSite, NamedTarget, PropSite, SiteOutcome, SiteRecord, StaticCallMode, StaticSite,
+    NamedTarget, PropSite, SiteOutcome, SiteRecord, StaticCallMode, StaticSite,
 };
 
 /// How many direct bodies may nest on the Rust stack, counted together with
@@ -910,13 +910,14 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         // The VM keys the site by the position after the instruction.
         self.machine
             .code
-            .read_site(function.0, ip as usize + 1, |site| {
-                matches!(
-                    *site,
-                    CachedSite::BuiltinGuard(crate::builtin_guards::Resolution::Builtin)
-                )
-            })
-            .unwrap_or(false)
+            .facts(function.0)
+            .builtin_bound(ip as usize + 1)
+            || matches!(
+                self.machine
+                    .code
+                    .builtin_resolution(function.0, ip as usize + 1),
+                Some(crate::builtin_guards::Resolution::Builtin)
+            )
     }
 
     /// `$value instanceof Name` (symbol `class` of `function`'s file), for
