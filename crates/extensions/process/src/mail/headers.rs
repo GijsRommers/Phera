@@ -19,6 +19,19 @@ pub fn additional_headers(function: &str, value: Option<&Value>) -> Result<Vec<u
                 .map_or(0, |index| index + 1);
             headers.extend_from_slice(&bytes[..end]);
         }
+        Some(Value::InlineStr(text)) => {
+            let bytes = text.as_bytes();
+            if bytes.contains(&0) {
+                return Err(NativeError::value_error(format!(
+                    "{function}(): Argument #4 ($additional_headers) must not contain any null bytes"
+                )));
+            }
+            let end = bytes
+                .iter()
+                .rposition(|byte| !b" \r\n\t\x0b".contains(byte))
+                .map_or(0, |index| index + 1);
+            headers.extend_from_slice(&bytes[..end]);
+        }
         Some(Value::String(text)) => {
             let bytes = text.as_bytes();
             if bytes.contains(&0) {
@@ -54,8 +67,9 @@ pub fn additional_headers(function: &str, value: Option<&Value>) -> Result<Vec<u
                 }
                 match &*value.deref() {
                     Value::InternedStr(value) => field(&mut headers, name, value.as_bytes())?,
+                    Value::InlineStr(value) => field(&mut headers, name, value.as_bytes())?,
                     Value::String(value) => field(&mut headers, name, value.as_bytes())?,
-                    Value::Array(values) => {
+                    array @ (Value::EmptyArray | Value::Array(_)) => {
                         if matches!(
                             lower.as_slice(),
                             b"orig-date"
@@ -73,6 +87,7 @@ pub fn additional_headers(function: &str, value: Option<&Value>) -> Result<Vec<u
                                 display(&lower)
                             )));
                         }
+                        let values = array.as_array_ref().expect("checked array");
                         for (key, value) in values.iter() {
                             if let Some(key) = key.as_str_bytes() {
                                 return Err(NativeError::type_error(format!(

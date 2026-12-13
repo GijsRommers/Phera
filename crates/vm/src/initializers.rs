@@ -227,10 +227,13 @@ impl Vm {
                 Instruction::ArrayPush { array, src: value }
                 | Instruction::ArrayPushReference { array, src: value } => {
                     let value = slot(slots, value);
-                    let Some(Some(Value::Array(array))) = slots.get_mut(array.index()) else {
+                    let Some(Some(array_slot)) = slots.get_mut(array.index()) else {
                         return Err(internal_error!("initializer array"));
                     };
-                    Rc::make_mut(array).push(value)?;
+                    let Some(array) = array_slot.array_make_mut() else {
+                        return Err(internal_error!("initializer array"));
+                    };
+                    array.push(value)?;
                     continue;
                 }
                 Instruction::ArraySet {
@@ -245,10 +248,13 @@ impl Vm {
                 } => {
                     let key = ArrayKey::from_value(&slot(slots, key))?;
                     let value = slot(slots, value);
-                    let Some(Some(Value::Array(array))) = slots.get_mut(array.index()) else {
+                    let Some(Some(array_slot)) = slots.get_mut(array.index()) else {
                         return Err(internal_error!("initializer array"));
                     };
-                    Rc::make_mut(array).insert(key, value);
+                    let Some(array) = array_slot.array_make_mut() else {
+                        return Err(internal_error!("initializer array"));
+                    };
+                    array.insert(key, value);
                     continue;
                 }
                 Instruction::Clear { reg } => {
@@ -305,8 +311,14 @@ impl Vm {
                     }
                     let key = ArrayKey::from_value(&slot(slots, index))?;
                     match value {
+                        Value::EmptyArray => Value::Null,
                         Value::Array(array) => array.get(&key).cloned().unwrap_or_default(),
                         Value::InternedStr(string) => self.read_string_offset(
+                            string.as_bytes(),
+                            key,
+                            crate::access_mode::Missing::Warn,
+                        )?,
+                        Value::InlineStr(string) => self.read_string_offset(
                             string.as_bytes(),
                             key,
                             crate::access_mode::Missing::Warn,
@@ -365,6 +377,7 @@ fn make_lookup(
 ) -> Result<crate::initializer_tasks::ConstantLookup, NativeError> {
     let class = match value {
         Value::InternedStr(name) => name.to_string_lossy(),
+        Value::InlineStr(name) => name.to_string_lossy(),
         Value::String(name) => name.to_string_lossy(),
         Value::Object(object) => object.class.name().to_owned(),
         _ => {

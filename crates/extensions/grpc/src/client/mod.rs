@@ -162,12 +162,11 @@ fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]
     let Some(object) = this else {
         return Ok(Value::Null);
     };
-    let empty = Rc::new(PhpArray::new());
-    let options = args::array(arguments, 2).unwrap_or(&empty);
+    let options = args::array(arguments, 2).unwrap_or_else(phera_extension_api::ArrayRef::empty);
     let config = configure(
         &String::from_utf8_lossy(args::bytes(arguments, 0)),
         schema_argument(arguments, 1),
-        options,
+        &options,
     )?;
     let state = ClientState {
         config: Rc::new(config),
@@ -247,10 +246,10 @@ fn configure(
                 _ => return Err(invalid()),
             },
             "metadata" => {
-                let Value::Array(metadata) = &*value else {
+                let Some(metadata) = value.as_array_ref() else {
                     return Err(invalid());
                 };
-                headers::append(&mut config.metadata, metadata)
+                headers::append(&mut config.metadata, &metadata)
                     .map_err(NativeError::value_error)?;
             }
             "timeoutMs" => config.timeout = Some(millis()?),
@@ -340,8 +339,8 @@ async fn invoke(
     };
     let frames = match shape {
         Shape::ClientStream => {
-            let empty = Rc::new(PhpArray::new());
-            let requests = args::array(&arguments, 1).unwrap_or(&empty);
+            let requests =
+                args::array(&arguments, 1).unwrap_or_else(phera_extension_api::ArrayRef::empty);
             requests
                 .values()
                 .map(|request| request_frame(schema, request_type, &request.deref(), encoding))
@@ -356,7 +355,7 @@ async fn invoke(
     };
     let mut metadata = config.metadata.clone();
     if let Some(call_metadata) = args::array(&arguments, 4) {
-        headers::append(&mut metadata, call_metadata).map_err(NativeError::value_error)?;
+        headers::append(&mut metadata, &call_metadata).map_err(NativeError::value_error)?;
     }
     let timeout = match args::value(&arguments, 5) {
         Value::Int(millis) if *millis >= 0 => Some(Duration::from_millis(*millis as u64)),
@@ -437,7 +436,7 @@ fn request_frame(
     if let Some(bytes) = request.as_str_bytes() {
         return Ok(framing::frame(bytes, encoding));
     }
-    let Value::Array(data) = request else {
+    let Some(data) = request.as_array_ref() else {
         return Err(NativeError::type_error(format!(
             "A gRPC request must be a string or an array, {} given",
             request.type_name()
@@ -450,7 +449,7 @@ fn request_frame(
         ));
     };
     let mut frame = framing::begin();
-    protobuf::encode(schema, id, data, &mut frame)
+    protobuf::encode(schema, id, &data, &mut frame)
         .map_err(|error| protobuf::php::exception(error.to_string()))?;
     Ok(framing::finish(frame, encoding))
 }

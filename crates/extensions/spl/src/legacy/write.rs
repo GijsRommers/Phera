@@ -74,8 +74,10 @@ impl Writer {
             Value::Int(value) => self.bytes(format!("i:{value};").as_bytes()),
             Value::Float(value) => self.bytes(format!("d:{};", float_repr(value)).as_bytes()),
             Value::InternedStr(string) => self.string(string.as_bytes()),
+            Value::InlineStr(string) => self.string(string.as_bytes()),
             Value::String(string) => self.string(string.as_bytes()),
             Value::Resource(_) => self.bytes(b"i:0;"),
+            Value::EmptyArray => self.bytes(b"a:0:{}"),
             Value::Array(array) => {
                 self.bytes(format!("a:{}:{{", array.len()).as_bytes());
                 Self::members(&array, pending);

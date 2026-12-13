@@ -29,6 +29,7 @@ impl Vm {
                 .unwrap_or_default()
         };
         let mut array = match &*source.deref() {
+            Value::EmptyArray => return Ok(true),
             Value::Array(array) => array.clone(),
             Value::Object(object) if object.class.is_traversable() => return Ok(false),
             _ => {

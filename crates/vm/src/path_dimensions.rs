@@ -52,7 +52,12 @@ impl Vm {
     /// without `ArrayAccess` cannot be indexed.
     pub(crate) fn check_write_container(&mut self, current: &Value) -> Result<(), NativeError> {
         match current {
-            Value::Array(_) | Value::Null | Value::InternedStr(_) | Value::String(_) => {}
+            Value::EmptyArray
+            | Value::Array(_)
+            | Value::Null
+            | Value::InternedStr(_)
+            | Value::InlineStr(_)
+            | Value::String(_) => {}
             Value::Bool(false) => self.diagnostic(
                 "Deprecated",
                 "Automatic conversion of false to array is deprecated".into(),
@@ -120,7 +125,7 @@ impl Vm {
         register: Reg,
     ) -> Result<Option<ArrayKey>, NativeError> {
         match current {
-            Value::Array(_) => {}
+            Value::EmptyArray | Value::Array(_) => {}
             Value::Null => return Ok(None),
             Value::Bool(false) => {
                 self.diagnostic(
@@ -129,7 +134,7 @@ impl Vm {
                 );
                 return Ok(None);
             }
-            Value::InternedStr(_) | Value::String(_) => {
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
                 return Err(NativeError::error("Cannot unset string offsets"));
             }
             Value::Object(object) => {
@@ -227,6 +232,15 @@ impl Vm {
         missing: Missing,
     ) -> NativeResult {
         let value = match value {
+            Value::EmptyArray => {
+                if missing == Missing::Warn {
+                    self.warn(format!(
+                        "Undefined array key {}",
+                        crate::places::display_key(key)
+                    ));
+                }
+                Value::Null
+            }
             Value::Array(array) => {
                 if let Some(value) = array.get(key) {
                     value.deref().clone()
@@ -241,6 +255,9 @@ impl Vm {
                 }
             }
             Value::InternedStr(string) => {
+                self.read_string_offset(string.as_bytes(), key.clone(), missing)?
+            }
+            Value::InlineStr(string) => {
                 self.read_string_offset(string.as_bytes(), key.clone(), missing)?
             }
             Value::String(string) => {

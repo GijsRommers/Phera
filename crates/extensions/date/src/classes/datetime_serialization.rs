@@ -28,7 +28,7 @@ pub fn serialize(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResu
 pub fn unserialize(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
     let object = receiver(this)?;
     let data = args::array(arguments, 0).expect("serialization data");
-    let date = restore(context, data, Instant::class_of(object))?;
+    let date = restore(context, &data, Instant::class_of(object))?;
     date.initialize(object);
     for (key, value) in data.iter() {
         if let Some(name) = key.as_str_bytes()
@@ -51,7 +51,7 @@ pub fn set_immutable(context: &mut dyn Context, _: This<'_>, arguments: &[Value]
 
 fn set_state(context: &mut dyn Context, arguments: &[Value], class: &str) -> NativeResult {
     let data = args::array(arguments, 0).expect("serialization data");
-    let date = restore(context, data, class)?;
+    let date = restore(context, &data, class)?;
     date.make(context, class)
 }
 

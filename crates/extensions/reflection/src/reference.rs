@@ -61,6 +61,7 @@ fn from_array(
     let key = match arguments.get(1) {
         Some(Value::Int(key)) => ArrayKey::Int(*key),
         Some(Value::InternedStr(key)) => ArrayKey::Interned(key),
+        Some(Value::InlineStr(key)) => ArrayKey::from_bytes(key.as_bytes()),
         Some(Value::String(key)) => ArrayKey::String(key.clone()),
         _ => return Err(exception("Array key not found")),
     };
@@ -71,8 +72,10 @@ fn from_array(
         return Ok(Value::Null);
     };
     if Rc::strong_count(reference) == 1 {
-        let recursive =
-            matches!(&*reference.borrow(), Value::Array(nested) if Rc::ptr_eq(array, nested));
+        let recursive = matches!(
+            (&*reference.borrow(), array.as_rc()),
+            (Value::Array(nested), Some(array)) if Rc::ptr_eq(array, nested)
+        );
         if !recursive {
             return Ok(Value::Null);
         }

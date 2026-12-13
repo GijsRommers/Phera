@@ -23,9 +23,9 @@ mod sink;
 use std::rc::Rc;
 
 use phera_extension_api::{
-    ArrayKey, ClassEntry, ClassHooks, ClassKind, ConstantValue, Context, LocalFuture, MethodEntry,
-    NativeError, NativeResult, Object, Param, ParamType, PhpArray, Registry, Value, Visibility,
-    WorkingDirectory, args,
+    ArrayKey, ArrayRef, ClassEntry, ClassHooks, ClassKind, ConstantValue, Context, LocalFuture,
+    MethodEntry, NativeError, NativeResult, Object, Param, ParamType, PhpArray, Registry, Value,
+    Visibility, WorkingDirectory, args,
 };
 
 use record::{Format, Level, Record, Resolution};
@@ -296,8 +296,8 @@ fn construct(
     let format = format_argument(bytes_or(arguments, 2, b"json"))?;
     let sink = sink_argument(context, bytes_or(arguments, 3, b"stderr"))?;
     let context = match args::array(arguments, 4) {
-        Some(context) => Value::Array(context.clone()),
-        None => Value::from(PhpArray::new()),
+        Some(context) => context.to_value(),
+        None => Value::empty_array(),
     };
     install(
         object,
@@ -380,11 +380,14 @@ fn log_ready(
         return Some(Ok(Value::Null));
     }
     let extra = args::array(arguments, message_index + 1);
-    if extra.is_some_and(|extra| record::needs_php(&Value::Array(extra.clone()), context, 0)) {
+    if extra
+        .as_ref()
+        .is_some_and(|extra| record::needs_php(&extra.to_value(), context, 0))
+    {
         return None;
     }
     let message = args::bytes(arguments, message_index);
-    write(context, state, level, message, extra);
+    write(context, state, level, message, extra.as_ref());
     Some(Ok(Value::Null))
 }
 
@@ -403,13 +406,15 @@ async fn log_async(
         return Ok(Value::Null);
     }
     let extra = match args::array(&arguments, message_index + 1) {
-        Some(extra) => match resolve(context, Value::Array(extra.clone()), 0).await? {
+        Some(extra) => match resolve(context, extra.to_value(), 0).await? {
+            Value::EmptyArray => Some(PhpArray::empty_rc()),
             Value::Array(extra) => Some(extra),
             _ => None,
         },
         None => None,
     };
     let message = args::bytes(&arguments, message_index);
+    let extra = extra.as_ref().map(ArrayRef::Borrowed);
     write(context, &state, level, message, extra.as_ref());
     Ok(Value::Null)
 }
@@ -464,7 +469,7 @@ fn write(
     state: &LoggerState,
     level: Level,
     message: &[u8],
-    extra: Option<&Rc<PhpArray>>,
+    extra: Option<&ArrayRef<'_>>,
 ) {
     let merged = merge(&state.context, extra);
     let record = Record::new(level, message, &merged, context);
@@ -487,14 +492,14 @@ fn write(
 }
 
 /// The default context with the call's context over it.
-fn merge(default: &Value, extra: Option<&Rc<PhpArray>>) -> Rc<PhpArray> {
+fn merge(default: &Value, extra: Option<&ArrayRef<'_>>) -> Rc<PhpArray> {
     let default = match default {
         Value::Array(default) => default.clone(),
         _ => Rc::new(PhpArray::new()),
     };
     match extra {
         None => default,
-        Some(extra) if default.is_empty() => extra.clone(),
+        Some(extra) if default.is_empty() => extra.to_rc(),
         Some(extra) if extra.is_empty() => default,
         Some(extra) => {
             let mut merged = (*default).clone();
@@ -524,7 +529,7 @@ fn with_context(
     arguments: &[Value],
 ) -> NativeResult {
     let state = with_state(this_object(this)?, LoggerState::clone)?;
-    let merged = merge(&state.context, args::array(arguments, 0));
+    let merged = merge(&state.context, args::array(arguments, 0).as_ref());
     new_logger(
         context,
         LoggerState {

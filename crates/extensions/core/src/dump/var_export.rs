@@ -162,10 +162,12 @@ impl Style for VarExport {
                 .as_bytes(),
             ),
             Value::InternedStr(string) => quote(out, string.as_bytes()),
+            Value::InlineStr(string) => quote(out, string.as_bytes()),
             Value::String(string) => quote(out, string.as_bytes()),
             // A resource has no source form.
             Value::Null
             | Value::Resource(_)
+            | Value::EmptyArray
             | Value::Array(_)
             | Value::Object(_)
             | Value::Reference(_) => out.extend_from_slice(b"NULL"),

@@ -158,7 +158,7 @@ impl Encoder<'_> {
     }
 
     fn repeated(&mut self, field: &FieldDef, value: &Value, depth: u32) -> Result<(), EncodeError> {
-        let Value::Array(items) = value else {
+        let Some(items) = value.as_array_ref() else {
             return Err(expected("an array", value));
         };
         if field.has(flags::PACKED) {
@@ -191,7 +191,7 @@ impl Encoder<'_> {
     }
 
     fn map(&mut self, field: &FieldDef, value: &Value, depth: u32) -> Result<(), EncodeError> {
-        let Value::Array(entries) = value else {
+        let Some(entries) = value.as_array_ref() else {
             return Err(expected("an array", value));
         };
         let entry_fields = self.schema.fields(field.message);
@@ -254,6 +254,7 @@ impl Encoder<'_> {
 
 fn message_array(value: &Value) -> Result<Cow<'_, PhpArray>, EncodeError> {
     match value {
+        Value::EmptyArray => Ok(Cow::Owned(PhpArray::new())),
         Value::Array(array) => Ok(Cow::Borrowed(array)),
         // A `stdClass` from json_decode() works as well.
         Value::Object(object) => Ok(Cow::Owned(object.to_array())),
@@ -326,7 +327,7 @@ fn integer(value: &Value) -> Result<i64, EncodeError> {
         Value::Float(number) if number.fract() == 0.0 && (I64_MIN..I64_END).contains(number) => {
             Ok(*number as i64)
         }
-        Value::InternedStr(_) | Value::String(_) => {
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
             let text = value.as_str_bytes().unwrap_or_default();
             std::str::from_utf8(text)
                 .ok()
@@ -371,7 +372,7 @@ fn float(value: &Value) -> Result<f64, EncodeError> {
         Value::Float(number) => Ok(*number),
         Value::Int(number) => Ok(*number as f64),
         Value::Bool(flag) => Ok(f64::from(u8::from(*flag))),
-        Value::InternedStr(_) | Value::String(_) => {
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
             let text = value.as_str_bytes().unwrap_or_default();
             std::str::from_utf8(text)
                 .ok()
@@ -387,7 +388,7 @@ fn boolean(value: &Value) -> Result<bool, EncodeError> {
         Value::Bool(flag) => Ok(*flag),
         Value::Int(number) => Ok(*number != 0),
         Value::Float(number) => Ok(*number != 0.0),
-        Value::InternedStr(_) | Value::String(_) => Ok(!matches!(
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => Ok(!matches!(
             value.as_str_bytes().unwrap_or_default(),
             b"" | b"0"
         )),
@@ -397,7 +398,7 @@ fn boolean(value: &Value) -> Result<bool, EncodeError> {
 
 fn bytes(value: &Value) -> Result<Cow<'_, [u8]>, EncodeError> {
     match value {
-        Value::InternedStr(_) | Value::String(_) => {
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
             Ok(Cow::Borrowed(value.as_str_bytes().unwrap_or_default()))
         }
         Value::Int(number) => Ok(Cow::Owned(number.to_string().into_bytes())),

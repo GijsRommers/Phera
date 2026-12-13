@@ -61,8 +61,14 @@ fn assert_with_object(
 }
 
 fn assert(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    if matches!(arguments, [condition] | [condition, Value::InternedStr(_) | Value::String(_) | Value::Null] if to_bool(condition))
-    {
+    if matches!(
+        arguments,
+        [condition]
+            | [
+                condition,
+                Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) | Value::Null
+            ] if to_bool(condition)
+    ) {
         return Ok(Value::Bool(true));
     }
     if !enabled(context) {
@@ -114,6 +120,7 @@ fn check(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
         {
             let text = match description {
                 Some(Value::InternedStr(text)) => text.to_string_lossy(),
+                Some(Value::InlineStr(text)) => text.to_string_lossy(),
                 Some(Value::String(text)) => text.to_string_lossy(),
                 _ => "Assertion".to_owned(),
             };
@@ -125,6 +132,7 @@ fn check(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
         // A ready-made exception is thrown as it is.
         Some(Value::Object(exception)) => context.throw_object(exception),
         Some(Value::InternedStr(text)) => failure(text.to_string_lossy()),
+        Some(Value::InlineStr(text)) => failure(text.to_string_lossy()),
         Some(Value::String(text)) => failure(text.to_string_lossy()),
         // No description at all: PHP's message is empty.
         _ => failure(String::new()),

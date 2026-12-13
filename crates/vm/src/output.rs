@@ -31,6 +31,7 @@ impl Vm {
         // straight to the output without a copy or a reference count.
         let text = match &*self.operand(source) {
             Value::InternedStr(text) => Some(EchoText::Static(text.as_bytes())),
+            Value::InlineStr(text) => Some(EchoText::Inline(*text)),
             Value::String(text) => Some(EchoText::Shared(text.clone())),
             _ => None,
         };
@@ -40,6 +41,7 @@ impl Vm {
             }
             match text {
                 EchoText::Static(bytes) => self.out(bytes),
+                EchoText::Inline(text) => self.out(text.as_bytes()),
                 EchoText::Shared(text) => self.out(text.as_bytes()),
             }
             return Ok(());
@@ -104,6 +106,7 @@ impl Vm {
 /// The bytes of a string operand of `echo`, held without copying them.
 enum EchoText {
     Static(&'static [u8]),
+    Inline(phera_value::InlineStr),
     Shared(phera_value::PhpString),
 }
 

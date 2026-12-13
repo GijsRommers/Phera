@@ -36,6 +36,16 @@ pub(crate) async fn prepare(
         };
         let number = number as i32;
         let descriptor = match value.deref().clone() {
+            Value::EmptyArray => {
+                from_array(
+                    context,
+                    &descriptors,
+                    &mut pty,
+                    number,
+                    &PhpArray::const_empty(),
+                )
+                .await?
+            }
             Value::Array(entry) => {
                 from_array(context, &descriptors, &mut pty, number, &entry).await?
             }

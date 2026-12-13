@@ -31,7 +31,8 @@ pub fn parse(messages: &PhpArray, services: &PhpArray) -> Result<Schema, String>
     for (name, fields) in messages.iter() {
         let name = key_text(&name);
         let name = name.strip_prefix('.').unwrap_or(&name).to_owned();
-        let Value::Array(fields) = &*fields.deref() else {
+        let fields_ref = fields.deref();
+        let Some(fields) = fields_ref.as_array_ref() else {
             return Err(format!("message {name} must be an array of fields"));
         };
         let mut spec = MessageSpec {
@@ -46,19 +47,21 @@ pub fn parse(messages: &PhpArray, services: &PhpArray) -> Result<Schema, String>
                     key_text(&number)
                 ));
             };
-            let Value::Array(field) = &*field.deref() else {
+            let field_ref = field.deref();
+            let Some(field) = field_ref.as_array_ref() else {
                 return Err(format!("message {name}: field {number} must be an array"));
             };
             let number = u32::try_from(number)
                 .map_err(|_| format!("message {name}: invalid field number {number}"))?;
             spec.fields
-                .push(field_spec(&name, number, field, &mut builder)?);
+                .push(field_spec(&name, number, &field, &mut builder)?);
         }
         builder.messages.push(spec);
     }
     for (service, methods) in services.iter() {
         let service = key_text(&service);
-        let Value::Array(methods) = &*methods.deref() else {
+        let methods_ref = methods.deref();
+        let Some(methods) = methods_ref.as_array_ref() else {
             return Err(format!("service {service} must be an array of methods"));
         };
         for (method, types) in methods.iter() {
@@ -136,14 +139,14 @@ fn typed(name: &str, number: u32, type_name: &str) -> FieldSpec {
 
 fn method_spec(service: &str, name: &str, types: &Value) -> Result<MethodSpec, String> {
     let at = || format!("service {service}, method {name}");
-    let Value::Array(types) = types else {
+    let Some(types) = types.as_array_ref() else {
         return Err(format!(
             "{}: must be [input, output] or an array of options",
             at()
         ));
     };
-    let input = text(types, "input").or_else(|| list_text(types, 0));
-    let output = text(types, "output").or_else(|| list_text(types, 1));
+    let input = text(&types, "input").or_else(|| list_text(&types, 0));
+    let output = text(&types, "output").or_else(|| list_text(&types, 1));
     let (Some(input), Some(output)) = (input, output) else {
         return Err(format!(
             "{}: needs an input and an output message type",
@@ -155,8 +158,8 @@ fn method_spec(service: &str, name: &str, types: &Value) -> Result<MethodSpec, S
         name: name.to_owned(),
         input,
         output,
-        client_streaming: flag(types, "clientStreaming")?,
-        server_streaming: flag(types, "serverStreaming")?,
+        client_streaming: flag(&types, "clientStreaming")?,
+        server_streaming: flag(&types, "serverStreaming")?,
     })
 }
 

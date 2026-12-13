@@ -78,10 +78,16 @@ impl Machine<'_> {
                     return Step::Slow;
                 };
                 match self.registers.window_mut(base + root.index(), 1) {
-                    [Some(Value::Array(array))] => write_single_index(array, key, value),
+                    [Some(target @ (Value::EmptyArray | Value::Array(_)))] => {
+                        let array = target.array_rc_mut().expect("checked array");
+                        write_single_index(array, key, value)
+                    }
                     [Some(Value::Reference(cell))] => match cell.try_borrow_mut() {
                         Ok(mut borrowed) => match &mut *borrowed {
-                            Value::Array(array) => write_single_index(array, key, value),
+                            target @ (Value::EmptyArray | Value::Array(_)) => {
+                                let array = target.array_rc_mut().expect("checked array");
+                                write_single_index(array, key, value)
+                            }
                             _ => (false, None),
                         },
                         Err(_) => (false, None),
@@ -94,6 +100,13 @@ impl Machine<'_> {
                     return Step::Slow;
                 };
                 match self.registers.window_mut(base + root.index(), 1) {
+                    [Some(target @ Value::EmptyArray)] => {
+                        let array = target.array_rc_mut().expect("checked array");
+                        match write_creating(array, keys.as_slice(), keys.target, value) {
+                            Some(old) => (true, old),
+                            None => (false, None),
+                        }
+                    }
                     [Some(Value::Array(array))]
                         if writable_creating(array, keys.as_slice(), keys.target) =>
                     {
@@ -156,9 +169,11 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let (handled, removed) = match self.registers.window_mut(base + root.index(), 1) {
+            [Some(Value::EmptyArray)] => (true, None),
             [Some(Value::Array(array))] => remove_single_index(array, key),
             [Some(Value::Reference(cell))] => match cell.try_borrow_mut() {
                 Ok(mut borrowed) => match &mut *borrowed {
+                    Value::EmptyArray => (true, None),
                     Value::Array(array) => remove_single_index(array, key),
                     _ => (false, None),
                 },
@@ -202,6 +217,7 @@ impl Machine<'_> {
 enum IndexKey {
     Int(i64),
     Interned(&'static InternedStr),
+    Inline(phera_value::InlineStr),
     String(PhpString),
 }
 
@@ -219,6 +235,7 @@ pub(crate) fn write_local_index(
     let key = match key {
         Value::Int(integer) => IndexKey::Int(*integer),
         Value::InternedStr(string) => IndexKey::Interned(string),
+        Value::InlineStr(string) => IndexKey::Inline(*string),
         Value::String(string) => IndexKey::String(string.clone()),
         _ => return Err(value),
     };
@@ -229,6 +246,9 @@ pub(crate) fn write_local_index(
         return match key {
             IndexKey::Int(i) => target.insert_int_if_not_ref(i, value),
             IndexKey::Interned(s) => target.insert_if_not_ref(s.to_array_key(), value),
+            IndexKey::Inline(s) => {
+                target.insert_if_not_ref(ArrayKey::from_bytes(s.as_bytes()), value)
+            }
             IndexKey::String(s) => target.insert_if_not_ref(ArrayKey::from_string(s), value),
         };
     }
@@ -246,6 +266,7 @@ fn read_index_key(window: &[Option<Value>]) -> Option<IndexKey> {
     match &*value.deref() {
         Value::Int(integer) => Some(IndexKey::Int(*integer)),
         Value::InternedStr(string) => Some(IndexKey::Interned(string)),
+        Value::InlineStr(string) => Some(IndexKey::Inline(*string)),
         Value::String(string) => Some(IndexKey::String(string.clone())),
         _ => None,
     }
@@ -268,6 +289,12 @@ fn write_single_index(
                 Ok(old) => (true, old),
                 Err(_) => (false, None),
             },
+            IndexKey::Inline(s) => {
+                match target.insert_if_not_ref(ArrayKey::from_bytes(s.as_bytes()), value) {
+                    Ok(old) => (true, old),
+                    Err(_) => (false, None),
+                }
+            }
             IndexKey::String(s) => {
                 match target.insert_if_not_ref(ArrayKey::from_string(s), value) {
                     Ok(old) => (true, old),
@@ -279,6 +306,9 @@ fn write_single_index(
     let is_ref = match &key {
         IndexKey::Int(i) => matches!(array.get_int(*i), Some(Value::Reference(_))),
         IndexKey::Interned(s) => matches!(array.get_interned(s), Some(Value::Reference(_))),
+        IndexKey::Inline(s) => {
+            matches!(array.get_str_bytes(s.as_bytes()), Some(Value::Reference(_)))
+        }
         IndexKey::String(s) => matches!(array.get_str(s), Some(Value::Reference(_))),
     };
     if is_ref {
@@ -291,6 +321,7 @@ fn write_single_index(
             Some(slot) => Some(std::mem::replace(slot, value)),
             None => target.insert(s.to_array_key(), value),
         },
+        IndexKey::Inline(s) => target.insert(ArrayKey::from_bytes(s.as_bytes()), value),
         IndexKey::String(s) => match target.get_mut_str(&s) {
             Some(slot) => Some(std::mem::replace(slot, value)),
             None => target.insert(ArrayKey::from_string(s), value),
@@ -305,6 +336,7 @@ fn remove_single_index(array: &mut Rc<PhpArray>, key: IndexKey) -> (bool, Option
         let present = match &key {
             IndexKey::Int(i) => array.contains_int(*i),
             IndexKey::Interned(s) => array.contains_interned(s),
+            IndexKey::Inline(s) => array.get_str_bytes(s.as_bytes()).is_some(),
             IndexKey::String(s) => array.contains_str(s),
         };
         if !present {
@@ -315,6 +347,7 @@ fn remove_single_index(array: &mut Rc<PhpArray>, key: IndexKey) -> (bool, Option
     let removed = match key {
         IndexKey::Int(i) => target.remove_int(i),
         IndexKey::Interned(s) => target.remove_interned(s),
+        IndexKey::Inline(s) => target.remove(&ArrayKey::from_bytes(s.as_bytes())),
         IndexKey::String(s) => target.remove_str(&s),
     };
     (true, removed)

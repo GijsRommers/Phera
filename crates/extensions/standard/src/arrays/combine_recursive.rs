@@ -120,7 +120,7 @@ fn resolve(
         return Err(NativeError::error("Recursion detected"));
     }
     let mut destination = destination(context, &left)?;
-    if let Value::Array(source) = right {
+    if let Some(source) = right.to_array_rc() {
         let mut identities = Vec::new();
         if let Value::Array(array) = &left {
             identities.push(Rc::as_ptr(array));
@@ -142,6 +142,7 @@ fn resolve(
 /// Null collisions become a one-element array rather than PHP's empty null cast.
 fn destination(context: &mut dyn Context, value: &Value) -> Result<PhpArray, NativeError> {
     Ok(match value {
+        Value::EmptyArray => PhpArray::new(),
         Value::Array(array) => (**array).clone(),
         Value::Null => {
             let mut array = PhpArray::new();

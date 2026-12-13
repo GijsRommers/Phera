@@ -120,7 +120,9 @@ fn transcode(context: &mut dyn Context, values: &[Value]) -> NativeResult {
     let options = args::array(values, 3);
     let mut substitution = None;
     for (key, encoding) in [("from_subst", source), ("to_subst", destination)] {
-        if let Some(value) = options.and_then(|options| options.get(&ArrayKey::str(key)))
+        if let Some(value) = options
+            .as_ref()
+            .and_then(|options| options.get(&ArrayKey::str(key)))
             && let Some(bytes) = value.deref().as_str_bytes()
         {
             if !encoding.valid_substitution(bytes) {

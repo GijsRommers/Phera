@@ -84,7 +84,7 @@ async fn apply(
     let mut list = Vec::new();
     let is_blob = tls::is_blob(option);
     if (is_blob || strings::takes_text(option) || tls::takes_text(option))
-        && !(option == CURLOPT_POSTFIELDS && matches!(value, Value::Array(_)))
+        && !(option == CURLOPT_POSTFIELDS && matches!(value, Value::EmptyArray | Value::Array(_)))
     {
         if !matches!(value, Value::Null) || option == CURLOPT_POSTFIELDS {
             let converted = context.stringify(&value).await?;
@@ -99,7 +99,7 @@ async fn apply(
         option,
         CURLOPT_HTTPHEADER | CURLOPT_RESOLVE | CURLOPT_CONNECT_TO
     ) {
-        let Value::Array(values) = &value else {
+        let Some(values) = value.as_array_ref() else {
             return Err(NativeError::type_error(format!(
                 "{function}(): The {} option must have an array value",
                 name.unwrap_or_default()

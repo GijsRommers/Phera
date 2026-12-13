@@ -51,6 +51,7 @@ fn render(value: &Value) -> String {
         Value::Bool(flag) => flag.to_string(),
         Value::Int(number) => number.to_string(),
         Value::Float(number) => format!("{number:?}"),
+        Value::EmptyArray => "{}".into(),
         Value::Array(array) => {
             let items: Vec<String> = array
                 .iter()
@@ -172,7 +173,7 @@ fn scalars_match_the_encoding_guide() {
         let expected = match (name, &value) {
             // Above PHP_INT_MAX: the two's complement int.
             ("u64", _) => Value::Int(-1),
-            (_, Value::InternedStr(_) | Value::String(_)) => value.clone(),
+            (_, Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)) => value.clone(),
             _ => value.clone(),
         };
         assert_eq!(render(back), render(&expected), "decoding {name}");

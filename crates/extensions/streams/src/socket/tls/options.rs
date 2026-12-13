@@ -57,6 +57,7 @@ impl Options {
         let string = |key| get(key).and_then(|v| v.str_ref().map(|s| s.to_string_lossy()));
         let fingerprints = match get("peer_fingerprint") {
             Some(Value::InternedStr(value)) => vec![(None, value.as_bytes().to_vec())],
+            Some(Value::InlineStr(value)) => vec![(None, value.as_bytes().to_vec())],
             Some(Value::String(value)) => vec![(None, value.as_bytes().to_vec())],
             Some(Value::Array(values)) => values
                 .iter()
@@ -67,7 +68,7 @@ impl Options {
                     },
                 )
                 .collect::<io::Result<_>>()?,
-            Some(Value::Null) | None => Vec::new(),
+            Some(Value::Null | Value::EmptyArray) | None => Vec::new(),
             _ => return Err(super::invalid("Invalid SSL peer fingerprint")),
         };
         Ok(Self {

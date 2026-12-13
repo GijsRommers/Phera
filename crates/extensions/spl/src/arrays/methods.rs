@@ -52,6 +52,7 @@ pub(super) fn storage(
     method: &str,
 ) -> Result<Storage, NativeError> {
     match &*value.deref() {
+        Value::EmptyArray => Ok(Storage::Array(phera_extension_api::PhpArray::empty_rc())),
         Value::Array(array) => Ok(Storage::Array(array.clone())),
         Value::Object(object) => {
             let base = state::base(receiver);
@@ -260,7 +261,7 @@ pub(super) fn prepare_iterator_class(
     _: &[Param],
     args: &mut [Value],
 ) -> Result<MethodPreparation, NativeError> {
-    if let Some(Value::Array(_)) = args.first()
+    if let Some(Value::EmptyArray | Value::Array(_)) = args.first()
         && let Some(value) = args.first_mut()
     {
         *value = Value::String(phera_extension_api::value::to_php_string(

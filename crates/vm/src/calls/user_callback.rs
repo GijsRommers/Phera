@@ -42,7 +42,7 @@ impl Vm {
                 self.warn_callback_reference_at(index);
             }
             CallbackArguments::Array => {
-                let Value::Array(array) = value else {
+                let Some(array) = value.as_array_ref() else {
                     return Err(Self::callback_array_type_error(value));
                 };
                 self.route_callback_array(&array)?;

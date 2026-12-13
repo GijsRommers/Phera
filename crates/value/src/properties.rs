@@ -189,6 +189,9 @@ impl Clone for PropertySlots {
                         Some(Value::Float(f)) => Some(Value::Float(*f)),
                         Some(Value::Bool(b)) => Some(Value::Bool(*b)),
                         Some(Value::Null) => Some(Value::Null),
+                        Some(Value::InternedStr(s)) => Some(Value::InternedStr(s)),
+                        Some(Value::EmptyArray) => Some(Value::EmptyArray),
+                        Some(Value::InlineStr(s)) => Some(Value::InlineStr(*s)),
                         Some(other) => Some(other.clone()),
                     };
                 }
@@ -363,7 +366,18 @@ impl Properties {
                 }
                 true
             }
-            PropertySlots::Heap(_) => false,
+            PropertySlots::Heap(HeapSlots::Owned(slots)) => {
+                if slots.iter().any(may_recurse_on_drop) {
+                    drop_heap_recursive(slots);
+                } else {
+                    for slot in slots.iter_mut() {
+                        *slot = None;
+                    }
+                }
+                true
+            }
+            PropertySlots::Heap(HeapSlots::Shared { .. }) => true,
+            PropertySlots::Heap(HeapSlots::Deferred { .. }) => false,
         }
     }
 
@@ -392,9 +406,47 @@ impl Properties {
                         Some(Value::Float(f)) => Some(Value::Float(*f)),
                         Some(Value::Bool(b)) => Some(Value::Bool(*b)),
                         Some(Value::Null) => Some(Value::Null),
+                        Some(Value::InternedStr(s)) => Some(Value::InternedStr(s)),
+                        Some(Value::EmptyArray) => Some(Value::EmptyArray),
+                        Some(Value::InlineStr(s)) => Some(Value::InlineStr(*s)),
                         Some(other) => Some(other.clone()),
                     };
                 }
+                true
+            }
+            (
+                PropertySlots::Heap(HeapSlots::Owned(dst)),
+                PropertySlots::Heap(HeapSlots::Shared { slots: src, .. }),
+            ) if dst.len() == src.len() => {
+                for (dst_slot, src_slot) in dst.iter_mut().zip(src.iter()) {
+                    *dst_slot = match src_slot {
+                        None => None,
+                        Some(Value::Int(n)) => Some(Value::Int(*n)),
+                        Some(Value::Float(f)) => Some(Value::Float(*f)),
+                        Some(Value::Bool(b)) => Some(Value::Bool(*b)),
+                        Some(Value::Null) => Some(Value::Null),
+                        Some(Value::InternedStr(s)) => Some(Value::InternedStr(s)),
+                        Some(Value::EmptyArray) => Some(Value::EmptyArray),
+                        Some(Value::InlineStr(s)) => Some(Value::InlineStr(*s)),
+                        Some(other) => Some(other.clone()),
+                    };
+                }
+                true
+            }
+            (
+                PropertySlots::Heap(HeapSlots::Shared {
+                    slots: dst,
+                    leaf: dst_leaf,
+                }),
+                PropertySlots::Heap(HeapSlots::Shared {
+                    slots: src,
+                    leaf: src_leaf,
+                }),
+            ) => {
+                if !Rc::ptr_eq(dst, src) {
+                    *dst = src.clone();
+                }
+                *dst_leaf = *src_leaf;
                 true
             }
             _ => false,

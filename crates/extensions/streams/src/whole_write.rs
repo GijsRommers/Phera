@@ -266,6 +266,7 @@ async fn write_owned(
 fn join_data(context: &mut dyn Context, data: &Value) -> Result<Option<Vec<u8>>, NativeError> {
     let mut bytes = Vec::new();
     match data {
+        Value::EmptyArray => {}
         Value::Array(parts) => {
             for (_, field) in parts.iter() {
                 bytes.extend_from_slice(to_php_string(field, context.diagnostics())?.as_bytes());

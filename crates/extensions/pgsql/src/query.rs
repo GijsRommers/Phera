@@ -1,7 +1,5 @@
 //! `pg_send_query($db, $sql)` starts asynchronous work; `pg_get_result($db)` collects it.
 
-use std::rc::Rc;
-
 use phera_db_drivers::drivers::postgres::{NativeResult as Rows, NativeSequence, Postgres};
 use phera_db_drivers::errors::DbError;
 use phera_db_drivers::parameters::BoundValue;
@@ -60,15 +58,14 @@ impl Command {
             },
         )?;
         let params = |context: &mut dyn Context| -> Result<Vec<BoundValue>, NativeError> {
-            let values = args::array(arguments, start + 1)
-                .map(Rc::as_ref)
-                .ok_or_else(|| {
-                    NativeError::type_error(format!(
-                        "{call}(): Argument #{} ($params) must be of type array, {} given",
-                        start + 2,
-                        args::value(arguments, start + 1).deref().type_name()
-                    ))
-                })?;
+            let values_array = args::array(arguments, start + 1);
+            let values = values_array.as_deref().ok_or_else(|| {
+                NativeError::type_error(format!(
+                    "{call}(): Argument #{} ($params) must be of type array, {} given",
+                    start + 2,
+                    args::value(arguments, start + 1).deref().type_name()
+                ))
+            })?;
             parameters(context, values)
         };
         match OP {

@@ -58,19 +58,22 @@ pub async fn apply(
     while let Some(frame) = frames.last_mut() {
         if let Some((key, original)) = frame.next() {
             let item = original.deref().clone();
-            if let Value::Array(nested) = item {
-                if active.insert(Rc::as_ptr(&nested)) {
-                    frames.push(Frame::new(nested, Some((key, original))));
+            match item.into_array_rc() {
+                Ok(nested) => {
+                    if active.insert(Rc::as_ptr(&nested)) {
+                        frames.push(Frame::new(nested, Some((key, original))));
+                    }
                 }
-            } else {
-                match apply::leaf(context, item, options, exception.is_some()).await? {
-                    Leaf::Value(filtered) => frame.store(key, original, filtered),
-                    Leaf::Threw { replacement, error } => {
-                        frame.store(key, original, replacement);
-                        exception = Some(match exception {
-                            Some(previous) => exceptions::chain(context, error, previous),
-                            None => error,
-                        });
+                Err(item) => {
+                    match apply::leaf(context, item, options, exception.is_some()).await? {
+                        Leaf::Value(filtered) => frame.store(key, original, filtered),
+                        Leaf::Threw { replacement, error } => {
+                            frame.store(key, original, replacement);
+                            exception = Some(match exception {
+                                Some(previous) => exceptions::chain(context, error, previous),
+                                None => error,
+                            });
+                        }
                     }
                 }
             }

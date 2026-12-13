@@ -60,6 +60,8 @@ fn increment(_: &mut dyn Context, args: &[Value]) -> NativeResult {
         .borrow_mut();
     if let Value::InternedStr(s) = *value {
         *value = Value::String(s.to_php_string());
+    } else if let Value::InlineStr(s) = *value {
+        *value = Value::String(s.to_php_string());
     }
     let Value::String(string) = &mut *value else {
         return Err(exception("a PHP string is required"));
@@ -78,6 +80,8 @@ fn add(_: &mut dyn Context, args: &[Value]) -> NativeResult {
         .ok_or_else(|| exception("PHP strings are required"))?
         .borrow_mut();
     if let Value::InternedStr(s) = *value {
+        *value = Value::String(s.to_php_string());
+    } else if let Value::InlineStr(s) = *value {
         *value = Value::String(s.to_php_string());
     }
     let Value::String(string) = &mut *value else {

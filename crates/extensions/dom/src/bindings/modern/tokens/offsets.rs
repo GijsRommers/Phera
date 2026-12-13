@@ -22,6 +22,13 @@ pub(super) fn offset(context: &mut dyn Context, object: &Object, offset: Value) 
                 _ => None,
             }
         }
+        Value::InlineStr(text) => {
+            let parsed = parse_numeric(text.as_bytes());
+            match parsed.value.filter(|_| parsed.exact) {
+                Some(NumVal::Int(index)) => Some(index),
+                _ => None,
+            }
+        }
         Value::String(text) => {
             let parsed = parse_numeric(text.as_bytes());
             match parsed.value.filter(|_| parsed.exact) {

@@ -114,20 +114,18 @@ fn from_descriptor(
 }
 
 fn define(context: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
-    let empty = Rc::new(PhpArray::new());
-    let messages = args::array(arguments, 0).unwrap_or(&empty);
-    let services = args::array(arguments, 1).unwrap_or(&empty);
-    let schema = super::define::parse(messages, services).map_err(exception)?;
+    let messages = args::array(arguments, 0).unwrap_or_else(phera_extension_api::ArrayRef::empty);
+    let services = args::array(arguments, 1).unwrap_or_else(phera_extension_api::ArrayRef::empty);
+    let schema = super::define::parse(&messages, &services).map_err(exception)?;
     wrap(context, schema)
 }
 
 fn encode(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
     let schema = this_schema(this)?;
     let id = message_id(&schema, args::bytes(arguments, 0))?;
-    let empty = Rc::new(PhpArray::new());
-    let data = args::array(arguments, 1).unwrap_or(&empty);
+    let data = args::array(arguments, 1).unwrap_or_else(phera_extension_api::ArrayRef::empty);
     let mut out = Vec::with_capacity(64);
-    super::encode(&schema, id, data, &mut out).map_err(|error| exception(error.to_string()))?;
+    super::encode(&schema, id, &data, &mut out).map_err(|error| exception(error.to_string()))?;
     Ok(Value::from(out))
 }
 

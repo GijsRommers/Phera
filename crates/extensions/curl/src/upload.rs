@@ -121,6 +121,7 @@ fn construct_string_file(
         for (index, name) in ["data", "postname", "mime"].into_iter().enumerate() {
             let value = match args::value(values, index) {
                 Value::InternedStr(value) => Value::InternedStr(value),
+                Value::InlineStr(value) => Value::InlineStr(*value),
                 Value::String(value) => Value::String(value.clone()),
                 _ => Value::from("application/octet-stream"),
             };

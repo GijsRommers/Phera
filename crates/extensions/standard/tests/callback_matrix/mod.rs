@@ -54,8 +54,9 @@ impl Matrix {
         }
         let expression = format!("{name}({})", php_args.join(","));
         let tracked = arguments.iter().any(|value| {
-            matches!(value, Value::String(string)
-            if string.as_bytes().starts_with(b"probe_"))
+            value
+                .as_str_bytes()
+                .is_some_and(|string| string.starts_with(b"probe_"))
         });
         // Native callbacks can be compared directly; PHP closures record the
         // same argument trace as Context::call for the richer mutation cases.

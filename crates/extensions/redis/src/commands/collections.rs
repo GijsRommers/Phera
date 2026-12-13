@@ -187,7 +187,7 @@ pub async fn build(
             }
         }
         "blpop" | "brpop" | "bzpopmin" | "bzpopmax" => {
-            if matches!(a.first(), Some(Value::Array(_))) {
+            if matches!(a.first(), Some(Value::EmptyArray | Value::Array(_))) {
                 b.keys(&a[..1]);
                 b.arg(&a[1]);
             } else {

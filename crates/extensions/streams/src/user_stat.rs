@@ -65,8 +65,8 @@ pub(crate) async fn url_stat(
     )
     .await?;
     match result {
-        Some(Value::Array(array)) => {
-            let fields = fields(context, &array)?;
+        Some(array @ (Value::EmptyArray | Value::Array(_))) => {
+            let fields = fields(context, &array.as_array_ref().expect("checked array"))?;
             let cache = context.state().get_or_default::<StatusCache>();
             if !follow {
                 cache.link = Some((uri.to_vec(), fields));

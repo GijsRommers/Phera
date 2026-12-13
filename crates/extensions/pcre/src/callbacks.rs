@@ -83,7 +83,11 @@ pub(crate) fn replace_array_loop(arguments: &[Value]) -> Option<Box<dyn Callback
 fn is_string_or_array(value: &Value) -> bool {
     matches!(
         value,
-        Value::String(_) | Value::InternedStr(_) | Value::Array(_)
+        Value::String(_)
+            | Value::InlineStr(_)
+            | Value::InternedStr(_)
+            | Value::EmptyArray
+            | Value::Array(_)
     )
 }
 
@@ -356,6 +360,12 @@ impl Replacement {
         }
         let input = std::mem::take(&mut self.input);
         self.subjects = match &*input.deref() {
+            Value::EmptyArray => Subjects::Many {
+                position: None,
+                array: PhpArray::empty_rc(),
+                key: ArrayKey::Int(0),
+                output: PhpArray::new(),
+            },
             Value::Array(array) => Subjects::Many {
                 position: array.first_position(),
                 array: array.clone(),
@@ -521,7 +531,7 @@ impl Replacement {
             value => value,
         };
         match value {
-            Value::String(_) | Value::InternedStr(_) => Ok(value),
+            Value::String(_) | Value::InlineStr(_) | Value::InternedStr(_) => Ok(value),
             Value::Object(_) => {
                 self.waiting = waiting;
                 Err(LoopStep::Stringify(value))
@@ -665,6 +675,7 @@ impl CallbackLoop for Replacement {
 fn text_bytes(value: &Value) -> &[u8] {
     match value {
         Value::String(text) => text.as_bytes(),
+        Value::InlineStr(text) => text.as_bytes(),
         Value::InternedStr(text) => text.as_bytes(),
         _ => &[],
     }

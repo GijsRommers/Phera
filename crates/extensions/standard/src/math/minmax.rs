@@ -18,11 +18,14 @@ pub(super) fn register(registry: &mut Registry) {
 fn scalar(value: &Value) -> bool {
     !matches!(
         value,
-        Value::Object(_) | Value::Array(_) | Value::Reference(_)
+        Value::Object(_) | Value::EmptyArray | Value::Array(_) | Value::Reference(_)
     )
 }
 
 fn scalar_window(slots: &[Option<Value>]) -> bool {
+    if let [Some(Value::EmptyArray)] = slots {
+        return true;
+    }
     if let [Some(Value::Array(array))] = slots {
         return array.values().all(scalar);
     }
@@ -97,6 +100,9 @@ fn min(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 fn extremum(context: &mut dyn Context, arguments: &[Value], extremum: Extremum) -> NativeResult {
     let function = extremum.function();
     if let [only] = arguments {
+        if matches!(only, Value::EmptyArray) {
+            return Err(empty(extremum));
+        }
         let Value::Array(array) = only else {
             return Err(NativeError::type_error(format!(
                 "{function}(): Argument #1 ($value) must be of type array, {} given",
@@ -172,18 +178,13 @@ fn select_scalar_array<'a>(
             (Value::Float(best), Value::Float(candidate)) => {
                 extremum.prefers(0, threeway(*best, *candidate))
             }
-            (Value::InternedStr(best), Value::InternedStr(candidate)) => {
-                extremum.prefers(0, smart_strcmp(best.as_bytes(), candidate.as_bytes()))
-            }
-            (Value::InternedStr(best), Value::String(candidate)) => {
-                extremum.prefers(0, smart_strcmp(best.as_bytes(), candidate.as_bytes()))
-            }
-            (Value::String(best), Value::InternedStr(candidate)) => {
-                extremum.prefers(0, smart_strcmp(best.as_bytes(), candidate.as_bytes()))
-            }
-            (Value::String(best), Value::String(candidate)) => {
-                extremum.prefers(0, smart_strcmp(best.as_bytes(), candidate.as_bytes()))
-            }
+            _ if best.is_string() && candidate.is_string() => extremum.prefers(
+                0,
+                smart_strcmp(
+                    best.as_str_bytes().unwrap_or_default(),
+                    candidate.as_str_bytes().unwrap_or_default(),
+                ),
+            ),
             _ => extremum.prefers(0, value::compare(best, candidate, context.diagnostics())?),
         };
         if replace {

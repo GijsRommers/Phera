@@ -42,15 +42,17 @@ impl Vm {
             let value = value.deref().clone();
             match target {
                 SpreadTarget::Array(register) => {
-                    let Some(Value::Array(array)) =
-                        self.current_slot_mut(register).and_then(Option::as_mut)
+                    let Some(array) = self
+                        .current_slot_mut(register)
+                        .and_then(Option::as_mut)
+                        .and_then(Value::array_make_mut)
                     else {
                         return Err(internal_error!("Traversable spread array"));
                     };
                     if matches!(key, ArrayKey::Int(_)) {
-                        Rc::make_mut(array).push(value)?;
+                        array.push(value)?;
                     } else {
-                        Rc::make_mut(array).insert(key, value);
+                        array.insert(key, value);
                     }
                 }
                 SpreadTarget::Arguments => self.send_traversable_argument(key, value)?,
@@ -85,7 +87,7 @@ impl Vm {
 fn spread_key(value: Value, target: SpreadTarget) -> Result<ArrayKey, NativeError> {
     if matches!(
         &*value.deref(),
-        Value::Int(_) | Value::InternedStr(_) | Value::String(_)
+        Value::Int(_) | Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)
     ) {
         return Ok(ArrayKey::from_value(&value)?);
     }

@@ -41,6 +41,9 @@ pub fn strict_equals(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Va
     let a = a.try_deref()?;
     let b = b.try_deref()?;
     let equal = match (&*a, &*b) {
+        (Value::EmptyArray, Value::EmptyArray) => true,
+        (Value::EmptyArray, Value::Array(b)) => b.is_empty(),
+        (Value::Array(a), Value::EmptyArray) => a.is_empty(),
         (Value::Array(a), Value::Array(b)) if !Rc::ptr_eq(a, b) => {
             compare_tables(
                 Table::Array(a.clone()),
@@ -125,6 +128,9 @@ fn compare_resolved(
     d: &mut dyn Diagnostics,
 ) -> Result<i8, OpError> {
     match (a, b) {
+        (Value::EmptyArray, Value::EmptyArray) => Ok(0),
+        (Value::EmptyArray, Value::Array(b)) => Ok(if b.is_empty() { 0 } else { -1 }),
+        (Value::Array(a), Value::EmptyArray) => Ok(if a.is_empty() { 0 } else { 1 }),
         (Value::Array(a), Value::Array(b)) => {
             if Rc::ptr_eq(a, b) {
                 Ok(0)
@@ -202,35 +208,34 @@ fn compare_non_resource(
                 Ok(smart_strcmp(x.as_bytes(), y.as_bytes()))
             }
         }
-        (Value::InternedStr(_) | Value::String(_), Value::InternedStr(_) | Value::String(_)) => {
-            Ok(smart_strcmp(
-                a.as_str_bytes().expect("checked string"),
-                b.as_str_bytes().expect("checked string"),
-            ))
-        }
-        (Value::Null, Value::InternedStr(_) | Value::String(_)) => {
+        (
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_),
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_),
+        ) => Ok(smart_strcmp(
+            a.as_str_bytes().expect("checked string"),
+            b.as_str_bytes().expect("checked string"),
+        )),
+        (Value::Null, Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)) => {
             Ok(if b.as_str_bytes().expect("checked string").is_empty() {
                 0
             } else {
                 -1
             })
         }
-        (Value::InternedStr(_) | Value::String(_), Value::Null) => {
+        (Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_), Value::Null) => {
             Ok(if a.as_str_bytes().expect("checked string").is_empty() {
                 0
             } else {
                 1
             })
         }
-        (Value::Int(x), Value::InternedStr(_) | Value::String(_)) => Ok(long_to_string_cmp(
-            *x,
-            b.as_str_bytes().expect("checked string"),
-        )),
-        (Value::InternedStr(_) | Value::String(_), Value::Int(y)) => Ok(-long_to_string_cmp(
-            *y,
-            a.as_str_bytes().expect("checked string"),
-        )),
-        (Value::Float(x), Value::InternedStr(_) | Value::String(_)) => {
+        (Value::Int(x), Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)) => Ok(
+            long_to_string_cmp(*x, b.as_str_bytes().expect("checked string")),
+        ),
+        (Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_), Value::Int(y)) => Ok(
+            -long_to_string_cmp(*y, a.as_str_bytes().expect("checked string")),
+        ),
+        (Value::Float(x), Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)) => {
             if x.is_nan() {
                 return Ok(1);
             }
@@ -239,7 +244,7 @@ fn compare_non_resource(
                 b.as_str_bytes().expect("checked string"),
             ))
         }
-        (Value::InternedStr(_) | Value::String(_), Value::Float(y)) => {
+        (Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_), Value::Float(y)) => {
             if y.is_nan() {
                 return Ok(1);
             }
@@ -381,7 +386,7 @@ fn silent_number(v: &Value) -> Value {
         Value::Int(_) | Value::Float(_) => v.clone(),
         Value::Null | Value::Bool(false) => Value::Int(0),
         Value::Bool(true) => Value::Int(1),
-        Value::InternedStr(_) | Value::String(_) => {
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
             match parse_numeric(v.as_str_bytes().expect("checked string")).value {
                 Some(NumVal::Int(i)) => Value::Int(i),
                 Some(NumVal::Float(f)) => Value::Float(f),
@@ -489,10 +494,19 @@ fn identical_leaf(a: &Value, b: &Value) -> bool {
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Float(a), Value::Float(b)) => a == b,
         (Value::InternedStr(a), Value::InternedStr(b)) => std::ptr::eq(*a, *b),
+        (Value::InlineStr(a), Value::InlineStr(b)) => a == b,
+        (Value::InternedStr(a), Value::InlineStr(b))
+        | (Value::InlineStr(b), Value::InternedStr(a)) => a.as_bytes() == b.as_bytes(),
+        (Value::InlineStr(a), Value::String(b)) | (Value::String(b), Value::InlineStr(a)) => {
+            a.as_bytes() == b.as_bytes()
+        }
         (Value::InternedStr(a), Value::String(b)) | (Value::String(b), Value::InternedStr(a)) => {
             b.eq_interned(a)
         }
         (Value::String(a), Value::String(b)) => a == b,
+        (Value::EmptyArray, Value::EmptyArray) => true,
+        (Value::EmptyArray, Value::Array(b)) => b.is_empty(),
+        (Value::Array(a), Value::EmptyArray) => a.is_empty(),
         (Value::Array(a), Value::Array(b)) => Rc::ptr_eq(a, b),
         (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
         (Value::Resource(a), Value::Resource(b)) => Rc::ptr_eq(a, b),

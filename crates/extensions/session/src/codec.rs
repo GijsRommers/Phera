@@ -31,7 +31,7 @@ impl Format {
         variables: Value,
         function: &str,
     ) -> Result<Option<Vec<u8>>, NativeError> {
-        let Value::Array(array) = variables else {
+        let Ok(array) = variables.into_array_rc() else {
             return Ok(None);
         };
         let mut encoder = SequenceEncoder::default();

@@ -44,7 +44,12 @@ fn handler(
     }
     if !matches!(
         value,
-        Value::InternedStr(_) | Value::String(_) | Value::Array(_) | Value::Object(_)
+        Value::InternedStr(_)
+            | Value::InlineStr(_)
+            | Value::String(_)
+            | Value::EmptyArray
+            | Value::Array(_)
+            | Value::Object(_)
     ) {
         return Err(NativeError::type_error(format!(
             "{function}(): Argument #{} (${parameter}) must be of type callable|string|null",

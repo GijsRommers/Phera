@@ -166,7 +166,7 @@ async fn run(
         return send(responder, call_state, frame).await;
     }
     match result {
-        Value::Null => Ok(()),
+        Value::Null | Value::EmptyArray => Ok(()),
         Value::Array(items) => {
             for item in items.values() {
                 let frame = response_frame(route, schema, &item.deref(), responder.encoding)?;
@@ -269,6 +269,7 @@ fn response_frame(
     };
     match value {
         Value::Null => Ok(framing::frame(b"", encoding)),
+        Value::EmptyArray => encode(&PhpArray::const_empty()),
         Value::Array(array) => encode(array),
         Value::Object(object) if route.response.is_some() => encode(&object.to_array()),
         other => match other.as_str_bytes() {

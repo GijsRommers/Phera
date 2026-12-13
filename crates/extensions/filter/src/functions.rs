@@ -75,7 +75,7 @@ fn array(context: &mut dyn Context, mut arguments: Vec<Value>) -> LocalFuture<'_
         ];
         prepare_call(Call::Array.name(), PARSED, &mut arguments, context)?;
         let add_empty = args::bool(&arguments, 2).unwrap_or(true);
-        let Value::Array(input) = arguments.remove(0) else {
+        let Ok(input) = arguments.remove(0).into_array_rc() else {
             unreachable!("signature requires an array")
         };
         apply_array(context, input, definition, add_empty, Call::Array).await
@@ -90,6 +90,9 @@ pub(super) async fn apply_array(
     call: Call,
 ) -> NativeResult {
     match definition {
+        Value::EmptyArray => {
+            by_key(context, &input, &PhpArray::const_empty(), add_empty, call).await
+        }
         Value::Array(definition) => by_key(context, &input, &definition, add_empty, call).await,
         Value::Int(id) if !known(id) => {
             warn(context, call, id);

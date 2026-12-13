@@ -47,6 +47,8 @@ pub(crate) fn duplicate(value: &Value) -> Value {
         Value::Int(integer) => Value::Int(*integer),
         Value::Float(float) => Value::Float(*float),
         Value::InternedStr(string) => Value::InternedStr(string),
+        Value::EmptyArray => Value::EmptyArray,
+        Value::InlineStr(string) => Value::InlineStr(*string),
         Value::String(string) => Value::String(string.clone()),
         Value::Array(array) => Value::Array(array.clone()),
         Value::Object(object) => Value::Object(object.clone()),
@@ -165,7 +167,13 @@ pub(crate) fn holds_plain(slot: &Option<Value>) -> bool {
     matches!(
         slot,
         None | Some(
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::InternedStr(_)
+            Value::Null
+                | Value::Bool(_)
+                | Value::Int(_)
+                | Value::Float(_)
+                | Value::InternedStr(_)
+                | Value::EmptyArray
+                | Value::InlineStr(_)
         )
     )
 }
@@ -377,10 +385,13 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots
                 return ScalarStep::Fallback;
             };
             let value = duplicate(&value.deref());
-            let Some(Some(Value::Array(array))) = slots.slot_mut(local) else {
+            let Some(Some(target)) = slots.slot_mut(local) else {
                 return ScalarStep::Fallback;
             };
-            match std::rc::Rc::make_mut(array).push(value) {
+            let Some(array) = target.array_make_mut() else {
+                return ScalarStep::Fallback;
+            };
+            match array.push(value) {
                 Ok(_) => ScalarStep::Complete,
                 Err(_) => ScalarStep::Fallback,
             }
@@ -781,8 +792,27 @@ pub(crate) fn array_index_step<const GUARDED: bool, S: crate::calls::registers::
     mode: phera_bytecode::FetchMode,
     slots: &mut S,
 ) -> ScalarStep {
-    let Some(Some(Value::Array(array))) = slots.slot(base) else {
+    let Some(Some(base_val)) = slots.slot(base) else {
         return ScalarStep::Fallback;
+    };
+    let array = match base_val {
+        Value::Array(array) => array,
+        Value::EmptyArray => {
+            if !matches!(slots.slot(index), Some(Some(Value::Int(_)))) {
+                return ScalarStep::Fallback;
+            }
+            return if matches!(
+                mode,
+                phera_bytecode::FetchMode::Quiet
+                    | phera_bytecode::FetchMode::Isset
+                    | phera_bytecode::FetchMode::Empty
+            ) {
+                store::<GUARDED, _>(slots, destination, Value::Null)
+            } else {
+                ScalarStep::Fallback
+            };
+        }
+        _ => return ScalarStep::Fallback,
     };
     let Some(Some(Value::Int(index))) = slots.slot(index) else {
         return ScalarStep::Fallback;

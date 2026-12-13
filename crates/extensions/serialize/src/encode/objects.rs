@@ -39,7 +39,7 @@ impl Encoder {
             let value = context
                 .call_serialization_method(object.clone(), "__serialize", Vec::new())
                 .await?;
-            let Value::Array(entries) = value else {
+            let Ok(entries) = value.into_array_rc() else {
                 return Err(NativeError::type_error(format!(
                     "{name}::__serialize() must return an array"
                 )));
@@ -59,6 +59,9 @@ impl Encoder {
             let result = result?;
             match &*result.try_deref()? {
                 Value::InternedStr(payload) => self
+                    .output
+                    .custom_object(name.as_bytes(), payload.as_bytes()),
+                Value::InlineStr(payload) => self
                     .output
                     .custom_object(name.as_bytes(), payload.as_bytes()),
                 Value::String(payload) => self
@@ -82,7 +85,7 @@ impl Encoder {
             let names = context
                 .call_serialization_method(object.clone(), "__sleep", Vec::new())
                 .await?;
-            let Value::Array(names) = names else {
+            let Ok(names) = names.into_array_rc() else {
                 context.warning(format!(
                     "serialize(): {}::__sleep() should return an array only containing the names of instance-variables to serialize",
                     object.class.name()

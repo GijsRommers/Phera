@@ -175,6 +175,7 @@ impl Record {
     /// The context as JSON; an empty context is `{}`.
     fn context_json(&self, context: &mut dyn Context) -> Vec<u8> {
         match &self.context {
+            Value::EmptyArray => b"{}".to_vec(),
             Value::Array(array) if array.is_empty() => b"{}".to_vec(),
             other => encode(other, context),
         }
@@ -241,10 +242,10 @@ fn placeholder_text(value: &Value, out: &mut Vec<u8>, diagnostics: &mut dyn Cont
         Value::Float(number) => out.extend_from_slice(
             phera_extension_api::value::float_to_string_precision14(*number).as_bytes(),
         ),
-        Value::InternedStr(_) | Value::String(_) => {
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
             out.extend_from_slice(value.as_str_bytes().unwrap_or_default());
         }
-        Value::Array(_) => {
+        Value::EmptyArray | Value::Array(_) => {
             out.extend_from_slice(b"array");
             out.extend_from_slice(&encode(&normalize(value, 0), diagnostics));
         }
@@ -301,9 +302,12 @@ pub(super) fn normalize(value: &Value, depth: usize) -> Value {
 fn is_plain_scalar(value: &Value) -> bool {
     match value {
         Value::Float(number) => number.is_finite(),
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::InternedStr(_) | Value::String(_) => {
-            true
-        }
+        Value::Null
+        | Value::Bool(_)
+        | Value::Int(_)
+        | Value::InternedStr(_)
+        | Value::InlineStr(_)
+        | Value::String(_) => true,
         _ => false,
     }
 }

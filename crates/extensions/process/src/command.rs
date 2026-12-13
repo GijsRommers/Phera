@@ -48,7 +48,7 @@ pub(crate) async fn from_value(
     context: &mut dyn Context,
     value: &Value,
 ) -> Result<(Command, Vec<u8>), NativeError> {
-    let Value::Array(items) = value else {
+    let Some(items) = value.as_array_ref() else {
         let Some(text) = value.as_str_bytes() else {
             return Err(NativeError::type_error("proc_open(): Invalid command type"));
         };
@@ -102,7 +102,7 @@ pub(crate) async fn configure(
         command.process_group(0);
         command.stdin(Stdio::null());
     }
-    if let Value::Array(values) = env {
+    if let Some(values) = env.as_array_ref() {
         command.env_clear();
         for (key, value) in values.iter() {
             let value = string(context, value).await?;

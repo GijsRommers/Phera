@@ -40,6 +40,7 @@ pub fn set(_: &mut dyn Context, session: &Session, option: i64, value: &Value) -
         2 => {
             options.prefix = match value {
                 Value::InternedStr(s) => s.as_bytes().into(),
+                Value::InlineStr(s) => s.as_bytes().into(),
                 Value::String(s) => s.as_bytes().into(),
                 _ => crate::connection::string(value).into_bytes().into(),
             }
@@ -91,7 +92,9 @@ pub async fn serialize(
     value: &Value,
 ) -> Result<Vec<u8>, phera_extension_api::NativeError> {
     match serializer {
-        Serializer::None if matches!(value, Value::Array(_)) => Ok(b"Array".to_vec()),
+        Serializer::None if matches!(value, Value::EmptyArray | Value::Array(_)) => {
+            Ok(b"Array".to_vec())
+        }
         Serializer::None => Ok(phera_extension_api::value::to_php_string(
             value,
             context.diagnostics(),
@@ -105,6 +108,7 @@ pub async fn serialize(
                 .await?;
             Ok(match value {
                 Value::InternedStr(s) => s.as_bytes().to_vec(),
+                Value::InlineStr(s) => s.as_bytes().to_vec(),
                 Value::String(s) => s.as_bytes().to_vec(),
                 _ => Vec::new(),
             })

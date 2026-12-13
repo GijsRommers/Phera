@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use phera_bytecode::{Reg, SymbolId, TypeMask};
-use phera_value::{PhpArray, PhpString, Value};
+use phera_value::{PhpArray, Value};
 
 use crate::calls::call_stack::CallStack;
 use crate::calls::execution_loop::{Position, YIELD_AFTER_STEPS};
@@ -437,10 +437,9 @@ fn str_append_helper(
     let rt = t[src];
     let mut stack_buf = [0u8; 32];
     let rhs_bytes: &[u8] = if rt == TAG_CONST {
-        match consts.get(v[src] as usize) {
-            Some(Value::InternedStr(s)) => s.as_bytes(),
-            Some(Value::String(s)) => s.as_bytes(),
-            _ => return false,
+        match consts.get(v[src] as usize).and_then(Value::as_str_bytes) {
+            Some(bytes) => bytes,
+            None => return false,
         }
     } else if rt == TAG_HEAP {
         let r_idx = v[src] as usize;
@@ -449,6 +448,19 @@ fn str_append_helper(
         }
         match heap.get(r_idx) {
             Some(Some(Value::InternedStr(s))) => s.as_bytes(),
+            Some(Some(Value::InlineStr(s))) => {
+                let copy = *s;
+                return str_append_owned_bytes(
+                    t,
+                    v,
+                    loc,
+                    copy.as_bytes(),
+                    has_heap,
+                    heap,
+                    free_heap,
+                    consts,
+                );
+            }
             Some(Some(Value::String(s))) => {
                 let bytes = s.as_bytes().to_vec();
                 return str_append_owned_bytes(
@@ -500,33 +512,38 @@ fn str_append_owned_bytes(
                 s.push_bytes(rhs_bytes);
                 true
             }
+            Some(Some(slot @ Value::InlineStr(_))) => {
+                if let Value::InlineStr(s) = slot
+                    && s.try_push_bytes(rhs_bytes)
+                {
+                    return true;
+                }
+                let Value::InlineStr(s) = *slot else {
+                    unreachable!()
+                };
+                *slot = Value::concat_bytes(s.as_bytes(), rhs_bytes);
+                true
+            }
             Some(Some(slot @ Value::InternedStr(_))) => {
                 let Value::InternedStr(s) = *slot else {
                     unreachable!()
                 };
-                let mut buf = Vec::with_capacity(s.len() + rhs_bytes.len());
-                buf.extend_from_slice(s.as_bytes());
-                buf.extend_from_slice(rhs_bytes);
-                *slot = Value::String(PhpString::from(buf));
+                *slot = Value::concat_bytes(s.as_bytes(), rhs_bytes);
                 true
             }
             _ => false,
         }
     } else if lt == TAG_CONST {
-        let lhs_bytes = match consts.get(v[loc] as usize) {
-            Some(Value::InternedStr(s)) => s.as_bytes(),
-            Some(Value::String(s)) => s.as_bytes(),
-            _ => return false,
+        let Some(lhs_bytes) = consts.get(v[loc] as usize).and_then(Value::as_str_bytes) else {
+            return false;
         };
-        let mut buf = Vec::with_capacity(lhs_bytes.len() + rhs_bytes.len());
-        buf.extend_from_slice(lhs_bytes);
-        buf.extend_from_slice(rhs_bytes);
+        let joined = Value::concat_bytes(lhs_bytes, rhs_bytes);
         let idx = if let Some(slot) = free_heap.pop() {
-            heap[slot as usize] = Some(Value::String(PhpString::from(buf)));
+            heap[slot as usize] = Some(joined);
             slot
         } else {
             let slot = heap.len() as u32;
-            heap.push(Some(Value::String(PhpString::from(buf))));
+            heap.push(Some(joined));
             slot
         };
         t[loc] = TAG_HEAP;
@@ -615,7 +632,9 @@ fn arr_get_int_helper(
 
     let resolve_bytes = |bytes: &[u8]| -> Found {
         if key >= 0 && (key as usize) < bytes.len() {
-            Found::Heap(Value::String(PhpString::from(vec![bytes[key as usize]])))
+            Found::Heap(Value::InternedStr(phera_value::InternedStr::byte(
+                bytes[key as usize],
+            )))
         } else {
             Found::Bail
         }
@@ -623,16 +642,25 @@ fn arr_get_int_helper(
 
     let found = if bt == TAG_HEAP {
         match heap.get(v[arr_r] as usize) {
+            Some(Some(Value::EmptyArray)) => {
+                if quiet {
+                    Found::Scalar(TAG_NULL, 0)
+                } else {
+                    Found::Bail
+                }
+            }
             Some(Some(Value::Array(rc))) => match array_get_int_fast(rc, key) {
                 Some(val) => resolve_val(val),
                 None if quiet => Found::Scalar(TAG_NULL, 0),
                 None => Found::Bail,
             },
             Some(Some(Value::InternedStr(s))) => resolve_bytes(s.as_bytes()),
+            Some(Some(Value::InlineStr(s))) => resolve_bytes(s.as_bytes()),
             Some(Some(Value::String(s))) => resolve_bytes(s.as_bytes()),
             Some(Some(Value::Reference(cell))) => {
                 if let Ok(guard) = cell.try_borrow() {
                     match &*guard {
+                        Value::EmptyArray if quiet => Found::Scalar(TAG_NULL, 0),
                         Value::Array(rc) => match array_get_int_fast(rc, key) {
                             Some(val) => resolve_val(val),
                             None if quiet => Found::Scalar(TAG_NULL, 0),
@@ -649,7 +677,9 @@ fn arr_get_int_helper(
     } else if bt == TAG_CONST {
         match consts.get(v[arr_r] as usize) {
             Some(Value::InternedStr(s)) => resolve_bytes(s.as_bytes()),
+            Some(Value::InlineStr(s)) => resolve_bytes(s.as_bytes()),
             Some(Value::String(s)) => resolve_bytes(s.as_bytes()),
+            Some(Value::EmptyArray) if quiet => Found::Scalar(TAG_NULL, 0),
             Some(Value::Array(rc)) => match array_get_int_fast(rc, key) {
                 Some(val) => resolve_val(val),
                 None if quiet => Found::Scalar(TAG_NULL, 0),
@@ -779,11 +809,21 @@ fn arr_set_int_helper(
         arr.insert_int_if_not_ref(key, val).is_ok()
     };
     match heap.get_mut(v[arr_r] as usize) {
-        Some(Some(Value::Array(rc))) => set_in(rc, val),
+        Some(Some(target @ (Value::EmptyArray | Value::Array(_)))) => {
+            let Some(rc) = target.array_rc_mut() else {
+                return false;
+            };
+            set_in(rc, val)
+        }
         Some(Some(Value::Reference(cell))) => {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 match &mut *guard {
-                    Value::Array(rc) => set_in(rc, val),
+                    target @ (Value::EmptyArray | Value::Array(_)) => {
+                        let Some(rc) = target.array_rc_mut() else {
+                            return false;
+                        };
+                        set_in(rc, val)
+                    }
                     _ => false,
                 }
             } else {
@@ -845,12 +885,22 @@ fn arr_2d_set_int_helper(
     if t[arr_r] != TAG_HEAP {
         return false;
     }
-    let Some(Some(Value::Array(outer_rc))) = heap.get_mut(v[arr_r] as usize) else {
+    let Some(Some(outer_val)) = heap.get_mut(v[arr_r] as usize) else {
         return false;
     };
-    let outer = Rc::make_mut(outer_rc);
+    let Some(outer) = outer_val.array_make_mut() else {
+        return false;
+    };
     if let Some(slot) = outer.get_mut_int(k1) {
         match slot {
+            Value::EmptyArray | Value::Null => {
+                let mut inner = PhpArray::new();
+                if inner.insert_int_if_not_ref(k2, val).is_err() {
+                    return false;
+                }
+                *slot = Value::Array(Rc::new(inner));
+                true
+            }
             Value::Array(inner_rc) => {
                 let inner = Rc::make_mut(inner_rc);
                 if let Some((start, slots)) = inner.list_slots_mut() {
@@ -867,14 +917,6 @@ fn arr_2d_set_int_helper(
                     }
                 }
                 inner.insert_int_if_not_ref(k2, val).is_ok()
-            }
-            Value::Null => {
-                let mut inner = PhpArray::new();
-                if inner.insert_int_if_not_ref(k2, val).is_err() {
-                    return false;
-                }
-                *slot = Value::Array(Rc::new(inner));
-                true
             }
             _ => false,
         }
@@ -1374,7 +1416,9 @@ fn arr_push_helper(
         return false;
     };
     match heap.get_mut(v[arr_r] as usize) {
-        Some(Some(Value::Array(rc))) => Rc::make_mut(rc).push(val).is_ok(),
+        Some(Some(target)) => target
+            .array_make_mut()
+            .is_some_and(|arr| arr.push(val).is_ok()),
         _ => false,
     }
 }
@@ -1404,7 +1448,10 @@ fn arr_push_from_arr_helper(
             let (left, right) = heap.split_at_mut(dst_slot);
             (&mut right[0], &left[src_slot])
         };
-        let (Some(Value::Array(dst_rc)), Some(Value::Array(src_rc))) = (dst_opt, src_opt) else {
+        let (Some(dst_val), Some(Value::Array(src_rc))) = (dst_opt, src_opt) else {
+            return false;
+        };
+        let Some(dst_arr) = dst_val.array_make_mut() else {
             return false;
         };
         let Some(val) = array_get_int_fast(src_rc, key) else {
@@ -1414,7 +1461,7 @@ fn arr_push_from_arr_helper(
             return false;
         }
         let cloned = crate::fast::duplicate(val);
-        return Rc::make_mut(dst_rc).push(cloned).is_ok();
+        return dst_arr.push(cloned).is_ok();
     }
     let cloned = match heap.get(src_slot) {
         Some(Some(Value::Array(src_rc))) => match array_get_int_fast(src_rc, key) {
@@ -1423,10 +1470,12 @@ fn arr_push_from_arr_helper(
         },
         _ => return false,
     };
-    let Some(Some(Value::Array(dst_rc))) = heap.get_mut(dst_slot) else {
+    let Some(Some(dst_val)) = heap.get_mut(dst_slot) else {
         return false;
     };
-    Rc::make_mut(dst_rc).push(cloned).is_ok()
+    dst_val
+        .array_make_mut()
+        .is_some_and(|arr| arr.push(cloned).is_ok())
 }
 
 #[inline(never)]
@@ -1442,6 +1491,7 @@ fn arr_unset_int_helper(
     }
     let key = v[idx_r] as i64;
     match heap.get_mut(v[arr_r] as usize) {
+        Some(Some(Value::EmptyArray)) => true,
         Some(Some(Value::Array(rc))) => {
             let _ = Rc::make_mut(rc).remove_int(key);
             true
@@ -1449,6 +1499,7 @@ fn arr_unset_int_helper(
         Some(Some(Value::Reference(cell))) => {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 match &mut *guard {
+                    Value::EmptyArray => true,
                     Value::Array(rc) => {
                         let _ = Rc::make_mut(rc).remove_int(key);
                         true
@@ -3275,16 +3326,21 @@ pub(crate) fn run_fast(
                 Op::StrLen => {
                     let st = t[op.b as usize];
                     let len = if st == TAG_CONST {
-                        match cur_oop.consts.get(v[op.b as usize] as usize) {
-                            Some(Value::InternedStr(s)) => s.len(),
-                            Some(Value::String(s)) => s.len(),
-                            _ => break 'frame_loop,
+                        match cur_oop
+                            .consts
+                            .get(v[op.b as usize] as usize)
+                            .and_then(Value::as_str_bytes)
+                        {
+                            Some(s) => s.len(),
+                            None => break 'frame_loop,
                         }
                     } else if st == TAG_HEAP {
-                        match heap.get(v[op.b as usize] as usize) {
-                            Some(Some(Value::String(s))) => s.len(),
-                            Some(Some(Value::InternedStr(s))) => s.len(),
-                            _ => break 'frame_loop,
+                        match heap
+                            .get(v[op.b as usize] as usize)
+                            .and_then(|s| s.as_ref()?.as_str_bytes())
+                        {
+                            Some(s) => s.len(),
+                            None => break 'frame_loop,
                         }
                     } else {
                         break 'frame_loop;

@@ -115,7 +115,7 @@ pub(super) fn mutate(
         "data" | "value" | "textContent" | "nodeValue" => {
             let dereferenced = value.deref();
             let invalid = match &*dereferenced {
-                Value::Array(_) | Value::Resource(_) => true,
+                Value::EmptyArray | Value::Array(_) | Value::Resource(_) => true,
                 Value::Object(object) => !object.class.is_instance_of("Stringable"),
                 _ => false,
             };

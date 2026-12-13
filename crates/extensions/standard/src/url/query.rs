@@ -2,8 +2,6 @@
 //! `$_POST` and `$_COOKIE`. The rules are those of `php_register_variable_ex`
 //! in php-src's `main/php_variables.c`.
 
-use std::rc::Rc;
-
 use phera_extension_api::{
     ArrayKey, Context, FunctionEntry, NativeResult, Param, ParamType, PhpArray, Value, args,
 };
@@ -258,13 +256,10 @@ fn descend<'a>(array: &'a mut PhpArray, key: Option<&[u8]>) -> Option<&'a mut Ph
         Some(name) => array_key(name),
         None => array.push(Value::from(PhpArray::new())).ok()?,
     };
-    if !matches!(array.get(&key), Some(Value::Array(_))) {
-        array.insert(key.clone(), Value::from(PhpArray::new()));
+    if !matches!(array.get(&key), Some(Value::EmptyArray | Value::Array(_))) {
+        array.insert(key.clone(), Value::empty_array());
     }
-    match array.get_mut(&key) {
-        Some(Value::Array(inner)) => Some(Rc::make_mut(inner)),
-        _ => None,
-    }
+    array.get_mut(&key).and_then(Value::array_make_mut)
 }
 
 /// `"5"` becomes the integer key 5, as everywhere in PHP.

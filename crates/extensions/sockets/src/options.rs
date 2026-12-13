@@ -268,6 +268,7 @@ fn option_pair(
 
 fn option_fields(value: &Value, function: &str, name: &str) -> Result<Rc<PhpArray>, NativeError> {
     match &*value.deref() {
+        Value::EmptyArray => Ok(PhpArray::empty_rc()),
         Value::Array(fields) => Ok(fields.clone()),
         Value::Object(object) => Ok(Rc::new(object.lazy_properties())),
         _ => Err(NativeError::type_error(format!(

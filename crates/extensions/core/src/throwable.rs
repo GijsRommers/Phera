@@ -168,7 +168,7 @@ fn wakeup(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Native
         if object.get(&message).is_some_and(|value| {
             !matches!(
                 value,
-                Value::InternedStr(_) | Value::String(_) | Value::Null
+                Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) | Value::Null
             )
         }) {
             object.remove(&message);
@@ -421,8 +421,8 @@ fn trace_as_string(trace: &Value) -> Vec<u8> {
     let mut text = Vec::new();
     for (number, frame) in frames.values().enumerate() {
         text.extend_from_slice(format!("#{number} ").as_bytes());
-        if let Value::Array(frame) = &*frame.deref() {
-            frame_line(&mut text, frame);
+        if let Some(frame) = frame.deref().as_array_ref() {
+            frame_line(&mut text, &frame);
         }
         text.push(b'\n');
     }
@@ -469,7 +469,7 @@ fn render_argument(value: &Value) -> Vec<u8> {
         Value::Bool(flag) => flag.to_string().into_bytes(),
         Value::Int(int) => int.to_string().into_bytes(),
         Value::Float(float) => float_to_string_precision14(*float).into_bytes(),
-        Value::InternedStr(_) | Value::String(_) => {
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
             let bytes = value.deref();
             let bytes = bytes.as_str_bytes().expect("checked string");
             let mut text = vec![b'\''];
@@ -477,7 +477,7 @@ fn render_argument(value: &Value) -> Vec<u8> {
             text.extend_from_slice(if bytes.len() > SHOWN { b"...'" } else { b"'" });
             text
         }
-        Value::Array(_) => b"Array".to_vec(),
+        Value::EmptyArray | Value::Array(_) => b"Array".to_vec(),
         Value::Object(object) => format!("Object({})", object.class.name()).into_bytes(),
         Value::Resource(resource) => format!("Resource id #{}", resource.id).into_bytes(),
         Value::Reference(_) => b"NULL".to_vec(),

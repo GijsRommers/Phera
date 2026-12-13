@@ -43,6 +43,12 @@ impl Algorithm {
                 b"argon2id" => Some(Self::Argon2id),
                 _ => None,
             },
+            Value::InlineStr(name) => match name.as_bytes() {
+                b"2y" => Some(Self::Bcrypt),
+                b"argon2i" => Some(Self::Argon2i),
+                b"argon2id" => Some(Self::Argon2id),
+                _ => None,
+            },
             Value::String(name) => match name.as_bytes() {
                 b"2y" => Some(Self::Bcrypt),
                 b"argon2i" => Some(Self::Argon2i),
@@ -105,11 +111,11 @@ impl Options {
             return Ok(result);
         };
         match algorithm {
-            Algorithm::Bcrypt => read_int(context, options, "cost", &mut result.cost)?,
+            Algorithm::Bcrypt => read_int(context, &options, "cost", &mut result.cost)?,
             Algorithm::Argon2i | Algorithm::Argon2id => {
-                read_int(context, options, "memory_cost", &mut result.memory)?;
-                read_int(context, options, "time_cost", &mut result.time)?;
-                read_int(context, options, "threads", &mut result.threads)?;
+                read_int(context, &options, "memory_cost", &mut result.memory)?;
+                read_int(context, &options, "time_cost", &mut result.time)?;
+                read_int(context, &options, "threads", &mut result.threads)?;
             }
         }
         Ok(result)

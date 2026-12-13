@@ -46,7 +46,14 @@ pub(super) fn register(registry: &mut Registry) {
     });
     registry.register_sync_selector("vprintf", |slots| {
         (quiet_format(slots)
-            && matches!(slots, [_, Some(Value::Array(array))] if array.values().all(quiet_scalar)))
+            && matches!(
+                slots,
+                [_, Some(Value::EmptyArray)] | [_, Some(Value::Array(_))]
+            )
+            && slots[1]
+                .as_ref()
+                .and_then(Value::as_array_ref)
+                .is_some_and(|array| array.values().all(quiet_scalar)))
         .then_some(|context, arguments| {
             format_sync(
                 context,
@@ -65,7 +72,7 @@ pub(super) fn register(registry: &mut Registry) {
 fn scalar(value: &Value) -> bool {
     !matches!(
         value,
-        Value::Object(_) | Value::Reference(_) | Value::Array(_)
+        Value::Object(_) | Value::Reference(_) | Value::EmptyArray | Value::Array(_)
     )
 }
 
@@ -77,7 +84,11 @@ fn scalar_arguments(slots: &[Option<Value>]) -> bool {
 }
 
 fn scalar_array(slots: &[Option<Value>]) -> bool {
-    matches!(slots, [_, Some(Value::Array(array))] if array.values().all(scalar))
+    match slots {
+        [_, Some(Value::EmptyArray)] => true,
+        [_, Some(Value::Array(array))] => array.values().all(scalar),
+        _ => false,
+    }
 }
 
 // An explicit precision can produce a notice. Floats outside the integer

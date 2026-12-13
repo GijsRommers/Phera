@@ -98,10 +98,15 @@ pub(super) fn unserialize(
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
         let object = receiver(this.as_ref())?;
-        let field =
-            |index| args::array(&arguments, 0).and_then(|data| data.get(&ArrayKey::Int(index)));
-        let (Some(Value::Array(storage)), Some(Value::Array(members))) = (field(0), field(1))
-        else {
+        let data = args::array(&arguments, 0);
+        let field = |index| {
+            data.as_ref()
+                .and_then(|data| data.get(&ArrayKey::Int(index)))
+        };
+        let (Some(storage), Some(members)) = (
+            field(0).and_then(Value::as_array_ref),
+            field(1).and_then(Value::as_array_ref),
+        ) else {
             return Err(invalid("Incomplete or ill-typed serialization data"));
         };
         if storage.len() % 2 != 0 {

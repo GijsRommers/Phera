@@ -129,6 +129,7 @@ pub fn append(headers: &mut HeaderMap, metadata: &PhpArray) -> Result<(), String
         };
         let value = value.deref();
         match &*value {
+            Value::EmptyArray => {}
             Value::Array(values) => {
                 for (_, value) in values.iter() {
                     insert(headers, &name, &value.deref())?;

@@ -35,13 +35,11 @@ fn mx_uses_only_mail_exchangers_in_successful_answers() {
         assert!(matches!(result, Value::Bool(found) if found == success));
         let hosts = hosts.borrow();
         let weights = weights.borrow();
-        let (Value::Array(hosts), Value::Array(weights)) = (&*hosts, &*weights) else {
+        let (Some(hosts), Some(weights)) = (hosts.as_array_ref(), weights.as_array_ref()) else {
             panic!("getmxrr replaces both result variables with arrays");
         };
         if success {
-            assert!(
-                matches!(hosts.values().next(), Some(Value::String(host)) if host.as_bytes() == b"mail.test")
-            );
+            assert!(hosts.values().next().and_then(Value::as_str_bytes) == Some(&b"mail.test"[..]));
             assert!(matches!(weights.values().next(), Some(Value::Int(10))));
         } else {
             assert!(hosts.is_empty());

@@ -105,6 +105,8 @@ impl Machine<'_> {
                                 | Value::Int(_)
                                 | Value::Float(_)
                                 | Value::InternedStr(_)
+                                | Value::EmptyArray
+                                | Value::InlineStr(_)
                                 | Value::String(_)
                         )
                     }))

@@ -14,7 +14,8 @@ use phera_extension_api::{ArrayKey, PhpArray, Value};
 /// Why `callback` cannot be a callback, or `None` when its shape is right.
 pub(crate) fn invalid_reason(callback: &Value) -> Option<&'static str> {
     match &*callback.deref() {
-        Value::InternedStr(_) | Value::String(_) | Value::Object(_) => None,
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) | Value::Object(_) => None,
+        Value::EmptyArray => invalid_array_reason(&PhpArray::const_empty()),
         Value::Array(array) => invalid_array_reason(array),
         _ => Some("no array or string given"),
     }
@@ -27,7 +28,7 @@ fn invalid_array_reason(array: &PhpArray) -> Option<&'static str> {
     let is_class = |value: &Value| {
         matches!(
             &*value.deref(),
-            Value::InternedStr(_) | Value::String(_) | Value::Object(_)
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) | Value::Object(_)
         )
     };
     if array.len() != 2 {

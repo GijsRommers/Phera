@@ -24,7 +24,8 @@ pub(crate) async fn load(
 ) -> Result<Option<Rc<Key>>, NativeError> {
     let value = value.deref().clone();
     let array_password;
-    let (value, password) = if let Value::Array(array) = &value {
+    let array_opt = value.as_array_ref();
+    let (value, password) = if let Some(array) = &array_opt {
         let invalid = || {
             NativeError::value_error("Key array must be of the form array(0 => key, 1 => phrase)")
         };
@@ -66,6 +67,7 @@ pub(crate) async fn load(
     }
     let string = match value {
         Value::InternedStr(string) => string.to_php_string(),
+        Value::InlineStr(string) => string.to_php_string(),
         Value::String(string) => string,
         Value::Object(_) => context.stringify(&value).await?,
         _ => return Ok(None),

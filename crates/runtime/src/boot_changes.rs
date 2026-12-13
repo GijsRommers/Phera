@@ -46,9 +46,11 @@ impl BootChanges {
     pub(crate) fn between(before: &[(&'static str, PhpArray)], snapshot: &Snapshot) -> Self {
         let mut changes = Vec::new();
         for (name, initial) in before {
-            let current = match snapshot.global(name) {
-                Some(Value::Array(array)) => array,
-                _ => continue,
+            let Some(global) = snapshot.global(name) else {
+                continue;
+            };
+            let Some(current) = global.as_array_ref() else {
+                continue;
             };
             let mut changed: Vec<(ArrayKey, bool)> = current
                 .iter()
@@ -75,6 +77,7 @@ impl BootChanges {
         REQUEST_SUPERGLOBALS
             .iter()
             .filter_map(|name| match vm.global(name) {
+                Some(Value::EmptyArray) => Some((*name, PhpArray::new())),
                 Some(Value::Array(array)) => Some((*name, (*array).clone())),
                 _ => None,
             })
@@ -136,13 +139,14 @@ impl Carried {
 fn same(old: &Value, new: &Value) -> bool {
     match (old, new) {
         (Value::InternedStr(old), Value::InternedStr(new)) => std::ptr::eq(*old, *new),
-        (Value::InternedStr(old), Value::String(new)) => old.as_bytes() == new.as_bytes(),
-        (Value::String(old), Value::InternedStr(new)) => old.as_bytes() == new.as_bytes(),
-        (Value::String(old), Value::String(new)) => old.as_bytes() == new.as_bytes(),
+        (old, new) if old.str_ref().is_some() && new.str_ref().is_some() => {
+            old.as_str_bytes() == new.as_str_bytes()
+        }
         (Value::Int(old), Value::Int(new)) => old == new,
         (Value::Float(old), Value::Float(new)) => old.to_bits() == new.to_bits(),
         (Value::Bool(old), Value::Bool(new)) => old == new,
         (Value::Null, Value::Null) => true,
+        (Value::EmptyArray, Value::EmptyArray) => true,
         (Value::Array(old), Value::Array(new)) => std::rc::Rc::ptr_eq(old, new),
         _ => false,
     }

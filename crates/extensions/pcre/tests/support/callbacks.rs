@@ -78,14 +78,14 @@ impl Context for Harness {
                 }
             })
             .await;
-            let Value::String(name) = callable else {
+            let Some(name) = callable.str_ref() else {
                 return Err(NativeError::type_error("Invalid test callable"));
             };
             let Value::Array(captures) = &arguments[0] else {
                 panic!("expected match array");
             };
             let mut whole = captures.get(&ArrayKey::Int(0)).unwrap().clone();
-            let name = name.to_string_lossy();
+            let name = String::from_utf8_lossy(name.as_bytes());
             match name.as_ref() {
                 "identity" => return Ok(whole),
                 "fail" => return Err(NativeError::value_error("callback failed")),

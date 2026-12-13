@@ -25,7 +25,7 @@ pub(super) async fn parse(
         return Ok(Ok(None));
     };
     let name = name.deref();
-    let Value::Array(name) = &*name else {
+    let Some(name) = name.as_array_ref() else {
         return Ok(Err("expected an array here".into()));
     };
     let fallback = SockRef::from(socket)

@@ -47,6 +47,7 @@ pub fn strings(value: Value) -> Result<Strings, Recursive> {
         };
         match value {
             Value::InternedStr(string) => strings.values.push(string.to_php_string()),
+            Value::InlineStr(string) => strings.values.push(string.to_php_string()),
             Value::String(string) => strings.values.push(string),
             Value::Reference(cell) => {
                 let address = Rc::as_ptr(&cell) as usize;

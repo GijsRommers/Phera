@@ -79,7 +79,8 @@ pub async fn unserialize(context: &mut dyn Context, arguments: &[Value]) -> Nati
     if input.is_empty() {
         return Ok(Value::Bool(false));
     }
-    let options = options::read(context, args::array(arguments, 1).map(Rc::as_ref)).await?;
+    let options_array = args::array(arguments, 1);
+    let options = options::read(context, options_array.as_deref()).await?;
     if plain::applies(input.as_bytes()) {
         return plain::read(context, input.as_bytes(), &options);
     }

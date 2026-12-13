@@ -120,6 +120,7 @@ fn convert_value(
     let mut converted = Vec::new();
     while let Some(work) = pending.pop() {
         match work {
+            Work::Convert(Value::EmptyArray) => converted.push(Value::EmptyArray),
             Work::Convert(Value::Array(array)) => {
                 pending.push(Work::Collect(
                     array.iter().map(|(key, _)| key.clone()).collect(),
@@ -129,6 +130,20 @@ fn convert_value(
                 pending.extend(values.into_iter().rev().map(Work::Convert));
             }
             Work::Convert(Value::InternedStr(string)) => {
+                let source = match from {
+                    [only] => Some(*only),
+                    _ => guess(string.as_bytes(), from, true),
+                };
+                let Some(source) = source else {
+                    ctx.warning(
+                        "mb_convert_encoding(): Unable to detect character encoding".into(),
+                    );
+                    return Ok(Value::Bool(false));
+                };
+                let points = decode(string.as_bytes(), source);
+                converted.push(Value::from(encode_result(ctx, &points, to)));
+            }
+            Work::Convert(Value::InlineStr(string)) => {
                 let source = match from {
                     [only] => Some(*only),
                     _ => guess(string.as_bytes(), from, true),
@@ -329,11 +344,17 @@ fn encoding_list(
     let detect_order = ctx.state().slot_or_default::<Settings>().detect.clone();
     let names: Vec<String> = match value {
         Value::Null => return Ok(detect_order),
+        Value::EmptyArray => Vec::new(),
         Value::Array(array) => array
             .iter()
             .map(|(_, name)| crate::string_of(name))
             .collect(),
         Value::InternedStr(names) => names
+            .to_string_lossy()
+            .split(',')
+            .map(str::to_owned)
+            .collect(),
+        Value::InlineStr(names) => names
             .to_string_lossy()
             .split(',')
             .map(str::to_owned)

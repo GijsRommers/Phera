@@ -299,6 +299,17 @@ impl TableComparison {
                 let left_value = left_value.try_deref()?;
                 let right_value = right_value.try_deref()?;
                 let result = match (&*left_value, &*right_value) {
+                    (Value::EmptyArray, Value::EmptyArray) => continue,
+                    // A pristine `[]` against a real array still descends, so
+                    // the recursion guard sees the other side first, as in PHP.
+                    (Value::EmptyArray, Value::Array(b)) => {
+                        child = Some((Table::Array(PhpArray::empty_rc()), Table::Array(b.clone())));
+                        break;
+                    }
+                    (Value::Array(a), Value::EmptyArray) => {
+                        child = Some((Table::Array(a.clone()), Table::Array(PhpArray::empty_rc())));
+                        break;
+                    }
                     (Value::Array(a), Value::Array(b)) => {
                         if Rc::ptr_eq(a, b) {
                             continue;

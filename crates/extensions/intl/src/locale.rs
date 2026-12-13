@@ -234,6 +234,7 @@ fn compose(context: &mut dyn Context, arguments: &[Value], site: &str) -> Native
     if let Some(value) = fields.get(&ArrayKey::str("grandfathered")) {
         return match &*value.deref() {
             Value::InternedStr(value) => Ok(Value::InternedStr(value)),
+            Value::InlineStr(value) => Ok(Value::InlineStr(*value)),
             Value::String(value) => Ok(Value::from(value.clone())),
             _ => invalid_field(context, site),
         };
@@ -255,7 +256,7 @@ fn compose(context: &mut dyn Context, arguments: &[Value], site: &str) -> Native
         ("variant", 15, None),
         ("private", 15, Some("x")),
     ] {
-        if append(fields, &mut result, field, groups, prefix).is_none() {
+        if append(&fields, &mut result, field, groups, prefix).is_none() {
             return invalid_field(context, site);
         }
     }
@@ -274,7 +275,9 @@ fn append(
     if let Some(value) = fields.get(&key) {
         match &*value.deref() {
             Value::InternedStr(string) if groups == 0 => values.push(string.to_php_string()),
+            Value::InlineStr(string) if groups == 0 => values.push(string.to_php_string()),
             Value::String(string) if groups == 0 => values.push(string.clone()),
+            Value::EmptyArray if groups > 0 => {}
             Value::Array(items) if groups > 0 => {
                 for (_, value) in items.iter() {
                     let string = value.deref().to_php_string()?;

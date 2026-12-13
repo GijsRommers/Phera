@@ -237,7 +237,7 @@ fn all_gcm_nonce_lengths_match_php() {
                 let (ciphertext, tag) = matrix
                     .case("openssl_encrypt", arguments.clone(), Some(5))
                     .expect("encrypt returns a result");
-                assert!(matches!(ciphertext, Value::String(_)));
+                assert!(ciphertext.str_ref().is_some());
                 arguments[0] = ciphertext;
                 arguments[5] = tag;
                 arguments.pop();

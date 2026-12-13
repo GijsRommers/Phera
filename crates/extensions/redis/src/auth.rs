@@ -12,7 +12,7 @@ pub fn credentials(
             .map(|v| phera_extension_api::value::to_php_string(v, context.diagnostics()))
             .transpose()
     };
-    let Value::Array(values) = value else {
+    let Some(values) = value.as_array_ref() else {
         return Ok(text(context, Some(value))?.map(Value::String));
     };
     if !matches!(values.len(), 1 | 2) {

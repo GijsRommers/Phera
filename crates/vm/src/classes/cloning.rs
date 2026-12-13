@@ -129,6 +129,7 @@ impl Vm {
             )));
         };
         let with = match with {
+            Some(Value::EmptyArray) => Some(Rc::new(PhpArray::new())),
             Some(Value::Array(properties)) => Some(properties),
             Some(other) => {
                 return Err(NativeError::type_error(format!(

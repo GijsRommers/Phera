@@ -25,7 +25,7 @@ pub(crate) fn register_request_parse_body(registry: &mut Registry) {
 
 fn parse(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
-        let limits = FormLimits::from_options(context, args::array(&arguments, 0).map(|a| &**a))?;
+        let limits = FormLimits::from_options(context, args::array(&arguments, 0).as_deref())?;
         let content_type = content_type(context)?;
         let input = request_input(context.state()).cloned().unwrap_or_default();
         if is_urlencoded(&content_type) {

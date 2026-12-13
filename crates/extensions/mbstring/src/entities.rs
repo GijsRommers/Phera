@@ -97,8 +97,8 @@ fn mb_decode_numericentity(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
 /// The map as ranges of four. PHP converts each element to an integer and
 /// keeps its low 32 bits.
 fn ranges(a: &[Value], function: &str) -> Result<Vec<[u32; 4]>, NativeError> {
-    let map = args::array(a, 1).cloned().unwrap_or_default();
-    if map.len() % 4 != 0 {
+    let map = args::array(a, 1).unwrap_or_else(phera_extension_api::ArrayRef::empty);
+    if !map.len().is_multiple_of(4) {
         return Err(NativeError::value_error(format!(
             "{function}(): Argument #2 ($map) must have a multiple of 4 elements"
         )));

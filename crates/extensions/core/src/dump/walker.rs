@@ -175,6 +175,7 @@ async fn enter(
         leading_written: false,
     };
     let container = match &*value.deref() {
+        Value::EmptyArray => Container::Array(PhpArray::empty_rc()),
         Value::Array(array) => Container::Array(array.clone()),
         Value::Object(object)
             if object.class.is_enum()

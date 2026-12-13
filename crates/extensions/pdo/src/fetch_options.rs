@@ -75,7 +75,7 @@ pub fn validate(
     let count = arguments.len();
     if matches!(method, Method::All) && count > 2 {
         let third = args::value(arguments, 2);
-        if !matches!(third, Value::Array(_) | Value::Null) {
+        if !matches!(third, Value::EmptyArray | Value::Array(_) | Value::Null) {
             return Err(NativeError::type_error(format!(
                 "{name}(): Argument #3 must be of type ?array, {} given",
                 type_name(third)
@@ -108,6 +108,12 @@ pub fn validate(
         let column = match value {
             Value::Int(column) => *column,
             Value::InternedStr(text) => text.to_string_lossy().parse::<i64>().map_err(|_| {
+                NativeError::type_error(format!(
+                    "{name}(): Argument #{} must be of type int, string given",
+                    offset + 2
+                ))
+            })?,
+            Value::InlineStr(text) => text.to_string_lossy().parse::<i64>().map_err(|_| {
                 NativeError::type_error(format!(
                     "{name}(): Argument #{} must be of type int, string given",
                     offset + 2
@@ -148,11 +154,11 @@ pub fn validate(
 fn type_name(value: &Value) -> &'static str {
     match value {
         Value::Int(_) => "int",
-        Value::InternedStr(_) | Value::String(_) => "string",
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => "string",
         Value::Float(_) => "float",
         Value::Bool(_) => "bool",
         Value::Null => "null",
-        Value::Array(_) => "array",
+        Value::EmptyArray | Value::Array(_) => "array",
         _ => "object",
     }
 }

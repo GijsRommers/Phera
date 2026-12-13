@@ -80,6 +80,9 @@ impl<'a> Formatter<'a> {
                     Value::InternedStr(string) => {
                         specifier.append_string(result, string.as_bytes())?
                     }
+                    Value::InlineStr(string) => {
+                        specifier.append_string(result, string.as_bytes())?
+                    }
                     Value::String(string) => specifier.append_string(result, string.as_bytes())?,
                     Value::Int(number) => {
                         text.clear();

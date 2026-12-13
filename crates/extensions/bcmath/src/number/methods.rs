@@ -88,6 +88,7 @@ fn operand(raw: &Value, argument: Argument) -> Result<Decimal> {
     match raw {
         Value::Int(integer) => Ok(Decimal::integer(*integer)),
         Value::InternedStr(string) => argument.parse(string.as_bytes()),
+        Value::InlineStr(string) => argument.parse(string.as_bytes()),
         Value::String(string) => argument.parse(string.as_bytes()),
         Value::Object(object) => {
             value(object).ok_or_else(|| NativeError::error("BcMath\\Number is not initialized"))
@@ -244,7 +245,7 @@ fn unserialize(_: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value])
     };
     let this = this.ok_or_else(invalid)?;
     let raw = args::array(values, 0)
-        .and_then(|data| data.get(&ArrayKey::str("value")))
+        .and_then(|data| data.as_rc()?.get(&ArrayKey::str("value")))
         .ok_or_else(invalid)?;
     let raw = raw.deref();
     let Some(encoded) = raw.as_str_bytes() else {

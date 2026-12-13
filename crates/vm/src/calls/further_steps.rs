@@ -486,6 +486,8 @@ fn is_plain_scalar(value: &Value) -> bool {
             | Value::Int(_)
             | Value::Float(_)
             | Value::InternedStr(_)
+            | Value::EmptyArray
+            | Value::InlineStr(_)
             | Value::String(_)
     )
 }

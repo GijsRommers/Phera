@@ -119,12 +119,12 @@ pub(crate) fn class_has_no_attributes(class: &ClassInfo) -> bool {
 pub(crate) fn accepts_empty_filter(arguments: &[Option<Value>]) -> bool {
     matches!(
         arguments,
-        [] | [Some(Value::InternedStr(_) | Value::String(_) | Value::Null)]
-            | [
-                Some(Value::InternedStr(_) | Value::String(_) | Value::Null),
-                Some(Value::Int(0))
-            ]
-            | [Some(Value::Null), Some(Value::Int(INSTANCEOF))]
+        [] | [Some(
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) | Value::Null
+        )] | [
+            Some(Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) | Value::Null),
+            Some(Value::Int(0))
+        ] | [Some(Value::Null), Some(Value::Int(INSTANCEOF))]
     )
 }
 

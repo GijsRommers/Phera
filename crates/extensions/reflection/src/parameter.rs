@@ -250,6 +250,16 @@ fn construct(
                 .ok_or_else(|| {
                     exception("The parameter specified by its name could not be found")
                 })?,
+            Some(Value::InlineStr(name)) => function
+                .parameters
+                .iter()
+                .position(|parameter| parameter.name == name.to_string_lossy())
+                .ok_or_else(|| {
+                    exception(format!(
+                        "Parameter ${} does not exist",
+                        name.to_string_lossy()
+                    ))
+                })?,
             Some(Value::String(name)) => function
                 .parameters
                 .iter()
@@ -280,6 +290,7 @@ fn construct(
 fn function_target(value: &Value) -> Result<FunctionTarget, phera_extension_api::NativeError> {
     match value {
         Value::InternedStr(name) => Ok(FunctionTarget::Named(name.to_string_lossy())),
+        Value::InlineStr(name) => Ok(FunctionTarget::Named(name.to_string_lossy())),
         Value::String(name) => Ok(FunctionTarget::Named(name.to_string_lossy())),
         Value::Object(object) if object.class.name() == "Closure" => {
             Ok(FunctionTarget::Closure(Rc::downgrade(object)))
@@ -288,7 +299,8 @@ fn function_target(value: &Value) -> Result<FunctionTarget, phera_extension_api:
             class: object.class.name().into(),
             name: "__invoke".into(),
         }),
-        Value::Array(array) => {
+        array @ (Value::EmptyArray | Value::Array(_)) => {
+            let array = array.as_array_ref().expect("checked array");
             let (Some(class), Some(method)) = (
                 array.get(&ArrayKey::Int(0)),
                 array.get(&ArrayKey::Int(1)).and_then(Value::str_ref),

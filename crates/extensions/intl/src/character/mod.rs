@@ -82,6 +82,14 @@ fn codepoint(value: &Value) -> Result<u32, &'static str> {
                 "a string which is exactly one UTF-8 codepoint long."
             ))
         }
+        Value::InlineStr(value) => {
+            let text = std::str::from_utf8(value.as_bytes()).map_err(|_| INVALID)?;
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(character), None) => Ok(character as u32),
+                _ => Err(INVALID),
+            }
+        }
         Value::String(value) => {
             let text = std::str::from_utf8(value.as_bytes()).map_err(|_| INVALID)?;
             let mut chars = text.chars();

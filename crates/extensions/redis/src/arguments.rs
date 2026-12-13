@@ -128,7 +128,11 @@ pub fn pfcount(name: &str, context: &mut dyn Context, arguments: &[Value]) -> Pr
     if arguments.first().is_some_and(|value| {
         !matches!(
             value,
-            Value::InternedStr(_) | Value::String(_) | Value::Array(_)
+            Value::InternedStr(_)
+                | Value::InlineStr(_)
+                | Value::String(_)
+                | Value::EmptyArray
+                | Value::Array(_)
         )
     }) {
         context.warning(format!(

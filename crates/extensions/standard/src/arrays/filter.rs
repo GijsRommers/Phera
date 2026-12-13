@@ -14,10 +14,10 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[ARRAY_FILTER, ARRAY_REDUCE];
 
 pub(super) fn register_sync_selectors(registry: &mut Registry) {
     registry.register_sync_selector("array_filter", |slots| match slots {
-        [Some(Value::Array(_))]
-        | [Some(Value::Array(_)), Some(Value::Null)]
+        [Some(Value::EmptyArray | Value::Array(_))]
+        | [Some(Value::EmptyArray | Value::Array(_)), Some(Value::Null)]
         | [
-            Some(Value::Array(_)),
+            Some(Value::EmptyArray | Value::Array(_)),
             Some(Value::Null),
             Some(Value::Int(_)),
         ] => Some(array_filter_truthy),

@@ -51,7 +51,7 @@ impl NativeError {
                 let code = code.into();
                 if !matches!(
                     code,
-                    Value::Int(_) | Value::InternedStr(_) | Value::String(_)
+                    Value::Int(_) | Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)
                 ) {
                     return Self::error(
                         "Phera internal error: native exception code must be int or string",

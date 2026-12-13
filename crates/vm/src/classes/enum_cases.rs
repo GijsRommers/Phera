@@ -252,6 +252,9 @@ impl BackingBuilder {
         let key = match (self.backing, backing) {
             (EnumBacking::Int, Value::Int(number)) => ArrayKey::Int(number),
             (EnumBacking::String, Value::InternedStr(string)) => ArrayKey::Interned(string),
+            (EnumBacking::String, Value::InlineStr(string)) => {
+                ArrayKey::from_bytes(string.as_bytes())
+            }
             (EnumBacking::String, Value::String(string)) => ArrayKey::String(string),
             (backing, value) => {
                 let expected = match backing {

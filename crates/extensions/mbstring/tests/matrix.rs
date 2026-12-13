@@ -162,7 +162,7 @@ fn hostile_arguments() {
                 let empty_output_encoding = f == "mb_http_output"
                     && count == 1
                     && (matches!(value, Value::Bool(false))
-                        || matches!(&value, Value::String(text) if text.is_empty()));
+                        || value.as_str_bytes().is_some_and(<[u8]>::is_empty));
                 let reads_output_encoding =
                     count == 0 && matches!(f, "mb_http_output" | "mb_get_info");
                 let arguments = vec![value.clone(); count];

@@ -14,8 +14,12 @@ use crate::Vm;
 pub(crate) fn new_array(capacity: u16) -> Value {
     match capacity {
         0 => Value::empty_array(),
-        UNRESERVED_ARRAY_CAPACITY => Value::from(PhpArray::new()),
-        capacity => Value::from(PhpArray::with_capacity(capacity.into())),
+        // A non-empty literal is about to be filled: allocate the table
+        // now instead of promoting `EmptyArray` on the first insert.
+        UNRESERVED_ARRAY_CAPACITY => Value::Array(Rc::new(PhpArray::new())),
+        // Keep the preallocated table: `Value::from` would collapse a
+        // pristine-empty array to `EmptyArray` and drop the capacity hint.
+        capacity => Value::Array(Rc::new(PhpArray::with_capacity(capacity.into()))),
     }
 }
 
@@ -99,21 +103,25 @@ impl Vm {
             .current_slot_mut(register)
             .and_then(Option::take)
             .unwrap_or_default();
-        let Value::Array(array) = &mut target else {
+        let Some(array) = target.array_make_mut() else {
             return Err(internal_error!("array"));
         };
-        let array = Rc::make_mut(array);
         if mode == ArrayWrite::Spread {
-            let Value::Array(source) = value else {
-                return Err(NativeError::error(
-                    "Only arrays and Traversables can be unpacked",
-                ));
-            };
-            for (key, value) in source.iter() {
-                if matches!(key, ArrayKey::Int(_)) {
-                    array.push(value.clone())?;
-                } else {
-                    array.insert(key, value.clone());
+            match value {
+                Value::EmptyArray => {}
+                Value::Array(source) => {
+                    for (key, value) in source.iter() {
+                        if matches!(key, ArrayKey::Int(_)) {
+                            array.push(value.clone())?;
+                        } else {
+                            array.insert(key, value.clone());
+                        }
+                    }
+                }
+                _ => {
+                    return Err(NativeError::error(
+                        "Only arrays and Traversables can be unpacked",
+                    ));
                 }
             }
         } else if let Some(key) = key {

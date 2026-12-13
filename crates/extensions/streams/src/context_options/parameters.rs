@@ -20,7 +20,7 @@ pub(super) fn set_params(context: &mut dyn Context, arguments: &[Value]) -> Nati
     if let Some(params) = args::array(arguments, 1) {
         // Resolve the callback with no borrow of the resource held.
         let mut options = update_options(&target, function, |data| Ok(data.clone()))?;
-        let result = update_params(context, &mut options, params, function, "context");
+        let result = update_params(context, &mut options, &params, function, "context");
         update_options(&target, function, |data| {
             *data = options;
             Ok(())
@@ -57,10 +57,10 @@ pub(super) fn update_params(
     }
     if let Some(input) = params.get(&ArrayKey::str("options")) {
         let value = input.deref();
-        let Value::Array(array) = &*value else {
+        let Some(array) = value.as_array_ref() else {
             return Err(NativeError::type_error("Invalid stream/context parameter"));
         };
-        merge(&mut data.wrappers, array)?;
+        merge(&mut data.wrappers, &array)?;
     }
     Ok(())
 }

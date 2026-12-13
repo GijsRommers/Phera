@@ -16,7 +16,7 @@ fn replace(
     object: &phera_extension_api::Object,
     array: &RefCell<Value>,
 ) -> Result<(), phera_extension_api::NativeError> {
-    if let Value::Array(array) = &*array.try_borrow().map_err(|_| crate::busy())? {
+    if let Some(array) = array.try_borrow().map_err(|_| crate::busy())?.to_array_rc() {
         Target::of(object)?.update(|target| {
             *target = array.as_ref().clone();
             Ok(())

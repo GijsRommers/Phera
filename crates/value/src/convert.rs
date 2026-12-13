@@ -323,6 +323,8 @@ pub fn to_bool(v: &Value) -> bool {
         Value::Int(i) => *i != 0,
         Value::Float(f) => *f != 0.0, // NaN is true, -0.0 is false
         Value::InternedStr(s) => s.is_truthy(),
+        Value::EmptyArray => false,
+        Value::InlineStr(s) => s.is_truthy(),
         Value::String(s) => !(s.is_empty() || (s.len() == 1 && s[0] == b'0')),
         Value::Array(a) => !a.is_empty(),
         Value::Object(object) => !matches!(
@@ -359,11 +361,17 @@ pub fn to_int(v: &Value, diag: &mut dyn Diagnostics) -> Result<i64, OpError> {
             Some(NumVal::Float(f)) => float_string_to_int(f),
             None => 0,
         }),
+        Value::InlineStr(s) => Ok(match parse_numeric(s.as_bytes()).value {
+            Some(NumVal::Int(i)) => i,
+            Some(NumVal::Float(f)) => float_string_to_int(f),
+            None => 0,
+        }),
         Value::String(s) => Ok(match parse_numeric(s.as_bytes()).value {
             Some(NumVal::Int(i)) => i,
             Some(NumVal::Float(f)) => float_string_to_int(f),
             None => 0,
         }),
+        Value::EmptyArray => Ok(0),
         Value::Array(a) => Ok(i64::from(!a.is_empty())),
         // Casting an ordinary object warns and gives 1; only arithmetic on one throws.
         Value::Object(o) => {
@@ -389,7 +397,9 @@ pub fn to_float(v: &Value, diag: &mut dyn Diagnostics) -> Result<f64, OpError> {
         Value::Int(i) => Ok(*i as f64),
         Value::Float(f) => Ok(*f),
         Value::InternedStr(s) => Ok(strtod_prefix(s.as_bytes())),
+        Value::InlineStr(s) => Ok(strtod_prefix(s.as_bytes())),
         Value::String(s) => Ok(strtod_prefix(s.as_bytes())),
+        Value::EmptyArray => Ok(0.0),
         Value::Array(a) => Ok(if a.is_empty() { 0.0 } else { 1.0 }),
         Value::Object(o) => {
             if let Some(Value::Float(value)) = o.class.cast(o, ObjectCast::Float) {
@@ -424,13 +434,15 @@ pub fn to_php_string(v: &Value, diag: &mut dyn Diagnostics) -> Result<PhpString,
             )))
         }
         Value::InternedStr(s) => Ok(s.to_php_string()),
+        Value::InlineStr(s) => Ok(s.to_php_string()),
         Value::String(s) => Ok(s.clone()),
-        Value::Array(_) => {
+        Value::EmptyArray | Value::Array(_) => {
             diag.warning("Array to string conversion".to_string());
             Ok(PhpString::from("Array"))
         }
         Value::Object(o) => match o.class.cast(o, ObjectCast::String) {
             Some(Value::InternedStr(text)) => Ok(text.to_php_string()),
+            Some(Value::InlineStr(text)) => Ok(text.to_php_string()),
             Some(Value::String(text)) => Ok(text),
             _ => Err(OpError::new(
                 ErrorKind::Error,
@@ -445,16 +457,38 @@ pub fn to_php_string(v: &Value, diag: &mut dyn Diagnostics) -> Result<PhpString,
     }
 }
 
-/// String conversion that preserves `Value::InternedStr` without allocating.
+/// String conversion that preserves `Value::InternedStr` and `Value::InlineStr`
+/// without allocating.
 pub fn to_string_value(v: &Value, diag: &mut dyn Diagnostics) -> Result<Value, OpError> {
     match &*v.deref() {
         Value::InternedStr(s) => Ok(Value::InternedStr(s)),
+        Value::InlineStr(s) => Ok(Value::InlineStr(*s)),
         Value::String(s) => Ok(Value::String(s.clone())),
         Value::Int(i @ 0..=9) => Ok(Value::InternedStr(crate::InternedStr::byte(
             b'0' + *i as u8,
         ))),
+        Value::Int(i) => {
+            let (digits, at) = crate::integer_text::integer_digits(*i);
+            Ok(Value::from_bytes(&digits[at..]))
+        }
         Value::Bool(true) => Ok(Value::InternedStr(crate::InternedStr::byte(b'1'))),
         Value::Null | Value::Bool(false) => Ok(Value::InternedStr(crate::InternedStr::empty())),
+        Value::EmptyArray | Value::Array(_) => {
+            diag.warning("Array to string conversion".to_string());
+            Ok(Value::from_bytes(b"Array"))
+        }
+        Value::Object(o) => match o.class.cast(o, ObjectCast::String) {
+            Some(text @ (Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_))) => {
+                Ok(text)
+            }
+            _ => Err(OpError::new(
+                ErrorKind::Error,
+                format!(
+                    "Object of class {} could not be converted to string",
+                    o.class.name()
+                ),
+            )),
+        },
         _ => to_php_string(v, diag).map(Value::String),
     }
 }
@@ -467,7 +501,7 @@ pub fn to_array(v: &Value, diag: &mut dyn Diagnostics) -> PhpArray {
         diag.warning("unexpected NAN value was coerced to array".to_string());
     }
     match &*v.deref() {
-        Value::Null => PhpArray::new(),
+        Value::Null | Value::EmptyArray => PhpArray::new(),
         Value::Array(a) => (**a).clone(),
         Value::Object(o) => o.lazy_properties(),
         val => {
@@ -476,6 +510,7 @@ pub fn to_array(v: &Value, diag: &mut dyn Diagnostics) -> PhpArray {
                 Value::Int(i) => Value::Int(*i),
                 Value::Float(f) => Value::Float(*f),
                 Value::InternedStr(s) => Value::InternedStr(s),
+                Value::InlineStr(s) => Value::InlineStr(*s),
                 Value::String(s) => Value::String(s.clone()),
                 Value::Resource(r) => Value::Resource(r.clone()),
                 _ => unreachable!(),

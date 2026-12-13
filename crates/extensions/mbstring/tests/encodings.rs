@@ -18,9 +18,10 @@ fn every_representable_scalar() {
     let transfer = ["BASE64", "UUENCODE", "HTML-ENTITIES", "Quoted-Printable"];
     let names: Vec<String> = listed
         .iter()
-        .filter_map(|(_, name)| match name {
-            Value::String(name) => Some(name.to_string_lossy()),
-            _ => None,
+        .filter_map(|(_, name)| {
+            name.as_str_bytes()
+                .filter(|_| matches!(name, Value::String(_) | Value::InlineStr(_)))
+                .map(|name| String::from_utf8_lossy(name).into_owned())
         })
         .filter(|name| !transfer.contains(&name.as_str()))
         .collect();
@@ -131,12 +132,15 @@ fn listed_encodings_exist_in_php_with_the_same_names() {
     for name in &names {
         matrix.case("mb_encoding_aliases", vec![name.clone()]);
         matrix.case("mb_preferred_mime_name", vec![name.clone()]);
-        let Ok(Value::Array(aliases)) = call(
+        let Ok(aliases) = call(
             &matrix.registry,
             &mut matrix.context,
             "mb_encoding_aliases",
             vec![name.clone()],
         ) else {
+            panic!("mb_encoding_aliases returns an array");
+        };
+        let Some(aliases) = aliases.as_array_ref() else {
             panic!("mb_encoding_aliases returns an array");
         };
         for (_, alias) in aliases.iter() {

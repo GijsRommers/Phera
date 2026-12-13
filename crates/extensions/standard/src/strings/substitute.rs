@@ -64,7 +64,10 @@ async fn replace_substrings(context: &mut dyn Context, arguments: &[Value]) -> N
     // name needs `array|` added. A null offset is deprecated as PHP words it.
     let mut scalars = arguments.to_vec();
     for index in [2, 3] {
-        if matches!(scalars.get(index), Some(Value::Array(_))) {
+        if matches!(
+            scalars.get(index),
+            Some(Value::EmptyArray | Value::Array(_))
+        ) {
             scalars[index] = Value::Int(0);
         }
     }
@@ -128,7 +131,7 @@ async fn replace_part(
     // An array argument gives its value at this position, others give
     // themselves.
     let nth = |index: usize| match args::array(arguments, index) {
-        Some(array) => array.values().nth(position),
+        Some(array) => array.as_rc().and_then(|array| array.values().nth(position)),
         None => scalars.get(index),
     };
     let string = stringify(context, string).await?;
@@ -189,6 +192,11 @@ fn strtr(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Na
 }
 
 async fn translate(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+    if let [string_val, Value::EmptyArray] = arguments
+        && string_val.as_str_bytes().is_some()
+    {
+        return Ok(string_val.clone());
+    }
     if let [string_val, Value::Array(pairs)] = arguments
         && let Some(string) = string_val.as_str_bytes()
     {
@@ -223,7 +231,7 @@ async fn translate(context: &mut dyn Context, arguments: &[Value]) -> NativeResu
         return Ok(Value::from(""));
     }
     if let Some(pairs) = args::array(&prepared, 1) {
-        return translate_pairs(context, string, pairs).await;
+        return translate_pairs(context, string, &pairs).await;
     }
     let mut table: [u8; 256] = std::array::from_fn(|byte| byte as u8);
     for (&from, &to) in args::bytes(&prepared, 1)

@@ -1,7 +1,7 @@
 //! Array key helpers for the interpreter loop's fast element reads and writes.
 
 use phera_bytecode::Reg;
-use phera_value::{ArrayKey, InternedStr, PhpArray, PhpString, Value};
+use phera_value::{ArrayKey, InlineStr, InternedStr, PhpArray, PhpString, Value};
 
 use crate::calls::execution_loop::{Machine, Position};
 
@@ -11,6 +11,7 @@ use crate::calls::execution_loop::{Machine, Position};
 pub(super) enum FastKey<'a> {
     Int(i64),
     Interned(&'static InternedStr),
+    Inline(InlineStr),
     Str(&'a PhpString),
 }
 
@@ -22,6 +23,7 @@ impl FastKey<'_> {
         match self {
             Self::Int(integer) => array.get_int(integer),
             Self::Interned(string) => array.get_interned(string),
+            Self::Inline(string) => array.get_str_bytes(string.as_bytes()),
             Self::Str(string) => array.get_str(string),
         }
     }
@@ -37,6 +39,7 @@ impl Machine<'_> {
         {
             [Some(Value::Int(integer))] => Some(FastKey::Int(*integer)),
             [Some(Value::InternedStr(string))] => Some(FastKey::Interned(string)),
+            [Some(Value::InlineStr(string))] => Some(FastKey::Inline(*string)),
             [Some(Value::String(string))] => Some(FastKey::Str(string)),
             _ => None,
         }
@@ -50,6 +53,7 @@ impl Machine<'_> {
         {
             [Some(Value::Int(integer))] => Some(ArrayKey::Int(*integer)),
             [Some(Value::InternedStr(string))] => Some(string.to_array_key()),
+            [Some(Value::InlineStr(string))] => Some(ArrayKey::from_bytes(string.as_bytes())),
             [Some(Value::String(string))] => Some(ArrayKey::from_string(string.clone())),
             _ => None,
         }

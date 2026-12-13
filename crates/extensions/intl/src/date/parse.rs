@@ -32,6 +32,10 @@ pub fn parse(
                     .ok()
                     .and_then(|text| text.parse::<i64>().ok())
                     .unwrap_or(0),
+                Value::InlineStr(text) => std::str::from_utf8(text.as_bytes())
+                    .ok()
+                    .and_then(|text| text.trim().parse().ok())
+                    .unwrap_or(0),
                 Value::String(text) => std::str::from_utf8(text.as_bytes())
                     .ok()
                     .and_then(|text| text.parse::<i64>().ok())

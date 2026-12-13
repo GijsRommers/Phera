@@ -93,6 +93,7 @@ impl RowClass {
         let argument = args::value(arguments, offset + 2);
         let ctor_arguments = match &*argument.deref() {
             Value::Null => None,
+            Value::EmptyArray => Some(PhpArray::empty_rc()),
             Value::Array(arguments) => Some(arguments.clone()),
             value => {
                 return Err(NativeError::type_error(format!(
@@ -121,7 +122,7 @@ impl RowClass {
                 "PDOStatement::fetchObject(): Argument #1 ($class) must be a valid class name, {name} given"
             )));
         };
-        let arguments = args::array(arguments, 1).cloned();
+        let arguments = args::array(arguments, 1).map(|a| a.to_rc());
         if arguments
             .as_ref()
             .is_some_and(|arguments| !arguments.is_empty())

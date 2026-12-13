@@ -233,6 +233,10 @@ fn position(arguments: &[Value], index: usize) -> i64 {
                     .ok()
                     .and_then(|value| value.parse::<i64>().ok())
                     .unwrap_or(0),
+                Value::InlineStr(value) => std::str::from_utf8(value.as_bytes())
+                    .ok()
+                    .and_then(|text| text.trim().parse().ok())
+                    .unwrap_or(0),
                 Value::String(value) => std::str::from_utf8(value.as_bytes())
                     .ok()
                     .and_then(|value| value.parse::<i64>().ok())

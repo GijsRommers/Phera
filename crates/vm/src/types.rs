@@ -30,8 +30,8 @@ pub(crate) fn own_type(value: &Value) -> TypeMask {
         Value::Bool(false) => TypeMask::FALSE,
         Value::Int(_) => TypeMask::INT,
         Value::Float(_) => TypeMask::FLOAT,
-        Value::InternedStr(_) | Value::String(_) => TypeMask::STRING,
-        Value::Array(_) => TypeMask::ARRAY,
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => TypeMask::STRING,
+        Value::EmptyArray | Value::Array(_) => TypeMask::ARRAY,
         Value::Object(_) => TypeMask::OBJECT,
         _ => TypeMask::default(),
     }
@@ -261,7 +261,7 @@ fn weak_int(
 
     let (float, written_as) = match value {
         Value::Float(float) => (*float, None),
-        Value::InternedStr(_) | Value::String(_) => {
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
             let text = value.str_ref().expect("checked string");
             match phera_value::parse_numeric(text.as_bytes()).value {
                 Some(NumVal::Float(float)) => (float, Some(text)),

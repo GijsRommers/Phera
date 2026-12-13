@@ -111,8 +111,10 @@ impl Vm {
                 .iter()
                 .all(|parameter| !parameter.by_ref && !parameter.sensitive)
         });
-        if let (true, Some(Value::Array(values))) = (by_value, trace.map(|trace| &trace.arguments))
-        {
+        if let (true, Some(values)) = (
+            by_value,
+            trace.and_then(|trace| trace.arguments.as_array_ref()),
+        ) {
             self.missed_native = Some(values.iter().map(|(_, value)| value.clone()).collect());
         }
     }

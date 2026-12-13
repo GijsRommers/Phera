@@ -72,6 +72,7 @@ impl Vm {
             BuiltinUnary::Defined => {
                 let name = match &value {
                     Value::InternedStr(name) => name.to_string_lossy(),
+                    Value::InlineStr(name) => name.to_string_lossy(),
                     Value::String(name) => name.to_string_lossy(),
                     Value::Float(_) => {
                         phera_value::to_php_string(&value, &mut phera_value::NoDiagnostics)?
@@ -106,18 +107,35 @@ impl Vm {
     ) -> Result<Option<BatchExit>, NativeError> {
         let key = self.read_local(key);
         let array = self.read_local(array);
-        if let Value::Array(array) = &array {
-            let found = match &key {
-                Value::Int(key) => Some(array.contains_int(*key)),
-                Value::Bool(key) => Some(array.contains_int(i64::from(*key))),
-                Value::InternedStr(key) => Some(array.contains_interned(key)),
-                Value::String(key) => Some(array.contains_str(key)),
-                _ => None,
-            };
-            if let Some(found) = found {
-                self.set(destination, Value::Bool(found));
-                return Ok(None);
+        match &array {
+            Value::EmptyArray => {
+                if matches!(
+                    &key,
+                    Value::Int(_)
+                        | Value::Bool(_)
+                        | Value::InternedStr(_)
+                        | Value::InlineStr(_)
+                        | Value::String(_)
+                ) {
+                    self.set(destination, Value::Bool(false));
+                    return Ok(None);
+                }
             }
+            Value::Array(array) => {
+                let found = match &key {
+                    Value::Int(key) => Some(array.contains_int(*key)),
+                    Value::Bool(key) => Some(array.contains_int(i64::from(*key))),
+                    Value::InternedStr(key) => Some(array.contains_interned(key)),
+                    Value::InlineStr(key) => Some(array.get_str_bytes(key.as_bytes()).is_some()),
+                    Value::String(key) => Some(array.contains_str(key)),
+                    _ => None,
+                };
+                if let Some(found) = found {
+                    self.set(destination, Value::Bool(found));
+                    return Ok(None);
+                }
+            }
+            _ => {}
         }
         self.call_builtin_fallback(
             "array_key_exists",
@@ -140,14 +158,25 @@ impl Vm {
         let frame = self
             .current()
             .ok_or_else(|| internal_error!("literal search frame"))?;
-        let Some(Value::Array(values)) = frame.cache().constants.get(haystack.index()) else {
-            return Err(internal_error!("literal search haystack"));
+        let values = match frame.cache().constants.get(haystack.index()) {
+            Some(Value::EmptyArray) => {
+                self.set(destination, Value::Bool(false));
+                return Ok(None);
+            }
+            Some(Value::Array(values)) => values,
+            _ => return Err(internal_error!("literal search haystack")),
         };
         let found = match &needle {
             Value::InternedStr(needle) => values.values().any(|value| match value {
                 Value::InternedStr(other) => std::ptr::eq(*other, *needle),
+                Value::InlineStr(other) => other.as_bytes() == needle.as_bytes(),
                 Value::String(other) => other.as_bytes() == needle.as_bytes(),
                 _ => false,
+            }),
+            Value::InlineStr(needle) => values.values().any(|value| {
+                value
+                    .as_str_bytes()
+                    .is_some_and(|bytes| bytes == needle.as_bytes())
             }),
             Value::String(needle) => values.values().any(|value| {
                 value
@@ -196,7 +225,9 @@ pub(crate) fn builtin_value(operation: BuiltinUnary, value: &Value) -> Option<Va
     match (operation, value) {
         (_, Value::Reference(_)) => None,
         (B::Strlen, Value::InternedStr(string)) => Some(Value::Int(string.len() as i64)),
+        (B::Strlen, Value::InlineStr(string)) => Some(Value::Int(string.len() as i64)),
         (B::Strlen, Value::String(string)) => Some(Value::Int(string.len() as i64)),
+        (B::Count | B::Sizeof, Value::EmptyArray) => Some(Value::Int(0)),
         (B::Count | B::Sizeof, Value::Array(array)) => Some(Value::Int(array.len() as i64)),
         (B::TypeCheck(mask), value) => {
             Some(Value::Bool(mask.intersects(crate::types::own_type(value))))
@@ -209,16 +240,30 @@ pub(crate) fn builtin_value(operation: BuiltinUnary, value: &Value) -> Option<Va
         (B::ObjectId, Value::Object(object)) => Some(Value::Int(object.id.into())),
         (B::GetClass, Value::Object(object)) => Some(Value::from(object.class.name())),
         // A string with no capital letter is its own lower case, as in PHP.
-        (B::StrToLower, Value::String(string)) => Some(Value::String(
-            if string.as_bytes().iter().any(u8::is_ascii_uppercase) {
-                string.as_bytes().to_ascii_lowercase().into()
+        (B::StrToLower, Value::String(string)) => {
+            Some(if string.as_bytes().iter().any(u8::is_ascii_uppercase) {
+                Value::from_vec(string.as_bytes().to_ascii_lowercase())
             } else {
-                string.clone()
-            },
-        )),
+                Value::String(string.clone())
+            })
+        }
+        (B::StrToLower, Value::InlineStr(string)) => {
+            Some(if string.as_bytes().iter().any(u8::is_ascii_uppercase) {
+                let mut lower = *string;
+                let mut buf = [0u8; phera_value::VALUE_INLINE_STR_CAP];
+                let len = lower.len();
+                buf[..len].copy_from_slice(lower.as_bytes());
+                buf[..len].make_ascii_lowercase();
+                lower = phera_value::InlineStr::try_from_bytes(&buf[..len])
+                    .expect("same length fits inline");
+                Value::InlineStr(lower)
+            } else {
+                Value::InlineStr(*string)
+            })
+        }
         (B::StrToLower, Value::InternedStr(string)) => {
             Some(if string.as_bytes().iter().any(u8::is_ascii_uppercase) {
-                Value::String(string.as_bytes().to_ascii_lowercase().into())
+                Value::from_vec(string.as_bytes().to_ascii_lowercase())
             } else {
                 Value::InternedStr(string)
             })

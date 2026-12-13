@@ -40,7 +40,7 @@ impl Vm {
                         .into_iter()
                         .rev(),
                 ),
-                Value::InternedStr(_) | Value::String(_) => {
+                Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
                     let s = value.str_ref().expect("checked string");
                     let name = s.to_string_lossy();
                     let found = if self.in_global_scope() {
@@ -54,6 +54,7 @@ impl Vm {
                     if let Some(found) = found {
                         let key = match value {
                             Value::InternedStr(s) => ArrayKey::Interned(s),
+                            Value::InlineStr(s) => ArrayKey::from_bytes(s.as_bytes()),
                             Value::String(s) => ArrayKey::String(s),
                             _ => unreachable!(),
                         };

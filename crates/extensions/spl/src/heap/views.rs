@@ -99,7 +99,7 @@ pub(super) fn unserialize(
         let data = args::array(&arguments, 0)
             .filter(|data| data.len() == 2)
             .ok_or_else(invalid)?;
-        let Some(Value::Array(properties)) = data.get(&ArrayKey::Int(0)) else {
+        let Some(properties) = data.get(&ArrayKey::Int(0)).and_then(Value::as_array_ref) else {
             return Err(invalid());
         };
         object
@@ -109,7 +109,7 @@ pub(super) fn unserialize(
                 }
             })
             .ok_or_else(crate::busy)?;
-        let Some(Value::Array(state)) = data.get(&ArrayKey::Int(1)) else {
+        let Some(state) = data.get(&ArrayKey::Int(1)).and_then(Value::as_array_ref) else {
             return Err(invalid());
         };
         let Some(Value::Int(flags)) = state.get(&ArrayKey::str("flags")) else {
@@ -124,7 +124,10 @@ pub(super) fn unserialize(
             return Err(invalid());
         };
         update(object, |heap| heap.extract = flags)?;
-        let Some(Value::Array(entries)) = state.get(&ArrayKey::str("heap_elements")) else {
+        let Some(entries) = state
+            .get(&ArrayKey::str("heap_elements"))
+            .and_then(Value::as_array_ref)
+        else {
             return Err(invalid());
         };
         for value in entries.values() {

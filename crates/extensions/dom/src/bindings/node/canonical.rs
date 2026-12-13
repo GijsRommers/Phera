@@ -34,6 +34,10 @@ pub(super) fn c14n_file<'a>(
                 Ok(()) => Ok(Value::Int(xml.as_bytes().len() as i64)),
                 Err(_) => Ok(Value::Bool(false)),
             },
+            Value::InlineStr(xml) => match tokio::fs::write(path, xml.as_bytes()).await {
+                Ok(()) => Ok(Value::Int(xml.as_bytes().len() as i64)),
+                Err(_) => Ok(Value::Bool(false)),
+            },
             Value::String(xml) => match tokio::fs::write(path, xml.as_bytes()).await {
                 Ok(()) => Ok(Value::Int(xml.as_bytes().len() as i64)),
                 Err(_) => Ok(Value::Bool(false)),

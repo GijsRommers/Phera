@@ -63,8 +63,18 @@ impl Machine<'_> {
             return None;
         };
         let root = root.try_deref().ok()?;
-        let Value::Array(array) = &*root else {
-            return None;
+        let array = match &*root {
+            Value::EmptyArray => {
+                for step in &body.steps {
+                    let PathStep::Index(register) = *step else {
+                        return None;
+                    };
+                    self.array_key_ref(position, register)?;
+                }
+                return Some(None);
+            }
+            Value::Array(array) => array,
+            _ => return None,
         };
         let mut keys = [None; MOST_KEYS];
         for (slot, step) in keys.iter_mut().zip(&body.steps) {
@@ -78,7 +88,7 @@ impl Machine<'_> {
         for key in levels {
             current = match (*key)?.get(current) {
                 Some(Value::Array(inner)) => inner,
-                None => return Some(None),
+                Some(Value::EmptyArray) | None => return Some(None),
                 Some(_) => return None,
             };
         }

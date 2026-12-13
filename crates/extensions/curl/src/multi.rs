@@ -269,6 +269,9 @@ fn option_number(value: &Value) -> i64 {
         Value::InternedStr(string) => String::from_utf8_lossy(string.as_bytes())
             .parse()
             .unwrap_or(0),
+        Value::InlineStr(string) => String::from_utf8_lossy(string.as_bytes())
+            .parse()
+            .unwrap_or(0),
         Value::String(string) => String::from_utf8_lossy(string.as_bytes())
             .parse()
             .unwrap_or(0),

@@ -88,8 +88,8 @@ impl Matrix {
         self.case(name, arguments.clone()).await;
         for (index, original) in arguments.iter().enumerate() {
             let variants = match original {
-                Value::String(bytes) => {
-                    let size = bytes.len();
+                Value::String(_) | Value::InlineStr(_) => {
+                    let size = original.as_str_bytes().map_or(0, <[u8]>::len);
                     vec![
                         repeated(b'A', size.saturating_sub(1)),
                         repeated(b'A', size + 1),

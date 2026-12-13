@@ -1,6 +1,6 @@
 //! `getopt('o:', ['verbose'], $rest)` scans the original command-line arguments.
 
-use std::{collections::HashMap, rc::Rc};
+use std::collections::HashMap;
 
 use phera_extension_api::{
     ArrayKey, ConstantValue, Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType,
@@ -168,8 +168,8 @@ fn add_option(
     };
     let key = ArrayKey::from_string(PhpString::from(name));
     match options.get_mut(&key) {
-        Some(Value::Array(values)) => {
-            Rc::make_mut(values).push(value)?;
+        Some(slot @ (Value::EmptyArray | Value::Array(_))) => {
+            slot.array_make_mut().expect("checked array").push(value)?;
         }
         Some(previous) => {
             *previous = Value::from(PhpArray::from_values([previous.clone(), value], 2));

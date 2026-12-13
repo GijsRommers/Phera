@@ -25,7 +25,7 @@ pub fn increment(v: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
             );
             Ok(v)
         }
-        Value::InternedStr(_) | Value::String(_) => {
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
             let bytes = v.as_str_bytes().expect("checked string");
             let p = parse_numeric(bytes);
             match p.value {
@@ -41,7 +41,7 @@ pub fn increment(v: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
                         "Increment on non-numeric string is deprecated, use str_increment() instead"
                             .to_string(),
                     );
-                    Ok(Value::String(php_string_increment(bytes)))
+                    Ok(Value::from_bytes(php_string_increment(bytes).as_bytes()))
                 }
             }
         }
@@ -75,7 +75,7 @@ pub fn decrement(v: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
             );
             Ok(v)
         }
-        Value::InternedStr(_) | Value::String(_) => {
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
             let bytes = v.as_str_bytes().expect("checked string");
             let p = parse_numeric(bytes);
             match p.value {

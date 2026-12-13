@@ -69,6 +69,7 @@ pub fn copy<const FROM: bool>(c: &mut dyn Context, a: Vec<Value>) -> LocalFuture
 async fn copy_rows(c: &mut dyn Context, values: &Value) -> Result<Vec<Vec<u8>>, NativeError> {
     let mut rows = Vec::new();
     match &*values.deref() {
+        Value::EmptyArray => {}
         Value::Array(values) => {
             for (_, value) in values.iter() {
                 rows.push(copy_row(c, value)?);

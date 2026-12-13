@@ -166,7 +166,7 @@ fn abs(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 fn column(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let row = args::array(arguments, 0).expect("row");
     Ok(match &arguments[1] {
-        Value::Null => list(vec![Value::Array(row.clone())]),
+        Value::Null => list(vec![row.to_value()]),
         key => {
             let key = ArrayKey::from_value(key).expect("key");
             list(row.get(&key).cloned().into_iter().collect())

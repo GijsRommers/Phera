@@ -93,13 +93,13 @@ pub fn validate(value: &Value, function: &str, index: usize) -> Result<(), Nativ
 fn create(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let mut options = Options::default();
     if let Some(array) = args::array(arguments, 0) {
-        merge(&mut options.wrappers, array)?;
+        merge(&mut options.wrappers, &array)?;
     }
     if let Some(params) = args::array(arguments, 1) {
         update_params(
             context,
             &mut options,
-            params,
+            &params,
             "stream_context_create",
             "options",
         )?;
@@ -110,7 +110,7 @@ fn create(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 fn get_default(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let value = default_for_wrapper(context);
     if let Some(options) = args::array(arguments, 0) {
-        merge_into(&value, options, "stream_context_get_default")?;
+        merge_into(&value, &options, "stream_context_get_default")?;
     }
     Ok(value)
 }
@@ -118,7 +118,7 @@ fn get_default(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 fn set_default(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let value = default_for_wrapper(context);
     if let Some(options) = args::array(arguments, 0) {
-        merge_into(&value, options, "stream_context_set_default")?;
+        merge_into(&value, &options, "stream_context_set_default")?;
     }
     Ok(value)
 }
@@ -254,7 +254,7 @@ fn set_options(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let function = "stream_context_set_options";
     let target = writable_context(context, args::value(arguments, 0), function)?;
     if let Some(array) = args::array(arguments, 1) {
-        merge_into(&Value::Resource(target), array, function)?;
+        merge_into(&Value::Resource(target), &array, function)?;
     }
     Ok(Value::Bool(true))
 }
@@ -284,7 +284,7 @@ fn set_option(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
                 "when argument #2 ($wrapper_or_options) is an array"
             )));
         }
-        merge_into(&Value::Resource(target), array, function)?;
+        merge_into(&Value::Resource(target), &array, function)?;
     } else {
         let Some(name) = args::string(arguments, 2) else {
             return Err(NativeError::value_error(concat!(
@@ -313,7 +313,8 @@ fn set_option(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 
 fn merge(target: &mut PhpArray, source: &PhpArray) -> Result<(), NativeError> {
     for (key, entry) in source.iter() {
-        let (ArrayKey::Interned(_) | ArrayKey::String(_), Value::Array(options)) = (&key, entry)
+        let (ArrayKey::Interned(_) | ArrayKey::String(_), Some(options)) =
+            (&key, entry.as_array_ref())
         else {
             return Err(NativeError::value_error(
                 "Options should have the form [\"wrappername\"][\"optionname\"] = $value",

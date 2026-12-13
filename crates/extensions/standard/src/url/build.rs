@@ -39,6 +39,12 @@ enum Identity {
 impl Frame {
     fn new(value: &Value, parent_key_length: usize) -> Option<Self> {
         let (entries, identity) = match &*value.deref() {
+            // A nested `[]` adds nothing, like any empty array.
+            Value::EmptyArray => {
+                let array = PhpArray::empty_rc();
+                let identity = Identity::Array(Rc::as_ptr(&array));
+                (array, identity)
+            }
             Value::Array(array) => (array.clone(), Identity::Array(Rc::as_ptr(array))),
             Value::Object(object) => (
                 Rc::new(object.to_array()),

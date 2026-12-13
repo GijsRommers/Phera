@@ -162,7 +162,11 @@ impl Vm {
     fn closure_scope_argument(&mut self, operation: ClosureMethod, scope: Value) -> NativeResult {
         if matches!(
             scope,
-            Value::Null | Value::Object(_) | Value::InternedStr(_) | Value::String(_)
+            Value::Null
+                | Value::Object(_)
+                | Value::InternedStr(_)
+                | Value::InlineStr(_)
+                | Value::String(_)
         ) {
             return Ok(scope);
         }

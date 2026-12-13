@@ -57,6 +57,8 @@ fn enc_value(v: &Value) -> String {
         Value::Int(i) => format!("I:{i}"),
         Value::Float(f) => enc_float(*f),
         Value::InternedStr(s) => format!("S:{}", hex(s.as_bytes())),
+        Value::EmptyArray => "A()".to_string(),
+        Value::InlineStr(s) => format!("S:{}", hex(s.as_bytes())),
         Value::String(s) => format!("S:{}", hex(s.as_bytes())),
         Value::Array(a) => {
             let mut s = String::from("A(");

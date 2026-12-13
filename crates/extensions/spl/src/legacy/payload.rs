@@ -119,7 +119,10 @@ impl<'a> Payload<'a> {
                     Field::ArrayStorage(flags)
                 }
             }
-            (Field::ArrayStorage(flags), value @ (Value::Array(_) | Value::Object(_))) => {
+            (
+                Field::ArrayStorage(flags),
+                value @ (Value::EmptyArray | Value::Array(_) | Value::Object(_)),
+            ) => {
                 arrays::legacy_set_storage(context, &self.object, flags, Some(value))?;
                 self.reader.expect(b";")?;
                 self.members()?
@@ -143,6 +146,7 @@ impl<'a> Payload<'a> {
             (Field::StorageInfo { remaining, item }, value) => {
                 self.attach(context, remaining, item, value).await?
             }
+            (Field::Members, Value::EmptyArray) => Field::Done,
             (Field::Members, Value::Array(members)) => {
                 self.object
                     .update(|props| {

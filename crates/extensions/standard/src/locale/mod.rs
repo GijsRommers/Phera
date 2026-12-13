@@ -64,7 +64,7 @@ fn setlocale(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_
             .into_iter()
             .find(|category| category.id() == id);
         for candidate in arguments.iter().skip(1) {
-            if let Value::Array(candidates) = candidate {
+            if let Some(candidates) = candidate.as_array_ref() {
                 for value in candidates.values() {
                     let name = context.stringify(value).await?;
                     if let Some(selected) = select(context, id, category, &name) {

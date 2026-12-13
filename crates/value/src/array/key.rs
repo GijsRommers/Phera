@@ -136,6 +136,19 @@ impl ArrayKey {
         }
     }
 
+    /// Normalize raw string bytes as PHP does for `$array[$key]`.
+    #[inline]
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        match numeric_string_key(bytes) {
+            Some(key) => Self::Int(key),
+            None => match bytes {
+                [] => Self::Interned(InternedStr::empty()),
+                [byte] => Self::Interned(InternedStr::byte(*byte)),
+                _ => Self::String(PhpString::from(bytes)),
+            },
+        }
+    }
+
     /// Normalises a PHP value into an array key, reporting deprecations and
     /// warnings to `diag` exactly as PHP 8.5 does.
     ///
@@ -158,11 +171,12 @@ impl ArrayKey {
                 Ok(ArrayKey::Interned(InternedStr::empty()))
             }
             Value::InternedStr(s) => Ok(s.to_array_key()),
+            Value::InlineStr(s) => Ok(Self::from_bytes(s.as_bytes())),
             Value::String(s) => Ok(match numeric_string_key(s.as_bytes()) {
                 Some(key) => Self::Int(key),
                 None => Self::String(s.clone()),
             }),
-            Value::Array(_) => Err(OpError::type_error(
+            Value::EmptyArray | Value::Array(_) => Err(OpError::type_error(
                 "Cannot access offset of type array on array".to_string(),
             )),
             Value::Object(o) => Err(OpError::type_error(format!(
