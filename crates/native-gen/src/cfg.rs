@@ -116,6 +116,9 @@ pub fn branch_target(function: &Function, inst: Instruction) -> Option<usize> {
         | Instruction::DynamicInstanceOfBranchIf { target, .. }
         | Instruction::FinallyCall { target, .. } => Some(target.index()),
         Instruction::GuardBuiltin { call, .. } => Some(call.index()),
+        Instruction::GuardCha { fallback, .. } | Instruction::GuardType { fallback, .. } => {
+            Some(fallback.index())
+        }
         Instruction::ReceiveDefault { passed, .. } => Some(passed.index()),
         Instruction::BindStatic { initialized, .. } => Some(initialized.index()),
         Instruction::IterStart { end, .. }
@@ -188,6 +191,8 @@ fn starts_successor_block(inst: Instruction) -> bool {
         | Instruction::InstanceOfBranch { .. }
         | Instruction::InstanceOfBranchIf { .. }
         | Instruction::GuardBuiltin { .. }
+        | Instruction::GuardCha { .. }
+        | Instruction::GuardType { .. }
         | Instruction::ReceiveDefault { .. }
         | Instruction::IterStart { .. }
         | Instruction::IterNext { .. }

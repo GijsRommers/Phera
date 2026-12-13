@@ -14,6 +14,8 @@ use phera_vm::native_aot::{NativeAbi, NativeAotRegistry};
 use crate::cache::{FileMode, compile_unit_with_registry};
 use crate::native_registry;
 
+pub use phera_compiler::whole_program::{WholeProgramStats, optimize_world_deterministic};
+
 static CLI_FINGERPRINT: LazyLock<[u8; 16]> =
     LazyLock::new(|| registry_fingerprint(&native_registry::cli()));
 static WEB_FINGERPRINT: LazyLock<[u8; 16]> =

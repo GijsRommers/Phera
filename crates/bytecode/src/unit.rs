@@ -49,6 +49,8 @@ pub struct CompiledUnit {
     /// BLAKE2b-128 hash of the original PHP source bytes (`None` for `eval()`
     /// or synthetically constructed units), used to bind native AOT bodies.
     pub source_hash: Option<[u8; 16]>,
+    /// Closed-world CHA identifier for whole-program optimized units (`0` = none).
+    pub cha_world: u32,
 }
 
 /// A literal value. Converted to a PHP value by the VM when loaded.

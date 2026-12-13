@@ -205,6 +205,7 @@ mod unpacking;
 mod unsupported_items;
 mod web_output;
 mod websocket;
+mod whole_app_opt;
 mod worker_code;
 
 pub use debugger::{DebugConfig, DebugTimeLimit, Start as DebugStart};

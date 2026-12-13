@@ -120,6 +120,7 @@ pub(crate) enum HandedBack {
 pub(crate) struct Machine<'a> {
     pub(crate) code: &'a CodeTable,
     pub(crate) classes: &'a mut ClassTable,
+    pub(crate) functions: &'a crate::function_table::FunctionTable,
     pub(crate) stack: &'a mut CallStack,
     pub(crate) registers: &'a mut Registers,
     pub(super) fast_stack: &'a mut Option<Box<crate::fast_tier::FastStack>>,
@@ -272,6 +273,7 @@ impl Vm {
             let mut machine = Machine {
                 code: &self.code,
                 classes: &mut self.classes,
+                functions: &self.function_table,
                 stack: &mut self.call_stack,
                 registers: &mut self.registers,
                 fast_stack: &mut self.fast_stack,
@@ -893,6 +895,9 @@ impl<'a> Machine<'a> {
         let base = position.frame.base();
         let mut ip = position.ip;
         match instruction {
+            Instruction::GuardCha { .. } | Instruction::GuardType { .. } => {
+                self.whole_app_step(instruction, position)
+            }
             Instruction::IterNext { iter, value, end } if position.frame.has_extras() => {
                 let Some(extras) = self.stack.current_extras_present() else {
                     return Step::Slow;
@@ -1413,7 +1418,9 @@ impl<'a> Machine<'a> {
     ) -> Step {
         match *instruction {
             // Rare on the routes: out of `step`'s line (see `cold_step`).
-            Instruction::IterNext { .. }
+            Instruction::GuardCha { .. }
+            | Instruction::GuardType { .. }
+            | Instruction::IterNext { .. }
             | Instruction::IterNextKeyed { .. }
             | Instruction::AppendLocal { .. }
             | Instruction::StaticCall { .. }

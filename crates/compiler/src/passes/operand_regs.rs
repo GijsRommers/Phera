@@ -154,6 +154,8 @@ pub fn visit(
         I::DynamicInstanceOfBranch { src, class, .. }
         | I::DynamicInstanceOfBranchIf { src, class, .. } => ops!(w []; r [src, class]),
         I::GuardBuiltin { .. } => ops!(w []; r []),
+        I::GuardCha { .. } => ops!(w []; r []),
+        I::GuardType { reg, .. } => ops!(w []; r [reg]),
         I::IterStart { src, .. } => ops!(w [src]; r [src]),
         I::IterStartReference { subject, .. } => ops!(w [subject]; r []),
         I::IterNext { value, .. } => ops!(w [value]; r []),

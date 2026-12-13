@@ -434,6 +434,8 @@ fn encode_unit(
         None => write_u8(&mut out, 0),
     }
 
+    write_u32(&mut out, unit.cha_world);
+
     Ok(out)
 }
 

@@ -133,7 +133,13 @@ pub(crate) fn target_mut(instruction: &mut Instruction) -> Option<&mut Target> {
         | Instruction::JumpIfNull { target, .. }
         | Instruction::JumpIfNotNull { target, .. }
         | Instruction::IncLocalJump { target, .. }
-        | Instruction::GuardBuiltin { call: target, .. } => Some(target),
+        | Instruction::GuardBuiltin { call: target, .. }
+        | Instruction::GuardCha {
+            fallback: target, ..
+        }
+        | Instruction::GuardType {
+            fallback: target, ..
+        } => Some(target),
         Instruction::ReceiveDefault { passed, .. } => Some(passed),
         Instruction::BindStatic { initialized, .. } => Some(initialized),
         Instruction::FinallyCall { target, .. } => Some(target),

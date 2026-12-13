@@ -2990,6 +2990,7 @@ fn jump_target(inst: I) -> Option<Target> {
         | I::IterNextKeyed { end, .. } => Some(end),
         I::ReceiveDefault { passed, .. } => Some(passed),
         I::GuardBuiltin { call, .. } => Some(call),
+        I::GuardCha { fallback, .. } | I::GuardType { fallback, .. } => Some(fallback),
         _ => None,
     }
 }

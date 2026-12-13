@@ -9,9 +9,9 @@
 
 use phera_bytecode::{
     BinaryOp, BuiltinFrame, BuiltinUnary, CallResult, CallbackArguments, CaptureKind, CastKind,
-    ClassBinding, ClassId, ClosureBinding, ConstId, FetchMode, FinallyEntry, FunctionId, IncDec,
-    IncludeKind, Instruction, IterId, MethodSiteId, NameId, PathId, Reg, RegisterSet, RuntimeError,
-    StaticId, SymbolId, Target, TypeId, TypeMask, UnaryOp,
+    ChaGuardKind, ClassBinding, ClassId, ClosureBinding, ConstId, FetchMode, FinallyEntry,
+    FunctionId, IncDec, IncludeKind, Instruction, IterId, MethodSiteId, NameId, PathId, Reg,
+    RegisterSet, RuntimeError, StaticId, SymbolId, Target, TypeId, TypeMask, UnaryOp,
 };
 
 use crate::error::ImageError;
@@ -775,6 +775,23 @@ opcode_table! {
         encode => |w| { w.a = registers.first.0; w.d = registers.others; },
         decode(w) => Ok(Instruction::ClearSet { registers: RegisterSet { first: Reg(w.a), others: w.d } }),
     },
+    130 => GuardCha { kind, symbol, fallback } : "kind:CG,symbol:S,fallback:T" {
+        encode => |w| { w.x = encode_cha_guard_kind(kind); w.d = symbol.0; w.e = fallback.0; },
+        decode(w) => Ok(Instruction::GuardCha {
+            kind: decode_cha_guard_kind(w.x)?,
+            symbol: SymbolId(w.d),
+            fallback: Target(w.e),
+        }),
+    },
+    131 => GuardType { reg, mask, fallback } : "reg:R,mask:TM,fallback:T" {
+        encode => |w| { w.a = reg.0; w.b = mask.0; w.d = fallback.0; },
+        decode(w) => Ok(Instruction::GuardType {
+            reg: Reg(w.a),
+            mask: TypeMask(w.b),
+            fallback: Target(w.d),
+        }),
+    },
+
 }
 
 fn ensure_zero_rest(
@@ -1125,5 +1142,18 @@ fn decode_callback_args(raw: u8) -> Result<CallbackArguments, ImageError> {
         _ => Err(ImageError::Corrupt(format!(
             "invalid CallbackArguments {raw}"
         ))),
+    }
+}
+
+fn encode_cha_guard_kind(kind: ChaGuardKind) -> u8 {
+    kind as u8
+}
+
+fn decode_cha_guard_kind(raw: u8) -> Result<ChaGuardKind, ImageError> {
+    match raw {
+        0 => Ok(ChaGuardKind::WorldOnly),
+        1 => Ok(ChaGuardKind::ClassDeclared),
+        2 => Ok(ChaGuardKind::FunctionDeclared),
+        _ => Err(ImageError::Corrupt(format!("invalid ChaGuardKind {raw}"))),
     }
 }

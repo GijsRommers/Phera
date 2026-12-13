@@ -234,6 +234,9 @@ impl Vm {
                 return self.execute_builtin_unary(op, src, dst, ArgumentBinding::Caller);
             }
             I::GuardBuiltin { function, call } => self.execute_guard_builtin(function, call)?,
+            I::GuardCha { fallback, .. } | I::GuardType { fallback, .. } => {
+                self.jump(fallback)?;
+            }
             I::BuiltinFrame { op, dst } => self.execute_builtin_frame(op, dst)?,
             I::ArrayKeyExists { dst, key, array } => {
                 return self.execute_array_key_exists(key, array, dst);

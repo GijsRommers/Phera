@@ -374,6 +374,8 @@ pub(crate) fn analyze(
             | I::ThisOrNull { .. }
             | I::CheckType { .. }
             | I::GuardBuiltin { .. }
+            | I::GuardCha { .. }
+            | I::GuardType { .. }
             | I::ArrayKeyExists { .. }
             | I::InLiteralArray { .. }
             | I::InstanceOf { .. }
@@ -2744,6 +2746,19 @@ impl Direct<'_> {
             I::GuardBuiltin { .. } => {
                 self.line(&format!(
                     "if !ctx.direct_builtin(f, {ip}) {{ return None; }}"
+                ));
+            }
+            I::GuardCha { kind, symbol, .. } => {
+                self.line(&format!(
+                    "if !ctx.direct_room(depth + 1) || !ctx.direct_guard_cha(f, phera_bytecode::ChaGuardKind::{kind:?}, SymbolId({})) {{ return None; }}",
+                    symbol.0
+                ));
+            }
+            I::GuardType { reg, mask, .. } => {
+                let val = self.read(reg);
+                self.line(&format!(
+                    "if !direct::guard_type({val}, TypeMask({})) {{ return None; }}",
+                    mask.0
                 ));
             }
             I::BuiltinUnary { op, dst, src } | I::NamespacedBuiltin { op, dst, src } => {

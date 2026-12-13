@@ -67,8 +67,8 @@ pub use ids::{
     Target, TypeId,
 };
 pub use instruction::{
-    BinaryOp, CallResult, CaptureKind, CastKind, ClassBinding, ClosureBinding, FetchMode,
-    FinallyEntry, IncDec, IncludeKind, Instruction, RegisterSet, RuntimeError,
+    BinaryOp, CallResult, CaptureKind, CastKind, ChaGuardKind, ClassBinding, ClosureBinding,
+    FetchMode, FinallyEntry, IncDec, IncludeKind, Instruction, RegisterSet, RuntimeError,
     UNRESERVED_ARRAY_CAPACITY, UnaryOp,
 };
 pub use unit::{

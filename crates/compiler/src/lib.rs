@@ -14,6 +14,7 @@ mod policies;
 mod reflection_initializer;
 mod statements;
 mod temporaries;
+pub mod whole_program;
 
 #[cfg(test)]
 mod tests;

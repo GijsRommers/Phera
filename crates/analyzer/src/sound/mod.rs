@@ -154,9 +154,25 @@ where
     C: Fn(&Path, &[u8]) -> Result<CompiledUnit, String>,
     H: Fn(&[u8]) -> [u8; 16],
 {
+    close_and_analyze_with(config, world, compile, hash_source, |_, _| {})
+}
+
+/// Run a declaration-preserving bytecode pass after auditing the original
+/// include offsets and before deriving instruction-indexed build facts.
+pub fn close_and_analyze_with<C, H>(
+    config: &BuildConfig,
+    world: DiscoveredWorld,
+    compile: C,
+    hash_source: H,
+    optimize: impl FnOnce(&BuildConfig, &mut [CompiledWorldUnit]),
+) -> Result<AnalyzedWorld, String>
+where
+    C: Fn(&Path, &[u8]) -> Result<CompiledUnit, String>,
+    H: Fn(&[u8]) -> [u8; 16],
+{
     let exclude = glob::GlobSet::new(&config.exclude_globs);
     let closed = includes::close(world, &exclude, &compile, &hash_source)?;
-    let units = closed.units;
+    let mut units = closed.units;
     if u32::try_from(units.len()).is_err() {
         return Err(format!(
             "{} files are more than a build can hold",
@@ -180,6 +196,7 @@ where
     );
     hierarchy.mark_effectively_final(audit.holds.contains(Assumptions::SEALED_HIERARCHY));
 
+    optimize(config, &mut units);
     let callees = function_facts::Callees::new(
         &units,
         &declarations,

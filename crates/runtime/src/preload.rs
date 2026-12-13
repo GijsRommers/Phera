@@ -56,6 +56,17 @@ impl Runtime {
                 compiled += success;
                 skipped += failure;
             }
+            if compiled > 0
+                && self.debug.is_none()
+                && std::env::var_os("PHERA_DISABLE_WHOLE_APP_OPT").is_none()
+            {
+                let cache = self.web_cache.clone();
+                tokio::task::spawn_blocking(move || {
+                    cache.optimize_preloaded_world();
+                })
+                .await
+                .map_err(internal)?;
+            }
             Ok::<_, RuntimeError>((compiled, skipped))
         })?;
         Ok(PreloadSummary {

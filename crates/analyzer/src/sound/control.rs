@@ -31,6 +31,9 @@ pub(crate) fn branch_target(instruction: &Instruction) -> Option<Target> {
         | Instruction::IterNextKeyed { end, .. } => Some(end),
         Instruction::ReceiveDefault { passed, .. } => Some(passed),
         Instruction::GuardBuiltin { call, .. } => Some(call),
+        Instruction::GuardCha { fallback, .. } | Instruction::GuardType { fallback, .. } => {
+            Some(fallback)
+        }
         Instruction::GeneratorStart
         | Instruction::Yield { .. }
         | Instruction::YieldFrom { .. }

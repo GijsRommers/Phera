@@ -1062,6 +1062,8 @@ fn decode_unit(raw: &[u8], pool: &StringPool) -> Result<CompiledUnit, ImageError
         None
     };
 
+    let cha_world = cur.u32()?;
+
     cur.finish("unit")?;
 
     Ok(CompiledUnit {
@@ -1086,6 +1088,7 @@ fn decode_unit(raw: &[u8], pool: &StringPool) -> Result<CompiledUnit, ImageError
         metadata: None,
         facts,
         source_hash: None,
+        cha_world,
     })
 }
 

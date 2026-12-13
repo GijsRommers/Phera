@@ -12,7 +12,7 @@ pub const MAGIC: [u8; 8] = *b"\x89PHB\r\n\x1a\n";
 pub const FORMAT_VERSION: u16 = 1;
 
 /// Monotonic revision bumped whenever non-opcode bytecode semantics change.
-pub const BYTECODE_REVISION: u32 = 1;
+pub const BYTECODE_REVISION: u32 = 2;
 
 /// Fixed header size in bytes.
 pub const HEADER_LEN: u32 = 64;

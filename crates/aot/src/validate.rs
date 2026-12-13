@@ -799,6 +799,26 @@ fn validate_instruction(inst: Instruction, b: &FnBounds<'_>) -> Result<(), Image
             }
             Ok(())
         }
+        Instruction::GuardCha {
+            kind,
+            symbol,
+            fallback,
+        } => {
+            if matches!(
+                kind,
+                phera_bytecode::ChaGuardKind::ClassDeclared
+                    | phera_bytecode::ChaGuardKind::FunctionDeclared
+            ) {
+                sym(symbol)?;
+            }
+            tgt(fallback)
+        }
+        Instruction::GuardType {
+            reg: r, fallback, ..
+        } => {
+            reg(r)?;
+            tgt(fallback)
+        }
         Instruction::CheckType { local, ty: t } => {
             reg(local)?;
             ty(t)
