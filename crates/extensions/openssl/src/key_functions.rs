@@ -105,7 +105,7 @@ impl GenerateKey {
         };
         if ["rsa", "dsa", "dh", "ec", "ed25519", "x25519"]
             .iter()
-            .any(|name| matches!(value(*name), Some(Value::Array(_))))
+            .any(|name| matches!(value(*name), Some(Value::EmptyArray | Value::Array(_))))
         {
             return None;
         }
@@ -198,7 +198,8 @@ impl GenerateKey {
 
 fn generate(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
-        let Some(method) = GenerateKey::new(context, args::array(&arguments, 0)) else {
+        let options = args::array(&arguments, 0).map(|a| a.to_rc());
+        let Some(method) = GenerateKey::new(context, options.as_ref()) else {
             return Ok(Value::Bool(false));
         };
         let key = if matches!(method, GenerateKey::Rsa(_)) {
@@ -313,7 +314,8 @@ async fn export_pem(
         context.warning(format!("{function}(): Cannot get key from parameter 1"));
         return Ok(None);
     };
-    let option = |name| args::array(arguments, 3)?.get(&ArrayKey::str(name));
+    let options = args::array(arguments, 3);
+    let option = |name| options.as_ref()?.get(&ArrayKey::str(name));
     let encryption = if let Some(password) =
         password.filter(|_| !matches!(option("encrypt_key"), Some(Value::Bool(false))))
     {

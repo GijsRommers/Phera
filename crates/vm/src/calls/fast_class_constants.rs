@@ -89,10 +89,14 @@ impl Machine<'_> {
             Value::InternedStr(class_name) => match self.context_class_named(class_name) {
                 Some(class) => class,
                 None => {
-                    let class_name = std::str::from_utf8(class_name.as_bytes()).ok()?;
+                    let class_name = class_name.as_str()?;
                     self.classes.get_ref(class_name)?.as_ref()
                 }
             },
+            Value::InlineStr(class_name) => {
+                let class_name = class_name.as_str()?;
+                self.classes.get_ref(class_name)?.as_ref()
+            }
             Value::String(class_name) => {
                 let class_name = std::str::from_utf8(class_name.as_bytes()).ok()?;
                 self.classes.get_ref(class_name)?.as_ref()
@@ -215,10 +219,14 @@ impl Machine<'_> {
                 match own {
                     Some(class) => class,
                     None => {
-                        let class_name = std::str::from_utf8(class_name.as_bytes()).ok()?;
+                        let class_name = class_name.as_str()?;
                         self.classes.get_ref(class_name)?.as_ref()
                     }
                 }
+            }
+            Value::InlineStr(class_name) => {
+                let class_name = class_name.as_str()?;
+                self.classes.get_ref(class_name)?.as_ref()
             }
             Value::String(class_name) => {
                 let class_name = std::str::from_utf8(class_name.as_bytes()).ok()?;

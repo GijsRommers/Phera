@@ -111,6 +111,9 @@ fn lookup(table: &Table, key: &Value) -> Option<Node> {
         Value::InternedStr(key) => table
             .iter()
             .find(|(name, _)| name.as_str_bytes() == Some(key.as_bytes())),
+        Value::InlineStr(key) => table
+            .iter()
+            .find(|(name, _)| name.as_str_bytes() == Some(key.as_bytes())),
         Value::String(key) => table
             .iter()
             .find(|(name, _)| name.as_str_bytes() == Some(key.as_bytes())),
@@ -136,10 +139,13 @@ fn get(
         Value::InternedStr(index) if index.as_bytes().is_empty() => {
             return Err(NativeError::value_error("Offset must not be empty"));
         }
+        Value::InlineStr(index) if index.as_bytes().is_empty() => {
+            return Err(NativeError::value_error("Offset must not be empty"));
+        }
         Value::String(index) if index.as_bytes().is_empty() => {
             return Err(NativeError::value_error("Offset must not be empty"));
         }
-        Value::Int(_) | Value::InternedStr(_) | Value::String(_) => {}
+        Value::Int(_) | Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {}
         value => {
             return Err(NativeError::type_error(format!(
                 "Cannot access offset of type {} on ResourceBundle",
@@ -165,6 +171,10 @@ fn get(
     }
     let detail = match &*index.deref() {
         Value::InternedStr(index) => format!(
+            "Cannot load resource element '{}'",
+            String::from_utf8_lossy(index.as_bytes())
+        ),
+        Value::InlineStr(index) => format!(
             "Cannot load resource element '{}'",
             String::from_utf8_lossy(index.as_bytes())
         ),

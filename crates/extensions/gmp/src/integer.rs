@@ -23,6 +23,8 @@ impl Argument {
         match args::value(values, self.1 - 1) {
             Value::InternedStr(string) => parse(string.as_bytes(), 0)
                 .ok_or_else(|| self.value_error("is not an integer string")),
+            Value::InlineStr(string) => parse(string.as_bytes(), 0)
+                .ok_or_else(|| self.value_error("is not an integer string")),
             Value::String(string) => parse(string.as_bytes(), 0)
                 .ok_or_else(|| self.value_error("is not an integer string")),
             Value::Object(object) => Ok(object::value(object)),
@@ -41,6 +43,8 @@ impl Argument {
         }
         match raw {
             Value::InternedStr(string) => parse(string.as_bytes(), base as u32)
+                .ok_or_else(|| self.value_error("is not an integer string")),
+            Value::InlineStr(string) => parse(string.as_bytes(), base as u32)
                 .ok_or_else(|| self.value_error("is not an integer string")),
             Value::String(string) => parse(string.as_bytes(), base as u32)
                 .ok_or_else(|| self.value_error("is not an integer string")),

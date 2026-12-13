@@ -76,7 +76,9 @@ fn direct_set(object: &Object, offset: &Value, value: &Value) -> bool {
 fn direct_key(value: &Value) -> Option<ArrayKey> {
     match value {
         Value::Int(index) => Some(ArrayKey::Int(*index)),
-        Value::InternedStr(_) | Value::String(_) => ArrayKey::from_value(value).ok(),
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
+            ArrayKey::from_value(value).ok()
+        }
         _ => None,
     }
 }
@@ -95,7 +97,10 @@ fn key(
     properties: bool,
 ) -> Result<ArrayKey, NativeError> {
     let value = offset.deref();
-    if matches!(&*value, Value::Object(_) | Value::Array(_)) {
+    if matches!(
+        &*value,
+        Value::Object(_) | Value::EmptyArray | Value::Array(_)
+    ) {
         let kind = value.type_name();
         let class = object.class.name();
         return Err(NativeError::type_error(match access {

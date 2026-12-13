@@ -45,6 +45,7 @@ impl Interface {
                 .map(Self::Index)
                 .map_err(|_| invalid_interface()),
             Value::InternedStr(name) => Ok(Self::Name(name.as_bytes().to_vec())),
+            Value::InlineStr(name) => Ok(Self::Name(name.as_bytes().to_vec())),
             Value::String(name) => Ok(Self::Name(name.as_bytes().to_vec())),
             _ => Err(invalid_interface()),
         }

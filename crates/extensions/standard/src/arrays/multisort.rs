@@ -134,6 +134,7 @@ fn columns(arguments: &[Value]) -> Result<Vec<Column>, NativeError> {
     let mut columns = Vec::new();
     for (index, argument) in arguments.iter().enumerate() {
         match &*argument.try_deref()? {
+            Value::EmptyArray => columns.push(Column::new(argument, &PhpArray::empty_rc())),
             Value::Array(array) => columns.push(Column::new(argument, array)),
             Value::Int(flag) => apply_flag(columns.last_mut(), index, *flag)?,
             _ => {

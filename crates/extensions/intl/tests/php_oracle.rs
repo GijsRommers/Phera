@@ -137,7 +137,7 @@ fn grapheme_boundaries_and_references() {
                 for size in [-1, 0, 1, 2, 6, i64::MAX] {
                     if size == 1
                         && matches!(offset, 1 | 2)
-                        && matches!(&text, Value::String(value) if value.as_bytes() == "क्ष".as_bytes())
+                        && text.as_str_bytes() == Some("क्ष".as_bytes())
                     {
                         match unit {
                             0 => matrix.icu78_difference("्", "्ष", Some((6, 9))),

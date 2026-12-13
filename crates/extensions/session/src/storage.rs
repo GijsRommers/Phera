@@ -74,6 +74,7 @@ pub async fn read(
         let value = user::call(context, object, "read", vec![id.clone().into()], function).await?;
         Ok(match value {
             Some(Value::InternedStr(bytes)) => Some(bytes.as_bytes().to_vec()),
+            Some(Value::InlineStr(bytes)) => Some(bytes.as_bytes().to_vec()),
             Some(Value::String(bytes)) => Some(bytes.as_bytes().to_vec()),
             _ => None,
         })

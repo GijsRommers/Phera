@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use phera_extension_api::{
-    ArrayKey, Context, MethodEntry, NativeError, NativeResult, Object, Param, ParamType, PhpArray,
-    Value, args,
+    ArrayKey, ArrayRef, Context, MethodEntry, NativeError, NativeResult, Object, Param, ParamType,
+    PhpArray, Value, args,
 };
 
 use crate::engine_classes::with_engine;
@@ -82,9 +82,9 @@ fn unserialize(
     let data = args::array(arguments, 0)
         .filter(|data| data.len() == 2)
         .ok_or_else(invalid)?;
-    let members = array_at(data, 0).ok_or_else(invalid)?;
-    let state = array_at(data, 1).ok_or_else(invalid)?;
-    let engine = parse_state(object.class.name(), state).ok_or_else(invalid)?;
+    let members = array_at(&data, 0).ok_or_else(invalid)?;
+    let state = array_at(&data, 1).ok_or_else(invalid)?;
+    let engine = parse_state(object.class.name(), &state).ok_or_else(invalid)?;
     let mut native = object.native.try_borrow_mut().map_err(|_| invalid())?;
     object.update(|properties| {
         for (key, value) in members.iter() {
@@ -95,11 +95,8 @@ fn unserialize(
     Ok(Value::Null)
 }
 
-fn array_at(values: &PhpArray, index: i64) -> Option<&PhpArray> {
-    match values.get(&ArrayKey::Int(index))? {
-        Value::Array(array) => Some(array),
-        _ => None,
-    }
+fn array_at(values: &PhpArray, index: i64) -> Option<ArrayRef<'_>> {
+    values.get(&ArrayKey::Int(index))?.as_array_ref()
 }
 
 fn parse_state(class: &str, values: &PhpArray) -> Option<Engine> {

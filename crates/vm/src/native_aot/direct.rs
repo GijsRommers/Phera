@@ -1065,14 +1065,16 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         needle: &Value,
         strict: bool,
     ) -> Option<bool> {
-        let Some(Value::Array(values)) = self
+        let values = match self
             .machine
             .code
             .cache(function.0)
             .constants
             .get(haystack.index())
-        else {
-            return None;
+        {
+            Some(Value::EmptyArray) => return (!needle.is_reference()).then_some(false),
+            Some(Value::Array(values)) => values,
+            _ => return None,
         };
         if needle.is_reference() {
             return None;
@@ -1359,6 +1361,16 @@ fn elements(root: &Value, keys: &[&Value], quiet: bool) -> Option<Value> {
     let mut current = root;
     for key in keys {
         match current {
+            Value::EmptyArray => {
+                // Validate key type just like `lookup` so invalid keys restart.
+                if !matches!(
+                    key,
+                    Value::Int(_) | Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)
+                ) {
+                    return None;
+                }
+                return quiet.then_some(Value::Null);
+            }
             Value::Array(array) => match lookup(array, key)? {
                 Some(Value::Reference(_)) => return None,
                 Some(element) => current = element,
@@ -1382,6 +1394,7 @@ fn lookup<'a>(array: &'a PhpArray, key: &Value) -> Option<Option<&'a Value>> {
     Some(match key {
         Value::Int(integer) => array.get_int(*integer),
         Value::InternedStr(string) => array.get_interned(string),
+        Value::InlineStr(string) => array.get_str_bytes(string.as_bytes()),
         Value::String(string) => array.get_str(string),
         _ => return None,
     })
@@ -1463,16 +1476,15 @@ pub fn array_set(array: &mut Option<Value>, key: &Value, value: &Value) -> Optio
             Some(integer) => phera_value::ArrayKey::Int(integer),
             None => phera_value::ArrayKey::Interned(string),
         },
+        Value::InlineStr(string) => phera_value::ArrayKey::from_bytes(string.as_bytes()),
         Value::String(string) => phera_value::ArrayKey::from_string(string.clone()),
         _ => return None,
     };
     if value.is_reference() {
         return None;
     }
-    let Some(Value::Array(target)) = array else {
-        return None;
-    };
-    discard_option(std::rc::Rc::make_mut(target).insert(key, value.clone()));
+    let target = array.as_mut()?.array_make_mut()?;
+    discard_option(target.insert(key, value.clone()));
     Some(())
 }
 
@@ -1482,10 +1494,8 @@ pub fn array_push(array: &mut Option<Value>, value: &Value) -> Option<()> {
     if value.is_reference() {
         return None;
     }
-    let Some(Value::Array(target)) = array else {
-        return None;
-    };
-    std::rc::Rc::make_mut(target).push(value.clone()).ok()?;
+    let target = array.as_mut()?.array_make_mut()?;
+    target.push(value.clone()).ok()?;
     Some(())
 }
 
@@ -1495,12 +1505,8 @@ pub fn append(local: &mut Option<Value>, value: &Value) -> Option<()> {
     if value.is_reference() {
         return None;
     }
-    let Some(Value::Array(target)) = local else {
-        return None;
-    };
-    std::rc::Rc::make_mut(target)
-        .push(crate::fast::duplicate(value))
-        .ok()?;
+    let target = local.as_mut()?.array_make_mut()?;
+    target.push(crate::fast::duplicate(value)).ok()?;
     Some(())
 }
 
@@ -1510,9 +1516,7 @@ pub fn assign_index(local: &mut Option<Value>, key: &Value, value: &Value) -> Op
     if value.is_reference() {
         return None;
     }
-    let Some(Value::Array(target)) = local else {
-        return None;
-    };
+    let target = local.as_mut()?.array_rc_mut()?;
     match crate::calls::fast_element_writes::write_local_index(
         target,
         key,
@@ -1613,7 +1617,9 @@ pub fn cast(kind: CastKind, value: &Value) -> Option<Value> {
         (CastKind::Int, Value::Null) => Value::Int(0),
         (CastKind::Float, Value::Float(float)) => Value::Float(*float),
         (CastKind::Float, Value::Int(integer)) => Value::Float(*integer as f64),
-        (CastKind::String, Value::InternedStr(_) | Value::String(_)) => value.clone(),
+        (CastKind::String, Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)) => {
+            value.clone()
+        }
         _ => return None,
     })
 }
@@ -1650,11 +1656,7 @@ pub fn switch_int(slot: Option<&Value>) -> Option<i64> {
 /// `None` runs the comparisons.
 #[inline(always)]
 pub fn switch_str(slot: Option<&Value>) -> Option<&[u8]> {
-    match slot {
-        Some(Value::InternedStr(text)) => Some(text.as_bytes()),
-        Some(Value::String(text)) => Some(text.as_bytes()),
-        _ => None,
-    }
+    slot?.as_str_bytes()
 }
 
 /// `$local++` and friends of an integer local: the new value goes into the
@@ -1699,6 +1701,15 @@ pub fn index(base: &Value, key: &Value, mode: FetchMode) -> Option<Value> {
         FetchMode::Destructure => return None,
     };
     match base {
+        Value::EmptyArray => {
+            if !matches!(
+                key,
+                Value::Int(_) | Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)
+            ) {
+                return None;
+            }
+            quiet.then_some(Value::Null)
+        }
         Value::Array(array) => match lookup(array, key)? {
             Some(Value::Reference(_)) => None,
             Some(element) => Some(element.clone()),
@@ -1759,8 +1770,13 @@ impl Iter {
     /// The next element, as `IterNext` steps to it; `Some(None)` at the end.
     #[inline(always)]
     fn step(&mut self) -> Option<Option<(phera_value::ArrayKey, Value)>> {
-        let Some(Value::Array(array)) = &self.array else {
-            return None;
+        let array = match &self.array {
+            Some(Value::EmptyArray) => {
+                self.started = true;
+                return Some(None);
+            }
+            Some(Value::Array(array)) => array,
+            _ => return None,
         };
         let position = match (self.started, self.position) {
             (true, Some(position)) => array.next_position(position),
@@ -1784,9 +1800,9 @@ impl Iter {
 /// (an object, a generator, anything that warns restarts).
 #[inline(always)]
 pub fn iter_start(iter: &mut Iter, value: &Value) -> Option<()> {
-    let Value::Array(_) = value else {
+    if !matches!(value, Value::EmptyArray | Value::Array(_)) {
         return None;
-    };
+    }
     let old = iter.array.replace(crate::fast::duplicate(value));
     iter.position = None;
     iter.started = false;

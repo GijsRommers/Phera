@@ -60,12 +60,15 @@ impl Vm {
             .await
             .map(|value| value.deref().clone());
         let result = match result {
-            Ok(Value::Array(_) | Value::Null) | Err(_) => result,
+            Ok(Value::EmptyArray | Value::Array(_) | Value::Null) | Err(_) => result,
             Ok(_) => Err(self.fatal_error(1, INVALID_RESULT, self.location())),
         };
         self.native_callback_sites.pop();
         self.debug_objects.pop();
         match result {
+            Ok(Value::EmptyArray) => Ok(PropertyView::DebugInfo(std::rc::Rc::new(
+                phera_value::PhpArray::new(),
+            ))),
             Ok(Value::Array(properties)) => Ok(PropertyView::DebugInfo(properties)),
             Ok(Value::Null) => Err(NativeError::error(format!(
                 "Returning null from {qualified} is not supported by Phera: deprecated since PHP 8.5, return an empty array instead"

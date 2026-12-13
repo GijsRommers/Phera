@@ -26,7 +26,8 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[
 
 pub(super) fn register_sync_selectors(registry: &mut Registry) {
     registry.register_sync_selector("array_keys", |slots| {
-        matches!(slots, [Some(Value::Array(_))]).then_some(array_keys_unfiltered)
+        matches!(slots, [Some(Value::EmptyArray | Value::Array(_))])
+            .then_some(array_keys_unfiltered)
     });
 }
 
@@ -116,7 +117,8 @@ const ARRAY_KEY_FIRST: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_key_first(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let first = required_array(arguments, 0).first();
+    let array = required_array(arguments, 0);
+    let first = array.first();
     Ok(first.map_or(Value::Null, |(key, _)| Value::from(key)))
 }
 
@@ -128,7 +130,8 @@ const ARRAY_KEY_LAST: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_key_last(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let last = required_array(arguments, 0).last();
+    let array = required_array(arguments, 0);
+    let last = array.last();
     Ok(last.map_or(Value::Null, |(key, _)| Value::from(key)))
 }
 
@@ -144,7 +147,8 @@ const ARRAY_FIRST: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_first(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let first = required_array(arguments, 0).first();
+    let array = required_array(arguments, 0);
+    let first = array.first();
     Ok(first.map_or(Value::Null, |(_, value)| value.clone()))
 }
 
@@ -156,7 +160,8 @@ const ARRAY_LAST: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_last(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let last = required_array(arguments, 0).last();
+    let array = required_array(arguments, 0);
+    let last = array.last();
     Ok(last.map_or(Value::Null, |(_, value)| value.clone()))
 }
 
@@ -212,6 +217,7 @@ fn array_key_exists(context: &mut dyn Context, arguments: &[Value]) -> NativeRes
     let found = match key {
         Value::Int(i) => array.contains_int(*i),
         Value::InternedStr(s) => array.contains_interned(s),
+        Value::InlineStr(s) => array.contains_bytes(s.as_bytes()),
         Value::String(s) => array.contains_str(s),
         Value::Null => {
             context.deprecated(

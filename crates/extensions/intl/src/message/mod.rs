@@ -178,7 +178,7 @@ fn apply(
     match op {
         Op::Format => {
             if let Some(values) = args::array(values, 0)
-                && let Some(output) = format::write(context, &state.locale, &state.nodes, values)?
+                && let Some(output) = format::write(context, &state.locale, &state.nodes, &values)?
             {
                 return Ok(Value::from(output));
             }

@@ -144,7 +144,7 @@ fn accept_fn(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_
         let canonical_handler = context.verify_websocket_handler(&handler).await?;
 
         let context_bytes = match args::array(&arguments, 1) {
-            Some(array) => context::encode_context_array(context, array)?,
+            Some(array) => context::encode_context_array(context, &array)?,
             None => Vec::new(),
         };
 
@@ -154,6 +154,7 @@ fn accept_fn(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_
                 let derefed = item.deref();
                 let bytes = match &*derefed {
                     Value::String(s) => s.as_bytes(),
+                    Value::InlineStr(s) => s.as_bytes(),
                     Value::InternedStr(s) => s.as_bytes(),
                     _ => {
                         return Err(NativeError::throw(

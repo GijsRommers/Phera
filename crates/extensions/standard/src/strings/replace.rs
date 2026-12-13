@@ -23,9 +23,9 @@ fn string_window(slots: &[Option<Value>]) -> bool {
     matches!(
         slots,
         [
-            Some(Value::InternedStr(_) | Value::String(_)),
-            Some(Value::InternedStr(_) | Value::String(_)),
-            Some(Value::InternedStr(_) | Value::String(_))
+            Some(Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)),
+            Some(Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)),
+            Some(Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_))
         ]
     )
 }
@@ -165,6 +165,9 @@ struct Replacer<'a> {
 
 impl Replacer<'_> {
     async fn subjects(&mut self, context: &mut dyn Context, subject: &Value) -> NativeResult {
+        if matches!(subject, Value::EmptyArray) {
+            return Ok(Value::EmptyArray);
+        }
         if let Value::Array(subjects) = subject {
             let mut result = PhpArray::new();
             for (key, subject) in subjects.iter() {
@@ -189,15 +192,20 @@ impl Replacer<'_> {
         if subject.is_empty() {
             return Ok(subject);
         }
+        if matches!(self.search, Value::EmptyArray) {
+            return Ok(subject);
+        }
         if let Value::Array(search) = self.search {
             let mut replacements = match self.replace {
-                Value::Array(array) => Some(array.values()),
+                Value::EmptyArray => Some(None),
+                Value::Array(array) => Some(Some(array.values())),
                 _ => None,
             };
             for term in search.values() {
                 let needle = stringify(context, term).await?;
                 let replacement = match &mut replacements {
-                    Some(values) => values.next(),
+                    Some(Some(values)) => values.next(),
+                    Some(None) => None,
                     None => Some(self.replace),
                 };
                 let replacement = match replacement {

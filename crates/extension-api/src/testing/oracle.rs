@@ -123,6 +123,8 @@ pub fn encode(value: &Value) -> String {
         Value::Int(int) => format!("I:{int}"),
         Value::Float(float) => encode_float(*float),
         Value::InternedStr(string) => format!("S:{}", hex(string.as_bytes())),
+        Value::EmptyArray => "A()".to_string(),
+        Value::InlineStr(string) => format!("S:{}", hex(string.as_bytes())),
         Value::String(string) => format!("S:{}", hex(string.as_bytes())),
         Value::Array(array) => {
             let mut text = String::from("A(");
@@ -185,7 +187,7 @@ pub fn php_literal(value: &Value) -> String {
         // The shortest representation reads back as the same float, and the
         // cast keeps `1` a float and `-0` negative.
         Value::Float(float) => format!("(float)\"{}\"", float_repr(*float)),
-        Value::InternedStr(_) | Value::String(_) => {
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
             let escaped: String = value
                 .as_str_bytes()
                 .expect("checked string")
@@ -194,6 +196,7 @@ pub fn php_literal(value: &Value) -> String {
                 .collect();
             format!("\"{escaped}\"")
         }
+        Value::EmptyArray => "[]".to_string(),
         Value::Array(array) => {
             let items: Vec<String> = array
                 .iter()

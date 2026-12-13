@@ -23,7 +23,10 @@ impl Encoder {
                             key == field.key
                                 && !matches!(
                                     value,
-                                    Value::Array(_) | Value::Object(_) | Value::Reference(_)
+                                    Value::EmptyArray
+                                        | Value::Array(_)
+                                        | Value::Object(_)
+                                        | Value::Reference(_)
                                 )
                         })
                 {

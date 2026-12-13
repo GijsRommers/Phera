@@ -220,7 +220,7 @@ fn build(
     let status = status_argument(arguments, status_index, method)?;
     let mut data = ResponseData::new(status, content_type, body);
     if let Some(headers) = args::array(arguments, status_index + 1) {
-        apply_headers(&mut data, headers, method, status_index + 2)?;
+        apply_headers(&mut data, &headers, method, status_index + 2)?;
     }
     new_object(context, data)
 }
@@ -357,7 +357,9 @@ fn header(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -
             .map(|(_, value)| value.as_bytes());
         let Some(first) = lines.next() else {
             return match args::value(arguments, 1) {
-                default @ (Value::String(_) | Value::InternedStr(_)) => default.clone(),
+                default @ (Value::String(_) | Value::InlineStr(_) | Value::InternedStr(_)) => {
+                    default.clone()
+                }
                 _ => Value::Null,
             };
         };
@@ -430,6 +432,7 @@ fn apply_headers(
         let name = header_name(name, method)?;
         let value = value.deref();
         let lines: SmallVec<[PhpString; 2]> = match &*value {
+            Value::EmptyArray => SmallVec::new(),
             Value::Array(lines) => lines
                 .values()
                 .map(|line| header_line(&line.deref(), method, argument))
@@ -447,6 +450,7 @@ fn apply_headers(
 fn header_line(value: &Value, method: &str, argument: usize) -> Result<PhpString, NativeError> {
     let line = match value {
         Value::String(string) => string.clone(),
+        Value::InlineStr(string) => PhpString::from(string.as_bytes()),
         Value::InternedStr(string) => PhpString::from(string.as_bytes()),
         Value::Int(number) => PhpString::from(number.to_string()),
         _ => {
@@ -501,13 +505,19 @@ pub(super) async fn from_handler_result(
             body: body.into_bytes(),
             websocket: None,
         }),
+        Value::InlineStr(body) => Ok(HttpResponse {
+            status: 200,
+            headers: vec![("content-type".to_owned(), TEXT.as_bytes().to_vec())],
+            body: body.as_bytes().to_vec(),
+            websocket: None,
+        }),
         Value::InternedStr(body) => Ok(HttpResponse {
             status: 200,
             headers: vec![("content-type".to_owned(), TEXT.as_bytes().to_vec())],
             body: body.as_bytes().to_vec(),
             websocket: None,
         }),
-        Value::Array(_) => {
+        Value::EmptyArray | Value::Array(_) => {
             let body = encode_json(context, &result).await?;
             Ok(HttpResponse {
                 status: 200,

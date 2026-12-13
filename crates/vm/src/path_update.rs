@@ -98,11 +98,13 @@ fn walk(
                 });
             }
             PathKey::Index(key) => {
-                if current.is_null() || matches!(current, Value::Bool(false)) {
+                if current.is_null() || matches!(current, Value::Bool(false) | Value::EmptyArray) {
                     *current = Value::Array(Rc::new(PhpArray::new()));
                 }
                 if let Value::InternedStr(interned) = *current {
                     *current = Value::String(interned.to_php_string());
+                } else if let Value::InlineStr(inline) = *current {
+                    *current = Value::String(inline.to_php_string());
                 }
                 if let Value::String(string) = current {
                     let Some(parent) = prepare_string(string, key, &value, mutation, diagnostics)?

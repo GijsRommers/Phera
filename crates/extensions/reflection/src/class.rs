@@ -245,9 +245,7 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
             "newInstanceArgs",
             const { &[Param::new("args", ParamType::Array).optional()] },
             |c, o, a| {
-                let arguments = args::array(&a, 0)
-                    .map(|a| (**a).clone())
-                    .unwrap_or_default();
+                let arguments = args::array(&a, 0).map(|a| (*a).clone()).unwrap_or_default();
                 instantiate(
                     c,
                     o,
@@ -367,6 +365,10 @@ pub(crate) fn loaded_target_class(
             let name = String::from_utf8_lossy(name.as_bytes());
             reflection.reflect_loaded_class(&name)
         }
+        Value::InlineStr(name) => {
+            let name = String::from_utf8_lossy(name.as_bytes());
+            reflection.reflect_loaded_class(&name)
+        }
         Value::String(name) => {
             let name = String::from_utf8_lossy(name.as_bytes());
             reflection.reflect_loaded_class(&name)
@@ -392,6 +394,7 @@ pub(crate) fn target_class(value: &Value) -> Result<Cow<'_, str>, NativeError> {
     match value {
         Value::Object(object) => Ok(Cow::Borrowed(object.class.name())),
         Value::InternedStr(name) => Ok(String::from_utf8_lossy(name.as_bytes())),
+        Value::InlineStr(name) => Ok(String::from_utf8_lossy(name.as_bytes())),
         Value::String(name) => Ok(String::from_utf8_lossy(name.as_bytes())),
         _ => Err(exception("Expected a class name or object")),
     }
@@ -451,8 +454,11 @@ fn attributes_ready(
     }
     let name = match arguments {
         [] | [Value::Null] | [Value::Null, Value::Int(0 | 2)] => None,
-        [Value::String(_) | Value::InternedStr(_)]
-        | [Value::String(_) | Value::InternedStr(_), Value::Int(0)] => args::string(arguments, 0),
+        [Value::String(_) | Value::InlineStr(_) | Value::InternedStr(_)]
+        | [
+            Value::String(_) | Value::InlineStr(_) | Value::InternedStr(_),
+            Value::Int(0),
+        ] => args::string(arguments, 0),
         _ => return None,
     };
     Some(crate::attribute::list_exact(
@@ -572,6 +578,26 @@ fn relationship(
                         _ => error,
                     })?
             }
+            Some(Value::InlineStr(name)) => {
+                let name = name.to_string_lossy();
+                engine(context)?
+                    .reflect_class(&name)
+                    .await
+                    .map_err(|error| match relationship {
+                        Relationship::Interface
+                            if matches!(
+                                &error,
+                                phera_extension_api::NativeError::Throw {
+                                    class: "ReflectionException",
+                                    ..
+                                }
+                            ) =>
+                        {
+                            exception(format!("Interface \"{name}\" does not exist"))
+                        }
+                        _ => error,
+                    })?
+            }
             Some(Value::String(name)) => {
                 let name = name.to_string_lossy();
                 engine(context)?
@@ -656,7 +682,7 @@ fn new_instance_args_ready(
 ) -> Option<NativeResult> {
     let empty = PhpArray::new();
     let arguments = match arguments {
-        [] => &empty,
+        [] | [Value::EmptyArray] => &empty,
         [Value::Array(arguments)] => arguments,
         _ => return None,
     };

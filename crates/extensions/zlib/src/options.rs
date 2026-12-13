@@ -9,6 +9,7 @@ use crate::oneshot::argument;
 
 pub(crate) fn properties(value: &Value) -> PhpArray {
     match value {
+        Value::EmptyArray => PhpArray::new(),
         Value::Array(options) => (**options).clone(),
         Value::Object(object) => object.to_array(),
         _ => PhpArray::new(),
@@ -37,7 +38,9 @@ pub(crate) fn dictionary(
     };
     match &*value.deref() {
         Value::InternedStr(bytes) => Ok(Some(bytes.as_bytes().to_vec())),
+        Value::InlineStr(bytes) => Ok(Some(bytes.as_bytes().to_vec())),
         Value::String(bytes) => Ok(Some(bytes.as_bytes().to_vec())),
+        Value::EmptyArray => Ok(Some(Vec::new())),
         Value::Array(values) => {
             let mut dictionary = Vec::new();
             for (_, value) in values.iter() {

@@ -87,10 +87,12 @@ fn convert_value(
         "int2" | "int4" | "int8" | "oid" => match value {
             Value::Int(number) => Some(Value::Int(*number)),
             Value::Float(number) => Some(Value::Int(*number as i64)),
-            Value::InternedStr(_) | Value::String(_) if text.is_empty() => {
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) if text.is_empty() => {
                 Some(Value::from("NULL"))
             }
-            Value::InternedStr(_) | Value::String(_) if text.parse::<i64>().is_ok() => {
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)
+                if text.parse::<i64>().is_ok() =>
+            {
                 Some(Value::from(text))
             }
             _ => None,
@@ -98,10 +100,10 @@ fn convert_value(
         "float4" | "float8" | "numeric" | "money" => match value {
             Value::Int(number) => Some(Value::Int(*number)),
             Value::Float(number) => Some(Value::Float(*number)),
-            Value::InternedStr(_) | Value::String(_) if text.is_empty() => {
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) if text.is_empty() => {
                 Some(Value::from("NULL"))
             }
-            Value::InternedStr(_) | Value::String(_)
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)
                 if text.parse::<f64>().is_ok_and(f64::is_finite) =>
             {
                 Some(Value::from(text))

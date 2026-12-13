@@ -123,8 +123,9 @@ impl Context for Harness {
                 self.trace
                     .push(list(arguments.iter().map(|value| value.deref().clone())));
             }
-            let instrumented = matches!(callable, Value::String(name)
-                if name.as_bytes().starts_with(b"probe_"));
+            let instrumented = callable
+                .as_str_bytes()
+                .is_some_and(|name| name.starts_with(b"probe_"));
             if instrumented && self.throw_at == Some(self.calls) {
                 return Err(NativeError::value_error("stop"));
             }
@@ -139,10 +140,10 @@ impl Context for Harness {
             if let Some(value) = &self.fixed {
                 return Ok(value.clone());
             }
-            let Value::String(name) = callable else {
+            let Some(name) = callable.as_str_bytes() else {
                 return Err(NativeError::type_error("Invalid test callback"));
             };
-            let name = name.to_string_lossy();
+            let name = String::from_utf8_lossy(name);
             match name.as_ref() {
                 "probe_string" => self.invoke("strcmp", arguments).await,
                 "probe_natural" => self.invoke("strnatcmp", arguments).await,

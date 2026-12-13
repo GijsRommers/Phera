@@ -45,7 +45,7 @@ fn send(context: &mut dyn Context, args: Vec<Value>) -> LocalFuture<'_, NativeRe
         let mut parts = Vec::new();
         if let Some(value) = message.get(&ArrayKey::str("iov")) {
             let value = value.deref();
-            let Value::Array(iov) = &*value else {
+            let Some(iov) = value.as_array_ref() else {
                 return malformed(context, FUNCTION, " > iov", "expected an array here");
             };
             for value in iov.values() {
@@ -62,11 +62,11 @@ fn send(context: &mut dyn Context, args: Vec<Value>) -> LocalFuture<'_, NativeRe
                 return failure(context, Some(&handle), FUNCTION, "Error in sendmsg", &error);
             }
         };
-        let endpoint = match endpoint::parse(context, &connection, message).await? {
+        let endpoint = match endpoint::parse(context, &connection, &message).await? {
             Ok(endpoint) => endpoint,
             Err(error) => return malformed(context, FUNCTION, " > name", &error),
         };
-        let rights = match control::send_descriptors(message).await {
+        let rights = match control::send_descriptors(&message).await {
             Ok(rights) => rights,
             Err(error) => return malformed(context, FUNCTION, " > control", &error),
         };
@@ -104,7 +104,8 @@ fn receive(context: &mut dyn Context, args: Vec<Value>) -> LocalFuture<'_, Nativ
     Box::pin(async move {
         const FUNCTION: &str = "socket_recvmsg";
         let handle = classes::argument(&args, FUNCTION)?;
-        let Value::Array(message) = args::value(&args, 1).deref().clone() else {
+        let message_val = args::value(&args, 1).deref().clone();
+        let Some(message) = message_val.as_array_ref() else {
             return Ok(Value::Bool(false));
         };
         let Some(space) = message.get(&ArrayKey::str("controllen")) else {

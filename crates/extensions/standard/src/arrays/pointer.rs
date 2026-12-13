@@ -36,7 +36,7 @@ const POS: FunctionEntry =
     FunctionEntry::lean("pos", &[Param::new("array", ParamType::Array)], current);
 
 fn current(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let entry = pointed_entry(required_array(arguments, 0));
+    let entry = pointed_entry(&required_array(arguments, 0));
     Ok(entry.try_deref()?.clone())
 }
 

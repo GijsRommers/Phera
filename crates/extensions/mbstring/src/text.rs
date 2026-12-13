@@ -111,6 +111,7 @@ fn utf8_characters(utf8: &[u8]) -> usize {
 pub fn text_value(bytes: &[u8], text: TextKind) -> Value {
     match bytes {
         [] | [_] => Value::from(bytes),
+        _ if bytes.len() <= 14 => Value::from_bytes(bytes),
         _ => Value::String(PhpString::with_text(bytes, text)),
     }
 }

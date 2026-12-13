@@ -49,6 +49,17 @@ fn read(context: &mut dyn Context, object: &Object, offset: Value, quiet: bool) 
                 None => return Ok(Value::Null),
             }
         }
+        Value::InlineStr(text) => {
+            let number = value::parse_numeric(text.as_bytes());
+            match number.value.filter(|_| number.exact) {
+                Some(value::NumVal::Int(index)) => index,
+                Some(value::NumVal::Float(index)) => index as i64,
+                None if is_map(object) => {
+                    return named_item(context, object, &String::from_utf8_lossy(text.as_bytes()));
+                }
+                None => return Ok(Value::Null),
+            }
+        }
         Value::String(text) => {
             let number = value::parse_numeric(text.as_bytes());
             match number.value.filter(|_| number.exact) {

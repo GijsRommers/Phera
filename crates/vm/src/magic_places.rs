@@ -140,7 +140,11 @@ impl Vm {
                     PathKey::Index(Some(self.write_index_key(&value, index)?))
                 } else if matches!(
                     value,
-                    Value::Array(_) | Value::InternedStr(_) | Value::String(_)
+                    Value::EmptyArray
+                        | Value::Array(_)
+                        | Value::InternedStr(_)
+                        | Value::InlineStr(_)
+                        | Value::String(_)
                 ) {
                     PathKey::Index(Some(self.read_index_key(index, missing)?))
                 } else {

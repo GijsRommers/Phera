@@ -368,14 +368,27 @@ pub fn argument(
     function: &str,
 ) -> Result<Encoding, NativeError> {
     match args::string(arguments, index) {
-        // Borrowed, not copied, when the name is UTF-8, as names are.
-        Some(name) => named(
-            context,
-            &String::from_utf8_lossy(name.as_bytes()),
-            function,
-            index + 1,
-            "encoding",
-        ),
+        Some(name) => {
+            let bytes = name.as_bytes();
+            if matches!(bytes, b"UTF-8" | b"utf-8" | b"utf8" | b"UTF8") {
+                if context
+                    .state()
+                    .slot::<Settings>()
+                    .is_some_and(|settings| settings.last_encoding.is_some())
+                {
+                    context.state().slot_or_default::<Settings>().last_encoding = None;
+                }
+                return Ok(Encoding::Utf8);
+            }
+            // Borrowed, not copied, when the name is UTF-8, as names are.
+            named(
+                context,
+                &String::from_utf8_lossy(bytes),
+                function,
+                index + 1,
+                "encoding",
+            )
+        }
         None => Ok(context
             .state()
             .slot::<Settings>()
@@ -424,6 +437,16 @@ pub fn deprecate_transfer(
     encoding: Encoding,
     function: &str,
 ) {
+    let Some(transfer) = encoding.transfer() else {
+        if context
+            .state()
+            .slot::<Settings>()
+            .is_some_and(|settings| settings.last_encoding.is_some())
+        {
+            context.state().slot_or_default::<Settings>().last_encoding = None;
+        }
+        return;
+    };
     let previous = &mut context.state().slot_or_default::<Settings>().last_encoding;
     if previous
         .as_ref()
@@ -432,9 +455,6 @@ pub fn deprecate_transfer(
         return;
     }
     *previous = Some(name.into());
-    let Some(transfer) = encoding.transfer() else {
-        return;
-    };
     let message = match transfer {
         Transfer::Base64 => {
             "Handling Base64 via mbstring is deprecated; use base64_encode/base64_decode instead"

@@ -194,7 +194,7 @@ fn megabyte_iconv() {
         let expected = latin1_ignoring(subject.as_bytes());
         let result = matrix.call("iconv", arguments.clone());
         assert!(
-            matches!(&result, Ok(Value::String(converted)) if converted.as_bytes() == expected),
+            matches!(&result, Ok(converted) if converted.as_str_bytes() == Some(&expected[..])),
             "iconv to ISO-8859-1//IGNORE of {} bytes gives the clean conversion",
             subject.len()
         );

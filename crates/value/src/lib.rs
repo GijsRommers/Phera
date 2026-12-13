@@ -53,6 +53,6 @@ pub use ops::{
     unary_plus,
 };
 pub use properties::{DeferredProperty, Properties, PropertyLayout};
-pub use string::{PhpString, StringBuilder, TextKind};
-pub use value::{Value, ValueRef};
+pub use string::{InlineStr, PhpString, StringBuilder, TextKind, VALUE_INLINE_STR_CAP};
+pub use value::{ArrayRef, Value, ValueRef};
 pub use weak_object::WeakObject;

@@ -179,6 +179,7 @@ pub(crate) fn trait_names(traits: &[std::rc::Rc<Class>]) -> std::rc::Rc<PhpArray
     for used in traits {
         let key = match &used.name_value {
             Value::InternedStr(name) => ArrayKey::Interned(name),
+            Value::InlineStr(name) => ArrayKey::from_bytes(name.as_bytes()),
             Value::String(name) => ArrayKey::String(name.clone()),
             _ => unreachable!("a linked trait has a string name"),
         };

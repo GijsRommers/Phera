@@ -151,7 +151,7 @@ impl Vm {
             )));
         }
         let array = arguments.get(1).cloned().unwrap_or_default();
-        let Value::Array(array) = array else {
+        let Some(array) = array.as_array_ref() else {
             return Err(Self::callback_array_type_error(array));
         };
         self.autoload_callable(&argument).await?;

@@ -96,6 +96,7 @@ pub(crate) fn can_encode_sync(slots: &[Option<Value>]) -> bool {
 fn can_encode_sync_value(value: &Value, depth: usize, remaining: &mut usize) -> bool {
     match value {
         Value::Object(_) | Value::Reference(_) => false,
+        Value::EmptyArray => depth < SYNC_MAX_DEPTH,
         Value::Array(array) => {
             if depth >= SYNC_MAX_DEPTH || array.len() > *remaining {
                 return false;
@@ -219,6 +220,7 @@ impl Encoder {
                                     suspended = Some((child, level));
                                     break;
                                 }
+                                Value::EmptyArray => self.encode_empty_array(level),
                                 Value::Array(array) => {
                                     let array = array.clone();
                                     self.work.push(Work::Container(container));
@@ -258,12 +260,25 @@ impl Encoder {
 
     fn encode_value_borrowed(&mut self, value: &Value, level: usize) {
         match value {
+            Value::EmptyArray => self.encode_empty_array(level),
             Value::Array(array) => self.encode_array_borrowed(array, level),
             Value::Object(_) | Value::Reference(_) => {
                 unreachable!("can_encode_sync excludes objects and references")
             }
             _ => self.primitive(value),
         }
+    }
+
+    fn encode_empty_array(&mut self, level: usize) {
+        if (level + 1) as i64 > self.depth {
+            self.error = Error::Depth;
+            self.halted = !self.flags.partial_output;
+        }
+        self.output.extend_from_slice(if self.flags.force_object {
+            b"{}"
+        } else {
+            b"[]"
+        });
     }
 
     fn encode_array_borrowed(&mut self, array: &PhpArray, depth: usize) {
@@ -365,9 +380,10 @@ impl Encoder {
             Value::Int(integer) => push_integer(&mut self.output, *integer),
             Value::Float(number) => self.number(*number),
             Value::InternedStr(bytes) => self.string(bytes.as_bytes()),
+            Value::InlineStr(bytes) => self.string(bytes.as_bytes()),
             Value::String(bytes) => self.string(bytes.as_bytes()),
             Value::Resource(_) => self.failure(Error::Unsupported),
-            Value::Reference(_) | Value::Array(_) | Value::Object(_) => {
+            Value::Reference(_) | Value::EmptyArray | Value::Array(_) | Value::Object(_) => {
                 unreachable!("primitive only handles scalar and resource values")
             }
         }
@@ -392,6 +408,7 @@ impl Encoder {
     fn value(&mut self, value: &Value, level: usize) {
         match value {
             Value::Reference(reference) => self.reference(reference, level),
+            Value::EmptyArray => self.encode_empty_array(level),
             Value::Array(array) => {
                 let object = !array.is_list() || self.flags.force_object;
                 self.container(Owner::Array(array.clone()), object, level);

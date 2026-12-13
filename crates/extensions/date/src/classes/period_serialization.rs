@@ -40,7 +40,7 @@ pub fn unserialize(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> 
     let object = receiver(this)?;
     let data = args::array(arguments, 0).expect("serialization data");
     let mut period = Period::read(object).unwrap_or_default();
-    let restored = restore_into(data, &mut period);
+    let restored = restore_into(&data, &mut period);
     // Zend restores fields in order and retains the fields it accepted before an error.
     period.store(object);
     restored?;
@@ -58,7 +58,7 @@ pub fn unserialize(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> 
 pub fn set_state(context: &mut dyn Context, _: This<'_>, arguments: &[Value]) -> NativeResult {
     let mut period = Period::default();
     restore_into(
-        args::array(arguments, 0).expect("serialization data"),
+        &args::array(arguments, 0).expect("serialization data"),
         &mut period,
     )?;
     period.make(context)

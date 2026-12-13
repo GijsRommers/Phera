@@ -2,10 +2,9 @@
 
 use crate::error::{Diagnostics, ErrorKind, OpError};
 use crate::ops::{deref_clone, try_get_long2};
-use crate::string::PhpString;
 use crate::value::Value;
 
-fn strwise(a: &[u8], b: &[u8], f: impl Fn(u8, u8) -> u8, copy_rest: bool) -> PhpString {
+fn strwise(a: &[u8], b: &[u8], f: impl Fn(u8, u8) -> u8, copy_rest: bool) -> Value {
     let (longer, shorter) = if a.len() >= b.len() { (a, b) } else { (b, a) };
     let mut out = Vec::with_capacity(if copy_rest {
         longer.len()
@@ -18,7 +17,7 @@ fn strwise(a: &[u8], b: &[u8], f: impl Fn(u8, u8) -> u8, copy_rest: bool) -> Php
     if copy_rest {
         out.extend_from_slice(&longer[shorter.len()..]);
     }
-    PhpString::from(out)
+    Value::from_vec(out)
 }
 
 fn bitwise(
@@ -36,7 +35,7 @@ fn bitwise(
         return Ok(Value::Int(f(*x, *y)));
     }
     if let (Some(x), Some(y)) = (a.as_str_bytes(), b.as_str_bytes()) {
-        return Ok(Value::String(strwise(x, y, g, copy_rest)));
+        return Ok(strwise(x, y, g, copy_rest));
     }
     let (x, y) = try_get_long2(&a, &b, sigil, d)?;
     Ok(Value::Int(f(x, y)))
@@ -65,13 +64,13 @@ pub fn bitwise_not(a: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError>
             let l = crate::convert::float_to_key_int(*f, d);
             Ok(Value::Int(!l))
         }
-        Value::InternedStr(_) | Value::String(_) => Ok(Value::String(PhpString::from(
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => Ok(Value::from_vec(
             a.as_str_bytes()
                 .expect("checked string")
                 .iter()
                 .map(|b| !b)
                 .collect::<Vec<u8>>(),
-        ))),
+        )),
         _ => Err(OpError::type_error(format!(
             "Cannot perform bitwise not on {}",
             value_name(&a)
@@ -86,7 +85,7 @@ pub(crate) fn value_name(v: &Value) -> String {
         Value::Bool(true) => "true".to_string(),
         Value::Bool(false) => "false".to_string(),
         Value::Null => "null".to_string(),
-        Value::Array(_) => "array".to_string(),
+        Value::EmptyArray | Value::Array(_) => "array".to_string(),
         Value::Object(o) => o.class.name().to_string(),
         Value::Resource(r) => {
             if r.is_closed() {

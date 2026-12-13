@@ -27,7 +27,7 @@ impl Vm {
         let (parameter, scope) = parameter;
         let value_is_scalar = !matches!(
             &*value.deref(),
-            Value::Object(_) | Value::Array(_) | Value::Resource(_)
+            Value::Object(_) | Value::EmptyArray | Value::Array(_) | Value::Resource(_)
         );
         let caller_location =
             value_is_scalar.then(|| self.diagnostic_location.replace(declared_at));

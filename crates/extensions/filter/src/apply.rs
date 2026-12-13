@@ -13,7 +13,7 @@ use crate::options::{Failure, Options};
 use crate::{domain, email, exceptions, html, ip, numbers, regexp, sanitize, stringify, tree, url};
 
 pub async fn value(context: &mut dyn Context, value: Value, options: &Options) -> NativeResult {
-    if let Value::Array(array) = value {
+    if let Some(array) = value.to_array_rc() {
         if options.require_scalar {
             return if options.failure == Failure::Throw {
                 Err(exceptions::failed("not a scalar value (got an array)"))

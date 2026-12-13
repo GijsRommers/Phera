@@ -75,6 +75,9 @@ impl<'a> Builder<'a> {
             Value::InternedStr(s) => {
                 self.command.arg_bytes(s.as_bytes());
             }
+            Value::InlineStr(s) => {
+                self.command.arg_bytes(s.as_bytes());
+            }
             Value::String(s) => {
                 self.command.arg_bytes(s.as_bytes());
             }
@@ -111,7 +114,7 @@ impl<'a> Builder<'a> {
 
     pub fn keys(&mut self, args: &[Value]) {
         for value in args {
-            if let Value::Array(values) = value {
+            if let Some(values) = value.as_array_ref() {
                 for (_, value) in values.iter() {
                     self.key(value);
                 }
@@ -123,7 +126,7 @@ impl<'a> Builder<'a> {
 
     pub fn args(&mut self, args: &[Value]) {
         for value in args {
-            if let Value::Array(values) = value {
+            if let Some(values) = value.as_array_ref() {
                 for (_, value) in values.iter() {
                     self.arg(value);
                 }
@@ -305,15 +308,15 @@ impl Command {
     }
 }
 
-pub fn array(value: Option<&Value>) -> Option<&phera_extension_api::PhpArray> {
-    match value {
-        Some(Value::Array(a)) => Some(a),
-        _ => None,
-    }
+pub fn array(value: Option<&Value>) -> Option<phera_extension_api::ArrayRef<'_>> {
+    value.and_then(Value::as_array_ref)
 }
 
 pub fn option<'a>(value: Option<&'a Value>, name: &str) -> Option<&'a Value> {
-    array(value)?.iter().find_map(|(key, value)| {
+    let Some(Value::Array(array)) = value else {
+        return None;
+    };
+    array.iter().find_map(|(key, value)| {
         key.as_str_bytes()
             .filter(|bytes| bytes.eq_ignore_ascii_case(name.as_bytes()))
             .map(|_| value)
@@ -329,7 +332,7 @@ pub fn flags(builder: &mut Builder<'_>, value: Option<&Value>) {
                 }
                 phera_extension_api::ArrayKey::Interned(key) => {
                     builder.token(key.to_string_lossy().to_uppercase());
-                    if let Value::Array(items) = value {
+                    if let Some(items) = value.as_array_ref() {
                         for (_, item) in items.iter() {
                             builder.arg(item);
                         }
@@ -339,7 +342,7 @@ pub fn flags(builder: &mut Builder<'_>, value: Option<&Value>) {
                 }
                 phera_extension_api::ArrayKey::String(key) => {
                     builder.token(key.to_string_lossy().to_uppercase());
-                    if let Value::Array(items) = value {
+                    if let Some(items) = value.as_array_ref() {
                         for (_, item) in items.iter() {
                             builder.arg(item);
                         }

@@ -84,6 +84,12 @@ impl CastPair {
             (Value::InternedStr(string), Value::Object(object)) => {
                 (object, string.to_php_string(), Side::Right)
             }
+            (Value::Object(object), Value::InlineStr(string)) => {
+                (object, string.to_php_string(), Side::Left)
+            }
+            (Value::InlineStr(string), Value::Object(object)) => {
+                (object, string.to_php_string(), Side::Right)
+            }
             (Value::Object(object), Value::String(string)) => (object, string.clone(), Side::Left),
             (Value::String(string), Value::Object(object)) => (object, string.clone(), Side::Right),
             _ => return None,
@@ -144,6 +150,21 @@ pub fn compare_with_string_objects(
         })));
     }
     let (left, right) = match (&*left, &*right) {
+        (Value::EmptyArray, Value::EmptyArray) => return Ok(StringComparisonStep::Complete(0)),
+        (Value::EmptyArray, Value::Array(right)) => {
+            return Ok(StringComparisonStep::Complete(if right.is_empty() {
+                0
+            } else {
+                -1
+            }));
+        }
+        (Value::Array(left), Value::EmptyArray) => {
+            return Ok(StringComparisonStep::Complete(if left.is_empty() {
+                0
+            } else {
+                1
+            }));
+        }
         (Value::Array(left), Value::Array(right)) => {
             if Rc::ptr_eq(left, right) {
                 return Ok(StringComparisonStep::Complete(0));

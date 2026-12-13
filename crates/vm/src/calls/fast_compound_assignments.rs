@@ -268,6 +268,7 @@ impl Machine<'_> {
 enum FastKey {
     Int(i64),
     Interned(&'static phera_value::InternedStr),
+    Inline(phera_value::InlineStr),
     String(PhpString),
 }
 
@@ -279,6 +280,7 @@ fn read_fast_key(window: &[Option<Value>]) -> Option<FastKey> {
     match &*value.deref() {
         Value::Int(integer) => Some(FastKey::Int(*integer)),
         Value::InternedStr(string) => Some(FastKey::Interned(string)),
+        Value::InlineStr(string) => Some(FastKey::Inline(*string)),
         Value::String(string) => Some(FastKey::String(string.clone())),
         _ => None,
     }
@@ -295,6 +297,9 @@ fn update_single_array(
         let slot = match &key {
             FastKey::Int(i) => target.get_mut_int(*i)?,
             FastKey::Interned(s) => target.get_mut_interned(s)?,
+            FastKey::Inline(s) => {
+                target.get_mut(&phera_value::ArrayKey::from_bytes(s.as_bytes()))?
+            }
             FastKey::String(s) => target.get_mut_str(s)?,
         };
         if slot.is_reference() {
@@ -308,6 +313,7 @@ fn update_single_array(
     let existing = match &key {
         FastKey::Int(i) => array.get_int(*i)?,
         FastKey::Interned(s) => array.get_interned(s)?,
+        FastKey::Inline(s) => array.get_str_bytes(s.as_bytes())?,
         FastKey::String(s) => array.get_str(s)?,
     };
     if existing.is_reference() {
@@ -318,6 +324,7 @@ fn update_single_array(
     let slot = match &key {
         FastKey::Int(i) => target.get_mut_int(*i)?,
         FastKey::Interned(s) => target.get_mut_interned(s)?,
+        FastKey::Inline(s) => target.get_mut(&phera_value::ArrayKey::from_bytes(s.as_bytes()))?,
         FastKey::String(s) => target.get_mut_str(s)?,
     };
     let old = std::mem::replace(slot, stored);

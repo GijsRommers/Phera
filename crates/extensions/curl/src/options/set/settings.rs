@@ -32,6 +32,9 @@ pub(super) fn change(
         CURLOPT_HTTPHEADER => settings.headers = list,
         CURLOPT_POSTFIELDS => {
             settings.body = Some(match value {
+                Value::EmptyArray => {
+                    Body::Multipart(phera_extension_api::value::PhpArray::empty_rc())
+                }
                 Value::Array(array) => Body::Multipart(array.clone()),
                 _ => Body::Text(text.unwrap_or_default()),
             });

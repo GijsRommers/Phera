@@ -48,13 +48,19 @@ pub(super) fn construct_with_call<'a>(
         let password = args::string(&arguments, 2)
             .map(|s| s.to_string_lossy())
             .unwrap_or_else(|| dsn.get("password", "").to_owned());
-        let policy = Policy::from_options(args::array(&arguments, 3).map(Rc::as_ref));
+        let options_array = args::array(&arguments, 3);
+        let policy = Policy::from_options(options_array.as_deref());
         let mut attributes = Attributes::new(dsn.driver);
         if let Some(options) = args::array(&arguments, 3) {
             if let Some(value) = options.get(&ArrayKey::Int(ATTR_PERSISTENT)) {
                 use phera_extension_api::value::{is_numeric, to_int};
                 attributes.persistent = match &*value.deref() {
                     Value::InternedStr(text)
+                        if !text.as_bytes().is_empty() && !is_numeric(text.as_bytes()) =>
+                    {
+                        true
+                    }
+                    Value::InlineStr(text)
                         if !text.as_bytes().is_empty() && !is_numeric(text.as_bytes()) =>
                     {
                         true
@@ -82,7 +88,7 @@ pub(super) fn construct_with_call<'a>(
                     }
                 }
             } else {
-                dsn.options = ConnectOptions::from_php(context, dsn.driver, options)?;
+                dsn.options = ConnectOptions::from_php(context, dsn.driver, &options)?;
                 attributes.autocommit = dsn.options.mysql.autocommit;
             }
         }

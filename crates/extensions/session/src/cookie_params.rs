@@ -67,7 +67,7 @@ fn set(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Nati
             return Ok(Value::Bool(false));
         }
         let values = if let Some(options) = args::array(&arguments, 0) {
-            read_options(context, &arguments, options).await?
+            read_options(context, &arguments, &options).await?
         } else {
             [
                 args::int(&arguments, 0).map(|value| value.to_string().into()),

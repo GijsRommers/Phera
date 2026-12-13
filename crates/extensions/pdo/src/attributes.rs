@@ -101,6 +101,14 @@ pub(crate) fn integer(value: &Value) -> Result<i64, NativeError> {
                 return Ok(value);
             }
         }
+        Value::InlineStr(value) => {
+            let parsed = parse_numeric(value.as_bytes());
+            if parsed.exact
+                && let Some(NumVal::Int(value)) = parsed.value
+            {
+                return Ok(value);
+            }
+        }
         Value::String(value) => {
             let parsed = parse_numeric(value.as_bytes());
             if parsed.exact
@@ -259,6 +267,7 @@ fn change(
         (_, ATTR_STRINGIFY_FETCHES) => attrs.stringify = boolean(value)?,
         (_, ATTR_DEFAULT_FETCH_MODE) => {
             let number = match &*value.deref() {
+                Value::EmptyArray => 0,
                 Value::Array(items) => {
                     if matches!(
                         items.get(&phera_extension_api::ArrayKey::Int(0)),

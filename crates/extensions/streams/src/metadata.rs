@@ -380,7 +380,8 @@ fn fstat(context: &mut dyn Context, args: Vec<Value>) -> LocalFuture<'_, NativeR
         let resource = argument_resource(args::value(&args, 0), "fstat", "#1 ($stream)")?;
         if let Some(file) = crate::user_file::resource_file(resource) {
             return match file.stat(context, "fstat").await? {
-                Some(Value::Array(fields)) => {
+                Some(fields @ (Value::EmptyArray | Value::Array(_))) => {
+                    let fields = fields.as_array_ref().expect("checked array");
                     stat_array(crate::user_stat::fields(context, &fields)?)
                 }
                 _ => Ok(Value::Bool(false)),

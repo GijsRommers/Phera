@@ -76,7 +76,7 @@ impl Vm {
         let scope = match &*scope.deref() {
             Value::Null => None,
             Value::Object(object) => self.classes.for_object(object),
-            Value::InternedStr(_) | Value::String(_) => {
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
                 let bytes = scope.deref();
                 let name = bytes.str_ref().expect("checked string");
                 if name.as_bytes() == b"static" {

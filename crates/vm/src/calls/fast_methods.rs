@@ -566,8 +566,10 @@ impl Machine<'_> {
             return None;
         }
         object.with_properties(|props| {
-            let Value::Array(array) = props.slot_entry_fast(usize::from(slot))?.as_ref()? else {
-                return None;
+            let array = match props.slot_entry_fast(usize::from(slot))?.as_ref()? {
+                Value::EmptyArray => return Some(false),
+                Value::Array(array) => array,
+                _ => return None,
             };
             match key.get(array) {
                 Some(Value::Reference(_)) => None,
@@ -2064,13 +2066,12 @@ impl Machine<'_> {
         binding: ClassBinding,
     ) -> Step {
         let base = position.frame.base();
-        let method_bytes = match self.registers.window(base + method_reg.index(), 1) {
-            [Some(Value::InternedStr(string))] => string.as_bytes(),
-            [Some(Value::String(string))] => string.as_bytes(),
+        let method_str = match self.registers.window(base + method_reg.index(), 1) {
+            [Some(val)] => match val.as_str() {
+                Some(s) => s,
+                None => return Step::Slow,
+            },
             _ => return Step::Slow,
-        };
-        let Ok(method_str) = std::str::from_utf8(method_bytes) else {
-            return Step::Slow;
         };
         let mut lower_buf = [0u8; 64];
         let method_lower = if !method_str.bytes().any(|b| b.is_ascii_uppercase()) {
@@ -2091,7 +2092,16 @@ impl Machine<'_> {
                 None => return Step::Slow,
             },
             [Some(Value::InternedStr(name))] => {
-                let Ok(name) = std::str::from_utf8(name.as_bytes()) else {
+                let Some(name) = name.as_str() else {
+                    return Step::Slow;
+                };
+                match self.classes.get_ref(name) {
+                    Some(class) => class.as_ref(),
+                    None => return Step::Slow,
+                }
+            }
+            [Some(Value::InlineStr(name))] => {
+                let Some(name) = name.as_str() else {
                     return Step::Slow;
                 };
                 match self.classes.get_ref(name) {
@@ -2187,6 +2197,9 @@ impl Machine<'_> {
                 let key = match (backing, value) {
                     (EnumBacking::Int, Value::Int(number)) => ArrayKey::Int(*number),
                     (EnumBacking::String, Value::InternedStr(string)) => ArrayKey::Interned(string),
+                    (EnumBacking::String, Value::InlineStr(string)) => {
+                        ArrayKey::String(string.to_php_string())
+                    }
                     (EnumBacking::String, Value::String(string)) => {
                         ArrayKey::String(string.clone())
                     }
@@ -2203,6 +2216,9 @@ impl Machine<'_> {
                 let key = match (backing, literal) {
                     (EnumBacking::Int, Value::Int(number)) => ArrayKey::Int(*number),
                     (EnumBacking::String, Value::InternedStr(string)) => ArrayKey::Interned(string),
+                    (EnumBacking::String, Value::InlineStr(string)) => {
+                        ArrayKey::String(string.to_php_string())
+                    }
                     (EnumBacking::String, Value::String(string)) => {
                         ArrayKey::String(string.clone())
                     }

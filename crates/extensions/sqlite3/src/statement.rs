@@ -106,6 +106,20 @@ pub fn bind(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value])
                 .position(|p| p.as_ref() == Some(&name))
                 .map(|i| i + 1)
         }
+        Value::InlineStr(name) => {
+            let name = name.to_string_lossy();
+            let name = if name.starts_with(':') || name.starts_with('@') {
+                name
+            } else {
+                format!(":{name}")
+            };
+            handle
+                .description
+                .parameters
+                .iter()
+                .position(|p| p.as_ref() == Some(&name))
+                .map(|i| i + 1)
+        }
         Value::String(name) => {
             let name = name.to_string_lossy();
             let name = if name.starts_with(':') || name.starts_with('@') {

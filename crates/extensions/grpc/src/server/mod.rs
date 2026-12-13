@@ -166,8 +166,8 @@ fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]
         return Ok(Value::Null);
     };
     let address = String::from_utf8_lossy(args::bytes(arguments, 0)).into_owned();
-    let empty = Rc::new(PhpArray::new());
-    let options = parse_options(args::array(arguments, 2).unwrap_or(&empty))?;
+    let options = args::array(arguments, 2).unwrap_or_else(phera_extension_api::ArrayRef::empty);
+    let options = parse_options(&options)?;
     let state = ServerState {
         address,
         schema: schema_argument(arguments, 1),
@@ -201,7 +201,7 @@ fn parse_options(options: &PhpArray) -> Result<Options, NativeError> {
         let invalid = || NativeError::value_error(format!("Invalid server option \"{name}\""));
         match name.as_str() {
             "tls" => {
-                let Value::Array(tls) = &*value else {
+                let Some(tls) = value.as_array_ref() else {
                     return Err(invalid());
                 };
                 let file = |key: &str| {

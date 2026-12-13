@@ -113,7 +113,7 @@ impl Vm {
         if second.is_none()
             && let Some(frame) = self.current()
             && let Some(Some(slot)) = frame.slots(&self.registers).get(register.index())
-            && matches!(slot, Value::Array(_))
+            && matches!(slot, Value::EmptyArray | Value::Array(_))
         {
             return Ok(false);
         }

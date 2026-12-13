@@ -86,7 +86,7 @@ async fn prefix(context: &mut dyn Context, object: &Object, tree: &Tree) -> Nati
 
 async fn entry(context: &mut dyn Context, object: &Object, op: IteratorStep) -> NativeResult {
     let value = read_current(context, object, op).await?;
-    if matches!(&*value.deref(), Value::Array(_)) {
+    if matches!(&*value.deref(), Value::EmptyArray | Value::Array(_)) {
         return Ok(Value::from("Array"));
     }
     stringify(context, &value).await

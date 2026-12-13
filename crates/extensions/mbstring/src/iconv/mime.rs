@@ -75,7 +75,11 @@ const ICONV_MIME_ENCODE: &[Param] = &[
 fn iconv_mime_encode(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let function = "iconv_mime_encode";
     let options = args::array(a, 2);
-    let option = |key: &str| options.and_then(|options| options.get(&ArrayKey::str(key)));
+    let option = |key: &str| {
+        options
+            .as_ref()
+            .and_then(|options| options.get(&ArrayKey::str(key)))
+    };
     let input = option("input-charset").map_or_else(|| internal_encoding(ctx), crate::string_of);
     let output = option("output-charset").map_or_else(|| input.clone(), crate::string_of);
     let scheme = option("scheme").map_or_else(|| "B".into(), crate::string_of);
@@ -316,6 +320,7 @@ fn iconv_mime_decode_headers(ctx: &mut dyn Context, a: &[Value]) -> NativeResult
             continue;
         };
         let mut values = match previous {
+            Value::EmptyArray => PhpArray::new(),
             Value::Array(values) => (*values).clone(),
             single => {
                 let mut values = PhpArray::new();

@@ -61,7 +61,11 @@ pub fn construct(c: &mut dyn Context, s: &Session, args: &[Value]) -> NativeResu
                 "auth" => {
                     if !matches!(
                         value,
-                        Value::Array(_) | Value::InternedStr(_) | Value::String(_)
+                        Value::EmptyArray
+                            | Value::Array(_)
+                            | Value::InternedStr(_)
+                            | Value::InlineStr(_)
+                            | Value::String(_)
                     ) {
                         return Err(invalid("auth credentials"));
                     }
@@ -81,7 +85,7 @@ pub fn construct(c: &mut dyn Context, s: &Session, args: &[Value]) -> NativeResu
                     }
                 }
                 "ssl" | "backoff" => {
-                    if !matches!(value, Value::Array(_)) {
+                    if !matches!(value, Value::EmptyArray | Value::Array(_)) {
                         return Err(invalid("options"));
                     }
                 }

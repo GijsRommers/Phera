@@ -27,14 +27,14 @@ impl Vm {
         let mut steps = place.steps()?;
         if matches!(steps.next(), Some(Step::Append))
             && steps.next().is_none()
-            && let Some(Value::Array(array)) =
-                self.current_slot_mut(register).and_then(Option::as_mut)
+            && let Some(slot) = self.current_slot_mut(register).and_then(Option::as_mut)
+            && let Some(array) = slot.array_make_mut()
         {
             let reference = match &value {
                 Value::Reference(cell) => Some(cell.clone()),
                 _ => None,
             };
-            Rc::make_mut(array).push(value)?;
+            array.push(value)?;
             if let Some(reference) = reference {
                 self.state.track_cycle_reference(&reference);
             }

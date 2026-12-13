@@ -40,6 +40,9 @@ pub fn array(
     let mut reference = reference
         .try_borrow_mut()
         .map_err(|_| NativeError::error(format!("{site}(): Argument is already being modified")))?;
+    if matches!(&*reference, Value::EmptyArray) {
+        return Ok(Value::Bool(true));
+    }
     let Value::Array(array) = &*reference else {
         return Ok(Value::Bool(false));
     };

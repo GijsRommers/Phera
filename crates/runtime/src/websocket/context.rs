@@ -94,8 +94,14 @@ fn encode_value(
         Value::InternedStr(text) => {
             encode_bytes_value(text.as_bytes(), out, limit)?;
         }
+        Value::InlineStr(text) => {
+            encode_bytes_value(text.as_bytes(), out, limit)?;
+        }
         Value::String(text) => {
             encode_bytes_value(text.as_bytes(), out, limit)?;
+        }
+        Value::EmptyArray => {
+            encode_array(&PhpArray::const_empty(), None, out, active_arrays, limit)?;
         }
         Value::Array(array) => {
             encode_array(

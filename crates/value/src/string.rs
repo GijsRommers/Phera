@@ -5,6 +5,156 @@ use std::rc::Rc;
 use crate::array::hash_string_key;
 use crate::intern::InternedStr;
 
+/// Maximum byte length of a string stored inline inside a 16-byte [`crate::Value`].
+pub const VALUE_INLINE_STR_CAP: usize = 14;
+
+/// A short byte string (up to 14 bytes) stored inline inside a 16-byte
+/// [`crate::Value`]: `Copy`, zero `Rc`, zero `Drop`, zero heap allocation.
+#[derive(Clone, Copy)]
+pub struct InlineStr {
+    len: u8,
+    bytes: [u8; VALUE_INLINE_STR_CAP],
+}
+
+const _: () = assert!(std::mem::size_of::<InlineStr>() == 15);
+const _: () = assert!(std::mem::align_of::<InlineStr>() == 1);
+
+impl InlineStr {
+    /// Copies `bytes` into an inline string when it fits within 14 bytes.
+    #[inline(always)]
+    pub fn try_from_bytes(bytes: &[u8]) -> Option<Self> {
+        let len = bytes.len();
+        if len > VALUE_INLINE_STR_CAP {
+            return None;
+        }
+        let mut buf = [0u8; VALUE_INLINE_STR_CAP];
+        buf[..len].copy_from_slice(bytes);
+        Some(Self {
+            len: len as u8,
+            bytes: buf,
+        })
+    }
+
+    /// Joins `left` and `right` into an inline string when the combined length
+    /// fits within 14 bytes.
+    #[inline(always)]
+    pub fn try_concat(left: &[u8], right: &[u8]) -> Option<Self> {
+        let total = left.len().checked_add(right.len())?;
+        if total > VALUE_INLINE_STR_CAP {
+            return None;
+        }
+        let mut buf = [0u8; VALUE_INLINE_STR_CAP];
+        buf[..left.len()].copy_from_slice(left);
+        buf[left.len()..total].copy_from_slice(right);
+        Some(Self {
+            len: total as u8,
+            bytes: buf,
+        })
+    }
+
+    /// Appends `extra` in place when the combined length fits within 14 bytes.
+    #[inline(always)]
+    pub fn try_push_bytes(&mut self, extra: &[u8]) -> bool {
+        let old = usize::from(self.len).min(VALUE_INLINE_STR_CAP);
+        let Some(new) = old.checked_add(extra.len()) else {
+            return false;
+        };
+        if new > VALUE_INLINE_STR_CAP {
+            return false;
+        }
+        self.bytes[old..new].copy_from_slice(extra);
+        self.len = new as u8;
+        true
+    }
+
+    #[inline(always)]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len).min(VALUE_INLINE_STR_CAP)]
+    }
+
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        usize::from(self.len).min(VALUE_INLINE_STR_CAP)
+    }
+
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// PHP truthiness (`!(empty || "0")`).
+    #[inline(always)]
+    pub fn is_truthy(&self) -> bool {
+        !(self.len == 0 || (self.len == 1 && self.bytes[0] == b'0'))
+    }
+
+    #[inline(always)]
+    pub fn as_str(&self) -> Option<&str> {
+        std::str::from_utf8(self.as_bytes()).ok()
+    }
+
+    #[inline]
+    pub fn to_php_string(&self) -> PhpString {
+        PhpString::from(self.as_bytes())
+    }
+
+    pub fn to_string_lossy(&self) -> String {
+        String::from_utf8_lossy(self.as_bytes()).into_owned()
+    }
+}
+
+impl PartialEq for InlineStr {
+    #[inline(always)]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl Eq for InlineStr {}
+
+impl PartialOrd for InlineStr {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for InlineStr {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_bytes().cmp(other.as_bytes())
+    }
+}
+
+impl std::hash::Hash for InlineStr {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_bytes().hash(state);
+    }
+}
+
+impl std::ops::Deref for InlineStr {
+    type Target = [u8];
+
+    #[inline(always)]
+    fn deref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl AsRef<[u8]> for InlineStr {
+    #[inline(always)]
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl fmt::Debug for InlineStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.to_string_lossy())
+    }
+}
+
 /// A PHP string: an arbitrary byte string (need not be UTF-8), cheap to clone
 /// and copy-on-write, with amortised O(1) append for `.=`.
 ///
@@ -340,6 +490,11 @@ impl PhpString {
         let hash = hash_string_key(self.as_bytes());
         self.0.hash.set(hash);
         hash
+    }
+
+    #[inline]
+    pub(crate) fn cached_hash(&self) -> u32 {
+        self.0.hash.get()
     }
 
     #[inline]

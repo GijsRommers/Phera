@@ -74,6 +74,7 @@ fn change(context: &mut dyn Context, arguments: &[Value], name: &str) -> NativeR
             | Value::Int(_)
             | Value::Float(_)
             | Value::InternedStr(_)
+            | Value::InlineStr(_)
             | Value::String(_)
     ) {
         return Err(NativeError::type_error(format!(

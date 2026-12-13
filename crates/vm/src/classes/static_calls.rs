@@ -51,7 +51,11 @@ impl Vm {
         let class_value = self.read_local(class);
         let class_name: std::borrow::Cow<'_, str> = match &class_value {
             Value::Object(object) => std::borrow::Cow::Borrowed(object.class.name()),
-            Value::InternedStr(name) => String::from_utf8_lossy(name.as_bytes()),
+            Value::InternedStr(name) => name.as_str().map_or_else(
+                || String::from_utf8_lossy(name.as_bytes()),
+                std::borrow::Cow::Borrowed,
+            ),
+            Value::InlineStr(name) => String::from_utf8_lossy(name.as_bytes()),
             Value::String(name) => String::from_utf8_lossy(name.as_bytes()),
             _ => {
                 return Err(NativeError::error(

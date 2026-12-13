@@ -107,8 +107,7 @@ fn merge_entries(context: &mut dyn Context, decoded: Value) -> Result<(), Native
         let mut value = reference
             .try_borrow_mut()
             .map_err(|_| NativeError::error("Cannot update borrowed session data"))?;
-        if let Value::Array(current) = &mut *value {
-            let current = Rc::make_mut(current);
+        if let Some(current) = value.array_make_mut() {
             for (key, value) in entries.iter() {
                 current.insert(key, value.clone());
             }

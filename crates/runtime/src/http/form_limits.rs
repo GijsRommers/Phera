@@ -44,6 +44,13 @@ impl FormLimits {
                         }
                         number
                     }
+                    Value::InlineStr(value) => {
+                        let (number, warning) = ini::parse_quantity(value.as_bytes());
+                        if let Some(warning) = warning {
+                            context.warning(warning);
+                        }
+                        number
+                    }
                     Value::String(value) => {
                         let (number, warning) = ini::parse_quantity(value.as_bytes());
                         if let Some(warning) = warning {

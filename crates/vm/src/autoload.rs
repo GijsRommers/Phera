@@ -353,7 +353,7 @@ impl Vm {
             return Ok(());
         }
         let name = match &*callable.deref() {
-            Value::InternedStr(_) | Value::String(_) => callable
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => callable
                 .deref()
                 .str_ref()
                 .expect("checked string")

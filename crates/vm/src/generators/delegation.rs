@@ -52,6 +52,10 @@ impl Vm {
         source: Value,
     ) -> Result<Delegate, NativeError> {
         match source {
+            Value::EmptyArray => Ok(Delegate::Array {
+                values: std::rc::Rc::new(phera_value::PhpArray::new()),
+                position: None,
+            }),
             Value::Array(values) => {
                 let position = values.first_position();
                 Ok(Delegate::Array { values, position })

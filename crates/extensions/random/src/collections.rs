@@ -131,6 +131,7 @@ const SHUFFLE: FunctionEntry = FunctionEntry::sync(
 fn shuffle_function(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let variable = args::reference(arguments, 0).expect("shuffle() takes its array by reference");
     let shuffled = match &*variable.borrow() {
+        Value::EmptyArray => Value::EmptyArray,
         Value::Array(array) => shuffled_list(generator(context)?, array)?,
         _ => unreachable!("argument preparation checked for an array inside the reference"),
     };
@@ -165,7 +166,7 @@ const ARRAY_RAND: FunctionEntry = FunctionEntry::sync(
 fn array_rand(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let array = args::array(arguments, 0).expect("argument preparation checked for an array");
     let count = args::int(arguments, 1).unwrap_or(1);
-    let mut keys = pick_keys(generator(context)?, array, count, "array_rand")?;
+    let mut keys = pick_keys(generator(context)?, &array, count, "array_rand")?;
     if count == 1 {
         return Ok(keys.remove(0));
     }

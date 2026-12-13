@@ -72,7 +72,7 @@ fn run<'a>(
         let size = args::float(&values, start).unwrap_or_default() as f32;
         let angle = args::float(&values, start + 1).unwrap_or_default() as f32;
         let line_space = args::array(&values, font_index + 2)
-            .and_then(|options| options.get(&ArrayKey::str("linespacing")))
+            .and_then(|options| options.as_rc()?.get(&ArrayKey::str("linespacing")))
             .map(|value| to_float(value, context.diagnostics()))
             .transpose()?
             .unwrap_or(1.05) as f32;

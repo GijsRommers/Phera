@@ -66,23 +66,23 @@ pub(super) async fn send_descriptors(message: &PhpArray) -> Result<Vec<OwnedFd>,
         return Ok(descriptors);
     };
     let value = control.deref();
-    let Value::Array(entries) = &*value else {
+    let Some(entries) = value.as_array_ref() else {
         return Err("expected an array here".into());
     };
     for entry in entries.values() {
         let entry = entry.deref();
-        let Value::Array(entry) = &*entry else {
+        let Some(entry) = entry.as_array_ref() else {
             return Err("expected an array here".into());
         };
-        let level = field(entry, "level")?;
-        let kind = field(entry, "type")?;
+        let level = field(&entry, "level")?;
+        let kind = field(&entry, "type")?;
         if !matches!((&*level.deref(), &*kind.deref()), (Value::Int(level), Value::Int(kind))
             if *level == i64::from(libc::SOL_SOCKET) && *kind == i64::from(libc::SCM_RIGHTS))
         {
             return Err("unsupported control message".into());
         }
-        let data = field(entry, "data")?.deref();
-        let Value::Array(values) = &*data else {
+        let data = field(&entry, "data")?.deref();
+        let Some(values) = data.as_array_ref() else {
             return Err("expected an array here".into());
         };
         for value in values.values() {

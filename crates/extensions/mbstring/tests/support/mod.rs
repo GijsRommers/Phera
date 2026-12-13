@@ -98,12 +98,16 @@ impl Matrix {
             expression = self.php_list_of_phera_names();
         }
         let transliterating = function == "iconv"
-            && matches!(arguments.get(1), Some(Value::String(target))
-                if target.as_bytes().to_ascii_uppercase().ends_with(b"//TRANSLIT"));
+            && arguments
+                .get(1)
+                .and_then(Value::as_str_bytes)
+                .is_some_and(|target| target.to_ascii_uppercase().ends_with(b"//TRANSLIT"));
         let ignoring_long_on_glibc = cfg!(target_env = "gnu")
             && function == "iconv"
-            && matches!(arguments.get(1), Some(Value::String(target))
-                if target.as_bytes().to_ascii_uppercase().ends_with(b"//IGNORE"))
+            && arguments
+                .get(1)
+                .and_then(Value::as_str_bytes)
+                .is_some_and(|target| target.to_ascii_uppercase().ends_with(b"//IGNORE"))
             && matches!(arguments.get(2), Some(Value::String(text)) if text.len() >= LONG_FOR_GLIBC);
         let comparison = if let Some(minimum) = minimum {
             Comparison::ExactSince(minimum)

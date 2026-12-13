@@ -178,4 +178,8 @@ impl PhpArray {
     pub fn contains_str(&self, key: &PhpString) -> bool {
         self.get_str(key).is_some()
     }
+
+    pub fn contains_bytes(&self, bytes: &[u8]) -> bool {
+        self.get_str_bytes(bytes).is_some()
+    }
 }

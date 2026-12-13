@@ -88,12 +88,12 @@ fn open(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Nat
         let (mut cmd, command) = from_value(context, args::value(&arguments, 0)).await?;
         let cwd = args::string(&arguments, 3).map(|value| value.as_bytes());
         configure(context, &mut cmd, cwd, args::value(&arguments, 4), web).await?;
-        let Value::Array(spec) = args::value(&arguments, 1) else {
+        let Some(spec) = args::value(&arguments, 1).as_array_ref() else {
             return Err(NativeError::type_error(
                 "proc_open(): Invalid descriptor specification",
             ));
         };
-        let Some(parents) = super::descriptors::prepare(context, &mut cmd, spec).await? else {
+        let Some(parents) = super::descriptors::prepare(context, &mut cmd, &spec).await? else {
             return Ok(Value::Bool(false));
         };
         let child = match spawn(context, cmd, web).await? {

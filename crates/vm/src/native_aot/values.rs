@@ -28,12 +28,10 @@
 //! the interpreter, `CompiledExit::Interpret { ip }`, whose general handler
 //! applies every PHP rule.
 
-use std::rc::Rc;
-
 use phera_bytecode::{
     BinaryOp, BuiltinUnary, CastKind, ConstId, FetchMode, IncDec, PathId, Reg, UnaryOp,
 };
-use phera_value::{PhpArray, Value, to_bool};
+use phera_value::{Value, to_bool};
 
 use super::{CompiledExit, NativeAotCtx};
 use crate::fast::{
@@ -45,13 +43,6 @@ use crate::fast_values::{
     binary_value, cast_value, unary_value,
 };
 use crate::operators::fast_binary;
-
-thread_local! {
-    /// The empty array `[]` makes: one shared handle, which the first
-    /// write separates (copy-on-write) as it would separate any shared
-    /// array, so an `$options = []` that stays empty allocates nothing.
-    static EMPTY_ARRAY: Rc<PhpArray> = Rc::new(PhpArray::new());
-}
 
 /// Drops a value that owns memory. Out of line and cold, so that the drop
 /// glue of `Value` is not copied into every helper that overwrites a
@@ -259,11 +250,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// (anything but a plain string) runs the comparisons one by one.
     #[inline(always)]
     pub fn switch_str(&self, reg: Reg) -> Option<&[u8]> {
-        match self.slot(reg) {
-            Some(Some(Value::InternedStr(text))) => Some(text.as_bytes()),
-            Some(Some(Value::String(text))) => Some(text.as_bytes()),
-            _ => None,
-        }
+        self.slot(reg)?.as_ref()?.as_str_bytes()
     }
 
     /// `LoadConst`: unit constant `constant` into `dst`.
@@ -549,8 +536,15 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             (CastKind::Bool, Some(Some(value @ Value::Bool(_))))
             | (CastKind::Int, Some(Some(value @ Value::Int(_))))
             | (CastKind::Float, Some(Some(value @ Value::Float(_))))
-            | (CastKind::String, Some(Some(value @ (Value::InternedStr(_) | Value::String(_)))))
-            | (CastKind::Array, Some(Some(value @ Value::Array(_)))) => Some(value.clone()),
+            | (
+                CastKind::String,
+                Some(Some(
+                    value @ (Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)),
+                )),
+            )
+            | (CastKind::Array, Some(Some(value @ (Value::EmptyArray | Value::Array(_))))) => {
+                Some(value.clone())
+            }
             _ => None,
         };
         if let Some(value) = same {
@@ -701,16 +695,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     // Arrays and unary built-ins
     // -------------------------------------------------------------------------
 
-    /// `NewArray`: `[]`, sized for `capacity` elements. An empty one shares
-    /// [`EMPTY_ARRAY`].
+    /// `NewArray`: `[]`, sized for `capacity` elements. An empty one is
+    /// `Value::EmptyArray` with zero allocation and zero reference count.
     #[inline(never)]
     pub fn new_array(&mut self, ip: u32, dst: Reg, capacity: u16) -> Result<(), CompiledExit> {
-        let array = if capacity == 0 {
-            EMPTY_ARRAY.with(Rc::clone)
-        } else {
-            Rc::new(PhpArray::with_capacity(capacity as usize))
-        };
-        self.put(ip, dst, Value::Array(array))
+        self.put(ip, dst, crate::arrays::new_array(capacity))
     }
 
     /// `ArrayPush`: `$array[] = $src` while an array literal is built.
@@ -742,14 +731,17 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             return self.general(ip);
         };
         let value = duplicate(&value.deref());
-        let Some(Some(Value::Array(array))) = self
+        let Some(Some(target)) = self
             .machine
             .registers
             .slot_mut_at(self.base + local.index())
         else {
             return self.general(ip);
         };
-        match Rc::make_mut(array).push(value) {
+        let Some(array) = target.array_make_mut() else {
+            return self.general(ip);
+        };
+        match array.push(value) {
             Ok(_) => Ok(()),
             Err(_) => self.general(ip),
         }

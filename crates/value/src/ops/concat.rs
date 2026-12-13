@@ -2,7 +2,6 @@
 
 use crate::error::{Diagnostics, OpError};
 use crate::integer_text::integer_digits;
-use crate::string::PhpString;
 use crate::value::Value;
 
 /// `concat_function`: both sides through string conversion; arrays give
@@ -10,7 +9,7 @@ use crate::value::Value;
 /// here as an OpError).
 ///
 /// An empty side gives the other side back without a copy; otherwise the
-/// result is written once, into a string sized for both sides.
+/// result is written once, inline when <= 14 bytes or into a `PhpString`.
 pub fn concat(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
     if let (Some(sa), Some(sb)) = (a.as_str_bytes(), b.as_str_bytes()) {
         return Ok(joined(a, sa, b, sb));
@@ -21,14 +20,14 @@ pub fn concat(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, Op
             return crate::convert::to_string_value(b, d);
         }
         let (digits, at) = integer_digits(*number);
-        return Ok(Value::String(PhpString::concat(left, &digits[at..])));
+        return Ok(Value::concat_bytes(left, &digits[at..]));
     }
     if let (Value::Int(number), Some(right)) = (a, b.as_str_bytes()) {
         if right.is_empty() {
             return crate::convert::to_string_value(a, d);
         }
         let (digits, at) = integer_digits(*number);
-        return Ok(Value::String(PhpString::concat(&digits[at..], right)));
+        return Ok(Value::concat_bytes(&digits[at..], right));
     }
     let a_val = crate::convert::to_string_value(a, d)?;
     let b_val = crate::convert::to_string_value(b, d)?;
@@ -46,5 +45,5 @@ fn joined(a: &Value, sa: &[u8], b: &Value, sb: &[u8]) -> Value {
     if sb.is_empty() {
         return a.clone();
     }
-    Value::String(PhpString::concat(sa, sb))
+    Value::concat_bytes(sa, sb)
 }

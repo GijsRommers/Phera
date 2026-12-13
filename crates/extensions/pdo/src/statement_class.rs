@@ -43,7 +43,8 @@ impl StatementClass {
         call: AttributeCall,
     ) -> Result<Self, NativeError> {
         let argument = call.argument();
-        let Value::Array(config) = &*value.deref() else {
+        let value_ref = value.deref();
+        let Some(config) = value_ref.as_array_ref() else {
             return Err(NativeError::type_error(format!(
                 "{argument} PDO::ATTR_STATEMENT_CLASS value must be of type array, {} given",
                 value.type_name()
@@ -98,14 +99,15 @@ impl StatementClass {
             }
         }
         if let Some(args) = config.get(&ArrayKey::Int(1)) {
-            let Value::Array(args) = &*args.deref() else {
+            let args_ref = args.deref();
+            let Some(args) = args_ref.as_array_ref() else {
                 return Err(NativeError::type_error(format!(
                     "{argument} PDO::ATTR_STATEMENT_CLASS constructor_args must be of type \
                      ?array, {} given",
                     args.type_name()
                 )));
             };
-            result.arguments = Some(args.clone());
+            result.arguments = Some(args.to_rc());
         }
         Ok(result)
     }

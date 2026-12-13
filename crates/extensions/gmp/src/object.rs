@@ -108,7 +108,7 @@ fn unserialize(_: &mut dyn Context, object: Option<&Rc<Object>>, values: &[Value
         .ok_or_else(|| NativeError::value_error("Number is not an integer string"))?;
     set(object, number);
     if let Some(properties) = array.get(&ArrayKey::Int(1)) {
-        let Value::Array(properties) = properties else {
+        let Some(properties) = properties.as_array_ref() else {
             return Err(NativeError::throw(
                 "Exception",
                 "Could not unserialize properties",

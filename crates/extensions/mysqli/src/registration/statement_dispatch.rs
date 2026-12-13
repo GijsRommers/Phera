@@ -68,8 +68,8 @@ pub fn connection_call<const OP: usize, const METHOD: bool>(
         if OP == PREPARE {
             return Ok(value);
         }
-        let result =
-            statements::execute(c, state.clone(), args::array(a, 1).map(Rc::as_ref), call).await?;
+        let params = args::array(a, 1);
+        let result = statements::execute(c, state.clone(), params.as_deref(), call).await?;
         if !matches!(result, Value::Bool(true)) {
             return Ok(result);
         }
@@ -111,10 +111,11 @@ pub fn execute<const OP: usize, const METHOD: bool>(
                 .await
             }
             _ => {
+                let params = args::array(a, 0);
                 statements::execute(
                     c,
                     state,
-                    args::array(a, 0).map(Rc::as_ref),
+                    params.as_deref(),
                     if METHOD {
                         "mysqli_stmt::execute"
                     } else {

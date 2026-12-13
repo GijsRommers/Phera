@@ -203,10 +203,16 @@ pub(super) fn serialize(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> Nat
 
 pub(super) fn unserialize(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> NativeResult {
     let object = receiver(this)?;
-    let field = |index| args::array(args, 0).and_then(|data| data.get(&ArrayKey::Int(index)));
-    let (Some(Value::Int(flags)), Some(Value::Array(items)), Some(Value::Array(members))) =
-        (field(0), field(1), field(2))
-    else {
+    let data = args::array(args, 0);
+    let field = |index| {
+        data.as_ref()
+            .and_then(|data| data.get(&ArrayKey::Int(index)))
+    };
+    let (Some(Value::Int(flags)), Some(items), Some(members)) = (
+        field(0),
+        field(1).and_then(Value::as_array_ref),
+        field(2).and_then(Value::as_array_ref),
+    ) else {
         return Err(NativeError::throw(
             "UnexpectedValueException",
             "Incomplete or ill-typed serialization data",

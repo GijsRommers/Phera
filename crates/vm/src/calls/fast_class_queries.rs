@@ -105,7 +105,7 @@ impl Machine<'_> {
             }
             (ClassFunction::MethodExists, [Some(Value::Object(object)), Some(name)]) => {
                 // Only a valid UTF-8 name, as in `Vm::member_answer`.
-                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+                let name = name.as_str()?;
                 let class = self.classes.for_object(object)?;
                 let mut buffer = [0; 64];
                 let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
@@ -130,7 +130,7 @@ impl Machine<'_> {
                     _ => RelationQuery::IsSubclassOf,
                 };
                 // `allow_string` matters only for a class name.
-                let target = std::str::from_utf8(target.as_str_bytes()?).ok()?;
+                let target = target.as_str()?;
                 let class = self.classes.for_object(object);
                 Value::Bool(relation_holds(self.classes, query, class, target))
             }
@@ -154,21 +154,21 @@ impl Machine<'_> {
             (_, [Some(Value::Object(_)), ..]) => self.object_class_answer(function, args),
             (
                 ClassFunction::ClassUses,
-                [Some(name @ (Value::String(_) | Value::InternedStr(_)))]
+                [Some(name @ (Value::String(_) | Value::InlineStr(_) | Value::InternedStr(_)))]
                 | [
-                    Some(name @ (Value::String(_) | Value::InternedStr(_))),
+                    Some(name @ (Value::String(_) | Value::InlineStr(_) | Value::InternedStr(_))),
                     Some(Value::Bool(_)),
                 ],
             ) => Some(crate::class_listings::class_uses(self.loaded_class(name)?)),
             (
                 ClassFunction::MethodExists,
                 [
-                    Some(class @ (Value::String(_) | Value::InternedStr(_))),
+                    Some(class @ (Value::String(_) | Value::InlineStr(_) | Value::InternedStr(_))),
                     Some(name),
                 ],
             ) => {
                 let class = self.loaded_class(class)?;
-                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+                let name = name.as_str()?;
                 let mut buffer = [0; 64];
                 let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
                 Some(Value::Bool(crate::class_member_queries::method_exists(

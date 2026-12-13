@@ -68,7 +68,7 @@ pub(crate) fn writable_creating(array: &PhpArray, keys: &[ArrayKey], target: Tar
     for key in levels {
         current = match current.get(key) {
             Some(Value::Array(inner)) => inner,
-            None => return true,
+            Some(Value::EmptyArray) | None => return true,
             _ => return false,
         };
     }
@@ -114,7 +114,7 @@ pub(crate) fn write_creating(
             current.insert(key.clone(), Value::Array(Rc::new(PhpArray::new())));
         }
         current = match current.get_mut(key) {
-            Some(Value::Array(inner)) => Rc::make_mut(inner),
+            Some(slot @ (Value::EmptyArray | Value::Array(_))) => slot.array_make_mut()?,
             _ => return None,
         };
     }

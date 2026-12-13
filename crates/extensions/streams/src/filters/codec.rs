@@ -115,6 +115,7 @@ pub(super) fn integer(params: &Value, key: &str) -> Option<i64> {
     match field(params, key)? {
         Value::Int(value) => Some(*value),
         Value::InternedStr(value) => std::str::from_utf8(value.as_bytes()).ok()?.parse().ok(),
+        Value::InlineStr(value) => std::str::from_utf8(value.as_bytes()).ok()?.parse().ok(),
         Value::String(value) => std::str::from_utf8(value.as_bytes()).ok()?.parse().ok(),
         _ => None,
     }

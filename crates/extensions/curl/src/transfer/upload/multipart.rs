@@ -32,7 +32,7 @@ pub(super) async fn build(
             ArrayKey::String(text) => text.as_bytes().to_vec(),
             ArrayKey::Int(number) => number.to_string().into_bytes(),
         };
-        if let Value::Array(items) = &*value.deref() {
+        if let Some(items) = value.deref().as_array_ref() {
             for item in items.values() {
                 if let Err(error) =
                     part(context, (&mut bytes, &mut segments), &boundary, &name, item).await?

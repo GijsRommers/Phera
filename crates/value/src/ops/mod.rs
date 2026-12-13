@@ -53,7 +53,7 @@ pub(crate) fn to_number(v: &Value, diag: &mut dyn Diagnostics) -> Result<NumVal,
         Value::Float(f) => Ok(NumVal::Float(*f)),
         Value::Bool(b) => Ok(NumVal::Int(*b as i64)),
         Value::Null => Ok(NumVal::Int(0)),
-        Value::InternedStr(_) | Value::String(_) => {
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
             let bytes = v.as_str_bytes().expect("checked string");
             let p = parse_numeric(bytes);
             match p.value {
@@ -92,7 +92,7 @@ pub fn try_get_long(v: &Value, diag: &mut dyn Diagnostics) -> Result<i64, ConvFa
         Value::Bool(b) => Ok(*b as i64),
         Value::Null => Ok(0),
         Value::Float(f) => Ok(crate::convert::float_to_key_int(*f, diag)),
-        Value::InternedStr(_) | Value::String(_) => {
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
             let bytes = v.as_str_bytes().expect("checked string");
             let p = parse_numeric(bytes);
             match p.value {

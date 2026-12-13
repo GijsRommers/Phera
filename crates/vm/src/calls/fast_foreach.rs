@@ -33,10 +33,32 @@ impl Machine<'_> {
         source: Reg,
     ) -> Step {
         let slot = position.frame.base() + source.index();
-        let [Some(Value::Array(array))] = self.registers.window(slot, 1) else {
-            return Step::Slow;
+        let snapshot = match self.registers.window(slot, 1) {
+            [Some(Value::EmptyArray)] => {
+                // Fast-skip `foreach ([] as ...)` without touching FrameExtras or iterators!
+                let instructions = self.code.instructions(position.frame.function);
+                let skip_end = match instructions.get(position.ip) {
+                    Some(
+                        phera_bytecode::Instruction::IterNext { iter, end, .. }
+                        | phera_bytecode::Instruction::IterNextKeyed { iter, end, .. },
+                    ) if *iter == iterator => match instructions.get(end.index()) {
+                        Some(phera_bytecode::Instruction::IterEnd { iter: end_iter })
+                            if *end_iter == iterator =>
+                        {
+                            Some(end.index() + 1)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(after_end) = skip_end {
+                    return Step::Done(after_end);
+                }
+                None
+            }
+            [Some(Value::Array(array))] => Some(array.clone()),
+            _ => return Step::Slow,
         };
-        let array = array.clone();
         let extras = self.stack.current_extras_mut();
         if !extras.iterators.is_free(iterator.0) {
             return Step::Slow;
@@ -44,7 +66,7 @@ impl Machine<'_> {
         extras.iterators.insert(
             iterator.0,
             IteratorState {
-                snapshot: Some(array),
+                snapshot,
                 traversal: None,
                 traversal_mode: TraversalMode::Value,
                 property_hooks: None,

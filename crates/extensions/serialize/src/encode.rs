@@ -320,6 +320,10 @@ impl Encoder {
             value
         };
         match resolved {
+            Value::EmptyArray => {
+                self.output.array(0);
+                self.output.close();
+            }
             Value::Array(array) => {
                 self.output.array(array.len());
                 self.entries(array, Contents::Array);
@@ -352,6 +356,7 @@ fn write_scalar(
             }
         }
         Value::InternedStr(string) => output.string(string.as_bytes()),
+        Value::InlineStr(string) => output.string(string.as_bytes()),
         Value::String(string) => output.string(string.as_bytes()),
         Value::Resource(_) => output.integer(0),
         _ => return false,

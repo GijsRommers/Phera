@@ -35,7 +35,9 @@ impl Vm {
         if let Some(Value::Reference(reference)) = arguments.get(2) {
             *reference.borrow_mut() = match shape {
                 Some(shape) => Value::from(shape),
-                None if matches!(value, Value::Array(_)) => Value::from("Array"),
+                None if matches!(value, Value::EmptyArray | Value::Array(_)) => {
+                    Value::from("Array")
+                }
                 None => Value::from(phera_value::to_php_string(
                     &value,
                     &mut phera_value::NoDiagnostics,
@@ -50,6 +52,7 @@ impl Vm {
 fn callable_shape(value: &Value) -> Option<String> {
     match &*value.deref() {
         Value::InternedStr(name) => Some(name.to_string_lossy()),
+        Value::InlineStr(name) => Some(name.to_string_lossy()),
         Value::String(name) => Some(name.to_string_lossy()),
         Value::Object(object) if object.class.name() == "Closure" => {
             let native = object.native.borrow();
@@ -65,6 +68,7 @@ fn callable_shape(value: &Value) -> Option<String> {
             let method = method.deref().str_ref()?.to_string_lossy();
             let class = match &*target.deref() {
                 Value::InternedStr(name) => name.to_string_lossy(),
+                Value::InlineStr(name) => name.to_string_lossy(),
                 Value::String(name) => name.to_string_lossy(),
                 Value::Object(object) => object.class.name().to_owned(),
                 _ => return None,

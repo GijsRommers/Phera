@@ -122,7 +122,7 @@ impl Vm {
         };
         let class = match &value {
             Value::Object(object) => self.classes.for_object(object),
-            Value::InternedStr(_) | Value::String(_) => {
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
                 let name = value.str_ref().expect("checked string").to_string_lossy();
                 if autoload {
                     self.lookup_class_from(&name, Some((function.name(), &arguments)))
@@ -276,7 +276,7 @@ impl Vm {
 fn check_object_or_class(function: ClassFunction, value: &Value) -> Result<(), NativeError> {
     if matches!(
         value,
-        Value::InternedStr(_) | Value::String(_) | Value::Object(_)
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) | Value::Object(_)
     ) {
         return Ok(());
     }

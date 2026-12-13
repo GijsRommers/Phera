@@ -347,6 +347,7 @@ pub async fn queue_state(name: &str, s: &Session, value: &Value) -> Result<bool,
         Some(db)
     } else {
         match value {
+            Value::EmptyArray => {}
             Value::Array(a) => {
                 for (_, v) in a.iter() {
                     command.arg(crate::connection::string(v));

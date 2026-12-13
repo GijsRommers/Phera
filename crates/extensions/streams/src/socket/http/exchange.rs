@@ -123,6 +123,11 @@ fn build_request(
                     add_header(headers, line, same_origin, use_get)?;
                 }
             }
+            Some(Value::InlineStr(value)) => {
+                for line in value.as_bytes().split(|byte| *byte == b'\n') {
+                    add_header(headers, line, same_origin, use_get)?;
+                }
+            }
             Some(Value::String(value)) => {
                 for line in value.as_bytes().split(|byte| *byte == b'\n') {
                     add_header(headers, line, same_origin, use_get)?;

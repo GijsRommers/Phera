@@ -239,6 +239,7 @@ fn construct(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value
             FunctionTarget::Closure(Rc::downgrade(object))
         }
         Some(Value::InternedStr(name)) => FunctionTarget::Named(name.to_string_lossy()),
+        Some(Value::InlineStr(name)) => FunctionTarget::Named(name.to_string_lossy()),
         Some(Value::String(name)) => FunctionTarget::Named(name.to_string_lossy()),
         other => {
             return Err(phera_extension_api::NativeError::type_error(format!(
@@ -354,7 +355,7 @@ pub(crate) fn forwarded_arguments(
 
 pub(crate) fn argument_array(args: &[Value], index: usize) -> PhpArray {
     phera_extension_api::args::array(args, index)
-        .map(|array| (**array).clone())
+        .map(|array| (*array).clone())
         .unwrap_or_default()
 }
 

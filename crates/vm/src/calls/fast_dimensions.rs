@@ -386,9 +386,15 @@ fn write_into_element(
     value: &mut Option<Value>,
 ) -> Option<Value> {
     match element {
-        Value::Array(array) => write_into_array(array, keys, value),
+        target @ (Value::EmptyArray | Value::Array(_)) => {
+            let array = target.array_rc_mut()?;
+            write_into_array(array, keys, value)
+        }
         Value::Reference(cell) => match &mut *cell.try_borrow_mut().ok()? {
-            Value::Array(array) => write_into_array(array, keys, value),
+            target @ (Value::EmptyArray | Value::Array(_)) => {
+                let array = target.array_rc_mut()?;
+                write_into_array(array, keys, value)
+            }
             _ => None,
         },
         _ => None,

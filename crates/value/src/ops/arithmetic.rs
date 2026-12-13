@@ -59,6 +59,9 @@ fn add_fast(
         (Value::Int(x), Value::Float(y)) => Ok(Value::Float(*x as f64 + y)),
         (Value::Float(x), Value::Int(y)) => Ok(Value::Float(x + *y as f64)),
         (Value::Float(x), Value::Float(y)) => Ok(Value::Float(x + y)),
+        (Value::EmptyArray, Value::EmptyArray) => Ok(Value::EmptyArray),
+        (Value::EmptyArray, Value::Array(y)) => Ok(array_union(&PhpArray::const_empty(), y)),
+        (Value::Array(x), Value::EmptyArray) => Ok(Value::from((**x).clone())),
         (Value::Array(x), Value::Array(y)) => Ok(array_union(x, y)),
         _ => match fast(a, b, sigil, diag)? {
             NumVal2::II(x, y) => match x.checked_add(y) {

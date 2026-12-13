@@ -1,7 +1,5 @@
 //! `parse_ini_string("[db]\nport = 3306", true)` returns a nested section array.
 
-use std::rc::Rc;
-
 use phera_extension_api::{ArrayKey, Context, PhpArray, Value};
 
 use super::{Mode, scanner::Scanner, token::Token};
@@ -127,11 +125,13 @@ fn insert(table: &mut PhpArray, name: &[u8], offset: Option<Vec<u8>>, value: Val
         table.insert(array_key, value);
         return;
     };
-    if !matches!(table.get(&array_key), Some(Value::Array(_))) {
-        table.insert(array_key.clone(), Value::from(PhpArray::new()));
+    if !matches!(
+        table.get(&array_key),
+        Some(Value::EmptyArray | Value::Array(_))
+    ) {
+        table.insert(array_key.clone(), Value::empty_array());
     }
-    if let Some(Value::Array(items)) = table.get_mut(&array_key) {
-        let items = Rc::make_mut(items);
+    if let Some(items) = table.get_mut(&array_key).and_then(Value::array_make_mut) {
         if offset.is_empty() {
             let _ = items.push(value);
         } else {

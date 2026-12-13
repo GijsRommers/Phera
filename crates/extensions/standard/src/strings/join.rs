@@ -21,10 +21,16 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
 
 fn can_join_sync(slots: &[Option<Value>]) -> bool {
     let array = match slots {
+        [Some(Value::EmptyArray)]
+        | [Some(Value::EmptyArray), Some(Value::Null)]
+        | [
+            Some(Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)),
+            Some(Value::EmptyArray),
+        ] => return true,
         [Some(Value::Array(array))]
         | [Some(Value::Array(array)), Some(Value::Null)]
         | [
-            Some(Value::InternedStr(_) | Value::String(_)),
+            Some(Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)),
             Some(Value::Array(array)),
         ] => array,
         _ => return false,
@@ -74,9 +80,8 @@ fn join(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Nat
 fn operands<'a>(
     arguments: &'a [Value],
     function: &str,
-) -> Result<(&'a [u8], &'a PhpArray), NativeError> {
-    let operands: (&[u8], &PhpArray) = match (args::array(arguments, 0), args::array(arguments, 1))
-    {
+) -> Result<(&'a [u8], phera_extension_api::ArrayRef<'a>), NativeError> {
+    let operands = match (args::array(arguments, 0), args::array(arguments, 1)) {
         (None, Some(array)) => (args::bytes(arguments, 0), array),
         (Some(array), None) => (&b""[..], array),
         (Some(_), Some(_)) => {
@@ -104,7 +109,7 @@ fn join_sync(context: &mut dyn Context, arguments: &[Value], function: &str) -> 
     // Strings, integers, booleans and null have a length that is known
     // before any is written: the result is made at its size, once.
     // A short result is written straight into its string's inline buffer.
-    if let Some(length) = joined_length(separator, array) {
+    if let Some(length) = joined_length(separator, &array) {
         check_size(length)?;
         let mut result = StringBuilder::for_length(length)
             .ok_or_else(|| NativeError::error("Could not allocate string"))?;
@@ -114,6 +119,7 @@ fn join_sync(context: &mut dyn Context, arguments: &[Value], function: &str) -> 
             }
             match value {
                 Value::InternedStr(string) => result.push(string.as_bytes()),
+                Value::InlineStr(string) => result.push(string.as_bytes()),
                 Value::String(string) => result.push(string.as_bytes()),
                 Value::Int(number) => result.push_integer(*number),
                 Value::Bool(true) => result.push(b"1"),
@@ -161,6 +167,7 @@ fn joined_length(separator: &[u8], array: &PhpArray) -> Option<usize> {
     array.values().try_fold(separators, |length, value| {
         let bytes = match value {
             Value::InternedStr(string) => string.len(),
+            Value::InlineStr(string) => string.len(),
             Value::String(string) => string.len(),
             Value::Int(number) => integer_length(*number),
             Value::Bool(boolean) => usize::from(*boolean),
@@ -183,6 +190,7 @@ fn append_scalar(
 ) -> Result<(), NativeError> {
     match value {
         Value::InternedStr(string) => append_bytes(result, separator, string.as_bytes()),
+        Value::InlineStr(string) => append_bytes(result, separator, string.as_bytes()),
         Value::String(string) => append_bytes(result, separator, string.as_bytes()),
         Value::Int(number) => {
             reserve(

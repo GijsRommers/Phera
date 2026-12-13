@@ -86,6 +86,7 @@ impl Frame {
         let keys = {
             let value = target.try_borrow().map_err(|_| borrowed())?;
             match &*value {
+                Value::EmptyArray => Vec::new(),
                 Value::Array(array) => array.keys().collect::<Vec<_>>(),
                 Value::Object(object) => lazy_source
                     .as_ref()
@@ -105,7 +106,10 @@ impl Frame {
 
     fn ensure_container(&self) -> Result<(), NativeError> {
         let value = self.target.try_borrow().map_err(|_| borrowed())?;
-        if matches!(&*value, Value::Array(_) | Value::Object(_)) {
+        if matches!(
+            &*value,
+            Value::EmptyArray | Value::Array(_) | Value::Object(_)
+        ) {
             Ok(())
         } else {
             Err(changed_type())
@@ -131,6 +135,7 @@ impl Frame {
     ) -> Result<Option<Cell>, NativeError> {
         let mut value = self.target.try_borrow_mut().map_err(|_| borrowed())?;
         match &mut *value {
+            Value::EmptyArray => Ok(None),
             Value::Array(array) => {
                 let Some(element) = Rc::make_mut(array).get_mut(key) else {
                     return Ok(None);
@@ -186,7 +191,10 @@ async fn walk(context: &mut dyn Context, arguments: Vec<Value>, depth: Depth) ->
         .clone();
     {
         let value = target.try_borrow().map_err(|_| borrowed())?;
-        if !matches!(&*value, Value::Array(_) | Value::Object(_)) {
+        if !matches!(
+            &*value,
+            Value::EmptyArray | Value::Array(_) | Value::Object(_)
+        ) {
             return Err(NativeError::type_error(format!(
                 "{name}(): Argument #1 ($array) must be of type array, {} given",
                 crate::arguments::given_type(&value)
@@ -224,7 +232,7 @@ async fn walk(context: &mut dyn Context, arguments: Vec<Value>, depth: Depth) ->
         };
         let is_array = matches!(
             &*element.try_borrow().map_err(|_| borrowed())?,
-            Value::Array(_)
+            Value::EmptyArray | Value::Array(_)
         );
         if depth == Depth::Recursive && is_array {
             if !active.insert(Rc::as_ptr(&element)) {

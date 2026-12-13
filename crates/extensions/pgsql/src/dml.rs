@@ -3,8 +3,6 @@
 mod conversion;
 mod metadata;
 
-use std::rc::Rc;
-
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, PhpArray, Value, args,
     value::to_php_string,
@@ -66,8 +64,8 @@ pub fn execute<const OP: usize>(
                 args::bool(&a, 2).unwrap_or_default(),
             ));
         }
-        let Some(fields) =
-            conversion::convert(c, args::array(&a, 2).map(Rc::as_ref), &columns, flags, call)?
+        let fields_array = args::array(&a, 2);
+        let Some(fields) = conversion::convert(c, fields_array.as_deref(), &columns, flags, call)?
         else {
             return Ok(Value::Bool(false));
         };
@@ -79,8 +77,9 @@ pub fn execute<const OP: usize>(
             return Ok(Value::from(converted));
         }
         let conditions = if OP == UPDATE {
+            let cond_array = args::array(&a, 3);
             let Some(conditions) =
-                conversion::convert(c, args::array(&a, 3).map(Rc::as_ref), &columns, flags, call)?
+                conversion::convert(c, cond_array.as_deref(), &columns, flags, call)?
             else {
                 return Ok(Value::Bool(false));
             };

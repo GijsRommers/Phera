@@ -150,6 +150,14 @@ pub(crate) fn oid(value: &Value, allow_zero: bool) -> Result<u32, NativeError> {
                 .map(|number| number as u32)
                 .map_err(|_| invalid())
         }
+        Value::InlineStr(value) => {
+            let text = value.to_string_lossy();
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Err(invalid());
+            }
+            trimmed.parse::<u32>().map_err(|_| invalid())
+        }
         Value::String(value) => {
             let text = value.to_string_lossy();
             if text.is_empty() {

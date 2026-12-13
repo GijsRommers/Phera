@@ -19,6 +19,7 @@ pub(super) async fn read(
         match option {
             Value::Bool(true) => {}
             Value::Bool(false) => result.restrict_to(HashSet::new()),
+            Value::EmptyArray => result.restrict_to(HashSet::new()),
             Value::Array(names) => result.restrict_to(read_class_list(context, &names).await?),
             other => {
                 return Err(NativeError::type_error(format!(
@@ -56,6 +57,7 @@ async fn read_class_list(
         let value = value.try_deref()?.clone();
         let name = match value {
             Value::InternedStr(name) => name.to_php_string(),
+            Value::InlineStr(name) => name.to_php_string(),
             Value::String(name) => name,
             Value::Object(_) => context.stringify(&value).await?,
             _ => {

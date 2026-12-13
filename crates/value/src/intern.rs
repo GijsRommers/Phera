@@ -19,7 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use hashbrown::HashTable;
 
 use crate::array::{ArrayKey, hash_str_bytes, numeric_string_key, string_index_hash};
-use crate::string::{PhpString, TextKind};
+use crate::string::{InlineStr, PhpString, TextKind};
 use crate::value::Value;
 
 /// Maximum number of unique strings held in the process-wide interner.
@@ -34,6 +34,7 @@ pub struct InternedStr {
     hash: u64,
     numeric: i64,
     bytes: &'static [u8],
+    utf8: Option<&'static str>,
     is_numeric: bool,
     truthy: bool,
     text: TextKind,
@@ -114,6 +115,13 @@ impl InternedStr {
     #[inline(always)]
     pub fn as_bytes(&self) -> &'static [u8] {
         self.bytes
+    }
+
+    /// Pre-validated UTF-8 view of this interned string, available with zero
+    /// runtime UTF-8 scanning.
+    #[inline(always)]
+    pub fn as_str(&self) -> Option<&'static str> {
+        self.utf8
     }
 
     #[inline(always)]
@@ -234,10 +242,11 @@ impl fmt::Display for InternedStr {
     }
 }
 
-/// Borrowed view of either an interned or dynamic PHP string.
+/// Borrowed view of an interned, inline, or dynamic PHP string.
 #[derive(Clone, Copy)]
 pub enum StrRef<'a> {
     Interned(&'static InternedStr),
+    Inline(&'a InlineStr),
     Dynamic(&'a PhpString),
 }
 
@@ -246,7 +255,17 @@ impl<'a> StrRef<'a> {
     pub fn as_bytes(self) -> &'a [u8] {
         match self {
             Self::Interned(s) => s.as_bytes(),
+            Self::Inline(s) => s.as_bytes(),
             Self::Dynamic(s) => s.as_bytes(),
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_str(self) -> Option<&'a str> {
+        match self {
+            Self::Interned(s) => s.as_str(),
+            Self::Inline(s) => s.as_str(),
+            Self::Dynamic(s) => std::str::from_utf8(s.as_bytes()).ok(),
         }
     }
 
@@ -269,16 +288,19 @@ impl<'a> StrRef<'a> {
     pub fn text(self) -> TextKind {
         match self {
             Self::Interned(s) => s.text(),
+            Self::Inline(s) => TextKind::of(s.as_bytes()),
             Self::Dynamic(s) => s.text(),
         }
     }
 
     /// What the bytes are as text if that is known without a scan: always
-    /// for an interned string, once asked for a dynamic one.
+    /// for an interned string, O(1) ASCII check for short inline strings, and
+    /// once asked for a dynamic one.
     #[inline]
     pub fn known_text(self) -> Option<TextKind> {
         match self {
             Self::Interned(s) => Some(s.text()),
+            Self::Inline(s) => s.as_bytes().is_ascii().then_some(TextKind::Ascii),
             Self::Dynamic(s) => s.known_text(),
         }
     }
@@ -286,6 +308,7 @@ impl<'a> StrRef<'a> {
     pub fn to_php_string(self) -> PhpString {
         match self {
             Self::Interned(s) => s.to_php_string(),
+            Self::Inline(s) => s.to_php_string(),
             Self::Dynamic(s) => s.clone(),
         }
     }
@@ -294,6 +317,7 @@ impl<'a> StrRef<'a> {
     pub fn to_value(self) -> Value {
         match self {
             Self::Interned(s) => Value::InternedStr(s),
+            Self::Inline(s) => Value::InlineStr(*s),
             Self::Dynamic(s) => Value::String(s.clone()),
         }
     }
@@ -302,6 +326,7 @@ impl<'a> StrRef<'a> {
     pub fn to_array_key(self) -> ArrayKey {
         match self {
             Self::Interned(s) => s.to_array_key(),
+            Self::Inline(s) => ArrayKey::from_bytes(s.as_bytes()),
             Self::Dynamic(s) => ArrayKey::from_string(s.clone()),
         }
     }
@@ -332,6 +357,7 @@ impl PartialEq for StrRef<'_> {
             (Self::Interned(a), Self::Dynamic(b)) | (Self::Dynamic(b), Self::Interned(a)) => {
                 b.eq_interned(a)
             }
+            (a, b) => a.as_bytes() == b.as_bytes(),
         }
     }
 }
@@ -403,20 +429,33 @@ impl InternTable {
 
     /// Adds `bytes`, which hash to `hash` and are not in the table yet.
     fn intern_unchecked(&mut self, hash: u64, bytes: &[u8]) -> &'static InternedStr {
-        let leaked_bytes: &'static [u8] = if bytes.is_empty() {
-            b""
-        } else {
-            Box::leak(bytes.to_vec().into_boxed_slice())
-        };
+        let (leaked_bytes, utf8, text): (&'static [u8], Option<&'static str>, TextKind) =
+            if bytes.is_empty() {
+                (b"", Some(""), TextKind::Ascii)
+            } else if bytes.is_ascii() {
+                let s: &'static str = Box::leak(
+                    String::from_utf8(bytes.to_vec())
+                        .expect("ASCII is valid UTF-8")
+                        .into_boxed_str(),
+                );
+                (s.as_bytes(), Some(s), TextKind::Ascii)
+            } else if let Ok(s) = std::str::from_utf8(bytes) {
+                let s: &'static str = Box::leak(s.to_owned().into_boxed_str());
+                (s.as_bytes(), Some(s), TextKind::Utf8)
+            } else {
+                let b: &'static [u8] = Box::leak(bytes.to_vec().into_boxed_slice());
+                (b, None, TextKind::Binary)
+            };
         let numeric = numeric_string_key(leaked_bytes);
         let truthy = !(leaked_bytes.is_empty() || leaked_bytes == b"0");
         let entry: &'static InternedStr = Box::leak(Box::new(InternedStr {
             hash,
             numeric: numeric.unwrap_or(0),
             bytes: leaked_bytes,
+            utf8,
             is_numeric: numeric.is_some(),
             truthy,
-            text: TextKind::of(leaked_bytes),
+            text,
         }));
         self.total_bytes += leaked_bytes.len();
         self.entries.insert_unique(hash, entry, |other| other.hash);

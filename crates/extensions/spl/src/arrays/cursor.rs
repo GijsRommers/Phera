@@ -269,7 +269,8 @@ pub(super) fn has_children(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> 
     let value = current_value(object)?;
     let only_arrays = state::read(object, |state| state.flags.child_arrays_only())?;
     Ok(Value::Bool(
-        matches!(value, Value::Array(_)) || (!only_arrays && matches!(value, Value::Object(_))),
+        matches!(value, Value::EmptyArray | Value::Array(_))
+            || (!only_arrays && matches!(value, Value::Object(_))),
     ))
 }
 
@@ -298,7 +299,7 @@ pub(super) fn children(
                 return Ok(value);
             }
         }
-        if let Value::Array(array) = &value
+        if let Some(array) = value.as_array_ref()
             && object.class.name() == super::RECURSIVE
         {
             let child = crate::make(
@@ -306,7 +307,7 @@ pub(super) fn children(
                 super::RECURSIVE,
                 state::State {
                     flags,
-                    storage: state::Storage::Array(array.clone()),
+                    storage: state::Storage::Array(array.to_rc()),
                     ..state::State::default()
                 },
             )?;

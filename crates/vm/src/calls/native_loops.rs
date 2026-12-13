@@ -177,28 +177,41 @@ impl Vm {
         let name = entry.map(|entry| entry.name);
         let mut sort = None;
         let (kind, callback, input, second, carry) = match (name, window) {
-            (None, [Some(callback), Some(Value::Array(input))])
-                if callable_ready_for_loop(callback) =>
-            {
-                (Kind::Map, callback, input.clone(), None, Value::Null)
-            }
             (
                 None,
                 [
                     Some(callback),
-                    Some(Value::Array(first)),
-                    Some(Value::Array(second)),
+                    Some(input @ (Value::EmptyArray | Value::Array(_))),
+                ],
+            ) if callable_ready_for_loop(callback) => (
+                Kind::Map,
+                callback,
+                input.to_array_rc().expect("checked array"),
+                None,
+                Value::Null,
+            ),
+            (
+                None,
+                [
+                    Some(callback),
+                    Some(first @ (Value::EmptyArray | Value::Array(_))),
+                    Some(second @ (Value::EmptyArray | Value::Array(_))),
                 ],
             ) if callable_ready_for_loop(callback) => (
                 Kind::Map2,
                 callback,
-                first.clone(),
-                Some(second.clone()),
+                first.to_array_rc().expect("checked array"),
+                Some(second.to_array_rc().expect("checked array")),
                 Value::Null,
             ),
-            (Some("array_filter"), [Some(Value::Array(input)), Some(callback), mode @ ..])
-                if callable_ready_for_loop(callback) =>
-            {
+            (
+                Some("array_filter"),
+                [
+                    Some(input @ (Value::EmptyArray | Value::Array(_))),
+                    Some(callback),
+                    mode @ ..,
+                ],
+            ) if callable_ready_for_loop(callback) => {
                 let arguments = match mode {
                     [] | [Some(Value::Int(0))] => FilterArguments::Value,
                     [Some(Value::Int(1))] => FilterArguments::Both,
@@ -208,20 +221,31 @@ impl Vm {
                 (
                     Kind::Filter(arguments),
                     callback,
-                    input.clone(),
+                    input.to_array_rc().expect("checked array"),
                     None,
                     Value::Null,
                 )
             }
-            (Some("array_reduce"), [Some(Value::Array(input)), Some(callback), initial @ ..])
-                if callable_ready_for_loop(callback) =>
-            {
+            (
+                Some("array_reduce"),
+                [
+                    Some(input @ (Value::EmptyArray | Value::Array(_))),
+                    Some(callback),
+                    initial @ ..,
+                ],
+            ) if callable_ready_for_loop(callback) => {
                 let carry = match initial {
                     [] => Value::Null,
                     [Some(initial)] if !initial.is_reference() => initial.clone(),
                     _ => return Ok(None),
                 };
-                (Kind::Reduce, callback, input.clone(), None, carry)
+                (
+                    Kind::Reduce,
+                    callback,
+                    input.to_array_rc().expect("checked array"),
+                    None,
+                    carry,
+                )
             }
             (Some(name), [Some(Value::Reference(variable)), Some(callback)])
                 if callable_ready_for_loop(callback) =>
@@ -232,10 +256,9 @@ impl Vm {
                 let Ok(held) = variable.try_borrow() else {
                     return Ok(None);
                 };
-                let Value::Array(input) = &*held else {
+                let Some(input) = held.to_array_rc() else {
                     return Ok(None);
                 };
-                let input = input.clone();
                 drop(held);
                 sort = Some((which, variable.clone()));
                 (Kind::Stepped, callback, input, None, Value::Null)
@@ -251,7 +274,7 @@ impl Vm {
         {
             self.call_stack.pop_call()?;
             self.registers.truncate(call.start());
-            self.set(destination, Value::Array(Rc::new(result)));
+            self.set(destination, Value::from(result));
             return Ok(Some(None));
         }
         if matches!(kind, Kind::Map | Kind::Map2)
@@ -655,7 +678,7 @@ impl Vm {
         self.finish_native_loop_site();
         let result = match state.kind {
             Kind::Reduce => state.carry,
-            Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::Array(Rc::new(state.result)),
+            Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::from(state.result),
             Kind::Stepped => Value::Bool(true),
         };
         self.set(state.destination, result);
@@ -923,12 +946,16 @@ pub(super) fn callable_ready_for_loop(callback: &Value) -> bool {
     match callback {
         Value::Object(_) => true,
         Value::InternedStr(string) => !string.as_bytes().windows(2).any(|pair| pair == b"::"),
+        Value::InlineStr(string) => !string.as_bytes().windows(2).any(|pair| pair == b"::"),
         Value::String(string) => !string.as_bytes().windows(2).any(|pair| pair == b"::"),
         Value::Array(array) => {
             array.len() == 2
                 && matches!(array.get(&ArrayKey::Int(0)), Some(Value::Object(_)))
                 && match array.get(&ArrayKey::Int(1)) {
                     Some(Value::InternedStr(method)) => {
+                        !method.as_bytes().windows(2).any(|pair| pair == b"::")
+                    }
+                    Some(Value::InlineStr(method)) => {
                         !method.as_bytes().windows(2).any(|pair| pair == b"::")
                     }
                     Some(Value::String(method)) => {

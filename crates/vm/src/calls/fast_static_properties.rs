@@ -55,8 +55,18 @@ impl Machine<'_> {
                 if body.steps.is_empty() {
                     return Some(Some(value.clone()));
                 }
-                let Value::Array(array) = value else {
-                    return None;
+                let array = match value {
+                    Value::EmptyArray => {
+                        for step in &body.steps {
+                            let PathStep::Index(register) = *step else {
+                                return None;
+                            };
+                            self.array_key_ref(position, register)?;
+                        }
+                        return Some(None);
+                    }
+                    Value::Array(array) => array,
+                    _ => return None,
                 };
                 let (last, levels) = body.steps.split_last()?;
                 let mut current = &**array;
@@ -67,7 +77,7 @@ impl Machine<'_> {
                     let key = self.array_key_ref(position, register)?;
                     current = match key.get(current) {
                         Some(Value::Array(inner)) => inner,
-                        None => return Some(None),
+                        Some(Value::EmptyArray) | None => return Some(None),
                         Some(_) => return None,
                     };
                 }

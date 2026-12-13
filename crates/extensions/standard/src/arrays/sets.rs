@@ -93,8 +93,8 @@ async fn difference(context: &mut dyn Context, arguments: &[Value]) -> NativeRes
 }
 
 /// The arrays after the first, which every set function compares with.
-fn other_arrays(arguments: &[Value]) -> impl Iterator<Item = &PhpArray> {
-    (1..arguments.len()).map(|index| &**required_array(arguments, index))
+fn other_arrays(arguments: &[Value]) -> impl Iterator<Item = phera_extension_api::ArrayRef<'_>> {
+    (1..arguments.len()).map(|index| required_array(arguments, index))
 }
 
 /// `array_diff_key(array $array, array ...$arrays): array`, the entries
@@ -219,6 +219,9 @@ const ARRAY_UNIQUE: FunctionEntry = FunctionEntry::asynchronous(
 pub(super) fn register_sync_selectors(registry: &mut Registry) {
     registry.register_sync_selector("array_unique", |slots| {
         let (array, flags) = match slots {
+            [Some(Value::EmptyArray)] | [Some(Value::EmptyArray), Some(Value::Int(_))] => {
+                return Some(array_unique_sync);
+            }
             [Some(Value::Array(array))] => (array, SORT_STRING),
             [Some(Value::Array(array)), Some(Value::Int(flags))] => (array, *flags),
             _ => return None,
@@ -230,7 +233,7 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
             .values()
             .all(|value| match value {
                 Value::Object(_) | Value::Reference(_) => false,
-                Value::Array(_) => !regular,
+                Value::EmptyArray | Value::Array(_) => !regular,
                 _ => true,
             })
             .then_some(array_unique_sync)
@@ -289,7 +292,7 @@ async fn unique(context: &mut dyn Context, arguments: &[Value]) -> NativeResult 
     .await?;
     // Walk the sorted entries; of a run of equal values, the one that came
     // first in the array stays.
-    let mut result = (**array).clone();
+    let mut result = (*array).clone();
     let mut kept: Option<usize> = None;
     for index in order {
         if let Some(last) = kept

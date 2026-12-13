@@ -32,6 +32,7 @@ pub async fn subscribe(
         Value::InternedStr(password) => {
             settings = settings.set_password(password.to_string_lossy())
         }
+        Value::InlineStr(password) => settings = settings.set_password(password.to_string_lossy()),
         Value::String(password) => settings = settings.set_password(password.to_string_lossy()),
         Value::Array(values) => {
             let mut values = values.iter().map(|(_, v)| string(v));
@@ -51,6 +52,7 @@ pub async fn subscribe(
                 .iter()
                 .map(|(_, v)| match v {
                     Value::InternedStr(s) => s.as_bytes().to_vec(),
+                    Value::InlineStr(s) => s.as_bytes().to_vec(),
                     Value::String(s) => s.as_bytes().to_vec(),
                     _ => string(v).into_bytes(),
                 })

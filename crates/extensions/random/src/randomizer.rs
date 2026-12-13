@@ -183,7 +183,7 @@ fn unserialize(
     let data = args::array(arguments, 0)
         .filter(|data| data.len() == 1)
         .ok_or_else(invalid)?;
-    let Some(Value::Array(members)) = data.get(&ArrayKey::Int(0)) else {
+    let Some(members) = data.get(&ArrayKey::Int(0)).and_then(Value::as_array_ref) else {
         return Err(invalid());
     };
     let Some(Value::Object(engine)) = members.get(&ArrayKey::str("engine")) else {
@@ -195,7 +195,7 @@ fn unserialize(
     *object.native.try_borrow_mut().map_err(|_| invalid())? = Some(Box::new(Randomizer {
         engine: engine.clone(),
     }));
-    object.update(|properties| properties.replace_all((**members).clone()));
+    object.update(|properties| properties.replace_all((*members).clone()));
     Ok(Value::Null)
 }
 
@@ -352,7 +352,7 @@ fn shuffle_array(
     arguments: &[Value],
 ) -> NativeResult {
     let array = args::array(arguments, 0).expect("argument preparation checked for an array");
-    with_engine(this, |engine| shuffled_list(engine, array))
+    with_engine(this, |engine| shuffled_list(engine, &array))
 }
 
 /// `shuffleBytes(string $bytes): string`
@@ -378,6 +378,6 @@ fn pick_array_keys(
     let count = args::int(arguments, 1).unwrap_or_default();
     with_engine(this, |engine| {
         let function = "Random\\Randomizer::pickArrayKeys";
-        list(pick_keys(engine, array, count, function)?)
+        list(pick_keys(engine, &array, count, function)?)
     })
 }

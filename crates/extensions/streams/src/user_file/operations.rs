@@ -322,7 +322,7 @@ impl UserFile {
         function: &str,
     ) -> Result<Option<Value>, NativeError> {
         match self.invoke(context, "stream_stat", Vec::new()).await? {
-            Some(value @ Value::Array(_)) => Ok(Some(value)),
+            Some(value @ (Value::EmptyArray | Value::Array(_))) => Ok(Some(value)),
             None => {
                 missing(context, &self.object, function, "stream_stat", "");
                 Ok(None)

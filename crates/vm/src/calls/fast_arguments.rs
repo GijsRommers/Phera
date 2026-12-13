@@ -28,11 +28,13 @@ impl Machine<'_> {
     /// names, references, type coercion and arguments beyond the parameters.
     #[inline(never)]
     pub(super) fn send_array_spread(&mut self, position: Position, source: Reg) -> Step {
-        let Some(Some(Value::Array(array))) = self
+        let array = match self
             .registers
             .slot_at(position.frame.base() + source.index())
-        else {
-            return Step::Slow;
+        {
+            Some(Some(Value::EmptyArray)) => return Step::Done(position.ip),
+            Some(Some(Value::Array(array))) => array,
+            _ => return Step::Slow,
         };
         let count = array.len();
         if count == 0 {

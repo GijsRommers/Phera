@@ -230,10 +230,9 @@ fn compare(function: &str, cases: Vec<Vec<Value>>, enum_names: &[&str]) {
             .iter()
             .map(|value| {
                 if let Value::Object(object) = value
-                    && let Some(Value::String(name)) = object.get(&ArrayKey::str("name"))
-                    && let Some(case) = enum_names
-                        .iter()
-                        .find(|case| name.as_bytes() == case.as_bytes())
+                    && let Some(name) = object.get(&ArrayKey::str("name"))
+                    && let Some(name) = name.as_str_bytes()
+                    && let Some(case) = enum_names.iter().find(|case| name == case.as_bytes())
                 {
                     return format!("RoundingMode::{case}");
                 }

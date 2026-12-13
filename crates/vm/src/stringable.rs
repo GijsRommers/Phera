@@ -16,7 +16,7 @@ impl Vm {
         };
         if matches!(
             object.class.cast(object, phera_value::ObjectCast::String),
-            Some(Value::InternedStr(_) | Value::String(_))
+            Some(Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_))
         ) {
             return true;
         }

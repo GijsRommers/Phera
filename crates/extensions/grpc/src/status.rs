@@ -173,8 +173,9 @@ fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]
         Value::interned(b"")
     };
     let metadata = match args::value(arguments, 2) {
+        Value::EmptyArray => Value::EmptyArray,
         Value::Array(array) => Value::Array(array.clone()),
-        _ => Value::from(PhpArray::new()),
+        _ => Value::empty_array(),
     };
     object.set(Object::protected_key("message"), message.clone());
     object.set(Object::protected_key("code"), Value::Int(code));

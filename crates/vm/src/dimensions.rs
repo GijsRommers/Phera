@@ -57,6 +57,7 @@ impl Vm {
                         suffix: steps.collect(),
                     }));
                 }
+                (Value::EmptyArray, Step::Index(_)) => return Ok(None),
                 (Value::Array(array), Step::Index(register)) => {
                     // If this is the final step on a plain array, it can never reach
                     // an overloaded `ArrayAccess` object — skip key hashing and clone.
@@ -76,6 +77,7 @@ impl Vm {
                         Step::Property(name) => self.name(name)?.to_owned(),
                         Step::DynamicProperty(register) => match self.get(register) {
                             Value::InternedStr(name) => name.to_string_lossy(),
+                            Value::InlineStr(name) => name.to_string_lossy(),
                             Value::String(name) => name.to_string_lossy(),
                             Value::Int(number) => number.to_string(),
                             _ => return Ok(None),
@@ -247,7 +249,11 @@ impl Vm {
             Step::Index(register) => {
                 if matches!(
                     value,
-                    Value::Array(_) | Value::InternedStr(_) | Value::String(_)
+                    Value::EmptyArray
+                        | Value::Array(_)
+                        | Value::InternedStr(_)
+                        | Value::InlineStr(_)
+                        | Value::String(_)
                 ) {
                     let key = self.read_index_key(register, missing)?;
                     self.read_path_index(value, &key, missing)

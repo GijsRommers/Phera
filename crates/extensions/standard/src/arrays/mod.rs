@@ -2,8 +2,6 @@
 //! copying entries with or without their integer keys, and changing the
 //! array behind a by-reference parameter.
 
-use std::rc::Rc;
-
 use phera_extension_api::{ArrayKey, NativeError, PhpArray, Registry, Value, args};
 
 mod build;
@@ -116,9 +114,9 @@ pub(super) fn change_array_argument<T>(
 ) -> Result<T, NativeError> {
     let variable = args::reference(arguments, 0).ok_or_else(not_a_variable)?;
     let mut value = variable.try_borrow_mut().map_err(|_| variable_in_use())?;
-    match &mut *value {
-        Value::Array(array) => change(Rc::make_mut(array)),
-        _ => Err(not_a_variable()),
+    match value.array_make_mut() {
+        Some(array) => change(array),
+        None => Err(not_a_variable()),
     }
 }
 

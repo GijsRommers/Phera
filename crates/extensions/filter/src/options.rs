@@ -47,7 +47,7 @@ impl Call {
     /// The extension API has no array|int parameter. Apply its ordinary int
     /// coercion to the other branch, keeping the union's own diagnostics.
     pub fn union(self, context: &mut dyn Context, value: &Value) -> Result<Value, NativeError> {
-        if matches!(value, Value::Int(_) | Value::Array(_)) {
+        if matches!(value, Value::Int(_) | Value::EmptyArray | Value::Array(_)) {
             return Ok(value.clone());
         }
         if !context.strict_types() && value.is_null() {
@@ -126,6 +126,7 @@ impl Options {
         let mut flags = initial_flags;
         let mut data = None;
         match definition {
+            Value::EmptyArray => {}
             Value::Array(definition) => {
                 if let Some(filter) = definition.get(&ArrayKey::str("filter")) {
                     id = to_int(filter, context.diagnostics())?;

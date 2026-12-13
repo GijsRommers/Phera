@@ -113,6 +113,7 @@ async fn sort_with_callback(
         .try_borrow()
         .map_err(|_| super::variable_in_use())?
     {
+        Value::EmptyArray => Vec::new(),
         Value::Array(array) => array
             .iter()
             .map(|(key, value)| (key, value.clone()))

@@ -5,7 +5,7 @@ use phera_value::{Value, float_to_string_precision14};
 /// Traces render a case as `Color::Red` and other objects as `Object(Color)`.
 pub(crate) fn trace_argument(value: &Value, limit: usize) -> String {
     match &*value.deref() {
-        Value::Array(_) => "Array".into(),
+        Value::EmptyArray | Value::Array(_) => "Array".into(),
         Value::Object(object)
             if object.class.is_enum()
                 && let Some(name) = object
@@ -39,6 +39,7 @@ pub(crate) fn describe_with_limit(value: &Value, limit: usize) -> String {
             text
         }
         Value::InternedStr(value) => quoted_string(value.as_bytes(), limit),
+        Value::InlineStr(value) => quoted_string(value.as_bytes(), limit),
         Value::String(value) => quoted_string(value.as_bytes(), limit),
         value => format!("of type {}", value.type_name()),
     }

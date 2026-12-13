@@ -68,6 +68,24 @@ pub struct PhpArray {
 }
 
 impl PhpArray {
+    pub const fn const_empty() -> Self {
+        Self {
+            storage: Storage::List(Vec::new()),
+            next_free: 0,
+            dead: 0,
+            pos: 0,
+            list_start: 0,
+            has_next_free: false,
+        }
+    }
+
+    /// Whether this array is observably identical to `[]` (empty and with no
+    /// remembered `next_free` integer key).
+    #[inline(always)]
+    pub fn is_pristine_empty(&self) -> bool {
+        self.is_empty() && !self.has_next_free
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

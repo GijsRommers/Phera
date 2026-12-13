@@ -56,12 +56,11 @@ impl Default for Bindings {
 
 impl Bindings {
     pub fn packed(params: &Value) -> Option<Self> {
-        if let Value::Array(array) = &*params.deref()
-            && array.is_list()
-        {
-            return Some(Self::Packed(array.clone()));
+        match &*params.deref() {
+            Value::EmptyArray => Some(Self::Packed(PhpArray::empty_rc())),
+            Value::Array(array) if array.is_list() => Some(Self::Packed(array.clone())),
+            _ => None,
         }
-        None
     }
 
     pub fn from_execute(params: &Value) -> Result<Self, NativeError> {
@@ -148,7 +147,7 @@ pub fn key(value: &Value, method: Option<&str>) -> Result<String, NativeError> {
             }
             Ok(position.to_string())
         }
-        Value::InternedStr(_) | Value::String(_) => {
+        Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
             let name = value.deref();
             let name = name.str_ref().expect("checked string");
             if name.as_bytes().is_empty()

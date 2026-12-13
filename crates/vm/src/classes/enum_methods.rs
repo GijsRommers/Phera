@@ -52,6 +52,9 @@ impl Vm {
                 (EnumBacking::String, Value::InternedStr(string)) => {
                     Some(ArrayKey::Interned(string))
                 }
+                (EnumBacking::String, Value::InlineStr(string)) => {
+                    Some(ArrayKey::from_bytes(string.as_bytes()))
+                }
                 (EnumBacking::String, Value::String(string)) => {
                     Some(ArrayKey::String(string.clone()))
                 }
@@ -83,6 +86,9 @@ impl Vm {
             (EnumBacking::Int, Value::Int(number)) => ArrayKey::Int(*number),
             (EnumBacking::String, Value::Int(number)) => ArrayKey::str(number.to_string()),
             (EnumBacking::String, Value::InternedStr(string)) => ArrayKey::Interned(string),
+            (EnumBacking::String, Value::InlineStr(string)) => {
+                ArrayKey::from_bytes(string.as_bytes())
+            }
             (EnumBacking::String, Value::String(string)) => ArrayKey::String(string.clone()),
             _ => return Err(internal_error!("enum backing conversion")),
         };

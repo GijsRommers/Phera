@@ -116,6 +116,14 @@ impl<const COUNTS: bool> Style for VarDump<'_, COUNTS> {
                     out.extend_from_slice(b" interned");
                 }
             }
+            Value::InlineStr(string) => {
+                out.extend_from_slice(format!("string({}) \"", string.len()).as_bytes());
+                out.extend_from_slice(string.as_bytes());
+                out.push(b'"');
+                if COUNTS {
+                    out.extend_from_slice(b" refcount(1)");
+                }
+            }
             Value::String(string) => {
                 out.extend_from_slice(format!("string({}) \"", string.len()).as_bytes());
                 out.extend_from_slice(string.as_bytes());
@@ -137,7 +145,11 @@ impl<const COUNTS: bool> Style for VarDump<'_, COUNTS> {
                 );
             }
             // Arrays and objects are containers; a reference was followed.
-            Value::Null | Value::Array(_) | Value::Object(_) | Value::Reference(_) => {
+            Value::Null
+            | Value::EmptyArray
+            | Value::Array(_)
+            | Value::Object(_)
+            | Value::Reference(_) => {
                 out.extend_from_slice(b"NULL");
             }
         }

@@ -44,7 +44,7 @@ fn call_array(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'
         let parameters = args::array(&arguments, 1).expect("native signature requires an array");
         let callback = args::value(&arguments, 0);
         context
-            .forward_static_callback("forward_static_call_array", callback, parameters)
+            .forward_static_callback("forward_static_call_array", callback, &parameters)
             .await
     })
 }

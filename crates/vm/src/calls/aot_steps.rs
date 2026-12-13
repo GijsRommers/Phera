@@ -484,6 +484,7 @@ impl Machine<'_> {
             .echo;
         match self.registers.slot_at(position.frame.base() + src.index()) {
             Some(Some(Value::InternedStr(text))) => collected.extend_from_slice(text.as_bytes()),
+            Some(Some(Value::InlineStr(text))) => collected.extend_from_slice(text.as_bytes()),
             Some(Some(Value::String(text))) => collected.extend_from_slice(text.as_bytes()),
             Some(Some(Value::Int(integer))) => {
                 use std::io::Write as _;

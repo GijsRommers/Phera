@@ -34,7 +34,7 @@ impl Vm {
     ) -> Result<Callee, NativeError> {
         match &*value.deref() {
             Value::Object(object) => self.resolve_callable_object(object, usage),
-            Value::InternedStr(_) | Value::String(_) => {
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
                 let name = value.deref().to_php_string().expect("checked string");
                 if let Some(callee) = self.function_table.resolved(&name) {
                     return Ok(callee);
@@ -48,6 +48,9 @@ impl Vm {
                     self.function_table.cache_resolution(&name, &callee);
                     Ok(callee)
                 }
+            }
+            Value::EmptyArray => {
+                self.resolve_callable_array(&phera_value::PhpArray::const_empty(), usage)
             }
             Value::Array(array) => self.resolve_callable_array(array, usage),
             _ => Err(NativeError::error(format!(
@@ -138,7 +141,7 @@ impl Vm {
         };
         let method = String::from_utf8_lossy(method.as_bytes());
         match &*target.deref() {
-            Value::InternedStr(_) | Value::String(_) => {
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => {
                 let class = target.deref();
                 let class = class.as_str_bytes().expect("checked string");
                 self.prepare_callable_class(&String::from_utf8_lossy(class), &method, usage)?;

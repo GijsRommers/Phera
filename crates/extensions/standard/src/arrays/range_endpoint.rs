@@ -58,6 +58,9 @@ pub(super) fn endpoint(
         Value::InternedStr(string) => {
             parse_string(context, string.as_bytes(), number, name, &mut result);
         }
+        Value::InlineStr(string) => {
+            parse_string(context, string.as_bytes(), number, name, &mut result);
+        }
         Value::String(string) => {
             parse_string(context, string.as_bytes(), number, name, &mut result);
         }

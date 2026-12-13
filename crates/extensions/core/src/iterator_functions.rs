@@ -37,6 +37,7 @@ fn collect(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, 
         let preserve = arguments.get(1).is_none_or(to_bool);
         let mut array = PhpArray::new();
         match subject {
+            Value::EmptyArray => return Ok(Value::EmptyArray),
             Value::Array(items) if preserve => return Ok(Value::Array(items.clone())),
             Value::Array(items) => {
                 for (_, item) in items.iter() {
@@ -73,6 +74,7 @@ fn count(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Na
     Box::pin(async move {
         let subject = args::value(&arguments, 0);
         match subject {
+            Value::EmptyArray => Ok(Value::Int(0)),
             Value::Array(array) => Ok(Value::Int(array.len() as i64)),
             Value::Object(object) => {
                 let mut total = 0;

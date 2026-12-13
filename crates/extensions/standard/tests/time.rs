@@ -35,10 +35,10 @@ fn microtime_has_both_forms() {
     assert!(seconds > 1_767_225_600.0);
 
     let text = invoke("microtime", vec![]);
-    let Value::String(text) = text else {
+    let Some(text) = text.as_str_bytes() else {
         panic!("microtime() returns a string");
     };
-    let text = text.to_string_lossy();
+    let text = String::from_utf8_lossy(text);
     let (fraction, whole) = text.split_once(' ').expect("two parts");
     assert_eq!(fraction.len(), "0.12345600".len());
     assert!(fraction.starts_with("0."));

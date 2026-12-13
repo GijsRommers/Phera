@@ -30,7 +30,7 @@ pub(super) fn accept(
         };
         let regex = get(object, Clone::clone)?;
         let use_key = regex.flags & 1 != 0;
-        if let Value::Array(array) = &*value.deref() {
+        if let Some(array) = value.deref().as_array_ref() {
             if object.class.is_instance_of(RECURSIVE) {
                 return Ok(Value::Bool(!array.is_empty()));
             }

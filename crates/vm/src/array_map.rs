@@ -109,7 +109,7 @@ impl Vm {
                 let _ = result.push(value);
             }
         }
-        Ok(Value::Array(Rc::new(result)))
+        Ok(Value::from(result))
     }
 }
 
@@ -117,14 +117,14 @@ impl Vm {
 fn map_arguments(arguments: &[Value]) -> Result<MapInputs, NativeError> {
     let mut arrays = MapInputs::new();
     for (index, value) in arguments.iter().enumerate().skip(1) {
-        let Value::Array(array) = &*value.deref() else {
+        let Some(array) = value.deref().to_array_rc() else {
             return Err(NativeError::type_error(format!(
                 "array_map(): Argument #{} ($array) must be of type array, {} given",
                 index + 1,
                 value.type_name()
             )));
         };
-        arrays.push(array.clone());
+        arrays.push(array);
     }
     Ok(arrays)
 }

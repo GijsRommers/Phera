@@ -106,7 +106,8 @@ fn frame_arguments(vm: &Vm, frame: FrameView<'_>) -> String {
             }
         };
         if parameter.variadic {
-            if let Value::Array(values) = &*value.deref() {
+            let value = value.deref();
+            if let Some(values) = value.as_array_ref() {
                 for (key, value) in values.iter() {
                     let text = describe(value);
                     arguments.push(match key {

@@ -66,9 +66,16 @@ fn array_combine(
 /// The keys of `array_combine` and `array_fill_keys` when each is an int or
 /// a string: no `__toString` to run, so the lean bodies below take them.
 fn plain_keys(slots: &[Option<Value>]) -> bool {
-    matches!(slots.first(), Some(Some(Value::Array(keys))) if keys.values().all(|key| {
-        matches!(key, Value::Int(_) | Value::String(_) | Value::InternedStr(_))
-    }))
+    match slots.first() {
+        Some(Some(Value::EmptyArray)) => true,
+        Some(Some(Value::Array(keys))) => keys.values().all(|key| {
+            matches!(
+                key,
+                Value::Int(_) | Value::String(_) | Value::InlineStr(_) | Value::InternedStr(_)
+            )
+        }),
+        _ => false,
+    }
 }
 
 /// [`key_from_string`] for an int or a string.
@@ -156,7 +163,7 @@ fn array_flip(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult 
     for (key, value) in array.iter() {
         if matches!(
             &*value.deref(),
-            Value::Int(_) | Value::InternedStr(_) | Value::String(_)
+            Value::Int(_) | Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)
         ) {
             result.insert(ArrayKey::from_value(value)?, Value::from(key));
         } else {
@@ -265,7 +272,7 @@ fn array_pad(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     }
     let array = required_array(arguments, 0);
     if wanted <= array.len() as u64 {
-        return Ok(Value::Array(array.clone()));
+        return Ok(array.to_value());
     }
     let padding = wanted - array.len() as u64;
     let value = &arguments[2];

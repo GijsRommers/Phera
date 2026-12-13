@@ -25,7 +25,7 @@ pub fn serialize(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResu
 pub fn unserialize(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
     let object = receiver(this)?;
     let data = args::array(arguments, 0).expect("serialization data");
-    restore(data)?.store(object);
+    restore(&data)?.store(object);
     for (key, value) in data.iter() {
         if key.as_str_bytes().is_some() && !internal(&key) && !value.is_reference() {
             object.set(key, value.clone());
@@ -35,7 +35,7 @@ pub fn unserialize(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> 
 }
 
 pub fn set_state(context: &mut dyn Context, _: This<'_>, arguments: &[Value]) -> NativeResult {
-    restore(args::array(arguments, 0).expect("serialization data"))?.make(context)
+    restore(&args::array(arguments, 0).expect("serialization data"))?.make(context)
 }
 
 fn restore(data: &PhpArray) -> Result<Interval, NativeError> {
@@ -50,7 +50,11 @@ fn restore(data: &PhpArray) -> Result<Interval, NativeError> {
             .filter(|value| {
                 !matches!(
                     value,
-                    Value::Array(_) | Value::Object(_) | Value::Resource(_) | Value::Reference(_)
+                    Value::EmptyArray
+                        | Value::Array(_)
+                        | Value::Object(_)
+                        | Value::Resource(_)
+                        | Value::Reference(_)
                 )
             })
             .map_or(default, interval::integer)

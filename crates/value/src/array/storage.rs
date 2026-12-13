@@ -305,16 +305,25 @@ impl OrderedMap {
     /// Position of the live entry with non-numeric dynamic string key `key`.
     #[inline]
     pub fn find_str(&self, key: &PhpString) -> Option<usize> {
+        let bytes = key.as_bytes();
         match &self.index {
-            None => self.entries.iter().position(|entry| {
-                entry.value.is_some()
-                    && match &entry.key {
-                        ArrayKey::Interned(k) => key.eq_interned(k),
-                        ArrayKey::String(k) => k == key,
-                        ArrayKey::Int(_) => false,
-                    }
-            }),
-            Some(index) => index.find_str(&self.entries, key.as_bytes(), key.array_hash()),
+            None => {
+                let hash = key.cached_hash();
+                self.entries.iter().position(|entry| {
+                    entry.value.is_some()
+                        && match &entry.key {
+                            ArrayKey::Interned(k) => {
+                                (hash == 0 || hash == k.array_hash()) && k.as_bytes() == bytes
+                            }
+                            ArrayKey::String(k) => {
+                                let kh = k.cached_hash();
+                                (hash == 0 || kh == 0 || hash == kh) && k.as_bytes() == bytes
+                            }
+                            ArrayKey::Int(_) => false,
+                        }
+                })
+            }
+            Some(index) => index.find_str(&self.entries, bytes, key.array_hash()),
         }
     }
 

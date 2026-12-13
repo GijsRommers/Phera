@@ -27,7 +27,7 @@ fn array_count_values(context: &mut dyn Context, arguments: &[Value]) -> NativeR
     for value in required_array(arguments, 0).values() {
         if !matches!(
             &*value.deref(),
-            Value::Int(_) | Value::InternedStr(_) | Value::String(_)
+            Value::Int(_) | Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)
         ) {
             context.warning(
                 "array_count_values(): Can only count string and integer values, entry skipped"

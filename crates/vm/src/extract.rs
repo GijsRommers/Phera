@@ -110,6 +110,10 @@ impl Vm {
     pub(crate) fn extract_variables(&mut self, arguments: Vec<Value>) -> NativeResult {
         let argument = arguments.first().cloned().unwrap_or_default();
         let mut array = match &*argument.deref() {
+            Value::EmptyArray => {
+                let _ = ExtractSettings::parse(&arguments)?;
+                return Ok(Value::Int(0));
+            }
             Value::Array(array) => array.clone(),
             _ => {
                 return Err(NativeError::type_error(

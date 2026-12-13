@@ -59,15 +59,19 @@ pub(super) fn unserialize(
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
         let object = receiver(this.as_ref())?;
-        let field =
-            |index| args::array(&arguments, 0).and_then(|data| data.get(&ArrayKey::Int(index)));
-        let (Some(Value::Int(flags)), Some(contents), Some(Value::Array(members))) =
-            (field(0), field(1), field(2))
+        let data = args::array(&arguments, 0);
+        let field = |index| {
+            data.as_ref()
+                .and_then(|data| data.get(&ArrayKey::Int(index)))
+        };
+        let (Some(Value::Int(flags)), Some(contents), Some(members)) =
+            (field(0), field(1), field(2).and_then(Value::as_array_ref))
         else {
             return Err(invalid_serialization());
         };
         let iterator = match field(3) {
             Some(Value::InternedStr(name)) => Some(name.to_string_lossy()),
+            Some(Value::InlineStr(name)) => Some(name.to_string_lossy()),
             Some(Value::String(name)) => Some(name.to_string_lossy()),
             None | Some(Value::Null) => None,
             _ => return Err(invalid_serialization()),

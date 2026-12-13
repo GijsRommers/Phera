@@ -54,6 +54,8 @@ impl Vm {
             object_snapshot
         } else if let Value::Array(array) = element {
             Some(array)
+        } else if matches!(element, Value::EmptyArray) {
+            None
         } else {
             self.warn(format!(
                 "foreach() argument must be of type array|object, {} given",
@@ -318,6 +320,11 @@ pub(crate) fn snapshot_step(
         return false;
     }
     let Some(array) = &state.snapshot else {
+        if state.traversal.is_none() && state.property_hooks.is_none() {
+            state.started = true;
+            *ip = end.index();
+            return true;
+        }
         return state.traversal_mode == frame::TraversalMode::Value
             && native_step(state, None, destination, slots);
     };
@@ -369,6 +376,11 @@ pub(crate) fn keyed_step(
         return false;
     }
     let Some(array) = &state.snapshot else {
+        if state.traversal.is_none() && state.property_hooks.is_none() {
+            state.started = true;
+            *ip = end.index();
+            return true;
+        }
         return state.traversal_mode == frame::TraversalMode::Value
             && native_step(state, Some(key), destination, slots);
     };

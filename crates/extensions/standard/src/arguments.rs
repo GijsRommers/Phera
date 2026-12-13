@@ -1,15 +1,13 @@
 //! Reading arguments beyond what `phera_extension_api::args` offers.
 
-use std::rc::Rc;
-
-use phera_extension_api::{Context, NativeError, PhpArray, PhpString, Value, args};
+use phera_extension_api::{ArrayRef, Context, NativeError, PhpString, Value, args};
 
 /// A required `array` parameter.
 ///
 /// `prepare_arguments` runs before every native function and guarantees
 /// that a required parameter is there and has its declared type, so the
 /// array is always there; a missing one would be a bug in the caller.
-pub(crate) fn required_array(arguments: &[Value], index: usize) -> &Rc<PhpArray> {
+pub(crate) fn required_array(arguments: &[Value], index: usize) -> ArrayRef<'_> {
     args::array(arguments, index).expect("prepare_arguments checks required array parameters")
 }
 

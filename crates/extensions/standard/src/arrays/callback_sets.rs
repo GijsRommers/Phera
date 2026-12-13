@@ -421,7 +421,7 @@ async fn run_set(context: &mut dyn Context, arguments: &[Value], variant: Varian
     let mut arrays = Vec::new();
     let mut sorted = Vec::new();
     for (index, value) in arguments.iter().take(array_count).enumerate() {
-        let Value::Array(array) = value else {
+        let Some(array) = value.to_array_rc() else {
             let parameter = if index == 0 { " ($array)" } else { "" };
             return Err(NativeError::type_error(format!(
                 "{name}(): Argument #{}{parameter} must be of type array, {} given",

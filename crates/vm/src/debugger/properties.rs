@@ -243,7 +243,7 @@ pub(super) fn scalar(value: Option<&Value>) -> (&'static str, Vec<u8>) {
             "resource",
             format!("resource id='{}' type='{}'", value.id, value.kind).into_bytes(),
         ),
-        Some(Value::Array(_)) => ("array", Vec::new()),
+        Some(Value::EmptyArray | Value::Array(_)) => ("array", Vec::new()),
         Some(Value::Object(_)) => ("object", Vec::new()),
         _ => ("uninitialized", Vec::new()),
     }

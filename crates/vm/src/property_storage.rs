@@ -77,15 +77,10 @@ pub(crate) fn append_at(
 ) -> Option<Result<(), phera_extension_api::NativeError>> {
     object
         .update(|properties| {
-            let Some(Value::Array(array)) = properties.get_mut_at(key, slot) else {
-                return None;
-            };
-            Some(
-                std::rc::Rc::make_mut(array)
-                    .push(value.clone())
-                    .map(|_| ())
-                    .map_err(Into::into),
-            )
+            let array = properties
+                .get_mut_at(key, slot)
+                .and_then(Value::array_make_mut)?;
+            Some(array.push(value.clone()).map(|_| ()).map_err(Into::into))
         })
         .flatten()
 }

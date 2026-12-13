@@ -52,6 +52,7 @@ impl Function {
 /// The values of an array argument, or the argument itself.
 pub(crate) fn values<C: FromIterator<Value>>(value: &Value) -> C {
     match &*value.deref() {
+        Value::EmptyArray => std::iter::empty().collect(),
         Value::Array(array) => array.values().cloned().collect(),
         value => std::iter::once(value.clone()).collect(),
     }
@@ -122,10 +123,14 @@ fn texts_window(slots: &[Option<Value>]) -> bool {
 /// A string, or an array of strings only.
 fn is_texts(value: &Value) -> bool {
     match value {
-        Value::String(_) | Value::InternedStr(_) => true,
-        Value::Array(values) => values
-            .values()
-            .all(|value| matches!(value, Value::String(_) | Value::InternedStr(_))),
+        Value::String(_) | Value::InlineStr(_) | Value::InternedStr(_) => true,
+        Value::EmptyArray => true,
+        Value::Array(values) => values.values().all(|value| {
+            matches!(
+                value,
+                Value::String(_) | Value::InlineStr(_) | Value::InternedStr(_)
+            )
+        }),
         _ => false,
     }
 }

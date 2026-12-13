@@ -30,10 +30,11 @@
 //! changes nothing.
 
 use std::cell::Cell;
-use std::rc::Rc;
 
 use phera_bytecode::{BinaryOp, CastKind, FetchMode, Instruction, Reg, Target, UnaryOp};
-use phera_value::{ArrayKey, Diagnostics, PhpArray, StrRef, Value, to_bool};
+use phera_value::{
+    ArrayKey, Diagnostics, InlineStr, InternedStr, PhpArray, StrRef, Value, to_bool,
+};
 
 use crate::fast::{ScalarStep, store};
 
@@ -47,6 +48,7 @@ fn cast_to_string(operand: Option<&Option<Value>>) -> Option<Value> {
             phera_value::to_string_value(value, &mut phera_value::NoDiagnostics).ok()
         }
         Some(Value::String(text)) => Some(Value::String(text.clone())),
+        Some(Value::InlineStr(text)) => Some(Value::InlineStr(*text)),
         Some(Value::InternedStr(text)) => Some(Value::InternedStr(text)),
         _ => None,
     }
@@ -63,6 +65,8 @@ fn cast_to_bool(operand: Option<&Option<Value>>) -> Option<Value> {
             | Value::Int(_)
             | Value::Float(_)
             | Value::InternedStr(_)
+            | Value::EmptyArray
+            | Value::InlineStr(_)
             | Value::String(_)
             | Value::Array(_)),
         ) => Some(Value::Bool(to_bool(value))),
@@ -79,6 +83,8 @@ fn cast_to_int(operand: Option<&Option<Value>>) -> Option<Value> {
             value @ (Value::Null
             | Value::Bool(_)
             | Value::InternedStr(_)
+            | Value::EmptyArray
+            | Value::InlineStr(_)
             | Value::String(_)
             | Value::Array(_)),
         ) => phera_value::to_int(value, &mut phera_value::NoDiagnostics)
@@ -327,6 +333,7 @@ pub(crate) fn cast_value<const GUARDED: bool>(
             _ => None,
         },
         CastKind::Array => match slots.get(src.index()) {
+            Some(Some(Value::EmptyArray)) => Some(Value::EmptyArray),
             Some(Some(Value::Array(value))) => Some(Value::Array(value.clone())),
             _ => None,
         },
@@ -372,16 +379,25 @@ pub(crate) fn assign_concat_plain(slots: &mut [Option<Value>], local: Reg, src: 
 /// Appends a string, keeping the existing storage for an empty right side
 /// and sharing the right side for an empty left side.
 pub(crate) fn assign_concat_strings(target: &mut Value, source: &Value) -> bool {
-    let (Some(left), Some(right)) = (target.as_str_bytes(), source.as_str_bytes()) else {
+    let Some(right) = source.as_str_bytes() else {
         return false;
     };
-    if left.is_empty() {
+    let Some(left_len) = target.as_str_bytes().map(<[u8]>::len) else {
+        return false;
+    };
+    if left_len == 0 {
         *target = source.clone();
     } else if !right.is_empty() {
-        if let Value::String(text) = target {
-            text.push_bytes(right);
-        } else {
-            *target = Value::String(phera_value::PhpString::concat(left, right));
+        match target {
+            Value::String(text) => text.push_bytes(right),
+            Value::InlineStr(text) => {
+                if !text.try_push_bytes(right) {
+                    let left = *text;
+                    *target = Value::concat_bytes(left.as_bytes(), right);
+                }
+            }
+            Value::InternedStr(text) => *target = Value::concat_bytes(text.as_bytes(), right),
+            _ => unreachable!("checked string"),
         }
     }
     true
@@ -409,6 +425,7 @@ pub(crate) fn concat_in_place(slots: &mut [Option<Value>], target: Reg, operand:
     };
     let (more, number): (&[u8], Option<i64>) = match operand {
         Value::String(more) => (more.as_bytes(), None),
+        Value::InlineStr(more) => (more.as_bytes(), None),
         Value::InternedStr(more) => (more.as_bytes(), None),
         Value::Int(number) => (&[], Some(*number)),
         _ => return false,
@@ -425,23 +442,72 @@ pub(crate) fn concat_in_place(slots: &mut [Option<Value>], target: Reg, operand:
     if number.is_none() && more.is_empty() {
         return true;
     }
-    let extra = if number.is_some() { 20 } else { more.len() };
-    let write = |buffer: &mut Vec<u8>| match number {
-        Some(number) => phera_value::push_integer(buffer, number),
-        None => buffer.extend_from_slice(more),
+    // Keep short concatenations (<= 14 bytes) inline with zero heap allocation.
+    let mut int_buf = [0u8; 20];
+    let append_bytes: &[u8] = if let Some(number) = number {
+        let (digits, at) = integer_digits_buf(number, &mut int_buf);
+        &digits[at..]
+    } else {
+        more
     };
     match target {
-        Value::String(text) => text.append_growing(extra, write),
-        Value::InternedStr(text) => {
-            let text = text.as_bytes();
-            let mut buffer = Vec::with_capacity(text.len().saturating_add(extra).saturating_mul(2));
-            buffer.extend_from_slice(text);
-            write(&mut buffer);
+        Value::InlineStr(text) => {
+            if text.try_push_bytes(append_bytes) {
+                return true;
+            }
+            let text_bytes = text.as_bytes();
+            let mut buffer = Vec::with_capacity(
+                text_bytes
+                    .len()
+                    .saturating_add(append_bytes.len())
+                    .saturating_mul(2),
+            );
+            buffer.extend_from_slice(text_bytes);
+            buffer.extend_from_slice(append_bytes);
             *target = Value::String(buffer.into());
+        }
+        Value::InternedStr(text) => {
+            let text_bytes = text.as_bytes();
+            if let Some(inline) = InlineStr::try_concat(text_bytes, append_bytes) {
+                *target = Value::InlineStr(inline);
+                return true;
+            }
+            let mut buffer = Vec::with_capacity(
+                text_bytes
+                    .len()
+                    .saturating_add(append_bytes.len())
+                    .saturating_mul(2),
+            );
+            buffer.extend_from_slice(text_bytes);
+            buffer.extend_from_slice(append_bytes);
+            *target = Value::String(buffer.into());
+        }
+        Value::String(text) => {
+            let extra = append_bytes.len();
+            text.append_growing(extra, |buffer| buffer.extend_from_slice(append_bytes));
         }
         _ => return false,
     }
     true
+}
+
+#[inline(always)]
+fn integer_digits_buf(number: i64, buf: &mut [u8; 20]) -> (&[u8; 20], usize) {
+    let mut index = buf.len();
+    let mut value = number.unsigned_abs();
+    loop {
+        index -= 1;
+        buf[index] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    if number < 0 {
+        index -= 1;
+        buf[index] = b'-';
+    }
+    (buf, index)
 }
 
 /// `ArraySet`: `$array[$key] = $src` during array literal construction when
@@ -454,6 +520,7 @@ pub(crate) fn array_set(slots: &mut [Option<Value>], array: Reg, key: Reg, src: 
             Some(integer) => ArrayKey::Int(integer),
             None => ArrayKey::Interned(string),
         },
+        Some(Some(Value::InlineStr(string))) => ArrayKey::from_bytes(string.as_bytes()),
         Some(Some(Value::String(string))) => ArrayKey::from_string(string.clone()),
         _ => return ScalarStep::Fallback,
     };
@@ -461,10 +528,13 @@ pub(crate) fn array_set(slots: &mut [Option<Value>], array: Reg, key: Reg, src: 
         return ScalarStep::Fallback;
     };
     let value = source.deref().clone();
-    let Some(Some(Value::Array(target))) = slots.get_mut(array.index()) else {
+    let Some(Some(target)) = slots.get_mut(array.index()) else {
         return ScalarStep::Fallback;
     };
-    Rc::make_mut(target).insert(array_key, value);
+    let Some(target) = target.array_make_mut() else {
+        return ScalarStep::Fallback;
+    };
+    target.insert(array_key, value);
     ScalarStep::Complete
 }
 
@@ -476,10 +546,13 @@ pub(crate) fn array_push(slots: &mut [Option<Value>], array: Reg, src: Reg) -> S
         return ScalarStep::Fallback;
     };
     let value = source.deref().clone();
-    let Some(Some(Value::Array(target))) = slots.get_mut(array.index()) else {
+    let Some(Some(target)) = slots.get_mut(array.index()) else {
         return ScalarStep::Fallback;
     };
-    match Rc::make_mut(target).push(value) {
+    let Some(target) = target.array_make_mut() else {
+        return ScalarStep::Fallback;
+    };
+    match target.push(value) {
         Ok(_) => ScalarStep::Complete,
         Err(_) => ScalarStep::Fallback,
     }
@@ -489,13 +562,25 @@ pub(crate) fn array_push(slots: &mut [Option<Value>], array: Reg, src: Reg) -> S
 /// string key; `None` for anything else, which the call answers.
 #[inline]
 pub(crate) fn key_exists(key: &Value, array: &Value) -> Option<bool> {
-    let Value::Array(array) = array else {
-        return None;
+    let array = match array {
+        Value::EmptyArray => {
+            return match key {
+                Value::Int(_)
+                | Value::Bool(_)
+                | Value::InternedStr(_)
+                | Value::InlineStr(_)
+                | Value::String(_) => Some(false),
+                _ => None,
+            };
+        }
+        Value::Array(array) => array,
+        _ => return None,
     };
     Some(match key {
         Value::Int(integer) => array.get_int(*integer).is_some(),
         Value::Bool(boolean) => array.get_int(i64::from(*boolean)).is_some(),
         Value::InternedStr(string) => array.contains_interned(string),
+        Value::InlineStr(string) => array.get_str_bytes(string.as_bytes()).is_some(),
         Value::String(string) => array.get_str(string).is_some(),
         _ => return None,
     })
@@ -565,20 +650,25 @@ pub(crate) fn array_element(
     let key = slots.get(index.index())?.as_ref()?;
     if !matches!(
         key,
-        Value::Int(_) | Value::InternedStr(_) | Value::String(_)
+        Value::Int(_) | Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)
     ) {
         return None;
     }
     match slots.get(base.index())? {
+        Some(Value::EmptyArray) => quiet.then_some(Value::Null),
         Some(Value::Array(array)) => array_lookup_key(array, key, quiet),
         Some(Value::Reference(cell)) => {
             let borrowed = cell.try_borrow().ok()?;
             match &*borrowed {
+                Value::EmptyArray => quiet.then_some(Value::Null),
                 Value::Array(array) => array_lookup_key(array, key, quiet),
                 _ => None,
             }
         }
         Some(Value::InternedStr(string)) if mode != FetchMode::Destructure => {
+            string_offset_element(string.as_bytes(), key, quiet)
+        }
+        Some(Value::InlineStr(string)) if mode != FetchMode::Destructure => {
             string_offset_element(string.as_bytes(), key, quiet)
         }
         Some(Value::String(string)) if mode != FetchMode::Destructure => {
@@ -594,6 +684,7 @@ fn array_lookup_key(array: &PhpArray, key: &Value, quiet: bool) -> Option<Value>
     let found = match key {
         Value::Int(integer) => array.get_int(*integer),
         Value::InternedStr(string) => array.get_interned(string),
+        Value::InlineStr(string) => array.get_str_bytes(string.as_bytes()),
         Value::String(string) => array.get_str(string),
         _ => unreachable!("checked above"),
     };
@@ -621,7 +712,7 @@ fn string_offset_element(bytes: &[u8], key: &Value, quiet: bool) -> Option<Value
         .ok()
         .and_then(|pos| bytes.get(pos))
     {
-        Some(&byte) => Some(Value::from(vec![byte])),
+        Some(&byte) => Some(Value::InternedStr(InternedStr::byte(byte))),
         None if quiet => Some(Value::Null),
         None => None,
     }
@@ -637,6 +728,7 @@ fn is_plain(value: &Value) -> bool {
             | Value::Int(_)
             | Value::Float(_)
             | Value::InternedStr(_)
+            | Value::InlineStr(_)
             | Value::String(_)
     )
 }
@@ -658,10 +750,10 @@ pub(crate) fn plain_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<
         BinaryOp::Concat
             if matches!(
                 left,
-                Value::String(_) | Value::InternedStr(_) | Value::Int(_)
+                Value::String(_) | Value::InlineStr(_) | Value::InternedStr(_) | Value::Int(_)
             ) && matches!(
                 right,
-                Value::String(_) | Value::InternedStr(_) | Value::Int(_)
+                Value::String(_) | Value::InlineStr(_) | Value::InternedStr(_) | Value::Int(_)
             ) =>
         {
             return phera_value::concat(left, right, &mut phera_value::NoDiagnostics).ok();
@@ -697,7 +789,7 @@ pub(crate) fn quiet_binary(operator: BinaryOp, left: &Value, right: &Value) -> O
 /// A unary operator on a plain value, if it raises nothing. `!` takes an
 /// array too: it only asks whether the array is empty.
 pub(crate) fn quiet_unary(operator: UnaryOp, value: &Value) -> Option<Value> {
-    if operator == UnaryOp::Not && matches!(value, Value::Array(_)) {
+    if operator == UnaryOp::Not && matches!(value, Value::EmptyArray | Value::Array(_)) {
         return Some(Value::Bool(!to_bool(value)));
     }
     if !is_plain(value) {

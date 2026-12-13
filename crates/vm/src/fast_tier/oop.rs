@@ -580,10 +580,8 @@ pub(crate) fn prop_arr_push_fast(
     object
         .update(|properties| {
             properties.layout()?;
-            let Some(Value::Array(array)) = properties.slot_mut(slot) else {
-                return None;
-            };
-            Rc::make_mut(array).push(val).ok()?;
+            let array = properties.slot_mut(slot).and_then(Value::array_make_mut)?;
+            array.push(val).ok()?;
             Some(())
         })
         .flatten()

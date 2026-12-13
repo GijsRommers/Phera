@@ -79,7 +79,9 @@ impl PhpArray {
                 | Value::Bool(_)
                 | Value::Int(_)
                 | Value::Float(_)
-                | Value::InternedStr(_) => {}
+                | Value::InternedStr(_)
+                | Value::EmptyArray
+                | Value::InlineStr(_) => {}
                 Value::String(string) => drop(string),
                 Value::Resource(resource) => drop(resource),
                 nested => {
@@ -123,6 +125,8 @@ fn is_inert(value: &Value) -> bool {
             | Value::Int(_)
             | Value::Float(_)
             | Value::InternedStr(_)
+            | Value::EmptyArray
+            | Value::InlineStr(_)
             | Value::String(_)
     )
 }

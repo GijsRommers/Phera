@@ -254,8 +254,12 @@ impl Machine<'_> {
         let slot = position.frame.base() + name_reg.index();
         match self.registers.window(slot, 1) {
             [Some(Value::InternedStr(s))] => {
-                let name = std::str::from_utf8(s.as_bytes()).ok()?;
+                let name = s.as_str()?;
                 (!name.starts_with('\0')).then_some((name, ArrayKey::Interned(s)))
+            }
+            [Some(Value::InlineStr(s))] => {
+                let name = s.as_str()?;
+                (!name.starts_with('\0')).then(|| (name, ArrayKey::property_name(s.as_bytes())))
             }
             [Some(Value::String(s))] => {
                 let name = std::str::from_utf8(s.as_bytes()).ok()?;
@@ -311,6 +315,7 @@ impl Machine<'_> {
             };
             let key = self.array_key_ref(position, register)?;
             match current {
+                Value::EmptyArray if quiet => return Some(Value::Null),
                 Value::Array(array) => match key.get(array) {
                     Some(Value::Reference(_)) => return None,
                     Some(element) => current = element,
@@ -381,6 +386,7 @@ impl Machine<'_> {
             let key = self.array_key_ref(position, *index_reg)?;
             let base_slot = position.frame.base() + root.index();
             let object = match self.registers.window(base_slot, 1) {
+                [Some(Value::EmptyArray)] if quiet => return Some(Value::Null),
                 [Some(Value::Array(array))] => match key.get(array) {
                     Some(Value::Object(object)) => object,
                     Some(Value::Null) | None if quiet => return Some(Value::Null),
@@ -411,6 +417,7 @@ impl Machine<'_> {
                 let key = self.array_key_ref(position, index_reg)?;
                 let base_slot = position.frame.base() + root.index();
                 match self.registers.window(base_slot, 1) {
+                    [Some(Value::EmptyArray)] if quiet => return Some(Value::Null),
                     [Some(Value::Array(array))] => match key.get(array) {
                         Some(Value::Reference(_)) => return None,
                         Some(element) => element.clone(),
@@ -447,6 +454,7 @@ impl Machine<'_> {
                 PathStep::Index(index_reg) => {
                     let key = self.array_key_ref(position, index_reg)?;
                     owned_current = match &owned_current {
+                        Value::EmptyArray if quiet => return Some(Value::Null),
                         Value::Array(array) => match key.get(array) {
                             Some(Value::Reference(_)) => return None,
                             Some(element) => element.clone(),
@@ -1366,9 +1374,8 @@ impl Machine<'_> {
             let written = target
                 .update(|properties| {
                     properties.layout()?;
-                    let Some(Value::Array(array)) = properties.slot_mut(slot) else {
-                        return None;
-                    };
+                    // `EmptyArray` is promoted to an owned array first.
+                    let array = properties.slot_mut(slot)?.array_rc_mut()?;
                     if !crate::element_writes::writable_creating(
                         array,
                         keys.as_slice(),
@@ -1621,7 +1628,11 @@ impl Machine<'_> {
                     && matches!(
                         self.registers.slot_at(base + reg.index()),
                         Some(Some(
-                            Value::Int(_) | Value::String(_) | Value::InternedStr(_)
+                            Value::Int(_)
+                                | Value::String(_)
+                                | Value::InlineStr(_)
+                                | Value::InternedStr(_)
+                                | Value::EmptyArray
                         ))
                     ) =>
             {

@@ -173,13 +173,15 @@ async fn read_chunk(
             Value::InternedStr(text) if text.as_bytes().len() as u64 <= request.limit => {
                 Ok(Bytes::copy_from_slice(text.as_bytes()))
             }
+            Value::InlineStr(text) if text.as_bytes().len() as u64 <= request.limit => {
+                Ok(Bytes::copy_from_slice(text.as_bytes()))
+            }
             Value::String(text) if text.as_bytes().len() as u64 <= request.limit => {
                 Ok(Bytes::copy_from_slice(text.as_bytes()))
             }
-            Value::InternedStr(_) | Value::String(_) => Err(TransferError::new(
-                26,
-                "read function returned too much data",
-            )),
+            Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_) => Err(
+                TransferError::new(26, "read function returned too much data"),
+            ),
             Value::Int(268435456) => Err(TransferError::new(42, "operation aborted by callback")),
             _ => Ok(Bytes::new()),
         });

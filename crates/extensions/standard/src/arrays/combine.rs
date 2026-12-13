@@ -63,7 +63,7 @@ const ARRAY_REPLACE: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_replace(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let mut result = (**required_array(arguments, 0)).clone();
+    let mut result = (*required_array(arguments, 0)).clone();
     for index in 1..arguments.len() {
         for (key, value) in required_array(arguments, index).iter() {
             result.insert(key, value.clone());
@@ -112,11 +112,11 @@ fn combine(context: &mut dyn Context, arguments: &[Value], collision: Collision)
     // Replacing starts from a copy of the first array, which keeps its next
     // free integer key; merging starts empty and numbers from 0.
     let (mut result, sources) = match collision {
-        Collision::Replace => ((**required_array(arguments, 0)).clone(), 1..arguments.len()),
+        Collision::Replace => ((*required_array(arguments, 0)).clone(), 1..arguments.len()),
         Collision::Merge => (PhpArray::new(), 0..arguments.len()),
     };
     for index in sources {
-        let source = required_array(arguments, index).clone();
+        let source = required_array(arguments, index).to_rc();
         result = combine_pair(context, result, source, collision)?;
     }
     Ok(Value::from(result))

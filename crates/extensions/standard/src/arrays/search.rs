@@ -21,17 +21,22 @@ fn can_search_sync(slots: &[Option<Value>]) -> bool {
     if matches!(slots.get(2), Some(Some(Value::Bool(true)))) {
         return true;
     }
-    let [Some(needle), Some(Value::Array(haystack)), ..] = slots else {
-        return false;
-    };
-    if matches!(needle, Value::Object(_) | Value::Reference(_)) {
-        return false;
+    match slots {
+        [Some(_), Some(Value::EmptyArray), ..] => true,
+        [Some(needle), Some(Value::Array(haystack)), ..] => {
+            if matches!(needle, Value::Object(_) | Value::Reference(_)) {
+                return false;
+            }
+            haystack.values().all(|value| match value {
+                Value::Object(_) | Value::Reference(_) => false,
+                Value::EmptyArray | Value::Array(_) => {
+                    !matches!(needle, Value::EmptyArray | Value::Array(_))
+                }
+                _ => true,
+            })
+        }
+        _ => false,
     }
-    haystack.values().all(|value| match value {
-        Value::Object(_) | Value::Reference(_) => false,
-        Value::Array(_) => !matches!(needle, Value::Array(_)),
-        _ => true,
-    })
 }
 
 fn plainly_non_numeric(bytes: &[u8]) -> bool {

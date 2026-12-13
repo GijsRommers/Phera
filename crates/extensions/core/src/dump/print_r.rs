@@ -44,7 +44,9 @@ impl PrintR<'_> {
             Container::Array(_) => "Array\n".to_string(),
             Container::Object(object) if object.class.is_enum() => {
                 let backing = match object.get(&ArrayKey::str("value")) {
-                    Some(Value::InternedStr(_) | Value::String(_)) => ":string",
+                    Some(Value::InternedStr(_) | Value::InlineStr(_) | Value::String(_)) => {
+                        ":string"
+                    }
                     Some(Value::Int(_)) => ":int",
                     _ => "",
                 };

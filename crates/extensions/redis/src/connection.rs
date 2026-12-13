@@ -139,6 +139,7 @@ impl Session {
         if !matches!(auth, Value::Null) {
             let mut command = WireCmd::new("AUTH");
             match auth {
+                Value::EmptyArray => {}
                 Value::Array(values) => {
                     for (_, v) in values.iter() {
                         command.arg(string(v));
@@ -313,6 +314,7 @@ pub async fn connect(name: &str, session: &Session, arguments: &[Value]) -> Nati
 pub async fn auth(session: &Session, value: &Value) -> NativeResult {
     let mut command = WireCmd::new("AUTH");
     match value {
+        Value::EmptyArray => {}
         Value::Array(values) => {
             for (_, value) in values.iter() {
                 command.arg(string(value));
@@ -347,6 +349,7 @@ pub async fn select(session: &Session, value: &Value) -> NativeResult {
 pub fn string(value: &Value) -> String {
     match value {
         Value::InternedStr(s) => s.to_string_lossy(),
+        Value::InlineStr(s) => s.to_string_lossy(),
         Value::String(s) => s.to_string_lossy(),
         Value::Int(i) => i.to_string(),
         Value::Float(f) => f.to_string(),
@@ -360,6 +363,7 @@ pub fn number(value: Option<&Value>, default: f64) -> f64 {
         Some(Value::Int(i)) => *i as f64,
         Some(Value::Float(f)) => *f,
         Some(Value::InternedStr(s)) => s.to_string_lossy().parse().unwrap_or(default),
+        Some(Value::InlineStr(s)) => s.to_string_lossy().parse().unwrap_or(default),
         Some(Value::String(s)) => s.to_string_lossy().parse().unwrap_or(default),
         _ => default,
     }

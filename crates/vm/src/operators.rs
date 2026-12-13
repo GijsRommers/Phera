@@ -83,7 +83,10 @@ impl Vm {
                 if self.classes.has_property_views()
                     && matches!(
                         (&*left, &*right),
-                        (Value::Array(_), Value::Array(_)) | (Value::Object(_), Value::Object(_))
+                        (
+                            Value::EmptyArray | Value::Array(_),
+                            Value::EmptyArray | Value::Array(_)
+                        ) | (Value::Object(_), Value::Object(_))
                     )
                 {
                     let (a, b) = ((*left).clone(), (*right).clone());
@@ -438,7 +441,7 @@ impl Vm {
                         .ok_or_else(|| internal_error!("stdClass"))?;
                     let object = diagnostics.vm.classes.allocate(class);
                     match value {
-                        Value::Null => {}
+                        Value::Null | Value::EmptyArray => {}
                         Value::Array(array) => {
                             for (key, value) in array.iter() {
                                 let key = match key {
@@ -673,19 +676,34 @@ impl Vm {
 #[inline(never)]
 fn assign_array_union(slots: &mut [Option<Value>], local: Reg, source: Reg) -> bool {
     if local == source {
-        return matches!(slots.get(local.index()), Some(Some(Value::Array(_))));
+        return matches!(
+            slots.get(local.index()),
+            Some(Some(Value::EmptyArray | Value::Array(_)))
+        );
     }
-    let Ok([Some(Value::Array(left)), Some(right)]) =
-        slots.get_disjoint_mut([local.index(), source.index()])
+    let Ok([Some(left), Some(right)]) = slots.get_disjoint_mut([local.index(), source.index()])
     else {
         return false;
     };
-    let right = right.deref();
-    let Value::Array(right) = &*right else {
+    if !matches!(left, Value::EmptyArray | Value::Array(_)) {
         return false;
-    };
-    if !std::rc::Rc::ptr_eq(left, right) {
-        std::rc::Rc::make_mut(left).merge_missing(right);
     }
-    true
+    let right = right.deref();
+    match &*right {
+        Value::EmptyArray => true,
+        Value::Array(right) => {
+            if let Value::Array(left_rc) = left
+                && std::rc::Rc::ptr_eq(left_rc, right)
+            {
+                return true;
+            }
+            if let Some(left_mut) = left.array_make_mut() {
+                left_mut.merge_missing(right);
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
 }

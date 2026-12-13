@@ -132,7 +132,7 @@ fn is_ignorable(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> 
 fn is(_: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]) -> NativeResult {
     let this = receiver(this)?;
     let kind = args::value(args, 0).deref();
-    if let Value::Array(kinds) = &*kind {
+    if let Some(kinds) = kind.as_array_ref() {
         for kind in kinds.values() {
             if matches_kind(this, &kind.deref(), true)? {
                 return Ok(Value::Bool(true));
@@ -152,6 +152,10 @@ fn matches_kind(this: &Object, kind: &Value, array_entry: bool) -> Result<bool, 
                 .deref()
                 .as_str_bytes()
                 .is_some_and(|text| text == kind.as_bytes()))
+        }
+        Value::InlineStr(kind) => {
+            let text = property(this, "text")?;
+            Ok(text.as_str_bytes() == Some(kind.as_bytes()))
         }
         Value::String(kind) => {
             let text = property(this, "text")?;

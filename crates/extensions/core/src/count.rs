@@ -73,6 +73,9 @@ fn checked_mode(name: &str, arguments: &[Value]) -> Result<i64, NativeError> {
 fn count_as(name: &str, context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let mode = checked_mode(name, arguments)?;
     let value = args::value(arguments, 0);
+    if matches!(value, Value::EmptyArray) {
+        return Ok(Value::Int(0));
+    }
     let Value::Array(array) = value else {
         let given = match value {
             Value::Bool(true) => "true".to_string(),

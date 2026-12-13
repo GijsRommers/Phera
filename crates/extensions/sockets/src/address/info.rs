@@ -125,6 +125,7 @@ impl Hints {
                 match &*value.deref() {
                     Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Null => {}
                     Value::InternedStr(value) if is_numeric(value.as_bytes()) => {}
+                    Value::InlineStr(value) if is_numeric(value.as_bytes()) => {}
                     Value::String(value) if is_numeric(value.as_bytes()) => {}
                     _ => {
                         return Err(NativeError::type_error(format!(
@@ -195,7 +196,8 @@ fn lookup(context: &mut dyn Context, args: Vec<Value>) -> LocalFuture<'_, Native
         let service = args::string(&args, 1)
             .map(|value| value.to_string_lossy())
             .unwrap_or_default();
-        let hints = Hints::from_php(context, args::array(&args, 2).map(std::rc::Rc::as_ref))?;
+        let hints_array = args::array(&args, 2);
+        let hints = Hints::from_php(context, hints_array.as_deref())?;
         if hints.flags & libc::AI_NUMERICHOST != 0 && host.parse::<std::net::IpAddr>().is_err() {
             return Ok(Value::Bool(false));
         }

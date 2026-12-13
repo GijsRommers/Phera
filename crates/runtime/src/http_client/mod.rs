@@ -33,8 +33,9 @@ use bytes::Bytes;
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue, USER_AGENT};
 use http::{HeaderMap, Method};
 use phera_extension_api::{
-    ArrayKey, ClassEntry, ClassHooks, ClassKind, ConstantValue, Context, MethodEntry, NativeError,
-    NativeResult, Object, Param, ParamType, PhpArray, PhpString, Registry, Value, args, fork_clone,
+    ArrayKey, ArrayRef, ClassEntry, ClassHooks, ClassKind, ConstantValue, Context, MethodEntry,
+    NativeError, NativeResult, Object, Param, ParamType, PhpArray, PhpString, Registry, Value,
+    args, fork_clone,
 };
 use url::Url;
 
@@ -180,6 +181,9 @@ fn redirects(name: &str, value: &Value) -> Result<u32, NativeError> {
 /// `['Accept' => 'text/html', 'X-Tag' => ['a', 'b']]` over `headers`: each
 /// name given replaces that header's lines.
 fn apply_headers(headers: &mut HeaderMap, value: &Value) -> Result<(), NativeError> {
+    if matches!(value, Value::EmptyArray) {
+        return Ok(());
+    }
     let Value::Array(array) = value else {
         return Err(invalid_option("headers", "an array of name => value"));
     };
@@ -198,6 +202,7 @@ fn apply_headers(headers: &mut HeaderMap, value: &Value) -> Result<(), NativeErr
         headers.remove(&name);
         let value = value.deref();
         let lines: Vec<&Value> = match &*value {
+            Value::EmptyArray => Vec::new(),
             Value::Array(lines) => lines.values().collect(),
             single => vec![single],
         };
@@ -237,7 +242,7 @@ fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]
         },
     };
     if let Some(given) = args::array(arguments, 0) {
-        for (name, value) in options(given)? {
+        for (name, value) in options(&given)? {
             match name.as_str() {
                 "base_uri" => {
                     let text = value
@@ -333,12 +338,12 @@ async fn prepare(
             "headers" => apply_headers(&mut request.headers, &value)?,
             "query" => {
                 let query = match &value {
-                    Value::Array(_) => {
+                    Value::EmptyArray | Value::Array(_) => {
                         context
                             .call(&Value::from("http_build_query"), vec![value.clone()])
                             .await?
                     }
-                    Value::String(_) | Value::InternedStr(_) => value.clone(),
+                    Value::String(_) | Value::InlineStr(_) | Value::InternedStr(_) => value.clone(),
                     _ => return Err(invalid_option(&name, "an array or a string")),
                 };
                 let query =
@@ -408,7 +413,7 @@ async fn request_with(
         &config,
         method,
         args::bytes(&arguments, rest),
-        args::array(&arguments, rest + 1).map(|options| &**options),
+        args::array(&arguments, rest + 1).as_deref(),
     )
     .await?;
     let client = transport::client(config.transport)
@@ -427,12 +432,12 @@ async fn pool(
     arguments: Vec<Value>,
 ) -> NativeResult {
     let config = config(this.as_ref())?;
-    let empty = Rc::new(PhpArray::new());
-    let requests = args::array(&arguments, 0).unwrap_or(&empty);
+    let requests = args::array(&arguments, 0).unwrap_or_else(ArrayRef::empty);
     let mut keys = Vec::with_capacity(requests.len());
     let mut prepared = Vec::with_capacity(requests.len());
     for (key, entry) in requests.iter() {
-        let Value::Array(entry) = &*entry.deref() else {
+        let entry = entry.deref();
+        let Some(entry) = entry.as_array_ref() else {
             return Err(NativeError::value_error(
                 "Phera\\Http\\Client::pool(): each request must be an array with \"uri\" (and \"method\", options)",
             ));

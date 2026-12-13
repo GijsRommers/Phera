@@ -35,7 +35,10 @@ fn convolution(context: &mut dyn Context, values: &[Value]) -> NativeResult {
     }
     let mut kernel = [[0f32; 3]; 3];
     for (i, coeff) in kernel.iter_mut().enumerate() {
-        let Some(Value::Array(row)) = matrix.get(&ArrayKey::Int(i as i64)) else {
+        let Some(row) = matrix
+            .get(&ArrayKey::Int(i as i64))
+            .and_then(Value::as_array_ref)
+        else {
             continue;
         };
         if row.len() != 3 {

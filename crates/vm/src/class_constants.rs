@@ -24,6 +24,7 @@ impl Vm {
         match self.read_local(register) {
             Value::Object(object) => Ok(object.class.name().to_owned()),
             Value::InternedStr(name) => Ok(name.to_string_lossy()),
+            Value::InlineStr(name) => Ok(name.to_string_lossy()),
             Value::String(name) => Ok(name.to_string_lossy()),
             _ => Err(NativeError::error(
                 "Class name must be a valid object or a string",
@@ -335,6 +336,7 @@ impl Vm {
 pub(crate) fn constant_name(name: Value) -> Result<String, NativeError> {
     match name {
         Value::InternedStr(name) => Ok(name.to_string_lossy()),
+        Value::InlineStr(name) => Ok(name.to_string_lossy()),
         Value::String(name) => Ok(name.to_string_lossy()),
         value => Err(NativeError::type_error(format!(
             "Cannot use value of type {} as class constant name",

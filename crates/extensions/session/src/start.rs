@@ -93,6 +93,7 @@ fn options(context: &mut dyn Context, arguments: &[Value]) -> Result<bool, Nativ
         let value = value.try_deref()?;
         let text = match &*value {
             Value::InternedStr(text) => text.to_php_string(),
+            Value::InlineStr(text) => text.to_php_string(),
             Value::String(text) => text.clone(),
             Value::Int(number) => number.to_string().into(),
             Value::Bool(true) => "1".into(),

@@ -234,6 +234,7 @@ async fn sort_array(
         .try_borrow()
         .map_err(|_| super::variable_in_use())?
     {
+        Value::EmptyArray => Vec::new(),
         Value::Array(array) => array
             .iter()
             .map(|(key, value)| (key, value.clone()))

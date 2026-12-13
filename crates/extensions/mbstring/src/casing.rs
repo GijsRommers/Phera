@@ -118,6 +118,17 @@ fn ascii_case(a: &[Value], upper: bool) -> Value {
         };
         return Value::from(&[changed][..]);
     }
+    if bytes.len() <= 14 {
+        let mut buf = [0u8; 14];
+        for (dst, &byte) in buf.iter_mut().zip(bytes.iter()) {
+            *dst = if upper {
+                byte.to_ascii_uppercase()
+            } else {
+                byte.to_ascii_lowercase()
+            };
+        }
+        return Value::from_bytes(&buf[..bytes.len()]);
+    }
     Value::String(PhpString::from_ascii_case(bytes, upper))
 }
 
