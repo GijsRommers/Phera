@@ -65,6 +65,11 @@ impl Machine<'_> {
 
         match call {
             NamedCall::Php(function) => {
+                let position = if GUARDED {
+                    position
+                } else {
+                    self.path_operands(position)
+                };
                 if !GUARDED
                     && let Some(step) =
                         self.enter_positional(position, function, CallKind::Function, None, None)

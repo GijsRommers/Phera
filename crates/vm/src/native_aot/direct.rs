@@ -908,9 +908,10 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     #[inline(always)]
     pub fn direct_builtin(&self, function: DirectFn, ip: u32) -> bool {
         // The VM keys the site by the position after the instruction.
-        self.machine.code.facts(function.0).call_flags.get()
-            & crate::function_facts::FunctionFacts::BUILTINS_BOUND
-            != 0
+        self.machine
+            .code
+            .facts(function.0)
+            .builtin_bound(ip as usize + 1)
             || matches!(
                 self.machine
                     .code

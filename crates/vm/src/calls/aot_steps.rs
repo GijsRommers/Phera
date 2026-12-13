@@ -437,9 +437,10 @@ impl Machine<'_> {
 
     #[inline(always)]
     pub(crate) fn aot_guard_builtin(&self, position: Position) -> Step {
-        if self.code.facts(position.frame.function).call_flags.get()
-            & crate::function_facts::FunctionFacts::BUILTINS_BOUND
-            != 0
+        if self
+            .code
+            .facts(position.frame.function)
+            .builtin_bound(position.ip)
         {
             Step::Done(position.ip)
         } else {

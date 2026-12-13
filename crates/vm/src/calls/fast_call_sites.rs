@@ -126,6 +126,49 @@ fn scalar(stored: ScalarStep, at: Position) -> Step {
 }
 
 impl Machine<'_> {
+    /// Index operands are often copied into temporaries after resolution.
+    /// Complete those scalar instructions once, advancing the fallback IP
+    /// with each store so a rejected send never re-evaluates an operand.
+    #[inline(never)]
+    pub(super) fn path_operands(&mut self, mut position: Position) -> Position {
+        use Instruction as I;
+        let code = self.code.instructions(position.frame.function);
+        let Some(tail) = code.get(position.ip..) else {
+            return position;
+        };
+        let operands = match tail {
+            [I::Move { .. } | I::LoadInt { .. }, I::SendPath { .. }, ..] => 1,
+            [
+                I::Move { .. } | I::LoadInt { .. },
+                I::Move { .. } | I::LoadInt { .. },
+                I::SendPath { .. },
+                ..,
+            ] => 2,
+            _ => return position,
+        };
+        let slots = self.registers.tail_mut(position.frame.base());
+        for instruction in &tail[..operands] {
+            let result = match *instruction {
+                I::LoadInt { dst, value } => {
+                    store_integer::<false, _>(slots, dst, i64::from(value))
+                }
+                I::Move { dst, src } => {
+                    let Some(Some(value)) = slots.get(src.index()) else {
+                        break;
+                    };
+                    let value = crate::fast::duplicate(&value.deref());
+                    store::<false, _>(slots, dst, value)
+                }
+                _ => break,
+            };
+            if result == ScalarStep::Fallback {
+                break;
+            }
+            position.ip += 1;
+        }
+        position
+    }
+
     /// Fuse a resolved Init and a short run of positional sends through Call.
     /// Keep the original instructions as the deoptimization path (also for
     /// generated bodies). No register changes until every send has passed.
@@ -153,7 +196,10 @@ impl Machine<'_> {
             _ => return None,
         };
         let facts = self.code.facts(function);
+        // The prepared path can complete a native parent-reader wrapper
+        // without entering either frame. Preserve that specialization.
         if facts.shape != FunctionShape::Plain
+            || facts.leaf == crate::function_facts::FunctionLeaf::ReturnParentCall
             || count < usize::from(facts.required)
             || count > usize::from(facts.parameters)
             || self.stack.depth() >= self.frame_limit

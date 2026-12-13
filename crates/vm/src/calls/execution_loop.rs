@@ -1470,9 +1470,7 @@ impl<'a> Machine<'a> {
                 is_this,
             } => self.inc_dec_prop_fast::<GUARDED>(position, mode, dst, object, path, is_this),
             Instruction::GuardBuiltin { .. } => {
-                if facts.call_flags.get() & crate::function_facts::FunctionFacts::BUILTINS_BOUND
-                    != 0
-                {
+                if facts.builtin_bound(position.ip) {
                     Step::Done(position.ip)
                 } else {
                     self.builtin_guard(position)

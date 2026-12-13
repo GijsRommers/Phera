@@ -884,8 +884,8 @@ impl CodeTable {
         Some(visit(site))
     }
 
-    /// Keep PHP's first binding per instruction. Once every guard in the
-    /// body has resolved globally, later declarations cannot change any of
+    /// Keep PHP's first binding per instruction. Once every guard in a
+    /// group has resolved globally, later declarations cannot change any of
     /// them. A recycled fork may inherit this fact but must not publish one.
     #[cold]
     pub(crate) fn write_builtin_site(
@@ -909,16 +909,22 @@ impl CodeTable {
         let Some(cells) = sites.get(function.index()).and_then(Option::as_deref) else {
             return;
         };
-        if facts.instructions.iter().enumerate().all(|(index, op)| {
-            !matches!(op, Instruction::GuardBuiltin { .. })
-                || matches!(
-                    cells.get(index + 1),
-                    Some(CachedSite::BuiltinGuard(Resolution::Builtin))
-                )
-        }) {
-            facts
-                .call_flags
-                .set(facts.call_flags.get() | FunctionFacts::BUILTINS_BOUND);
+        let bit = FunctionFacts::builtin_bit(ip);
+        if facts
+            .instructions
+            .iter()
+            .enumerate()
+            .skip((ip - 1) & 3)
+            .step_by(4)
+            .all(|(index, op)| {
+                !matches!(op, Instruction::GuardBuiltin { .. })
+                    || matches!(
+                        cells.get(index + 1),
+                        Some(CachedSite::BuiltinGuard(Resolution::Builtin))
+                    )
+            })
+        {
+            facts.call_flags.set(facts.call_flags.get() | bit);
         }
     }
 

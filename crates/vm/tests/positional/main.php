@@ -61,3 +61,17 @@ class Magic {
 }
 $m = new Magic;
 foreach (['one', 'stored', 'two'] as $name) echo $m->read($name), "\n";
+
+class Reader {
+    function twice(int $value) { return $value * 2; }
+    function run($row, $key, $method) { return $this->$method($row[0][$key]); }
+}
+$r = new Reader;
+foreach ([2, '3'] as $value) echo $r->run([['id' => $value]], 'id', 'twice'), "\n";
+function branches($first) {
+    if ($first) return is_int(1);
+    return is_int('second');
+}
+echo branches(true), "\n";
+eval('namespace App; function is_int($x) { return "late"; }');
+echo branches(true), '/', branches(false), "\n";

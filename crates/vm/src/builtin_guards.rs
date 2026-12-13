@@ -14,7 +14,7 @@
 //! `namespaced_builtins`). The first time a site runs, PHP's rule decides:
 //! `App\is_null` when a function of that name is declared then, the global
 //! function otherwise. A global binding sticks even after a later declaration.
-//! The VM can fold a fully bound body to one bit in its function facts.
+//! The VM can fold a fully bound group of sites to one bit in its function facts.
 //! On the global answer the built-in's own instruction runs next; otherwise
 //! the guard jumps to the general call that follows it.
 

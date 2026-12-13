@@ -169,14 +169,24 @@ impl ColdFacts {
 impl FunctionFacts {
     const NO_LOCAL: u32 = u32::MAX;
 
-    /// Every builtin guard in this body has run and bound
-    /// the global function. No later declaration can change those sites.
-    pub(crate) const BUILTINS_BOUND: u8 = 1 << 5;
+    /// One bit per group of guard positions, keyed by the low two bits
+    /// of the post-instruction IP. A bit is set only when *every* guard
+    /// mapping to it has bound the global function.
+    pub(crate) const BUILTINS_BOUND: u8 = 0xf0;
+
+    #[inline(always)]
+    pub(crate) fn builtin_bit(ip: usize) -> u8 {
+        0x10 << (ip & 3)
+    }
+
+    #[inline(always)]
+    pub(crate) fn builtin_bound(&self, ip: usize) -> bool {
+        self.call_flags.get() & Self::builtin_bit(ip) != 0
+    }
 
     pub(crate) const CALL_PLAIN: u8 = 1 << 0;
     pub(crate) const CALL_UNTYPED: u8 = 1 << 1;
     pub(crate) const CALL_FAST_RETURN: u8 = 1 << 2;
-    pub(crate) const CALL_VALUES_ONLY: u8 = 1 << 4;
 
     /// A direct call can return a value without entering its frame.
     pub(crate) const CALL_DIRECT_LEAF: u8 = 1 << 3;
@@ -263,9 +273,6 @@ impl FunctionFacts {
         }
         if local.is_some() && signature.return_mask.is_none() {
             call_flags |= Self::CALL_FAST_RETURN;
-        }
-        if signature.special == 0 && signature.parameters <= 64 {
-            call_flags |= Self::CALL_VALUES_ONLY;
         }
         let leaf = if signature.shape == FunctionShape::Plain {
             use phera_bytecode::{FetchMode, Instruction as I};

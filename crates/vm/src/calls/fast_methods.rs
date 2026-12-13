@@ -2338,6 +2338,11 @@ impl Machine<'_> {
             }
             return Step::Switched(Position { frame, ip: 0 });
         }
+        let position = if GUARDED {
+            position
+        } else {
+            self.path_operands(position)
+        };
         if !GUARDED
             && let Some(step) =
                 self.enter_positional(position, function, CallKind::Method, this.as_ref(), called)
