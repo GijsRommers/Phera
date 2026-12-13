@@ -35,6 +35,13 @@ impl FunctionTable {
         self.functions.contains_key(lowercase_name)
     }
 
+    pub(crate) fn exists(&self, registry: &phera_extension_api::Registry, name: &str) -> bool {
+        let name = phera_extension_api::folded_name(name);
+        self.contains(&name)
+            || registry.get_folded_function(&name).is_some()
+            || crate::intrinsics::Intrinsic::resolve_folded(&name).is_some()
+    }
+
     /// Redeclaration checks stay at the caller because main and include differ.
     pub(crate) fn insert(&mut self, lowercase_name: String, function: FunctionIndex) {
         self.resolved.get_mut().clear();

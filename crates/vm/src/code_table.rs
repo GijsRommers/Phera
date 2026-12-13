@@ -85,6 +85,9 @@ pub(crate) struct CodeTable {
     /// (`UnitMetadata::id`): its position in `units` plus one, 0 if this
     /// request has not loaded it.
     slots: Vec<u32>,
+    /// Forked tables can be recycled. Only the original table may fold
+    /// request bindings into facts inherited by every subsequent fork.
+    forked: bool,
     /// Per-request site cells, allocated lazily only when a request writes a
     /// site not already satisfied by `base_sites`. Empty on warmed forks.
     sites: std::cell::RefCell<Vec<Option<Sites>>>,
@@ -154,6 +157,7 @@ impl CodeTable {
             worker: worker.clone(),
             leases: vec![crate::worker_code::Leases::new(worker)],
             slots: Vec::new(),
+            forked: false,
             sites: std::cell::RefCell::new(Vec::new()),
             has_local_sites: std::cell::Cell::new(false),
             base_sites: None,
@@ -326,7 +330,8 @@ impl CodeTable {
                 // is a leaf. Generated bodies may defer to the interpreter.
                 if !entry.body.defers_to_fast_tier {
                     self.functions[index].leaf = crate::function_facts::FunctionLeaf::None;
-                    self.functions[index].call_flags &= !FunctionFacts::CALL_DIRECT_LEAF;
+                    let flags = &self.functions[index].call_flags;
+                    flags.set(flags.get() & !FunctionFacts::CALL_DIRECT_LEAF);
                 }
                 self.has_compiled_bodies = true;
                 self.has_guarded_bodies |= entry.body.guarded.is_some();
@@ -481,6 +486,7 @@ impl CodeTable {
             worker: self.worker.clone(),
             leases: Vec::new(),
             slots: Vec::new(),
+            forked: false,
             sites: std::cell::RefCell::new(Vec::new()),
             has_local_sites: std::cell::Cell::new(false),
             base_sites: None,
@@ -809,6 +815,9 @@ impl CodeTable {
     ) {
         let mut facts = self.facts(source).clone();
         facts.set_class(scope);
+        facts
+            .call_flags
+            .set(facts.call_flags.get() & !FunctionFacts::BUILTINS_BOUND);
         let cold = self.cold_facts(source).clone();
         self.cover(index + 1);
         self.put_facts(index, (facts, cold));
@@ -873,6 +882,44 @@ impl CodeTable {
             .as_deref()?
             .get(ip)?;
         Some(visit(site))
+    }
+
+    /// Keep PHP's first binding per instruction. Once every guard in the
+    /// body has resolved globally, later declarations cannot change any of
+    /// them. A recycled fork may inherit this fact but must not publish one.
+    #[cold]
+    pub(crate) fn write_builtin_site(
+        &self,
+        function: FunctionIndex,
+        ip: usize,
+        resolution: crate::builtin_guards::Resolution,
+    ) {
+        use crate::builtin_guards::Resolution;
+        self.write_site(function, ip, CachedSite::BuiltinGuard(resolution));
+        if self.forked || !matches!(resolution, Resolution::Builtin) {
+            return;
+        }
+        let facts = self.facts(function);
+        // A first hit scans at most one small body. Keep generated files
+        // with thousands of distinct guards on the constant-time site path.
+        if facts.instructions.len() > 1024 {
+            return;
+        }
+        let sites = self.sites.borrow();
+        let Some(cells) = sites.get(function.index()).and_then(Option::as_deref) else {
+            return;
+        };
+        if facts.instructions.iter().enumerate().all(|(index, op)| {
+            !matches!(op, Instruction::GuardBuiltin { .. })
+                || matches!(
+                    cells.get(index + 1),
+                    Some(CachedSite::BuiltinGuard(Resolution::Builtin))
+                )
+        }) {
+            facts
+                .call_flags
+                .set(facts.call_flags.get() | FunctionFacts::BUILTINS_BOUND);
+        }
     }
 
     /// Stores `value` in the request-local site cell for `function` at `ip`,
@@ -1186,6 +1233,7 @@ impl crate::snapshot::ForkCopy for CodeTable {
                 .chain([crate::worker_code::Leases::new(&self.worker)])
                 .collect(),
             slots: self.slots.clone(),
+            forked: true,
             sites: std::cell::RefCell::new(Vec::new()),
             has_local_sites: std::cell::Cell::new(false),
             base_sites: match &self.base_sites {

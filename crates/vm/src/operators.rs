@@ -671,7 +671,7 @@ impl Vm {
 /// Array `+=` extends the left array in place when it has a single owner.
 /// A shared left side separates before the merge, just as on an element write.
 #[inline(never)]
-fn assign_array_union(slots: &mut [Option<Value>], local: Reg, source: Reg) -> bool {
+pub(crate) fn assign_array_union(slots: &mut [Option<Value>], local: Reg, source: Reg) -> bool {
     if local == source {
         return matches!(slots.get(local.index()), Some(Some(Value::Array(_))));
     }

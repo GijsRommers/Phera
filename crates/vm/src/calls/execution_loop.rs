@@ -134,6 +134,7 @@ pub(crate) struct Machine<'a> {
     /// The request's object ids, which say whether a destructor is due.
     pub(crate) ids: &'a phera_value::ObjectIds,
     /// The native functions, for the parameters of a lean native call.
+    pub(super) functions: &'a crate::function_table::FunctionTable,
     pub(crate) registry: &'a phera_extension_api::Registry,
     /// The request's evaluated class constants, read by the loop's
     /// class constant reads.
@@ -281,6 +282,7 @@ impl Vm {
                 frame_limit: self.frame_limit,
                 ids: &self.object_ids,
                 registry: &self.registry,
+                functions: &self.function_table,
                 class_states: &self.class_states,
                 enum_cases: &self.enum_cases,
                 globals: &self.globals,
@@ -1467,7 +1469,15 @@ impl<'a> Machine<'a> {
                 mode,
                 is_this,
             } => self.inc_dec_prop_fast::<GUARDED>(position, mode, dst, object, path, is_this),
-            Instruction::GuardBuiltin { .. } => self.builtin_guard(position),
+            Instruction::GuardBuiltin { .. } => {
+                if facts.call_flags.get() & crate::function_facts::FunctionFacts::BUILTINS_BOUND
+                    != 0
+                {
+                    Step::Done(position.ip)
+                } else {
+                    self.builtin_guard(position)
+                }
+            }
             Instruction::FetchIndex {
                 dst,
                 base,

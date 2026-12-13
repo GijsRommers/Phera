@@ -128,9 +128,9 @@ pub(crate) struct FunctionFacts {
     /// The declared return type's built-in types, when there is a return type.
     pub(crate) return_mask: Option<TypeMask>,
     pub(crate) shape: FunctionShape,
-    /// Packed immutable call/return flags computed once at load time so hot
+    /// Packed call/return flags, including the first-binding shortcut, so hot
     /// call/return checks need a single byte test instead of loading multiple fields.
-    pub(crate) call_flags: u8,
+    pub(crate) call_flags: std::cell::Cell<u8>,
     /// Tier-2 eligibility computed once at unit load time so non-candidate
     /// routes and dirty loops inside mixed functions pay zero Tier-2 overhead.
     pub(crate) fast_candidate: FastCandidate,
@@ -169,6 +169,10 @@ impl ColdFacts {
 impl FunctionFacts {
     const NO_LOCAL: u32 = u32::MAX;
 
+    /// Every builtin guard in this body has run and bound
+    /// the global function. No later declaration can change those sites.
+    pub(crate) const BUILTINS_BOUND: u8 = 1 << 5;
+
     pub(crate) const CALL_PLAIN: u8 = 1 << 0;
     pub(crate) const CALL_UNTYPED: u8 = 1 << 1;
     pub(crate) const CALL_FAST_RETURN: u8 = 1 << 2;
@@ -179,7 +183,7 @@ impl FunctionFacts {
 
     #[inline(always)]
     pub(crate) fn is_fast_return(&self) -> bool {
-        self.call_flags & Self::CALL_FAST_RETURN != 0
+        self.call_flags.get() & Self::CALL_FAST_RETURN != 0
     }
 
     /// Declared-type bits for a caller checking positional arguments in order.
@@ -397,7 +401,7 @@ impl FunctionFacts {
             special: signature.special,
             return_mask: signature.return_mask,
             shape: signature.shape,
-            call_flags,
+            call_flags: std::cell::Cell::new(call_flags),
             fast_candidate: FastCandidate::None,
             fast_disabled: std::cell::Cell::new(false),
             leaf,

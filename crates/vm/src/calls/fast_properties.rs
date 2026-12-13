@@ -250,7 +250,11 @@ impl Machine<'_> {
     /// Borrow the UTF-8 name and non-normalized string [`ArrayKey`] from a
     /// `DynamicProperty` register.
     #[inline]
-    fn dynamic_prop_name(&self, position: Position, name_reg: Reg) -> Option<(&str, ArrayKey)> {
+    pub(super) fn dynamic_prop_name(
+        &self,
+        position: Position,
+        name_reg: Reg,
+    ) -> Option<(&str, ArrayKey)> {
         let slot = position.frame.base() + name_reg.index();
         match self.registers.window(slot, 1) {
             [Some(Value::InternedStr(s))] => {

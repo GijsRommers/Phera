@@ -4,7 +4,7 @@
 //! namespace App;
 //! function check($x) { return is_null($x); }
 //! check(1);                                   // the global is_null
-//! function is_null($x) { return 'mine'; }     // declared later
+//! if (true) { function is_null($x) { return 'mine'; } }     // declared later
 //! check(1);                                   // still the global is_null
 //! function fresh($x) { return is_null($x); }
 //! fresh(1);                                   // 'mine': a site that had not run
@@ -13,66 +13,81 @@
 //! `GuardBuiltin` stands before such a call (see the compiler's
 //! `namespaced_builtins`). The first time a site runs, PHP's rule decides:
 //! `App\is_null` when a function of that name is declared then, the global
-//! function otherwise. The answer is kept in the instruction's site cell, as
-//! PHP keeps the first target a call site found, so every later run is one
-//! read of that cell, by the instruction's position, and never a name lookup.
+//! function otherwise. A global binding sticks even after a later declaration.
+//! The VM can fold a fully bound body to one bit in its function facts.
 //! On the global answer the built-in's own instruction runs next; otherwise
 //! the guard jumps to the general call that follows it.
 
 use phera_bytecode::{SymbolId, Target};
-use phera_extension_api::NativeError;
+use phera_extension_api::{NativeError, Registry};
 
 use crate::Vm;
+use crate::code_table::{CodeTable, FunctionIndex};
+use crate::function_table::FunctionTable;
 use crate::unit_caches::CachedSite;
 
-/// What a guarded site found when it first ran.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(crate) enum Resolution {
-    /// No function of the namespace: the global built-in.
     Builtin,
-    /// The namespace declares the function: the general call.
     Namespaced,
 }
 
+impl CodeTable {
+    #[inline]
+    pub(crate) fn builtin_resolution(
+        &self,
+        function: FunctionIndex,
+        ip: usize,
+    ) -> Option<Resolution> {
+        self.read_site(function, ip, |site| match site {
+            CachedSite::BuiltinGuard(resolution) => Some(*resolution),
+            _ => None,
+        })
+        .flatten()
+    }
+
+    /// Resolve on first execution, including names installed by eval or an
+    /// include. The request's own entries are discarded when it is recycled.
+    #[cold]
+    pub(crate) fn bind_builtin(
+        &self,
+        functions: &FunctionTable,
+        registry: &Registry,
+        function: FunctionIndex,
+        ip: usize,
+        symbol: SymbolId,
+    ) -> Option<Resolution> {
+        let name = &self.unit(function).symbols.get(symbol.index())?.name;
+        let result = if functions.exists(registry, name) {
+            Resolution::Namespaced
+        } else {
+            Resolution::Builtin
+        };
+        self.write_builtin_site(function, ip, result);
+        Some(result)
+    }
+}
+
 impl Vm {
-    /// `GuardBuiltin`: fall through to the built-in, or jump to `call`.
     pub(crate) fn execute_guard_builtin(
         &mut self,
-        function: SymbolId,
+        symbol: SymbolId,
         call: Target,
     ) -> Result<(), NativeError> {
         let frame = self
             .current()
             .ok_or_else(|| internal_error!("builtin guard frame"))?;
-        let function_index = frame.frame.function;
+        let function = frame.frame.function;
         let ip = frame.ip();
-        let found = self
+        let result = self
             .code
-            .read_site(function_index, ip, |site| match site {
-                CachedSite::BuiltinGuard(resolution) => Some(*resolution),
-                _ => None,
-            })
-            .flatten();
-        let resolution = match found {
-            Some(resolution) => resolution,
-            None => {
-                let name = &frame
-                    .unit()
-                    .symbols
-                    .get(function.index())
-                    .ok_or_else(|| internal_error!("builtin guard symbol"))?
-                    .name;
-                let resolution = if self.exists(name) {
-                    Resolution::Namespaced
-                } else {
-                    Resolution::Builtin
-                };
+            .builtin_resolution(function, ip)
+            .or_else(|| {
                 self.code
-                    .write_site(function_index, ip, CachedSite::BuiltinGuard(resolution));
-                resolution
-            }
-        };
-        if resolution == Resolution::Namespaced {
+                    .bind_builtin(&self.function_table, &self.registry, function, ip, symbol)
+            })
+            .ok_or_else(|| internal_error!("builtin guard symbol"))?;
+        if matches!(result, Resolution::Namespaced) {
             self.jump(call)?;
         }
         Ok(())

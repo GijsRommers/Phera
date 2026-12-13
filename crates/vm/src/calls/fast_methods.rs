@@ -2338,6 +2338,12 @@ impl Machine<'_> {
             }
             return Step::Switched(Position { frame, ip: 0 });
         }
+        if !GUARDED
+            && let Some(step) =
+                self.enter_positional(position, function, CallKind::Method, this.as_ref(), called)
+        {
+            return step;
+        }
         self.push_prepared_php_method::<GUARDED>(position, function, this, has_this, called)
     }
 
