@@ -24,7 +24,7 @@ use crate::calls::call_state::CallTarget;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::lean_natives::LEAN_ARGUMENTS;
 use crate::calls::prepared_call::{CallFlags, PreparedCall};
-use crate::calls::sync_native::{LinkBody, NativeLink, PureNative, accepts_lean_window};
+use crate::calls::sync_native::{NativeLink, PureNative, accepts_lean_window};
 use crate::classes::Class;
 use crate::fast::{ScalarStep, store};
 
@@ -172,12 +172,7 @@ impl Machine<'_> {
         destination: Reg,
     ) -> Step {
         let cache = self.code.cache(position.frame.function);
-        let Some(link) = cache
-            .direct_natives
-            .get()
-            .and_then(|links| links.get(symbol.index()))
-            .and_then(std::cell::Cell::get)
-        else {
+        let Some(link) = cache.direct_native(symbol.index()) else {
             return Step::Slow;
         };
         let count = usize::from(count);
@@ -204,9 +199,7 @@ impl Machine<'_> {
             return Step::Slow;
         }
         // `CallNativeDirect` owns and clears its dedicated argument temporaries.
-        for offset in 0..count {
-            drop(self.registers.take_defined(arg_base + offset));
-        }
+        self.registers.clear_arguments(arg_base, count);
         let slots = self.registers.tail_mut(base);
         match store::<GUARDED, _>(slots, destination, result) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
@@ -224,23 +217,27 @@ impl Machine<'_> {
         (arg_base, count): (usize, usize),
         destination: Reg,
     ) -> Step {
-        if link.body == LinkBody::Full || !self.runs_lean() {
+        if (link.lean.is_none() && !link.selects()) || !self.runs_lean() {
             return Step::Slow;
         }
         let values = self.registers.window(arg_base, count);
         if values.len() != count || !link.accepts(values) {
             return Step::Slow;
         }
-        if link.body == LinkBody::Select
-            && let Some(phera_extension_api::Selector::Quiet(handler, _)) =
-                self.registry.sync_selector_at(link.id)
-        {
-            return self
-                .quiet_function(position, destination, arg_base, count, None, handler)
-                .unwrap_or(Step::Slow);
-        }
-        let Some((SyncBody::Lean(body), name)) = link.select_body(self.registry, values) else {
-            return Step::Slow;
+        let body = match link.lean {
+            Some(body) => body,
+            None => match self.registry.sync_selector_at(link.id) {
+                Some(phera_extension_api::Selector::Quiet(handler, _)) => {
+                    return self
+                        .quiet_function(position, destination, arg_base, count, None, handler)
+                        .unwrap_or(Step::Slow);
+                }
+                Some(selector) => match selector.select(values) {
+                    Some(SyncBody::Lean(body)) => body,
+                    _ => return Step::Slow,
+                },
+                None => return Step::Slow,
+            },
         };
         if self
             .registers
@@ -251,7 +248,7 @@ impl Machine<'_> {
         }
         self.run_lean(
             position,
-            (body, name, link.id),
+            (body, link.id),
             (arg_base, count),
             None,
             destination,
@@ -312,7 +309,7 @@ impl Machine<'_> {
         self.stack.pop_plain();
         Some(self.run_lean(
             position,
-            (body, entry.name, id),
+            (body, id),
             (call.base(), count),
             Some(call.start()),
             destination,
@@ -472,13 +469,7 @@ impl Machine<'_> {
         symbol: SymbolId,
         values: &[Option<Value>],
     ) -> Option<Value> {
-        let link = self
-            .code
-            .cache(function)
-            .direct_natives
-            .get()?
-            .get(symbol.index())?
-            .get()?;
+        let link = self.code.cache(function).direct_native(symbol.index())?;
         let pure = link.pure?;
         if !link.takes(values.len()) {
             return None;

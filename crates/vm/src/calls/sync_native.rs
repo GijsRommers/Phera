@@ -169,53 +169,50 @@ impl PureNative {
 }
 
 /// The registry signature reduced to the checks needed by a positional call,
-/// small enough to be copied out of its cell on every call (20 bytes): the
-/// handler and the name are read from the registry by [`NativeLink::id`],
-/// a flat list, only when the call runs.
+/// with the lean entry point in the same cell. The native name is only
+/// needed when publishing diagnostics or entering the general VM.
 #[derive(Clone, Copy)]
 pub(crate) struct NativeLink {
     /// The function's number in the registry.
     pub(crate) id: NativeId,
     masks: [TypeMask; 4],
-    pub(crate) min: u8,
-    pub(crate) max: u8,
-    /// Bit `n`: parameter `n` takes a variable by reference, which the call
-    /// passes as the reference `MakeReference` made (see
-    /// [`accepts_with_references`]).
-    references: u8,
-    pub(crate) body: LinkBody,
-    object_handler: bool,
+    min: u8,
+    max: u8,
+    /// The low four bits mark parameters passed by reference. Higher bits
+    /// describe dispatch so the link including its handler fits in 24 bytes.
+    flags: u8,
+    pub(crate) lean: Option<phera_extension_api::LeanFn>,
     pub(crate) pure: Option<PureNative>,
 }
 
-/// Where a linked native function's synchronous body comes from.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LinkBody {
-    /// Its own handler, which needs the whole VM ([`NativeFn::Sync`]).
-    Full,
-    /// Its own handler, a [`phera_extension_api::LeanFn`] the interpreter
-    /// loop can run itself.
-    Lean,
-    /// The body its selector picks for the arguments' shape.
-    Select,
-}
-
 impl NativeLink {
+    const SELECT: u8 = 1 << 4;
+    const OBJECT_HANDLER: u8 = 1 << 5;
+
+    #[inline(always)]
+    pub(crate) fn selects(&self) -> bool {
+        self.flags & Self::SELECT != 0
+    }
+
     fn new(entry: FunctionEntry, registry: &phera_extension_api::Registry) -> Option<Self> {
-        let body = match entry.handler {
-            NativeFn::Sync(_) => LinkBody::Full,
-            NativeFn::Lean(_) => LinkBody::Lean,
+        let mut flags = 0;
+        let lean = match entry.handler {
+            NativeFn::Sync(_) => None,
+            NativeFn::Lean(body) => Some(body),
             NativeFn::DeprecatedSync(_) | NativeFn::DeprecatedAsync(_) => return None,
             NativeFn::Async(_) => {
                 registry.sync_selector(entry.name)?;
-                LinkBody::Select
+                flags |= Self::SELECT;
+                None
             }
         };
+        if registry.object_handler(entry.name).is_some() {
+            flags |= Self::OBJECT_HANDLER;
+        }
         if entry.id == NativeId::NONE {
             return None;
         }
         let mut masks = [TypeMask::default(); 4];
-        let mut references = 0u8;
         // A sync handler or selector can validate a positional window containing
         // variadic arguments when none of the parameters are by-reference. The
         // signature still rejects references and coercions.
@@ -237,7 +234,7 @@ impl NativeLink {
                 && !parameter.variadic
                 && matches!(parameter.ty, ParamType::Mixed | ParamType::Untyped)
             {
-                references |= 1 << index;
+                flags |= 1 << index;
             }
             *mask = exact_types(&parameter);
         }
@@ -251,9 +248,8 @@ impl NativeLink {
             masks,
             min: u8::try_from(entry.min_args()).ok()?,
             max: max as u8,
-            references,
-            body,
-            object_handler: registry.object_handler(entry.name).is_some(),
+            flags,
+            lean,
             pure: PureNative::for_name(entry.name),
         })
     }
@@ -273,12 +269,13 @@ impl NativeLink {
                 // The binder's own check: a variable being modified cannot
                 // be passed.
                 Some(Value::Reference(cell)) => {
-                    self.references & (1 << index) != 0 && cell.try_borrow_mut().is_ok()
+                    self.flags & (1 << index) != 0 && cell.try_borrow_mut().is_ok()
                 }
                 Some(value) => mask.intersects(native_type(value)),
                 None => false,
             })
-            && (!self.object_handler || !matches!(values.first(), Some(Some(Value::Object(_)))))
+            && (self.flags & Self::OBJECT_HANDLER == 0
+                || !matches!(values.first(), Some(Some(Value::Object(_)))))
     }
 
     /// The synchronous body for these arguments, and the function's name.
@@ -289,9 +286,10 @@ impl NativeLink {
         values: &[Option<Value>],
     ) -> Option<(SyncBody, &'static str)> {
         let entry = registry.function_at(self.id)?;
-        let body = match self.body {
-            LinkBody::Full | LinkBody::Lean => entry.handler.sync_body()?,
-            LinkBody::Select => registry.sync_selector_at(self.id)?.select(values)?,
+        let body = if self.selects() {
+            registry.sync_selector_at(self.id)?.select(values)?
+        } else {
+            entry.handler.sync_body()?
         };
         Some((body, entry.name))
     }
@@ -314,19 +312,7 @@ impl Vm {
         let base = frame.base() + args.index();
         let count = usize::from(count);
         let cache = self.code.cache(frame.function);
-        let mut link = cache
-            .direct_natives
-            .get()
-            .and_then(|links| links.get(symbol.index()))
-            .and_then(std::cell::Cell::get);
-        if link.is_none() && cache.direct_natives.get().is_none() {
-            // The first native call of this file in this request: take the
-            // links the snapshot made.
-            link = cache
-                .direct_native_cells()
-                .get(symbol.index())
-                .and_then(std::cell::Cell::get);
-        }
+        let link = cache.direct_native(symbol.index());
         let values = self.registers.window(base, count);
         if let Some(link) = link
             && link.takes(count)

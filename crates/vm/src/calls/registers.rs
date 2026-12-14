@@ -169,6 +169,15 @@ impl Registers {
         }
     }
 
+    /// Release a checked native argument window in evaluation order.
+    /// Plain scalars only need their initialized tag cleared.
+    #[inline(always)]
+    pub(crate) fn clear_arguments(&mut self, base: usize, count: usize) {
+        for slot in self.window_mut(base, count) {
+            crate::fast::write_slot(slot, None);
+        }
+    }
+
     /// A plain positional call has initialized arguments only up to `end`.
     /// Its remaining reservation is already empty. Drop the prefix in order.
     #[inline]

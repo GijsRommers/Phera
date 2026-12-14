@@ -194,13 +194,6 @@ impl Machine<'_> {
                 haystack,
                 strict,
             } => self.in_literal_array::<GUARDED>(position, dst, (needle, haystack, strict)),
-            Instruction::CallNativeDirect {
-                function,
-                args,
-                count,
-                dst,
-                ..
-            } => self.call_native_direct::<GUARDED>(position, function, (args, count), dst),
             Instruction::Fetch {
                 dst,
                 path,
@@ -274,9 +267,6 @@ impl Machine<'_> {
             }
             Instruction::SendPath { path } => self.send_path_value(position, path),
             Instruction::SendSpread { src } => self.send_array_spread(position, src),
-            Instruction::MakeReference { dst, path } => {
-                self.make_local_reference(position, dst, path)
-            }
             Instruction::IterStart { iter, src, .. } => {
                 self.start_array_iteration::<GUARDED>(position, iter, src)
             }

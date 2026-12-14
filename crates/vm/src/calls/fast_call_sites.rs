@@ -284,6 +284,14 @@ impl Machine<'_> {
                             return None;
                         }
                         takes |= 1 << index;
+                        if !facts.is_typed(index)
+                            || self.code.parameter_masks(function)[index]
+                                .intersects(crate::types::own_type(value))
+                        {
+                            // Defer the move until every send has passed validation.
+                            // Coercions below still need an independent copy.
+                            continue;
+                        }
                     }
                     crate::fast::duplicate(value)
                 }
@@ -319,10 +327,12 @@ impl Machine<'_> {
             let index = takes.trailing_zeros() as usize;
             takes &= takes - 1;
             if let I::SendTake { src, .. } = code[index] {
-                drop(
-                    self.registers
-                        .take_defined(position.frame.base() + src.index()),
-                );
+                let value = self
+                    .registers
+                    .take_defined(position.frame.base() + src.index());
+                if arguments[index].is_none() {
+                    arguments[index] = value;
+                }
             }
         }
         if facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF != 0
@@ -337,11 +347,11 @@ impl Machine<'_> {
         if let Some(this) = receiver {
             self.registers.put_empty(start, this.clone());
         }
-        for (i, argument) in arguments.into_iter().take(count).enumerate() {
-            if let Some(value) = argument {
-                self.registers.put_empty(base + i, value);
-            }
-        }
+        // The entire newly grown window is empty. Transfer ownership in
+        // one slice operation without per-argument replacement checks.
+        self.registers
+            .window_mut(base, count)
+            .swap_with_slice(&mut arguments[..count]);
         self.publish(after.ip);
         let mut frame = Frame::of_kind(function, kind, base, Some(dst))
             .with_fast_return(facts.is_fast_return());

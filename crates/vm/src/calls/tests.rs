@@ -139,3 +139,77 @@ fn native_method_future_stays_small() {
         "finish_other_native_window is {size} bytes, over 768"
     );
 }
+
+#[test]
+fn static_calls_have_independent_cells_across_functions_and_blocks() {
+    use crate::unit_caches::{StaticCallCache, StaticCallMode, StaticSite, UnitCache};
+    use phera_bytecode::Instruction;
+
+    let calls = "Example::run();".repeat(80);
+    let source = format!("<?php {calls} function other() {{ {calls} }}");
+    let unit = phera_compiler::compile(&source, "sites.php").unwrap();
+    let cache = UnitCache::new(&unit);
+    let mut positions = Vec::new();
+    let mut start = 1;
+    for body in std::iter::once(&unit.main).chain(&unit.functions) {
+        for (ip, op) in body.instructions.iter().enumerate() {
+            if matches!(op, Instruction::InitStaticCall { .. }) {
+                let at = start + ip;
+                positions.push(at);
+                let site = StaticSite {
+                    at: StaticSite::tag(at).unwrap(),
+                    scope: 0,
+                    call: StaticCallCache {
+                        function: crate::code_table::FunctionIndex(at as u32),
+                        called: crate::classes::ClassIndex::INVALID,
+                        mode: StaticCallMode::Static,
+                    },
+                };
+                cache.remember_static_site(at, site);
+            }
+        }
+        start += body.instructions.len() + 1;
+    }
+    assert_eq!(positions.len(), 160);
+    for at in positions {
+        assert_eq!(cache.static_site(at).unwrap().call.function.index(), at);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn alternating_receivers_keep_both_method_outcomes() {
+    let source = r#"<?php
+        class A { function label() { return "A"; } }
+        class B extends A { function label() { return "B"; } }
+        function show($object) { echo $object->label(); }
+        $a = new A; $b = new B;
+        show($a); show($b); show($a); show($b);
+    "#;
+    let unit = Arc::new(phera_compiler::compile(source, "methods.php").unwrap());
+    let mut vm = Vm::new(Arc::new(Registry::new()));
+    assert_eq!(vm.run(unit.clone()).await, 0);
+    assert_eq!(vm.output, b"ABAB");
+    let local = unit
+        .functions
+        .iter()
+        .position(|f| f.name == "show")
+        .unwrap();
+    let function = vm.code.index_in(&unit, Some(local));
+    let (body, cache, facts) = vm.code.function_parts(function);
+    let site = body
+        .instructions
+        .iter()
+        .find_map(|op| match op {
+            phera_bytecode::Instruction::CallMethod { site, .. } => Some(*site),
+            _ => None,
+        })
+        .unwrap();
+    let primary = cache
+        .site_record(facts, body.method_sites.len(), site)
+        .unwrap()
+        .get();
+    let other = cache.alternate_record(facts, site).unwrap();
+    assert_ne!(primary.class, 0);
+    assert_ne!(other.class, 0);
+    assert_ne!(primary.class, other.class);
+}

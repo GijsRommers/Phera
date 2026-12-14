@@ -959,6 +959,22 @@ impl Machine<'_> {
             (PathBase::This { .. }, []) if !GUARDED && mode == FetchMode::Read => {
                 return self.fetch_this(position, destination);
             }
+            (
+                PathBase::Register(register),
+                steps @ ([PathStep::Index(_)] | [PathStep::Index(_), PathStep::Index(_)]),
+            ) if (!function.dynamic_scope || register.index() >= function.locals.len())
+                && let Some(Some(Value::Array(array))) = self
+                    .registers
+                    .slot_at(position.frame.base() + register.index())
+                && let Some(value) = self.read_short_indices(
+                    position,
+                    array,
+                    steps,
+                    matches!(mode, FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty),
+                ) =>
+            {
+                return self.store_path_read::<GUARDED>(position, destination, mode, value);
+            }
             (PathBase::Register(register), [])
                 if matches!(mode, FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty) =>
             {
@@ -988,6 +1004,35 @@ impl Machine<'_> {
             return step;
         }
         self.further_step::<GUARDED>(instruction, position)
+    }
+
+    /// Read one or two dimensions without materializing the intermediate
+    /// array. Validate both keys before taking a quiet missing-key shortcut.
+    #[inline]
+    fn read_short_indices(
+        &self,
+        position: Position,
+        root: &phera_value::PhpArray,
+        steps: &[PathStep],
+        quiet: bool,
+    ) -> Option<Value> {
+        let (array, key) = match steps {
+            [PathStep::Index(key)] => (root, self.array_key_ref(position, *key)?),
+            [PathStep::Index(first), PathStep::Index(second)] => {
+                let key = self.array_key_ref(position, *second)?;
+                match self.array_key_ref(position, *first)?.get(root) {
+                    Some(Value::Array(inner)) => (inner.as_ref(), key),
+                    None if quiet => return Some(Value::Null),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        match key.get(array) {
+            Some(value) => Some(value.try_deref().ok()?.clone()),
+            None if quiet => Some(Value::Null),
+            None => None,
+        }
     }
 
     /// The element that a `[Property, Index, ..]` path names, through the
@@ -1497,17 +1542,17 @@ impl Machine<'_> {
                 if position.frame.kind() == CallKind::Function {
                     return None;
                 }
-                match self.registers.window(position.frame.base() - 1, 1) {
-                    [Some(Value::Object(object))] => Some(object),
+                match self.registers.slot_at(position.frame.base() - 1) {
+                    Some(Some(Value::Object(object))) => Some(object),
                     _ => None,
                 }
             }
             PathBase::Register(register) => {
                 match self
                     .registers
-                    .window(position.frame.base() + register.index(), 1)
+                    .slot_at(position.frame.base() + register.index())
                 {
-                    [Some(Value::Object(object))] => Some(object),
+                    Some(Some(Value::Object(object))) => Some(object),
                     _ => None,
                 }
             }

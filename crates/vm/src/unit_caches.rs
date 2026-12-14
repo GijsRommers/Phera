@@ -51,7 +51,7 @@ pub(crate) struct UnitCache {
     pub(crate) symbols: RefCell<Vec<Option<crate::calls::pending::LinkedFunction>>>,
     /// How many function symbols the file has.
     symbol_count: usize,
-    pub(crate) direct_natives: OnceCell<Box<[Cell<Option<crate::calls::sync_native::NativeLink>>]>>,
+    direct_natives: OnceCell<Box<[Cell<Option<crate::calls::sync_native::NativeLink>>]>>,
     /// What each constant symbol of the file (`FetchConstant`) last read,
     /// when that was a plain scalar: one cell per symbol, made at the
     /// file's first constant read in a request. Never copied from the
@@ -85,6 +85,9 @@ pub(crate) struct UnitCache {
     /// never run in a request costs nothing. A function's sites start at
     /// its entry in `record_starts`.
     records: Records,
+    /// Allocated only for files with a polymorphic method site. Keep the
+    /// first way contiguous for monomorphic callers and native code.
+    alternate_records: Records,
     /// Where each function's sites start in `records`: the top-level code's
     /// at 0, function `i`'s at `record_starts[i]`, and the total last. Made
     /// with the file, shared by every fork.
@@ -111,9 +114,8 @@ pub(crate) struct UnitCache {
     /// site (see [`StaticSite`]). Made at the file's first resolved static
     /// call in a request; until then a fork reads its snapshot's.
     static_sites: OnceCell<Box<[Cell<StaticSite>]>>,
-    /// How many cells `static_sites` has: a power of two, at least twice
-    /// the file's static calls (0 for a file without any).
-    static_site_cells: u32,
+    /// One rank directory shared by all requests, indexed by site position.
+    static_index: Rc<[StaticBlock]>,
     /// What the snapshot this cache was forked from had filled in the same
     /// file, which this request reads and never changes: a cell of this
     /// cache that is empty is made from the snapshot's cell when it is
@@ -282,7 +284,7 @@ pub(crate) type Records = OnceCell<Box<[Cell<SiteRecord>]>>;
 /// What a method site found for a receiver of class `class`: the method
 /// depends only on the class and on the scope the site is written in, so
 /// the next call with a receiver of the same class needs no lookup. A
-/// receiver of another class looks the method up and replaces the record.
+/// second receiver can reuse the previous outcome in the alternate table.
 ///
 /// The class is held as the address of the receiver's class handle, so
 /// that a hit is one comparison. The record also holds the class scope it
@@ -607,9 +609,8 @@ pub(crate) struct StaticCallCache {
 /// Carbon::parse($value);   // a named class: the scope decides visibility
 /// ```
 ///
-/// The table has at least twice as many cells as the file has static
-/// calls; two sites that land on the same cell take it in turn, each
-/// resolving again when it finds the other's.
+/// Each static call has its own cell, including calls in separate functions
+/// with the same instruction offset.
 #[derive(Clone, Copy)]
 pub(crate) struct StaticSite {
     /// The site's position in the file (see [`UnitCache::site_position`])
@@ -624,6 +625,32 @@ pub(crate) struct StaticSite {
 }
 
 const _: () = assert!(std::mem::size_of::<StaticSite>() == 20);
+
+#[derive(Clone, Copy)]
+struct StaticBlock {
+    first: u32,
+    bits: u32,
+}
+
+impl StaticBlock {
+    fn directory(unit: &CompiledUnit) -> Rc<[Self]> {
+        let mut blocks = Vec::new();
+        let mut first = 0;
+        let mut start = 1;
+        for body in std::iter::once(&unit.main).chain(&unit.functions) {
+            for (ip, op) in body.instructions.iter().enumerate() {
+                if matches!(op, phera_bytecode::Instruction::InitStaticCall { .. }) {
+                    let at = start + ip;
+                    blocks.resize(at / 32 + 1, Self { first, bits: 0 });
+                    blocks[at / 32].bits |= 1 << (at % 32);
+                    first += 1;
+                }
+            }
+            start += body.instructions.len() + 1;
+        }
+        blocks.into()
+    }
+}
 
 impl StaticSite {
     /// The record of a `static::` call.
@@ -814,6 +841,18 @@ impl UnitCache {
                 vec![Cell::new(SiteRecord::EMPTY); inherited.len()].into_boxed_slice(),
             );
         }
+        // An empty local table masks inherited leaf outcomes as well.
+        if let Some(records) = self.alternate_records.get_mut() {
+            records.fill(Cell::new(SiteRecord::EMPTY));
+        } else if let Some(inherited) = self
+            .base
+            .as_ref()
+            .and_then(|base| base.alternate_records.get())
+        {
+            self.alternate_records = OnceCell::from(
+                vec![Cell::new(SiteRecord::EMPTY); inherited.len()].into_boxed_slice(),
+            );
+        }
         self.static0_sites.take();
     }
 
@@ -836,6 +875,51 @@ impl UnitCache {
         self.records
             .get_or_init(|| self.make_records(total))
             .get(start + site.index())
+    }
+
+    /// Look up the second way only on a primary miss. A fork reads the
+    /// snapshot directly until its first eviction.
+    #[inline(never)]
+    pub(crate) fn alternate_record(
+        &self,
+        facts: &crate::function_facts::FunctionFacts,
+        site: phera_bytecode::MethodSiteId,
+    ) -> Option<SiteRecord> {
+        let records = self
+            .alternate_records
+            .get()
+            .or_else(|| self.base.as_ref()?.alternate_records.get())?;
+        let start = match facts.local() {
+            Some(function) => *self.record_starts.get(function as usize)? as usize,
+            None => 0,
+        };
+        records.get(start + site.index()).map(Cell::get)
+    }
+
+    pub(crate) fn remember_alternate(
+        &self,
+        facts: &crate::function_facts::FunctionFacts,
+        site: phera_bytecode::MethodSiteId,
+        previous: SiteRecord,
+    ) {
+        let start = facts
+            .local()
+            .map_or(0, |f| self.record_starts[f as usize] as usize);
+        let records = self.alternate_records.get_or_init(|| {
+            if let Some(inherited) = self
+                .base
+                .as_ref()
+                .and_then(|base| base.alternate_records.get())
+            {
+                return inherited.clone();
+            }
+            vec![
+                Cell::new(SiteRecord::EMPTY);
+                self.record_starts.last().copied().unwrap_or(0) as usize
+            ]
+            .into_boxed_slice()
+        });
+        records[start + site.index()].set(previous);
     }
 
     /// The method-site record slice for `facts` (loaded once per frame switch).
@@ -1016,12 +1100,13 @@ impl UnitCache {
         word.set(word.get() | (1 << (at % 64)));
     }
 
-    /// The cell of the static call at position `at` (see
-    /// [`UnitCache::site_position`]).
+    /// Count preceding static calls in the same block to get the dense
+    /// ordinal. The tag check still rejects unrelated instruction positions.
     #[inline(always)]
-    fn static_cell(at: usize, cells: usize) -> usize {
-        // Fibonacci hashing spreads the positions of nearby sites.
-        (at as u32).wrapping_mul(0x9E37_79B9).rotate_left(16) as usize & (cells - 1)
+    fn static_cell(&self, at: usize) -> Option<usize> {
+        let block = self.static_index.get(at / 32)?;
+        let before = (1u32 << (at % 32)) - 1;
+        Some((block.first + (block.bits & before).count_ones()) as usize)
     }
 
     /// What the static call at position `at` last found: this request's
@@ -1032,17 +1117,16 @@ impl UnitCache {
             Some(cells) => cells,
             None => self.base.as_deref()?.static_sites.get()?,
         };
-        let site = cells.get(Self::static_cell(at, cells.len()))?.get();
+        let site = cells.get(self.static_cell(at)?)?.get();
         (Some(site.at) == StaticSite::tag(at)).then_some(site)
     }
 
     /// Remembers what the static call at position `at` found.
     #[cold]
     pub(crate) fn remember_static_site(&self, at: usize, site: StaticSite) {
-        let count = self.static_site_cells as usize;
-        if count == 0 {
+        let Some(index) = self.static_cell(at) else {
             return;
-        }
+        };
         let cells = self.static_sites.get_or_init(|| {
             match self
                 .base
@@ -1050,10 +1134,14 @@ impl UnitCache {
                 .and_then(|base| base.static_sites.get())
             {
                 Some(cells) => cells.iter().map(|cell| Cell::new(cell.get())).collect(),
-                None => (0..count).map(|_| Cell::new(StaticSite::EMPTY)).collect(),
+                None => {
+                    let last = &self.static_index[self.static_index.len() - 1];
+                    let count = last.first + last.bits.count_ones();
+                    (0..count).map(|_| Cell::new(StaticSite::EMPTY)).collect()
+                }
             }
         });
-        if let Some(cell) = cells.get(Self::static_cell(at, cells.len())) {
+        if let Some(cell) = cells.get(index) {
             cell.set(site);
         }
     }
@@ -1103,6 +1191,7 @@ impl UnitCache {
             type_class_links: ClassLinks::default(),
             static0_sites: OnceCell::new(),
             records: Records::new(),
+            alternate_records: Records::new(),
             record_starts: {
                 let mut next = unit.main.method_sites.len() as u32;
                 let mut starts = Vec::with_capacity(unit.functions.len() + 1);
@@ -1137,23 +1226,7 @@ impl UnitCache {
                 starts.into()
             },
             static_sites: OnceCell::new(),
-            static_site_cells: {
-                let calls = std::iter::once(&unit.main)
-                    .chain(&unit.functions)
-                    .flat_map(|function| &function.instructions)
-                    .filter(|instruction| {
-                        matches!(
-                            instruction,
-                            phera_bytecode::Instruction::InitStaticCall { .. }
-                        )
-                    })
-                    .count() as u32;
-                if calls == 0 {
-                    0
-                } else {
-                    (calls * 2).next_power_of_two()
-                }
-            },
+            static_index: StaticBlock::directory(unit),
             class_names: unit
                 .symbols
                 .iter()
@@ -1206,6 +1279,7 @@ impl UnitCache {
             symbols.clear();
         }
         self.records.take();
+        self.alternate_records.take();
         self.prop_sites.take();
         self.named_calls.take();
         self.static_sites.take();
@@ -1239,6 +1313,7 @@ impl UnitCache {
             type_class_links: ClassLinks::default(),
             static0_sites: OnceCell::new(),
             records: Records::new(),
+            alternate_records: Records::new(),
             record_starts: self.record_starts.clone(),
             prop_sites: OnceCell::new(),
             prop_site_starts: self.prop_site_starts.clone(),
@@ -1246,7 +1321,7 @@ impl UnitCache {
             named_calls: OnceCell::new(),
             instruction_starts: self.instruction_starts.clone(),
             static_sites: OnceCell::new(),
-            static_site_cells: self.static_site_cells,
+            static_index: self.static_index.clone(),
             base: None,
         }
     }
@@ -1260,6 +1335,9 @@ impl UnitCache {
             let _ = frozen
                 .records
                 .set(cells.iter().map(|cell| Cell::new(cell.get())).collect());
+        }
+        if let Some(cells) = self.alternate_records.get() {
+            let _ = frozen.alternate_records.set(cells.clone());
         }
         if let Some(cells) = self.prop_sites.get() {
             let _ = frozen
@@ -1319,6 +1397,20 @@ impl UnitCache {
         if let Some(slot) = symbols.get_mut(symbol) {
             *slot = Some(linked);
         }
+    }
+
+    /// Read immutable native links in place until the first new binding
+    /// makes a request-local copy.
+    #[inline(always)]
+    pub(crate) fn direct_native(
+        &self,
+        symbol: usize,
+    ) -> Option<crate::calls::sync_native::NativeLink> {
+        self.direct_natives
+            .get()
+            .or_else(|| self.base.as_ref()?.direct_natives.get())?
+            .get(symbol)?
+            .get()
     }
 
     /// The direct links of this file's native calls, made at the first one,

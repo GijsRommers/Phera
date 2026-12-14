@@ -15,7 +15,6 @@
 //! first register holds `$this`. Everything else answers [`Step::Slow`]
 //! without having changed anything, and `Vm::execute` applies every rule.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use phera_bytecode::{
@@ -239,13 +238,7 @@ impl Machine<'_> {
         work: &mut usize,
     ) -> Step {
         let tables = self.method_sites_of(position.frame.function);
-        let scope_index = match position.frame.kind() {
-            CallKind::Function => None,
-            CallKind::Method | CallKind::Constructor => {
-                self.code.facts(position.frame.function).class()
-            }
-            CallKind::Closure => self.running_scope().map(|scope| scope.index),
-        };
+        let scope_index = self.caller_scope_index(position);
         let (method_sites, site_arguments, site_records) =
             (tables.sites, tables.arguments, tables.records);
         let Some(site) = method_sites.get(site_id.index()) else {
@@ -257,9 +250,17 @@ impl Machine<'_> {
             return Step::Done(position.ip);
         };
         let address = SiteRecord::address(&object.class);
+        let mut resolved = None;
         if let Some(record) = site_records.get(site_id.index()) {
-            let cached = record.get();
+            let mut cached = record.get();
+            if cached.class != 0 && (cached.class != address || cached.scope != scope_index) {
+                let (_, cache, facts) = self.code.function_parts(position.frame.function);
+                if let Some(other) = cache.alternate_record(facts, site_id) {
+                    cached = other;
+                }
+            }
             if cached.class == address && cached.scope == scope_index {
+                resolved = Some(cached.outcome);
                 let slow_enter_function = match cached.outcome {
                     SiteOutcome::Vm => return Step::Slow,
                     SiteOutcome::PropGetter {
@@ -585,7 +586,7 @@ impl Machine<'_> {
             }
         }
         self.work = *work;
-        let step = self.call_method_slow::<GUARDED>(position, site_id, destination);
+        let step = self.call_method_slow::<GUARDED>(position, site_id, destination, resolved);
         *work = self.work;
         step
     }
@@ -910,6 +911,7 @@ impl Machine<'_> {
         position: Position,
         site_id: MethodSiteId,
         destination: Reg,
+        resolved: Option<SiteOutcome>,
     ) -> Step {
         let code = self.code;
         let (body, cache, facts) = code.function_parts(position.frame.function);
@@ -921,33 +923,25 @@ impl Machine<'_> {
             [Some(Value::Object(object))] => object,
             _ => return Step::Done(position.ip),
         };
-        let address = SiteRecord::address(&object.class);
-        let record = cache.site_record(facts, body.method_sites.len(), site_id);
-        let scope = match position.frame.kind() {
-            CallKind::Function => None,
-            CallKind::Closure => self.running_scope().map(|scope| scope.index),
-            CallKind::Method | CallKind::Constructor => facts.class(),
-        };
-        let outcome = match record.map(Cell::get) {
-            Some(SiteRecord {
-                class,
-                scope: recorded,
-                outcome,
-            }) if class == address && recorded == scope => outcome,
-            _ => {
-                let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
-                    return Step::Done(position.ip);
-                };
-                let outcome = self.resolve_site(position, site, class);
-                if let Some(record) = record {
-                    record.set(SiteRecord {
-                        class: address,
-                        scope,
-                        outcome,
-                    });
+        let outcome = if let Some(outcome) = resolved {
+            outcome
+        } else {
+            let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
+                return Step::Done(position.ip);
+            };
+            let outcome = self.resolve_site(position, site, class);
+            if let Some(record) = cache.site_record(facts, body.method_sites.len(), site_id) {
+                let previous = record.get();
+                if previous.class != 0 {
+                    cache.remember_alternate(facts, site_id, previous);
                 }
-                outcome
+                record.set(SiteRecord {
+                    class: SiteRecord::address(&object.class),
+                    scope: self.caller_scope_index(position),
+                    outcome,
+                });
             }
+            outcome
         };
         match outcome {
             SiteOutcome::Vm => Step::Slow,

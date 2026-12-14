@@ -275,18 +275,20 @@ impl Machine<'_> {
             return Step::Slow;
         }
         let slot = frame.base() + local.index();
-        let reference = match self.registers.window(slot, 1) {
-            [Some(Value::Reference(cell))] => Value::Reference(cell.clone()),
-            [value] => {
-                let value = value.clone().unwrap_or_default();
+        let Some(local) = self.registers.slot_mut_at(slot) else {
+            return Step::Slow;
+        };
+        let reference = match local {
+            Some(Value::Reference(cell)) => Value::Reference(cell.clone()),
+            _ => {
+                let value = local.take().unwrap_or_default();
                 let reference = Value::Reference(Rc::new(RefCell::new(value)));
-                self.registers.put(slot, reference.clone());
+                *local = Some(reference.clone());
                 reference
             }
-            _ => return Step::Slow,
         };
         self.registers
-            .put(frame.base() + destination.index(), reference);
+            .put_fast(frame.base() + destination.index(), reference);
         Step::Done(position.ip)
     }
 }
