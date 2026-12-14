@@ -10,6 +10,7 @@
 //! cleanly to Phera's canonical interpreter via `CompiledExit::Interpret { ip }`,
 //! guaranteeing 100% PHP 8.5 parity across every PHP program.
 
+mod budget;
 mod cfg;
 mod direct_lower;
 mod eligibility;
@@ -47,14 +48,25 @@ pub enum HotFilter {
     All,
     /// Compile only functions present in this set of `(unit_source_hash, fn_ordinal)`.
     Only(BTreeSet<([u8; 16], u32)>),
+    /// Rank eligible profile entries by dynamic fetches per code byte.
+    Budgeted(budget::Budget),
 }
 
 impl HotFilter {
-    /// Whether `(source_hash, ordinal)` should be compiled under this filter.
+    /// Maximum linked bytes of generated bodies, if requested.
+    pub fn text_budget(&self) -> Option<u64> {
+        match self {
+            Self::Budgeted(plan) => Some(plan.bytes),
+            _ => None,
+        }
+    }
+
+    /// Whether `(source_hash, ordinal)` is a candidate under this filter.
     #[inline]
     pub fn includes(&self, source_hash: [u8; 16], ordinal: u32) -> bool {
         match self {
             Self::All => true,
+            Self::Budgeted(plan) => plan.entries.contains_key(&(source_hash, ordinal)),
             Self::Only(set) => set.contains(&(source_hash, ordinal)),
         }
     }
@@ -84,6 +96,22 @@ impl HotFilter {
             }
         };
 
+        let mut budget = if let Some(bytes) = value.get("text_budget") {
+            Some(budget::Budget {
+                bytes: bytes
+                    .as_u64()
+                    .ok_or("text_budget must be a non-negative integer")?,
+                limit: match value.get("max_functions") {
+                    None => u64::MAX,
+                    Some(n) => n
+                        .as_u64()
+                        .ok_or("max_functions must be a non-negative integer")?,
+                },
+                entries: Default::default(),
+            })
+        } else {
+            None
+        };
         let mut set = BTreeSet::new();
         for (idx, item) in items.iter().enumerate() {
             let obj = item
@@ -108,10 +136,32 @@ impl HotFilter {
             let ordinal = u32::try_from(ordinal_u64).map_err(|_| {
                 format!("hot-filter entry #{idx}: ordinal {ordinal_u64} out of range")
             })?;
-            set.insert((hash, ordinal));
+            if let Some(plan) = &mut budget {
+                let ops = obj
+                    .get("dynamic_ops")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| format!("hot-filter entry #{idx} needs integer dynamic_ops"))?;
+                let measured = obj
+                    .get("text_bytes")
+                    .map(|v| {
+                        v.as_u64().filter(|n| *n > 0).ok_or_else(|| {
+                            format!("hot-filter entry #{idx} needs positive text_bytes")
+                        })
+                    })
+                    .transpose()?;
+                if plan
+                    .entries
+                    .insert((hash, ordinal), (ops, measured))
+                    .is_some()
+                {
+                    return Err(format!("duplicate budgeted hot-filter entry #{idx}"));
+                }
+            } else {
+                set.insert((hash, ordinal));
+            }
         }
 
-        Ok(Self::Only(set))
+        Ok(budget.map_or(Self::Only(set), Self::Budgeted))
     }
 
     /// Reads and parses a hot-function JSON filter from disk.
@@ -277,6 +327,16 @@ pub fn generate_units_with(
         }
     }
 
+    let canonical_only = matches!(filter, HotFilter::Budgeted(_))
+        && matches!(bodies, NativeBodies::Auto | NativeBodies::All);
+    if let HotFilter::Budgeted(plan) = filter {
+        stats.functions_skipped_filtered += plan.select(&mut emitted);
+    }
+    let bodies = if canonical_only {
+        NativeBodies::All
+    } else {
+        bodies
+    };
     let bodies = bodies.resolve(
         emitted
             .iter()
@@ -295,7 +355,7 @@ pub fn generate_units_with(
         .collect();
     let before: usize = compiled.iter().map(Vec::len).sum();
     let (index, direct) = loop {
-        let (index, direct) = plan_direct(&emitted, &compiled);
+        let (index, direct) = plan_direct(&emitted, &compiled, canonical_only);
         if bodies == NativeBodies::All {
             break (index, direct);
         }
@@ -335,7 +395,15 @@ pub fn generate_units_with(
             .copied()
             .filter(|(ordinal, _)| ordinals.binary_search(ordinal).is_ok())
             .collect();
-        let lowered = lower::lower_unit(unit_index, *source_hash, unit, &selected, &index, &direct);
+        let lowered = lower::lower_unit(
+            unit_index,
+            *source_hash,
+            unit,
+            &selected,
+            &index,
+            &direct,
+            canonical_only,
+        );
         if lowered.functions.is_empty() {
             // Every body of the file was left to the interpreter; the other
             // modules name units by index, so the rest keep theirs.
@@ -366,6 +434,7 @@ pub fn generate_units_with(
 fn plan_direct<'a>(
     emitted: &[SelectedUnit<'a>],
     compiled: &[Vec<u32>],
+    canonical_only: bool,
 ) -> (ProjectIndex, DirectSet) {
     let indexed: Vec<IndexedUnit<'_>> = emitted
         .iter()
@@ -378,6 +447,11 @@ fn plan_direct<'a>(
         })
         .collect();
     let index = ProjectIndex::build(&indexed);
+    if canonical_only {
+        // A restartable direct form can disable itself and leave the
+        // entire frame interpreted. Charge and emit just the resumable body.
+        return (index, DirectSet::default());
+    }
 
     // Which functions also get a direct form: those that qualify on their
     // own and whose callees all have one too.

@@ -30,6 +30,8 @@ use crate::calls::frame::Frame;
 use crate::function_facts::{FastCandidate, FunctionFacts};
 
 pub mod direct;
+mod locals;
+pub use locals::{BoundGroups, Operand};
 mod values;
 mod vm_ops;
 

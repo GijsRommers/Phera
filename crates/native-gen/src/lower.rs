@@ -133,6 +133,7 @@ pub fn lower_unit(
     selected: &[(u32, &Function)],
     index: &ProjectIndex,
     direct: &DirectSet,
+    locals: bool,
 ) -> LoweredUnit {
     let module_name = format!("u{unit_index}");
     let mut bodies = String::new();
@@ -158,6 +159,7 @@ pub fn lower_unit(
                 compiled: &compiled,
                 targets: &targets,
                 direct,
+                locals,
             },
             (ordinal, &rust_name),
             func,
@@ -257,6 +259,7 @@ struct FunctionContext<'a> {
     targets: &'a CallTargets,
     /// The functions of the build with a direct form.
     direct: &'a DirectSet,
+    locals: bool,
 }
 
 fn lower_function(
@@ -265,7 +268,28 @@ fn lower_function(
     (ordinal, rust_name): (u32, &str),
     function: &Function,
 ) -> LoweredUnitStats {
-    let blocks = partition_blocks(function);
+    let mut blocks = partition_blocks(function);
+    if context.locals {
+        // Keep the original AssignTake entry for the shadowed call and
+        // warning replay. The successful direct arm jumps past the store.
+        let mut extra = Vec::new();
+        for block in &mut blocks {
+            if block.end > block.start + 1
+                && matches!(
+                    function.instructions[block.start as usize],
+                    Instruction::AssignTake { .. }
+                )
+            {
+                extra.push(crate::cfg::BasicBlock {
+                    start: block.start + 1,
+                    end: block.end,
+                });
+                block.end = block.start + 1;
+            }
+        }
+        blocks.extend(extra);
+        blocks.sort_unstable_by_key(|b| b.start);
+    }
     let insts = &function.instructions;
 
     // Which instructions start a block, one bit each.
@@ -299,6 +323,20 @@ fn lower_function(
                 ip += clears;
                 continue;
             }
+            if context.locals
+                && let Some(next) = emitter.local_call(ip, block.end)
+            {
+                emitter.stats.lowered_instructions += (next - ip) as usize;
+                ip = next;
+                continue;
+            }
+            if context.locals
+                && let Some(next) = emitter.scalar_run(ip, block.end)
+            {
+                emitter.stats.lowered_instructions += (next - ip) as usize;
+                ip = next;
+                continue;
+            }
             emitter.switch_dispatch(ip);
             if emitter.instruction(ip, insts[ip as usize]) == Flow::Leaves {
                 terminated = true;
@@ -323,6 +361,13 @@ fn lower_function(
         out,
         "pub fn {rust_name}<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {{"
     );
+    if context.locals
+        && insts
+            .iter()
+            .any(|op| matches!(op, Instruction::GuardBuiltin { .. }))
+    {
+        out.push_str("    let bound_groups = ctx.bound_builtin_groups();\n");
+    }
     let own = BodyRef {
         unit: context.unit_index,
         ordinal,
@@ -433,6 +478,202 @@ struct Emitter<'a> {
 }
 
 impl<'a> Emitter<'a> {
+    /// Only fuse within one resume block. A guard failure before the
+    /// first store can retry the original instruction without replaying PHP.
+    fn scalar_run(&mut self, ip: u32, end: u32) -> Option<u32> {
+        use Instruction as I;
+        let code = &self.function.instructions;
+        if end - ip < 2 {
+            return None;
+        }
+        let first = code[ip as usize];
+        if let I::LoadConst { dst, constant } = first {
+            let branch = code[ip as usize + 1];
+            let (I::BinaryBranch {
+                op,
+                lhs,
+                rhs,
+                target,
+            }
+            | I::BinaryBranchIf {
+                op,
+                lhs,
+                rhs,
+                target,
+            }) = branch
+            else {
+                return None;
+            };
+            if rhs != dst
+                || !matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
+                || !matches!(
+                    self.context.unit.constants.get(constant.index()),
+                    Some(phera_bytecode::Constant::String(_))
+                )
+            {
+                return None;
+            }
+            let when = matches!(branch, I::BinaryBranchIf { .. }) == (op == BinaryOp::Identical);
+            self.conditional(
+                ip + 1,
+                &format!(
+                    "ctx.literal_identical({ip}, Reg({}), ConstId({}), Reg({}))",
+                    dst.0, constant.0, lhs.0
+                ),
+                when,
+                target.0,
+            );
+            return Some(ip + 2);
+        }
+        let I::BinaryInt { dst, lhs, .. } = first else {
+            return None;
+        };
+        if dst.index() < self.function.locals.len() {
+            return None;
+        }
+        // Parameters can have been reassigned or aliased, even with a
+        // declaration. Guard the input once and propagate i64 only along
+        // the chain of checked operations overwriting this same temporary.
+        let float = self
+            .function
+            .parameters
+            .get(lhs.index())
+            .and_then(|param| param.ty)
+            .and_then(|ty| self.context.unit.types.get(ty.index()))
+            .is_some_and(|ty| ty.mask == phera_bytecode::TypeMask::FLOAT && ty.classes.is_empty());
+        let mut next = ip;
+        let mut expr = if float {
+            format!("ctx.get_float(Reg({}))", lhs.0)
+        } else {
+            format!("ctx.switch_int(Reg({}))", lhs.0)
+        };
+        // Bound both Rust expression nesting and LLVM's work on long chains.
+        while next < end && next - ip < 8 {
+            let I::BinaryInt {
+                dst: out,
+                lhs: input,
+                op,
+                rhs,
+            } = code[next as usize]
+            else {
+                break;
+            };
+            if out != dst || (next != ip && input != dst) {
+                break;
+            }
+            let (method, operator) = match op {
+                BinaryOp::Add => ("checked_add", "+"),
+                BinaryOp::Subtract => ("checked_sub", "-"),
+                BinaryOp::Multiply => ("checked_mul", "*"),
+                _ => break,
+            };
+            if float {
+                let _ = write!(expr, ".map(|v| v {operator} ({rhs}f64))");
+            } else {
+                let _ = write!(expr, ".and_then(|v| v.{method}({rhs}i64))");
+            }
+            next += 1;
+        }
+        if next - ip < 2 {
+            return None;
+        }
+        // A guarded release may have to run a destructor between stores.
+        self.line(&format!("if G {{ return ctx.interpret_at({ip}); }}"));
+        self.line(&format!(
+            "let Some(value) = {expr} else {{ return ctx.interpret_at({ip}); }};"
+        ));
+        let store = if float { "load_float" } else { "load_int" };
+        self.line(&format!("ctx.{store}(Reg({}), value);", dst.0));
+        Some(next)
+    }
+
+    /// Fold a straight-line prefix of dedicated argument definitions. No
+    /// entry into the middle, no reads of an earlier temporary, and no
+    /// operation that can transfer control before the call.
+    fn local_call(&mut self, ip: u32, end: u32) -> Option<u32> {
+        use Instruction as I;
+        let code = &self.function.instructions;
+        // MakeReference has a resume entry at the call. Keep that
+        // standalone call for the first binding or an interpreter resume.
+        let across_reference = matches!(code.get(end as usize - 1), Some(I::MakeReference { .. }))
+            && matches!(code.get(end as usize), Some(I::CallNativeDirect { .. }))
+            && self.is_block_start(end + 1);
+        let stop = (end + u32::from(across_reference)).min(ip + 5);
+        let offset = code[ip as usize..stop as usize]
+            .iter()
+            .position(|op| matches!(op, I::CallNativeDirect { .. }))?;
+        let call = ip + offset as u32;
+        let I::CallNativeDirect {
+            function,
+            args,
+            count,
+            dst,
+            ..
+        } = code[call as usize]
+        else {
+            return None;
+        };
+        if offset == 0 || offset != usize::from(count) {
+            return None;
+        }
+        let mut operands = String::new();
+        for (i, &op) in code[ip as usize..call as usize].iter().enumerate() {
+            let (target, expr) = match op {
+                I::Move { dst, src }
+                    if src.index() < args.index() || src.index() >= args.index() + offset =>
+                {
+                    (dst, format!("Copy(Reg({}))", src.0))
+                }
+                I::LoadInt { dst, value } => (dst, format!("Int({value})")),
+                I::LoadConst { dst, constant } => {
+                    (dst, format!("Constant(ConstId({}))", constant.0))
+                }
+                I::MakeReference { dst, path } if i + 1 == offset => {
+                    let path = self.function.paths.get(path.index())?;
+                    let phera_bytecode::PathBase::Register(local) = path.base else {
+                        return None;
+                    };
+                    if !path.steps.is_empty() || local.index() >= args.index() {
+                        return None;
+                    }
+                    (dst, format!("Reference(Reg({}))", local.0))
+                }
+                _ => return None,
+            };
+            if target.index() != args.index() + i {
+                return None;
+            }
+            let _ = write!(operands, "phera_vm::native_aot::Operand::{expr},");
+        }
+        self.line(&format!(
+            "let v{call} = match ctx.local_call({ip}, SymbolId({}), Reg({}), Reg({}), &[{operands}]) {{ Ok(v) => v, Err(exit) => return exit }};",
+            function.0, args.0, dst.0
+        ));
+        if call + 1 == end
+            && let Some(&I::Jump { target }) = code.get(call as usize + 1)
+            && target.0 > call + 1
+            && let Some(&I::AssignTake { local, src }) = code.get(target.index())
+            && src == dst
+            && local != dst
+            && self.is_block_start(target.0 + 1)
+        {
+            self.plain(&format!(
+                "ctx.local_assign({call}, Reg({}), v{call}, {}, Reg({}))",
+                dst.0, target.0, local.0
+            ));
+            self.line(&format!("break 'b{};", target.0 + 1));
+        } else {
+            self.plain(&format!(
+                "ctx.local_result({call}, Reg({}), v{call})",
+                dst.0
+            ));
+        }
+        if call == end {
+            self.line(&format!("break 'b{};", call + 1));
+        }
+        Some(end.min(call + 1))
+    }
+
     fn is_block_start(&self, ip: u32) -> bool {
         let ip = ip as usize;
         self.starts
@@ -1153,7 +1394,14 @@ impl<'a> Emitter<'a> {
                 &[passed.0],
             ),
             I::GuardBuiltin { call, .. } => {
-                self.branching(ip, &format!("ctx.guard_builtin({ip})"), &[call.0])
+                if self.context.locals {
+                    self.line(&format!("if !bound_groups.contains({ip}) {{"));
+                }
+                let flow = self.branching(ip, &format!("ctx.guard_builtin({ip})"), &[call.0]);
+                if self.context.locals {
+                    self.line("}");
+                }
+                flow
             }
 
             // ---- Returns -----------------------------------------------------

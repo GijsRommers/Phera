@@ -197,6 +197,20 @@ impl CodeTable {
             .record(function);
     }
 
+    #[cold]
+    pub(crate) fn record_hot_op(&self, function: FunctionIndex) {
+        let mut recorder = self
+            .hot_recorder
+            .as_ref()
+            .expect("profile enabled")
+            .borrow_mut();
+        let index = function.index();
+        if recorder.ops.len() <= index {
+            recorder.ops.resize(index + 1, 0);
+        }
+        recorder.ops[index] += 1;
+    }
+
     pub(crate) fn record_hot_if_enabled(&self, function: FunctionIndex) {
         if self.records_hot() {
             self.record_hot(function);
@@ -222,6 +236,7 @@ impl CodeTable {
                         source_hash,
                         ordinal,
                         calls,
+                        recorder_mut.ops.get(index).copied().unwrap_or_default(),
                         &self.function(function).name,
                         &unit.file,
                     );
