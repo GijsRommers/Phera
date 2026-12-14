@@ -93,6 +93,70 @@ impl Machine<'_> {
         called: impl FnOnce() -> Option<crate::classes::ClassIndex>,
         read: impl FnOnce(&Value) -> Option<T>,
     ) -> Option<T> {
+        let packed = self.static_slot(function, path, scope, called)?;
+        let storage = self.class_states.existing_slot(packed.slot())?;
+        if !storage.initialized.get() || !storage.value_initialized.get() {
+            return None;
+        }
+        let cell = storage.reference.try_borrow().ok()?;
+        let value = cell.try_borrow().ok()?;
+        if value.is_reference() {
+            return None;
+        }
+        read(&value)
+    }
+
+    /// A whole-slot assignment to an already initialized, unaliased
+    /// static property. As in base_register, keep the cell in scratch.
+    pub(super) fn write_static(
+        &mut self,
+        position: Position,
+        path: PathId,
+        src: Reg,
+    ) -> Option<Step> {
+        let function = position.frame.function;
+        let path = self.code.function(function).paths.get(path.index())?;
+        let (PathBase::NamedStaticProperty { scratch, .. }, []) =
+            (path.base, path.steps.as_slice())
+        else {
+            return None;
+        };
+        let packed = self.static_slot(function, path, self.caller_scope_index(position), || {
+            self.current_context()?.called_index()
+        })?;
+        let storage = self.class_states.existing_slot(packed.slot())?;
+        if !storage.initialized.get() || !storage.value_initialized.get() {
+            return None;
+        }
+        let base = position.frame.base();
+        let value = self.registers.slot_at(base + src.index())?.as_ref()?;
+        if !packed.accepts_write(crate::types::own_type(value))
+            || self.registers.slot_at(base + scratch.index())?.is_some()
+        {
+            return None;
+        }
+        let cell = storage.reference.try_borrow().ok()?;
+        if std::rc::Rc::strong_count(&cell) != 1 {
+            return None;
+        }
+        let mut current = cell.try_borrow_mut().ok()?;
+        if current.is_reference() {
+            return None;
+        }
+        *current = value.clone();
+        drop(current);
+        self.registers
+            .put(base + scratch.index(), Value::Reference(cell.clone()));
+        Some(Step::Done(position.ip))
+    }
+
+    fn static_slot(
+        &self,
+        function: crate::code_table::FunctionIndex,
+        path: &phera_bytecode::Path,
+        scope: Option<crate::classes::ClassIndex>,
+        called: impl FnOnce() -> Option<crate::classes::ClassIndex>,
+    ) -> Option<crate::classes::property_table::PackedStaticProp> {
         let PathBase::NamedStaticProperty { class, name, .. } = path.base else {
             return None;
         };
@@ -120,15 +184,6 @@ impl Machine<'_> {
         if !packed.visible_to(scope, self.classes) {
             return None;
         }
-        let storage = self.class_states.existing_slot(packed.slot())?;
-        if !storage.initialized.get() || !storage.value_initialized.get() {
-            return None;
-        }
-        let cell = storage.reference.try_borrow().ok()?;
-        let value = cell.try_borrow().ok()?;
-        if value.is_reference() {
-            return None;
-        }
-        read(&value)
+        Some(packed)
     }
 }

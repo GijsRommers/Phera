@@ -253,7 +253,9 @@ impl PropertyTable {
         if class.kind == ClassKind::Trait
             || class.defaults.is_empty()
             || class.defaults.len() > u16::MAX as usize
-            || table_flags & TABLE_HAS_NATIVE_PROPS != 0
+            // A native enumeration view does not intercept writes to
+            // declared PHP slots. Native access handlers still do.
+            || class.property_access.is_some()
         {
             return Self {
                 slots: Box::new([]),
@@ -485,6 +487,18 @@ impl PropertyTable {
     /// Handles lexical private shadowing identically to PHP.
     #[inline(always)]
     pub(crate) fn resolve(&self, key: PropKey, scope: Option<ClassIndex>) -> Option<PackedProp> {
+        if self.has_native_props() {
+            return None;
+        }
+        self.resolve_declared(key, scope)
+    }
+
+    #[inline]
+    pub(crate) fn resolve_declared(
+        &self,
+        key: PropKey,
+        scope: Option<ClassIndex>,
+    ) -> Option<PackedProp> {
         let entry = self.find_primary(key.0)?;
         if entry.flags & HAS_PRIVATE_SHADOW == 0 {
             return Some(entry);
@@ -726,6 +740,12 @@ pub(crate) struct PackedStaticProp {
 }
 
 impl PackedStaticProp {
+    /// The upper half holds the directly accepted types. Zero also
+    /// excludes asymmetric writes and properties needing a hook.
+    pub(crate) fn accepts_write(self, ty: TypeMask) -> bool {
+        TypeMask((self.flags >> 16) as u16).intersects(ty)
+    }
+
     const EMPTY: Self = Self {
         key: EMPTY_KEY,
         owner: UNRESOLVED_OWNER,
@@ -807,6 +827,13 @@ impl StaticPropTable {
                 Visibility::Protected => VIS_PROTECTED,
                 Visibility::Private => VIS_PRIVATE,
             } as u32;
+            let mask = if prop.set_visibility.is_none() && !prop.is_readonly && prop.hooks.is_none()
+            {
+                prop.ty.as_ref().map_or(u16::MAX, |ty| ty.mask.0)
+            } else {
+                0
+            };
+            let flags = flags | (u32::from(mask) << 16);
             primary.push(PackedStaticProp {
                 key: key.0,
                 owner: resolve_owner(class, &prop.declaring),

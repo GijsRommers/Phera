@@ -11,9 +11,9 @@
 //! leaves the loop (`Vm::class_name_call`, `Vm::member_query_call`,
 //! `Vm::relation_query_call`). When the first argument is an object, the
 //! answer needs nothing but the class table, which the loop borrows: no
-//! class name to resolve, so no autoloader can run. The loop answers those
-//! calls itself, and leaves every other shape (a class name, a named
-//! argument, a name it would have to convert) to the VM as before.
+//! class name to resolve, so no autoloader can run. A string name that
+//! already resolves in the request is equally safe. Leave misses that
+//! may autoload, named arguments and coercion to the VM.
 
 use phera_bytecode::Reg;
 use phera_value::Value;
@@ -57,7 +57,7 @@ impl Machine<'_> {
         if window.len() != count {
             return None;
         }
-        let answer = self.object_class_answer(function, window)?;
+        let answer = self.plain_class_answer(function, window)?;
         if self
             .registers
             .window(position.frame.base() + destination.index(), 1)
@@ -153,13 +153,35 @@ impl Machine<'_> {
             }
             (_, [Some(Value::Object(_)), ..]) => self.object_class_answer(function, args),
             (
-                ClassFunction::ClassUses,
+                ClassFunction::ClassUses
+                | ClassFunction::ClassParents
+                | ClassFunction::ClassImplements,
                 [Some(name @ (Value::String(_) | Value::InternedStr(_)))]
                 | [
                     Some(name @ (Value::String(_) | Value::InternedStr(_))),
                     Some(Value::Bool(_)),
                 ],
-            ) => Some(crate::class_listings::class_uses(self.loaded_class(name)?)),
+            ) => Some(class_relations(function, self.loaded_class(name)?)),
+            (
+                ClassFunction::ClassExists
+                | ClassFunction::InterfaceExists
+                | ClassFunction::TraitExists
+                | ClassFunction::EnumExists,
+                [Some(name)] | [Some(name), Some(Value::Bool(_))],
+            ) => {
+                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+                let Some(class) = self.classes.get_ref(name) else {
+                    return matches!(args, [_, Some(Value::Bool(false))])
+                        .then_some(Value::Bool(false));
+                };
+                use phera_bytecode::ClassKind;
+                Some(Value::Bool(match function {
+                    ClassFunction::ClassExists => class.kind.is_class(),
+                    ClassFunction::InterfaceExists => class.kind == ClassKind::Interface,
+                    ClassFunction::TraitExists => class.kind == ClassKind::Trait,
+                    _ => class.kind == ClassKind::Enum,
+                }))
+            }
             (
                 ClassFunction::MethodExists,
                 [

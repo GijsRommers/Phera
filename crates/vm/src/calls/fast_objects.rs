@@ -11,7 +11,7 @@
 //! written in PHP, if there is one, as a method call with the new object as
 //! `$this`. A closure call puts the closure object, its bound `$this` and
 //! its captured values into the window. Anything else (an abstract class,
-//! defaults that run code, a native constructor, a closure made from a
+//! defaults that run code, an inaccessible constructor, a closure made from a
 //! callable) answers [`Step::Slow`] without having changed anything.
 
 use std::rc::Rc;
@@ -30,7 +30,7 @@ use crate::code_table::FunctionShape;
 
 impl Machine<'_> {
     /// `New` of a class this file has linked (including `self` and `static`),
-    /// with literal defaults and no constructor or a public one written in PHP.
+    /// with literal defaults and no constructor or a public constructor.
     #[inline(always)]
     pub(super) fn new_object<const GUARDED: bool>(
         &mut self,
@@ -63,8 +63,10 @@ impl Machine<'_> {
         };
         // An object with a destructor makes the plain loop unsafe: the
         // general handler creates it, and the next batch is guarded.
-        if class.origin != ClassOrigin::User
+        if class.origin == ClassOrigin::Closure
+            || (class.origin == ClassOrigin::Native && class.name == "Generator")
             || class.kind != ClassKind::Class
+            || crate::Vm::check_script_construction(&class).is_err()
             || class.is_abstract
             || class.is_throwable
             || (!GUARDED
@@ -82,6 +84,30 @@ impl Machine<'_> {
                     if method.visibility == Visibility::Public && !method.is_abstract =>
                 {
                     Some(function)
+                }
+                MethodBody::Native(_)
+                    if method.visibility == Visibility::Public
+                        && !method.is_abstract
+                        && !method.is_static =>
+                {
+                    let Some(scope) =
+                        crate::classes::method_lookup::declaring_class(&class, method)
+                    else {
+                        return Step::Slow;
+                    };
+                    let method = method.clone();
+                    let object = self
+                        .classes
+                        .allocate_with_properties(class.clone(), template.clone());
+                    let context = crate::classes::MethodContext {
+                        scope,
+                        called: class,
+                        receiver: Some(object),
+                        invocation: crate::classes::Invocation::Constructor,
+                    };
+                    // A native constructor needs its full invocation context
+                    // at Call, including the receiver it will return.
+                    return self.prepare_native_method(position, context, method);
                 }
                 _ => return Step::Slow,
             },
@@ -140,15 +166,44 @@ impl Machine<'_> {
         let Some(Some(Value::Object(object))) = self.registers.slot_at(slot) else {
             return Step::Slow;
         };
+        if let Some(class) = object
+            .class
+            .as_any()
+            .downcast_ref::<crate::classes::Class>()
+            && class.origin == ClassOrigin::User
+            && let Some(method) = class.magic.as_ref().and_then(|magic| magic.invoke.as_ref())
+            && let MethodBody::User(function) = method.body
+            && !method.is_abstract
+            && !method.is_static
+            && method.visibility == Visibility::Public
+            && !(self.classes.has_lazy_objects && object.lazy().is_some())
+            && !matches!(
+                self.code
+                    .instructions(position.frame.function)
+                    .get(position.ip),
+                Some(Instruction::MakeCallable { .. })
+            )
+        {
+            return self.prepare_php_method::<GUARDED>(
+                position,
+                function,
+                Some(object.clone()),
+                None,
+            );
+        }
         let object = Rc::clone(object);
         if let Some(step) = self.try_enter_lexical_closure::<GUARDED>(position, base, object) {
             return step;
         }
-        self.prepare_closure_window(position, slot)
+        self.prepare_closure_window::<GUARDED>(position, slot)
     }
 
     #[inline(never)]
-    fn prepare_closure_window(&mut self, position: Position, slot: usize) -> Step {
+    fn prepare_closure_window<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        slot: usize,
+    ) -> Step {
         let Some(Some(Value::Object(object))) = self.registers.slot_at(slot) else {
             return Step::Slow;
         };
@@ -157,7 +212,7 @@ impl Machine<'_> {
         if !push_lexical_closure_call(self.code, parts, &object) {
             return Step::Slow;
         }
-        Step::Done(position.ip)
+        self.continue_call::<GUARDED>(position, true)
     }
 
     #[inline(never)]
@@ -283,7 +338,7 @@ impl Machine<'_> {
 
     /// `FetchThis` and `ThisOrNull` in a frame that has `$this`. Without
     /// one, `FetchThis` throws, which the general path does.
-    #[inline(always)]
+    #[inline(never)]
     pub(crate) fn fetch_this(&mut self, position: Position, destination: Reg) -> Step {
         let frame = position.frame;
         if frame.kind() == CallKind::Function {

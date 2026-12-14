@@ -39,6 +39,143 @@ impl Machine<'_> {
         position: Position,
     ) -> Step {
         match *instruction {
+            // Large register windows and instrumented callers enter here.
+            Instruction::GuardBuiltin { .. } => self.builtin_guard(position),
+            Instruction::BindReference { path, src } => {
+                let frame = position.frame;
+                let Some(path) = self.code.function(frame.function).paths.get(path.index()) else {
+                    return Step::Slow;
+                };
+                let (PathBase::Register(dst), []) = (path.base, path.steps.as_slice()) else {
+                    return Step::Slow;
+                };
+                let Some(Some(value @ Value::Reference(_))) =
+                    self.registers.slot_at(frame.base() + src.index())
+                else {
+                    return Step::Slow;
+                };
+                let slot = frame.base() + dst.index();
+                // Replacing a typed property's last alias may unwrap its slot.
+                if let Some(Some(Value::Reference(old))) = self.registers.slot_at(slot)
+                    && std::rc::Rc::strong_count(old) == 2
+                    && self
+                        .property_references
+                        .borrow()
+                        .sole_object_holder(old)
+                        .is_some()
+                {
+                    return Step::Slow;
+                }
+                self.registers.put(slot, value.clone());
+                Step::Done(position.ip)
+            }
+            Instruction::DynamicInstanceOfBranch { src, class, target }
+            | Instruction::DynamicInstanceOfBranchIf { src, class, target } => {
+                // Leave backward edges to the VM's work counter.
+                if target.index() < position.ip || (GUARDED && self.ids.has_doomed()) {
+                    return Step::Slow;
+                }
+                let base = position.frame.base();
+                let Some(Some(rhs)) = self.registers.slot_at(base + class.index()) else {
+                    return Step::Slow;
+                };
+                let Some(name) = rhs.as_str_bytes().and_then(|b| std::str::from_utf8(b).ok())
+                else {
+                    return Step::Slow;
+                };
+                let answer = match self.registers.slot_at(base + src.index()) {
+                    Some(Some(Value::Object(obj))) => {
+                        self.classes.for_object(obj).is_some_and(|class| {
+                            self.classes
+                                .get_ref(name)
+                                .is_some_and(|target| class.derives_from_index(target.index))
+                        })
+                    }
+                    Some(Some(Value::Reference(_))) | Some(None) | None => return Step::Slow,
+                    _ => false,
+                };
+                Step::Done(
+                    if answer
+                        == matches!(instruction, Instruction::DynamicInstanceOfBranchIf { .. })
+                    {
+                        target.index()
+                    } else {
+                        position.ip
+                    },
+                )
+            }
+            Instruction::CheckReturn { source } => {
+                let frame = position.frame;
+                let Some(Some(value)) = self.registers.slot_at(frame.base() + source.index())
+                else {
+                    return Step::Slow;
+                };
+                if value.is_reference() {
+                    return Step::Slow;
+                }
+                if let Some(declared) = self.code.function(frame.function).return_type {
+                    let ty = &self.code.unit(frame.function).types[declared.index()];
+                    if let Some(float) = crate::types::widen_int_to_float(value, ty.mask) {
+                        self.registers.put(frame.base() + source.index(), float);
+                    } else if !crate::types::accepts_as_is(value, ty) {
+                        return Step::Slow;
+                    }
+                }
+                Step::Done(position.ip)
+            }
+            Instruction::ReturnChecked { source } => {
+                if self
+                    .code
+                    .function(position.frame.function)
+                    .returns_reference
+                {
+                    return Step::Slow;
+                }
+                self.leave_plain_general::<GUARDED>(position.frame, Some(source))
+            }
+            Instruction::Capture { src, kind } => {
+                use phera_bytecode::CaptureKind;
+                let base = position.frame.base();
+                let Some(slot) = self.registers.slot_mut_at(base + src.index()) else {
+                    return Step::Slow;
+                };
+                let value = match kind {
+                    CaptureKind::Reference => crate::closures::captured_reference(slot),
+                    CaptureKind::Value if slot.is_none() => return Step::Slow,
+                    _ => slot.as_ref().map(|v| v.deref().clone()),
+                };
+                self.captures
+                    .push(crate::closures::PendingCapture { base, value });
+                Step::Done(position.ip)
+            }
+            Instruction::MakeClosure {
+                dst,
+                function,
+                binding,
+            } => {
+                let frame = super::frame_view::FrameView {
+                    frame: position.frame,
+                    code: self.code,
+                    extras: self.stack.current_extras(),
+                    registers: self.registers,
+                    classes: self.classes,
+                };
+                let Some(class) = self.classes.closure_class() else {
+                    return Step::Slow;
+                };
+                if dst.index() >= frame.count() {
+                    return Step::Slow;
+                }
+                let Ok(state) =
+                    crate::closures::lexical_state(frame, function, binding, self.captures)
+                else {
+                    return Step::Slow;
+                };
+                let closure = crate::closures::allocate(self.classes, class, state);
+                self.registers
+                    .put(position.frame.base() + dst.index(), Value::Object(closure));
+                Step::Done(position.ip)
+            }
             // An object with ArrayAccess first, then an array.
             Instruction::FetchIndex {
                 dst,
@@ -175,7 +312,9 @@ impl Machine<'_> {
                     Step::Slow
                 };
                 match written {
-                    Step::Slow => self.assign_element::<GUARDED>(position, path, (src, None)),
+                    Step::Slow => self.write_static(position, path, src).unwrap_or_else(|| {
+                        self.assign_element::<GUARDED>(position, path, (src, None))
+                    }),
                     done => done,
                 }
             }
@@ -321,8 +460,7 @@ impl Machine<'_> {
             .registers
             .window(position.frame.base() + register.index(), 1)
         {
-            [Some(Value::Reference(_))] | [] => None,
-            [Some(value)] => Some(value.clone()),
+            [Some(value)] => Some(value.try_deref().ok()?.clone()),
             [None] => Some(Value::Null),
             _ => None,
         }

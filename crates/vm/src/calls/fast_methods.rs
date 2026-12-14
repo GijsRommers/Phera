@@ -85,7 +85,23 @@ impl Machine<'_> {
         let scope = self.caller_scope(position).map(Rc::as_ref);
         let Some(method) = crate::classes::method_lookup::instance_method(class, lower, scope)
         else {
-            return Step::Slow;
+            let Some(handler) = class.magic.as_ref().and_then(|magic| magic.call.as_ref()) else {
+                return Step::Slow;
+            };
+            if class
+                .hooks
+                .as_ref()
+                .is_some_and(|hooks| hooks.forward_method.is_some())
+                || name.contains('\0')
+            {
+                return Step::Slow;
+            }
+            let handler = handler.clone();
+            let this = object.clone();
+            let written = Value::from(name);
+            drop(name_value);
+            drop(receiver);
+            return self.enter_positional_magic(position, &handler, Some(this), None, written);
         };
         let MethodBody::User(function) = method.body else {
             return Step::Slow;
@@ -1463,6 +1479,105 @@ impl Machine<'_> {
         SiteOutcome::MagicCall(function)
     }
 
+    /// Collapse a missing method, its positional sends and Call into the
+    /// two arguments PHP supplies to __call or __callStatic. Only read
+    /// defined locals or unpack an integer-keyed array with no references.
+    /// The VM still builds the trampoline for all other argument forms.
+    #[inline(never)]
+    fn enter_positional_magic(
+        &mut self,
+        position: Position,
+        handler: &crate::classes::Method,
+        receiver: Option<Rc<Object>>,
+        called: Option<ClassIndex>,
+        written: Value,
+    ) -> Step {
+        use Instruction as I;
+        let MethodBody::User(function) = handler.body else {
+            return Step::Slow;
+        };
+        let facts = self.code.facts(function);
+        if handler.visibility != Visibility::Public
+            || handler.is_abstract
+            || handler.is_static != receiver.is_none()
+            || facts.shape != FunctionShape::Plain
+            || facts.parameters != 2
+            || !facts.takes_values_only()
+            || self.stack.depth() >= self.frame_limit
+            || !self.accepts_argument(function, 0, &written)
+        {
+            return Step::Slow;
+        }
+        let code = &self.code.instructions(position.frame.function)[position.ip..];
+        let base = position.frame.base();
+        let (array, dst, length) = match code {
+            [I::SendSpread { src }, I::Call { dst, .. }, ..] => {
+                let Some(Some(Value::Array(array))) = self.registers.slot_at(base + src.index())
+                else {
+                    return Step::Slow;
+                };
+                let Some((_, slots)) = array.list_slots() else {
+                    return Step::Slow;
+                };
+                if slots.iter().flatten().any(Value::is_reference) {
+                    return Step::Slow;
+                }
+                (
+                    phera_value::PhpArray::from_values(
+                        slots.iter().flatten().cloned(),
+                        array.len(),
+                    ),
+                    *dst,
+                    2,
+                )
+            }
+            _ => {
+                let mut values = smallvec::SmallVec::<[Value; 6]>::new();
+                for op in code.iter().take(6) {
+                    let I::SendLocal { local } = op else { break };
+                    let Some(Some(value)) = self.registers.slot_at(base + local.index()) else {
+                        return Step::Slow;
+                    };
+                    if value.is_reference() {
+                        return Step::Slow;
+                    }
+                    values.push(value.clone());
+                }
+                let n = values.len();
+                let Some(I::Call { dst, .. }) = code.get(n) else {
+                    return Step::Slow;
+                };
+                (phera_value::PhpArray::from_values(values, n), *dst, n + 1)
+            }
+        };
+        let args = Value::from(array);
+        if !self.accepts_argument(function, 1, &args) {
+            return Step::Slow;
+        }
+        let start = self.registers.len();
+        let base = start + CallKind::Method.prefix();
+        self.registers
+            .grow_to(base + super::pending::php_window(self.code, function));
+        if let Some(this) = receiver {
+            self.registers.put_empty(start, Value::Object(this))
+        }
+        self.registers.put_empty(base, written);
+        self.registers.put_empty(base + 1, args);
+        self.publish(position.ip + length);
+        let mut frame = Frame::of_kind(function, CallKind::Method, base, Some(dst))
+            .with_fast_return(facts.is_fast_return());
+        self.stack.push(frame);
+        if called.is_some() && called != facts.class() {
+            self.stack.current_extras_mut().called = called;
+            frame.mark_extras();
+        }
+        if self.spend_work() {
+            Step::Yield
+        } else {
+            Step::Switched(Position { frame, ip: 0 })
+        }
+    }
+
     /// Direct in-loop entry into a PHP `__call(string $name, array $arguments)`
     /// method without leaving `Machine::run`, allocating a `MagicCall`
     /// trampoline, or preparing the call twice.
@@ -1869,7 +1984,38 @@ impl Machine<'_> {
         let key = self.code.unit_symbol_key(function, method_symbol);
         let table = self.classes.method_table(class_ref);
         let Some(packed) = table.get(key) else {
-            return Step::Slow;
+            // An explicit call on an unrelated class cannot select an
+            // instance __call through the current receiver.
+            let written = &self.code.unit(function).symbols[method_symbol.index()].written;
+            if relative
+                || binding != ClassBinding::Explicit
+                || written.eq_ignore_ascii_case("__construct")
+                || class_ref.kind != phera_bytecode::ClassKind::Class
+                || self
+                    .current_context()
+                    .and_then(|ctx| ctx.this())
+                    .is_some_and(|this| {
+                        self.classes
+                            .for_object(this)
+                            .is_some_and(|class| class.derives_from_index(class_ref.index))
+                    })
+            {
+                return Step::Slow;
+            }
+            let Some(handler) = class_ref
+                .magic
+                .as_ref()
+                .and_then(|magic| magic.call_static.clone())
+            else {
+                return Step::Slow;
+            };
+            return self.enter_positional_magic(
+                position,
+                &handler,
+                None,
+                Some(class_ref.index),
+                Value::from(written.as_str()),
+            );
         };
         if packed.kind() == MethodKind::Native
             && packed.is_static()
@@ -1908,7 +2054,9 @@ impl Machine<'_> {
             let MethodBody::Native(entry) = &extra.method.body else {
                 return Step::Slow;
             };
-            if entry.direct.is_none() {
+            // The general native window needs the same visibility, receiver
+            // and forwarding checks as a direct parent call.
+            if self.shadowed_by_private(scope, key, packed) {
                 return Step::Slow;
             }
             let Some(context) =
@@ -2131,7 +2279,14 @@ impl Machine<'_> {
                 None => Step::Slow,
             };
         }
-        if !method.is_static || method.is_abstract || method.visibility != Visibility::Public {
+        if !method.is_static
+            || method.is_abstract
+            || (method.visibility != Visibility::Public
+                && !(method.visibility == Visibility::Private
+                    && self.caller_scope(position).is_some_and(|scope| {
+                        scope.name == method.declaring && class_ref.derives_from_index(scope.index)
+                    })))
+        {
             return Step::Slow;
         }
         let MethodBody::User(callee) = method.body else {
@@ -2285,7 +2440,7 @@ impl Machine<'_> {
     /// or enter immediately when the next instruction is a 0-argument `Call`.
     /// Static calls supply `called` for late static binding.
     #[inline(always)]
-    fn prepare_php_method<const GUARDED: bool>(
+    pub(super) fn prepare_php_method<const GUARDED: bool>(
         &mut self,
         position: Position,
         function: FunctionIndex,

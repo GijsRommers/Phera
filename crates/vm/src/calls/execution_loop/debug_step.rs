@@ -32,6 +32,7 @@ impl Vm {
             code: &self.code,
             classes: &mut self.classes,
             stack: &mut self.call_stack,
+            captures: &mut self.closure_captures,
             registers: &mut self.registers,
             fast_stack: &mut self.fast_stack,
             work: *work,

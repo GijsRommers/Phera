@@ -94,7 +94,7 @@ impl Machine<'_> {
             }
             NamedCall::General(callee) => prepare_general(self.stack, self.registers, callee),
         }
-        Step::Done(position.ip)
+        self.continue_call::<GUARDED>(position, false)
     }
 
     /// What the file's cell for `symbol` says this site calls: no `RefCell`

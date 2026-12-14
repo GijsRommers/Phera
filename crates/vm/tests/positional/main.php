@@ -75,3 +75,100 @@ function branches($first) {
 echo branches(true), "\n";
 eval('namespace App; function is_int($x) { return "late"; }');
 echo branches(true), '/', branches(false), "\n";
+
+class Box {
+    public readonly int $id;
+    public int $n = 0;
+    public int $twice { set { $this->n = 2 * $value; } }
+    public function __construct() { $this->id = 5; }
+    public function __set($key, $value) { echo "$key=$value\n"; }
+    public function closures(&$n) {
+        $copy = $n;
+        return [
+            function () use ($copy, &$n) { return $this->id + $copy + ++$n; },
+            static function () { return isset($this) ? 'bound' : static::class; },
+        ];
+    }
+}
+class ChildBox extends Box {}
+$box = new ChildBox;
+$n = 2;
+[$bound, $unbound] = $box->closures($n);
+echo $bound(), '/', $n, '/', $unbound(), "\n";
+$factorial = function ($n) use (&$factorial) { return $n ? $n * $factorial($n-1) : 1; };
+echo $factorial(5), "\n";
+$box->twice = 8;
+echo $box->n, "\n";
+$box->other = 3;
+try { $box->id = 7; } catch (\Error $e) { echo $e->getMessage(), "\n"; }
+try { $box->n = []; } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+
+function six(int $a, $b, $c, $d, $e, $f = 6) { return $a+$b+$c+$d+$e+$f; }
+function pass(callable $fn, &$n) { return $fn($n, 2, 3, 4, 5, 6); }
+function checked($x): int { try { return $x; } finally { echo 'finally/'; } }
+eval('declare(strict_types=1); namespace App; function strictChecked($x): int { try { return $x; } finally { echo "strict/"; } }');
+for ($i=0; $i<2; $i++) {
+    echo six($n,2,3,4,5), '/', six($n,2,3,4,5,7), '/', pass(fn($a,$b,$c,$d,$e,$f) => $a+$f, $n), "\n";
+    echo checked('7'), '/', strictChecked(4), "\n";
+    try { strictChecked('7'); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+class Proxy {
+    static function __callStatic($name, $args) { return (new self)->$name(...$args); }
+    function __call($name, $args) { return $name . ':' . $args[0] . $args[1]; }
+}
+echo Proxy::MixedCase($n, $i), "\n";
+function install() { eval('namespace App; function is_bool($v) { return "shadow"; }'); return true; }
+echo is_bool(install()), '/', is_bool(true), "\n";
+
+class Runner {
+    public function __invoke(int $n, int $extra = 5) { return $n + $extra; }
+    protected static array|bool $state = false;
+    private static function store($value) { static::$state = $value; }
+    public static function check($value) {
+        $cls = static::class;
+        $cls::store($value);
+        return static::$state[0];
+    }
+}
+$run = new Runner;
+echo $run(3), '/', Runner::check([12]), "\n";
+function aliases(&$a, &$b) {
+    $x =& $a;
+    $x =& $b;
+    ++$x;
+    $class = Runner::class;
+    if ($a instanceof $class) echo $a($x), "\n";
+}
+aliases($run, $n);
+echo $n, "\n";
+
+function staticCopy() {
+    static $a;
+    $a ??= [1, 2];
+    return $a;
+}
+$copy = staticCopy();
+$copy[0] = 9;
+echo staticCopy()[0], '/', $copy[0], "\n";
+function capturedWarning() {
+    set_error_handler(static function ($level, $message) { echo $message, "\n"; });
+    $f = function () use ($missing) { return $missing; };
+    restore_error_handler();
+    echo $f() ?? 'quiet', "\n";
+}
+capturedWarning();
+class Stored {
+    public static int $value = 1;
+    public static function change($v) { static::$value = $v; }
+}
+$alias =& Stored::$value;
+Stored::change(42);
+echo $alias, "\n";
+try { Stored::change([]); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+
+class ChildRunner extends Runner {}
+class HidingRunner extends Runner {
+    private static function store($value) {}
+}
+echo ChildRunner::check([23]), "\n";
+try { HidingRunner::check([24]); } catch (\Error $e) { echo $e->getMessage(), "\n"; }
