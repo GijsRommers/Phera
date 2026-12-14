@@ -21,13 +21,25 @@ use phera_extension_api::{
     Value, args,
 };
 
-use crate::codec::{BAD, Substitute, boundaries, decode, encode};
+use crate::codec::{BAD, boundaries, decode};
 use crate::encoding::Encoding;
+use crate::regex_options::{Options, mb_regex_set_options};
+use crate::settings::regex_name;
 use crate::state::Settings;
 use crate::text::text_value;
 
 pub fn register(registry: &mut Registry) {
     registry.function(FunctionEntry::lean("mb_split", MB_SPLIT, mb_split));
+    registry.describe_function("mb_split", "array|false", None);
+    const OPTIONS: &[Param] = &[Param::new("options", ParamType::String)
+        .nullable()
+        .optional()];
+    registry.function(FunctionEntry::lean(
+        "mb_regex_set_options",
+        OPTIONS,
+        mb_regex_set_options,
+    ));
+    registry.describe_function("mb_regex_set_options", "string", None);
 }
 
 const MB_SPLIT: &[Param] = &[
@@ -46,11 +58,13 @@ const LITERAL_SLOTS: usize = 8;
 
 struct CacheEntry {
     pattern: Box<str>,
+    options: Options,
     regex: Rc<Regex>,
 }
 
 struct LiteralEntry {
     pattern: &'static InternedStr,
+    options: Options,
     regex: Rc<Regex>,
 }
 
@@ -67,13 +81,18 @@ impl PatternCache {
         }
     }
 
-    fn get_or_compile(&mut self, pattern: &str) -> Result<Rc<Regex>, String> {
-        if let Some(entry) = self.entries.iter().find(|e| e.pattern.as_ref() == pattern) {
+    fn get_or_compile(&mut self, pattern: &str, options: Options) -> Result<Rc<Regex>, String> {
+        if let Some(entry) = self
+            .entries
+            .iter()
+            .find(|e| e.options == options && e.pattern.as_ref() == pattern)
+        {
             return Ok(Rc::clone(&entry.regex));
         }
-        let regex = Rc::new(compile(pattern)?);
+        let regex = Rc::new(compile(pattern, options)?);
         let entry = CacheEntry {
             pattern: pattern.into(),
+            options,
             regex: Rc::clone(&regex),
         };
         if self.entries.len() < CACHE_SLOTS {
@@ -97,48 +116,101 @@ fn literal_slot(pattern: &'static InternedStr) -> usize {
     (address.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - LITERAL_SLOTS.trailing_zeros())) as usize
 }
 
-fn compile(pattern: &str) -> Result<Regex, String> {
-    RegexBuilder::new()
+fn compile(pattern: &str, options: Options) -> Result<Regex, String> {
+    let mut builder = RegexBuilder::new();
+    options.configure(&mut builder);
+    let translated;
+    let pattern = if options.ruby() {
+        translated = crate::regex_pattern::translate(pattern)
+            .map_err(|message| format!("mb_split(): mbregex compile err: {message}"))?;
+        translated.as_ref()
+    } else {
+        pattern
+    };
+    let nonempty;
+    let source = if options.nonempty() {
+        nonempty = format!("(*NOTEMPTY){pattern}");
+        &nonempty
+    } else {
+        pattern
+    };
+    builder
         .utf(true)
         .ucp(true)
-        .dotall(true)
         .jit_if_available(true)
         .max_jit_stack_size(Some(JIT_STACK_MAX_SIZE))
-        .build(pattern)
-        .map_err(|error| format_compile_error(&error))
+        .build(source)
+        .map_err(|error| format_compile_error(pattern, &error))
 }
 
-fn format_compile_error(error: &pcre2::Error) -> String {
-    let description = error.to_string();
-    let message = description
-        .split_once(": ")
-        .map_or(description.as_str(), |(_, rest)| rest);
-    let message = message.split_once(": ").map_or(message, |(_, rest)| rest);
+// Translate stable PCRE2 compile codes to mbregex diagnostics. Do not rely on
+// PCRE2's English descriptions, which change between library releases.
+fn format_compile_error(pattern: &str, error: &pcre2::Error) -> String {
+    let message = match error.code() {
+        101 => "end pattern at escape",
+        102 => "end pattern at control",
+        105 => "too big number for repeat range",
+        106 if pattern.ends_with("[]") || pattern.ends_with("[^]") => "empty char-class",
+        106 => "premature end of char-class",
+        108 => "empty range in char class",
+        109 => "target of repeat operator is not specified",
+        111 | 114
+            if pattern
+                .rsplit_once("(?")
+                .is_some_and(|(_, tail)| tail.bytes().all(|b| b"imx-".contains(&b))) =>
+        {
+            "end pattern in group"
+        }
+        111 => "undefined group option",
+        114 => "end pattern with unmatched parenthesis",
+        115 => "invalid backref number/name",
+        122 => "unmatched close parenthesis",
+        130 => "invalid POSIX bracket type",
+        147 => {
+            if let Some((_, name)) = pattern
+                .rsplit_once(r"\p{")
+                .or_else(|| pattern.rsplit_once(r"\P{"))
+                && let Some((name, _)) = name.split_once('}')
+            {
+                return format!(
+                    "mb_split(): mbregex compile err: invalid character property name {{{name}}}"
+                );
+            }
+            "invalid character property name"
+        }
+        150 => "char-class value at end of range",
+        _ => return format!("mb_split(): mbregex compile err: {error}"),
+    };
     format!("mb_split(): mbregex compile err: {message}")
 }
 
-fn get_cached(pattern: &str, literal: Option<&'static InternedStr>) -> Result<Rc<Regex>, String> {
+fn get_cached(
+    pattern: &str,
+    literal: Option<&'static InternedStr>,
+    options: Options,
+) -> Result<Rc<Regex>, String> {
     if let Some(interned) = literal {
         let slot = literal_slot(interned);
         let hit = LITERALS.with(|slots| {
             slots.borrow()[slot]
                 .as_ref()
-                .filter(|entry| std::ptr::eq(entry.pattern, interned))
+                .filter(|entry| entry.options == options && std::ptr::eq(entry.pattern, interned))
                 .map(|entry| Rc::clone(&entry.regex))
         });
         if let Some(regex) = hit {
             return Ok(regex);
         }
-        let regex = CACHE.with(|cache| cache.borrow_mut().get_or_compile(pattern))?;
+        let regex = CACHE.with(|cache| cache.borrow_mut().get_or_compile(pattern, options))?;
         LITERALS.with(|slots| {
             slots.borrow_mut()[slot] = Some(LiteralEntry {
                 pattern: interned,
+                options,
                 regex: Rc::clone(&regex),
             });
         });
         return Ok(regex);
     }
-    CACHE.with(|cache| cache.borrow_mut().get_or_compile(pattern))
+    CACHE.with(|cache| cache.borrow_mut().get_or_compile(pattern, options))
 }
 
 /// `mb_split(string $pattern, string $string, int $limit = -1): array|false`
@@ -178,17 +250,22 @@ fn split_utf8(
     subject_bytes: &[u8],
     limit: i64,
 ) -> NativeResult {
-    let Ok(pattern_str) = std::str::from_utf8(pattern_bytes) else {
+    let Ok(subject_str) = std::str::from_utf8(subject_bytes) else {
         return Ok(Value::Bool(false));
     };
-    let Ok(subject_str) = std::str::from_utf8(subject_bytes) else {
+    let Ok(pattern_str) = std::str::from_utf8(pattern_bytes) else {
+        ctx.warning("mb_split(): Pattern is not valid under UTF-8 encoding".into());
         return Ok(Value::Bool(false));
     };
     let literal = match pattern_val {
         Value::InternedStr(interned) => Some(*interned),
         _ => None,
     };
-    let regex = match get_cached(pattern_str, literal) {
+    let regex = match get_cached(
+        pattern_str,
+        literal,
+        ctx.state().slot_or_default::<Settings>().regex_options,
+    ) {
         Ok(regex) => regex,
         Err(warning) => {
             ctx.warning(warning);
@@ -238,9 +315,6 @@ fn split_encoded(
     subject_bytes: &[u8],
     limit: i64,
 ) -> NativeResult {
-    let Some(pattern_utf8) = decode_valid_utf8(pattern_bytes, encoding) else {
-        return Ok(Value::Bool(false));
-    };
     let subject_points = decode(subject_bytes, encoding);
     let mut subject_utf8 = String::with_capacity(subject_points.len());
     let mut utf8_bounds = Vec::with_capacity(subject_points.len() + 1);
@@ -256,7 +330,18 @@ fn split_encoded(
         utf8_bounds.push(subject_utf8.len());
     }
 
-    let regex = match get_cached(&pattern_utf8, None) {
+    let Some(pattern_utf8) = decode_valid_utf8(pattern_bytes, encoding) else {
+        ctx.warning(format!(
+            "mb_split(): Pattern is not valid under {} encoding",
+            regex_name(encoding)
+        ));
+        return Ok(Value::Bool(false));
+    };
+    let regex = match get_cached(
+        &pattern_utf8,
+        None,
+        ctx.state().slot_or_default::<Settings>().regex_options,
+    ) {
         Ok(regex) => regex,
         Err(warning) => {
             ctx.warning(warning);
@@ -284,39 +369,24 @@ fn split_encoded(
         return Ok(Value::from(pieces));
     }
 
-    let orig_bounds = if encoding != Encoding::Iso2022Jp {
-        let b = boundaries(subject_bytes, encoding);
-        (b.len() == subject_points.len() + 1).then_some(b)
-    } else {
-        None
-    };
-
+    // All supported regex encodings have stable character boundaries.
+    // Slice the original data so even noncanonical byte sequences survive.
+    let orig_bounds = boundaries(subject_bytes, encoding);
+    if orig_bounds.len() != utf8_bounds.len() || orig_bounds.last() != Some(&subject_bytes.len()) {
+        return Ok(Value::Bool(false));
+    }
     let mut pieces = PhpArray::with_capacity(ranges.len());
-    if let Some(orig_bounds) = orig_bounds {
-        let mut cursor = 0usize;
-        for (u_start, u_end) in ranges {
-            while cursor < utf8_bounds.len() && utf8_bounds[cursor] < u_start {
-                cursor += 1;
-            }
-            let orig_start = orig_bounds[cursor];
-            while cursor < utf8_bounds.len() && utf8_bounds[cursor] < u_end {
-                cursor += 1;
-            }
-            let orig_end = orig_bounds[cursor];
-            pieces.push(Value::from(&subject_bytes[orig_start..orig_end]))?;
+    let mut cursor = 0usize;
+    for (u_start, u_end) in ranges {
+        while utf8_bounds[cursor] < u_start {
+            cursor += 1;
         }
-    } else {
-        for (u_start, u_end) in ranges {
-            let chunk_points: Vec<u32> = subject_utf8[u_start..u_end]
-                .chars()
-                .map(u32::from)
-                .collect();
-            pieces.push(Value::from(encode(
-                &chunk_points,
-                encoding,
-                &Substitute::None,
-            )))?;
+        let orig_start = orig_bounds[cursor];
+        while utf8_bounds[cursor] < u_end {
+            cursor += 1;
         }
+        let orig_end = orig_bounds[cursor];
+        pieces.push(Value::from(&subject_bytes[orig_start..orig_end]))?;
     }
     Ok(Value::from(pieces))
 }
@@ -350,18 +420,24 @@ fn collect_split_ranges(
     let mut pos = 0usize;
     let mut remaining = if limit < 0 { None } else { Some(limit.max(1)) };
 
-    while remaining.is_none_or(|left| left > 1) && pos <= bytes.len() {
+    while remaining.is_none_or(|left| left > 1) && pos < bytes.len() {
         match regex.find_at(bytes, pos) {
             Ok(Some(found)) => {
                 let beg = found.start();
                 let end = found.end();
                 if end == pos {
-                    if pos >= bytes.len() {
-                        break;
-                    }
                     let step = subject[pos..].chars().next().map_or(1, char::len_utf8);
                     pos += step;
                     continue;
+                }
+                // php_mbregex rejects splits beginning past the final byte,
+                // including a zero-width match found at EOF from an earlier cursor.
+                if beg >= bytes.len()
+                    || beg < chunk_start
+                    || !subject.is_char_boundary(end)
+                    || !subject.is_char_boundary(beg)
+                {
+                    return Err("mb_split(): mbregex search failure in mbsplit(): no support in this configuration".into());
                 }
                 ranges.push((chunk_start, beg));
                 chunk_start = end;

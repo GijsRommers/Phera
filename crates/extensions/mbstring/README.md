@@ -12,9 +12,15 @@ mb_convert_encoding('é', 'ISO-8859-1', 'UTF-8');   // "\xE9"
 iconv('UTF-8', 'ASCII//IGNORE', 'aéb');            // "ab"
 ```
 
-The crate registers 60 functions and the `MB_CASE_*` and `ICONV_MIME_DECODE_*`
-constants. Not registered: `mb_send_mail` and the remaining Oniguruma `mb_ereg*`
-functions (`mb_split()` and `mb_regex_encoding()` are implemented).
+The crate registers the `MB_CASE_*` and `ICONV_MIME_DECODE_*` constants.
+`mb_send_mail` and the `mb_ereg*` functions are not registered.
+
+`mb_split()` uses PCRE2 with request-local `mb_regex_encoding()` and
+`mb_regex_set_options()` settings. Patterns are raw, without preg delimiters.
+The default `pr` matches newlines with dot and uses string anchors. PHP's
+mbregex encoding names differ from the normal mbstring aliases. For example,
+`UTF-16BE` reports `UTF-16` and `UTF-32BE` reports `UCS-4`. PCRE2 cannot
+reproduce every Oniguruma dialect, longest-match search or diagnostic.
 
 ## Encodings
 

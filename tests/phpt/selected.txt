@@ -1867,6 +1867,13 @@ ext/json/tests/json_validate_004.phpt
 ext/json/tests/json_validate_005.phpt
 ext/json/tests/pass002.phpt
 ext/json/tests/pass003.phpt
+ext/mbstring/tests/bug77367.phpt
+ext/mbstring/tests/bug77370.phpt
+ext/mbstring/tests/bug77418.phpt
+ext/mbstring/tests/gh18901.phpt
+ext/mbstring/tests/mb_split-compat-01.phpt
+ext/mbstring/tests/mb_split.phpt
+ext/mbstring/tests/mb_split_empty_match.phpt
 ext/pcre/tests/001.phpt
 ext/pcre/tests/002.phpt
 ext/pcre/tests/003.phpt

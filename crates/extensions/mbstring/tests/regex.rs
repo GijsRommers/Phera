@@ -64,12 +64,27 @@ fn mb_split_matches_php() {
         ("A", "aAa"),
         (r"\n", "a\nb\rc\r\nd"),
         (r"\w+", "foo bar"),
+        (r"\d+", "abc１２٣ü"),
+        (r"[[:digit:]]+", "abc１２٣ü"),
+        (r"[[:alpha:]]+", "ü34日本語😀"),
+        (r"(.)\1", "fooöö日日本"),
+        (r"(?<letter>.)\k<letter>", "fooöö日日本"),
+        (r"foo|bar", "afoobbarc"),
+        (r"ü{1,2}", "aüüüb"),
+        (r"ü{2,1}", "aüüüb"),
+        (r"a**", "abaaa"),
+        (r"\h+", "ab09 xyz"),
+        (r"\v+", "a\u{b}b\nc"),
+        (r"(?m)^a", "a\na"),
+        (r"(?-m:.)", "a\na"),
+        (r"\s+", "a\u{2003}b\u{2028}c"),
+        (r"/a/", "a/a/b"),
     ] {
         matrix.case("mb_split", vec![Value::from(pattern), Value::from(subject)]);
     }
 
     // All limit variants: negative, 0, 1, 2, 3, larger than match count.
-    for limit in [-100, -2, -1, 0, 1, 2, 3, 10] {
+    for limit in [i64::MIN, -100, -2, -1, 0, 1, 2, 3, 10, i64::MAX] {
         matrix.case(
             "mb_split",
             vec![
@@ -178,6 +193,30 @@ fn mb_split_matches_php() {
         ],
     );
 
+    for name in ["UTF-16BE", "UTF-16LE", "UTF-32BE", "UTF-32LE"] {
+        matrix.case("mb_regex_encoding", vec![Value::from(name)]);
+        let encode = |text: &str| -> Vec<u8> {
+            match name {
+                "UTF-16BE" => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+                "UTF-16LE" => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+                "UTF-32BE" => text
+                    .chars()
+                    .map(u32::from)
+                    .flat_map(u32::to_be_bytes)
+                    .collect(),
+                _ => text
+                    .chars()
+                    .map(u32::from)
+                    .flat_map(u32::to_le_bytes)
+                    .collect(),
+            }
+        };
+        matrix.case(
+            "mb_split",
+            vec![Value::from(encode(",")), Value::from(encode("😀,ü,日本語"))],
+        );
+    }
+
     matrix.case("mb_regex_encoding", vec![Value::from("ASCII")]);
     matrix.case(
         "mb_split",
@@ -246,4 +285,103 @@ fn mb_regex_encoding_is_request_local() {
         call(&registry, &mut second, "mb_regex_encoding", vec![]).unwrap(),
         Value::from("UTF-8")
     );
+}
+
+#[test]
+fn mb_split_diagnostics_match_php() {
+    let mut m = Matrix::new();
+    for pattern in [
+        "(",
+        "[",
+        "[a",
+        "[]",
+        ")",
+        "*",
+        "+",
+        "?",
+        "{3}",
+        "a{100001}",
+        "[z-a]",
+        "[[:bad:]]",
+        "(?",
+        "(?z)",
+        "(?s)",
+        r"\C",
+        r"\p{Bogus}",
+        r"\1",
+        "\\",
+    ] {
+        for limit in [-1, 0, 1] {
+            m.case(
+                "mb_split",
+                vec![Value::from(pattern), Value::from("abc"), Value::Int(limit)],
+            );
+        }
+    }
+    for (pattern, subject) in [
+        ("$", "abc"),
+        ("$", "abc\n"),
+        ("$", ""),
+        ("(?<=c)", "abc"),
+        (r"\b", "abc"),
+        (r"\z", "abc"),
+        ("(?=$)", "a"),
+        ("a|$", "a"),
+    ] {
+        m.case("mb_split", vec![Value::from(pattern), Value::from(subject)]);
+    }
+    for encoding in ["UTF-8", "ASCII", "UTF-16BE", "UTF-32LE"] {
+        m.case("mb_regex_encoding", vec![Value::from(encoding)]);
+        for subject in [b"".as_slice(), b"\xff"] {
+            m.case(
+                "mb_split",
+                vec![Value::from(b"\xff".as_slice()), Value::from(subject)],
+            );
+        }
+    }
+    m.compare("mb-split-diagnostics");
+}
+
+#[test]
+fn mb_regex_state_matches_php() {
+    let mut m = Matrix::new();
+    for name in [
+        "UTF-16BE",
+        "UTF-16",
+        "UTF-32",
+        "UTF-32BE",
+        "UTF-32LE",
+        "UCS-4BE",
+        "ISO8859-1",
+        "latin1",
+        "US_ASCII",
+        "US-ASCII",
+        "ISO646",
+        "UJIS",
+        "GB-2312",
+        "KOI-8R",
+        "CP932",
+        "EUCJP-WIN",
+        "BIG5",
+        "GB2312",
+        "KOI8-R",
+        "Windows-1252",
+        "8bit",
+        "ISO-2022-JP",
+        "UTF8",
+    ] {
+        m.case("mb_regex_encoding", vec![Value::from(name)]);
+        m.case("mb_regex_encoding", vec![]);
+    }
+    for option in ["", "i", "s", "m", "ism", "x", "n", "pr", "q", "r"] {
+        m.case("mb_regex_set_options", vec![Value::from(option)]);
+        m.case("mb_regex_set_options", vec![]);
+        for pattern in ["^", ".", "a", "a b", "(?=b)"] {
+            m.case(
+                "mb_split",
+                vec![Value::from(pattern), Value::from("Ab\nabc")],
+            );
+        }
+    }
+    m.compare("mb-regex-state");
 }

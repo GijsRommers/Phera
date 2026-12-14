@@ -18,6 +18,7 @@ pub struct Settings {
     /// `None` is `"pass"`: `mb_output_handler` leaves output as it is.
     pub output: Option<Encoding>,
     pub regex: Encoding,
+    pub(crate) regex_options: crate::regex_options::Options,
     /// The last numeric `mb_substitute_character()`, which `"long"` and
     /// `"entity"` keep for invalid bytes.
     pub substitute_character: char,
@@ -34,6 +35,7 @@ impl Default for Settings {
             internal: Encoding::Utf8,
             output: Some(Encoding::Utf8),
             regex: Encoding::Utf8,
+            regex_options: Default::default(),
             substitute_character: '?',
             substitute: Substitute::default(),
             detect: vec![Encoding::Ascii, Encoding::Utf8],
