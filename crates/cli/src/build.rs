@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use phera_analyzer::sound::{
     self, AnalyzedWorld, BuildConfig, DiscoveredFile, DiscoveredWorld, audit_report_json,
-    audit_report_text, close_and_analyze, discover_initial, strict_violations,
+    audit_report_text, close_and_analyze_with, discover_initial, strict_violations,
 };
 use phera_aot::{
     AotImage, FileFlags, ImageClassEntry, ImageFileEntry, ImageInput, ImageManifest, ImageTarget,
@@ -344,6 +344,27 @@ pub(crate) fn run(options: BuildOptions) -> ExitCode {
     }
 }
 
+fn optimize_world(config: &BuildConfig, units: &mut [sound::CompiledWorldUnit]) {
+    if std::env::var_os("PHERA_DISABLE_WHOLE_APP_OPT").is_some() {
+        return;
+    }
+    let mut code: Vec<_> = units
+        .iter_mut()
+        .map(|u| Arc::unwrap_or_clone(std::mem::take(&mut u.unit)))
+        .collect();
+    let stats = phera_runtime::image::optimize_world_deterministic(
+        &mut code,
+        &config.native_classes,
+        &config.native_functions,
+    );
+    for (u, body) in units.iter_mut().zip(code) {
+        u.unit = Arc::new(body);
+    }
+    if std::env::var_os("PHERA_WHOLE_APP_STATS").is_some() {
+        eprintln!("PHERA_BUILD_WHOLE_APP_STATS: {stats:?}");
+    }
+}
+
 fn execute(options: BuildOptions) -> Result<ExitCode, String> {
     let started = Instant::now();
     let canonical_input = options
@@ -426,7 +447,7 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
     } else {
         discover_initial(&build_config)?
     };
-    let analyzed = close_and_analyze(
+    let analyzed = close_and_analyze_with(
         &build_config,
         initial.clone(),
         |path, bytes| {
@@ -435,6 +456,7 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
                 .map_err(|error| format!("{}: {}", path.display(), error.message))
         },
         blake2b_128,
+        optimize_world,
     )?;
 
     let cli_analyzed = if effective_target == BuildTarget::Both {
@@ -445,7 +467,7 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
             native_supertypes: cli_inventory.supertypes,
             ..build_config.clone()
         };
-        Some(close_and_analyze(
+        Some(close_and_analyze_with(
             &cli_config,
             initial,
             |path, bytes| {
@@ -454,6 +476,7 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
                     .map_err(|error| format!("{}: {}", path.display(), error.message))
             },
             blake2b_128,
+            optimize_world,
         )?)
     } else {
         None

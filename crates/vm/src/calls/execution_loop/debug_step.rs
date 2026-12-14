@@ -31,6 +31,7 @@ impl Vm {
         let mut machine = Machine {
             code: &self.code,
             classes: &mut self.classes,
+            functions: &self.function_table,
             stack: &mut self.call_stack,
             captures: &mut self.closure_captures,
             registers: &mut self.registers,

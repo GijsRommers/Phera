@@ -920,6 +920,18 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             )
     }
 
+    /// Direct-form `GuardCha` check; returning `false` restarts in canonical
+    /// code which cleanly jumps to `fallback`.
+    #[inline]
+    pub fn direct_guard_cha(
+        &self,
+        function: DirectFn,
+        kind: phera_bytecode::ChaGuardKind,
+        symbol: SymbolId,
+    ) -> bool {
+        self.machine.check_cha_guard(function.0, kind, symbol)
+    }
+
     /// `$value instanceof Name` (symbol `class` of `function`'s file), for
     /// a resolved name: no autoloading, as in PHP; a name no class of the
     /// request has answers `false`.
@@ -1833,4 +1845,11 @@ pub fn iter_end(iter: &mut Iter) {
     if let Some(array) = iter.array.take() {
         discard(array);
     }
+}
+
+/// Direct-form `GuardType`: true iff `value` is a non-reference value whose
+/// runtime type intersects `mask`.
+#[inline(always)]
+pub fn guard_type(value: &Value, mask: phera_bytecode::TypeMask) -> bool {
+    mask.intersects(crate::types::own_type(value))
 }

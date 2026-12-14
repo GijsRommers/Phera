@@ -215,6 +215,7 @@ impl Vm {
         for import in &entry.imports {
             self.code.write_import(import, class.index);
         }
+        self.classes.observe_declaration(unit.cha_world);
         self.classes.declare_entry(class);
     }
 
@@ -663,6 +664,7 @@ impl Vm {
                 },
             ));
         }
+        self.classes.observe_declaration(unit.cha_world);
         self.classes.insert(class);
         Ok(())
     }

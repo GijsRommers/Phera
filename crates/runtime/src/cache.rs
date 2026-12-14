@@ -314,6 +314,67 @@ impl CodeCache {
         )
     }
 
+    /// Runs whole-program CHA devirtualization, cross-file bytecode inlining,
+    /// and post-inline optimization across all preloaded units currently held
+    /// in this cache.
+    pub(crate) fn optimize_preloaded_world(
+        &self,
+    ) -> phera_compiler::whole_program::WholeProgramStats {
+        if self.image.is_some() {
+            return phera_compiler::whole_program::WholeProgramStats::default();
+        }
+        let slots: Vec<FileSlot> = {
+            let map = self.units.lock().unwrap_or_else(PoisonError::into_inner);
+            map.values().cloned().collect()
+        };
+        let mut live_slots: Vec<_> = Vec::with_capacity(slots.len());
+        let mut units: Vec<CompiledUnit> = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(rev) = guard.as_ref()
+                && let Ok(unit) = &rev.compiled
+            {
+                live_slots.push((slot.clone(), unit.clone()));
+                units.push((**unit).clone());
+            }
+        }
+        if units.is_empty() {
+            return phera_compiler::whole_program::WholeProgramStats::default();
+        }
+        let native_classes: std::collections::BTreeSet<String> = self
+            .registry
+            .classes()
+            .map(|c| c.name.to_ascii_lowercase())
+            .collect();
+        let native_functions: std::collections::BTreeSet<String> = self
+            .registry
+            .functions()
+            .map(|f| f.name.to_ascii_lowercase())
+            .collect();
+        let stats = phera_compiler::whole_program::optimize_world(
+            &mut units,
+            &native_classes,
+            &native_functions,
+        );
+        if stats.sites_inlined == 0 {
+            return stats;
+        }
+        for ((slot, original), unit) in live_slots.into_iter().zip(units) {
+            let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            // A concurrent timestamp refresh owns the newer revision.
+            if let Some(rev) = guard.as_mut()
+                && let Ok(current) = &rev.compiled
+                && Arc::ptr_eq(current, &original)
+            {
+                rev.compiled = Ok(Arc::new(unit));
+            }
+        }
+        if std::env::var_os("PHERA_WHOLE_APP_STATS").is_some() {
+            eprintln!("PHERA_WHOLE_APP_STATS: {stats:?}");
+        }
+        stats
+    }
+
     fn load_canonical(
         &self,
         canonical: &Path,

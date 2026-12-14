@@ -826,6 +826,20 @@ pub enum Instruction {
         op: crate::BuiltinFrame,
         dst: Reg,
     },
+    /// Guards whole-program CHA devirtualization / cross-file inlining.
+    /// Jumps to `fallback` if the closed-world assumption no longer holds.
+    GuardCha {
+        kind: ChaGuardKind,
+        symbol: SymbolId,
+        fallback: Target,
+    },
+    /// Jumps to `fallback` unless `reg` holds a defined, non-reference value
+    /// whose built-in runtime type intersects `mask` (exact match, no coercion).
+    GuardType {
+        reg: Reg,
+        mask: crate::TypeMask,
+        fallback: Target,
+    },
     InitUserCallback {
         callback: Reg,
         arguments: crate::CallbackArguments,
@@ -834,6 +848,18 @@ pub enum Instruction {
         src: Reg,
         arguments: crate::CallbackArguments,
     },
+}
+
+/// Which runtime invariant [`Instruction::GuardCha`] verifies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ChaGuardKind {
+    /// All classes belong to this world and there are no aliases or lazy objects.
+    WorldOnly = 0,
+    /// The named class was declared by this world, without aliasing.
+    ClassDeclared = 1,
+    /// The named function was declared by this world.
+    FunctionDeclared = 2,
 }
 
 // Keep instructions compact in the code slice and register-sized when copied

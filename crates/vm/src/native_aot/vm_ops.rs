@@ -357,6 +357,41 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         self.finish_at(ip, step)
     }
 
+    /// `GuardCha`: answers `ip + 1` if closed-world CHA invariant holds, else `fallback`.
+    #[inline(never)]
+    pub fn guard_cha(
+        &mut self,
+        ip: u32,
+        kind: phera_bytecode::ChaGuardKind,
+        symbol: SymbolId,
+        fallback: Target,
+    ) -> Result<u32, CompiledExit> {
+        if self
+            .machine
+            .check_cha_guard(self.frame.function, kind, symbol)
+        {
+            Ok(ip + 1)
+        } else {
+            Ok(fallback.0)
+        }
+    }
+
+    /// `GuardType`: answers `ip + 1` if `reg` matches `mask`, else `fallback`.
+    #[inline(always)]
+    pub fn guard_type(
+        &mut self,
+        ip: u32,
+        reg: Reg,
+        mask: phera_bytecode::TypeMask,
+        fallback: Target,
+    ) -> Result<u32, CompiledExit> {
+        if self.machine.check_type_guard(self.position(ip), reg, mask) {
+            Ok(ip + 1)
+        } else {
+            Ok(fallback.0)
+        }
+    }
+
     // -------------------------------------------------------------------------
     // `finally`, default parameters, `foreach`
     // -------------------------------------------------------------------------

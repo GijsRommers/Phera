@@ -1155,7 +1155,30 @@ impl<'a> Emitter<'a> {
             I::GuardBuiltin { call, .. } => {
                 self.branching(ip, &format!("ctx.guard_builtin({ip})"), &[call.0])
             }
-
+            I::GuardCha {
+                kind,
+                symbol,
+                fallback,
+            } => self.branching(
+                ip,
+                &format!(
+                    "ctx.guard_cha({ip}, phera_bytecode::ChaGuardKind::{kind:?}, SymbolId({}), Target({}))",
+                    symbol.0, fallback.0
+                ),
+                &[fallback.0],
+            ),
+            I::GuardType {
+                reg,
+                mask,
+                fallback,
+            } => self.branching(
+                ip,
+                &format!(
+                    "ctx.guard_type({ip}, Reg({}), TypeMask({}), Target({}))",
+                    reg.0, mask.0, fallback.0
+                ),
+                &[fallback.0],
+            ),
             // ---- Returns -----------------------------------------------------
             I::Return { src } => {
                 self.line(&format!(

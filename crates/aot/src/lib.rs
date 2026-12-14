@@ -421,7 +421,7 @@ function gen(array $items): \Generator {
 
     #[test]
     fn golden_opcode_schema_fingerprint_catches_accidental_drift() {
-        // Explicit opcode schema digest for the current 124-opcode ISA v1 table.
+        // Explicit opcode schema digest for the current opcode table.
         // Update intentionally ONLY when adding new permanent opcode entries.
         let digest = blake2b_128(opcodes::schema_description().as_bytes());
         assert_eq!(
@@ -447,9 +447,24 @@ function gen(array $items): \Generator {
         let inst = Instruction::ClearSet { registers };
         let encoded = opcodes::encode_instruction(inst);
         assert_eq!(opcodes::decode_instruction(&encoded).unwrap(), inst);
+        for inst in [
+            Instruction::GuardCha {
+                kind: phera_bytecode::ChaGuardKind::ClassDeclared,
+                symbol: phera_bytecode::SymbolId(42),
+                fallback: phera_bytecode::Target(70_000),
+            },
+            Instruction::GuardType {
+                reg: Reg(31),
+                mask: phera_bytecode::TypeMask::STRING.union(phera_bytecode::TypeMask::INT),
+                fallback: phera_bytecode::Target(255),
+            },
+        ] {
+            let encoded = opcodes::encode_instruction(inst);
+            assert_eq!(opcodes::decode_instruction(&encoded).unwrap(), inst);
+        }
         const EXPECTED_SCHEMA_DIGEST: [u8; 16] = [
-            0x1a, 0xb3, 0xe9, 0x36, 0xd0, 0xa2, 0x28, 0x12, 0x1a, 0x87, 0x01, 0xa1, 0x5e, 0x2d,
-            0x2a, 0x0e,
+            0xfb, 0x4f, 0xe9, 0xa5, 0x41, 0xc8, 0x40, 0xff, 0x7b, 0x8d, 0xda, 0xd4, 0x82, 0xb3,
+            0xf0, 0x43,
         ];
         assert_eq!(digest, EXPECTED_SCHEMA_DIGEST);
     }

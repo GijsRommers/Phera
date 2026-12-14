@@ -163,6 +163,11 @@ pub(crate) struct ClassTable {
     /// `crate::cycles`).
     allocations_before_collection: crate::cycles::Countdown,
     collection_requested: bool,
+    /// Active whole-program CHA world id (`0` = none loaded yet).
+    cha_world: u32,
+    /// Set once a dynamic class or `class_alias`
+    /// invalidates whole-program CHA assumptions for this request.
+    cha_invalid: bool,
 }
 
 impl ClassTable {
@@ -196,6 +201,8 @@ impl ClassTable {
             recycled: Vec::new(),
             allocations_before_collection: Default::default(),
             collection_requested: false,
+            cha_world: 0,
+            cha_invalid: false,
         }
     }
 
@@ -285,7 +292,7 @@ impl ClassTable {
     /// The class this request declared among the worker's entries named by
     /// `key`.
     #[inline]
-    fn declared_by_key(&self, key: phera_bytecode::NameKey) -> Option<&Rc<Class>> {
+    pub(crate) fn declared_by_key(&self, key: phera_bytecode::NameKey) -> Option<&Rc<Class>> {
         let mut position = self.worker.first(key);
         while let Some(at) = position {
             if let Some(Some(class)) = self.local.get(at as usize) {
@@ -388,11 +395,26 @@ impl ClassTable {
         if self.get_lowercase(&name).is_some() {
             return false;
         }
+        self.cha_invalid = true;
         let alias_index = self.aliases.len() as u32;
         Rc::make_mut(&mut self.order).push(Declared::Alias(alias_index));
         let key = phera_bytecode::name_keys::key(&name);
         Rc::make_mut(&mut self.aliases).push((name.into(), key, class.index.0));
         true
+    }
+
+    pub(crate) fn cha_ok(&self, world: u32) -> bool {
+        !self.cha_invalid && self.cha_world == world && !self.has_lazy_objects
+    }
+
+    /// The first user declaration establishes the request's world. Even
+    /// declarations before the first optimized include matter: eval may
+    /// have supplied a different implementation of a preloaded name.
+    pub(crate) fn observe_declaration(&mut self, world: u32) {
+        if self.cha_world == 0 {
+            self.cha_world = world;
+        }
+        self.cha_invalid |= world == 0 || world != self.cha_world;
     }
 
     /// The request's own classes, in declaration order.
@@ -758,6 +780,8 @@ impl ClassTable {
             recycled: Vec::new(),
             allocations_before_collection: self.allocations_before_collection.clone(),
             collection_requested: false,
+            cha_world: self.cha_world,
+            cha_invalid: self.cha_invalid,
         }
     }
 

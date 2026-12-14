@@ -200,6 +200,7 @@ impl Vm {
                     return Err(remaining.error(name));
                 }
             }
+            self.classes.observe_declaration(pending.unit.cha_world);
             self.classes.publish_delayed(pending.class);
             work.pop();
         }
