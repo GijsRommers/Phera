@@ -815,9 +815,7 @@ impl CodeTable {
     ) {
         let mut facts = self.facts(source).clone();
         facts.set_class(scope);
-        facts
-            .call_flags
-            .set(facts.call_flags.get() & !FunctionFacts::BUILTINS_BOUND);
+        facts.bound_groups.set(0);
         let cold = self.cold_facts(source).clone();
         self.cover(index + 1);
         self.put_facts(index, (facts, cold));
@@ -914,8 +912,8 @@ impl CodeTable {
             .instructions
             .iter()
             .enumerate()
-            .skip((ip - 1) & 3)
-            .step_by(4)
+            .skip((ip - 1) % FunctionFacts::GUARD_GROUPS)
+            .step_by(FunctionFacts::GUARD_GROUPS)
             .all(|(index, op)| {
                 !matches!(op, Instruction::GuardBuiltin { .. })
                     || matches!(
@@ -924,7 +922,7 @@ impl CodeTable {
                     )
             })
         {
-            facts.call_flags.set(facts.call_flags.get() | bit);
+            facts.bound_groups.set(facts.bound_groups.get() | bit);
         }
     }
 

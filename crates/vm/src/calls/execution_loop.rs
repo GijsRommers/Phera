@@ -1551,10 +1551,23 @@ impl<'a> Machine<'a> {
             Instruction::FetchThis { dst } | Instruction::ThisOrNull { dst } => {
                 self.fetch_this(position, dst)
             }
-            Instruction::Return { src } => {
-                self.leave_plain::<GUARDED>(position.frame, Some(src), facts)
+            Instruction::Return { .. } | Instruction::ReturnNull => {
+                let source = match *instruction {
+                    Instruction::Return { src } => Some(src),
+                    _ => None,
+                };
+                self.leave_plain::<GUARDED>(position.frame, source, facts)
             }
-            Instruction::ReturnNull => self.leave_plain_general::<GUARDED>(position.frame, None),
+            Instruction::MakeReference { dst, path } => {
+                self.make_local_reference(position, dst, path)
+            }
+            Instruction::CallNativeDirect {
+                function,
+                args,
+                count,
+                dst,
+                ..
+            } => self.call_native_direct::<GUARDED>(position, function, (args, count), dst),
             // The value operators (`crate::fast_values`), straight to their
             // own out-of-line step.
             Instruction::Binary { .. }
@@ -1586,7 +1599,6 @@ impl<'a> Machine<'a> {
             | Instruction::MakeClosure { .. }
             | Instruction::Capture { .. }
             | Instruction::InLiteralArray { .. }
-            | Instruction::CallNativeDirect { .. }
             | Instruction::AssignPath { .. }
             | Instruction::AssignPathFromLocal { .. }
             | Instruction::AssignOpPath { .. }
@@ -1597,7 +1609,6 @@ impl<'a> Machine<'a> {
             | Instruction::InstanceOf { .. }
             | Instruction::InstanceOfBranch { .. }
             | Instruction::InstanceOfBranchIf { .. }
-            | Instruction::MakeReference { .. }
             | Instruction::IterStart { .. }
             | Instruction::IterEnd { .. }
             | Instruction::FetchNamedClassConstant { .. }

@@ -39,6 +39,11 @@ pub(crate) struct LoopEnv<'a> {
     state: &'a mut RequestState,
     ini: IniView<'a>,
     strict_types: bool,
+    pending: Option<Box<PendingDiagnostics>>,
+}
+
+#[derive(Default)]
+struct PendingDiagnostics {
     /// What the function raised, in order, for the VM to publish.
     raised: Vec<(&'static str, PhpString)>,
     /// The frame the function asked to attach to its exception (see
@@ -52,14 +57,13 @@ impl<'a> LoopEnv<'a> {
             state,
             ini,
             strict_types,
-            raised: Vec::new(),
-            failed: None,
+            pending: None,
         }
     }
 
-    /// Nothing for the VM to publish.
-    fn is_quiet(&self) -> bool {
-        self.raised.is_empty() && self.failed.is_none()
+    #[cold]
+    fn pending(&mut self) -> &mut PendingDiagnostics {
+        self.pending.get_or_insert_with(Default::default)
     }
 }
 
@@ -69,15 +73,15 @@ impl Diagnostics for LoopEnv<'_> {
     }
 
     fn warning(&mut self, message: String) {
-        self.raised.push(("Warning", message.into()));
+        self.pending().raised.push(("Warning", message.into()));
     }
 
     fn notice(&mut self, message: String) {
-        self.raised.push(("Notice", message.into()));
+        self.pending().raised.push(("Notice", message.into()));
     }
 
     fn deprecated(&mut self, message: String) {
-        self.raised.push(("Deprecated", message.into()));
+        self.pending().raised.push(("Deprecated", message.into()));
     }
 }
 
@@ -114,7 +118,7 @@ impl NativeEnv for LoopEnv<'_> {
     ) -> NativeError {
         // What `Vm::native_call_error` records, recorded for the VM.
         if matches!(error, NativeError::Throw { .. }) {
-            self.failed = Some(Box::new((name.to_owned(), arguments.to_vec())));
+            self.pending().failed = Some(Box::new((name.to_owned(), arguments.to_vec())));
         }
         error
     }
@@ -124,7 +128,7 @@ impl NativeEnv for LoopEnv<'_> {
     }
 
     fn warning_bytes(&mut self, message: &[u8]) {
-        self.raised.push(("Warning", message.into()));
+        self.pending().raised.push(("Warning", message.into()));
     }
 
     fn notice(&mut self, message: String) {
@@ -170,7 +174,7 @@ impl Machine<'_> {
     pub(super) fn run_lean(
         &mut self,
         position: Position,
-        (body, name, id): (LeanFn, &'static str, NativeId),
+        (body, id): (LeanFn, NativeId),
         (base, count): (usize, usize),
         prepared: Option<usize>,
         destination: Reg,
@@ -184,20 +188,23 @@ impl Machine<'_> {
         let mut owned = None;
         let result = if let Some(window_body) = window_body {
             window_body(&mut env, self.registers.window(base, count))
+        } else if count == 0 {
+            body(&mut env, &[])
+        } else if let [Some(value)] = self.registers.window(base, count) {
+            // A single initialized slot is already a contiguous Value slice.
+            body(&mut env, std::slice::from_ref(value))
         } else {
             let arguments = owned.insert(take_arguments(self.registers, base, count));
             body(&mut env, &arguments[..count])
         };
-        if env.is_quiet()
+        if env.pending.is_none()
             && let Ok(value) = result
         {
             if let Some(start) = prepared {
                 let end = if owned.is_some() { base } else { base + count };
                 self.registers.release_prepared(start, end);
             } else if owned.is_none() {
-                for slot in self.registers.window_mut(base, count) {
-                    drop(slot.take());
-                }
+                self.registers.clear_arguments(base, count);
             }
             drop(owned);
             // The caller checked the destination. Both loops finish this
@@ -206,14 +213,15 @@ impl Machine<'_> {
                 .put_fast(position.frame.base() + destination.index(), value);
             return Step::Done(position.ip);
         }
-        let LoopEnv { raised, failed, .. } = env;
+        let PendingDiagnostics { raised, failed } =
+            env.pending.map(|pending| *pending).unwrap_or_default();
         let arguments = owned.unwrap_or_else(|| take_arguments(self.registers, base, count));
         if let Some(start) = prepared {
             self.registers.release_prepared(start, base);
         }
         self.publish(position.ip);
         self.stack.handed_back = Some(HandedBack::Lean(Box::new(LeanReplay {
-            name,
+            name: self.registry.function_at(id).expect("linked native").name,
             arguments,
             count,
             result,

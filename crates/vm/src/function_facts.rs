@@ -130,9 +130,10 @@ pub(crate) struct FunctionFacts {
     /// The declared return type's built-in types, when there is a return type.
     pub(crate) return_mask: Option<TypeMask>,
     pub(crate) shape: FunctionShape,
-    /// Packed call/return flags, including the first-binding shortcut, so hot
-    /// call/return checks need a single byte test instead of loading multiple fields.
+    /// Packed call and return flags.
     pub(crate) call_flags: std::cell::Cell<u8>,
+    /// Global first bindings grouped by post-instruction offset.
+    pub(crate) bound_groups: std::cell::Cell<u16>,
     /// Tier-2 eligibility computed once at unit load time so non-candidate
     /// routes and dirty loops inside mixed functions pay zero Tier-2 overhead.
     pub(crate) fast_candidate: FastCandidate,
@@ -171,19 +172,18 @@ impl ColdFacts {
 impl FunctionFacts {
     const NO_LOCAL: u32 = u32::MAX;
 
-    /// One bit per group of guard positions, keyed by the low two bits
-    /// of the post-instruction IP. A bit is set only when *every* guard
-    /// mapping to it has bound the global function.
-    pub(crate) const BUILTINS_BOUND: u8 = 0xf0;
+    /// Set only after every guard in the group has bound globally. The
+    /// separate bitmap fits in the padding of the 64-byte facts record.
+    pub(crate) const GUARD_GROUPS: usize = u16::BITS as usize;
 
     #[inline(always)]
-    pub(crate) fn builtin_bit(ip: usize) -> u8 {
-        0x10 << (ip & 3)
+    pub(crate) fn builtin_bit(ip: usize) -> u16 {
+        1 << (ip % Self::GUARD_GROUPS)
     }
 
     #[inline(always)]
     pub(crate) fn builtin_bound(&self, ip: usize) -> bool {
-        self.call_flags.get() & Self::builtin_bit(ip) != 0
+        self.bound_groups.get() & Self::builtin_bit(ip) != 0
     }
 
     pub(crate) const CALL_PLAIN: u8 = 1 << 0;
@@ -417,6 +417,7 @@ impl FunctionFacts {
             return_mask: signature.return_mask,
             shape: signature.shape,
             call_flags: std::cell::Cell::new(call_flags),
+            bound_groups: std::cell::Cell::new(0),
             fast_candidate: FastCandidate::None,
             fast_disabled: std::cell::Cell::new(false),
             leaf,

@@ -415,11 +415,12 @@ impl Machine<'_> {
         if frame.kind() == CallKind::Function {
             return Step::Slow;
         }
-        let this = match self.registers.window(frame.base() - 1, 1) {
-            [Some(Value::Object(object))] => Value::Object(object.clone()),
+        let this = match self.registers.slot_at(frame.base() - 1) {
+            Some(Some(Value::Object(object))) => Value::Object(object.clone()),
             _ => return Step::Slow,
         };
-        self.registers.put(frame.base() + destination.index(), this);
+        self.registers
+            .put_fast(frame.base() + destination.index(), this);
         Step::Done(position.ip)
     }
 }
