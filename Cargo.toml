@@ -249,8 +249,8 @@ mysql_async = { version = "0.37.1", default-features = false, features = [
 ] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 tz-rs = { version = "=0.7.3", default-features = false, features = ["alloc"] }
-jiff-tzdb = "=0.1.9"
-tzdb_data = "=0.2.5"
+jiff-tzdb = "=1.0.0"
+tzdb_data = "=0.2.7"
 
 # Release builds are what gets measured and deployed. Whole-program
 # optimisation lets the compiler inline across crates (the value type lives in

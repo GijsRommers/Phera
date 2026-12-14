@@ -336,7 +336,7 @@ pub fn set(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 }
 
 pub fn version(_: &mut dyn Context, _: &[Value]) -> NativeResult {
-    Ok(Value::from("2026.5"))
+    Ok(Value::from("2026.6"))
 }
 
 /// The historical US rules used by PHP's four legacy POSIX identifiers.
