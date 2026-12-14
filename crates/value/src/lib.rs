@@ -56,3 +56,9 @@ pub use properties::{DeferredProperty, Properties, PropertyLayout};
 pub use string::{PhpString, StringBuilder, TextKind};
 pub use value::{Value, ValueRef};
 pub use weak_object::WeakObject;
+
+/// Hash a borrowed byte range with the same seed as PHP string keys.
+#[inline]
+pub fn byte_hash(bytes: &[u8]) -> u32 {
+    array::hash_string_key(bytes)
+}

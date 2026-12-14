@@ -36,8 +36,7 @@ pub(crate) fn captured(
     flags: CaptureFlags,
 ) -> Value {
     let value = match span {
-        Some((0, end)) if end == subject.len() => subject.to_value(),
-        Some((start, end)) => Value::from(&subject.as_bytes()[start..end]),
+        Some((start, end)) => subject.slice(start..end),
         None if flags.unmatched_null => Value::Null,
         None => Value::interned(b""),
     };
@@ -48,6 +47,29 @@ pub(crate) fn captured(
         ])
     } else {
         value
+    }
+}
+
+/// A short token enclosed by one capturing group produces [token, token].
+/// Keep only immutable, packed rows in this request. A caller that changes
+/// either slot or takes a reference separates the row through ordinary COW.
+/// Neither the PCRE locations nor the subject survive the call.
+#[derive(Default)]
+pub(crate) struct CapturePairs([Option<std::rc::Rc<PhpArray>>; 32]);
+phera_extension_api::state_slot!(CapturePairs);
+
+impl CapturePairs {
+    pub(crate) fn row(&mut self, token: &[u8]) -> Value {
+        let slot = &mut self.0[phera_extension_api::value::byte_hash(token) as usize & 31];
+        if let Some(row) = slot
+            && row.get_int(0).and_then(Value::as_str_bytes) == Some(token)
+        {
+            return Value::Array(row.clone());
+        }
+        let value = Value::from(token);
+        let row = std::rc::Rc::new(PhpArray::from_values([value.clone(), value], 2));
+        *slot = Some(row.clone());
+        Value::Array(row)
     }
 }
 
@@ -73,6 +95,13 @@ pub(crate) fn row_from_locations(
         names.iter().flatten().count()
     };
     if named == 0 && mark.is_none() {
+        // A single enclosing group often covers the entire match. Compare
+        // PCRE's byte ranges before building either string. Both slots can
+        // share the immutable value until a PHP write separates them.
+        if length == 2 && !flags.offsets && locations.get(0) == locations.get(1) {
+            let value = captured(subject, locations.get(0), flags);
+            return list([value.clone(), value]);
+        }
         return list((0..length).map(|index| captured(subject, locations.get(index), flags)));
     }
     let mut result = PhpArray::with_map_capacity(length + named + usize::from(mark.is_some()));

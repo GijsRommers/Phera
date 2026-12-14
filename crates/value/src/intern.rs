@@ -242,6 +242,25 @@ pub enum StrRef<'a> {
 }
 
 impl<'a> StrRef<'a> {
+    /// PHP byte slice with an independent COW lifetime. Short fragments fit
+    /// inline, while larger ranges can share the original heap buffer.
+    pub fn slice(self, range: std::ops::Range<usize>) -> Value {
+        let bytes = &self.as_bytes()[range.clone()];
+        if bytes.len() == self.len() {
+            return self.to_value();
+        }
+        if bytes.len() > crate::string::INLINE_CAPACITY
+            && let Self::Dynamic(owner) = self
+            && let Some(view) = owner.view(range.start, range.end)
+        {
+            return Value::String(view);
+        }
+        if bytes.len() > 1 && self.known_text() == Some(TextKind::Ascii) {
+            return Value::String(PhpString::with_text(bytes, TextKind::Ascii));
+        }
+        Value::from(bytes)
+    }
+
     #[inline(always)]
     pub fn as_bytes(self) -> &'a [u8] {
         match self {

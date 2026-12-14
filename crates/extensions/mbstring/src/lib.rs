@@ -56,6 +56,7 @@ impl Extension for Mbstring {
 
     fn register(&self, registry: &mut Registry) {
         // How a fork of a snapshot gets this extension's request state.
+        registry.fork_state::<phera_extension_api::ShortSlices>(phera_extension_api::fresh_state);
         registry.fork_state::<crate::state::Settings>(
             phera_extension_api::copy_state::<crate::state::Settings>,
         );

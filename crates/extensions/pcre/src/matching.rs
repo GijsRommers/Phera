@@ -12,9 +12,7 @@ use crate::errors::Error;
 use crate::flags::{self, CaptureFlags, Order};
 use crate::scan::Scanner;
 use crate::{cache, errors, matches};
-use phera_extension_api::{
-    InternedStr, NativeEnv, NativeError, NativeResult, PhpArray, StrRef, Value, args,
-};
+use phera_extension_api::{InternedStr, NativeEnv, NativeError, NativeResult, StrRef, Value, args};
 
 pub(crate) fn single(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     run(context, arguments, Function::Match)
@@ -111,7 +109,7 @@ fn execute(
     // nothing in between can observe `$matches`.
     let empty_matches = || {
         if let Some(cell) = args.captures {
-            *cell.borrow_mut() = Value::from(PhpArray::new());
+            *cell.borrow_mut() = Value::empty_array();
         }
     };
     let flags = args.flags;
@@ -150,12 +148,28 @@ fn execute(
         matches::row_from_locations(subject, locations, &compiled, capture_flags, mark)
     };
     let Some(order) = order else {
-        let (count, row) = match scanner.next_with_mark(row) {
+        let found = scanner.next_with_mark(|locations, mark| {
+            if flags == 0
+                && compiled.named_groups == 0
+                && mark.is_none()
+                && crate::scan::matched_groups(locations) == 2
+                && let Some((start, end)) = locations.get(0)
+                && end - start <= 32
+                && locations.get(1) == Some((start, end))
+            {
+                return context
+                    .state()
+                    .slot_or_default::<matches::CapturePairs>()
+                    .row(&subject.as_bytes()[start..end]);
+            }
+            row(locations, mark)
+        });
+        let (count, row) = match found {
             Some(Ok(row)) => (Value::Int(1), row),
-            None => (Value::Int(0), Value::from(PhpArray::new())),
+            None => (Value::Int(0), Value::empty_array()),
             Some(Err(error)) => {
                 errors::set(context, error);
-                (Value::Bool(false), Value::from(PhpArray::new()))
+                (Value::Bool(false), Value::empty_array())
             }
         };
         *captures.borrow_mut() = row;

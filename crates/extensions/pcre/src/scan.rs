@@ -139,9 +139,12 @@ impl Cursor {
     /// `position` must not fall inside a character.
     fn validate(&self, compiled: &Compiled, subject: &[u8]) -> Result<(), Error> {
         if compiled.utf {
-            if subject
-                .get(self.position)
-                .is_some_and(|&byte| is_continuation(byte))
+            // At byte zero a leading continuation byte is malformed input.
+            // Only a nonzero offset can split a character in this subject.
+            if self.position != 0
+                && subject
+                    .get(self.position)
+                    .is_some_and(|&byte| is_continuation(byte))
             {
                 return Err(Error::Utf8Offset);
             }

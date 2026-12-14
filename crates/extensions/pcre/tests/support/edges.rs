@@ -4,6 +4,19 @@ use super::{Matrix, list, reference};
 use phera_extension_api::{ArrayKey, PhpArray, Value};
 
 pub fn cases(matrix: &mut Matrix) {
+    // The same continuation byte at the start of a slice and inside its owner.
+    for (subject, offset) in [(vec![0xa9], 0), ("é".as_bytes().to_vec(), 1)] {
+        matrix.case(
+            "preg_match",
+            vec![
+                Value::from("/./u"),
+                Value::from(subject),
+                reference(),
+                Value::Int(0),
+                Value::Int(offset),
+            ],
+        );
+    }
     for bytes in [
         vec![0xff],
         vec![b'a', 0xff],
