@@ -65,7 +65,8 @@ const REVERSE: &[Param] = &[
     Param::new("isDST", ParamType::Int).optional(),
 ];
 const METHODS: &[MethodEntry] = &[
-    MethodEntry::public("__construct", ZONE_INPUT, timezone::construct),
+    MethodEntry::public("__construct", ZONE_INPUT, timezone::construct)
+        .with_quiet(timezone::quiet_construct),
     MethodEntry::public("getName", &[], timezone::name),
     MethodEntry::public("getOffset", &[DATE_OBJECT], timezone::offset),
     MethodEntry::public("getLocation", &[], timezone::location),

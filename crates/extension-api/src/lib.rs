@@ -36,10 +36,10 @@ pub use arguments::{
 };
 pub use callback_loop::{CallbackLoop, CallbackLoopFn, LoopStep};
 pub use class::{
-    AsyncMethod, ClassEntry, ClassKind, DirectMethod, MethodEntry, MethodPreparation, MethodReturn,
-    NativeMethod, NativePropertyAccess, NativePropertyMutation, NativePropertyRead,
-    NativeStringProperty, PrepareMethod, PropertyEntry, PropertyType, ReadyMethod, SyncMethod,
-    Visibility, WindowMethod,
+    AsyncMethod, ClassEntry, ClassKind, DirectMethod, MethodEntry, MethodEnv, MethodPreparation,
+    MethodReturn, NativeMethod, NativePropertyAccess, NativePropertyMutation, NativePropertyRead,
+    NativeStringProperty, PrepareMethod, PropertyEntry, PropertyType, QuietMethod, ReadyMethod,
+    SyncMethod, Visibility, WindowMethod,
 };
 pub use context::{
     Context, GeneratorOperation, LocalFuture, NativeEnv, OutputDiagnostics, PropertyView,

@@ -57,14 +57,15 @@ impl Machine<'_> {
     }
 
     /// `InitMethodCall` of any other public native method: the call's
-    /// description, as the VM's method preparation makes it. The call
-    /// itself runs the method from the batch loop.
+    /// description, as the VM's method preparation makes it. Mark quiet
+    /// handlers for a first attempt with the full positional window.
     pub(super) fn prepare_native_method(
         &mut self,
         position: Position,
         context: MethodContext,
         method: Rc<Method>,
     ) -> Step {
+        let quiet = matches!(&method.body, MethodBody::Native(entry) if entry.quiet.is_some());
         let signature = method.signature(self.code);
         let callee = Callee {
             name: signature.name.clone(),
@@ -73,6 +74,9 @@ impl Machine<'_> {
             target: CallTarget::Method { method, context },
         };
         super::pending::prepare_general(self.stack, self.registers, callee);
+        if quiet && let Some(call) = self.stack.last_call_mut() {
+            call.flags.insert(CallFlags::DIRECT_NATIVE);
+        }
         Step::Done(position.ip)
     }
 
@@ -196,23 +200,72 @@ impl Machine<'_> {
         let MethodBody::Native(entry) = method.body else {
             return Step::Slow;
         };
-        let (Some(direct), Some(receiver)) = (entry.direct, context.receiver.as_deref()) else {
-            return Step::Slow;
-        };
+
         let required = entry.params.iter().filter(|param| !param.optional).count();
         let sent = call.sent as usize;
         if sent < required || sent > entry.params.len() {
             return Step::Slow;
         }
         let operands = self.registers.window(call.base(), call.sent as usize);
-        if operands.len() != call.sent as usize
-            || !super::native_signature::accepts_direct(entry.params, operands)
-        {
+        if operands.len() != sent {
             return Step::Slow;
         }
-        let Some(value) = direct(receiver, operands) else {
+        let answer = if let Some(handler) = entry.quiet {
+            if !self.runs_lean()
+                || entry.preparation.is_some()
+                || entry.params.iter().any(|p| p.by_ref || p.variadic)
+                || context
+                    .receiver
+                    .as_ref()
+                    .is_some_and(|o| o.lazy().is_some())
+                || operands
+                    .iter()
+                    .any(|slot| slot.as_ref().is_none_or(Value::is_reference))
+            {
+                return Step::Slow;
+            }
+            let ini = crate::ini::IniView::new(
+                self.registry,
+                self.ini_overrides,
+                self.echo.and_then(|echo| echo.output.web_diagnostics_dev()),
+            );
+            let mut env = QuietEnv {
+                native: super::lean_natives::LoopEnv::new(
+                    self.state,
+                    ini,
+                    self.code.function(position.frame.function).strict_types,
+                ),
+                code: self.code,
+                classes: self.classes,
+                reflection: self.reflection,
+            };
+            handler(
+                &mut env,
+                context.receiver.as_ref(),
+                &context.called.name,
+                operands,
+            )
+        } else {
+            let (Some(direct), Some(receiver)) = (entry.direct, context.receiver.as_deref()) else {
+                return Step::Slow;
+            };
+            if !super::native_signature::accepts_direct(entry.params, operands) {
+                return Step::Slow;
+            }
+            direct(receiver, operands)
+        };
+        let Some(mut value) = answer else {
             return Step::Slow;
         };
+        if context.invocation == crate::classes::Invocation::Constructor {
+            value = Value::Object(
+                context
+                    .receiver
+                    .as_ref()
+                    .expect("constructor receiver")
+                    .clone(),
+            );
+        }
         self.stack.pop_plain();
         self.registers.truncate(call.start());
         self.registers
@@ -222,5 +275,137 @@ impl Machine<'_> {
             return Step::Yield;
         }
         Step::Done(position.ip)
+    }
+}
+
+impl Machine<'_> {
+    #[inline(never)]
+    pub(super) fn quiet_function(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        base: usize,
+        count: usize,
+        prepared: Option<usize>,
+        handler: fn(&mut dyn phera_extension_api::MethodEnv, &[Option<Value>]) -> Option<Value>,
+    ) -> Option<Step> {
+        let ini = crate::ini::IniView::new(
+            self.registry,
+            self.ini_overrides,
+            self.echo.and_then(|echo| echo.output.web_diagnostics_dev()),
+        );
+        let mut env = QuietEnv {
+            native: super::lean_natives::LoopEnv::new(
+                self.state,
+                ini,
+                self.code.function(position.frame.function).strict_types,
+            ),
+            code: self.code,
+            classes: self.classes,
+            reflection: self.reflection,
+        };
+        let result = handler(&mut env, self.registers.window(base, count))?;
+        if let Some(start) = prepared {
+            self.stack.pop_plain();
+            self.registers.truncate(start);
+        } else {
+            for slot in self.registers.window_mut(base, count) {
+                drop(slot.take());
+            }
+        }
+        self.registers
+            .put(position.frame.base() + destination.index(), result);
+        Some(Step::Done(position.ip))
+    }
+}
+
+struct QuietEnv<'a> {
+    native: super::lean_natives::LoopEnv<'a>,
+    code: &'a crate::code_table::CodeTable,
+    classes: &'a mut crate::classes::ClassTable,
+    reflection: Option<&'a crate::reflection::ReflectionCache>,
+}
+
+impl phera_extension_api::MethodEnv for QuietEnv<'_> {
+    fn native(&mut self) -> &mut dyn phera_extension_api::NativeEnv {
+        &mut self.native
+    }
+
+    fn can_allocate(&self, name: &str) -> bool {
+        self.allocation_class(name).is_some()
+    }
+
+    fn allocate(&mut self, name: &str) -> Option<Rc<Object>> {
+        let class = self.allocation_class(name)?;
+        let template = class.property_template.clone()?;
+        Some(self.classes.allocate_with_properties(class, template))
+    }
+
+    fn class_info(&self, name: &str) -> Option<Rc<phera_extension_api::reflection::ClassInfo>> {
+        self.reflection?.info(self.classes.get(name)?.index)
+    }
+
+    fn properties(&self, class: u32) -> Option<phera_extension_api::reflection::Members> {
+        self.reflection?
+            .properties(crate::classes::ClassIndex::from_number(class))
+    }
+
+    fn function_info(
+        &self,
+        value: &Value,
+    ) -> Option<Rc<phera_extension_api::reflection::FunctionInfo>> {
+        match value {
+            Value::Object(object) if object.class.name() == "Closure" => {
+                self.code.closure_info(object)
+            }
+            _ => self
+                .reflection?
+                .named_function(&String::from_utf8_lossy(value.as_str_bytes()?)),
+        }
+    }
+
+    fn plain_fields(
+        &self,
+        object: &Object,
+    ) -> Option<Rc<[phera_extension_api::serialization::SerializedProperty]>> {
+        if object.lazy().is_some() {
+            return None;
+        }
+        crate::serialization::layout::fields(
+            object
+                .class
+                .as_any()
+                .downcast_ref::<crate::classes::Class>()?,
+        )
+    }
+
+    fn closure_uses(
+        &self,
+        target: &phera_extension_api::reflection::FunctionTarget,
+    ) -> Option<Value> {
+        self.code.reflection_closure_uses(target).ok()
+    }
+}
+
+impl QuietEnv<'_> {
+    /// Object factories must leave initializer evaluation, reference tracking
+    /// and exception setup to the VM.
+    fn allocation_class(&self, name: &str) -> Option<Rc<crate::classes::Class>> {
+        let class = self.classes.get(name)?;
+        if class.is_abstract
+            || class.is_throwable
+            || class.property_template.is_none()
+            || class
+                .magic
+                .as_ref()
+                .is_some_and(|magic| magic.destruct.is_some())
+            || class
+                .defaults
+                .iter()
+                .any(|property| property.value.is_reference())
+        {
+            return None;
+        }
+        Some(class)
     }
 }

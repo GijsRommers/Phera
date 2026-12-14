@@ -5,12 +5,12 @@ pub(crate) mod sequence;
 
 use std::{collections::HashMap, rc::Rc};
 
-use phera_extension_api::serialization::precision;
 use phera_extension_api::value::with_float_repr;
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, PropertyPurpose,
     PropertyView, PropertyViewContinuation, PropertyViewRequest, Value,
 };
+use phera_extension_api::{MethodEnv, NativeEnv};
 
 use crate::wire::Writer;
 
@@ -46,6 +46,35 @@ struct Encoder {
 pub(crate) struct SerializationSlots {
     identities: HashMap<Identity, (usize, Value)>,
     count: usize,
+}
+
+/// Keep the same iterative writer and identity table. Until completion all
+/// writes are private, so references, hooks and lazy views can retry safely.
+pub(crate) fn quiet(env: &mut dyn MethodEnv, arguments: &[Option<Value>]) -> Option<Value> {
+    let [Some(value)] = arguments else {
+        return None;
+    };
+    if env.native().state().get::<SerializationSlots>().is_some() {
+        return None;
+    }
+    let mut encoder = Encoder::default();
+    let mut value = value.clone();
+    loop {
+        if value.is_reference() {
+            return None;
+        }
+        if let Some(object) = encoder.value(env.native(), value).ok()? {
+            let fields = env.plain_fields(&object)?;
+            if !encoder.write_fields(env.native(), &object, &fields).ok()? {
+                return None;
+            }
+        }
+        let Some(next) = encoder.next_value(env.native()) else {
+            break;
+        };
+        value = next;
+    }
+    Some(Value::from(encoder.output.finish()))
 }
 
 pub async fn serialize(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
@@ -226,7 +255,7 @@ impl Encoder {
         result
     }
 
-    fn next_value(&mut self, context: &mut dyn Context) -> Option<Value> {
+    fn next_value(&mut self, context: &mut dyn NativeEnv) -> Option<Value> {
         while let Some(frame) = self.frames.last_mut() {
             if let Some(position) = frame.position
                 && let Some((key, value)) = frame.entries.entry_at(position)
@@ -306,7 +335,7 @@ impl Encoder {
 
     fn value(
         &mut self,
-        context: &mut dyn Context,
+        context: &mut dyn NativeEnv,
         value: Value,
     ) -> Result<Option<Rc<Object>>, NativeError> {
         let resolved = if matches!(value, Value::Reference(_) | Value::Object(_)) {
@@ -338,7 +367,7 @@ impl Encoder {
 fn write_scalar(
     output: &mut Writer,
     cached_precision: &mut Option<i32>,
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     value: &Value,
 ) -> bool {
     match value {
@@ -346,7 +375,8 @@ fn write_scalar(
         Value::Bool(boolean) => output.boolean(*boolean),
         Value::Int(integer) => output.integer(*integer),
         Value::Float(float) => {
-            let precision = *cached_precision.get_or_insert_with(|| precision(context));
+            let precision =
+                *cached_precision.get_or_insert_with(|| context.serialization_precision());
             if precision >= 0 || !output.short_float(*float) {
                 with_float_repr(*float, precision, |decimal| output.float(decimal));
             }

@@ -36,6 +36,22 @@ fn input_zone(input: &[u8], site: &str) -> Result<Result<ZoneKind, String>, Nati
     Ok(parse(input))
 }
 
+pub(super) fn quiet_construct(
+    _: &mut dyn phera_extension_api::MethodEnv,
+    this: This<'_>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let [Some(input)] = args else {
+        return None;
+    };
+    let zone = input_zone(input.as_str_bytes()?, "DateTimeZone::__construct")
+        .ok()?
+        .ok()?;
+    store(this?, zone);
+    Some(Value::Null)
+}
+
 pub fn construct(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
     let zone =
         input_zone(args::bytes(arguments, 0), "DateTimeZone::__construct")?.map_err(|message| {

@@ -30,9 +30,9 @@ use super::execution_loop::{BatchExit, HandedBack, Machine, Position, Step, YIEL
 use crate::Vm;
 use crate::ini::IniView;
 
-/// How many arguments a lean call in the loop passes at most: as many as
-/// `CallNativeDirect` checks (see `NativeLink`).
-pub(crate) const LEAN_ARGUMENTS: usize = 4;
+/// Keep short variadic calls in the loop as well as direct calls. Direct
+/// links retain their smaller mask table.
+pub(crate) const LEAN_ARGUMENTS: usize = 8;
 
 /// The environment of a lean native function run by the interpreter loop.
 pub(crate) struct LoopEnv<'a> {
@@ -47,7 +47,7 @@ pub(crate) struct LoopEnv<'a> {
 }
 
 impl<'a> LoopEnv<'a> {
-    fn new(state: &'a mut RequestState, ini: IniView<'a>, strict_types: bool) -> Self {
+    pub(super) fn new(state: &'a mut RequestState, ini: IniView<'a>, strict_types: bool) -> Self {
         Self {
             state,
             ini,

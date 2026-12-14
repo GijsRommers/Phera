@@ -350,6 +350,35 @@ impl Machine<'_> {
                         }
                         Some(function)
                     }
+                    SiteOutcome::BinaryProperties {
+                        function,
+                        left,
+                        right,
+                        op,
+                    } => {
+                        if !GUARDED
+                            && self.stack.depth() < self.frame_limit
+                            && let Some(value) =
+                                self.binary_properties(object, function, left, right, op)
+                        {
+                            if site.receiver_taken {
+                                drop(self.registers.take_defined(receiver));
+                            }
+                            self.work = *work;
+                            let step = self.finish_leaf(
+                                Position {
+                                    ip: site.after.index(),
+                                    ..position
+                                },
+                                destination,
+                                value,
+                                function,
+                            );
+                            *work = self.work;
+                            return step;
+                        }
+                        Some(function)
+                    }
                     SiteOutcome::IssetElement {
                         function,
                         slot,
@@ -930,6 +959,7 @@ impl Machine<'_> {
             ),
             SiteOutcome::EnterPlain { function, .. }
             | SiteOutcome::PropGetter { function, .. }
+            | SiteOutcome::BinaryProperties { function, .. }
             | SiteOutcome::IssetElement { function, .. }
             | SiteOutcome::LeafParam { function, .. }
             | SiteOutcome::LeafInt { function, .. }
@@ -1054,6 +1084,89 @@ impl Machine<'_> {
         Some(entry)
     }
 
+    /// Resolve both reads in the declaring scope. A hook, dynamic lookup
+    /// or missing slot leaves the entire method to ordinary frame entry.
+    #[cold]
+    fn binary_property_site(&self, function: FunctionIndex, class: &Class) -> Option<SiteOutcome> {
+        use Instruction as I;
+        let [
+            I::FetchProp {
+                dst: a,
+                path: first,
+                mode: phera_bytecode::FetchMode::Read,
+                is_this: true,
+                ..
+            },
+            I::FetchProp {
+                dst: b,
+                path: second,
+                mode: phera_bytecode::FetchMode::Read,
+                is_this: true,
+                ..
+            },
+            I::Binary { op, dst, lhs, rhs },
+            I::Return { src },
+            I::ReturnNull,
+        ] = self.code.instructions(function)
+        else {
+            return None;
+        };
+        let body = self.code.function(function);
+        let table = class.property_table();
+        if body.returns_reference
+            || table.has_native_props()
+            || a == b
+            || a != lhs
+            || b != rhs
+            || dst != src
+        {
+            return None;
+        }
+        let scope = self.code.facts(function).class();
+        let slot = |path: phera_bytecode::PathId| {
+            let path = body.paths.get(path.index())?;
+            let [PathStep::Property(name)] = path.steps.as_slice() else {
+                return None;
+            };
+            let property = table.resolve(self.code.unit_prop_key(function, *name), scope)?;
+            if !property.visible_to(scope, self.classes) || !property.is_plain_readable() {
+                return None;
+            }
+            u16::try_from(property.slot()).ok()
+        };
+        Some(SiteOutcome::BinaryProperties {
+            function,
+            left: slot(*first)?,
+            right: slot(*second)?,
+            op: *op,
+        })
+    }
+
+    #[inline(never)]
+    fn binary_properties(
+        &self,
+        object: &Object,
+        function: FunctionIndex,
+        left: u16,
+        right: u16,
+        op: phera_bytecode::BinaryOp,
+    ) -> Option<Value> {
+        if self.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        let read = |slot: u16| match object.read_slot_fast(usize::from(slot)) {
+            SlotRead::Int(n) => Some(Value::Int(n)),
+            SlotRead::Float(f) => Some(Value::Float(f)),
+            _ => None,
+        };
+        super::fast_leaf::evaluate_binary(
+            op,
+            self.code.facts(function).return_mask,
+            &read(left)?,
+            &read(right)?,
+        )
+    }
+
     /// What method site `site` does for a receiver of class `class`: the
     /// method found by name, and whether the site's scope may call it. It
     /// depends on nothing else, so the site records it.
@@ -1091,6 +1204,12 @@ impl Machine<'_> {
                         } else {
                             0
                         };
+                        if site.arguments == 0
+                            && callee_facts.parameters == 0
+                            && let Some(outcome) = self.binary_property_site(function, class)
+                        {
+                            return outcome;
+                        }
                         match callee_facts.leaf {
                             FunctionLeaf::ReturnIsset(path) => {
                                 if let Some(outcome) =

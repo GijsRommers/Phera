@@ -216,7 +216,11 @@ pub(crate) fn register(registry: &mut Registry) {
                     Ok(Value::Null)
                 })
                 .with_preparation(|c, _, _| accessible(c, "ReflectionProperty")),
-                MethodEntry::public_async("getDeclaringClass", &[], declaring),
+                MethodEntry::public_async("getDeclaringClass", &[], declaring).with_quiet(
+                    |env, this, _, _| {
+                        crate::class::quiet_class(env, &crate::member::reflected(this).ok()?.class)
+                    },
+                ),
                 MethodEntry::public_async("getAttributes", crate::attribute::FILTER, |c, o, a| {
                     attributes(c, o, a, "ReflectionProperty")
                 })

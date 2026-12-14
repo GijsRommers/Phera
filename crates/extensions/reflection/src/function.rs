@@ -34,7 +34,19 @@ pub(crate) fn register(registry: &mut Registry) {
                     const { &[Param::new("function", ParamType::ClosureOrString)] },
                     construct,
                 )
-                .with_ready(|c, o, a| Some(construct(c, Some(o), a))),
+                .with_ready(|c, o, a| Some(construct(c, Some(o), a)))
+                .with_quiet(|env, this, _, args| {
+                    let [Some(value)] = args else {
+                        return None;
+                    };
+                    let function = env.function_info(value)?;
+                    let object = this?;
+                    if object.native.try_borrow_mut().is_err() {
+                        return None;
+                    }
+                    keep_closure(object, &function.target);
+                    bind(object, Some(&function.name), function.clone()).ok()
+                }),
                 MethodEntry::public("isAnonymous", &[], |_, o, _| {
                     data(o, |f| Value::Bool(f.anonymous))
                 }),
@@ -127,10 +139,17 @@ const ABSTRACT_METHODS: &[MethodEntry] = &[
     }),
     MethodEntry::public_async("getClosureCalledClass", &[], |c, o, _| {
         class(c, o, |f| f.closure_called.as_deref())
-    }),
+    })
+    .with_quiet(
+        |env, this, _, _| match reflected(this).ok()?.closure_called.as_deref() {
+            Some(name) => crate::class::quiet_class(env, name),
+            None => Some(Value::Null),
+        },
+    ),
     MethodEntry::public("getClosureUsedVariables", &[], |c, o, _| {
         engine(c)?.reflect_closure_uses(&reflected(o)?.target)
-    }),
+    })
+    .with_quiet(|env, this, _, _| env.closure_uses(&reflected(this).ok()?.target)),
     MethodEntry::public("getFileName", &[], |_, o, _| {
         data(o, |f| {
             f.source

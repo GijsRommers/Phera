@@ -335,7 +335,6 @@ impl Vm {
     /// callback frames. Until every result fits, the prepared call stays intact
     /// so the ordinary loop can report the first warning or error with its trace.
     fn map_binary_leaf(&self, callee: &Callee, input: &PhpArray) -> Option<PhpArray> {
-        use super::fast_leaf::BinaryLeaf;
         use crate::calls::call_state::CallTarget;
         use crate::classes::{Invocation, MethodBody};
         use crate::closures::{ClosureOrigin, ClosureState};
@@ -367,23 +366,7 @@ impl Vm {
             }
             _ => return None,
         };
-        let facts = self.code.facts(function);
-        if facts.parameters != 1 || !facts.takes_value(0) {
-            return None;
-        }
-        let leaf = BinaryLeaf::of(facts)?;
-        let mut result = PhpArray::with_capacity(input.len());
-        for (key, argument) in input.iter() {
-            if facts.is_typed(0)
-                && !self.code.parameter_masks(function)[0]
-                    .intersects(crate::types::own_type(argument))
-            {
-                return None;
-            }
-            let value = leaf.evaluate(|index| (index == 0).then_some(argument), captures)?;
-            result.insert(key, value);
-        }
-        Some(result)
+        map_binary_values(&self.code, function, captures, input)
     }
 
     /// Runs `array_map` over 1 or 2 arrays synchronously when the callback is a
@@ -939,4 +922,30 @@ pub(super) fn callable_ready_for_loop(callback: &Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// Reuse the same all-or-nothing evaluation from the interpreter and VM.
+pub(super) fn map_binary_values(
+    code: &crate::code_table::CodeTable,
+    function: crate::code_table::FunctionIndex,
+    captures: &[Option<Value>],
+    input: &PhpArray,
+) -> Option<PhpArray> {
+    use super::fast_leaf::BinaryLeaf;
+    let facts = code.facts(function);
+    if facts.parameters != 1 || !facts.takes_value(0) {
+        return None;
+    }
+    let leaf = BinaryLeaf::of(facts)?;
+    let mut result = PhpArray::with_capacity(input.len());
+    for (key, argument) in input.iter() {
+        if facts.is_typed(0)
+            && !code.parameter_masks(function)[0].intersects(crate::types::own_type(argument))
+        {
+            return None;
+        }
+        let value = leaf.evaluate(|index| (index == 0).then_some(argument), captures)?;
+        result.insert(key, value);
+    }
+    Some(result)
 }

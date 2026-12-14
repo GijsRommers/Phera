@@ -13,6 +13,15 @@ impl Encoder {
         let Some(fields) = context.plain_serialization_fields(object) else {
             return Ok(false);
         };
+        self.write_fields(context, object, &fields)
+    }
+
+    pub(in crate::encode) fn write_fields(
+        &mut self,
+        context: &mut dyn phera_extension_api::NativeEnv,
+        object: &Object,
+        fields: &[phera_extension_api::serialization::SerializedProperty],
+    ) -> Result<bool, NativeError> {
         object
             .with_properties(|properties| {
                 if properties.len() != fields.len()

@@ -82,6 +82,7 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.describe_function("utf8_encode", "string", None);
     registry.describe_function("utf8_decode", "string", None);
     replace::register_sync_selectors(registry);
+    registry.register_quiet("strtr", substitute::quiet_translate);
 }
 
 /// PHP's error for a string that would pass [`MAX_STRING_BYTES`].

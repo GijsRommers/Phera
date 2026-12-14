@@ -418,6 +418,13 @@ pub(crate) enum SiteOutcome {
         parameters: u8,
         flags: u8,
     },
+    /// Two plain numeric properties combined by a zero-argument method.
+    BinaryProperties {
+        function: crate::code_table::FunctionIndex,
+        left: u16,
+        right: u16,
+        op: phera_bytecode::BinaryOp,
+    },
     /// A one-argument method testing an element of a declared array property.
     /// The key operand belongs to the caller. Visibility is checked in the callee.
     IssetElement {

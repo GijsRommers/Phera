@@ -23,10 +23,39 @@ use phera_bytecode::Instruction;
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::calls::prepared_call::PreparedCallee;
+
 use crate::fast::{ScalarStep, store, store_integer};
 
 impl Machine<'_> {
+    /// Resume argument processing after a computed argument. A rejected
+    /// first send belongs to the outer dispatch, so it must return Slow.
+    #[inline(never)]
+    pub(super) fn resume_sends<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        instruction: Instruction,
+        work: &mut usize,
+    ) -> Step {
+        let step = match instruction {
+            Instruction::SendLocal { local } => match self.send(position, local) {
+                Step::Slow => self.send_reference(position, local),
+                step => step,
+            },
+            Instruction::SendTake { src, .. } => self.send_take(position, src),
+            Instruction::SendValue { src, .. } => self.send(position, src),
+            Instruction::SendSpread { src } => self.send_array_spread(position, src),
+            Instruction::SendPath { path } => self.send_path_value(position, path),
+            _ => return Step::Slow,
+        };
+        if !matches!(step, Step::Done(ip) if ip == position.ip) || !self.runs_lean() {
+            return step;
+        }
+        self.work = *work;
+        let done = self.continue_call::<GUARDED>(position, true);
+        *work = self.work;
+        done
+    }
+
     /// After an instruction that prepared a call to a PHP function: the
     /// literal loads, sends and `Call` from `position` on, as far as they
     /// go.
@@ -83,19 +112,13 @@ impl Machine<'_> {
                 Instruction::SendConst { .. } => self.literal_step::<GUARDED>(instruction, at),
                 Instruction::SendPath { path } => self.send_path_value(at, path),
                 Instruction::SendSpread { src, .. } => self.send_array_spread(at, src),
-                // A PHP function, or `new` of a class without a
-                // constructor. Any other callee's `Call` mostly needs the
-                // VM: the loop takes it there itself.
-                Instruction::Call { dst, .. }
-                    if enter
-                        && self.stack.last_call().is_some_and(|call| {
-                            matches!(
-                                call.callee,
-                                PreparedCallee::Php(_) | PreparedCallee::Constructed
-                            )
-                        }) =>
-                {
-                    self.enter_prepared::<GUARDED>(at, dst)
+                // A completed native call can also return Done(at.ip). Stop
+                // here so a following send still belongs to the outer call.
+                Instruction::Call { dst, .. } if enter => {
+                    return match self.enter_prepared::<GUARDED>(at, dst) {
+                        Step::Slow => Step::Done(ip),
+                        step => step,
+                    };
                 }
                 _ => return Step::Done(ip),
             };
@@ -182,9 +205,7 @@ impl Machine<'_> {
         receiver: Option<&Value>,
         called: Option<crate::classes::ClassIndex>,
     ) -> Option<Step> {
-        use super::frame::Frame;
         use crate::code_table::FunctionShape;
-        use crate::function_facts::FunctionFacts;
         use Instruction as I;
 
         let caller = position.frame.function;
@@ -210,7 +231,32 @@ impl Machine<'_> {
         {
             return None;
         }
-        let mut arguments = [const { None }; 6];
+        // Do not initialize and drop six Value slots on a small call.
+        if count <= 2 {
+            return self.enter_window::<2>(position, function, kind, receiver, called, count, dst);
+        }
+        self.enter_window::<6>(position, function, kind, receiver, called, count, dst)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn enter_window<const N: usize>(
+        &mut self,
+        position: Position,
+        function: crate::code_table::FunctionIndex,
+        kind: super::prepared_call::CallKind,
+        receiver: Option<&Value>,
+        called: Option<crate::classes::ClassIndex>,
+        count: usize,
+        dst: phera_bytecode::Reg,
+    ) -> Option<Step> {
+        use super::frame::Frame;
+        use crate::function_facts::FunctionFacts;
+        use Instruction as I;
+        let caller = position.frame.function;
+        let code = self.code.instructions(caller).get(position.ip..)?;
+        let facts = self.code.facts(function);
+        let mut arguments = [const { None }; N];
         let mut takes = 0u8;
         for (index, send) in code[..count].iter().enumerate() {
             if !facts.takes_value(index) {

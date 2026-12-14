@@ -8,7 +8,7 @@
 //! hash('sha256', 'abc', false, ['seed' => 42]);            // the seed is ignored
 //! ```
 
-use phera_extension_api::{ArrayKey, Context, NativeError, Value, value::to_php_string};
+use phera_extension_api::{ArrayKey, NativeEnv, NativeError, Value, value::to_php_string};
 
 use crate::algorithms::Algorithm;
 
@@ -51,7 +51,7 @@ impl Options {
     /// for `algorithm`, with PHP's deprecations for a seed that is not an
     /// int and a secret that is not a string.
     pub fn read(
-        context: &mut dyn Context,
+        context: &mut dyn NativeEnv,
         algorithm: Algorithm,
         options: Option<&Value>,
         function: &str,
@@ -99,7 +99,7 @@ impl Options {
 /// An xxh3 or xxh128 secret: converted to a string, at least 136 bytes,
 /// and cut to 256.
 fn read_secret(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     name: &str,
     secret: &Value,
     function: &str,

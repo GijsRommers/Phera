@@ -181,11 +181,13 @@ pub(crate) struct Machine<'a> {
     pub(crate) pending_error: Option<Box<NativeError>>,
     /// The request's extension state, for a lean native call
     /// (`calls::lean_natives`).
+    pub(super) reflection: Option<&'a crate::reflection::ReflectionCache>,
     pub(super) state: &'a mut phera_extension_api::RequestState,
     /// The request's INI overrides, for a lean native call.
     pub(super) ini_overrides: &'a crate::ini::IniOverrides,
     /// Whether lean native calls run here (see [`Machine::runs_lean`]).
     pub(super) lean: bool,
+    pub(super) count_instructions: bool,
 }
 
 /// A function's method call sites, their arguments and their records.
@@ -301,9 +303,11 @@ impl Vm {
                 prop_sites: None,
                 method_sites: None,
                 pending_error: None,
+                reflection: self.reflection_cache.as_deref(),
                 state: &mut self.state,
                 ini_overrides: &self.ini_overrides,
                 lean,
+                count_instructions,
             };
             // While no live object has a destructor due, no release can
             // make one due, and the loop is the plain one (see
@@ -1524,15 +1528,13 @@ impl<'a> Machine<'a> {
             Instruction::CallMethod { site, dst, .. } => {
                 self.call_method::<GUARDED>(position, site, dst, work)
             }
-            Instruction::SendValue { src, .. } | Instruction::SendLocal { local: src } => {
-                match self.send(position, src) {
-                    Step::Slow if matches!(*instruction, Instruction::SendLocal { .. }) => {
-                        self.send_reference(position, src)
-                    }
-                    done => done,
-                }
+            Instruction::SendValue { .. }
+            | Instruction::SendLocal { .. }
+            | Instruction::SendTake { .. }
+            | Instruction::SendPath { .. }
+            | Instruction::SendSpread { .. } => {
+                self.resume_sends::<GUARDED>(position, *instruction, work)
             }
-            Instruction::SendTake { src, .. } => self.send_take(position, src),
             Instruction::AssignConst { .. } | Instruction::SendConst { .. } => {
                 self.literal_step::<GUARDED>(*instruction, position)
             }
@@ -1595,8 +1597,6 @@ impl<'a> Machine<'a> {
             | Instruction::InstanceOf { .. }
             | Instruction::InstanceOfBranch { .. }
             | Instruction::InstanceOfBranchIf { .. }
-            | Instruction::SendPath { .. }
-            | Instruction::SendSpread { .. }
             | Instruction::MakeReference { .. }
             | Instruction::IterStart { .. }
             | Instruction::IterEnd { .. }

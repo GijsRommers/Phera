@@ -127,6 +127,7 @@ const GET_MICROS: MethodEntry = MethodEntry::public("getMicrosecond", &[], datet
     .with_reading_direct(datetime::direct_micros)
     .returning("int");
 const LAST_ERRORS: MethodEntry = MethodEntry::public("getLastErrors", &[], factory::last_errors)
+    .with_quiet(|env, _, _, _| Some(factory::stored_errors(env.native())))
     .static_()
     .tentative_return("array|false");
 const MODIFY: MethodEntry = MethodEntry::public("modify", &[MODIFIER], datetime::modify);
@@ -167,6 +168,7 @@ const MUTABLE_METHODS: &[MethodEntry] = &[
         .static_()
         .returning(MUTABLE),
     MethodEntry::public("createFromFormat", FROM_FORMAT, mutable_format)
+        .with_quiet(factory::quiet_format)
         .static_()
         .tentative_return("DateTime|false"),
     MethodEntry::public("createFromTimestamp", FROM_TIMESTAMP, mutable_timestamp)
@@ -178,7 +180,9 @@ const MUTABLE_METHODS: &[MethodEntry] = &[
     ADD.tentative_return(MUTABLE),
     SUB.tentative_return(MUTABLE),
     TIMEZONE,
-    SET_ZONE.tentative_return(MUTABLE),
+    SET_ZONE
+        .with_quiet(datetime::quiet_set_zone)
+        .tentative_return(MUTABLE),
     OFFSET,
     GET_MICROS,
     SET_TIME.tentative_return(MUTABLE),
@@ -202,6 +206,7 @@ const IMMUTABLE_METHODS: &[MethodEntry] = &[
     .static_()
     .tentative_return(IMMUTABLE),
     MethodEntry::public("createFromFormat", FROM_FORMAT, immutable_format)
+        .with_quiet(factory::quiet_format)
         .static_()
         .tentative_return("DateTimeImmutable|false"),
     MethodEntry::public("createFromTimestamp", FROM_TIMESTAMP, immutable_timestamp)

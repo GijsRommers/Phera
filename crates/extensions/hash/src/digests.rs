@@ -10,8 +10,7 @@
 
 use digest::Digest;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray,
-    Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray, Value, args,
 };
 use subtle::ConstantTimeEq;
 
@@ -54,7 +53,7 @@ pub fn hex(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// `hash(string $algo, string $data, bool $binary = false, array $options = []): string`
-const HASH: FunctionEntry = FunctionEntry::sync(
+const HASH: FunctionEntry = FunctionEntry::lean(
     "hash",
     &[
         Param::new("algo", ParamType::String),
@@ -65,7 +64,7 @@ const HASH: FunctionEntry = FunctionEntry::sync(
     hash,
 );
 
-fn hash(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn hash(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let algorithm = options::algorithm(args::bytes(arguments, 0), "hash")?;
     let options = Options::read(context, algorithm, arguments.get(3), "hash")?;
     let digest = algorithm.digest_once(&options, args::bytes(arguments, 1));

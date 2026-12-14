@@ -41,6 +41,11 @@ pub type LeanSelector = fn(&[Option<Value>]) -> Option<LeanFn>;
 pub enum Selector {
     Full(SyncSelector),
     Lean(LeanSelector),
+    /// Borrowed argument window. A declined operation has no effects.
+    Quiet(
+        fn(&mut dyn crate::MethodEnv, &[Option<Value>]) -> Option<Value>,
+        Option<SyncSelector>,
+    ),
 }
 
 impl Selector {
@@ -50,6 +55,7 @@ impl Selector {
         match self {
             Self::Full(select) => select(slots).map(SyncBody::Full),
             Self::Lean(select) => select(slots).map(SyncBody::Lean),
+            Self::Quiet(_, fallback) => fallback?(slots).map(SyncBody::Full),
         }
     }
 }

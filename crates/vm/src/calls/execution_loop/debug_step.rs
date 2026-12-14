@@ -55,10 +55,12 @@ impl Vm {
             prop_sites: None,
             method_sites: None,
             pending_error: None,
+            reflection: self.reflection_cache.as_deref(),
             state: &mut self.state,
             ini_overrides: &self.ini_overrides,
             // The debugger's step leaves native calls to the VM.
             lean: false,
+            count_instructions: self.count_instructions,
         };
         let progress = machine.debug_step(instruction)?;
         *work = machine.work;

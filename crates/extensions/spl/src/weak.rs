@@ -342,8 +342,22 @@ pub(crate) fn register(registry: &mut Registry) {
                     .with_reading_direct(|map, args| {
                         (DIRECT.exists?)(map, args.first()?.as_ref()?).map(Value::Bool)
                     }),
-                Method::public("offsetSet", &[KEY, VALUE], offset_set).returning("void"),
-                Method::public("offsetUnset", &[KEY], offset_unset).returning("void"),
+                Method::public("offsetSet", &[KEY, VALUE], offset_set)
+                    .with_direct(|map, args| {
+                        let [Some(key), Some(value)] = args else {
+                            return None;
+                        };
+                        (DIRECT.write)(map, key, value).then_some(Value::Null)
+                    })
+                    .returning("void"),
+                Method::public("offsetUnset", &[KEY], offset_unset)
+                    .with_direct(|map, args| {
+                        let [Some(key)] = args else {
+                            return None;
+                        };
+                        (DIRECT.unset?)(map, key).then_some(Value::Null)
+                    })
+                    .returning("void"),
                 Method::public("count", &[], count).returning("int"),
                 Method::public("getIterator", &[], cursor::get_iterator).returning("Iterator"),
             ]

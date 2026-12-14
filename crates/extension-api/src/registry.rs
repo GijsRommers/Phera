@@ -577,6 +577,21 @@ impl Registry {
         self.register_selector(name, crate::Selector::Lean(selector));
     }
 
+    /// Try a quiet operation in the interpreter, preserving the existing
+    /// full-context selector for shapes it declines.
+    pub fn register_quiet(
+        &mut self,
+        name: &'static str,
+        handler: fn(&mut dyn crate::MethodEnv, &[Option<Value>]) -> Option<Value>,
+    ) {
+        let fallback = match self.sync_selector(name) {
+            Some(crate::Selector::Full(selector)) => Some(selector),
+            None => None,
+            _ => panic!("duplicate selector for {name}"),
+        };
+        self.register_selector(name, crate::Selector::Quiet(handler, fallback));
+    }
+
     fn register_selector(&mut self, name: &'static str, selector: crate::Selector) {
         let entries = self.entries_mut();
         entries.sync_selectors.insert(name, selector);

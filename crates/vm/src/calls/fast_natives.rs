@@ -46,6 +46,16 @@ impl Machine<'_> {
         {
             return step;
         }
+        if matches!(
+            self.stack.top_callee().map(|callee| &callee.target),
+            Some(CallTarget::Intrinsic(
+                crate::intrinsics::Intrinsic::CallUserFunc
+            ))
+        ) {
+            return self
+                .forward_closure(position, destination, call)
+                .unwrap_or(Step::Slow);
+        }
         // An async registration can select a lean implementation for
         // these actual arguments. Only ordinary caller binding can use
         // the current file's strict_types in the lean environment.
@@ -87,6 +97,33 @@ impl Machine<'_> {
         let count = call.sent as usize;
         let window = self.registers.window(call.base(), count);
         match self.stack.top_callee()?.target {
+            CallTarget::Intrinsic(crate::intrinsics::Intrinsic::ArrayMap)
+                if self.runs_lean()
+                    && !self.count_instructions
+                    && self.stack.depth() < self.frame_limit
+                    && !self.ids.has_due() =>
+            {
+                let [Some(Value::Object(callback)), Some(Value::Array(input))] = window else {
+                    return None;
+                };
+                if input.len() > super::execution_loop::YIELD_AFTER_STEPS {
+                    return None;
+                }
+                let native = callback.native.try_borrow().ok()?;
+                let closure = native
+                    .as_ref()?
+                    .downcast_ref::<crate::closures::ClosureState>()?;
+                if closure.origin != crate::closures::ClosureOrigin::Lexical {
+                    return None;
+                }
+                super::native_loops::map_binary_values(
+                    self.code,
+                    closure.callee.user_function()?,
+                    &closure.captures,
+                    input,
+                )
+                .map(Value::from)
+            }
             CallTarget::Native(id) => match self.registry.function_at(id)?.name {
                 // Empty searches still validate the callable. Only a
                 // Closure is known callable without running PHP or loading
@@ -194,6 +231,14 @@ impl Machine<'_> {
         if values.len() != count || !link.accepts(values) {
             return Step::Slow;
         }
+        if link.body == LinkBody::Select
+            && let Some(phera_extension_api::Selector::Quiet(handler, _)) =
+                self.registry.sync_selector_at(link.id)
+        {
+            return self
+                .quiet_function(position, destination, arg_base, count, None, handler)
+                .unwrap_or(Step::Slow);
+        }
         let Some((SyncBody::Lean(body), name)) = link.select_body(self.registry, values) else {
             return Step::Slow;
         };
@@ -246,9 +291,21 @@ impl Machine<'_> {
         }
         let body = match entry.handler {
             NativeFn::Lean(body) => body,
-            NativeFn::Async(_) => match self.registry.sync_selector_at(id)?.select(values)? {
-                SyncBody::Lean(body) => body,
-                SyncBody::Full(_) => return None,
+            NativeFn::Async(_) => match self.registry.sync_selector_at(id)? {
+                phera_extension_api::Selector::Quiet(handler, _) => {
+                    return self.quiet_function(
+                        position,
+                        destination,
+                        call.base(),
+                        count,
+                        Some(call.start()),
+                        handler,
+                    );
+                }
+                selector => match selector.select(values)? {
+                    SyncBody::Lean(body) => body,
+                    SyncBody::Full(_) => return None,
+                },
             },
             _ => return None,
         };

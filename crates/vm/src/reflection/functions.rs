@@ -22,26 +22,7 @@ impl Vm {
         &self,
         target: &FunctionTarget,
     ) -> Result<FunctionInfo, NativeError> {
-        let mut reflected = FunctionInfo {
-            target: target.clone(),
-            name: String::new(),
-            member: None,
-            source: None,
-            extension: None,
-            parameters: Vec::new(),
-            returns_reference: false,
-            return_type: None,
-            tentative_return_type: None,
-            is_closure: false,
-            anonymous: false,
-            is_static: false,
-            is_generator: false,
-            deprecated: false,
-            closure_this: None,
-            closure_scope: None,
-            closure_called: None,
-            attributes: Vec::new(),
-        };
+        let mut reflected = empty_info(target);
         match target {
             // `Vm::member_function` turns it into a method by name first.
             FunctionTarget::Member(_) => return Err(internal_error!("reflected member target")),
@@ -109,14 +90,7 @@ impl Vm {
                     }
                     return Ok(reflected);
                 }
-                reflected.is_closure = true;
-                reflected.anonymous = closure.origin == ClosureOrigin::Lexical;
-                reflected.is_static = closure.binding == phera_bytecode::ClosureBinding::Static;
-                if let Some(context) = &closure.context {
-                    reflected.closure_this = context.receiver.as_ref().map(Rc::downgrade);
-                    reflected.closure_scope = Some(context.scope.name.clone());
-                    reflected.closure_called = Some(context.called.name.clone());
-                }
+                bind_closure(&mut reflected, closure);
             }
         }
         Ok(reflected)
@@ -130,7 +104,12 @@ impl Vm {
     ) {
         match target {
             CallTarget::User(function) => {
-                self.reflect_user_signature(reflected, *function, scope, AttributeTarget::Function);
+                self.code.reflect_user_signature(
+                    reflected,
+                    *function,
+                    scope,
+                    AttributeTarget::Function,
+                );
             }
             CallTarget::Native(id) => {
                 let Some(entry) = self.registry.function_at(*id) else {
@@ -184,7 +163,7 @@ impl Vm {
         reflected.is_static = method.is_static;
         match method.body {
             MethodBody::User(function) => {
-                self.reflect_user_signature(
+                self.code.reflect_user_signature(
                     reflected,
                     function,
                     Some(&method.declaring),
@@ -230,6 +209,61 @@ impl Vm {
             }
         }
     }
+}
+
+fn empty_info(target: &FunctionTarget) -> FunctionInfo {
+    FunctionInfo {
+        target: target.clone(),
+        name: String::new(),
+        member: None,
+        source: None,
+        extension: None,
+        parameters: Vec::new(),
+        returns_reference: false,
+        return_type: None,
+        tentative_return_type: None,
+        is_closure: false,
+        anonymous: false,
+        is_static: false,
+        is_generator: false,
+        deprecated: false,
+        closure_this: None,
+        closure_scope: None,
+        closure_called: None,
+        attributes: Vec::new(),
+    }
+}
+
+fn bind_closure(reflected: &mut FunctionInfo, closure: &ClosureState) {
+    reflected.is_closure = true;
+    reflected.anonymous = closure.origin == ClosureOrigin::Lexical;
+    reflected.is_static = closure.binding == phera_bytecode::ClosureBinding::Static;
+    if let Some(context) = &closure.context {
+        reflected.closure_this = context.receiver.as_ref().map(Rc::downgrade);
+        reflected.closure_scope = Some(context.scope.name.clone());
+        reflected.closure_called = Some(context.called.name.clone());
+    }
+}
+
+impl crate::code_table::CodeTable {
+    /// Lexical PHP closures need only their code and bound context. Other
+    /// callables may consult the registry or method table.
+    pub(crate) fn closure_info(
+        &self,
+        object: &Rc<phera_value::Object>,
+    ) -> Option<Rc<FunctionInfo>> {
+        let storage = object.native.try_borrow().ok()?;
+        let closure = storage.as_ref()?.downcast_ref::<ClosureState>()?;
+        let CallTarget::User(function) = closure.callee.target else {
+            return None;
+        };
+        let mut info = empty_info(&FunctionTarget::Closure(Rc::downgrade(object)));
+        info.name = closure.callee.name.to_string();
+        let scope = closure.context.as_ref().map(|c| c.scope.name.as_str());
+        self.reflect_user_signature(&mut info, function, scope, AttributeTarget::Function);
+        bind_closure(&mut info, closure);
+        Some(Rc::new(info))
+    }
 
     fn reflect_user_signature(
         &self,
@@ -238,11 +272,10 @@ impl Vm {
         scope: Option<&str>,
         target: AttributeTarget,
     ) {
-        let unit = self.code.unit(function);
-        let body = self.code.function(function);
-        let first = self.code.facts(function).unit_first;
+        let unit = self.unit(function);
+        let body = self.function(function);
+        let first = self.facts(function).unit_first;
         let metadata = self
-            .code
             .local(function)
             .and_then(|index| unit.function_metadata.get(index));
         reflected.source = Some(metadata.map_or_else(

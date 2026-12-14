@@ -78,3 +78,8 @@ fn magic_isset() {
 fn sprintf() {
     check("sprintf");
 }
+
+#[test]
+fn native_calls() {
+    check("native_calls");
+}

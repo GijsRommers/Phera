@@ -120,6 +120,27 @@ pub fn modify_with_site(
     date.changed(context, object)
 }
 
+pub(super) fn quiet_set_zone(
+    _: &mut dyn phera_extension_api::MethodEnv,
+    this: This<'_>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let [Some(Value::Object(zone))] = args else {
+        return None;
+    };
+    let object = this?;
+    if !zone.class.is_instance_of("DateTimeZone")
+        || Instant::class_of(object) != super::instant::MUTABLE
+    {
+        return None;
+    }
+    let mut date = Instant::read(object).ok()?;
+    date.set_zone(Some(super::read_timezone(zone).ok()?));
+    date.initialize(object);
+    Some(Value::Object(object.clone()))
+}
+
 pub fn set_zone(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
     let object = receiver(this)?;
     let mut date = Instant::read(object)?;

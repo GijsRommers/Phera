@@ -19,7 +19,7 @@ impl Vm {
             Some(ConstantOrigin::Declaration(function)) => {
                 let unit = self.code.unit(function);
                 unit.constant_metadata.get(canonical).map(|metadata| {
-                    attributes = self.reflection_attributes(
+                    attributes = self.code.reflection_attributes(
                         function,
                         &metadata.attributes,
                         AttributeTarget::Constant,
