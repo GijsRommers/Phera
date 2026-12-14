@@ -1291,12 +1291,12 @@ pub fn phera_aot_u0_f15<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         let value = fast_u0_f15::<G>(ctx, f, this.get(), called, depth, l0.get());
         ctx.direct_unlend(Reg(0), l0);
         ctx.direct_unlend_this(this);
-        if let Some(value) = value { return ctx.direct_entered(25, value); }
+        if let Some(value) = value { return ctx.direct_entered(23, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
     let mut state = resume;
     'dispatch: loop {
-    'b25: {    'b24: {    'b23: {    'b22: {    'b18: {    'b17: {    'b16: {    'b13: {    'b12: {    'b11: {    'b9: {    'b8: {    'b7: {    'b5: {    'b0: {
+    'b23: {    'b22: {    'b21: {    'b20: {    'b17: {    'b16: {    'b15: {    'b13: {    'b12: {    'b11: {    'b9: {    'b8: {    'b7: {    'b5: {    'b0: {
     match state {
         0 => break 'b0,
         5 => break 'b5,
@@ -1306,13 +1306,13 @@ pub fn phera_aot_u0_f15<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         11 => break 'b11,
         12 => break 'b12,
         13 => break 'b13,
+        15 => break 'b15,
         16 => break 'b16,
         17 => break 'b17,
-        18 => break 'b18,
+        20 => break 'b20,
+        21 => break 'b21,
         22 => break 'b22,
         23 => break 'b23,
-        24 => break 'b24,
-        25 => break 'b25,
         _ => return CompiledExit::Interpret { ip: state },
     }
     }
@@ -1320,21 +1320,21 @@ pub fn phera_aot_u0_f15<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.assign_reg(1, Reg(1), Reg(3)) { return exit; }
     if ctx.load_int(Reg(4), 0i64) { return CompiledExit::Destructors { ip: 3 }; }
     if let Err(exit) = ctx.assign_reg(3, Reg(2), Reg(4)) { return exit; }
-    break 'b23;
+    break 'b21;
     }
     match ctx.compare_int_branch(5, BinaryOp::Identical, Reg(2), 3i32) {
         Ok(false) => { break 'b9; }
         Ok(true) => {}
         Err(exit) => return exit,
     }
-    match ctx.finally_call(6, Reg(5), Target(18), FinallyEntry::Continue) {
+    match ctx.finally_call(6, Reg(5), Target(17), FinallyEntry::Continue) {
         Ok(7) => {}
-        Ok(18) => { break 'b18; }
+        Ok(17) => { break 'b17; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    break 'b22;
+    break 'b20;
     }
     break 'b9;
     }
@@ -1343,53 +1343,51 @@ pub fn phera_aot_u0_f15<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         Ok(true) => {}
         Err(exit) => return exit,
     }
-    match ctx.finally_call(10, Reg(5), Target(18), FinallyEntry::Break) {
+    match ctx.finally_call(10, Reg(5), Target(17), FinallyEntry::Break) {
         Ok(11) => {}
-        Ok(18) => { break 'b18; }
-        Ok(next) => return ctx.resume_exit(next),
-        Err(exit) => return exit,
-    }
-    }
-    break 'b24;
-    }
-    break 'b13;
-    }
-    if let Err(exit) = ctx.assign_op(13, BinaryOp::Add, (Reg(1), Reg(2)), false) { return exit; }
-    if let Err(exit) = ctx.move_reg(14, Reg(8), Reg(1)) { return exit; }
-    break 'b16;
-    }
-    match ctx.finally_call(16, Reg(5), Target(18), FinallyEntry::Fallthrough) {
-        Ok(17) => {}
-        Ok(18) => { break 'b18; }
+        Ok(17) => { break 'b17; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
     break 'b22;
     }
-    if ctx.load_int(Reg(7), 100i64) { return CompiledExit::Destructors { ip: 19 }; }
-    if let Err(exit) = ctx.assign_op(19, BinaryOp::Add, (Reg(1), Reg(7)), false) { return exit; }
-    if let Err(exit) = ctx.move_reg(20, Reg(8), Reg(1)) { return exit; }
-    match ctx.finally_return(21, Reg(5)) {
-        Ok(22) => {}
-        Ok(7) => { if let Some(exit) = ctx.check_yield(7) { return exit; } state = 7; continue 'dispatch; }
-        Ok(11) => { if let Some(exit) = ctx.check_yield(11) { return exit; } state = 11; continue 'dispatch; }
-        Ok(17) => { if let Some(exit) = ctx.check_yield(17) { return exit; } state = 17; continue 'dispatch; }
+    break 'b13;
+    }
+    if let Err(exit) = ctx.assign_op(13, BinaryOp::Add, (Reg(1), Reg(2)), false) { return exit; }
+    break 'b15;
+    }
+    match ctx.finally_call(15, Reg(5), Target(17), FinallyEntry::Fallthrough) {
+        Ok(16) => {}
+        Ok(17) => { break 'b17; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.inc_dec_local(22, IncDec::PostIncrement, Reg(9), Reg(2)) { return exit; }
+    break 'b20;
     }
-    match ctx.compare_branch(23, BinaryOp::Less, Reg(2), Reg(0)) {
+    if ctx.load_int(Reg(7), 100i64) { return CompiledExit::Destructors { ip: 18 }; }
+    if let Err(exit) = ctx.assign_op(18, BinaryOp::Add, (Reg(1), Reg(7)), false) { return exit; }
+    match ctx.finally_return(19, Reg(5)) {
+        Ok(20) => {}
+        Ok(7) => { if let Some(exit) = ctx.check_yield(7) { return exit; } state = 7; continue 'dispatch; }
+        Ok(11) => { if let Some(exit) = ctx.check_yield(11) { return exit; } state = 11; continue 'dispatch; }
+        Ok(16) => { if let Some(exit) = ctx.check_yield(16) { return exit; } state = 16; continue 'dispatch; }
+        Ok(next) => return ctx.resume_exit(next),
+        Err(exit) => return exit,
+    }
+    }
+    if let Err(exit) = ctx.inc_dec_local(20, IncDec::PostIncrement, Reg(9), Reg(2)) { return exit; }
+    }
+    match ctx.compare_branch(21, BinaryOp::Less, Reg(2), Reg(0)) {
         Ok(true) => { if let Some(exit) = ctx.check_yield(5) { return exit; } state = 5; continue 'dispatch; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
     }
-    return ctx.return_at(24, Some(Reg(1)));
+    return ctx.return_at(22, Some(Reg(1)));
     }
-    return ctx.return_at(25, None);
+    return ctx.return_at(23, None);
     }
 }
 
@@ -1418,8 +1416,8 @@ fn fast_u0_f15_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
     { let value = direct::copy(r3.as_ref()?); direct::set(&mut r1, value); }
     { let value = Value::Int(0i64); direct::set(&mut r4, value); }
     { let value = direct::copy(r4.as_ref()?); direct::set(&mut r2, value); }
-    'b23: {
-    break 'b23;
+    'b21: {
+    break 'b21;
     }
     if direct::holds(BinaryOp::Less, r2.as_ref()?, r0?)? { return None; }
     { let mut value = direct::take(&mut r1)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }

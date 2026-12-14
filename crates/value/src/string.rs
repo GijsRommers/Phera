@@ -127,6 +127,20 @@ impl Bytes {
         }
     }
 
+    /// `left` then `right`, inline when they fit, and otherwise in a buffer
+    /// with room for as much again, for a string that is appended to.
+    #[inline]
+    fn grown(left: &[u8], right: &[u8]) -> Bytes {
+        let total = left.len().saturating_add(right.len());
+        if total <= INLINE_CAPACITY {
+            return Bytes::joined(&[left, right]);
+        }
+        let mut vec = Vec::with_capacity(total.saturating_mul(2));
+        vec.extend_from_slice(left);
+        vec.extend_from_slice(right);
+        Bytes::Heap(vec)
+    }
+
     #[inline(always)]
     fn as_slice(&self) -> &[u8] {
         match self {
@@ -243,6 +257,12 @@ impl PhpString {
         Self::from_bytes(Bytes::joined(&[left, right]))
     }
 
+    /// [`PhpString::concat`] for a string that is appended to next: a
+    /// result too long to be inline gets room to grow.
+    pub fn concat_growing(left: &[u8], right: &[u8]) -> Self {
+        Self::from_bytes(Bytes::grown(left, right))
+    }
+
     /// Appends bytes, cloning the backing buffer only when shared.
     pub fn push_bytes(&mut self, extra: &[u8]) {
         let Some(data) = Rc::get_mut(&mut self.0) else {
@@ -260,38 +280,36 @@ impl PhpString {
         }
     }
 
-    /// Appends what `write` writes (about `extra` bytes) for a
-    /// concatenation that keeps its result in place, `$text = $text . $more`
-    /// as string interpolation compiles: into the buffer itself when this
-    /// handle owns it, otherwise into a copy with room to grow, so that the
-    /// appends after it need no new buffer.
-    pub fn append_growing(&mut self, extra: usize, write: impl FnOnce(&mut Vec<u8>)) {
+    /// Appends `more` for a concatenation that keeps its result in place,
+    /// `$text = $text . $more` as string interpolation compiles: into the
+    /// buffer itself when this handle owns it, otherwise into a copy. A
+    /// result that fits stays inline, which costs no buffer of its own; a
+    /// longer one gets room to grow, so that the appends after it need no
+    /// new buffer.
+    pub fn append_growing(&mut self, more: &[u8]) {
         if let Some(data) = Rc::get_mut(&mut self.0) {
             data.text.set(None);
             data.hash.set(0);
             match &mut data.bytes {
-                Bytes::Heap(buffer) => {
-                    write(buffer);
-                }
+                Bytes::Heap(buffer) => buffer.extend_from_slice(more),
                 Bytes::Inline { len, buffer } => {
                     let old = usize::from(*len).min(INLINE_CAPACITY);
-                    let mut vec = Vec::with_capacity(
-                        old.saturating_add(extra)
-                            .saturating_mul(2)
-                            .max(2 * INLINE_CAPACITY),
-                    );
-                    vec.extend_from_slice(&buffer[..old]);
-                    write(&mut vec);
-                    data.bytes = Bytes::Heap(vec);
+                    let new = old.saturating_add(more.len());
+                    if new <= INLINE_CAPACITY {
+                        buffer[old..new].copy_from_slice(more);
+                        *len = new as u8;
+                    } else {
+                        let mut vec =
+                            Vec::with_capacity(new.saturating_mul(2).max(2 * INLINE_CAPACITY));
+                        vec.extend_from_slice(&buffer[..old]);
+                        vec.extend_from_slice(more);
+                        data.bytes = Bytes::Heap(vec);
+                    }
                 }
             }
             return;
         }
-        let slice = self.as_bytes();
-        let mut buffer = Vec::with_capacity(slice.len().saturating_add(extra).saturating_mul(2));
-        buffer.extend_from_slice(slice);
-        write(&mut buffer);
-        *self = Self::from_bytes(Bytes::Heap(buffer));
+        *self = Self::from_bytes(Bytes::grown(self.as_bytes(), more));
     }
 
     /// Borrows mutable bytes only when this PHP string owns its buffer.
@@ -546,6 +564,38 @@ impl fmt::Debug for PhpString {
 mod tests {
     use super::*;
 
+    fn is_inline(text: &PhpString) -> bool {
+        matches!(text.0.bytes, Bytes::Inline { .. })
+    }
+
+    #[test]
+    fn append_growing_stays_inline_while_it_fits() {
+        let mut text = PhpString::from(b"ab".as_slice());
+        let hash = text.array_hash();
+        text.append_growing(b"cd");
+        assert_eq!(text.as_bytes(), b"abcd");
+        assert!(is_inline(&text));
+        assert_ne!(text.array_hash(), hash);
+        // A copy that shares the buffer keeps its bytes.
+        let shared = text.clone();
+        text.append_growing(b"ef");
+        assert_eq!(shared.as_bytes(), b"abcd");
+        assert_eq!(text.as_bytes(), b"abcdef");
+        assert!(is_inline(&text));
+        // Past the inline capacity: a buffer with room to grow.
+        let long = [b'x'; INLINE_CAPACITY];
+        text.append_growing(&long);
+        assert_eq!(text.len(), 6 + INLINE_CAPACITY);
+        let Bytes::Heap(buffer) = &text.0.bytes else {
+            panic!("expected a heap buffer");
+        };
+        assert!(buffer.capacity() >= 2 * (6 + INLINE_CAPACITY));
+        let grown = PhpString::concat_growing(&long, b"yz");
+        assert_eq!(grown.len(), INLINE_CAPACITY + 2);
+        assert!(!is_inline(&grown));
+        assert!(is_inline(&PhpString::concat_growing(b"a", b"b")));
+    }
+
     #[test]
     fn copy_on_write() {
         let a = PhpString::from("hello");
@@ -685,7 +735,7 @@ mod tests {
     fn every_byte_mutator_invalidates_only_the_changed_strings_hash() {
         let mutations: [fn(&mut PhpString); 3] = [
             |s| s.push_bytes(b"suffix"),
-            |s| s.append_growing(1, |bytes| bytes.push(b'x')),
+            |s| s.append_growing(b"x"),
             |s| s.make_mut_bytes()[0] = 0xff,
         ];
         for len in [1, 38, 39, 200] {

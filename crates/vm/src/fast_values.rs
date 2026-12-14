@@ -423,14 +423,18 @@ pub(crate) fn concat_in_place(slots: &mut [Option<Value>], target: Reg, operand:
     let Some(left) = target.as_str_bytes() else {
         return false;
     };
-    let (more, number): (&[u8], Option<i64>) = match operand {
-        Value::String(more) => (more.as_bytes(), None),
-        Value::InternedStr(more) => (more.as_bytes(), None),
-        Value::Int(number) => (&[], Some(*number)),
+    let digits;
+    let more: &[u8] = match operand {
+        Value::String(more) => more.as_bytes(),
+        Value::InternedStr(more) => more.as_bytes(),
+        Value::Int(number) => {
+            digits = phera_value::integer_digits(*number);
+            &digits.0[digits.1..]
+        }
         _ => return false,
     };
     if left.is_empty() {
-        *target = if number.is_some() {
+        *target = if matches!(operand, Value::Int(_)) {
             phera_value::to_string_value(operand, &mut phera_value::NoDiagnostics)
                 .expect("integer converts to string")
         } else {
@@ -438,22 +442,16 @@ pub(crate) fn concat_in_place(slots: &mut [Option<Value>], target: Reg, operand:
         };
         return true;
     }
-    if number.is_none() && more.is_empty() {
+    if more.is_empty() {
         return true;
     }
-    let extra = if number.is_some() { 20 } else { more.len() };
-    let write = |buffer: &mut Vec<u8>| match number {
-        Some(number) => phera_value::push_integer(buffer, number),
-        None => buffer.extend_from_slice(more),
-    };
     match target {
-        Value::String(text) => text.append_growing(extra, write),
+        Value::String(text) => text.append_growing(more),
         Value::InternedStr(text) => {
-            let text = text.as_bytes();
-            let mut buffer = Vec::with_capacity(text.len().saturating_add(extra).saturating_mul(2));
-            buffer.extend_from_slice(text);
-            write(&mut buffer);
-            *target = Value::String(buffer.into());
+            *target = Value::String(phera_value::PhpString::concat_growing(
+                text.as_bytes(),
+                more,
+            ));
         }
         _ => return false,
     }

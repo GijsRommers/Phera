@@ -2389,7 +2389,7 @@ fn fast_u0_f52_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 pub fn phera_aot_u0_f53<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     let mut state = resume;
     'dispatch: loop {
-    'b858: {    'b855: {    'b854: {    'b852: {    'b850: {    'b849: {    'b848: {    'b847: {    'b846: {    'b842: {    'b839: {    'b838: {    'b837: {    'b836: {    'b833: {    'b831: {    'b830: {    'b829: {    'b828: {    'b826: {    'b824: {    'b823: {    'b822: {    'b821: {    'b819: {    'b818: {    'b817: {    'b816: {    'b813: {    'b812: {    'b810: {    'b807: {    'b806: {    'b804: {    'b803: {    'b802: {    'b801: {    'b798: {    'b795: {    'b793: {    'b792: {    'b790: {    'b788: {    'b787: {    'b785: {    'b782: {    'b781: {    'b779: {    'b778: {    'b777: {    'b776: {    'b773: {    'b772: {    'b770: {    'b767: {    'b766: {    'b764: {    'b763: {    'b762: {    'b761: {    'b758: {    'b757: {    'b755: {    'b752: {    'b750: {    'b749: {    'b748: {    'b747: {    'b746: {    'b743: {    'b742: {    'b740: {    'b737: {    'b736: {    'b734: {    'b731: {    'b730: {    'b728: {    'b727: {    'b726: {    'b725: {    'b723: {    'b722: {    'b720: {    'b717: {    'b716: {    'b715: {    'b714: {    'b712: {    'b709: {    'b706: {    'b703: {    'b701: {    'b700: {    'b699: {    'b698: {    'b695: {    'b693: {    'b692: {    'b690: {    'b688: {    'b685: {    'b684: {    'b683: {    'b681: {    'b678: {    'b676: {    'b675: {    'b673: {    'b670: {    'b669: {    'b666: {    'b659: {    'b658: {    'b656: {    'b653: {    'b652: {    'b651: {    'b647: {    'b644: {    'b643: {    'b641: {    'b640: {    'b639: {    'b633: {    'b629: {    'b628: {    'b627: {    'b625: {    'b622: {    'b619: {    'b618: {    'b617: {    'b616: {    'b611: {    'b610: {    'b608: {    'b605: {    'b604: {    'b602: {    'b601: {    'b600: {    'b599: {    'b597: {    'b595: {    'b592: {    'b591: {    'b589: {    'b586: {    'b585: {    'b582: {    'b579: {    'b575: {    'b574: {    'b573: {    'b570: {    'b569: {    'b568: {    'b565: {    'b564: {    'b563: {    'b562: {    'b560: {    'b557: {    'b556: {    'b554: {    'b551: {    'b550: {    'b548: {    'b547: {    'b546: {    'b541: {    'b540: {    'b539: {    'b535: {    'b532: {    'b531: {    'b529: {    'b527: {    'b525: {    'b523: {    'b522: {    'b521: {    'b516: {    'b515: {    'b513: {    'b512: {    'b511: {    'b509: {    'b508: {    'b507: {    'b506: {    'b502: {    'b500: {    'b497: {    'b496: {    'b494: {    'b491: {    'b490: {    'b488: {    'b485: {    'b484: {    'b482: {    'b479: {    'b478: {    'b477: {    'b472: {    'b469: {    'b468: {    'b466: {    'b463: {    'b462: {    'b460: {    'b457: {    'b456: {    'b455: {    'b454: {    'b452: {    'b449: {    'b448: {    'b447: {    'b446: {    'b444: {    'b441: {    'b438: {    'b435: {    'b433: {    'b430: {    'b429: {    'b428: {    'b423: {    'b422: {    'b421: {    'b419: {    'b418: {    'b417: {    'b416: {    'b414: {    'b413: {    'b411: {    'b408: {    'b407: {    'b406: {    'b405: {    'b403: {    'b400: {    'b397: {    'b394: {    'b392: {    'b391: {    'b390: {    'b389: {    'b386: {    'b383: {    'b382: {    'b380: {    'b379: {    'b377: {    'b374: {    'b373: {    'b371: {    'b370: {    'b368: {    'b367: {    'b366: {    'b365: {    'b362: {    'b360: {    'b359: {    'b358: {    'b356: {    'b355: {    'b354: {    'b353: {    'b350: {    'b347: {    'b346: {    'b344: {    'b343: {    'b341: {    'b338: {    'b337: {    'b335: {    'b332: {    'b331: {    'b329: {    'b326: {    'b325: {    'b323: {    'b321: {    'b320: {    'b319: {    'b318: {    'b316: {    'b315: {    'b314: {    'b313: {    'b311: {    'b306: {    'b305: {    'b304: {    'b299: {    'b298: {    'b297: {    'b293: {    'b292: {    'b291: {    'b290: {    'b288: {    'b285: {    'b284: {    'b283: {    'b282: {    'b280: {    'b277: {    'b274: {    'b271: {    'b269: {    'b266: {    'b265: {    'b264: {    'b261: {    'b254: {    'b251: {    'b250: {    'b247: {    'b244: {    'b241: {    'b234: {    'b233: {    'b229: {    'b226: {    'b225: {    'b222: {    'b219: {    'b218: {    'b215: {    'b212: {    'b211: {    'b208: {    'b203: {    'b200: {    'b199: {    'b198: {    'b194: {    'b191: {    'b190: {    'b189: {    'b185: {    'b182: {    'b181: {    'b180: {    'b176: {    'b174: {    'b171: {    'b170: {    'b169: {    'b165: {    'b162: {    'b161: {    'b160: {    'b156: {    'b153: {    'b152: {    'b151: {    'b147: {    'b144: {    'b143: {    'b142: {    'b138: {    'b135: {    'b134: {    'b133: {    'b130: {    'b127: {    'b126: {    'b124: {    'b121: {    'b120: {    'b117: {    'b116: {    'b115: {    'b113: {    'b110: {    'b107: {    'b104: {    'b102: {    'b98: {    'b95: {    'b94: {    'b93: {    'b92: {    'b90: {    'b88: {    'b87: {    'b83: {    'b81: {    'b80: {    'b77: {    'b76: {    'b72: {    'b70: {    'b68: {    'b65: {    'b64: {    'b60: {    'b57: {    'b56: {    'b53: {    'b50: {    'b49: {    'b47: {    'b44: {    'b43: {    'b40: {    'b37: {    'b36: {    'b33: {    'b30: {    'b29: {    'b25: {    'b22: {    'b21: {    'b17: {    'b14: {    'b13: {    'b9: {    'b6: {    'b5: {    'b4: {    'b0: {
+    'b856: {    'b853: {    'b852: {    'b850: {    'b848: {    'b847: {    'b846: {    'b845: {    'b844: {    'b840: {    'b837: {    'b836: {    'b835: {    'b834: {    'b831: {    'b829: {    'b828: {    'b827: {    'b826: {    'b824: {    'b822: {    'b821: {    'b820: {    'b819: {    'b817: {    'b816: {    'b815: {    'b814: {    'b811: {    'b810: {    'b808: {    'b805: {    'b804: {    'b802: {    'b801: {    'b800: {    'b799: {    'b796: {    'b793: {    'b791: {    'b790: {    'b788: {    'b786: {    'b785: {    'b783: {    'b780: {    'b779: {    'b777: {    'b776: {    'b775: {    'b774: {    'b771: {    'b770: {    'b768: {    'b765: {    'b764: {    'b762: {    'b761: {    'b760: {    'b759: {    'b756: {    'b755: {    'b753: {    'b750: {    'b748: {    'b747: {    'b746: {    'b745: {    'b744: {    'b741: {    'b740: {    'b738: {    'b735: {    'b734: {    'b732: {    'b729: {    'b728: {    'b726: {    'b725: {    'b724: {    'b723: {    'b721: {    'b720: {    'b718: {    'b715: {    'b714: {    'b713: {    'b712: {    'b710: {    'b707: {    'b704: {    'b701: {    'b699: {    'b698: {    'b697: {    'b696: {    'b693: {    'b691: {    'b690: {    'b688: {    'b686: {    'b683: {    'b682: {    'b681: {    'b679: {    'b676: {    'b674: {    'b673: {    'b671: {    'b668: {    'b667: {    'b664: {    'b657: {    'b656: {    'b654: {    'b651: {    'b650: {    'b649: {    'b645: {    'b642: {    'b641: {    'b639: {    'b638: {    'b637: {    'b631: {    'b627: {    'b626: {    'b625: {    'b623: {    'b620: {    'b617: {    'b616: {    'b615: {    'b614: {    'b611: {    'b610: {    'b608: {    'b605: {    'b604: {    'b602: {    'b601: {    'b600: {    'b599: {    'b597: {    'b595: {    'b592: {    'b591: {    'b589: {    'b586: {    'b585: {    'b582: {    'b579: {    'b575: {    'b574: {    'b573: {    'b570: {    'b569: {    'b568: {    'b565: {    'b564: {    'b563: {    'b562: {    'b560: {    'b557: {    'b556: {    'b554: {    'b551: {    'b550: {    'b548: {    'b547: {    'b546: {    'b541: {    'b540: {    'b539: {    'b535: {    'b532: {    'b531: {    'b529: {    'b527: {    'b525: {    'b523: {    'b522: {    'b521: {    'b516: {    'b515: {    'b513: {    'b512: {    'b511: {    'b509: {    'b508: {    'b507: {    'b506: {    'b502: {    'b500: {    'b497: {    'b496: {    'b494: {    'b491: {    'b490: {    'b488: {    'b485: {    'b484: {    'b482: {    'b479: {    'b478: {    'b477: {    'b472: {    'b469: {    'b468: {    'b466: {    'b463: {    'b462: {    'b460: {    'b457: {    'b456: {    'b455: {    'b454: {    'b452: {    'b449: {    'b448: {    'b447: {    'b446: {    'b444: {    'b441: {    'b438: {    'b435: {    'b433: {    'b430: {    'b429: {    'b428: {    'b423: {    'b422: {    'b421: {    'b419: {    'b418: {    'b417: {    'b416: {    'b414: {    'b413: {    'b411: {    'b408: {    'b407: {    'b406: {    'b405: {    'b403: {    'b400: {    'b397: {    'b394: {    'b392: {    'b391: {    'b390: {    'b389: {    'b386: {    'b383: {    'b382: {    'b380: {    'b379: {    'b377: {    'b374: {    'b373: {    'b371: {    'b370: {    'b368: {    'b367: {    'b366: {    'b365: {    'b362: {    'b360: {    'b359: {    'b358: {    'b356: {    'b355: {    'b354: {    'b353: {    'b350: {    'b347: {    'b346: {    'b344: {    'b343: {    'b341: {    'b338: {    'b337: {    'b335: {    'b332: {    'b331: {    'b329: {    'b326: {    'b325: {    'b323: {    'b321: {    'b320: {    'b319: {    'b318: {    'b316: {    'b315: {    'b314: {    'b313: {    'b311: {    'b306: {    'b305: {    'b304: {    'b299: {    'b298: {    'b297: {    'b293: {    'b292: {    'b291: {    'b290: {    'b288: {    'b285: {    'b284: {    'b283: {    'b282: {    'b280: {    'b277: {    'b274: {    'b271: {    'b269: {    'b266: {    'b265: {    'b264: {    'b261: {    'b254: {    'b251: {    'b250: {    'b247: {    'b244: {    'b241: {    'b234: {    'b233: {    'b229: {    'b226: {    'b225: {    'b222: {    'b219: {    'b218: {    'b215: {    'b212: {    'b211: {    'b208: {    'b203: {    'b200: {    'b199: {    'b198: {    'b194: {    'b191: {    'b190: {    'b189: {    'b185: {    'b182: {    'b181: {    'b180: {    'b176: {    'b174: {    'b171: {    'b170: {    'b169: {    'b165: {    'b162: {    'b161: {    'b160: {    'b156: {    'b153: {    'b152: {    'b151: {    'b147: {    'b144: {    'b143: {    'b142: {    'b138: {    'b135: {    'b134: {    'b133: {    'b130: {    'b127: {    'b126: {    'b124: {    'b121: {    'b120: {    'b117: {    'b116: {    'b115: {    'b113: {    'b110: {    'b107: {    'b104: {    'b102: {    'b98: {    'b95: {    'b94: {    'b93: {    'b92: {    'b90: {    'b88: {    'b87: {    'b83: {    'b81: {    'b80: {    'b77: {    'b76: {    'b72: {    'b70: {    'b68: {    'b65: {    'b64: {    'b60: {    'b57: {    'b56: {    'b53: {    'b50: {    'b49: {    'b47: {    'b44: {    'b43: {    'b40: {    'b37: {    'b36: {    'b33: {    'b30: {    'b29: {    'b25: {    'b22: {    'b21: {    'b17: {    'b14: {    'b13: {    'b9: {    'b6: {    'b5: {    'b4: {    'b0: {
     match state {
         0 => break 'b0,
         4 => break 'b4,
@@ -2688,140 +2688,140 @@ pub fn phera_aot_u0_f53<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         608 => break 'b608,
         610 => break 'b610,
         611 => break 'b611,
+        614 => break 'b614,
+        615 => break 'b615,
         616 => break 'b616,
         617 => break 'b617,
-        618 => break 'b618,
-        619 => break 'b619,
-        622 => break 'b622,
+        620 => break 'b620,
+        623 => break 'b623,
         625 => break 'b625,
+        626 => break 'b626,
         627 => break 'b627,
-        628 => break 'b628,
-        629 => break 'b629,
-        633 => break 'b633,
+        631 => break 'b631,
+        637 => break 'b637,
+        638 => break 'b638,
         639 => break 'b639,
-        640 => break 'b640,
         641 => break 'b641,
-        643 => break 'b643,
-        644 => break 'b644,
-        647 => break 'b647,
+        642 => break 'b642,
+        645 => break 'b645,
+        649 => break 'b649,
+        650 => break 'b650,
         651 => break 'b651,
-        652 => break 'b652,
-        653 => break 'b653,
+        654 => break 'b654,
         656 => break 'b656,
-        658 => break 'b658,
-        659 => break 'b659,
-        666 => break 'b666,
-        669 => break 'b669,
-        670 => break 'b670,
+        657 => break 'b657,
+        664 => break 'b664,
+        667 => break 'b667,
+        668 => break 'b668,
+        671 => break 'b671,
         673 => break 'b673,
-        675 => break 'b675,
+        674 => break 'b674,
         676 => break 'b676,
-        678 => break 'b678,
+        679 => break 'b679,
         681 => break 'b681,
+        682 => break 'b682,
         683 => break 'b683,
-        684 => break 'b684,
-        685 => break 'b685,
+        686 => break 'b686,
         688 => break 'b688,
         690 => break 'b690,
-        692 => break 'b692,
+        691 => break 'b691,
         693 => break 'b693,
-        695 => break 'b695,
+        696 => break 'b696,
+        697 => break 'b697,
         698 => break 'b698,
         699 => break 'b699,
-        700 => break 'b700,
         701 => break 'b701,
-        703 => break 'b703,
-        706 => break 'b706,
-        709 => break 'b709,
+        704 => break 'b704,
+        707 => break 'b707,
+        710 => break 'b710,
         712 => break 'b712,
+        713 => break 'b713,
         714 => break 'b714,
         715 => break 'b715,
-        716 => break 'b716,
-        717 => break 'b717,
+        718 => break 'b718,
         720 => break 'b720,
-        722 => break 'b722,
+        721 => break 'b721,
         723 => break 'b723,
+        724 => break 'b724,
         725 => break 'b725,
         726 => break 'b726,
-        727 => break 'b727,
         728 => break 'b728,
-        730 => break 'b730,
-        731 => break 'b731,
+        729 => break 'b729,
+        732 => break 'b732,
         734 => break 'b734,
-        736 => break 'b736,
-        737 => break 'b737,
+        735 => break 'b735,
+        738 => break 'b738,
         740 => break 'b740,
-        742 => break 'b742,
-        743 => break 'b743,
+        741 => break 'b741,
+        744 => break 'b744,
+        745 => break 'b745,
         746 => break 'b746,
         747 => break 'b747,
         748 => break 'b748,
-        749 => break 'b749,
         750 => break 'b750,
-        752 => break 'b752,
+        753 => break 'b753,
         755 => break 'b755,
-        757 => break 'b757,
-        758 => break 'b758,
+        756 => break 'b756,
+        759 => break 'b759,
+        760 => break 'b760,
         761 => break 'b761,
         762 => break 'b762,
-        763 => break 'b763,
         764 => break 'b764,
-        766 => break 'b766,
-        767 => break 'b767,
+        765 => break 'b765,
+        768 => break 'b768,
         770 => break 'b770,
-        772 => break 'b772,
-        773 => break 'b773,
+        771 => break 'b771,
+        774 => break 'b774,
+        775 => break 'b775,
         776 => break 'b776,
         777 => break 'b777,
-        778 => break 'b778,
         779 => break 'b779,
-        781 => break 'b781,
-        782 => break 'b782,
+        780 => break 'b780,
+        783 => break 'b783,
         785 => break 'b785,
-        787 => break 'b787,
+        786 => break 'b786,
         788 => break 'b788,
         790 => break 'b790,
-        792 => break 'b792,
+        791 => break 'b791,
         793 => break 'b793,
-        795 => break 'b795,
-        798 => break 'b798,
+        796 => break 'b796,
+        799 => break 'b799,
+        800 => break 'b800,
         801 => break 'b801,
         802 => break 'b802,
-        803 => break 'b803,
         804 => break 'b804,
-        806 => break 'b806,
-        807 => break 'b807,
+        805 => break 'b805,
+        808 => break 'b808,
         810 => break 'b810,
-        812 => break 'b812,
-        813 => break 'b813,
+        811 => break 'b811,
+        814 => break 'b814,
+        815 => break 'b815,
         816 => break 'b816,
         817 => break 'b817,
-        818 => break 'b818,
         819 => break 'b819,
+        820 => break 'b820,
         821 => break 'b821,
         822 => break 'b822,
-        823 => break 'b823,
         824 => break 'b824,
         826 => break 'b826,
+        827 => break 'b827,
         828 => break 'b828,
         829 => break 'b829,
-        830 => break 'b830,
         831 => break 'b831,
-        833 => break 'b833,
+        834 => break 'b834,
+        835 => break 'b835,
         836 => break 'b836,
         837 => break 'b837,
-        838 => break 'b838,
-        839 => break 'b839,
-        842 => break 'b842,
+        840 => break 'b840,
+        844 => break 'b844,
+        845 => break 'b845,
         846 => break 'b846,
         847 => break 'b847,
         848 => break 'b848,
-        849 => break 'b849,
         850 => break 'b850,
         852 => break 'b852,
-        854 => break 'b854,
-        855 => break 'b855,
-        858 => break 'b858,
+        853 => break 'b853,
+        856 => break 'b856,
         _ => return CompiledExit::Interpret { ip: state },
     }
     }
@@ -4607,9 +4607,7 @@ pub fn phera_aot_u0_f53<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.interpret_at(610);
     }
     if ctx.clear_reg(Reg(93)) { return CompiledExit::Destructors { ip: 612 }; }
-    if let Err(exit) = ctx.move_reg(612, Reg(67), Reg(13)) { return exit; }
-    if ctx.clear_reg(Reg(67)) { return CompiledExit::Destructors { ip: 614 }; }
-    if let Err(exit) = ctx.load_const(614, Reg(67), ConstId(55)) { return exit; }
+    if let Err(exit) = ctx.load_const(612, Reg(67), ConstId(55)) { return exit; }
     if !G && !RESTARTS_U0_F19.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
@@ -4621,59 +4619,59 @@ pub fn phera_aot_u0_f53<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
             direct::discard(receiver); value
         };
         if let Some(value) = direct {
-            if let Err(exit) = ctx.direct_result(615, Reg(67), value) { return exit; }
-            break 'b619;
+            if let Err(exit) = ctx.direct_result(613, Reg(67), value) { return exit; }
+            break 'b617;
         }
     }
-    match ctx.call_method_known(615, MethodSiteId(18), Reg(67), phera_aot_u0_f19::<G>) {
-        Ok(616) => {}
-        Ok(619) => { break 'b619; }
+    match ctx.call_method_known(613, MethodSiteId(18), Reg(67), phera_aot_u0_f19::<G>) {
+        Ok(614) => {}
+        Ok(617) => { break 'b617; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    match ctx.init_method_call(616, Reg(10), NameId(48)) {
-        Ok(617) => {}
-        Ok(618) => { break 'b618; }
+    match ctx.init_method_call(614, Reg(10), NameId(48)) {
+        Ok(615) => {}
+        Ok(616) => { break 'b616; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_value(617, Reg(67)) { return exit; }
+    if let Err(exit) = ctx.send_value(615, Reg(67)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared_known(618, Reg(67), phera_aot_u0_f19::<G>) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(616, Reg(67), phera_aot_u0_f19::<G>) { return exit; }
     }
-    if ctx.clear_reg(Reg(67)) { return CompiledExit::Destructors { ip: 620 }; }
-    if let Err(exit) = ctx.move_reg(620, Reg(67), Reg(13)) { return exit; }
-    if let Err(exit) = ctx.echo(621, Reg(67)) { return exit; }
+    if ctx.clear_reg(Reg(67)) { return CompiledExit::Destructors { ip: 618 }; }
+    if let Err(exit) = ctx.move_reg(618, Reg(67), Reg(13)) { return exit; }
+    if let Err(exit) = ctx.echo(619, Reg(67)) { return exit; }
     }
-    if ctx.clear_reg(Reg(67)) { return CompiledExit::Destructors { ip: 623 }; }
-    if let Err(exit) = ctx.load_const(623, Reg(67), ConstId(21)) { return exit; }
-    if let Err(exit) = ctx.echo(624, Reg(67)) { return exit; }
+    if ctx.clear_reg(Reg(67)) { return CompiledExit::Destructors { ip: 621 }; }
+    if let Err(exit) = ctx.load_const(621, Reg(67), ConstId(21)) { return exit; }
+    if let Err(exit) = ctx.echo(622, Reg(67)) { return exit; }
     }
-    if ctx.clear_reg(Reg(67)) { return CompiledExit::Destructors { ip: 626 }; }
-    if let Err(exit) = ctx.unset_path(626, PathId(31)) { return exit; }
+    if ctx.clear_reg(Reg(67)) { return CompiledExit::Destructors { ip: 624 }; }
+    if let Err(exit) = ctx.unset_path(624, PathId(31)) { return exit; }
     }
-    match ctx.new_object(627, SymbolId(12)) {
-        Ok(628) => {}
-        Ok(629) => { break 'b629; }
+    match ctx.new_object(625, SymbolId(12)) {
+        Ok(626) => {}
+        Ok(627) => { break 'b627; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.call_prepared(628, Reg(67)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(626, Reg(67)) { return exit; }
     }
-    if let Err(exit) = ctx.assign_take(629, Reg(14), Reg(67)) { return exit; }
-    if ctx.load_int(Reg(68), 0i64) { return CompiledExit::Destructors { ip: 631 }; }
-    if let Err(exit) = ctx.assign_reg(631, Reg(1), Reg(68)) { return exit; }
-    break 'b641;
+    if let Err(exit) = ctx.assign_take(627, Reg(14), Reg(67)) { return exit; }
+    if ctx.load_int(Reg(68), 0i64) { return CompiledExit::Destructors { ip: 629 }; }
+    if let Err(exit) = ctx.assign_reg(629, Reg(1), Reg(68)) { return exit; }
+    break 'b639;
     }
-    if let Err(exit) = ctx.move_reg(633, Reg(94), Reg(14)) { return exit; }
-    if let Err(exit) = ctx.load_const(634, Reg(69), ConstId(12)) { return exit; }
-    if let Err(exit) = ctx.load_const(635, Reg(70), ConstId(56)) { return exit; }
-    if let Err(exit) = ctx.concat(636, Reg(69), Reg(69), Reg(70)) { return exit; }
-    if let Err(exit) = ctx.concat(637, Reg(95), Reg(69), Reg(1)) { return exit; }
-    'c638: {
+    if let Err(exit) = ctx.move_reg(631, Reg(94), Reg(14)) { return exit; }
+    if let Err(exit) = ctx.load_const(632, Reg(69), ConstId(12)) { return exit; }
+    if let Err(exit) = ctx.load_const(633, Reg(70), ConstId(56)) { return exit; }
+    if let Err(exit) = ctx.concat(634, Reg(69), Reg(69), Reg(70)) { return exit; }
+    if let Err(exit) = ctx.concat(635, Reg(95), Reg(69), Reg(1)) { return exit; }
+    'c636: {
     if !G && !RESTARTS_U0_F33.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
@@ -4686,121 +4684,121 @@ pub fn phera_aot_u0_f53<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(value) = direct {
             ctx.direct_consume(Reg(94));
             ctx.direct_consume(Reg(95));
-            if let Err(exit) = ctx.direct_result(638, Reg(69), value) { return exit; }
-            break 'c638;
+            if let Err(exit) = ctx.direct_result(636, Reg(69), value) { return exit; }
+            break 'c636;
         }
     }
-    if let Err(exit) = ctx.call_direct_compiled(638, FunctionId(32), (Reg(94), 2), (false, Reg(69)), phera_aot_u0_f33::<G>) { return exit; }
+    if let Err(exit) = ctx.call_direct_compiled(636, FunctionId(32), (Reg(94), 2), (false, Reg(69)), phera_aot_u0_f33::<G>) { return exit; }
     }
     }
-    if let Err(exit) = ctx.clear_set(639, phera_bytecode::RegisterSet { first: Reg(69), others: 1 }) { return exit; }
+    if let Err(exit) = ctx.clear_set(637, phera_bytecode::RegisterSet { first: Reg(69), others: 1 }) { return exit; }
     }
-    if let Err(exit) = ctx.inc_dec_local(640, IncDec::PostIncrement, Reg(71), Reg(1)) { return exit; }
+    if let Err(exit) = ctx.inc_dec_local(638, IncDec::PostIncrement, Reg(71), Reg(1)) { return exit; }
     }
-    match ctx.compare_int_branch(641, BinaryOp::Less, Reg(1), 3i32) {
-        Ok(true) => { if let Some(exit) = ctx.check_yield(633) { return exit; } state = 633; continue 'dispatch; }
+    match ctx.compare_int_branch(639, BinaryOp::Less, Reg(1), 3i32) {
+        Ok(true) => { if let Some(exit) = ctx.check_yield(631) { return exit; } state = 631; continue 'dispatch; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.fetch_prop_at(642, (Reg(72), Reg(14)), PathId(32), FetchMode::Read, false) { return exit; }
+    if let Err(exit) = ctx.fetch_prop_at(640, (Reg(72), Reg(14)), PathId(32), FetchMode::Read, false) { return exit; }
     }
-    if let Err(exit) = ctx.echo(643, Reg(72)) { return exit; }
+    if let Err(exit) = ctx.echo(641, Reg(72)) { return exit; }
     }
-    if ctx.clear_reg(Reg(72)) { return CompiledExit::Destructors { ip: 645 }; }
-    if let Err(exit) = ctx.load_const(645, Reg(72), ConstId(21)) { return exit; }
-    if let Err(exit) = ctx.echo(646, Reg(72)) { return exit; }
+    if ctx.clear_reg(Reg(72)) { return CompiledExit::Destructors { ip: 643 }; }
+    if let Err(exit) = ctx.load_const(643, Reg(72), ConstId(21)) { return exit; }
+    if let Err(exit) = ctx.echo(644, Reg(72)) { return exit; }
     }
-    if ctx.clear_reg(Reg(72)) { return CompiledExit::Destructors { ip: 648 }; }
-    if ctx.load_int(Reg(72), 0i64) { return CompiledExit::Destructors { ip: 649 }; }
-    if let Err(exit) = ctx.assign_reg(649, Reg(1), Reg(72)) { return exit; }
-    break 'b690;
+    if ctx.clear_reg(Reg(72)) { return CompiledExit::Destructors { ip: 646 }; }
+    if ctx.load_int(Reg(72), 0i64) { return CompiledExit::Destructors { ip: 647 }; }
+    if let Err(exit) = ctx.assign_reg(647, Reg(1), Reg(72)) { return exit; }
+    break 'b688;
     }
-    match ctx.new_object(651, SymbolId(26)) {
-        Ok(652) => {}
-        Ok(653) => { break 'b653; }
+    match ctx.new_object(649, SymbolId(26)) {
+        Ok(650) => {}
+        Ok(651) => { break 'b651; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_local(652, Reg(1)) { return exit; }
+    if let Err(exit) = ctx.send_local(650, Reg(1)) { return exit; }
     }
-    if let Err(exit) = ctx.send_const(653, ConstId(1)) { return exit; }
-    if let Err(exit) = ctx.send_const(654, ConstId(57)) { return exit; }
-    if let Err(exit) = ctx.call_prepared_known(655, Reg(73), phera_aot_u0_f34::<G>) { return exit; }
+    if let Err(exit) = ctx.send_const(651, ConstId(1)) { return exit; }
+    if let Err(exit) = ctx.send_const(652, ConstId(57)) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(653, Reg(73), phera_aot_u0_f34::<G>) { return exit; }
     }
-    if let Err(exit) = ctx.assign_take(656, Reg(15), Reg(73)) { return exit; }
-    match ctx.new_object(657, SymbolId(26)) {
-        Ok(658) => {}
-        Ok(659) => { break 'b659; }
+    if let Err(exit) = ctx.assign_take(654, Reg(15), Reg(73)) { return exit; }
+    match ctx.new_object(655, SymbolId(26)) {
+        Ok(656) => {}
+        Ok(657) => { break 'b657; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if ctx.load_int(Reg(74), 10i64) { return CompiledExit::Destructors { ip: 659 }; }
+    if ctx.load_int(Reg(74), 10i64) { return CompiledExit::Destructors { ip: 657 }; }
     }
-    if let Err(exit) = ctx.send_value(659, Reg(74)) { return exit; }
-    if let Err(exit) = ctx.send_local(660, Reg(15)) { return exit; }
-    if let Err(exit) = ctx.new_array(661, Reg(74), 1) { return exit; }
-    if let Err(exit) = ctx.move_reg(662, Reg(75), Reg(1)) { return exit; }
-    if let Err(exit) = ctx.array_push(663, Reg(74), Reg(75)) { return exit; }
-    if let Err(exit) = ctx.send_value(664, Reg(74)) { return exit; }
-    if let Err(exit) = ctx.call_prepared_known(665, Reg(74), phera_aot_u0_f34::<G>) { return exit; }
+    if let Err(exit) = ctx.send_value(657, Reg(74)) { return exit; }
+    if let Err(exit) = ctx.send_local(658, Reg(15)) { return exit; }
+    if let Err(exit) = ctx.new_array(659, Reg(74), 1) { return exit; }
+    if let Err(exit) = ctx.move_reg(660, Reg(75), Reg(1)) { return exit; }
+    if let Err(exit) = ctx.array_push(661, Reg(74), Reg(75)) { return exit; }
+    if let Err(exit) = ctx.send_value(662, Reg(74)) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(663, Reg(74), phera_aot_u0_f34::<G>) { return exit; }
     }
-    if ctx.clear_reg(Reg(75)) { return CompiledExit::Destructors { ip: 667 }; }
-    if let Err(exit) = ctx.assign_take(667, Reg(16), Reg(74)) { return exit; }
-    if let Err(exit) = ctx.fetch_prop_at(668, (Reg(76), Reg(16)), PathId(33), FetchMode::Read, false) { return exit; }
+    if ctx.clear_reg(Reg(75)) { return CompiledExit::Destructors { ip: 665 }; }
+    if let Err(exit) = ctx.assign_take(665, Reg(16), Reg(74)) { return exit; }
+    if let Err(exit) = ctx.fetch_prop_at(666, (Reg(76), Reg(16)), PathId(33), FetchMode::Read, false) { return exit; }
     }
-    if let Err(exit) = ctx.echo(669, Reg(76)) { return exit; }
+    if let Err(exit) = ctx.echo(667, Reg(76)) { return exit; }
     }
-    if ctx.clear_reg(Reg(76)) { return CompiledExit::Destructors { ip: 671 }; }
-    if let Err(exit) = ctx.load_const(671, Reg(76), ConstId(24)) { return exit; }
-    if let Err(exit) = ctx.echo(672, Reg(76)) { return exit; }
+    if ctx.clear_reg(Reg(76)) { return CompiledExit::Destructors { ip: 669 }; }
+    if let Err(exit) = ctx.load_const(669, Reg(76), ConstId(24)) { return exit; }
+    if let Err(exit) = ctx.echo(670, Reg(76)) { return exit; }
     }
-    if ctx.clear_reg(Reg(76)) { return CompiledExit::Destructors { ip: 674 }; }
-    if let Err(exit) = ctx.fetch_prop_at(674, (Reg(76), Reg(16)), PathId(34), FetchMode::Read, false) { return exit; }
+    if ctx.clear_reg(Reg(76)) { return CompiledExit::Destructors { ip: 672 }; }
+    if let Err(exit) = ctx.fetch_prop_at(672, (Reg(76), Reg(16)), PathId(34), FetchMode::Read, false) { return exit; }
     }
-    if let Err(exit) = ctx.fetch_prop_at(675, (Reg(77), Reg(76)), PathId(35), FetchMode::Read, false) { return exit; }
+    if let Err(exit) = ctx.fetch_prop_at(673, (Reg(77), Reg(76)), PathId(35), FetchMode::Read, false) { return exit; }
     }
-    if ctx.clear_reg(Reg(76)) { return CompiledExit::Destructors { ip: 677 }; }
-    if let Err(exit) = ctx.echo(677, Reg(77)) { return exit; }
+    if ctx.clear_reg(Reg(76)) { return CompiledExit::Destructors { ip: 675 }; }
+    if let Err(exit) = ctx.echo(675, Reg(77)) { return exit; }
     }
-    if ctx.clear_reg(Reg(77)) { return CompiledExit::Destructors { ip: 679 }; }
-    if let Err(exit) = ctx.load_const(679, Reg(76), ConstId(24)) { return exit; }
-    if let Err(exit) = ctx.echo(680, Reg(76)) { return exit; }
+    if ctx.clear_reg(Reg(77)) { return CompiledExit::Destructors { ip: 677 }; }
+    if let Err(exit) = ctx.load_const(677, Reg(76), ConstId(24)) { return exit; }
+    if let Err(exit) = ctx.echo(678, Reg(76)) { return exit; }
     }
-    if ctx.clear_reg(Reg(76)) { return CompiledExit::Destructors { ip: 682 }; }
-    if let Err(exit) = ctx.fetch_prop_at(682, (Reg(94), Reg(16)), PathId(36), FetchMode::Read, false) { return exit; }
+    if ctx.clear_reg(Reg(76)) { return CompiledExit::Destructors { ip: 680 }; }
+    if let Err(exit) = ctx.fetch_prop_at(680, (Reg(94), Reg(16)), PathId(36), FetchMode::Read, false) { return exit; }
     }
-    if let Err(exit) = ctx.call_native_direct(683, SymbolId(15), (Reg(94), 1), Reg(76), CallResult::Used) { return exit; }
+    if let Err(exit) = ctx.call_native_direct(681, SymbolId(15), (Reg(94), 1), Reg(76), CallResult::Used) { return exit; }
     }
-    if let Err(exit) = ctx.echo(684, Reg(76)) { return exit; }
+    if let Err(exit) = ctx.echo(682, Reg(76)) { return exit; }
     }
-    if ctx.clear_reg(Reg(76)) { return CompiledExit::Destructors { ip: 686 }; }
-    if let Err(exit) = ctx.load_const(686, Reg(76), ConstId(21)) { return exit; }
-    if let Err(exit) = ctx.echo(687, Reg(76)) { return exit; }
+    if ctx.clear_reg(Reg(76)) { return CompiledExit::Destructors { ip: 684 }; }
+    if let Err(exit) = ctx.load_const(684, Reg(76), ConstId(21)) { return exit; }
+    if let Err(exit) = ctx.echo(685, Reg(76)) { return exit; }
     }
-    if ctx.clear_reg(Reg(76)) { return CompiledExit::Destructors { ip: 689 }; }
-    if let Err(exit) = ctx.inc_dec_local(689, IncDec::PostIncrement, Reg(78), Reg(1)) { return exit; }
+    if ctx.clear_reg(Reg(76)) { return CompiledExit::Destructors { ip: 687 }; }
+    if let Err(exit) = ctx.inc_dec_local(687, IncDec::PostIncrement, Reg(78), Reg(1)) { return exit; }
     }
-    match ctx.compare_int_branch(690, BinaryOp::Less, Reg(1), 3i32) {
-        Ok(true) => { if let Some(exit) = ctx.check_yield(651) { return exit; } state = 651; continue 'dispatch; }
+    match ctx.compare_int_branch(688, BinaryOp::Less, Reg(1), 3i32) {
+        Ok(true) => { if let Some(exit) = ctx.check_yield(649) { return exit; } state = 649; continue 'dispatch; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    match ctx.new_object(691, SymbolId(27)) {
-        Ok(692) => {}
-        Ok(693) => { break 'b693; }
+    match ctx.new_object(689, SymbolId(27)) {
+        Ok(690) => {}
+        Ok(691) => { break 'b691; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if ctx.load_int(Reg(79), 1i64) { return CompiledExit::Destructors { ip: 693 }; }
+    if ctx.load_int(Reg(79), 1i64) { return CompiledExit::Destructors { ip: 691 }; }
     }
-    if let Err(exit) = ctx.send_value(693, Reg(79)) { return exit; }
-    if let Err(exit) = ctx.call_prepared_known(694, Reg(79), phera_aot_u0_f36::<G>) { return exit; }
+    if let Err(exit) = ctx.send_value(691, Reg(79)) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(692, Reg(79), phera_aot_u0_f36::<G>) { return exit; }
     }
-    if let Err(exit) = ctx.assign_take(695, Reg(17), Reg(79)) { return exit; }
-    if ctx.load_int(Reg(81), 2i64) { return CompiledExit::Destructors { ip: 697 }; }
+    if let Err(exit) = ctx.assign_take(693, Reg(17), Reg(79)) { return exit; }
+    if ctx.load_int(Reg(81), 2i64) { return CompiledExit::Destructors { ip: 695 }; }
     if !G && !RESTARTS_U0_F37.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
@@ -4812,76 +4810,76 @@ pub fn phera_aot_u0_f53<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
             direct::discard(receiver); value
         };
         if let Some(value) = direct {
-            if let Err(exit) = ctx.direct_result(697, Reg(81), value) { return exit; }
-            break 'b701;
+            if let Err(exit) = ctx.direct_result(695, Reg(81), value) { return exit; }
+            break 'b699;
         }
     }
-    match ctx.call_method_known(697, MethodSiteId(19), Reg(81), phera_aot_u0_f37::<G>) {
-        Ok(698) => {}
-        Ok(701) => { break 'b701; }
+    match ctx.call_method_known(695, MethodSiteId(19), Reg(81), phera_aot_u0_f37::<G>) {
+        Ok(696) => {}
+        Ok(699) => { break 'b699; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    match ctx.init_method_call(698, Reg(17), NameId(61)) {
-        Ok(699) => {}
-        Ok(700) => { break 'b700; }
+    match ctx.init_method_call(696, Reg(17), NameId(61)) {
+        Ok(697) => {}
+        Ok(698) => { break 'b698; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_value(699, Reg(81)) { return exit; }
+    if let Err(exit) = ctx.send_value(697, Reg(81)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared_known(700, Reg(81), phera_aot_u0_f37::<G>) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(698, Reg(81), phera_aot_u0_f37::<G>) { return exit; }
     }
-    if ctx.clear_reg(Reg(81)) { return CompiledExit::Destructors { ip: 702 }; }
-    break 'b723;
+    if ctx.clear_reg(Reg(81)) { return CompiledExit::Destructors { ip: 700 }; }
+    break 'b721;
     }
-    if let Err(exit) = ctx.instance_of(703, Reg(81), Reg(80), SymbolId(22)) { return exit; }
-    match ctx.is_truthy(704, Reg(81)) {
-        Ok(true) => { break 'b706; }
+    if let Err(exit) = ctx.instance_of(701, Reg(81), Reg(80), SymbolId(22)) { return exit; }
+    match ctx.is_truthy(702, Reg(81)) {
+        Ok(true) => { break 'b704; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    break 'b722;
+    break 'b720;
     }
-    if let Err(exit) = ctx.assign_take(706, Reg(3), Reg(80)) { return exit; }
-    if let Err(exit) = ctx.builtin_unary(707, BuiltinUnary::GetClass, Reg(82), Reg(3)) { return exit; }
-    if let Err(exit) = ctx.echo(708, Reg(82)) { return exit; }
+    if let Err(exit) = ctx.assign_take(704, Reg(3), Reg(80)) { return exit; }
+    if let Err(exit) = ctx.builtin_unary(705, BuiltinUnary::GetClass, Reg(82), Reg(3)) { return exit; }
+    if let Err(exit) = ctx.echo(706, Reg(82)) { return exit; }
     }
-    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 710 }; }
-    if let Err(exit) = ctx.load_const(710, Reg(82), ConstId(31)) { return exit; }
-    if let Err(exit) = ctx.echo(711, Reg(82)) { return exit; }
+    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 708 }; }
+    if let Err(exit) = ctx.load_const(708, Reg(82), ConstId(31)) { return exit; }
+    if let Err(exit) = ctx.echo(709, Reg(82)) { return exit; }
     }
-    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 713 }; }
-    match ctx.call_method_at(713, MethodSiteId(20), Reg(82)) {
-        Ok(714) => {}
-        Ok(716) => { break 'b716; }
+    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 711 }; }
+    match ctx.call_method_at(711, MethodSiteId(20), Reg(82)) {
+        Ok(712) => {}
+        Ok(714) => { break 'b714; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    match ctx.init_method_call(714, Reg(3), NameId(47)) {
-        Ok(715) => {}
-        Ok(716) => { break 'b716; }
+    match ctx.init_method_call(712, Reg(3), NameId(47)) {
+        Ok(713) => {}
+        Ok(714) => { break 'b714; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.call_prepared(715, Reg(82)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(713, Reg(82)) { return exit; }
     }
-    if let Err(exit) = ctx.echo(716, Reg(82)) { return exit; }
+    if let Err(exit) = ctx.echo(714, Reg(82)) { return exit; }
     }
-    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 718 }; }
-    if let Err(exit) = ctx.load_const(718, Reg(82), ConstId(21)) { return exit; }
-    if let Err(exit) = ctx.echo(719, Reg(82)) { return exit; }
+    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 716 }; }
+    if let Err(exit) = ctx.load_const(716, Reg(82), ConstId(21)) { return exit; }
+    if let Err(exit) = ctx.echo(717, Reg(82)) { return exit; }
     }
-    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 721 }; }
-    break 'b723;
+    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 719 }; }
+    break 'b721;
     }
-    return ctx.interpret_at(722);
+    return ctx.interpret_at(720);
     }
-    if let Err(exit) = ctx.load_const(723, Reg(82), ConstId(58)) { return exit; }
+    if let Err(exit) = ctx.load_const(721, Reg(82), ConstId(58)) { return exit; }
     if !G && !RESTARTS_U0_F38.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
@@ -4893,195 +4891,195 @@ pub fn phera_aot_u0_f53<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
             direct::discard(receiver); value
         };
         if let Some(value) = direct {
-            if let Err(exit) = ctx.direct_result(724, Reg(82), value) { return exit; }
-            break 'b728;
+            if let Err(exit) = ctx.direct_result(722, Reg(82), value) { return exit; }
+            break 'b726;
         }
     }
-    match ctx.call_method_known(724, MethodSiteId(21), Reg(82), phera_aot_u0_f38::<G>) {
-        Ok(725) => {}
-        Ok(728) => { break 'b728; }
+    match ctx.call_method_known(722, MethodSiteId(21), Reg(82), phera_aot_u0_f38::<G>) {
+        Ok(723) => {}
+        Ok(726) => { break 'b726; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    match ctx.init_method_call(725, Reg(17), NameId(62)) {
-        Ok(726) => {}
-        Ok(727) => { break 'b727; }
+    match ctx.init_method_call(723, Reg(17), NameId(62)) {
+        Ok(724) => {}
+        Ok(725) => { break 'b725; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_value(726, Reg(82)) { return exit; }
+    if let Err(exit) = ctx.send_value(724, Reg(82)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared_known(727, Reg(82), phera_aot_u0_f38::<G>) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(725, Reg(82), phera_aot_u0_f38::<G>) { return exit; }
     }
-    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 729 }; }
-    if let Err(exit) = ctx.fetch_prop_at(729, (Reg(82), Reg(17)), PathId(37), FetchMode::Read, false) { return exit; }
+    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 727 }; }
+    if let Err(exit) = ctx.fetch_prop_at(727, (Reg(82), Reg(17)), PathId(37), FetchMode::Read, false) { return exit; }
     }
-    if let Err(exit) = ctx.echo(730, Reg(82)) { return exit; }
+    if let Err(exit) = ctx.echo(728, Reg(82)) { return exit; }
     }
-    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 732 }; }
-    if let Err(exit) = ctx.load_const(732, Reg(82), ConstId(24)) { return exit; }
-    if let Err(exit) = ctx.echo(733, Reg(82)) { return exit; }
+    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 730 }; }
+    if let Err(exit) = ctx.load_const(730, Reg(82), ConstId(24)) { return exit; }
+    if let Err(exit) = ctx.echo(731, Reg(82)) { return exit; }
     }
-    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 735 }; }
-    if let Err(exit) = ctx.fetch_prop_at(735, (Reg(82), Reg(17)), PathId(38), FetchMode::Read, false) { return exit; }
+    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 733 }; }
+    if let Err(exit) = ctx.fetch_prop_at(733, (Reg(82), Reg(17)), PathId(38), FetchMode::Read, false) { return exit; }
     }
-    if let Err(exit) = ctx.echo(736, Reg(82)) { return exit; }
+    if let Err(exit) = ctx.echo(734, Reg(82)) { return exit; }
     }
-    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 738 }; }
-    if let Err(exit) = ctx.load_const(738, Reg(82), ConstId(21)) { return exit; }
-    if let Err(exit) = ctx.echo(739, Reg(82)) { return exit; }
+    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 736 }; }
+    if let Err(exit) = ctx.load_const(736, Reg(82), ConstId(21)) { return exit; }
+    if let Err(exit) = ctx.echo(737, Reg(82)) { return exit; }
     }
-    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 741 }; }
-    match ctx.new_object(741, SymbolId(28)) {
-        Ok(742) => {}
-        Ok(743) => { break 'b743; }
+    if ctx.clear_reg(Reg(82)) { return CompiledExit::Destructors { ip: 739 }; }
+    match ctx.new_object(739, SymbolId(28)) {
+        Ok(740) => {}
+        Ok(741) => { break 'b741; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.call_prepared(742, Reg(82)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(740, Reg(82)) { return exit; }
     }
-    if let Err(exit) = ctx.assign_take(743, Reg(18), Reg(82)) { return exit; }
-    if let Err(exit) = ctx.load_const(744, Reg(83), ConstId(59)) { return exit; }
-    match ctx.call_method_at(745, MethodSiteId(22), Reg(83)) {
-        Ok(746) => {}
-        Ok(749) => { break 'b749; }
+    if let Err(exit) = ctx.assign_take(741, Reg(18), Reg(82)) { return exit; }
+    if let Err(exit) = ctx.load_const(742, Reg(83), ConstId(59)) { return exit; }
+    match ctx.call_method_at(743, MethodSiteId(22), Reg(83)) {
+        Ok(744) => {}
+        Ok(747) => { break 'b747; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    match ctx.init_method_call(746, Reg(18), NameId(63)) {
-        Ok(747) => {}
-        Ok(748) => { break 'b748; }
+    match ctx.init_method_call(744, Reg(18), NameId(63)) {
+        Ok(745) => {}
+        Ok(746) => { break 'b746; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_value(747, Reg(83)) { return exit; }
+    if let Err(exit) = ctx.send_value(745, Reg(83)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared(748, Reg(83)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(746, Reg(83)) { return exit; }
     }
-    if let Err(exit) = ctx.fetch_prop_at(749, (Reg(84), Reg(83)), PathId(39), FetchMode::Read, false) { return exit; }
+    if let Err(exit) = ctx.fetch_prop_at(747, (Reg(84), Reg(83)), PathId(39), FetchMode::Read, false) { return exit; }
     }
-    if ctx.clear_reg(Reg(83)) { return CompiledExit::Destructors { ip: 751 }; }
-    if let Err(exit) = ctx.echo(751, Reg(84)) { return exit; }
+    if ctx.clear_reg(Reg(83)) { return CompiledExit::Destructors { ip: 749 }; }
+    if let Err(exit) = ctx.echo(749, Reg(84)) { return exit; }
     }
-    if ctx.clear_reg(Reg(84)) { return CompiledExit::Destructors { ip: 753 }; }
-    if let Err(exit) = ctx.load_const(753, Reg(83), ConstId(21)) { return exit; }
-    if let Err(exit) = ctx.echo(754, Reg(83)) { return exit; }
+    if ctx.clear_reg(Reg(84)) { return CompiledExit::Destructors { ip: 751 }; }
+    if let Err(exit) = ctx.load_const(751, Reg(83), ConstId(21)) { return exit; }
+    if let Err(exit) = ctx.echo(752, Reg(83)) { return exit; }
     }
-    if ctx.clear_reg(Reg(83)) { return CompiledExit::Destructors { ip: 756 }; }
-    match ctx.new_object(756, SymbolId(29)) {
-        Ok(757) => {}
-        Ok(758) => { break 'b758; }
+    if ctx.clear_reg(Reg(83)) { return CompiledExit::Destructors { ip: 754 }; }
+    match ctx.new_object(754, SymbolId(29)) {
+        Ok(755) => {}
+        Ok(756) => { break 'b756; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.call_prepared(757, Reg(83)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(755, Reg(83)) { return exit; }
     }
-    if let Err(exit) = ctx.assign_take(758, Reg(19), Reg(83)) { return exit; }
-    if let Err(exit) = ctx.load_const(759, Reg(85), ConstId(60)) { return exit; }
-    match ctx.call_method_at(760, MethodSiteId(23), Reg(85)) {
-        Ok(761) => {}
-        Ok(764) => { break 'b764; }
+    if let Err(exit) = ctx.assign_take(756, Reg(19), Reg(83)) { return exit; }
+    if let Err(exit) = ctx.load_const(757, Reg(85), ConstId(60)) { return exit; }
+    match ctx.call_method_at(758, MethodSiteId(23), Reg(85)) {
+        Ok(759) => {}
+        Ok(762) => { break 'b762; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    match ctx.init_method_call(761, Reg(19), NameId(63)) {
-        Ok(762) => {}
-        Ok(763) => { break 'b763; }
+    match ctx.init_method_call(759, Reg(19), NameId(63)) {
+        Ok(760) => {}
+        Ok(761) => { break 'b761; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_value(762, Reg(85)) { return exit; }
+    if let Err(exit) = ctx.send_value(760, Reg(85)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared(763, Reg(85)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(761, Reg(85)) { return exit; }
     }
-    if ctx.clear_reg(Reg(85)) { return CompiledExit::Destructors { ip: 765 }; }
-    if let Err(exit) = ctx.fetch_prop_at(765, (Reg(85), Reg(19)), PathId(40), FetchMode::Read, false) { return exit; }
+    if ctx.clear_reg(Reg(85)) { return CompiledExit::Destructors { ip: 763 }; }
+    if let Err(exit) = ctx.fetch_prop_at(763, (Reg(85), Reg(19)), PathId(40), FetchMode::Read, false) { return exit; }
     }
-    if let Err(exit) = ctx.echo(766, Reg(85)) { return exit; }
+    if let Err(exit) = ctx.echo(764, Reg(85)) { return exit; }
     }
-    if ctx.clear_reg(Reg(85)) { return CompiledExit::Destructors { ip: 768 }; }
-    if let Err(exit) = ctx.load_const(768, Reg(85), ConstId(21)) { return exit; }
-    if let Err(exit) = ctx.echo(769, Reg(85)) { return exit; }
+    if ctx.clear_reg(Reg(85)) { return CompiledExit::Destructors { ip: 766 }; }
+    if let Err(exit) = ctx.load_const(766, Reg(85), ConstId(21)) { return exit; }
+    if let Err(exit) = ctx.echo(767, Reg(85)) { return exit; }
     }
-    if ctx.clear_reg(Reg(85)) { return CompiledExit::Destructors { ip: 771 }; }
-    match ctx.new_object(771, SymbolId(30)) {
-        Ok(772) => {}
-        Ok(773) => { break 'b773; }
+    if ctx.clear_reg(Reg(85)) { return CompiledExit::Destructors { ip: 769 }; }
+    match ctx.new_object(769, SymbolId(30)) {
+        Ok(770) => {}
+        Ok(771) => { break 'b771; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.call_prepared(772, Reg(85)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(770, Reg(85)) { return exit; }
     }
-    if let Err(exit) = ctx.assign_take(773, Reg(20), Reg(85)) { return exit; }
-    if let Err(exit) = ctx.load_const(774, Reg(86), ConstId(61)) { return exit; }
-    match ctx.call_method_at(775, MethodSiteId(24), Reg(86)) {
-        Ok(776) => {}
-        Ok(779) => { break 'b779; }
+    if let Err(exit) = ctx.assign_take(771, Reg(20), Reg(85)) { return exit; }
+    if let Err(exit) = ctx.load_const(772, Reg(86), ConstId(61)) { return exit; }
+    match ctx.call_method_at(773, MethodSiteId(24), Reg(86)) {
+        Ok(774) => {}
+        Ok(777) => { break 'b777; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    match ctx.init_method_call(776, Reg(20), NameId(63)) {
-        Ok(777) => {}
-        Ok(778) => { break 'b778; }
+    match ctx.init_method_call(774, Reg(20), NameId(63)) {
+        Ok(775) => {}
+        Ok(776) => { break 'b776; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_value(777, Reg(86)) { return exit; }
+    if let Err(exit) = ctx.send_value(775, Reg(86)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared(778, Reg(86)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(776, Reg(86)) { return exit; }
     }
-    if ctx.clear_reg(Reg(86)) { return CompiledExit::Destructors { ip: 780 }; }
-    if let Err(exit) = ctx.fetch_prop_at(780, (Reg(86), Reg(20)), PathId(41), FetchMode::Read, false) { return exit; }
+    if ctx.clear_reg(Reg(86)) { return CompiledExit::Destructors { ip: 778 }; }
+    if let Err(exit) = ctx.fetch_prop_at(778, (Reg(86), Reg(20)), PathId(41), FetchMode::Read, false) { return exit; }
     }
-    if let Err(exit) = ctx.echo(781, Reg(86)) { return exit; }
+    if let Err(exit) = ctx.echo(779, Reg(86)) { return exit; }
     }
-    if ctx.clear_reg(Reg(86)) { return CompiledExit::Destructors { ip: 783 }; }
-    if let Err(exit) = ctx.load_const(783, Reg(86), ConstId(21)) { return exit; }
-    if let Err(exit) = ctx.echo(784, Reg(86)) { return exit; }
+    if ctx.clear_reg(Reg(86)) { return CompiledExit::Destructors { ip: 781 }; }
+    if let Err(exit) = ctx.load_const(781, Reg(86), ConstId(21)) { return exit; }
+    if let Err(exit) = ctx.echo(782, Reg(86)) { return exit; }
     }
-    if ctx.clear_reg(Reg(86)) { return CompiledExit::Destructors { ip: 786 }; }
-    match ctx.new_object(786, SymbolId(31)) {
-        Ok(787) => {}
-        Ok(788) => { break 'b788; }
+    if ctx.clear_reg(Reg(86)) { return CompiledExit::Destructors { ip: 784 }; }
+    match ctx.new_object(784, SymbolId(31)) {
+        Ok(785) => {}
+        Ok(786) => { break 'b786; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.fetch_class_name(787, Reg(86), SymbolId(32)) { return exit; }
+    if let Err(exit) = ctx.fetch_class_name(785, Reg(86), SymbolId(32)) { return exit; }
     }
-    if let Err(exit) = ctx.send_value(788, Reg(86)) { return exit; }
-    if let Err(exit) = ctx.call_prepared(789, Reg(86)) { return exit; }
+    if let Err(exit) = ctx.send_value(786, Reg(86)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(787, Reg(86)) { return exit; }
     }
-    if let Err(exit) = ctx.assign_take(790, Reg(21), Reg(86)) { return exit; }
-    match ctx.init_method_call(791, Reg(21), NameId(64)) {
-        Ok(792) => {}
-        Ok(793) => { break 'b793; }
+    if let Err(exit) = ctx.assign_take(788, Reg(21), Reg(86)) { return exit; }
+    match ctx.init_method_call(789, Reg(21), NameId(64)) {
+        Ok(790) => {}
+        Ok(791) => { break 'b791; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    return ctx.interpret_at(792);
+    return ctx.interpret_at(790);
     }
-    if let Err(exit) = ctx.send_value(793, Reg(87)) { return exit; }
-    if let Err(exit) = ctx.call_prepared(794, Reg(87)) { return exit; }
+    if let Err(exit) = ctx.send_value(791, Reg(87)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(792, Reg(87)) { return exit; }
     }
-    if let Err(exit) = ctx.assign_take(795, Reg(22), Reg(87)) { return exit; }
-    if let Err(exit) = ctx.load_const(796, Reg(88), ConstId(62)) { return exit; }
-    if let Err(exit) = ctx.echo(797, Reg(88)) { return exit; }
+    if let Err(exit) = ctx.assign_take(793, Reg(22), Reg(87)) { return exit; }
+    if let Err(exit) = ctx.load_const(794, Reg(88), ConstId(62)) { return exit; }
+    if let Err(exit) = ctx.echo(795, Reg(88)) { return exit; }
     }
-    if ctx.clear_reg(Reg(88)) { return CompiledExit::Destructors { ip: 799 }; }
-    if ctx.load_int(Reg(88), 5i64) { return CompiledExit::Destructors { ip: 800 }; }
+    if ctx.clear_reg(Reg(88)) { return CompiledExit::Destructors { ip: 797 }; }
+    if ctx.load_int(Reg(88), 5i64) { return CompiledExit::Destructors { ip: 798 }; }
     if !G && !RESTARTS_U0_F52.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
@@ -5093,49 +5091,49 @@ pub fn phera_aot_u0_f53<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
             direct::discard(receiver); value
         };
         if let Some(value) = direct {
-            if let Err(exit) = ctx.direct_result(800, Reg(88), value) { return exit; }
-            break 'b804;
+            if let Err(exit) = ctx.direct_result(798, Reg(88), value) { return exit; }
+            break 'b802;
         }
     }
-    match ctx.call_method_known(800, MethodSiteId(25), Reg(88), phera_aot_u0_f52::<G>) {
-        Ok(801) => {}
-        Ok(804) => { break 'b804; }
+    match ctx.call_method_known(798, MethodSiteId(25), Reg(88), phera_aot_u0_f52::<G>) {
+        Ok(799) => {}
+        Ok(802) => { break 'b802; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    match ctx.init_method_call(801, Reg(22), NameId(65)) {
-        Ok(802) => {}
-        Ok(803) => { break 'b803; }
+    match ctx.init_method_call(799, Reg(22), NameId(65)) {
+        Ok(800) => {}
+        Ok(801) => { break 'b801; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_value(802, Reg(88)) { return exit; }
+    if let Err(exit) = ctx.send_value(800, Reg(88)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared_known(803, Reg(88), phera_aot_u0_f52::<G>) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(801, Reg(88), phera_aot_u0_f52::<G>) { return exit; }
     }
-    if ctx.clear_reg(Reg(88)) { return CompiledExit::Destructors { ip: 805 }; }
-    if let Err(exit) = ctx.fetch_prop_at(805, (Reg(88), Reg(22)), PathId(42), FetchMode::Read, false) { return exit; }
+    if ctx.clear_reg(Reg(88)) { return CompiledExit::Destructors { ip: 803 }; }
+    if let Err(exit) = ctx.fetch_prop_at(803, (Reg(88), Reg(22)), PathId(42), FetchMode::Read, false) { return exit; }
     }
-    if let Err(exit) = ctx.echo(806, Reg(88)) { return exit; }
+    if let Err(exit) = ctx.echo(804, Reg(88)) { return exit; }
     }
-    if ctx.clear_reg(Reg(88)) { return CompiledExit::Destructors { ip: 808 }; }
-    if let Err(exit) = ctx.load_const(808, Reg(88), ConstId(21)) { return exit; }
-    if let Err(exit) = ctx.echo(809, Reg(88)) { return exit; }
+    if ctx.clear_reg(Reg(88)) { return CompiledExit::Destructors { ip: 806 }; }
+    if let Err(exit) = ctx.load_const(806, Reg(88), ConstId(21)) { return exit; }
+    if let Err(exit) = ctx.echo(807, Reg(88)) { return exit; }
     }
-    if ctx.clear_reg(Reg(88)) { return CompiledExit::Destructors { ip: 811 }; }
-    match ctx.new_object(811, SymbolId(33)) {
-        Ok(812) => {}
-        Ok(813) => { break 'b813; }
+    if ctx.clear_reg(Reg(88)) { return CompiledExit::Destructors { ip: 809 }; }
+    match ctx.new_object(809, SymbolId(33)) {
+        Ok(810) => {}
+        Ok(811) => { break 'b811; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.call_prepared(812, Reg(88)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(810, Reg(88)) { return exit; }
     }
-    if let Err(exit) = ctx.assign_take(813, Reg(23), Reg(88)) { return exit; }
-    if let Err(exit) = ctx.load_const(814, Reg(89), ConstId(42)) { return exit; }
+    if let Err(exit) = ctx.assign_take(811, Reg(23), Reg(88)) { return exit; }
+    if let Err(exit) = ctx.load_const(812, Reg(89), ConstId(42)) { return exit; }
     if !G && !RESTARTS_U0_F49.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
@@ -5147,74 +5145,74 @@ pub fn phera_aot_u0_f53<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
             direct::discard(receiver); value
         };
         if let Some(value) = direct {
-            if let Err(exit) = ctx.direct_result(815, Reg(89), value) { return exit; }
-            break 'b819;
+            if let Err(exit) = ctx.direct_result(813, Reg(89), value) { return exit; }
+            break 'b817;
         }
     }
-    match ctx.call_method_known(815, MethodSiteId(26), Reg(89), phera_aot_u0_f49::<G>) {
-        Ok(816) => {}
-        Ok(819) => { break 'b819; }
+    match ctx.call_method_known(813, MethodSiteId(26), Reg(89), phera_aot_u0_f49::<G>) {
+        Ok(814) => {}
+        Ok(817) => { break 'b817; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    match ctx.init_method_call(816, Reg(23), NameId(66)) {
-        Ok(817) => {}
-        Ok(818) => { break 'b818; }
+    match ctx.init_method_call(814, Reg(23), NameId(66)) {
+        Ok(815) => {}
+        Ok(816) => { break 'b816; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_value(817, Reg(89)) { return exit; }
+    if let Err(exit) = ctx.send_value(815, Reg(89)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared_known(818, Reg(89), phera_aot_u0_f49::<G>) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(816, Reg(89), phera_aot_u0_f49::<G>) { return exit; }
     }
-    if ctx.clear_reg(Reg(89)) { return CompiledExit::Destructors { ip: 820 }; }
-    match ctx.init_method_call(820, Reg(23), NameId(66)) {
-        Ok(821) => {}
-        Ok(822) => { break 'b822; }
+    if ctx.clear_reg(Reg(89)) { return CompiledExit::Destructors { ip: 818 }; }
+    match ctx.init_method_call(818, Reg(23), NameId(66)) {
+        Ok(819) => {}
+        Ok(820) => { break 'b820; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    match ctx.new_object(821, SymbolId(34)) {
-        Ok(822) => {}
-        Ok(823) => { break 'b823; }
+    match ctx.new_object(819, SymbolId(34)) {
+        Ok(820) => {}
+        Ok(821) => { break 'b821; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_const(822, ConstId(63)) { return exit; }
+    if let Err(exit) = ctx.send_const(820, ConstId(63)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared_known(823, Reg(89), phera_aot_u0_f47::<G>) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(821, Reg(89), phera_aot_u0_f47::<G>) { return exit; }
     }
-    if let Err(exit) = ctx.send_take(824, Reg(89)) { return exit; }
-    if let Err(exit) = ctx.call_prepared_known(825, Reg(90), phera_aot_u0_f49::<G>) { return exit; }
+    if let Err(exit) = ctx.send_take(822, Reg(89)) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(823, Reg(90), phera_aot_u0_f49::<G>) { return exit; }
     }
-    if ctx.clear_reg(Reg(90)) { return CompiledExit::Destructors { ip: 827 }; }
-    match ctx.init_method_call(827, Reg(23), NameId(66)) {
-        Ok(828) => {}
-        Ok(829) => { break 'b829; }
+    if ctx.clear_reg(Reg(90)) { return CompiledExit::Destructors { ip: 825 }; }
+    match ctx.init_method_call(825, Reg(23), NameId(66)) {
+        Ok(826) => {}
+        Ok(827) => { break 'b827; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    match ctx.new_object(828, SymbolId(34)) {
-        Ok(829) => {}
-        Ok(830) => { break 'b830; }
+    match ctx.new_object(826, SymbolId(34)) {
+        Ok(827) => {}
+        Ok(828) => { break 'b828; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_const(829, ConstId(64)) { return exit; }
+    if let Err(exit) = ctx.send_const(827, ConstId(64)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared_known(830, Reg(89), phera_aot_u0_f47::<G>) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(828, Reg(89), phera_aot_u0_f47::<G>) { return exit; }
     }
-    if let Err(exit) = ctx.send_take(831, Reg(89)) { return exit; }
-    if let Err(exit) = ctx.call_prepared_known(832, Reg(90), phera_aot_u0_f49::<G>) { return exit; }
+    if let Err(exit) = ctx.send_take(829, Reg(89)) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(830, Reg(90), phera_aot_u0_f49::<G>) { return exit; }
     }
-    if ctx.clear_reg(Reg(90)) { return CompiledExit::Destructors { ip: 834 }; }
-    if let Err(exit) = ctx.load_const(834, Reg(89), ConstId(65)) { return exit; }
+    if ctx.clear_reg(Reg(90)) { return CompiledExit::Destructors { ip: 832 }; }
+    if let Err(exit) = ctx.load_const(832, Reg(89), ConstId(65)) { return exit; }
     if !G && !RESTARTS_U0_F49.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
@@ -5226,36 +5224,36 @@ pub fn phera_aot_u0_f53<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
             direct::discard(receiver); value
         };
         if let Some(value) = direct {
-            if let Err(exit) = ctx.direct_result(835, Reg(89), value) { return exit; }
-            break 'b839;
+            if let Err(exit) = ctx.direct_result(833, Reg(89), value) { return exit; }
+            break 'b837;
         }
     }
-    match ctx.call_method_known(835, MethodSiteId(27), Reg(89), phera_aot_u0_f49::<G>) {
-        Ok(836) => {}
-        Ok(839) => { break 'b839; }
+    match ctx.call_method_known(833, MethodSiteId(27), Reg(89), phera_aot_u0_f49::<G>) {
+        Ok(834) => {}
+        Ok(837) => { break 'b837; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    match ctx.init_method_call(836, Reg(23), NameId(66)) {
-        Ok(837) => {}
-        Ok(838) => { break 'b838; }
+    match ctx.init_method_call(834, Reg(23), NameId(66)) {
+        Ok(835) => {}
+        Ok(836) => { break 'b836; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_value(837, Reg(89)) { return exit; }
+    if let Err(exit) = ctx.send_value(835, Reg(89)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared_known(838, Reg(89), phera_aot_u0_f49::<G>) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(836, Reg(89), phera_aot_u0_f49::<G>) { return exit; }
     }
-    if ctx.clear_reg(Reg(89)) { return CompiledExit::Destructors { ip: 840 }; }
-    if let Err(exit) = ctx.load_const(840, Reg(89), ConstId(66)) { return exit; }
-    if let Err(exit) = ctx.echo(841, Reg(89)) { return exit; }
+    if ctx.clear_reg(Reg(89)) { return CompiledExit::Destructors { ip: 838 }; }
+    if let Err(exit) = ctx.load_const(838, Reg(89), ConstId(66)) { return exit; }
+    if let Err(exit) = ctx.echo(839, Reg(89)) { return exit; }
     }
-    if ctx.clear_reg(Reg(89)) { return CompiledExit::Destructors { ip: 843 }; }
-    if ctx.load_int(Reg(89), 0i64) { return CompiledExit::Destructors { ip: 844 }; }
-    if let Err(exit) = ctx.assign_reg(844, Reg(1), Reg(89)) { return exit; }
-    break 'b852;
+    if ctx.clear_reg(Reg(89)) { return CompiledExit::Destructors { ip: 841 }; }
+    if ctx.load_int(Reg(89), 0i64) { return CompiledExit::Destructors { ip: 842 }; }
+    if let Err(exit) = ctx.assign_reg(842, Reg(1), Reg(89)) { return exit; }
+    break 'b850;
     }
     if !G && !RESTARTS_U0_F49.off() {
         let depth = ctx.direct_depth();
@@ -5268,46 +5266,46 @@ pub fn phera_aot_u0_f53<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
             direct::discard(receiver); value
         };
         if let Some(value) = direct {
-            if let Err(exit) = ctx.direct_result(846, Reg(90), value) { return exit; }
-            break 'b850;
+            if let Err(exit) = ctx.direct_result(844, Reg(90), value) { return exit; }
+            break 'b848;
         }
     }
-    match ctx.call_method_known(846, MethodSiteId(28), Reg(90), phera_aot_u0_f49::<G>) {
-        Ok(847) => {}
-        Ok(850) => { break 'b850; }
+    match ctx.call_method_known(844, MethodSiteId(28), Reg(90), phera_aot_u0_f49::<G>) {
+        Ok(845) => {}
+        Ok(848) => { break 'b848; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    match ctx.init_method_call(847, Reg(23), NameId(66)) {
-        Ok(848) => {}
-        Ok(849) => { break 'b849; }
+    match ctx.init_method_call(845, Reg(23), NameId(66)) {
+        Ok(846) => {}
+        Ok(847) => { break 'b847; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_local(848, Reg(1)) { return exit; }
+    if let Err(exit) = ctx.send_local(846, Reg(1)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared_known(849, Reg(90), phera_aot_u0_f49::<G>) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(847, Reg(90), phera_aot_u0_f49::<G>) { return exit; }
     }
-    if ctx.clear_reg(Reg(90)) { return CompiledExit::Destructors { ip: 851 }; }
-    if let Err(exit) = ctx.inc_dec_local(851, IncDec::PostIncrement, Reg(91), Reg(1)) { return exit; }
+    if ctx.clear_reg(Reg(90)) { return CompiledExit::Destructors { ip: 849 }; }
+    if let Err(exit) = ctx.inc_dec_local(849, IncDec::PostIncrement, Reg(91), Reg(1)) { return exit; }
     }
-    match ctx.compare_int_branch(852, BinaryOp::Less, Reg(1), 3i32) {
-        Ok(true) => { if let Some(exit) = ctx.check_yield(846) { return exit; } state = 846; continue 'dispatch; }
+    match ctx.compare_int_branch(850, BinaryOp::Less, Reg(1), 3i32) {
+        Ok(true) => { if let Some(exit) = ctx.check_yield(844) { return exit; } state = 844; continue 'dispatch; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.fetch_prop_at(853, (Reg(92), Reg(23)), PathId(43), FetchMode::Read, false) { return exit; }
+    if let Err(exit) = ctx.fetch_prop_at(851, (Reg(92), Reg(23)), PathId(43), FetchMode::Read, false) { return exit; }
     }
-    if let Err(exit) = ctx.echo(854, Reg(92)) { return exit; }
+    if let Err(exit) = ctx.echo(852, Reg(92)) { return exit; }
     }
-    if ctx.clear_reg(Reg(92)) { return CompiledExit::Destructors { ip: 856 }; }
-    if let Err(exit) = ctx.load_const(856, Reg(92), ConstId(21)) { return exit; }
-    if let Err(exit) = ctx.echo(857, Reg(92)) { return exit; }
+    if ctx.clear_reg(Reg(92)) { return CompiledExit::Destructors { ip: 854 }; }
+    if let Err(exit) = ctx.load_const(854, Reg(92), ConstId(21)) { return exit; }
+    if let Err(exit) = ctx.echo(855, Reg(92)) { return exit; }
     }
-    if ctx.clear_reg(Reg(92)) { return CompiledExit::Destructors { ip: 859 }; }
-    return ctx.return_at(859, None);
+    if ctx.clear_reg(Reg(92)) { return CompiledExit::Destructors { ip: 857 }; }
+    return ctx.return_at(857, None);
     }
 }
 

@@ -654,3 +654,26 @@ fn foreach_key_waits_for_a_value_that_is_assigned_afterwards() {
         );
     }
 }
+
+/// The value of an expression statement is copied and released at once;
+/// a function with a `try` drops that copy as any other function does.
+#[test]
+fn statement_value_copies_go_in_functions_with_handlers() {
+    for source in [
+        "<?php function f($s, $t) { $s .= $t; return $s; }",
+        "<?php function f($s, $t) { try { $s .= $t; } catch (Error $e) {} return $s; }",
+        "<?php function f($s, $t) { $s .= $t; try { g(); } finally { h(); } return $s; }",
+        "<?php function f($y) { try { $y; } catch (Exception $e) {} }",
+    ] {
+        let code = function_instructions(source);
+        let copies = code.windows(2).filter(|pair| match pair {
+            [Instruction::Move { dst, .. }, Instruction::Clear { reg }] => reg == dst,
+            [
+                Instruction::Move { dst, .. },
+                Instruction::ClearSet { registers },
+            ] => registers.iter().any(|reg| reg == *dst),
+            _ => false,
+        });
+        assert_eq!(copies.count(), 0, "{source}: {code:?}");
+    }
+}

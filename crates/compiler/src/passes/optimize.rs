@@ -62,20 +62,30 @@ pub(crate) fn optimize(function: &mut Function) {
                         fact(&facts, reg) != Fact::Unknown
                     }
             }
-            Instruction::Move { dst, .. } => {
-                !has_handlers
-                    && function
-                        .instructions
-                        .iter()
-                        .skip(index + 1)
-                        .take_while(|instruction| matches!(instruction, Instruction::Clear { .. }))
-                        .any(|instruction| {
-                            matches!(instruction, Instruction::Clear { reg } if *reg == dst)
-                        })
-            }
+            // A copy released before anything reads it, as the value of an
+            // expression statement (`$total .= $part;` copies `$total`).
+            // Only releases sit between the copy and its own, so a handler
+            // entered from one of them finds the source still holding the
+            // value; PHP does not warn about an unset variable read this way
+            // either.
+            Instruction::Move { dst, .. } => function
+                .instructions
+                .iter()
+                .skip(index + 1)
+                .take_while(|instruction| matches!(instruction, Instruction::Clear { .. }))
+                .any(
+                    |instruction| matches!(instruction, Instruction::Clear { reg } if *reg == dst),
+                ),
             _ => false,
         };
-        update_facts(function, &mut facts, instruction);
+        match instruction {
+            // Without the copy the register keeps what it held. Where only
+            // proven scalars lose their release, assume nothing of it.
+            Instruction::Move { dst, .. } if remove && has_handlers => {
+                set_fact(&mut facts, dst, Fact::Unknown)
+            }
+            _ => update_facts(function, &mut facts, instruction),
+        }
         if !remove {
             instructions.push(instruction);
             lines.push(function.lines.get(index).copied().unwrap_or(1));
