@@ -299,6 +299,11 @@ fn lower_function(
                 ip += clears;
                 continue;
             }
+            if let Some(next) = emitter.scalar_run(ip, block.end) {
+                emitter.stats.lowered_instructions += (next - ip) as usize;
+                ip = next;
+                continue;
+            }
             emitter.switch_dispatch(ip);
             if emitter.instruction(ip, insts[ip as usize]) == Flow::Leaves {
                 terminated = true;
@@ -433,6 +438,115 @@ struct Emitter<'a> {
 }
 
 impl<'a> Emitter<'a> {
+    /// Only fuse within one resume block. A guard failure before the
+    /// first store can retry the original instruction without replaying PHP.
+    fn scalar_run(&mut self, ip: u32, end: u32) -> Option<u32> {
+        use Instruction as I;
+        let code = &self.function.instructions;
+        if end - ip < 2 {
+            return None;
+        }
+        let first = code[ip as usize];
+        if let I::LoadConst { dst, constant } = first {
+            let branch = code[ip as usize + 1];
+            let (I::BinaryBranch {
+                op,
+                lhs,
+                rhs,
+                target,
+            }
+            | I::BinaryBranchIf {
+                op,
+                lhs,
+                rhs,
+                target,
+            }) = branch
+            else {
+                return None;
+            };
+            if rhs != dst
+                || !matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
+                || !matches!(
+                    self.context.unit.constants.get(constant.index()),
+                    Some(phera_bytecode::Constant::String(_))
+                )
+            {
+                return None;
+            }
+            let when = matches!(branch, I::BinaryBranchIf { .. }) == (op == BinaryOp::Identical);
+            self.conditional(
+                ip + 1,
+                &format!(
+                    "ctx.literal_identical({ip}, Reg({}), ConstId({}), Reg({}))",
+                    dst.0, constant.0, lhs.0
+                ),
+                when,
+                target.0,
+            );
+            return Some(ip + 2);
+        }
+        let I::BinaryInt { dst, lhs, .. } = first else {
+            return None;
+        };
+        if dst.index() < self.function.locals.len() {
+            return None;
+        }
+        // Parameters can have been reassigned or aliased, even with a
+        // declaration. Guard the input once and propagate i64 only along
+        // the chain of checked operations overwriting this same temporary.
+        let float = self
+            .function
+            .parameters
+            .get(lhs.index())
+            .and_then(|param| param.ty)
+            .and_then(|ty| self.context.unit.types.get(ty.index()))
+            .is_some_and(|ty| ty.mask == phera_bytecode::TypeMask::FLOAT && ty.classes.is_empty());
+        let mut next = ip;
+        let mut expr = if float {
+            format!("ctx.get_float(Reg({}))", lhs.0)
+        } else {
+            format!("ctx.switch_int(Reg({}))", lhs.0)
+        };
+        // Bound both Rust expression nesting and LLVM's work on long chains.
+        while next < end && next - ip < 8 {
+            let I::BinaryInt {
+                dst: out,
+                lhs: input,
+                op,
+                rhs,
+            } = code[next as usize]
+            else {
+                break;
+            };
+            if out != dst || (next != ip && input != dst) {
+                break;
+            }
+            let (method, operator) = match op {
+                BinaryOp::Add => ("checked_add", "+"),
+                BinaryOp::Subtract => ("checked_sub", "-"),
+                BinaryOp::Multiply => ("checked_mul", "*"),
+                _ => break,
+            };
+            if float {
+                let _ = write!(expr, ".map(|v| v {operator} ({rhs}f64))");
+            } else {
+                let _ = write!(expr, ".and_then(|v| v.{method}({rhs}i64))");
+            }
+            next += 1;
+        }
+        if next - ip < 2 {
+            return None;
+        }
+        // A guarded release may have to run a destructor between stores.
+        self.line(&format!("if G {{ return ctx.interpret_at({ip}); }}"));
+        self.line(&format!(
+            "let Some(value) = {expr} else {{ return ctx.interpret_at({ip}); }};"
+        ));
+        let store = if float { "load_float" } else { "load_int" };
+        self.line(&format!("ctx.{store}(Reg({}), value);", dst.0));
+        Some(next)
+    }
+
     fn is_block_start(&self, ip: u32) -> bool {
         let ip = ip as usize;
         self.starts

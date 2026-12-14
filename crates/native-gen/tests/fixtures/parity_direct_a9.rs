@@ -57,8 +57,7 @@ pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
-    if let Err(exit) = ctx.load_const(0, Reg(1), ConstId(1)) { return exit; }
-    match ctx.compare_branch(1, BinaryOp::Identical, Reg(0), Reg(1)) {
+    match ctx.literal_identical(0, Reg(1), ConstId(1), Reg(0)) {
         Ok(false) => { break 'b4; }
         Ok(true) => {}
         Err(exit) => return exit,

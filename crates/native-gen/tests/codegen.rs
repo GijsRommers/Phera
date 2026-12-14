@@ -492,3 +492,53 @@ shout('a');
             .contains("pub fn registry() -> Arc<NativeAotRegistry>")
     );
 }
+
+#[test]
+fn budget_ranks_fetches_per_byte_and_skips_oversized_bodies() {
+    let unit = compile_cli(
+        "<?php function a(){} function b(){} function c(){}",
+        "budget.php",
+    );
+    let hash = unit
+        .source_hash
+        .unwrap()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let profile = serde_json::json!({
+        "text_budget": 100, "max_functions": 1,
+        "functions": [
+            {"source_hash":hash,"ordinal":1,"dynamic_ops":u64::MAX,"text_bytes":101},
+            {"source_hash":hash,"ordinal":2,"dynamic_ops":100,"text_bytes":100},
+            {"source_hash":hash,"ordinal":3,"dynamic_ops":90,"text_bytes":45}
+        ]
+    });
+    let compile = |p: &serde_json::Value| {
+        let filter = HotFilter::from_json_str(&p.to_string()).unwrap();
+        generate_units(&[&unit], native_abi(), &filter)
+    };
+    let generated = compile(&profile);
+    assert_eq!(generated.stats.functions_compiled, 1);
+    assert_eq!(generated.stats.direct_functions, 0);
+    assert_eq!(generated.units[0].functions[0].ordinal, 3);
+    let mut profile = profile;
+    profile["max_functions"] = 2.into();
+    profile["text_budget"] = 146.into();
+    assert_eq!(compile(&profile).stats.functions_compiled, 2);
+    profile["text_budget"] = 0.into();
+    assert_eq!(compile(&profile).stats.functions_compiled, 0);
+    profile["functions"][0]["text_bytes"] = 0.into();
+    assert!(HotFilter::from_json_str(&profile.to_string()).is_err());
+}
+
+#[test]
+fn guarded_scalar_runs_preserve_declared_float_and_checked_integer_operations() {
+    let unit = compile_cli(
+        "<?php function f(float $x) { return ($x*3)+2; } function i(int $x) { return ($x*3)+2; }",
+        "scalar.php",
+    );
+    let generated = generate_units(&[&unit], native_abi(), &HotFilter::All);
+    let code = &generated.units[0].rust_source;
+    assert!(code.contains("ctx.get_float(Reg(0)).map(|v| v * (3f64)).map(|v| v + (2f64))"));
+    assert!(code.contains("v.checked_mul(3i64)).and_then(|v| v.checked_add(2i64)"));
+}

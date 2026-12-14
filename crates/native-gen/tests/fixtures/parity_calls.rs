@@ -391,8 +391,9 @@ pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
-    if let Err(exit) = ctx.binary_int(0, BinaryOp::Multiply, Reg(1), Reg(0), 2i32) { return exit; }
-    if let Err(exit) = ctx.binary_int(1, BinaryOp::Add, Reg(1), Reg(1), 1i32) { return exit; }
+    if G { return ctx.interpret_at(0); }
+    let Some(value) = ctx.switch_int(Reg(0)).and_then(|v| v.checked_mul(2i64)).and_then(|v| v.checked_add(1i64)) else { return ctx.interpret_at(0); };
+    ctx.load_int(Reg(1), value);
     return ctx.return_at(2, Some(Reg(1)));
     }
     return ctx.return_at(3, None);

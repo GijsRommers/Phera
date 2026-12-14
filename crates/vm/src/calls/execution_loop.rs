@@ -601,6 +601,9 @@ impl<'a> Machine<'a> {
             if count {
                 executed += 1;
             }
+            if hot {
+                self.code.record_hot_op(frame.function);
+            }
             let scalar = self.scalar_step_instrumented(guarded, instruction, frame.base(), &mut ip);
             if scalar != ScalarStep::Fallback {
                 if guarded && scalar == ScalarStep::Released && self.ids.has_doomed() {
