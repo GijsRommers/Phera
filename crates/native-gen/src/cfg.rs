@@ -56,6 +56,18 @@ pub fn partition_blocks(function: &Function) -> Vec<BasicBlock> {
             mark(&mut starts, ip + 1);
         }
 
+        // A native site that decides a branch goes on past its `Clear`s.
+        if let Instruction::CallNativeSite { site, .. }
+        | Instruction::GuardedNativeSite { site, .. } = inst
+            && let Some(branch) = function
+                .native_sites
+                .get(site.index())
+                .and_then(|site| site.branch)
+        {
+            mark(&mut starts, branch.taken.index());
+            mark(&mut starts, branch.otherwise.index());
+        }
+
         // `New`, `InitMethodCall`, `InitCall`, `InitStaticCall`, `StaticCall`,
         // and `InitDynamicCall` may skip an immediately following `Call`
         // (`ip + 2`), and 1-arg backed-enum / lexical-closure fast paths may
@@ -107,6 +119,8 @@ pub fn branch_target(function: &Function, inst: Instruction) -> Option<usize> {
         | Instruction::JumpIfNotNull { target, .. }
         | Instruction::BinaryBranch { target, .. }
         | Instruction::BinaryBranchIf { target, .. }
+        | Instruction::BinaryConstBranch { target, .. }
+        | Instruction::BinaryConstBranchIf { target, .. }
         | Instruction::BinaryIntBranch { target, .. }
         | Instruction::BinaryIntBranchIf { target, .. }
         | Instruction::IncLocalJump { target, .. }
@@ -115,7 +129,9 @@ pub fn branch_target(function: &Function, inst: Instruction) -> Option<usize> {
         | Instruction::DynamicInstanceOfBranch { target, .. }
         | Instruction::DynamicInstanceOfBranchIf { target, .. }
         | Instruction::FinallyCall { target, .. } => Some(target.index()),
-        Instruction::GuardBuiltin { call, .. } => Some(call.index()),
+        Instruction::GuardBuiltin { call, .. } | Instruction::GuardedNativeSite { call, .. } => {
+            Some(call.index())
+        }
         Instruction::ReceiveDefault { passed, .. } => Some(passed.index()),
         Instruction::BindStatic { initialized, .. } => Some(initialized.index()),
         Instruction::IterStart { end, .. }
@@ -124,6 +140,10 @@ pub fn branch_target(function: &Function, inst: Instruction) -> Option<usize> {
         | Instruction::IterNextKeyed { end, .. } => Some(end.index()),
         Instruction::CallMethod { site, .. } => function
             .method_sites
+            .get(site.index())
+            .map(|s| s.after.index()),
+        Instruction::CallNativeSite { site, .. } => function
+            .native_sites
             .get(site.index())
             .map(|s| s.after.index()),
         _ => None,
@@ -183,6 +203,8 @@ fn starts_successor_block(inst: Instruction) -> bool {
         | Instruction::JumpIfNotNull { .. }
         | Instruction::BinaryBranch { .. }
         | Instruction::BinaryBranchIf { .. }
+        | Instruction::BinaryConstBranch { .. }
+        | Instruction::BinaryConstBranchIf { .. }
         | Instruction::BinaryIntBranch { .. }
         | Instruction::BinaryIntBranchIf { .. }
         | Instruction::InstanceOfBranch { .. }

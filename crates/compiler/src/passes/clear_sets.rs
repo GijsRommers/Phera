@@ -86,6 +86,13 @@ fn entries(function: &Function) -> Vec<bool> {
     for site in &function.method_sites {
         mark(site.after.index());
     }
+    for site in &function.native_sites {
+        mark(site.after.index());
+        if let Some(branch) = site.branch {
+            mark(branch.taken.index());
+            mark(branch.otherwise.index());
+        }
+    }
     entries
 }
 

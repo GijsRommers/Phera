@@ -60,11 +60,12 @@ pub use class::{
 };
 pub use code::Code;
 pub use function::{
-    ArgumentLayout, Function, Handler, MethodSite, Parameter, Path, PathBase, SiteArgument, Step,
+    ArgumentLayout, Function, Handler, MethodSite, NativeArgument, NativeSite, Parameter, Path,
+    PathBase, SiteArgument, SiteBranch, Step,
 };
 pub use ids::{
-    ClassId, ConstId, FunctionId, IterId, MethodSiteId, NameId, PathId, Reg, StaticId, SymbolId,
-    Target, TypeId,
+    ClassId, ConstId, FunctionId, IterId, MethodSiteId, NameId, NativeSiteId, PathId, Reg,
+    StaticId, SymbolId, Target, TypeId,
 };
 pub use instruction::{
     BinaryOp, CallResult, CaptureKind, CastKind, ClassBinding, ClosureBinding, FetchMode,

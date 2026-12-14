@@ -10,8 +10,8 @@
 use phera_bytecode::{
     BinaryOp, BuiltinFrame, BuiltinUnary, CallResult, CallbackArguments, CaptureKind, CastKind,
     ClassBinding, ClassId, ClosureBinding, ConstId, FetchMode, FinallyEntry, FunctionId, IncDec,
-    IncludeKind, Instruction, IterId, MethodSiteId, NameId, PathId, Reg, RegisterSet, RuntimeError,
-    StaticId, SymbolId, Target, TypeId, TypeMask, UnaryOp,
+    IncludeKind, Instruction, IterId, MethodSiteId, NameId, NativeSiteId, PathId, Reg, RegisterSet,
+    RuntimeError, StaticId, SymbolId, Target, TypeId, TypeMask, UnaryOp,
 };
 
 use crate::error::ImageError;
@@ -775,6 +775,22 @@ opcode_table! {
         encode => |w| { w.a = registers.first.0; w.d = registers.others; },
         decode(w) => Ok(Instruction::ClearSet { registers: RegisterSet { first: Reg(w.a), others: w.d } }),
     },
+    130 => CallNativeSite { site, dst } : "site:NS,dst:R" {
+        encode => |w| { w.a = dst.0; w.d = site.0; },
+        decode(w) => Ok(Instruction::CallNativeSite { site: NativeSiteId(w.d), dst: Reg(w.a) }),
+    },
+    133 => GuardedNativeSite { site, dst, call } : "site:NS,dst:R,call:T" {
+        encode => |w| { w.a = dst.0; w.d = site.0; w.e = call.0; },
+        decode(w) => Ok(Instruction::GuardedNativeSite { site: NativeSiteId(w.d), dst: Reg(w.a), call: Target(w.e) }),
+    },
+    131 => BinaryConstBranch { op, lhs, rhs, constant, target } : "op:Bin,lhs:R,rhs:R,constant:K,target:T" {
+        encode => |w| { w.x = encode_binary_op(op); w.a = lhs.0; w.b = rhs.0; w.d = constant.0; w.e = target.0; },
+        decode(w) => Ok(Instruction::BinaryConstBranch { op: decode_binary_op(w.x)?, lhs: Reg(w.a), rhs: Reg(w.b), constant: ConstId(w.d), target: Target(w.e) }),
+    },
+    132 => BinaryConstBranchIf { op, lhs, rhs, constant, target } : "op:Bin,lhs:R,rhs:R,constant:K,target:T" {
+        encode => |w| { w.x = encode_binary_op(op); w.a = lhs.0; w.b = rhs.0; w.d = constant.0; w.e = target.0; },
+        decode(w) => Ok(Instruction::BinaryConstBranchIf { op: decode_binary_op(w.x)?, lhs: Reg(w.a), rhs: Reg(w.b), constant: ConstId(w.d), target: Target(w.e) }),
+    },
 }
 
 fn ensure_zero_rest(
@@ -1046,14 +1062,14 @@ fn decode_closure_binding(raw: u8) -> Result<ClosureBinding, ImageError> {
     }
 }
 
-fn encode_call_result(result: CallResult) -> u8 {
+pub(crate) fn encode_call_result(result: CallResult) -> u8 {
     match result {
         CallResult::Used => 0,
         CallResult::Discarded => 1,
     }
 }
 
-fn decode_call_result(raw: u8) -> Result<CallResult, ImageError> {
+pub(crate) fn decode_call_result(raw: u8) -> Result<CallResult, ImageError> {
     match raw {
         0 => Ok(CallResult::Used),
         1 => Ok(CallResult::Discarded),

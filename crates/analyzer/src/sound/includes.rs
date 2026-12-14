@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use phera_bytecode::{
-    BinaryOp, CompiledUnit, ConstId, Constant, Function, Instruction, Reg, SymbolId,
+    BinaryOp, CompiledUnit, ConstId, Constant, Function, Instruction, NativeArgument, Reg, SymbolId,
 };
 
 use super::control::jump_entries;
@@ -208,6 +208,33 @@ impl<'a> Tracer<'a> {
                     .map(|offset| self.get(Reg(args.0.saturating_add(offset))))
                     .collect();
                 self.set(dst, dirname_call(&arguments));
+            }
+            Instruction::CallNativeSite { site, dst }
+            | Instruction::GuardedNativeSite { site, dst, .. } => {
+                let site = self.function.native_sites.get(site.index()).copied();
+                match site {
+                    Some(site) if self.is_global(site.function, "dirname") => {
+                        let arguments: Vec<Option<Known>> = (0u16..)
+                            .zip(&self.function.native_arguments[site.argument_range()])
+                            .map(|(offset, argument)| match *argument {
+                                NativeArgument::InPlace => {
+                                    self.get(Reg(site.args.0.saturating_add(offset)))
+                                }
+                                NativeArgument::Local(local) => self.get(local),
+                                NativeArgument::Int(value) => Some(Known::Int(i64::from(value))),
+                                NativeArgument::Constant(constant) => self.constant(constant),
+                                NativeArgument::Null
+                                | NativeArgument::Bool(_)
+                                | NativeArgument::Reference { .. } => None,
+                            })
+                            .collect();
+                        for offset in 0..site.arguments {
+                            self.set(Reg(site.args.0.saturating_add(offset)), None);
+                        }
+                        self.set(dst, dirname_call(&arguments));
+                    }
+                    _ => self.forget_everything(),
+                }
             }
             // Anything else may run code or write a register this function
             // does not model.

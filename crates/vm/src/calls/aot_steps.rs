@@ -14,7 +14,7 @@
 
 use phera_bytecode::{
     BinaryOp, CallResult, ClassBinding, ConstId, FetchMode, FinallyEntry, IncDec, Instruction,
-    IterId, NameId, PathId, Reg, StaticId, SymbolId, Target, TypeId,
+    IterId, NameId, NativeSiteId, PathId, Reg, StaticId, SymbolId, Target, TypeId,
 };
 use phera_value::Value;
 
@@ -257,6 +257,26 @@ impl Machine<'_> {
         (function, args, count, dst, _result): (SymbolId, Reg, u16, Reg, CallResult),
     ) -> Step {
         self.call_native_direct::<G>(position, function, (args, count), dst)
+    }
+
+    #[inline(always)]
+    pub(crate) fn aot_call_native_site<const G: bool>(
+        &mut self,
+        position: Position,
+        site: NativeSiteId,
+        dst: Reg,
+    ) -> Step {
+        self.call_native_site::<G>(position, site, dst)
+    }
+
+    #[inline(always)]
+    pub(crate) fn aot_guarded_native_site<const G: bool>(
+        &mut self,
+        position: Position,
+        site: NativeSiteId,
+        dst: Reg,
+    ) -> Step {
+        self.guarded_native_site::<G>(position, site, dst)
     }
 
     #[inline(always)]

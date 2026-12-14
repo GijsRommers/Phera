@@ -197,6 +197,12 @@ impl Scan<'_> {
             Instruction::InitCall { function } | Instruction::CallNativeDirect { function, .. } => {
                 self.named_call(function, line);
             }
+            Instruction::CallNativeSite { site, .. }
+            | Instruction::GuardedNativeSite { site, .. } => {
+                if let Some(site) = self.function.native_sites.get(site.index()) {
+                    self.named_call(site.function, line);
+                }
+            }
             Instruction::New { class } | Instruction::InitStaticCall { class, .. } => {
                 self.reflection(class, instruction, line);
             }

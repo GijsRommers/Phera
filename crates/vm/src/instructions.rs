@@ -75,6 +75,14 @@ impl Vm {
                 *work += 1;
                 return self.call_native_direct(function, args, count, dst);
             }
+            I::CallNativeSite { site, dst } => {
+                *work += 1;
+                return self.call_native_site(site, dst);
+            }
+            I::GuardedNativeSite { site, dst, call } => {
+                *work += 1;
+                return self.guarded_native_site(site, dst, call);
+            }
             I::GeneratorStart
             | I::Yield { .. }
             | I::YieldFrom { .. }
@@ -226,6 +234,27 @@ impl Vm {
                 rhs,
                 target,
             } => return self.binary_branch(op, lhs, rhs, target, true, work),
+            // The literal goes into its temporary, as its own load put it.
+            I::BinaryConstBranch {
+                op,
+                lhs,
+                rhs,
+                constant,
+                target,
+            } => {
+                self.load_constant(rhs, constant)?;
+                return self.binary_branch(op, lhs, rhs, target, false, work);
+            }
+            I::BinaryConstBranchIf {
+                op,
+                lhs,
+                rhs,
+                constant,
+                target,
+            } => {
+                self.load_constant(rhs, constant)?;
+                return self.binary_branch(op, lhs, rhs, target, true, work);
+            }
             I::Unary { dst, op, src } => self.execute_unary(dst, op, src)?,
             I::BuiltinUnary { op, dst, src } => {
                 return self.execute_builtin_unary(op, src, dst, ArgumentBinding::Frameless);

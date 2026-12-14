@@ -7,13 +7,13 @@
 use std::{collections::VecDeque, ops::Range};
 
 use phera_bytecode::{
-    BinaryOp, BuiltinFrame, BuiltinUnary, CastKind, Constant, Function, Handler, Instruction as I,
-    Reg, Type, TypeMask, UnaryOp,
+    BinaryOp, BuiltinFrame, BuiltinUnary, CallResult, CastKind, Constant, Function, Handler,
+    Instruction as I, Reg, Symbol, SymbolId, Type, TypeMask, UnaryOp,
 };
 
 use super::{
     direct_operands::{self, PathCopies},
-    integer_operands::dead_after_jump,
+    integer_operands::{dead_after, dead_after_jump},
     operand_regs,
     optimize::{compact_nops, target},
 };
@@ -49,9 +49,20 @@ struct Block {
 
 /// Fold adjacent copies and remove redundant releases using slot ownership.
 /// Method-site formation runs after this pass.
-pub(super) fn elide(function: &mut Function, constants: &[Constant], types: &[Type]) {
+pub(super) fn elide(
+    function: &mut Function,
+    constants: &[Constant],
+    types: &[Type],
+    symbols: &[Symbol],
+) {
+    let natives = scalar_natives(function, symbols);
+    let constants = &Pool {
+        constants,
+        natives: &natives,
+    };
     fold_adjacent(function, constants, types);
-    let (clears, cleanups) = candidates(function, constants, types);
+    let copies = unread_copies(function);
+    let (clears, cleanups) = candidates(function, constants, types, &copies);
     let compact = !clears.is_empty();
     for offset in clears {
         function.instructions[offset] = I::Nop;
@@ -66,7 +77,97 @@ pub(super) fn elide(function: &mut Function, constants: &[Constant], types: &[Ty
     }
 }
 
-fn fold_adjacent(function: &mut Function, constants: &[Constant], types: &[Type]) {
+/// `$result .= $char;` as a statement: the value of the assignment, copied
+/// into a temporary that nothing reads before it is released. The variable
+/// was just written, so reading it again warns about nothing and runs
+/// nothing. These copies, in order; [`candidates`] removes each whose
+/// temporary holds nothing to release before it, and the release of the
+/// temporary then goes with the other redundant releases.
+fn unread_copies(function: &Function) -> Vec<usize> {
+    let locals = function.locals.len();
+    let mut entries = vec![false; function.instructions.len() + 1];
+    for target in function.instructions.iter().filter_map(target) {
+        if let Some(entry) = entries.get_mut(target.index()) {
+            *entry = true;
+        }
+    }
+    for handler in &function.handlers {
+        for edge in [
+            Some(handler.start),
+            Some(handler.end),
+            handler.catch,
+            handler.finally,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(entry) = entries.get_mut(edge.index()) {
+                *entry = true;
+            }
+        }
+    }
+    let mut copies = Vec::new();
+    for (ip, pair) in function.instructions.windows(2).enumerate() {
+        let ip = ip + 1;
+        let I::Move { dst, src } = pair[1] else {
+            continue;
+        };
+        let written = match pair[0] {
+            I::AssignOp { local, .. }
+            | I::Assign { local, .. }
+            | I::AssignTake { local, .. }
+            | I::AssignConst { local, .. } => local == src,
+            _ => false,
+        };
+        if written
+            && src.index() < locals
+            && dst.index() >= locals
+            && !entries[ip]
+            && dead_after(function, ip, dst)
+        {
+            copies.push(ip);
+        }
+    }
+    copies
+}
+
+/// The literals of the file, and the built-ins this function calls directly
+/// whose result PHP fixes to a scalar (see `native_results`).
+struct Pool<'a> {
+    constants: &'a [Constant],
+    natives: &'a [(SymbolId, Fact)],
+}
+
+/// The fact each scalar-returning built-in called by `function` leaves in
+/// its destination.
+fn scalar_natives(function: &Function, symbols: &[Symbol]) -> Vec<(SymbolId, Fact)> {
+    let mut natives: Vec<(SymbolId, Fact)> = Vec::new();
+    for instruction in function.instructions.iter() {
+        let I::CallNativeDirect { function, .. } = *instruction else {
+            continue;
+        };
+        if natives.iter().any(|(symbol, _)| *symbol == function) {
+            continue;
+        }
+        let fact = symbols
+            .get(function.index())
+            .filter(|symbol| symbol.fallback.is_none())
+            .and_then(|symbol| super::native_results::scalar_result(&symbol.name));
+        if let Some(float) = fact {
+            natives.push((
+                function,
+                if float {
+                    Fact::Scalar
+                } else {
+                    Fact::NonFloatScalar
+                },
+            ));
+        }
+    }
+    natives
+}
+
+fn fold_adjacent(function: &mut Function, constants: &Pool<'_>, types: &[Type]) {
     let locals = function.locals.len();
     let mut has_path_copies = false;
     let mut has_result_copies = false;
@@ -176,8 +277,9 @@ fn fold_bool_branch(function: &mut Function, ip: usize, dst: Reg, src: Reg) -> b
 
 fn candidates(
     function: &Function,
-    constants: &[Constant],
+    constants: &Pool<'_>,
     types: &[Type],
+    copies: &[usize],
 ) -> (Vec<usize>, Vec<Vec<Reg>>) {
     let cleanup = vec![Vec::new(); function.handlers.len()];
     if !function
@@ -210,19 +312,39 @@ fn candidates(
             {
                 releases[ip - block.instructions.start] = facts[reg.index()];
             }
+            // An unread copy over a temporary that holds nothing to release
+            // goes, and the temporary keeps what it held.
+            if let I::Move { dst, .. } = function.instructions[ip]
+                && copies.binary_search(&ip).is_ok()
+                && facts[dst.index()].owns_nothing()
+            {
+                clears.push(ip);
+                continue;
+            }
             transfer(function, constants, &mut facts, function.instructions[ip]);
         }
         let mut live_after = successor_reads(function, block, &at, &live);
+        // The register a `return` right after a run of `Clear`s returns:
+        // leaving the frame releases the others, and one that holds no
+        // object releases nothing a program can see first.
+        let mut returning: Option<Option<Reg>> = None;
         for ip in block.instructions.clone().rev() {
             let instruction = function.instructions[ip];
-            if let I::Clear { reg } = instruction
-                && redundant(
-                    releases[ip - block.instructions.start],
-                    live_after[reg.index()],
-                )
-            {
-                clears.push(ip);
+            if let I::Clear { reg } = instruction {
+                let release = releases[ip - block.instructions.start];
+                let at_return = returning.is_some_and(|returned| returned != Some(reg))
+                    && release <= Fact::NonObject;
+                if at_return || redundant(release, live_after[reg.index()]) {
+                    clears.push(ip);
+                }
             }
+            returning = match instruction {
+                _ if function.is_generator => None,
+                I::Return { src } => Some(Some(src)),
+                I::ReturnNull => Some(None),
+                I::Clear { .. } => returning,
+                _ => None,
+            };
             read_before_write(function, instruction, &mut live_after);
             add_handler_reads(function, block, &at, &live, &mut live_after);
         }
@@ -445,7 +567,29 @@ fn read_before_write(function: &Function, instruction: I, reads: &mut [bool]) {
         | I::InstanceOf { dst, .. }
         | I::IssetLocal { dst, .. }
         | I::NewArray { dst, .. }
-        | I::FetchThis { dst } => reads[dst.index()] = false,
+        | I::FetchThis { dst }
+        | I::BuiltinUnary { dst, .. }
+        | I::IncDecLocal { dst, .. }
+        | I::FetchIndex { dst, .. }
+        | I::FetchProp { dst, .. }
+        | I::FetchConstant { dst, .. }
+        | I::FetchClassName { dst, .. }
+        | I::FetchClassConstant { dst, .. }
+        | I::FetchNamedClassConstant { dst, .. }
+        | I::CallNativeDirect {
+            dst,
+            result: CallResult::Used,
+            ..
+        }
+        | I::CallDirect {
+            dst,
+            result: CallResult::Used,
+            ..
+        }
+        | I::Call {
+            dst,
+            result: CallResult::Used,
+        } => reads[dst.index()] = false,
         _ => {}
     }
     if !operand_regs::visit(
@@ -465,7 +609,7 @@ type Facts = Vec<Option<Vec<Fact>>>;
 /// for the cleanup the VM performs before entering the handler.
 fn ownership(
     function: &Function,
-    constants: &[Constant],
+    constants: &Pool<'_>,
     types: &[Type],
     blocks: &[Block],
     at: &[usize],
@@ -600,7 +744,7 @@ fn join(slot: &mut Option<Vec<Fact>>, facts: &[Fact]) -> bool {
     changed
 }
 
-fn transfer(function: &Function, constants: &[Constant], facts: &mut [Fact], instruction: I) {
+fn transfer(function: &Function, constants: &Pool<'_>, facts: &mut [Fact], instruction: I) {
     use Fact::{Empty, NonFloatScalar, NonObject, Scalar, Unknown, Value};
     let get = |reg: Reg| facts[reg.index()];
     let binary = |op, left: Fact, right: Fact| {
@@ -632,7 +776,7 @@ fn transfer(function: &Function, constants: &[Constant], facts: &mut [Fact], ins
         I::Clear { reg } | I::UnsetLocal { local: reg } => Some((reg, Empty)),
         I::LoadConst { dst, constant } => Some((
             dst,
-            match constants.get(constant.index()) {
+            match constants.constants.get(constant.index()) {
                 Some(Constant::Null | Constant::Bool(_) | Constant::Int(_)) => NonFloatScalar,
                 Some(Constant::Float(_)) => Scalar,
                 Some(Constant::String(_) | Constant::Array(_)) => NonObject,
@@ -668,6 +812,11 @@ fn transfer(function: &Function, constants: &[Constant], facts: &mut [Fact], ins
             },
         )),
         I::NewArray { dst, .. } | I::FetchClassName { dst, .. } => Some((dst, NonObject)),
+        I::CallNativeDirect { dst, function, .. } => constants
+            .natives
+            .iter()
+            .find(|(symbol, _)| *symbol == function)
+            .map(|&(_, fact)| (dst, fact)),
         I::Move { dst, src } => Some((dst, get(src).clamp(NonFloatScalar, Value))),
         I::Assign { local, src } if get(local) != Unknown => {
             Some((local, get(src).max(NonFloatScalar)))
@@ -750,6 +899,27 @@ mod tests {
     }
 
     #[test]
+    fn literals_echoed_on_both_ways_of_a_branch_need_no_release() {
+        let unit = crate::compile(
+            "<?php function f($s) { if ($s) { echo 1; } else { echo 2; } echo 'x'; }",
+            "clears.php",
+        )
+        .expect("compiles");
+        let function = unit
+            .functions
+            .iter()
+            .find(|function| function.name == "f")
+            .expect("f");
+        assert!(
+            !function
+                .instructions
+                .iter()
+                .any(|i| matches!(i, I::Clear { .. } | I::ClearSet { .. })),
+            "{function:?}"
+        );
+    }
+
+    #[test]
     fn a_dead_intermediate_copy_can_fold_through_its_clear() {
         let (source, copy, result, error) = (Reg(0), Reg(1), Reg(2), Reg(3));
         let mut code = function(
@@ -780,7 +950,7 @@ mod tests {
             exception: error,
             cleanup: vec![copy],
         });
-        elide(&mut code, &[], &[]);
+        elide(&mut code, &[], &[], &[]);
         assert_eq!(
             code.instructions[1],
             I::Move {
@@ -816,15 +986,15 @@ mod tests {
             2,
         );
         let mut nan = code.clone();
-        elide(&mut nan, &[Constant::Float(f64::NAN)], &[]);
+        elide(&mut nan, &[Constant::Float(f64::NAN)], &[], &[]);
         assert!(matches!(nan.instructions[1], I::Cast { .. }));
 
         let mut live = code.clone();
         live.instructions[4] = I::Return { src: result };
-        elide(&mut live, &[Constant::Bool(true)], &[]);
+        elide(&mut live, &[Constant::Bool(true)], &[], &[]);
         assert!(matches!(live.instructions[1], I::Cast { .. }));
 
-        elide(&mut code, &[Constant::Bool(true)], &[]);
+        elide(&mut code, &[Constant::Bool(true)], &[], &[]);
         assert_eq!(
             code.instructions[1],
             I::JumpIf {
@@ -854,6 +1024,7 @@ mod tests {
                     constant: ConstId(0),
                 },
                 I::Clear { reg: result },
+                I::Echo { src: condition },
                 I::ReturnNull,
             ],
             2,
@@ -863,12 +1034,63 @@ mod tests {
             &mut with_string,
             &[Constant::String(b"owned".to_vec())],
             &[],
+            &[],
         );
-        assert_eq!(with_string.instructions.len(), 6);
-        elide(&mut code, &[Constant::Null], &[]);
-        assert_eq!(code.instructions.len(), 5);
+        assert_eq!(with_string.instructions.len(), 7);
+        elide(&mut code, &[Constant::Null], &[], &[]);
+        assert_eq!(code.instructions.len(), 6);
         assert_eq!(code.instructions[2], I::Jump { target: Target(4) });
-        assert_eq!(code.lines, [1, 2, 3, 4, 6]);
+        assert_eq!(code.lines, [1, 2, 3, 4, 6, 7]);
+    }
+
+    #[test]
+    fn a_release_just_before_return_that_frees_no_object_is_left_to_the_return() {
+        let (first, second) = (Reg(0), Reg(1));
+        let strings = [Constant::String(b"owned".to_vec())];
+        let mut code = function(
+            vec![
+                I::LoadConst {
+                    dst: first,
+                    constant: ConstId(0),
+                },
+                I::LoadConst {
+                    dst: second,
+                    constant: ConstId(0),
+                },
+                I::Clear { reg: first },
+                I::Return { src: second },
+            ],
+            2,
+        );
+        elide(&mut code, &strings, &[], &[]);
+        assert_eq!(code.instructions.len(), 3);
+        // The returned register, and a value that may be an object, stay.
+        let mut returned = function(
+            vec![
+                I::LoadConst {
+                    dst: first,
+                    constant: ConstId(0),
+                },
+                I::Clear { reg: first },
+                I::Return { src: first },
+            ],
+            1,
+        );
+        elide(&mut returned, &strings, &[], &[]);
+        assert_eq!(returned.instructions.len(), 3);
+        let mut object = function(
+            vec![
+                I::Call {
+                    dst: first,
+                    result: CallResult::Used,
+                },
+                I::Clear { reg: first },
+                I::ReturnNull,
+            ],
+            1,
+        );
+        elide(&mut object, &strings, &[], &[]);
+        assert_eq!(object.instructions.len(), 3);
     }
 
     #[test]
@@ -886,7 +1108,7 @@ mod tests {
             ],
             1,
         );
-        elide(&mut code, &[], &[]);
+        elide(&mut code, &[], &[], &[]);
         assert_eq!(code.instructions.len(), 3);
     }
 
@@ -909,6 +1131,7 @@ mod tests {
                 I::Jump { target: Target(5) },
                 I::Clear { reg: scalar },
                 I::Clear { reg: heap },
+                I::Echo { src: caught },
                 I::ReturnNull,
             ],
             3,
@@ -921,13 +1144,13 @@ mod tests {
             exception: caught,
             cleanup: vec![scalar, heap],
         });
-        elide(&mut code, &[Constant::Array(vec![])], &[]);
-        assert_eq!(code.instructions.len(), 5);
+        elide(&mut code, &[Constant::Array(vec![])], &[], &[]);
+        assert_eq!(code.instructions.len(), 6);
         assert_eq!(code.handlers[0].cleanup, [heap]);
         assert_eq!(code.handlers[0].end, Target(3));
         assert_eq!(code.handlers[0].catch, Some(Target(3)));
         assert_eq!(code.instructions[2], I::Jump { target: Target(3) });
-        assert_eq!(code.lines, [1, 2, 4, 6, 7]);
+        assert_eq!(code.lines, [1, 2, 4, 6, 7, 8]);
     }
     #[test]
     fn a_finally_body_can_change_what_the_saved_continuation_releases() {
@@ -941,10 +1164,11 @@ mod tests {
                 },
                 I::FinallyCall {
                     state,
-                    target: Target(4),
+                    target: Target(5),
                     reason: phera_bytecode::FinallyEntry::Fallthrough,
                 },
                 I::Clear { reg: value },
+                I::Echo { src: state },
                 I::ReturnNull,
                 I::LoadConst {
                     dst: value,
@@ -954,8 +1178,8 @@ mod tests {
             ],
             2,
         );
-        elide(&mut code, &[Constant::Array(vec![])], &[]);
-        assert_eq!(code.instructions.len(), 6);
+        elide(&mut code, &[Constant::Array(vec![])], &[], &[]);
+        assert_eq!(code.instructions.len(), 7);
         assert_eq!(code.instructions[2], I::Clear { reg: value });
     }
     #[test]
@@ -975,7 +1199,7 @@ mod tests {
             ],
             1,
         );
-        elide(&mut code, &[], &[]);
+        elide(&mut code, &[], &[], &[]);
         assert_eq!(code.instructions.len(), 4);
         assert_eq!(code.instructions[1], I::Clear { reg: value });
     }
@@ -1003,7 +1227,7 @@ mod tests {
         );
         code.locals = vec![phera_bytecode::NameId(0)];
         code.dynamic_scope = true;
-        elide(&mut code, &[], &[]);
+        elide(&mut code, &[], &[], &[]);
         assert_eq!(code.instructions.len(), 5);
         assert_eq!(code.instructions[3], I::Clear { reg: value });
     }

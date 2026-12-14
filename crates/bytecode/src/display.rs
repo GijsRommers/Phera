@@ -60,7 +60,7 @@ impl CompiledUnit {
                 .unwrap_or_default();
             writeln!(
                 f,
-                "  site#{index} = {:?}->{:?}({arguments:?}), after {:?}{}",
+                "  site#{index} = {:?}->{:?}({arguments:?}), after {:?}{}{}",
                 site.receiver,
                 site.method,
                 site.after,
@@ -68,7 +68,29 @@ impl CompiledUnit {
                     ", takes the receiver"
                 } else {
                     ""
-                }
+                },
+                if site.this { ", on $this" } else { "" }
+            )?;
+        }
+        for (index, site) in function.native_sites.iter().enumerate() {
+            let arguments = function
+                .native_arguments
+                .get(site.argument_range())
+                .unwrap_or_default();
+            writeln!(
+                f,
+                "  native#{index} = {:?}({arguments:?}) in {:?}, after {:?}, guard {:?}{}",
+                site.function,
+                site.args,
+                site.after,
+                site.guard,
+                match site.branch {
+                    Some(branch) => format!(
+                        ", branch when {} to {:?} else {:?}",
+                        branch.when, branch.taken, branch.otherwise
+                    ),
+                    None => String::new(),
+                },
             )?;
         }
         for (index, handler) in function.handlers.iter().enumerate() {

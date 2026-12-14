@@ -396,6 +396,14 @@ impl Vm {
                     *work += 1;
                     self.call_native_direct(function, args, count, dst)
                 }
+                Instruction::CallNativeSite { site, dst } => {
+                    *work += 1;
+                    self.call_native_site(site, dst)
+                }
+                Instruction::GuardedNativeSite { site, dst, call } => {
+                    *work += 1;
+                    self.guarded_native_site(site, dst, call)
+                }
                 _ => {
                     // The VM's handlers need the description of a lean
                     // native record (see `calls::native_calls`).
@@ -1599,6 +1607,10 @@ impl<'a> Machine<'a> {
             | Instruction::MakeClosure { .. }
             | Instruction::Capture { .. }
             | Instruction::InLiteralArray { .. }
+            | Instruction::CallNativeSite { .. }
+            | Instruction::GuardedNativeSite { .. }
+            | Instruction::BinaryConstBranch { .. }
+            | Instruction::BinaryConstBranchIf { .. }
             | Instruction::AssignPath { .. }
             | Instruction::AssignPathFromLocal { .. }
             | Instruction::AssignOpPath { .. }

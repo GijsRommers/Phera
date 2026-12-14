@@ -15,7 +15,7 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{ConstId, Reg, SymbolId};
+use phera_bytecode::{ConstId, NativeArgument, NativeSiteId, Reg, SymbolId};
 use phera_value::{NoDiagnostics, PhpArray, Value, power_of_two_digits};
 
 use phera_extension_api::{NativeFn, SyncBody};
@@ -205,6 +205,114 @@ impl Machine<'_> {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
+    }
+
+    /// `CallNativeSite`: the site's arguments into its argument area, as the
+    /// loads the compiler folded into it would, then the call as
+    /// `CallNativeDirect` makes it, going on at the site's `after`. Whatever
+    /// this loop leaves to the VM returns [`Step::Slow`], and the VM runs the
+    /// whole site again from its first argument: filling an argument twice
+    /// only copies the same local, literal or reference again.
+    #[inline(never)]
+    pub(super) fn call_native_site<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        site: NativeSiteId,
+        destination: Reg,
+    ) -> Step {
+        let code = self.code;
+        let function = code.function(position.frame.function);
+        let Some(site) = function.native_sites.get(site.index()) else {
+            return Step::Slow;
+        };
+        let Some(arguments) = function.native_arguments.get(site.argument_range()) else {
+            return Step::Slow;
+        };
+        let base = position.frame.base();
+        for (offset, &argument) in (0u16..).zip(arguments) {
+            let register = Reg(site.args.0 + offset);
+            let value = match argument {
+                NativeArgument::InPlace => continue,
+                NativeArgument::Local(local) => {
+                    match self.registers.slot_at(base + local.index()) {
+                        Some(Some(value)) => crate::fast::duplicate(&value.deref()),
+                        // An undefined variable warns: the VM reads it.
+                        _ => return Step::Slow,
+                    }
+                }
+                NativeArgument::Null => Value::Null,
+                NativeArgument::Bool(boolean) => Value::Bool(boolean),
+                NativeArgument::Int(integer) => Value::Int(i64::from(integer)),
+                NativeArgument::Constant(constant) => {
+                    match self.load_constant(position, register, constant) {
+                        Step::Done(_) => continue,
+                        _ => return Step::Slow,
+                    }
+                }
+                NativeArgument::Reference { path, .. } => {
+                    match self.make_local_reference(position, register, path) {
+                        Step::Done(_) => continue,
+                        _ => return Step::Slow,
+                    }
+                }
+            };
+            self.registers.put(base + register.index(), value);
+        }
+        match self.call_native_direct::<GUARDED>(
+            position,
+            site.function,
+            (site.args, site.arguments),
+            destination,
+        ) {
+            Step::Done(ip) if ip == position.ip => match site.branch {
+                Some(branch) => match self.take_plain_truth(base + destination.index()) {
+                    Some(truth) if truth == branch.when => Step::Done(branch.taken.index()),
+                    Some(_) => Step::Done(branch.otherwise.index()),
+                    None => Step::Done(site.after.index()),
+                },
+                None => Step::Done(site.after.index()),
+            },
+            step => step,
+        }
+    }
+
+    /// The truth value of a result that only decides a branch, taken out of
+    /// its register: a scalar or a string, whose release runs nothing.
+    /// Anything else stays for the `JumpIf`/`JumpIfNot` and its `Clear`.
+    #[inline(always)]
+    fn take_plain_truth(&mut self, slot: usize) -> Option<bool> {
+        let truth = match self.registers.slot_at(slot)? {
+            Some(Value::Bool(boolean)) => *boolean,
+            Some(Value::Int(integer)) => *integer != 0,
+            Some(Value::Null) => false,
+            Some(value @ (Value::Float(_) | Value::String(_))) => phera_value::to_bool(value),
+            _ => return None,
+        };
+        drop(self.registers.take_defined(slot));
+        Some(truth)
+    }
+
+    /// `GuardedNativeSite`: the guard as the loop checks `GuardBuiltin`
+    /// (going on at the general call when a namespaced function stands in
+    /// for the built-in), then [`Self::call_native_site`].
+    #[inline(never)]
+    pub(crate) fn guarded_native_site<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        site: NativeSiteId,
+        destination: Reg,
+    ) -> Step {
+        if !self
+            .code
+            .facts(position.frame.function)
+            .builtin_bound(position.ip)
+        {
+            match self.builtin_guard(position) {
+                Step::Done(next) if next == position.ip => {}
+                step => return step,
+            }
+        }
+        self.call_native_site::<GUARDED>(position, site, destination)
     }
 
     /// `CallNativeDirect` of a lean native function (see

@@ -22,10 +22,10 @@ use phera_bytecode::facts::{
 use phera_bytecode::{
     ArgumentLayout, ClassConstant, ClassDeclaration, ClassId, ClassKind, CompiledUnit, ConstId,
     Constant, ConstantKey, DeclarationWarning, EnumBacking, EnumCase, Function, FunctionId,
-    Handler, Initializer, MethodDeclaration, MethodSite, NameId, Parameter, Path as BcPath,
-    PathBase, PropertyDeclaration, PropertyHook, PropertyHooks, Reg, SiteArgument, Step, Symbol,
-    SymbolId, Target, TraitAdaptation, TraitUse, Type, TypeId, TypeMask, UnitMetadata, Visibility,
-    reflection,
+    Handler, Initializer, MethodDeclaration, MethodSite, NameId, NativeArgument, NativeSite,
+    Parameter, Path as BcPath, PathBase, PathId, PropertyDeclaration, PropertyHook, PropertyHooks,
+    Reg, SiteArgument, SiteBranch, Step, Symbol, SymbolId, Target, TraitAdaptation, TraitUse, Type,
+    TypeId, TypeMask, UnitMetadata, Visibility, reflection,
 };
 use phera_source::{CompileDiagnostic, CompileDiagnosticKind, LineTable, Span};
 
@@ -1181,6 +1181,7 @@ fn decode_function(cur: &mut Cursor<'_>, pool: &StringPool) -> Result<Function, 
         let arguments = cur.u16()?;
         let after = Target(cur.u32()?);
         let receiver_taken = cur.bool("method_site.receiver_taken")?;
+        let this = cur.bool("method_site.this")?;
         method_sites.push(MethodSite {
             receiver,
             method,
@@ -1188,6 +1189,7 @@ fn decode_function(cur: &mut Cursor<'_>, pool: &StringPool) -> Result<Function, 
             arguments,
             after,
             receiver_taken,
+            this,
         });
     }
 
@@ -1205,6 +1207,63 @@ fn decode_function(cur: &mut Cursor<'_>, pool: &StringPool) -> Result<Function, 
                 )));
             }
         }
+    }
+
+    let native_sites_len = cur.len()?;
+    let mut native_sites = Vec::with_capacity(native_sites_len.min(512));
+    for _ in 0..native_sites_len {
+        let function = SymbolId(cur.u32()?);
+        let args = Reg(cur.u16()?);
+        let first_argument = cur.u32()?;
+        let arguments = cur.u16()?;
+        let result = crate::opcodes::decode_call_result(cur.u8()?)?;
+        let after = Target(cur.u32()?);
+        let guard = cur.u32()?;
+        let branch = match cur.u8()? {
+            0 => None,
+            tag @ (1 | 2) => Some(SiteBranch {
+                when: tag == 2,
+                taken: Target(cur.u32()?),
+                otherwise: Target(cur.u32()?),
+            }),
+            tag => {
+                return Err(ImageError::Validation(format!(
+                    "native site branch tag {tag}"
+                )));
+            }
+        };
+        native_sites.push(NativeSite {
+            function,
+            args,
+            first_argument,
+            arguments,
+            result,
+            after,
+            guard: (guard != u32::MAX).then_some(SymbolId(guard)),
+            branch,
+        });
+    }
+
+    let native_arguments_len = cur.len()?;
+    let mut native_arguments = Vec::with_capacity(native_arguments_len.min(1024));
+    for _ in 0..native_arguments_len {
+        native_arguments.push(match cur.u8()? {
+            0 => NativeArgument::InPlace,
+            1 => NativeArgument::Local(Reg(cur.u16()?)),
+            2 => NativeArgument::Null,
+            3 => NativeArgument::Bool(cur.bool("native_argument.bool")?),
+            4 => NativeArgument::Int(cur.u32()? as i32),
+            5 => NativeArgument::Constant(ConstId(cur.u32()?)),
+            6 => NativeArgument::Reference {
+                local: Reg(cur.u16()?),
+                path: PathId(cur.u32()?),
+            },
+            other => {
+                return Err(ImageError::Corrupt(format!(
+                    "invalid NativeArgument tag {other}"
+                )));
+            }
+        });
     }
 
     Ok(Function {
@@ -1233,6 +1292,8 @@ fn decode_function(cur: &mut Cursor<'_>, pool: &StringPool) -> Result<Function, 
         handlers,
         method_sites,
         site_arguments,
+        native_sites,
+        native_arguments,
     })
 }
 

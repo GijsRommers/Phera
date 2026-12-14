@@ -5,7 +5,7 @@
 //! abs('-12');     // the argument parser applies the calling file's coercion rules
 //! ```
 
-use phera_bytecode::{Instruction, Reg, SymbolId, TypeMask};
+use phera_bytecode::{Instruction, NativeArgument, NativeSiteId, Reg, SymbolId, TypeMask};
 use phera_extension_api::{
     FunctionEntry, NativeError, NativeFn, NativeId, Param, ParamType, PropertyViewRequest, SyncBody,
 };
@@ -296,6 +296,51 @@ impl NativeLink {
 }
 
 impl Vm {
+    /// `CallNativeSite`: each argument the site reads goes into its register
+    /// as the `Move`, literal load or `MakeReference` the compiler folded
+    /// into it did (an undefined local warns here), then the call is made as
+    /// [`Vm::call_native_direct`] makes it. The frame goes on at the next
+    /// instruction, which leads to the site's `after`.
+    #[inline(never)]
+    pub(crate) fn call_native_site(
+        &mut self,
+        site: NativeSiteId,
+        destination: Reg,
+    ) -> Result<Option<BatchExit>, NativeError> {
+        let function = self
+            .call_stack
+            .current()
+            .ok_or_else(|| internal_error!("native call frame"))?
+            .function;
+        let site = *self
+            .code
+            .function(function)
+            .native_sites
+            .get(site.index())
+            .ok_or_else(|| internal_error!("native site"))?;
+        for (offset, index) in (0u16..).zip(site.argument_range()) {
+            let argument = *self
+                .code
+                .function(function)
+                .native_arguments
+                .get(index)
+                .ok_or_else(|| internal_error!("native site argument"))?;
+            let register = Reg(site.args.0 + offset);
+            match argument {
+                NativeArgument::InPlace => {}
+                NativeArgument::Local(local) => self.move_local(register, local)?,
+                NativeArgument::Null => self.set(register, Value::Null),
+                NativeArgument::Bool(boolean) => self.set(register, Value::Bool(boolean)),
+                NativeArgument::Int(integer) => {
+                    self.set(register, Value::Int(i64::from(integer)));
+                }
+                NativeArgument::Constant(constant) => self.load_constant(register, constant)?,
+                NativeArgument::Reference { path, .. } => self.make_reference(register, path)?,
+            }
+        }
+        self.call_native_direct(site.function, site.args, site.arguments, destination)
+    }
+
     /// The compiler put positional arguments in a contiguous part of the caller frame.
     #[inline(never)]
     pub(crate) fn call_native_direct(
@@ -383,7 +428,7 @@ impl Vm {
         result
     }
 
-    /// After a class miss in `CallNativeDirect`, which the interpreter runs
+    /// After a class miss in `CallNativeDirect` or `CallNativeSite`, which the interpreter runs
     /// again once the class is loaded (see `calls::native_retries`): its
     /// arguments go back to the caller's registers it reads them from.
     /// Nothing for any other instruction.
@@ -397,8 +442,20 @@ impl Vm {
             .function()
             .instructions
             .get(frame.ip().wrapping_sub(1));
-        let Some(Instruction::CallNativeDirect { args, .. }) = instruction.copied() else {
-            return;
+        let args = match instruction.copied() {
+            Some(Instruction::CallNativeDirect { args, .. }) => args,
+            // Run again from its first argument; the arguments it computed
+            // before it (`NativeArgument::InPlace`) are needed back.
+            Some(
+                Instruction::CallNativeSite { site, .. }
+                | Instruction::GuardedNativeSite { site, .. },
+            ) => {
+                let Some(site) = frame.function().native_sites.get(site.index()) else {
+                    return;
+                };
+                site.args
+            }
+            _ => return,
         };
         let base = frame.base() + args.index();
         for (offset, argument) in arguments.iter().enumerate() {

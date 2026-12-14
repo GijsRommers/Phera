@@ -74,6 +74,11 @@ index!(
 );
 
 index!(
+    /// An entry in [`crate::Function::native_sites`].
+    NativeSiteId(u32), "native#"
+);
+
+index!(
     /// An entry in [`crate::CompiledUnit::classes`].
     ClassId(u32), "class#"
 );

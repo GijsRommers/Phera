@@ -245,7 +245,9 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let base = position.frame.base();
-        let receiver = base + site.receiver.index();
+        let Some(receiver) = site_receiver(position, site) else {
+            return Step::Done(position.ip);
+        };
         let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver) else {
             return Step::Done(position.ip);
         };
@@ -918,7 +920,9 @@ impl Machine<'_> {
         let Some(site) = body.method_sites.get(site_id.index()) else {
             return Step::Slow;
         };
-        let receiver = position.frame.base() + site.receiver.index();
+        let Some(receiver) = site_receiver(position, site) else {
+            return Step::Done(position.ip);
+        };
         let object = match self.registers.window(receiver, 1) {
             [Some(Value::Object(object))] => object,
             _ => return Step::Done(position.ip),
@@ -1403,7 +1407,7 @@ impl Machine<'_> {
         let found = (packed, extra.clone());
         let sends = Position {
             frame: position.frame,
-            ip: position.ip + 1,
+            ip: general_sends(position, site),
         };
         match self.prepare_native_site(sends, object, (class, key, found)) {
             Step::Done(next) if next == sends.ip => {}
@@ -1477,7 +1481,7 @@ impl Machine<'_> {
         destination: Reg,
     ) -> Step {
         // The sends, after the `InitMethodCall` that follows `CallMethod`.
-        let sends = position.ip + 1;
+        let sends = general_sends(position, site);
         let Some(arguments) = site_arguments.get(site.argument_range()) else {
             return Step::Slow;
         };
@@ -2706,3 +2710,24 @@ fn may_call(packed: PackedMethod, scope: Option<&Rc<Class>>, classes: &ClassTabl
 
 /// A found non-PHP method held by value: its packed descriptor and side metadata.
 type FoundParts = (PackedMethod, MethodExtra);
+
+/// The register slot of method site `site`'s receiver: its register, or
+/// for a site on `$this` the frame's `$this` (none in a function's frame).
+#[inline(always)]
+pub(super) fn site_receiver(position: Position, site: &MethodSite) -> Option<usize> {
+    if site.this {
+        return match position.frame.kind() {
+            CallKind::Function => None,
+            _ => position.frame.base().checked_sub(1),
+        };
+    }
+    Some(position.frame.base() + site.receiver.index())
+}
+
+/// Where the written-out sends of method site `site` start: after its
+/// `InitMethodCall`, which follows `CallMethod` and, for a site on
+/// `$this`, the `FetchThis` that fills the receiver.
+#[inline(always)]
+fn general_sends(position: Position, site: &MethodSite) -> usize {
+    position.ip + 1 + usize::from(site.this)
+}

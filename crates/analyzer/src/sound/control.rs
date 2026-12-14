@@ -16,6 +16,8 @@ pub(crate) fn branch_target(instruction: &Instruction) -> Option<Target> {
         | Instruction::BinaryIntBranchIf { target, .. }
         | Instruction::BinaryBranch { target, .. }
         | Instruction::BinaryBranchIf { target, .. }
+        | Instruction::BinaryConstBranch { target, .. }
+        | Instruction::BinaryConstBranchIf { target, .. }
         | Instruction::Jump { target }
         | Instruction::JumpIf { target, .. }
         | Instruction::JumpIfNot { target, .. }
@@ -30,7 +32,9 @@ pub(crate) fn branch_target(instruction: &Instruction) -> Option<Target> {
         | Instruction::IterNext { end, .. }
         | Instruction::IterNextKeyed { end, .. } => Some(end),
         Instruction::ReceiveDefault { passed, .. } => Some(passed),
-        Instruction::GuardBuiltin { call, .. } => Some(call),
+        Instruction::GuardBuiltin { call, .. } | Instruction::GuardedNativeSite { call, .. } => {
+            Some(call)
+        }
         Instruction::GeneratorStart
         | Instruction::Yield { .. }
         | Instruction::YieldFrom { .. }
@@ -130,6 +134,7 @@ pub(crate) fn branch_target(instruction: &Instruction) -> Option<Target> {
         | Instruction::BuiltinUnary { .. }
         | Instruction::NamespacedBuiltin { .. }
         | Instruction::CallNativeDirect { .. }
+        | Instruction::CallNativeSite { .. }
         | Instruction::BuiltinFrame { .. }
         | Instruction::ArrayKeyExists { .. }
         | Instruction::InLiteralArray { .. }

@@ -14,7 +14,7 @@
 
 use phera_bytecode::{
     BinaryOp, CallResult, ClassBinding, ConstId, FetchMode, FinallyEntry, FunctionId, IncDec,
-    IterId, MethodSiteId, NameId, PathId, Reg, StaticId, SymbolId, Target, TypeId,
+    IterId, MethodSiteId, NameId, NativeSiteId, PathId, Reg, StaticId, SymbolId, Target, TypeId,
 };
 
 use phera_value::Value;
@@ -618,6 +618,38 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             .machine
             .aot_call_native_direct::<G>(self.position(ip), (function, args, count, dst, result));
         self.finish_plain(ip, step)
+    }
+
+    /// `CallNativeSite`: the site's arguments, then its built-in call.
+    /// Answers the site's `after`, or `ip + 1` when that is where it goes on;
+    /// any exit leaves the whole site to the interpreter, which fills the
+    /// arguments again.
+    #[inline(never)]
+    pub fn call_native_site(
+        &mut self,
+        ip: u32,
+        site: NativeSiteId,
+        dst: Reg,
+    ) -> Result<u32, CompiledExit> {
+        let step = self
+            .machine
+            .aot_call_native_site::<G>(self.position(ip), site, dst);
+        self.finish_at(ip, step)
+    }
+
+    /// `GuardedNativeSite`: the guard of the site, then its call. Answers
+    /// the general call (the guard's `call`), the site's `after`, or `ip + 1`.
+    #[inline(never)]
+    pub fn guarded_native_site(
+        &mut self,
+        ip: u32,
+        site: NativeSiteId,
+        dst: Reg,
+    ) -> Result<u32, CompiledExit> {
+        let step = self
+            .machine
+            .aot_guarded_native_site::<G>(self.position(ip), site, dst);
+        self.finish_at(ip, step)
     }
 
     /// Dispatches a same-unit direct PHP function call at bytecode offset `ip`.

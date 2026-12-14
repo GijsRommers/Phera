@@ -872,7 +872,9 @@ echo sleep_and_add(4), ":", outer_async(6), "\n";
         .position(|inst| {
             matches!(
                 inst,
-                Instruction::Call { .. } | Instruction::CallNativeDirect { .. }
+                Instruction::Call { .. }
+                    | Instruction::CallNativeDirect { .. }
+                    | Instruction::CallNativeSite { .. }
             )
         })
         .expect("usleep call instruction") as u32
@@ -883,7 +885,9 @@ echo sleep_and_add(4), ":", outer_async(6), "\n";
         .position(|inst| {
             matches!(
                 inst,
-                Instruction::InitCall { .. } | Instruction::LoadInt { value: 1000, .. }
+                Instruction::InitCall { .. }
+                    | Instruction::LoadInt { value: 1000, .. }
+                    | Instruction::CallNativeSite { .. }
             )
         })
         .expect("usleep call start") as u32;

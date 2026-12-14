@@ -6,8 +6,8 @@
 
 use phera_bytecode::{
     ClassId, CompiledUnit, ConstId, Function, FunctionId, Initializer, Instruction, IterId,
-    MethodSiteId, NameId, PathBase, PathId, Reg, RegisterSet, StaticId, Step, SymbolId, Target,
-    TypeId, reflection,
+    MethodSiteId, NameId, NativeArgument, NativeSiteId, PathBase, PathId, Reg, RegisterSet,
+    StaticId, Step, SymbolId, Target, TypeId, reflection,
 };
 
 use crate::error::ImageError;
@@ -304,6 +304,11 @@ fn validate_function(func: &Function, unit: &CompiledUnit, label: &str) -> Resul
         check_reg(site.receiver, regs, label, i)?;
         check_name(site.method, names, label, i)?;
         check_target(site.after, ins_len, label, i)?;
+        if site.this && site.receiver_taken {
+            return Err(ImageError::Validation(format!(
+                "{label}: method site#{i} takes $this"
+            )));
+        }
         let end = (site.first_argument as usize)
             .checked_add(site.arguments as usize)
             .ok_or_else(|| ImageError::Validation(format!("{label}: method site#{i} overflow")))?;
@@ -316,6 +321,47 @@ fn validate_function(func: &Function, unit: &CompiledUnit, label: &str) -> Resul
     }
     for (i, arg) in func.site_arguments.iter().enumerate() {
         check_reg(arg.register(), regs, label, i)?;
+    }
+    for (i, site) in func.native_sites.iter().enumerate() {
+        check_symbol(site.function, symbols, label, i)?;
+        if let Some(guard) = site.guard {
+            check_symbol(guard, symbols, label, i)?;
+        }
+        check_target(site.after, ins_len, label, i)?;
+        if let Some(branch) = site.branch {
+            check_target(branch.taken, ins_len, label, i)?;
+            check_target(branch.otherwise, ins_len, label, i)?;
+        }
+        let area_end = site.args.index() + site.arguments as usize;
+        if area_end > regs {
+            return Err(ImageError::Validation(format!(
+                "{label}: native site#{i} argument registers {}..{area_end} > registers {regs}",
+                site.args.0
+            )));
+        }
+        let end = (site.first_argument as usize)
+            .checked_add(site.arguments as usize)
+            .ok_or_else(|| ImageError::Validation(format!("{label}: native site#{i} overflow")))?;
+        if end > func.native_arguments.len() {
+            return Err(ImageError::Validation(format!(
+                "{label}: native site#{i} argument range {end} > {}",
+                func.native_arguments.len()
+            )));
+        }
+    }
+    for (i, argument) in func.native_arguments.iter().enumerate() {
+        match *argument {
+            NativeArgument::Local(local) => check_reg(local, regs, label, i)?,
+            NativeArgument::Constant(constant) => check_const(constant, constants, label, i)?,
+            NativeArgument::Reference { local, path } => {
+                check_reg(local, regs, label, i)?;
+                check_path(path, paths, label, i)?;
+            }
+            NativeArgument::InPlace
+            | NativeArgument::Null
+            | NativeArgument::Bool(_)
+            | NativeArgument::Int(_) => {}
+        }
     }
 
     for (ip, &inst) in func.instructions.iter().enumerate() {
@@ -336,6 +382,7 @@ fn validate_function(func: &Function, unit: &CompiledUnit, label: &str) -> Resul
                 statics,
                 iters,
                 sites,
+                native_sites: func.native_sites.len(),
             },
         )?;
     }
@@ -358,6 +405,7 @@ struct FnBounds<'a> {
     statics: usize,
     iters: usize,
     sites: usize,
+    native_sites: usize,
 }
 
 fn validate_instruction(inst: Instruction, b: &FnBounds<'_>) -> Result<(), ImageError> {
@@ -533,6 +581,25 @@ fn validate_instruction(inst: Instruction, b: &FnBounds<'_>) -> Result<(), Image
             tgt(target)
         }
 
+        Instruction::BinaryConstBranch {
+            lhs,
+            rhs,
+            constant,
+            target,
+            ..
+        }
+        | Instruction::BinaryConstBranchIf {
+            lhs,
+            rhs,
+            constant,
+            target,
+            ..
+        } => {
+            reg(lhs)?;
+            reg(rhs)?;
+            cst(constant)?;
+            tgt(target)
+        }
         Instruction::BinaryBranch {
             lhs, rhs, target, ..
         }
@@ -799,6 +866,15 @@ fn validate_instruction(inst: Instruction, b: &FnBounds<'_>) -> Result<(), Image
             }
             Ok(())
         }
+        Instruction::CallNativeSite { site, dst } => {
+            reg(dst)?;
+            check_native_site(site, b.native_sites, b.label, b.ip)
+        }
+        Instruction::GuardedNativeSite { site, dst, call } => {
+            reg(dst)?;
+            tgt(call)?;
+            check_native_site(site, b.native_sites, b.label, b.ip)
+        }
         Instruction::CheckType { local, ty: t } => {
             reg(local)?;
             ty(t)
@@ -979,6 +1055,21 @@ fn check_iter(i: IterId, max: usize, label: &str, at: usize) -> Result<(), Image
         return Err(ImageError::Validation(format!(
             "{label}@{at}: iter#{} >= {max}",
             i.0
+        )));
+    }
+    Ok(())
+}
+
+fn check_native_site(
+    s: NativeSiteId,
+    max: usize,
+    label: &str,
+    at: usize,
+) -> Result<(), ImageError> {
+    if s.index() >= max {
+        return Err(ImageError::Validation(format!(
+            "{label}@{at}: native site#{} >= {max}",
+            s.0
         )));
     }
     Ok(())

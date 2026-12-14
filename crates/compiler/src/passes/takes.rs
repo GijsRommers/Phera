@@ -182,7 +182,9 @@ fn mark_taken_receivers(function: &mut Function) {
             function.instructions.swap(call, clear);
             function.lines.swap(call, clear);
             function.method_sites[index].after = Target(site.after.0 + 1);
-            function.method_sites[index].receiver_taken = true;
+            // A site on `$this` never filled the register on its quick
+            // entry: the `Clear` belongs to the general sequence alone.
+            function.method_sites[index].receiver_taken = !site.this;
         }
     }
 }
@@ -305,6 +307,13 @@ pub(crate) fn remove_nops(function: &mut Function) {
     };
     for site in &mut function.method_sites {
         renumber(&mut site.after);
+    }
+    for site in &mut function.native_sites {
+        renumber(&mut site.after);
+        if let Some(branch) = &mut site.branch {
+            renumber(&mut branch.taken);
+            renumber(&mut branch.otherwise);
+        }
     }
     // `compact_nops` renumbers the instructions' own targets, the `try`
     // ranges, the `catch` and `finally` entries, and the lines.

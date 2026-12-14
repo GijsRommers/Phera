@@ -114,6 +114,29 @@ impl Vm {
                     self.jump(target)?;
                 }
             }
+            Instruction::BinaryConstBranch {
+                op,
+                lhs,
+                rhs,
+                constant,
+                target,
+            }
+            | Instruction::BinaryConstBranchIf {
+                op,
+                lhs,
+                rhs,
+                constant,
+                target,
+            } => {
+                self.load_constant(rhs, constant)?;
+                let left = self.read_local(lhs);
+                let right = self.read_local(rhs);
+                let value = self.binary_with_strings(op, left, right).await?;
+                let when = matches!(instruction, Instruction::BinaryConstBranchIf { .. });
+                if to_bool(&value) == when {
+                    self.jump(target)?;
+                }
+            }
             Instruction::ArraySet { array, key, src }
             | Instruction::ArraySetReference { array, key, src } => {
                 let mode = if matches!(instruction, Instruction::ArraySetReference { .. }) {

@@ -18,8 +18,12 @@ impl Vm {
             .current()
             .ok_or_else(|| internal_error!("no frame"))?;
         let ip = frame.ip();
-        let Some(&phera_bytecode::Instruction::InitMethodCall { receiver, method }) =
-            self.code.instructions(frame.function).get(ip)
+        let instruction = self.code.instructions(frame.function).get(ip);
+        // A site on `$this`: its `FetchThis` and `InitMethodCall` run next.
+        if let Some(phera_bytecode::Instruction::FetchThis { .. }) = instruction {
+            return Ok(());
+        }
+        let Some(&phera_bytecode::Instruction::InitMethodCall { receiver, method }) = instruction
         else {
             return Err(internal_error!("a method site without its InitMethodCall"));
         };
