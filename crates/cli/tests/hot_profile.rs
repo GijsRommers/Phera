@@ -48,17 +48,17 @@ eval('function ephemeral() {} ephemeral();');
 
     let unit = script_path.canonicalize().unwrap();
     let hash = base16ct::lower::encode_string(&phera_aot::blake2b_128(source.as_bytes()));
-    let entry = |ordinal, calls, name| json!({"source_hash": hash, "ordinal": ordinal, "calls": calls, "name": name, "unit": unit});
+    let entry = |ordinal, calls, dynamic_ops, name| json!({"source_hash": hash, "ordinal": ordinal, "calls": calls, "dynamic_ops": dynamic_ops, "name": name, "unit": unit});
     let full: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
     assert_eq!(
         full,
         json!({
             "total_calls": 21,
             "functions": [
-                entry(2, 15, "recur"),
-                entry(3, 3, "Widget::value"),
-                entry(1, 2, "noop"),
-                entry(0, 1, "{main}")
+                entry(2, 15, 65, "recur"),
+                entry(3, 3, 0, "Widget::value"),
+                entry(1, 2, 1, "noop"),
+                entry(0, 1, 51, "{main}")
             ]
         })
     );
@@ -83,7 +83,7 @@ eval('function ephemeral() {} ephemeral();');
     let trimmed: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
     assert_eq!(
         trimmed,
-        json!({"total_calls": 21, "functions": [entry(2, 15, "recur")]})
+        json!({"total_calls": 21, "functions": [entry(2, 15, 65, "recur")]})
     );
 }
 

@@ -7090,8 +7090,7 @@ pub fn phera_aot_u0_f57<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     if let Err(exit) = ctx.clear_set(7, phera_bytecode::RegisterSet { first: Reg(1), others: 1 }) { return exit; }
     }
-    if let Err(exit) = ctx.load_const(8, Reg(1), ConstId(81)) { return exit; }
-    match ctx.compare_branch(9, BinaryOp::Identical, Reg(0), Reg(1)) {
+    match ctx.literal_identical(8, Reg(1), ConstId(81), Reg(0)) {
         Ok(false) => { break 'b12; }
         Ok(true) => {}
         Err(exit) => return exit,
