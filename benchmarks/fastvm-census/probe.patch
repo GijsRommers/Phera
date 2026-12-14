@@ -1,0 +1,196 @@
+diff --git a/crates/vm/src/calls/call_stack.rs b/crates/vm/src/calls/call_stack.rs
+index 808f294e..0727e565 100644
+--- a/crates/vm/src/calls/call_stack.rs
++++ b/crates/vm/src/calls/call_stack.rs
+@@ -107,6 +107,7 @@ impl CallStack {
+     /// that last used this depth emptied it when it left.
+     #[inline]
+     pub(crate) fn push(&mut self, frame: Frame) {
++        eprintln!("P {}", frame.function.0);
+         self.frames.push(frame);
+     }
+
+@@ -122,6 +123,7 @@ impl CallStack {
+     /// and its optional side-table owners without handing the frame back.
+     #[inline(always)]
+     pub(crate) fn pop_for_return(&mut self) {
++        eprintln!("X");
+         if self.frames.pop().is_some_and(|frame| frame.has_extras()) {
+             self.clear_popped_extras();
+         }
+@@ -136,6 +138,7 @@ impl CallStack {
+
+     /// Detach a generator without releasing the owners in its side table.
+     pub(crate) fn detach_frame(&mut self) -> Option<(Frame, Option<FrameExtras>)> {
++        eprintln!("X");
+         let frame = self.frames.pop()?;
+         let extras = if frame.has_extras() {
+             self.extras
+diff --git a/crates/vm/src/calls/execution_loop.rs b/crates/vm/src/calls/execution_loop.rs
+index c96baef3..d78baf76 100644
+--- a/crates/vm/src/calls/execution_loop.rs
++++ b/crates/vm/src/calls/execution_loop.rs
+@@ -749,12 +749,50 @@ impl<'a> Machine<'a> {
+         let mut work = self.work;
+
+         'frames: loop {
++            {
++                thread_local! {static SEEN:std::cell::RefCell<std::collections::HashSet<u32>>=Default::default();}
++                if SEEN.with(|s| s.borrow_mut().insert(frame.function.0)) {
++                    let b = self.code.function(frame.function);
++                    if let Some((fast, _)) =
++                        crate::fast_tier::lower::lower_function(self.code, frame.function, false)
++                    {
++                        for (ip, &index) in fast.bc_to_fast.iter().enumerate() {
++                            if let Some(op) = fast.ops.get(index as usize) {
++                                eprintln!("T {} {} {:?}", frame.function.0, ip, op.op);
++                            }
++                        }
++                    }
++                    crate::fast_tier::lower::trace_candidate(
++                        b,
++                        frame.function.0,
++                        facts.fast_candidate,
++                        self.code.function_name(frame.function),
++                        facts.typed_parameters(),
++                        facts.required < facts.parameters,
++                    );
++                    for (n, i) in facts.instructions.iter().enumerate() {
++                        let name = match i {
++                            Instruction::CallNativeDirect { function, .. }
++                            | Instruction::InitCall { function }
++                            | Instruction::GuardBuiltin { function, .. }
++                            | Instruction::InitStaticCall {
++                                method: function, ..
++                            } => self.code.unit(frame.function).symbols[function.index()]
++                                .written
++                                .as_str(),
++                            _ => "-",
++                        };
++                        eprintln!("I {} {} {} {:?}", frame.function.0, n, name, i);
++                    }
++                }
++            }
+             let instructions: &'a [Instruction] = &facts.instructions;
+             let windowed = facts.registers as usize <= WINDOW;
+
+             let non_simple: &'a Instruction = if !windowed {
+                 match instructions.get(ip) {
+                     Some(instruction) => {
++                        eprintln!("O {} {} {}", frame.function.0, ip, GUARDED as u8);
+                         ip += 1;
+                         instruction
+                     }
+@@ -776,6 +814,7 @@ impl<'a> Machine<'a> {
+                         self.publish(ip);
+                         return LoopExit::Invalid;
+                     };
++                    eprintln!("O {} {} {}", frame.function.0, ip, GUARDED as u8);
+                     let previous = ip;
+                     ip += 1;
+                     let step = match scalar_step::<GUARDED, _>(instruction, slots, &mut ip) {
+@@ -1394,6 +1433,7 @@ impl<'a> Machine<'a> {
+             .fast_stack
+             .get_or_insert_with(|| Box::new(crate::fast_tier::FastStack::new()));
+         fast_stack.scratch.echo_open = self.echo.is_some_and(crate::output::EchoGate::allows);
++        eprintln!("E {}", frame.function.0);
+         Some(crate::fast_tier::exec::run_fast(
+             self.code,
+             self.classes,
+diff --git a/crates/vm/src/calls/lean_natives.rs b/crates/vm/src/calls/lean_natives.rs
+index 6fb4eb53..c2c7e822 100644
+--- a/crates/vm/src/calls/lean_natives.rs
++++ b/crates/vm/src/calls/lean_natives.rs
+@@ -200,6 +200,7 @@ impl Machine<'_> {
+         if env.pending.is_none()
+             && let Ok(value) = result
+         {
++            eprintln!("Q {}", prepared.is_none());
+             if let Some(start) = prepared {
+                 let end = if owned.is_some() { base } else { base + count };
+                 self.registers.release_prepared(start, end);
+diff --git a/crates/vm/src/exception_unwind.rs b/crates/vm/src/exception_unwind.rs
+index bd7ddb6b..6d4e7aef 100644
+--- a/crates/vm/src/exception_unwind.rs
++++ b/crates/vm/src/exception_unwind.rs
+@@ -113,6 +113,7 @@ impl Vm {
+
+     /// Abandoned calls and try-local expression owners cannot survive into a catch.
+     fn prepare_handler(&mut self, handler: &Handler, target: usize) {
++        eprintln!("H {target}");
+         let Some(frame) = self.current() else {
+             return;
+         };
+diff --git a/crates/vm/src/fast_tier/exec.rs b/crates/vm/src/fast_tier/exec.rs
+index c7427c26..43142131 100644
+--- a/crates/vm/src/fast_tier/exec.rs
++++ b/crates/vm/src/fast_tier/exec.rs
+@@ -1907,6 +1907,7 @@ pub(crate) fn run_fast(
+                 break 'frame_loop;
+             };
+
++            eprintln!("F {:?}", op.op);
+             match op.op {
+                 // =============================================================
+                 // SPECIALIZED UNBOXED INNER SCALAR LOOP KERNEL!
+diff --git a/crates/vm/src/fast_tier/lower.rs b/crates/vm/src/fast_tier/lower.rs
+index 3daf6f93..5712d5cd 100644
+--- a/crates/vm/src/fast_tier/lower.rs
++++ b/crates/vm/src/fast_tier/lower.rs
+@@ -3926,3 +3926,56 @@ echo run(), "\n";
+         assert!(vm.fast_stack.is_some(), "run() should execute in Tier 2");
+     }
+ }
++
++pub(crate) fn trace_candidate(
++    f: &Function,
++    id: u32,
++    candidate: crate::function_facts::FastCandidate,
++    name: impl std::fmt::Debug,
++    typed: impl std::fmt::Debug,
++    optional: bool,
++) {
++    let code = &f.instructions;
++    let reason = if f.registers as usize > MAX_FAST_REGS {
++        "registers"
++    } else if code.is_empty() || code.len() > MAX_FAST_OPS {
++        "length"
++    } else if !f.handlers.is_empty() {
++        "handlers"
++    } else if f.is_generator {
++        "generator"
++    } else if f.returns_reference {
++        "reference"
++    } else if f.observes_arguments {
++        "arguments"
++    } else if candidate != crate::function_facts::FastCandidate::None {
++        "eligible"
++    } else if code
++        .iter()
++        .enumerate()
++        .any(|(i, &op)| jump_target(op).is_some_and(|t| t.index() <= i))
++    {
++        "dirty-loop"
++    } else {
++        "no-loop-or-clean-recursion"
++    };
++    eprintln!(
++        "D {id} {candidate:?} {reason} {} {} {typed:?} {optional} {name:?}",
++        f.registers,
++        f.locals.len()
++    );
++    for (ip, &op) in code.iter().enumerate() {
++        let mut reads = Vec::new();
++        visit_reads(f, op, &mut |reg| reads.push(reg.0));
++        eprintln!("R {id} {ip} {reads:?}");
++    }
++    let mut i = 0;
++    while i < code.len() {
++        if let Some(next) = supported_span(f, code, i, code.len()) {
++            i = next;
++        } else {
++            eprintln!("U {id} {i}");
++            i += 1;
++        }
++    }
++}
