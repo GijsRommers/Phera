@@ -53,6 +53,7 @@ impl Extension for Serialize {
                 Box::pin(async move { decode::unserialize(context, &arguments).await })
             },
         );
+        registry.register_quiet("serialize", encode::quiet);
         registry.class(SERIALIZABLE);
         registry.class(incomplete::CLASS);
     }

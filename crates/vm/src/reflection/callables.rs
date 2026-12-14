@@ -198,7 +198,7 @@ impl Vm {
                 {
                     let unit = self.code.unit(function);
                     let body = self.code.function(function);
-                    values = self.reflection_captures(function, closure);
+                    values = self.code.reflection_captures(function, closure);
                     let statics = closure.statics.as_ref().map(|statics| statics.borrow());
                     for (index, name) in body.statics.iter().enumerate() {
                         let value = statics
@@ -229,8 +229,10 @@ impl Vm {
         }
         Ok(Value::from(values))
     }
+}
 
-    pub(super) fn reflection_closure_uses(&self, target: &FunctionTarget) -> NativeResult {
+impl crate::code_table::CodeTable {
+    pub(crate) fn reflection_closure_uses(&self, target: &FunctionTarget) -> NativeResult {
         let FunctionTarget::Closure(object) = target else {
             return Ok(Value::from(PhpArray::new()));
         };
@@ -257,8 +259,8 @@ impl Vm {
         function: FunctionIndex,
         closure: &ClosureState,
     ) -> PhpArray {
-        let unit = self.code.unit(function);
-        let body = self.code.function(function);
+        let unit = self.unit(function);
+        let body = self.function(function);
         let mut values = PhpArray::new();
         for (name, value) in body
             .locals

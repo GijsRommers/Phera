@@ -143,7 +143,7 @@ impl ReflectionContext for Vm {
         &self,
         target: &phera_extension_api::reflection::FunctionTarget,
     ) -> NativeResult {
-        self.reflection_closure_uses(target)
+        self.code.reflection_closure_uses(target)
     }
 
     fn reflect_statics(
@@ -479,7 +479,7 @@ impl Vm {
             if let Some(declaration) = unit.classes.get(index.index()) {
                 source = Some(source_info(unit, &declaration.metadata));
                 trait_aliases = self.reflection_trait_aliases(class, declaration);
-                attributes = self.reflection_attributes(
+                attributes = self.code.reflection_attributes(
                     first,
                     &declaration.metadata.attributes,
                     AttributeTarget::Class,
@@ -531,42 +531,6 @@ impl Vm {
                 .map(|method| method.declaring.clone()),
             attributes,
         }
-    }
-
-    fn reflection_attributes(
-        &self,
-        unit_function: FunctionIndex,
-        attributes: &[phera_bytecode::reflection::Attribute],
-        target: AttributeTarget,
-        class: Option<&str>,
-    ) -> Vec<Rc<AttributeInfo>> {
-        let first = self.code.facts(unit_function).unit_first;
-        let file = &self.code.unit(unit_function).file;
-        attributes
-            .iter()
-            .map(|attribute| {
-                Rc::new(AttributeInfo {
-                    validation_error: attribute.validation_error.clone(),
-                    site: Some(AttributeSite {
-                        file: file.clone(),
-                        line: attribute.line,
-                        strict_types: attribute.strict_types,
-                    }),
-                    name: attribute.name.clone(),
-                    arguments: attribute
-                        .arguments
-                        .iter()
-                        .map(|argument| {
-                            (
-                                argument.name.clone(),
-                                initializers::reflected_value(&argument.initializer, first, class),
-                            )
-                        })
-                        .collect(),
-                    target,
-                })
-            })
-            .collect()
     }
 
     async fn reflection_construct(
@@ -740,4 +704,42 @@ fn constructed(object: &Object, result: NativeResult) -> NativeResult {
         object.mark_destructed();
     }
     result
+}
+
+impl crate::code_table::CodeTable {
+    pub(super) fn reflection_attributes(
+        &self,
+        unit_function: FunctionIndex,
+        attributes: &[phera_bytecode::reflection::Attribute],
+        target: AttributeTarget,
+        class: Option<&str>,
+    ) -> Vec<Rc<AttributeInfo>> {
+        let first = self.facts(unit_function).unit_first;
+        let file = &self.unit(unit_function).file;
+        attributes
+            .iter()
+            .map(|attribute| {
+                Rc::new(AttributeInfo {
+                    validation_error: attribute.validation_error.clone(),
+                    site: Some(AttributeSite {
+                        file: file.clone(),
+                        line: attribute.line,
+                        strict_types: attribute.strict_types,
+                    }),
+                    name: attribute.name.clone(),
+                    arguments: attribute
+                        .arguments
+                        .iter()
+                        .map(|argument| {
+                            (
+                                argument.name.clone(),
+                                initializers::reflected_value(&argument.initializer, first, class),
+                            )
+                        })
+                        .collect(),
+                    target,
+                })
+            })
+            .collect()
+    }
 }

@@ -94,6 +94,8 @@ pub(crate) enum FunctionLeaf {
     ReturnNonObjectParam,
     /// The sole argument goes to a parent method whose result is returned unchanged.
     ReturnParentCall,
+    /// A single argument combined with a literal integer.
+    ReturnBinaryInt(phera_bytecode::BinaryOp, i32),
     /// One scalar binary operation over parameters or closure captures.
     ReturnBinary(
         phera_bytecode::BinaryOp,
@@ -373,6 +375,11 @@ impl FunctionFacts {
                 ] if signature.parameters == 1 && local.index() == 0 && dst == src => {
                     FunctionLeaf::ReturnParentCall
                 }
+                [I::BinaryInt { op, dst, lhs, rhs }, I::Return { src }]
+                    if signature.parameters == 1 && lhs.index() == 0 && dst == src =>
+                {
+                    FunctionLeaf::ReturnBinaryInt(*op, *rhs)
+                }
                 [I::Binary { op, dst, lhs, rhs }, I::Return { src }] if dst == src => {
                     FunctionLeaf::ReturnBinary(*op, *lhs, *rhs)
                 }
@@ -387,6 +394,7 @@ impl FunctionFacts {
                 FunctionLeaf::ReturnParam(_)
                     | FunctionLeaf::ReturnNonObjectParam
                     | FunctionLeaf::ReturnBinary(..)
+                    | FunctionLeaf::ReturnBinaryInt(..)
                     | FunctionLeaf::ReturnNull
                     | FunctionLeaf::ReturnExplicitNull
                     | FunctionLeaf::ReturnInt(_)

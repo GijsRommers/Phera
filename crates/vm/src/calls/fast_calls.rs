@@ -146,8 +146,13 @@ impl Machine<'_> {
             }
         }
         if !GUARDED
-            && facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF != 0
-            && let Some(value) = self.direct_leaf_value(function, facts, arguments)
+            && let Some(value) = if facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF != 0 {
+                self.direct_leaf_value(function, facts, arguments)
+            } else if count < usize::from(facts.parameters) {
+                self.default_binary_value(function, facts, arguments)
+            } else {
+                None
+            }
         {
             if !by_copy {
                 for slot in self.registers.window_mut(from, count) {
@@ -989,6 +994,15 @@ impl Machine<'_> {
                         && self.stack.depth().saturating_add(1) < self.frame_limit =>
                 {
                     self.prepared_parent_value(function, call)
+                }
+                crate::function_facts::FunctionLeaf::ReturnBinaryInt(..)
+                    if facts.takes_value(0) =>
+                {
+                    self.direct_leaf_value(
+                        function,
+                        facts,
+                        self.registers.window(call.base(), sent),
+                    )
                 }
                 crate::function_facts::FunctionLeaf::ReturnBinary(..) => {
                     let args = self.registers.window(call.base(), sent);

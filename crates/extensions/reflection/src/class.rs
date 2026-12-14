@@ -69,7 +69,18 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
             const { &[Param::new("objectOrClass", ParamType::ObjectOrString)] },
             construct,
         )
-        .with_ready(construct_loaded),
+        .with_ready(construct_loaded)
+        .with_quiet(|env, this, _, args| {
+            let [Some(target)] = args else {
+                return None;
+            };
+            let info = env.class_info(&target_class(target).ok()?)?;
+            let object = this?;
+            if object.class.name() != "ReflectionClass" || object.native.try_borrow_mut().is_err() {
+                return None;
+            }
+            bind_class(object, target, info).ok()
+        }),
         MethodEntry::public("getName", &[], |_, o, _| data(o, |r| r.name_value.clone()))
             .with_direct(|o, a| direct(o, a, |r| r.name_value.clone())),
         MethodEntry::public("getShortName", &[], |_, o, _| {
@@ -401,6 +412,26 @@ pub(crate) fn reflected_class(
     this: Option<&Rc<Object>>,
 ) -> Result<ReflectedClass, phera_extension_api::NativeError> {
     load(this)
+}
+
+pub(crate) fn quiet_class(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    name: &str,
+) -> Option<Value> {
+    let info = env.class_info(name)?;
+    let reflector = if info.kind == ReflectedClassKind::Enum {
+        "ReflectionEnum"
+    } else {
+        "ReflectionClass"
+    };
+    let object = env.allocate(reflector)?;
+    bind_value(
+        &object,
+        Some(info.name_value.clone()),
+        ReflectedClass { info, object: None },
+    )
+    .ok()?;
+    Some(Value::Object(object))
 }
 
 pub(crate) async fn reflect_class(context: &mut dyn Context, name: &str) -> NativeResult {

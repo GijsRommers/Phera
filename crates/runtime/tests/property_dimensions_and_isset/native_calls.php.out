@@ -1,0 +1,73 @@
+autoload LoadedRecord
+ParentRecord 1 0
+ReflectionException Property LoadedRecord::$missing does not exist
+ChildRecord 2 5
+0/3
+1/0 1 2024-03-01T23:00:00+00:00
+clean 1 2024-03-30T23:00:00+00:00
+drop old
+replaced
+drop new
+removed
+a:3:{i:0;O:11:"PlainRecord":1:{s:6:"number";i:1;}i:1;r:2;i:2;a:1:{s:1:"a";d:3.5;}}
+cb-0000 dec
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad a:2:{i:0;s:1:"a";i:2;s:1:"b";}
+ParentRecord 1 0
+ReflectionException Property LoadedRecord::$missing does not exist
+ChildRecord 5 8
+0/3
+1/0 1 2024-03-01T23:00:00+00:00
+clean 1 2024-03-30T23:00:00+00:00
+drop old
+replaced
+drop new
+removed
+a:3:{i:0;O:11:"PlainRecord":1:{s:6:"number";i:1;}i:1;r:2;i:2;a:1:{s:1:"a";d:3.5;}}
+cb-0001 dec
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad a:2:{i:0;s:1:"a";i:2;s:1:"b";}
+ParentRecord 1 0
+ReflectionException Property LoadedRecord::$missing does not exist
+ChildRecord 8 11
+0/3
+1/0 1 2024-03-01T23:00:00+00:00
+clean 1 2024-03-30T23:00:00+00:00
+drop old
+replaced
+drop new
+removed
+a:3:{i:0;O:11:"PlainRecord":1:{s:6:"number";i:1;}i:1;r:2;i:2;a:1:{s:1:"a";d:3.5;}}
+cb-0002 dec
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad a:2:{i:0;s:1:"a";i:2;s:1:"b";}
+DateInvalidTimeZoneException DateTimeZone::__construct(): Unknown or bad timezone (Invalid/Zone)
+TypeError WeakMap key must be an object
+TypeError WeakMap key must be an object
+ArgumentCountError 3 arguments are required, 2 given
+TypeError strtr(): Argument #2 ($from) must be of type array, string given
+TypeError call_user_func(): Argument #1 ($callback) must be a valid callback, function "missing_callback" not found or invalid function name
+sleep
+serialize
+a:2:{i:0;O:8:"Sleeping":1:{s:4:"keep";s:3:"yes";}i:1;O:6:"Custom":1:{i:0;s:6:"custom";}}
+a:3:{i:0;i:11;i:1;R:2;i:2;a:1:{s:4:"self";a:1:{s:4:"self";R:4;}}}
+int(6)
+int(10)
+int(12)
+int(2)
+float(4)
+a.b.c.0123.d
+ArgumentCountError 7 arguments are required, 6 given
+9
+9
+9
+11
+11
+11
+read
+8
+read
+8
+read
+8
+a:2:{s:1:"a";i:7;s:1:"b";i:5;}
+a:2:{s:1:"a";i:7;s:1:"b";i:5;}
+a:2:{s:1:"a";i:7;s:1:"b";i:5;}
+TypeError Unsupported operand types: array + int

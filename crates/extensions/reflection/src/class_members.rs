@@ -31,6 +31,11 @@ pub(crate) const METHODS: [MethodEntry; 17] = [
     }),
     MethodEntry::public("hasProperty", NAME, |c, o, a| {
         has(c, o, a, MemberKind::Property)
+    })
+    .with_quiet(|env, this, _, args| {
+        let class = reflected_class(this).ok()?;
+        let found = quiet_property(env, &class, args)?;
+        (found.is_some() || class.object.is_none()).then_some(Value::Bool(found.is_some()))
     }),
     MethodEntry::public("hasConstant", NAME, |c, o, a| {
         has(c, o, a, MemberKind::Constant)
@@ -40,6 +45,14 @@ pub(crate) const METHODS: [MethodEntry; 17] = [
     }),
     MethodEntry::public("getProperty", NAME, |c, o, a| {
         one(c, o, a, MemberKind::Property)
+    })
+    .with_quiet(|env, this, _, args| {
+        let member = quiet_property(env, &reflected_class(this).ok()?, args)??;
+        let names = member.property_names.as_ref()?;
+        let object = env.allocate("ReflectionProperty")?;
+        crate::bind_value(&object, Some(names[0].clone()), member.clone()).ok()?;
+        object.set(ArrayKey::str("class"), names[1].clone());
+        Some(Value::Object(object))
     }),
     MethodEntry::public("getReflectionConstant", NAME, |c, o, a| {
         one(c, o, a, MemberKind::Constant)
@@ -381,6 +394,23 @@ fn static_member(
         MemberKind::Property,
     )
     .filter(|member| member.modifiers & 16 != 0))
+}
+
+// A cache miss needs the VM to materialize the declaration list.
+fn quiet_property(
+    env: &dyn phera_extension_api::MethodEnv,
+    class: &ReflectedClass,
+    args: &[Option<Value>],
+) -> Option<Option<Rc<MemberInfo>>> {
+    let [Some(name)] = args else {
+        return None;
+    };
+    let name = String::from_utf8_lossy(name.as_str_bytes()?);
+    Some(find(
+        env.properties(class.info.id)?,
+        &name,
+        MemberKind::Property,
+    ))
 }
 
 fn argument_name(args: &[Value]) -> String {

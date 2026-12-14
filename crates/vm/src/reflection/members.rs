@@ -84,7 +84,8 @@ impl Vm {
     ) {
         info.source = Some(source_info(unit, metadata));
         info.attributes =
-            self.reflection_attributes(first, &metadata.attributes, target, Some(&info.class));
+            self.code
+                .reflection_attributes(first, &metadata.attributes, target, Some(&info.class));
     }
 
     pub(super) fn reflection_methods(&self, class: &Class) -> Vec<MemberInfo> {

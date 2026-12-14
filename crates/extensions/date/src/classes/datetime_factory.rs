@@ -20,15 +20,55 @@ use crate::{
 pub(crate) struct LastErrors(Option<Value>);
 phera_extension_api::state_slot!(LastErrors);
 
-pub fn remember(context: &mut dyn Context, parsed: &Parsed) {
+pub fn remember(context: &mut dyn phera_extension_api::NativeEnv, parsed: &Parsed) {
     let errors = (!parsed.errors.is_empty() || !parsed.warnings.is_empty())
         .then(|| Value::from(parsed.diagnostics()));
     context.state().slot_or_default::<LastErrors>().0 = errors;
 }
 
 pub fn last_errors(context: &mut dyn Context, _: This<'_>, _: &[Value]) -> NativeResult {
-    let stored = &context.state().slot_or_default::<LastErrors>().0;
-    Ok(stored.clone().unwrap_or(Value::Bool(false)))
+    Ok(stored_errors(context))
+}
+
+pub(super) fn stored_errors(context: &mut dyn phera_extension_api::NativeEnv) -> Value {
+    context
+        .state()
+        .slot_or_default::<LastErrors>()
+        .0
+        .clone()
+        .unwrap_or(Value::Bool(false))
+}
+
+pub(super) fn quiet_format(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    _: This<'_>,
+    class: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let [Some(format), Some(input), rest @ ..] = args else {
+        return None;
+    };
+    let format = format.as_str_bytes()?;
+    let input = input.as_str_bytes()?;
+    if input.contains(&0) || !env.can_allocate(class) {
+        return None;
+    }
+    let zone = match rest {
+        [] | [Some(Value::Null)] => None,
+        [Some(Value::Object(zone))] if zone.class.is_instance_of("DateTimeZone") => {
+            Some(super::read_timezone(zone).ok()?)
+        }
+        _ => return None,
+    };
+    // With a validated zone parsing can only succeed or record parse errors.
+    match parse_in_zone(env.native(), input, Ok(zone), Some(format)).ok()? {
+        Err(_) => Some(Value::Bool(false)),
+        Ok(date) => {
+            let object = env.allocate(class)?;
+            date.initialize(&object);
+            Some(Value::Object(object))
+        }
+    }
 }
 
 pub fn diagnostic(input: &[u8], error: &(usize, String)) -> String {
@@ -110,7 +150,7 @@ pub(super) fn parse_input(
 }
 
 pub(super) fn parse_in_zone(
-    context: &mut dyn Context,
+    context: &mut dyn phera_extension_api::NativeEnv,
     input: &[u8],
     timezone: Result<Option<ZoneKind>, NativeError>,
     format: Option<&[u8]>,

@@ -235,6 +235,24 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
             })
             .then_some(array_unique_sync)
     });
+    registry.register_quiet("array_unique", |_, slots| {
+        let array = match slots {
+            [Some(Value::Array(array))]
+            | [Some(Value::Array(array)), Some(Value::Int(SORT_STRING))] => array,
+            _ => return None,
+        };
+        if array.len() <= 1 {
+            return Some(Value::Array(array.clone()));
+        }
+        let mut seen = HashSet::new();
+        let mut result = PhpArray::new();
+        for (key, value) in array.iter() {
+            if seen.insert(value.as_str_bytes()?) {
+                result.insert(key, value.clone());
+            }
+        }
+        Some(Value::from(result))
+    });
 }
 
 /// The general body, which without objects never waits, so that its first

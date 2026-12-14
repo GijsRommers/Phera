@@ -92,6 +92,14 @@ impl Machine<'_> {
                 }
                 value.clone()
             }
+            FunctionLeaf::ReturnBinaryInt(op, literal) => {
+                return evaluate_binary(
+                    op,
+                    facts.return_mask,
+                    argument(0)?,
+                    &Value::Int(i64::from(literal)),
+                );
+            }
             FunctionLeaf::ReturnBinary(..) => {
                 return BinaryLeaf::of(facts)?.evaluate(argument, &[]);
             }
@@ -113,6 +121,72 @@ impl Machine<'_> {
             .return_mask
             .is_none_or(|mask| super::fast_calls::return_fits(mask, &value))
             .then_some(value)
+    }
+
+    /// Optional parameters can prefix a binary leaf with a sequence of
+    /// literal loads. Read only the two operands, after verifying that all
+    /// omitted defaults are side-effect-free and need no conversion.
+    #[inline(never)]
+    pub(super) fn default_binary_value(
+        &self,
+        function: FunctionIndex,
+        facts: &FunctionFacts,
+        arguments: &[Option<Value>],
+    ) -> Option<Value> {
+        use Instruction as I;
+        let code = self.code.instructions(function);
+        let [
+            defaults @ ..,
+            I::Binary { op, dst, lhs, rhs },
+            I::Return { src },
+            I::ReturnNull,
+        ] = code
+        else {
+            return None;
+        };
+        let required = usize::from(facts.required);
+        if dst != src
+            || defaults.len() != 2 * (usize::from(facts.parameters) - required)
+            || self.code.function(function).returns_reference
+        {
+            return None;
+        }
+        for (index, pair) in defaults.as_chunks::<2>().0.iter().enumerate() {
+            let [
+                I::ReceiveDefault { param, passed },
+                I::LoadInt { dst, .. }
+                | I::LoadNull { dst }
+                | I::LoadBool { dst, .. }
+                | I::LoadConst { dst, .. },
+            ] = pair
+            else {
+                return None;
+            };
+            if param != dst
+                || param.index() != index + required
+                || passed.index() != 2 * (index + 1)
+            {
+                return None;
+            }
+        }
+        let operand = |reg: Reg| {
+            if let Some(value) = arguments.get(reg.index()) {
+                return value.clone();
+            }
+            match defaults.get(2 * reg.index().checked_sub(required)? + 1)? {
+                I::LoadInt { value, .. } => Some(Value::Int(i64::from(*value))),
+                I::LoadBool { value, .. } => Some(Value::Bool(*value)),
+                I::LoadNull { .. } => Some(Value::Null),
+                I::LoadConst { constant, .. } => self
+                    .code
+                    .cache(function)
+                    .constants
+                    .get(constant.index())
+                    .cloned(),
+                _ => None,
+            }
+        };
+        evaluate_binary(*op, facts.return_mask, &operand(*lhs)?, &operand(*rhs)?)
     }
 
     /// Finish an unguarded leaf call. A consuming send takes the owned result

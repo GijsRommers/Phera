@@ -57,6 +57,20 @@ impl ReflectedClass {
     }
 }
 
+impl ReflectionCache {
+    pub(crate) fn info(&self, index: ClassIndex) -> Option<Rc<ClassInfo>> {
+        self.classes.get(&index)?.info.clone()
+    }
+    pub(crate) fn named_function(&self, name: &str) -> Option<Rc<FunctionInfo>> {
+        self.functions
+            .get(&FunctionKey::Named(name.to_ascii_lowercase()))
+            .cloned()
+    }
+    pub(crate) fn properties(&self, index: ClassIndex) -> Option<Members> {
+        self.classes.get(&index)?.properties.clone()
+    }
+}
+
 impl Vm {
     fn reflection_cache_mut(&mut self) -> &mut ReflectionCache {
         Rc::make_mut(self.reflection_cache.get_or_insert_with(Rc::default))

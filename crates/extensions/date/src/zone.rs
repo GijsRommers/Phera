@@ -306,7 +306,7 @@ impl Offset {
     }
 }
 
-pub fn current(context: &mut dyn Context) -> Zone {
+pub fn current(context: &mut dyn phera_extension_api::NativeEnv) -> Zone {
     if let Some(explicit) = context.state().slot::<Zone>() {
         return explicit.clone();
     }

@@ -42,6 +42,26 @@ pub type ReadyMethod = fn(&mut dyn Context, &Rc<Object>, &[Value]) -> Option<Nat
 /// A declined call leaves state untouched and is handled by the usual method.
 pub type DirectMethod = fn(&Object, &[Option<Value>]) -> Option<Value>;
 
+/// Operations available to quiet methods without invoking PHP or autoloading.
+pub trait MethodEnv {
+    fn native(&mut self) -> &mut dyn crate::NativeEnv;
+    fn can_allocate(&self, class: &str) -> bool;
+    fn allocate(&mut self, class: &str) -> Option<Rc<Object>>;
+    fn class_info(&self, name: &str) -> Option<Rc<crate::reflection::ClassInfo>>;
+    fn properties(&self, class: u32) -> Option<crate::reflection::Members>;
+    fn function_info(&self, value: &Value) -> Option<Rc<crate::reflection::FunctionInfo>>;
+    fn plain_fields(
+        &self,
+        object: &Object,
+    ) -> Option<Rc<[crate::serialization::SerializedProperty]>>;
+    fn closure_uses(&self, target: &crate::reflection::FunctionTarget) -> Option<Value>;
+}
+
+/// Arguments are positional, but the handler must check their types before
+/// use. Decline before any observable change when normal binding is needed.
+pub type QuietMethod =
+    fn(&mut dyn MethodEnv, Option<&Rc<Object>>, &str, &[Option<Value>]) -> Option<Value>;
+
 /// A method that may wait, for I/O or for a PHP callback. See
 /// [`crate::AsyncFn`] for why it must never block instead.
 pub type AsyncMethod = for<'a> fn(
@@ -111,6 +131,7 @@ pub struct MethodEntry {
     pub preparation: Option<PrepareMethod>,
     pub ready: Option<ReadyMethod>,
     pub direct: Option<DirectMethod>,
+    pub quiet: Option<QuietMethod>,
     /// The direct handler only reads (its receiver and arguments), so code
     /// that may still start over after calling it (a native direct form)
     /// can call it: `DateTime::format`, unlike `SplQueue::push`.
@@ -146,6 +167,7 @@ impl MethodEntry {
             preparation: None,
             ready: None,
             direct: None,
+            quiet: None,
             direct_reads_only: false,
             visibility: Visibility::Public,
             is_static: false,
@@ -170,6 +192,7 @@ impl MethodEntry {
             preparation: None,
             ready: None,
             direct: None,
+            quiet: None,
             direct_reads_only: false,
             visibility: Visibility::Public,
             is_static: false,
@@ -191,6 +214,7 @@ impl MethodEntry {
             preparation: None,
             ready: None,
             direct: None,
+            quiet: None,
             direct_reads_only: false,
             visibility: Visibility::Public,
             is_static: false,
@@ -209,6 +233,7 @@ impl MethodEntry {
             preparation: None,
             ready: None,
             direct: None,
+            quiet: None,
             direct_reads_only: false,
             visibility: Visibility::Public,
             is_static: false,
@@ -230,6 +255,11 @@ impl MethodEntry {
 
     pub const fn with_direct(mut self, handler: DirectMethod) -> Self {
         self.direct = Some(handler);
+        self
+    }
+
+    pub const fn with_quiet(mut self, handler: QuietMethod) -> Self {
+        self.quiet = Some(handler);
         self
     }
 

@@ -225,18 +225,73 @@ async fn translate(context: &mut dyn Context, arguments: &[Value]) -> NativeResu
     if let Some(pairs) = args::array(&prepared, 1) {
         return translate_pairs(context, string, pairs).await;
     }
+    Ok(translate_bytes(
+        string,
+        args::bytes(&prepared, 1),
+        args::bytes(&prepared, 2),
+    ))
+}
+
+pub(super) fn quiet_translate(
+    _: &mut dyn phera_extension_api::MethodEnv,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    match args {
+        [Some(text), Some(from), Some(to)] => Some(translate_bytes(
+            text.as_str_bytes()?,
+            from.as_str_bytes()?,
+            to.as_str_bytes()?,
+        )),
+        [Some(text), Some(Value::Array(pairs))] => {
+            let mut rest = text.as_str_bytes()?;
+            if rest.is_empty() {
+                return Some(text.clone());
+            }
+            // Validate every replacement first. For string pairs, the
+            // longest matching key is unique, so no sort or scratch list
+            // is needed and the replacement is never scanned again.
+            for (key, value) in pairs.iter() {
+                if key.as_str_bytes()?.is_empty() || !value.is_string() {
+                    return None;
+                }
+            }
+            let mut result = buffer(rest.len()).ok()?;
+            while let Some(&first) = rest.first() {
+                let mut matched = None;
+                let mut longest = 0;
+                for (key, value) in pairs.iter() {
+                    let key = key.as_str_bytes()?;
+                    if key.len() > longest && rest.starts_with(key) {
+                        longest = key.len();
+                        matched = value.as_str_bytes();
+                    }
+                }
+                if let Some(value) = matched {
+                    reserve(&mut result, value.len()).ok()?;
+                    result.extend_from_slice(value);
+                    rest = &rest[longest..];
+                } else {
+                    reserve(&mut result, 1).ok()?;
+                    result.push(first);
+                    rest = &rest[1..];
+                }
+            }
+            Some(Value::from(result))
+        }
+        _ => None,
+    }
+}
+
+fn translate_bytes(string: &[u8], from: &[u8], to: &[u8]) -> Value {
     let mut table: [u8; 256] = std::array::from_fn(|byte| byte as u8);
-    for (&from, &to) in args::bytes(&prepared, 1)
-        .iter()
-        .zip(args::bytes(&prepared, 2))
-    {
+    for (&from, &to) in from.iter().zip(to) {
         table[usize::from(from)] = to;
     }
     let translated: Vec<u8> = string
         .iter()
         .map(|&byte| table[usize::from(byte)])
         .collect();
-    Ok(Value::from(translated))
+    Value::from(translated)
 }
 
 async fn translate_pairs(
