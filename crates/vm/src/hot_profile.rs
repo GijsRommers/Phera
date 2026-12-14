@@ -42,6 +42,7 @@ impl Drop for HotProfileWorker {
                     entry.source_hash,
                     entry.ordinal,
                     entry.calls,
+                    entry.dynamic_ops,
                     &entry.name,
                     &entry.unit,
                 );
@@ -53,6 +54,7 @@ impl Drop for HotProfileWorker {
 pub(crate) struct HotRecorder {
     pub(crate) worker: Rc<HotProfileWorker>,
     pub(crate) counts: Vec<u64>,
+    pub(crate) ops: Vec<u64>,
 }
 
 impl HotRecorder {
@@ -60,6 +62,7 @@ impl HotRecorder {
         Self {
             worker,
             counts: Vec::new(),
+            ops: Vec::new(),
         }
     }
 
@@ -87,6 +90,8 @@ pub struct HotFunction {
     pub source_hash: [u8; 16],
     pub ordinal: u32,
     pub calls: u64,
+    /// Bytecode fetches in the offline profiling loop, including loop iterations.
+    pub dynamic_ops: u64,
     pub name: String,
     pub unit: String,
 }
@@ -97,6 +102,7 @@ impl HotProfile {
         source_hash: [u8; 16],
         ordinal: u32,
         calls: u64,
+        dynamic_ops: u64,
         name: &str,
         unit: &str,
     ) {
@@ -107,10 +113,12 @@ impl HotProfile {
                 source_hash,
                 ordinal,
                 calls: 0,
+                dynamic_ops: 0,
                 name: name.to_owned(),
                 unit: unit.to_owned(),
             });
         entry.calls += calls;
+        entry.dynamic_ops += dynamic_ops;
         // Two files with identical bytes share a native body. Pick their
         // display metadata consistently regardless of worker completion order.
         if (unit, name) < (&entry.unit, &entry.name) {
@@ -145,14 +153,14 @@ mod tests {
         let sink = HotProfileSink::default();
         let first = sink.worker();
         first.collect(|profile| {
-            profile.add([2; 16], 0, 3, "{main}", "/z.php");
-            profile.add([1; 16], 2, 3, "third", "/a.php");
-            profile.add([1; 16], 1, 3, "second", "/a.php");
+            profile.add([2; 16], 0, 3, 7, "{main}", "/z.php");
+            profile.add([1; 16], 2, 3, 7, "third", "/a.php");
+            profile.add([1; 16], 1, 3, 7, "second", "/a.php");
         });
         let second = sink.worker();
         second.collect(|profile| {
-            profile.add([2; 16], 0, 1, "{main}", "/b.php");
-            profile.add([3; 16], 1, 1, "fourth", "/c.php");
+            profile.add([2; 16], 0, 1, 7, "{main}", "/b.php");
+            profile.add([3; 16], 1, 1, 7, "fourth", "/c.php");
         });
         drop(first);
         drop(second);
@@ -163,6 +171,7 @@ mod tests {
                 entry.source_hash,
                 entry.ordinal,
                 entry.calls,
+                entry.dynamic_ops,
                 &entry.name,
                 &entry.unit,
             );

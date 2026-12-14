@@ -260,6 +260,16 @@ impl NativeLink {
         count >= usize::from(self.min) && count <= usize::from(self.max)
     }
 
+    pub(crate) fn accepts_local(&self, index: usize, value: &Value) -> bool {
+        match value {
+            Value::Reference(cell) => {
+                self.flags & (1 << index) != 0 && cell.try_borrow_mut().is_ok()
+            }
+            Value::Object(_) if index == 0 && self.flags & Self::OBJECT_HANDLER != 0 => false,
+            value => self.masks[index].intersects(native_type(value)),
+        }
+    }
+
     pub(crate) fn accepts(&self, values: &[Option<Value>]) -> bool {
         values
             .iter()

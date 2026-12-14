@@ -71,6 +71,7 @@ impl HotOutput {
                         "source_hash": base16ct::lower::encode_string(&entry.source_hash),
                         "ordinal": entry.ordinal,
                         "calls": entry.calls,
+                        "dynamic_ops": entry.dynamic_ops,
                         "name": entry.name,
                         "unit": entry.unit,
                     })

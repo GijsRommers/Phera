@@ -310,3 +310,99 @@ impl Vm {
         )
     }
 }
+
+impl Machine<'_> {
+    /// None is a pre-call miss. After running a body even a warning must
+    /// return a completed step, since a reference may already have changed.
+    #[inline(never)]
+    pub(crate) fn local_native(
+        &mut self,
+        position: Position,
+        symbol: phera_bytecode::SymbolId,
+        inputs: &[crate::native_aot::Operand],
+        destination: Reg,
+    ) -> Option<Result<Value, Step>> {
+        use crate::native_aot::Operand;
+        let frame = position.frame;
+        let cache = self.code.cache(frame.function);
+        let link = cache.direct_native(symbol.index())?;
+        let count = inputs.len();
+        if !link.takes(count)
+            || count > 4
+            || (link.pure.is_none() && (!self.runs_lean() || link.lean.is_none()))
+        {
+            return None;
+        }
+        let mut arguments = [const { Value::Null }; 4];
+        let read = |reg: Reg| self.registers.slot_at(frame.base() + reg.index())?.as_ref();
+        for (index, input) in inputs.iter().enumerate() {
+            let value = match *input {
+                Operand::Copy(src) => crate::fast::duplicate(&read(src)?.deref()),
+                Operand::Constant(id) => cache.constants.get(id.index())?.clone(),
+                Operand::Int(i) => Value::Int(i.into()),
+                Operand::Reference(local) => {
+                    // Delegate the first binding to MakeReference. Reuse an
+                    // established cell only under the same scope restrictions.
+                    if (frame.has_extras()
+                        && !self.stack.current_extras().variables_are_registers())
+                        || self.code.function(frame.function).dynamic_scope
+                        || self.code.local(frame.function).is_none()
+                    {
+                        return None;
+                    }
+                    let Value::Reference(cell) = read(local)? else {
+                        return None;
+                    };
+                    Value::Reference(cell.clone())
+                }
+            };
+            if link.pure.is_none() && !link.accepts_local(index, &value) {
+                return None;
+            }
+            arguments[index] = value;
+        }
+        let value = if let Some(pure) = link.pure {
+            let slots = arguments.map(Some);
+            super::fast_natives::eval_pure_native(pure, &slots[..count])?
+        } else {
+            let body = link.lean?;
+            let web_dev = self.echo.and_then(|echo| echo.output.web_diagnostics_dev());
+            let ini = IniView::new(self.registry, self.ini_overrides, web_dev);
+            let mut env = LoopEnv::new(
+                self.state,
+                ini,
+                self.code.function(frame.function).strict_types,
+            );
+            let result = body(&mut env, &arguments[..count]);
+            if env.pending.is_none()
+                && let Ok(value) = result
+            {
+                drop(arguments);
+                value
+            } else {
+                let PendingDiagnostics { raised, failed } =
+                    env.pending.map(|p| *p).unwrap_or_default();
+                let mut saved = [const { Value::Null }; LEAN_ARGUMENTS];
+                for (out, arg) in saved.iter_mut().zip(arguments) {
+                    *out = arg;
+                }
+                self.publish(position.ip);
+                self.stack.handed_back = Some(HandedBack::Lean(Box::new(LeanReplay {
+                    name: self
+                        .registry
+                        .function_at(link.id)
+                        .expect("linked native")
+                        .name,
+                    arguments: saved,
+                    count,
+                    result,
+                    raised,
+                    failed,
+                    destination,
+                })));
+                return Some(Err(Step::Yield));
+            }
+        };
+        Some(Ok(value))
+    }
+}

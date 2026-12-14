@@ -282,6 +282,23 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         self.put(ip, dst, value)
     }
 
+    /// A literal load followed by a strict string comparison. Keep the
+    /// temporary visible on both edges, including any reentrant slow path.
+    #[inline(never)]
+    pub fn literal_identical(
+        &mut self,
+        ip: u32,
+        dst: Reg,
+        constant: ConstId,
+        subject: Reg,
+    ) -> Result<bool, CompiledExit> {
+        self.load_const(ip, dst, constant)?;
+        if let (Some(left), Some(right)) = (self.switch_str(subject), self.switch_str(dst)) {
+            return Ok(left == right);
+        }
+        self.compare_branch(ip + 1, BinaryOp::Identical, subject, dst)
+    }
+
     /// `AssignConst`: a copy of unit constant `constant` into `local`.
     #[inline(never)]
     pub fn assign_const(

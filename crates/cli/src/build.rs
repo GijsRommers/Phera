@@ -30,6 +30,8 @@ Options:
   --emit-rust-only                        emit the Rust crate without linking an executable
                                           (use --native-out to set the crate directory)
   --hot FILE                              JSON filter limiting native compilation to listed (source_hash, ordinal) functions
+                                          add text_budget (bytes) and optional max_functions to a
+                                          --record-hot profile for selective canonical bodies (needs nm)
   --native-lto thin|fat|off               release LTO mode for the generated binary (default: fat;
                                           also accepted as --lto)
   --emit-guarded                          also compile each function for the guarded loop (live
@@ -568,6 +570,14 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         if let Some(bodies) = options.native_bodies {
             emit_cfg.bodies = bodies;
         }
+        if hot_filter.text_budget().is_some()
+            && matches!(
+                emit_cfg.bodies,
+                NativeBodies::Direct | NativeBodies::Callers
+            )
+        {
+            return Err("text_budget requires --native-bodies auto or all".into());
+        }
         let unit_refs: Vec<_> = input
             .files
             .iter()
@@ -609,6 +619,9 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
                 &emit_cfg.package_name,
                 &output_path,
                 pgo.as_deref(),
+                hot_filter
+                    .text_budget()
+                    .filter(|_| generated.stats.functions_compiled > 0),
             )?;
             if options.audit.is_none() {
                 println!("{}", output_path.display());
@@ -1055,6 +1068,7 @@ fn build_native_crate(
     package_name: &str,
     output: &Path,
     pgo: Option<&str>,
+    text_budget: Option<u64>,
 ) -> Result<(), String> {
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
@@ -1098,12 +1112,55 @@ fn build_native_crate(
             binary.display()
         ));
     }
+    if let Some(budget) = text_budget {
+        let symbols = Command::new("nm")
+            .args(["-S", "-C", "--defined-only"])
+            .arg(&binary)
+            .output()
+            .map_err(|e| format!("cannot measure generated code with nm: {e}"))?;
+        if !symbols.status.success() {
+            return Err(format!(
+                "nm failed: {}",
+                String::from_utf8_lossy(&symbols.stderr)
+            ));
+        }
+        let bytes = generated_text_bytes(&String::from_utf8_lossy(&symbols.stdout))?;
+        eprintln!("Linked {bytes} bytes of generated bodies (budget {budget})");
+        if bytes > budget {
+            return Err(format!(
+                "generated bodies exceed text_budget by {} bytes",
+                bytes - budget
+            ));
+        }
+    }
     install_native_binary(&binary, output).map_err(|error| {
         format!(
             "cannot write native executable `{}`: {error}",
             output.display()
         )
     })
+}
+
+/// Count each linked text range once even if identical bodies were folded.
+fn generated_text_bytes(symbols: &str) -> Result<u64, String> {
+    let mut ranges = BTreeSet::new();
+    let mut bytes = 0u64;
+    for line in symbols
+        .lines()
+        .filter(|line| line.contains("::generated::") && line.contains("::phera_aot_u"))
+    {
+        let mut fields = line.split_whitespace();
+        let address = fields.next().unwrap_or_default();
+        let size = fields.next().unwrap_or_default();
+        if matches!(fields.next(), Some("t" | "T")) && ranges.insert(address) {
+            let size = u64::from_str_radix(size, 16).map_err(|_| "invalid nm symbol size")?;
+            bytes = bytes.checked_add(size).ok_or("linked text size overflow")?;
+        }
+    }
+    if bytes == 0 {
+        return Err("cannot verify text_budget without generated symbols in nm output".into());
+    }
+    Ok(bytes)
 }
 
 /// The caller's rustc flags (`CARGO_ENCODED_RUSTFLAGS`, else `RUSTFLAGS`)
@@ -1131,6 +1188,16 @@ fn install_native_binary(source: &Path, destination: &Path) -> std::io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_budget_counts_folded_bodies_once_and_rejects_stripped_binaries() {
+        let symbols = "0100 0010 t app::generated::u1::phera_aot_u1_f0::<false>
+0100 0010 t app::generated::u1::phera_aot_u1_f1::<false>
+0200 000a T app::generated::u1::phera_aot_u1_f1::<true>
+0300 0010 t app::generated::registry";
+        assert_eq!(generated_text_bytes(symbols).unwrap(), 26);
+        assert!(generated_text_bytes("").is_err());
+    }
 
     #[test]
     fn parses_native_build_flags() {
