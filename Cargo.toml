@@ -44,11 +44,11 @@ rustls-native-certs = "0.8"
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
 webpki-roots = "1"
 futures-core = "0.3"
-fallible-iterator = "0.2"
+fallible-iterator = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
-redis = { version = "=1.0.5", default-features = false, features = ["tokio-comp"] }
+redis = { version = "=1.8.4", default-features = false, features = ["tokio-comp"] }
 phera-ext-reflection = { path = "crates/extensions/reflection" }
 phera-ext-redis = { path = "crates/extensions/redis" }
 phera-ext-grpc = { path = "crates/extensions/grpc" }
@@ -99,7 +99,7 @@ phera-ext-date = { path = "crates/extensions/date" }
 phera-ext-fileinfo = { path = "crates/extensions/fileinfo" }
 phera-ext-filter = { path = "crates/extensions/filter" }
 phera-ext-hash = { path = "crates/extensions/hash" }
-icu_collator = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_collator = { version = "=2.4.1", default-features = false, features = ["compiled_data"] }
 icu_experimental = { version = "=0.7.0", default-features = false, features = ["compiled_data"] }
 icu_calendar = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 icu_casemap = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
@@ -131,7 +131,7 @@ phera-ext-openssl = { path = "crates/extensions/openssl" }
 phera-ext-pcre = { path = "crates/extensions/pcre" }
 phera-sqlite = { path = "crates/sqlite" }
 phera-ext-sqlite3 = { path = "crates/extensions/sqlite3" }
-rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "column_metadata", "column_decltype", "backup"] }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "column_metadata", "column_decltype", "backup"] }
 phera-ext-mysqli = { path = "crates/extensions/mysqli" }
 phera-ext-pgsql = { path = "crates/extensions/pgsql" }
 phera-ext-pdo = { path = "crates/extensions/pdo" }
@@ -183,7 +183,7 @@ md4 = "0.11"
 md-5 = "0.11"
 sha1 = "0.11"
 sha2 = "0.11"
-sha3 = "0.11"
+sha3 = "0.12"
 ripemd = "0.2"
 whirlpool = "0.11"
 gost94 = "0.11"
