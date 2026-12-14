@@ -49,6 +49,31 @@ async fn recursion_limit_is_php_error() {
     assert!(String::from_utf8_lossy(&output).contains("Maximum call stack depth of 256 exceeded"));
 }
 
+#[tokio::test]
+async fn forwarding_getters_charge_each_logical_frame() {
+    let source = r#"<?php
+        class Lookup {
+            private array $items = ['x' => 7];
+            public function outer() { return $this->middle(); }
+            private function middle() { return $this->read(); }
+            private function read($key = 'x') { return $this->items[$key] ?? null; }
+        }
+        $lookup = new Lookup;
+        for ($i = 0; $i < 3; ++$i) echo $lookup->outer();
+    "#;
+    for limit in 2..=4 {
+        let (status, output) = execute(source, limit).await;
+        if limit == 4 {
+            assert_eq!(status, 0);
+            assert_eq!(output, b"777");
+        } else {
+            assert_eq!(status, 255);
+            let message = format!("Maximum call stack depth of {limit} exceeded");
+            assert!(String::from_utf8_lossy(&output).contains(&message));
+        }
+    }
+}
+
 /// An awaited native callback must resume the same isolated VM.
 #[tokio::test(flavor = "current_thread")]
 async fn async_native_callback_runs_on_same_vm() {

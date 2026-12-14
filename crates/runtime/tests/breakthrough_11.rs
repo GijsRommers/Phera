@@ -48,7 +48,10 @@ fn run_forked(code: &str, requests: usize) -> Vec<String> {
     let local = tokio::task::LocalSet::new();
     rt.block_on(local.run_until(async {
         let worker = runtime.web_worker(0);
-        let _ = worker.boot(&script, dir.path()).await;
+        assert!(matches!(
+            worker.boot(&script, dir.path()).await,
+            phera_runtime::BootReport::Snapshot { .. }
+        ));
         let mut outputs = Vec::with_capacity(requests);
         for index in 0..requests {
             let req = request(&format!("/?i={index}"));
@@ -184,5 +187,37 @@ echo json_encode([
     assert_eq!(
         out,
         r#"{"count":5,"items":{"0":0,"k0":1,"1":2,"k1":2,"2":4,"k2":3,"3":6,"k3":4,"4":8,"k4":5},"static":10,"isset":[true,true,true],"gen":[1,2,["got:42","closed"]]}"#
+    );
+}
+
+#[test]
+fn forwarding_getters_follow_the_class_loaded_in_each_fork() {
+    let php = r#"<?php
+class BaseLookup {
+    protected array $values = ['x' => 'boot'];
+    public function outer() { return $this->middle(); }
+    protected function middle() { return $this->read(); }
+    protected function read() { return $this->values['x'] ?? 'missing'; }
+}
+function lookup(BaseLookup $o) { return $o->outer(); }
+$base = new BaseLookup;
+lookup($base);
+Phera\snapshot();
+if ($_GET['i'] % 2 === 0) {
+    eval('class Lookup extends BaseLookup { protected function read() { return "even"; } }');
+} else {
+    eval('class Lookup extends BaseLookup { protected function read() { return "odd"; } }');
+}
+$child = new Lookup;
+echo lookup($base), '/', lookup($child), '/', lookup($base), '/', lookup($child);
+"#;
+    assert_eq!(
+        run_forked(php, 4),
+        [
+            "boot/even/boot/even",
+            "boot/odd/boot/odd",
+            "boot/even/boot/even",
+            "boot/odd/boot/odd",
+        ]
     );
 }
