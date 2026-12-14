@@ -27,6 +27,8 @@ mod mime;
 mod names;
 mod query;
 mod regex;
+mod regex_options;
+mod regex_pattern;
 mod search;
 mod settings;
 mod state;

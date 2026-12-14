@@ -37,6 +37,7 @@ pub fn register(registry: &mut Registry) {
         ONE_ENCODING,
         mb_regex_encoding,
     ));
+    registry.describe_function("mb_regex_encoding", "string|bool", None);
     registry.function(FunctionEntry::sync(
         "mb_substitute_character",
         MB_SUBSTITUTE_CHARACTER,
@@ -94,24 +95,48 @@ fn mb_http_output(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     Ok(Value::Bool(true))
 }
 
-/// `mb_regex_encoding(?string $encoding = null): string|bool`: the encoding
-/// used by `mb_split()`. PHP's regex engine knows no transfer encodings, and
-/// treats the Microsoft variants of Shift_JIS as Shift_JIS.
+/// mbregex uses a narrower alias table than mb_internal_encoding. In
+/// particular UTF-16 and UCS-4 are fixed big endian even with a BOM.
+pub(crate) fn regex_name(encoding: Encoding) -> &'static str {
+    match encoding {
+        Encoding::Utf16Be => "UTF-16",
+        Encoding::Utf32Be => "UCS-4",
+        Encoding::Utf32Le => "UCS-4LE",
+        Encoding::Big5 => "BIG5",
+        Encoding::Cp936 => "EUC-CN",
+        Encoding::Koi8R => "KOI8R",
+        other => other.name(),
+    }
+}
+
+fn regex_encoding(name: &str) -> Option<Encoding> {
+    Some(match name.to_ascii_uppercase().as_str() {
+        "UTF-8" | "UTF8" => Encoding::Utf8,
+        "ASCII" | "US-ASCII" => Encoding::Ascii,
+        "UTF-16" | "UTF-16BE" => Encoding::Utf16Be,
+        "UTF-16LE" => Encoding::Utf16Le,
+        "UCS-4" | "UTF-32" | "UTF-32BE" => Encoding::Utf32Be,
+        "UCS-4LE" | "UTF-32LE" => Encoding::Utf32Le,
+        "EUC-JP" | "EUCJP" | "X-EUC-JP" | "EUCJP-WIN" => Encoding::EucJp,
+        "SJIS" | "CP932" | "MS932" | "SHIFT_JIS" | "SJIS-WIN" | "WINDOWS-31J" => Encoding::Sjis,
+        "BIG5" | "BIG-5" | "BIGFIVE" | "CN-BIG5" | "BIG-FIVE" => Encoding::Big5,
+        "EUC-CN" | "EUCCN" | "EUC_CN" | "GB2312" => Encoding::Cp936,
+        "EUC-KR" | "EUCKR" | "EUC_KR" => Encoding::EucKr,
+        "KOI8R" | "KOI8-R" => Encoding::Koi8R,
+        iso if iso.starts_with("ISO-8859-") || iso.starts_with("ISO8859-") => Encoding::find(iso)?,
+        _ => return None,
+    })
+}
+
 fn mb_regex_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
     let Some(name) = args::string(a, 0) else {
         let current = ctx.state().slot_or_default::<Settings>().regex;
-        return Ok(Value::from(current.name()));
+        return Ok(Value::from(regex_name(current)));
     };
     let name = name.to_string_lossy();
-    let encoding = match encoding::resolve(&name, "mb_regex_encoding", 1, "encoding")? {
-        Encoding::Cp932 | Encoding::SjisWin => Encoding::Sjis,
-        transfer if transfer.transfer().is_some() => {
-            return Err(NativeError::value_error(format!(
-                "mb_regex_encoding(): Argument #1 ($encoding) must be a valid encoding, \"{name}\" given"
-            )));
-        }
-        other => other,
-    };
+    let encoding = regex_encoding(&name).ok_or_else(|| NativeError::value_error(format!(
+        "mb_regex_encoding(): Argument #1 ($encoding) must be a valid encoding, \"{name}\" given"
+    )))?;
     ctx.state().slot_or_default::<Settings>().regex = encoding;
     Ok(Value::Bool(true))
 }
