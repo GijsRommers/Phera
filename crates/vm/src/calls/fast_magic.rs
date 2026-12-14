@@ -170,6 +170,11 @@ impl Machine<'_> {
         {
             return step;
         }
+        if let Some(target) = self.dynamic_magic_target(position, path)
+            && let Some(step) = self.enter_magic_get_target(position, destination, target)
+        {
+            return step;
+        }
         Step::Slow
     }
 
@@ -190,6 +195,12 @@ impl Machine<'_> {
         }
         if self.fill_magic_get_site(position, path)
             && let Some(step) = self.enter_magic_isset::<GUARDED>(position, destination, path, mode)
+        {
+            return step;
+        }
+        if let Some(target) = self.dynamic_magic_target(position, path)
+            && let Some(step) =
+                self.enter_magic_isset_target::<GUARDED>(position, destination, mode, target)
         {
             return step;
         }
@@ -298,47 +309,92 @@ impl Machine<'_> {
         (!dynamic).then_some((object, key, site.magic_function()))
     }
 
-    /// A computed name cannot share a named property's site. Recheck the
-    /// live name and object on every read, and enter only for a missing key.
+    /// The receiver, name and `__get` of a read whose last step names the
+    /// property at run time, `$this->$name` or `$this->resource->{$key}`,
+    /// when PHP would call `__get` for it now. The checks
+    /// [`Machine::fill_magic_get_site`] and [`Machine::magic_site_target`]
+    /// make once per site and per read are made here on every read, as the
+    /// name may differ each time: the class has a plain `__get` and no
+    /// native property handler, the object is not lazy, the name is a
+    /// non-empty string that is no property the scope may access, no
+    /// static property and no dynamic property the object has, and the
+    /// frame limit leaves room. Anything else goes to the VM.
+    #[cold]
     #[inline(never)]
     fn dynamic_magic_target(
         &self,
         position: Position,
         path: PathId,
     ) -> Option<(Rc<Object>, ArrayKey, FunctionIndex)> {
-        let path = self
+        let path_body = self
             .code
             .function(position.frame.function)
             .paths
             .get(path.index())?;
-        let [PathStep::DynamicProperty(reg)] = path.steps.as_slice() else {
+        let (PathStep::DynamicProperty(name_reg), before) = path_body.steps.split_last()? else {
             return None;
         };
-        let object = self.property_object(position, path.base)?;
-        let class = object.class.as_any().downcast_ref::<Class>()?;
-        if self.stack.depth() >= self.frame_limit
-            || (self.classes.has_lazy_objects && object.lazy().is_some())
-            || class.property_access.is_some()
-        {
+        if self.stack.depth() >= self.frame_limit {
             return None;
         }
-        let callee = plain_magic_get(self.code, class)?;
-        let (name, key) = self.dynamic_prop_name(position, *reg)?;
-        let scope = self.caller_scope(position).map(|scope| scope.name.as_str());
-        if class.instance_property_named(name, scope).is_some()
+        let scope = self.caller_scope_index(position);
+        let object = self.resolve_target_object(position, path_body.base, before, scope)?;
+        if self.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        let class = object.class.as_any().downcast_ref::<Class>()?;
+        if class.property_access.is_some() {
+            return None;
+        }
+        let function = plain_magic_get(self.code, class)?;
+        let (name, key) = self.dynamic_prop_name(position, *name_reg)?;
+        if name.is_empty()
             || class
                 .static_properties
                 .iter()
                 .any(|property| property.name == name)
-            || object.with_properties(|properties| {
-                properties
-                    .others()
-                    .is_some_and(|others| others.get(&key).is_some())
-            })?
         {
             return None;
         }
-        Some((object.clone(), key, callee))
+        let scope = scope.map(|scope| &**self.classes.class(scope));
+        if self.accessible_declared(class, scope, name) {
+            // A declared property this scope may access: read, never `__get`.
+            return None;
+        }
+        let dynamic = object.with_properties(|properties| {
+            properties
+                .others()
+                .is_some_and(|others| others.get(&key).is_some())
+        })?;
+        (!dynamic).then_some((object, key, function))
+    }
+
+    /// Whether `class` declares an instance property `name` that code in
+    /// `scope` may access, as `properties::resolve_property_key_in`
+    /// decides it for a name that is no static property, without making
+    /// the key it returns: a private property of another class is not
+    /// seen at all, and one the scope may not access is read through
+    /// `__get` as an undeclared one is.
+    fn accessible_declared(&self, class: &Class, scope: Option<&Class>, name: &str) -> bool {
+        let Some(index) =
+            class.instance_property_named(name, scope.map(|scope| scope.name.as_str()))
+        else {
+            return false;
+        };
+        let property = &class.defaults[index];
+        match property.visibility {
+            Visibility::Public => true,
+            Visibility::Private => scope.is_some_and(|scope| scope.name == property.declaring),
+            Visibility::Protected => scope.is_some_and(|scope| {
+                let owner = property
+                    .hooks
+                    .as_ref()
+                    .map_or(property.declaring.as_str(), |hooks| &hooks.prototype);
+                self.classes
+                    .get_ref(owner)
+                    .is_some_and(|declaring| scope.is_related_to(declaring))
+            }),
+        }
     }
 
     /// A read at a `__get` site: enters `__get($name)` on the receiver with
@@ -355,9 +411,20 @@ impl Machine<'_> {
         destination: Reg,
         path: PathId,
     ) -> Option<Step> {
-        let (object, key, callee) = self
-            .magic_site_target(position, path)
-            .or_else(|| self.dynamic_magic_target(position, path))?;
+        let target = self.magic_site_target(position, path)?;
+        self.enter_magic_get_target(position, destination, target)
+    }
+
+    /// Enters `__get($name)` for a target found at a `__get` site or for a
+    /// dynamic name ([`Machine::dynamic_magic_target`]), unless the guard
+    /// for the same object and name is set (the read inside `__get`
+    /// itself), which the VM answers.
+    fn enter_magic_get_target(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        (object, key, callee): (Rc<Object>, ArrayKey, FunctionIndex),
+    ) -> Option<Step> {
         if !self.property_guards.is_empty()
             && crate::magic_properties::guarded(
                 self.property_guards,
@@ -397,11 +464,22 @@ impl Machine<'_> {
         path: PathId,
         mode: FetchMode,
     ) -> Option<Step> {
-        let (object, key, _) = self.magic_site_target(position, path)?;
-        let class = object.class.as_any().downcast_ref::<Class>()?;
+        let target = self.magic_site_target(position, path)?;
+        self.enter_magic_isset_target::<GUARDED>(position, destination, mode, target)
+    }
+
+    /// [`Machine::enter_magic_isset`] for a target already found.
+    fn enter_magic_isset_target<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        mode: FetchMode,
+        target: (Rc<Object>, ArrayKey, FunctionIndex),
+    ) -> Option<Step> {
+        let class = target.0.class.as_any().downcast_ref::<Class>()?;
         let Some(callee) = plain_magic_isset(self.code, class) else {
             if mode == FetchMode::Quiet {
-                return self.enter_magic_get(position, destination, path);
+                return self.enter_magic_get_target(position, destination, target);
             }
             // No `__isset`: the property is not set, and empty.
             let slots = self.registers.tail_mut(position.frame.base());
@@ -410,6 +488,7 @@ impl Machine<'_> {
                 _ => Some(Step::Done(position.ip)),
             };
         };
+        let (object, key, _) = target;
         if crate::magic_properties::guarded(
             self.property_guards,
             &object,

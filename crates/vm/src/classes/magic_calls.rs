@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use phera_bytecode::ClassKind;
 use phera_extension_api::NativeError;
-use phera_value::Object;
+use phera_value::{Object, Value};
 
 use super::method_lookup::{ResolvedMethod, declaring_class};
 use super::{Class, Invocation, MethodContext};
@@ -13,6 +13,32 @@ use crate::Vm;
 use crate::calls::call_state::{CallTarget, Callee, ParameterSpec};
 use crate::calls::callback_binding::ArgumentBinding;
 use crate::calls::magic_dispatch::MagicCall;
+
+thread_local! {
+    /// The one variadic by-value parameter of every `__call` trampoline,
+    /// shared so that dispatching one allocates no parameter list.
+    static MAGIC_PARAMETERS: Rc<[ParameterSpec]> = [ParameterSpec {
+        name: String::new(),
+        ty: None,
+        by_reference: false,
+        requires_reference: false,
+        variadic: true,
+    }]
+    .into();
+}
+
+/// `Class::method` as one shared string, built in one allocation: on the
+/// stack while short, then copied into the `Rc` once.
+fn qualified_name(class: &str, method: &str) -> Rc<str> {
+    let mut bytes = smallvec::SmallVec::<[u8; 128]>::new();
+    bytes.extend_from_slice(class.as_bytes());
+    bytes.extend_from_slice(b"::");
+    bytes.extend_from_slice(method.as_bytes());
+    match std::str::from_utf8(&bytes) {
+        Ok(joined) => Rc::from(joined),
+        Err(_) => format!("{class}::{method}").into(),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MethodSyntax {
@@ -163,17 +189,10 @@ impl Vm {
         let written = name.split_once('\0').map_or(name, |(prefix, _)| prefix);
         self.prepare_call(Callee {
             argument_binding: ArgumentBinding::Caller,
-            name: format!("{}::{name}", class.name).into(),
-            parameters: [ParameterSpec {
-                name: String::new(),
-                ty: None,
-                by_reference: false,
-                requires_reference: false,
-                variadic: true,
-            }]
-            .into(),
+            name: qualified_name(&class.name, name),
+            parameters: MAGIC_PARAMETERS.with(Rc::clone),
             target: CallTarget::Magic(Rc::new(MagicCall {
-                written: written.into(),
+                written: Value::from(written),
                 method,
                 context,
             })),

@@ -14,7 +14,8 @@ use crate::classes::{Method, MethodContext};
 /// A callable trampoline keeps the missing name independent of the handler.
 #[derive(Clone)]
 pub(crate) struct MagicCall {
-    pub(crate) written: String,
+    /// The name as written, made once and passed to `__call` as it is.
+    pub(crate) written: Value,
     pub(crate) method: Rc<Method>,
     pub(crate) context: MethodContext,
 }
@@ -64,7 +65,7 @@ impl Vm {
                 context: magic.context.clone(),
             },
         })?;
-        self.store_sent_value(0, Value::from(magic.written.as_str()))?;
+        self.store_sent_value(0, magic.written.clone())?;
         self.store_sent_value(1, Value::Array(Rc::new(arguments)))
     }
 }

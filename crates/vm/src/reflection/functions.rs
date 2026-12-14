@@ -170,7 +170,11 @@ impl Vm {
                 reflected.extension = Some("Core".into());
             }
             CallTarget::Closure(_) => {}
-            CallTarget::Magic(magic) => reflected.name.clone_from(&magic.written),
+            CallTarget::Magic(magic) => {
+                reflected.name =
+                    String::from_utf8_lossy(magic.written.as_str_bytes().unwrap_or_default())
+                        .into_owned();
+            }
         }
     }
 
