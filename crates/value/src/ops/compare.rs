@@ -481,6 +481,17 @@ fn double_to_string_cmp(d: f64, s: &[u8]) -> i8 {
     }
 }
 
+/// Strict identity without dereferencing cells or descending into arrays.
+/// A caller receiving `None` must perform the full comparison.
+#[inline]
+pub fn try_identical_leaf(a: &Value, b: &Value) -> Option<bool> {
+    match (a, b) {
+        (Value::Reference(_), _) | (_, Value::Reference(_)) => None,
+        (Value::Array(a), Value::Array(b)) if !Rc::ptr_eq(a, b) => None,
+        _ => Some(identical_leaf(a, b)),
+    }
+}
+
 /// PHP compares scalar types exactly, and objects and resources by identity.
 fn identical_leaf(a: &Value, b: &Value) -> bool {
     match (a, b) {

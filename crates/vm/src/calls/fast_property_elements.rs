@@ -33,11 +33,11 @@ impl Machine<'_> {
     pub(super) fn array_key_ref(&self, position: Position, register: Reg) -> Option<FastKey<'_>> {
         match self
             .registers
-            .window(position.frame.base() + register.index(), 1)
+            .slot_at(position.frame.base() + register.index())?
         {
-            [Some(Value::Int(integer))] => Some(FastKey::Int(*integer)),
-            [Some(Value::InternedStr(string))] => Some(FastKey::Interned(string)),
-            [Some(Value::String(string))] => Some(FastKey::Str(string)),
+            Some(Value::Int(integer)) => Some(FastKey::Int(*integer)),
+            Some(Value::InternedStr(string)) => Some(FastKey::Interned(string)),
+            Some(Value::String(string)) => Some(FastKey::Str(string)),
             _ => None,
         }
     }
@@ -46,11 +46,11 @@ impl Machine<'_> {
     pub(super) fn array_key(&self, position: Position, register: Reg) -> Option<ArrayKey> {
         match self
             .registers
-            .window(position.frame.base() + register.index(), 1)
+            .slot_at(position.frame.base() + register.index())?
         {
-            [Some(Value::Int(integer))] => Some(ArrayKey::Int(*integer)),
-            [Some(Value::InternedStr(string))] => Some(string.to_array_key()),
-            [Some(Value::String(string))] => Some(ArrayKey::from_string(string.clone())),
+            Some(Value::Int(integer)) => Some(ArrayKey::Int(*integer)),
+            Some(Value::InternedStr(string)) => Some(string.to_array_key()),
+            Some(Value::String(string)) => Some(ArrayKey::from_string(string.clone())),
             _ => None,
         }
     }

@@ -418,12 +418,18 @@ impl Registers {
     /// The scalar loop borrows the frame's fixed window once per entry, so
     /// register accesses inside it need no bounds check.
     #[inline(always)]
-    pub(crate) fn window_at(&mut self, base: usize) -> Option<&mut Window> {
+    pub(crate) fn window_at(&mut self, base: usize) -> Option<(Option<&Value>, &mut Window)> {
         let end = base + WINDOW;
         if self.slots.len() < end {
             self.grow_backing(end);
         }
-        self.slots.get_mut(base..end)?.try_into().ok()
+        // The receiver, when present, is immediately below the window.
+        // Keep it disjoint from all register writes, including r0.
+        let (prefix, tail) = self.slots.split_at_mut(base);
+        Some((
+            prefix.last().and_then(Option::as_ref),
+            tail.first_chunk_mut()?,
+        ))
     }
 }
 

@@ -323,6 +323,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recycled_forks_resolve_classes_and_static_paths_in_the_current_request() {
+        let source = r#"<?php
+            class Root {
+                public static array $values = ['01' => ['x' => 'a']];
+                public function read() {
+                    if ($this instanceof Child) echo static::class, static::TAG;
+                    echo self::$values['01']['x'];
+                    self::$values['01']['x'] .= '!';
+                }
+            }
+            Phera\snapshot();
+            if (!empty($GLOBALS['FIRST'])) {
+                class Child extends Root { const TAG = '1'; }
+            } else {
+                class Child extends Root { const TAG = '2'; }
+            }
+            $child = new Child;
+            $child->read();
+            $child->read();
+        "#;
+        let unit = Arc::new(phera_compiler::compile(source, "recycle-path.php").unwrap());
+        let mut boot = Vm::new(Arc::new(Registry::new()));
+        let BootOutcome::Snapshot(snapshot) = boot.boot(unit).await else {
+            panic!("expected snapshot");
+        };
+        for (first, expected) in [(true, "Child1aChild1a!"), (false, "Child2aChild2a!")] {
+            let mut fork = snapshot.fork().unwrap();
+            fork.set_global("FIRST", Value::Bool(first));
+            assert_eq!(fork.resume().await, 0);
+            assert_eq!(fork.output, expected.as_bytes());
+            fork.recycle();
+        }
+    }
+
+    #[tokio::test]
     async fn dirty_fork_rolls_back_and_isolates_recycled_tables() {
         let source = r#"<?php
             class Base {}

@@ -45,18 +45,22 @@ impl Machine<'_> {
             .symbols
             .get(symbol.index())?
             .written;
-        let context = self.current_context();
         let class = match written.as_str() {
             phera_bytecode::TRAIT_CLASS_NAME => self
                 .code
                 .facts(function)
                 .class()
                 .map(|class| self.classes.class(class))
-                .or_else(|| context?.scope())?
-                .clone(),
-            "self" => context?.scope()?.clone(),
-            "static" => context?.called()?,
-            "parent" => context?.scope()?.parent.clone()?,
+                .or_else(|| self.caller_scope(position))?,
+            "self" => self.caller_scope(position)?,
+            "static" => {
+                let context = self.current_context()?;
+                if let Some(this) = context.this() {
+                    return Some(self.classes.borrow_for_object(this)?.name_value.clone());
+                }
+                self.classes.class(context.called_index()?)
+            }
+            "parent" => self.caller_scope(position)?.parent.as_ref()?,
             _ => {
                 return self
                     .code

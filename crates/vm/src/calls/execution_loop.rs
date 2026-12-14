@@ -29,8 +29,32 @@ use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::{Registers, WINDOW};
 use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
-use crate::fast::{ScalarStep, array_index_step, assign_literal, scalar_step};
+use crate::fast::{ScalarStep, array_index_step, assign_literal, scalar_step, store};
+use crate::fast_values::value_step_on_window;
 use crate::unit_caches::{PropSite, SiteRecord};
+
+// A failed window operator goes straight to the VM. Keep its set in
+// sync with general dispatch for large frames and instrumented execution.
+macro_rules! value_operators {
+    () => {
+        Instruction::Binary { .. }
+            | Instruction::BinaryInt { .. }
+            | Instruction::BinaryBranch { .. }
+            | Instruction::BinaryBranchIf { .. }
+            | Instruction::BinaryIntBranch { .. }
+            | Instruction::BinaryIntBranchIf { .. }
+            | Instruction::AssignOp { .. }
+            | Instruction::AssignOpTake { .. }
+            | Instruction::Unary { .. }
+            | Instruction::Cast { .. }
+            | Instruction::JumpIfNull { .. }
+            | Instruction::JumpIfNotNull { .. }
+            | Instruction::NewArray { .. }
+            | Instruction::ArraySet { .. }
+            | Instruction::ArrayPush { .. }
+            | Instruction::ArrayKeyExists { .. }
+    };
+}
 
 /// How many loop rounds or calls a script may run before it lets other tasks
 /// on the same thread have a turn.
@@ -765,7 +789,7 @@ impl<'a> Machine<'a> {
                     }
                 }
             } else {
-                let Some(slots) = self.registers.window_at(frame.base()) else {
+                let Some((receiver, slots)) = self.registers.window_at(frame.base()) else {
                     self.work = work;
                     self.publish(ip);
                     return LoopExit::Invalid;
@@ -780,6 +804,34 @@ impl<'a> Machine<'a> {
                     ip += 1;
                     let step = match scalar_step::<GUARDED, _>(instruction, slots, &mut ip) {
                         ScalarStep::Fallback => match *instruction {
+                            Instruction::FetchThis { dst } | Instruction::ThisOrNull { dst }
+                                if frame.kind() != CallKind::Function =>
+                            {
+                                let Some(Value::Object(this)) = receiver else {
+                                    break instruction;
+                                };
+                                store::<GUARDED, _>(slots, dst, Value::Object(this.clone()))
+                            }
+                            // The scalar probes already borrowed this frame. Finish
+                            // the remaining operators before releasing its window.
+                            Instruction::LoadConst { dst, constant } => {
+                                let Some(literal) = self.code.literals(facts).get(constant.index())
+                                else {
+                                    break instruction;
+                                };
+                                store::<GUARDED, _>(slots, dst, literal.clone())
+                            }
+                            value_operators!() => {
+                                let (result, next) =
+                                    value_step_on_window::<GUARDED>(instruction, slots, ip);
+                                if result == ScalarStep::Fallback {
+                                    self.work = work;
+                                    self.publish(ip);
+                                    return LoopExit::Slow(*instruction);
+                                }
+                                ip = next;
+                                result
+                            }
                             // Stay in the scalar loop for a proven global binding.
                             // The guard must run before any argument side effects.
                             Instruction::GuardBuiltin { .. } => {
@@ -1510,7 +1562,7 @@ impl<'a> Machine<'a> {
                 by_copy,
                 ..
             } => {
-                let unit_first = self.code.facts(position.frame.function).unit_first;
+                let unit_first = facts.unit_first;
                 self.enter_direct::<GUARDED>(
                     position,
                     unit_first,
@@ -1571,24 +1623,7 @@ impl<'a> Machine<'a> {
             } => self.call_native_direct::<GUARDED>(position, function, (args, count), dst),
             // The value operators (`crate::fast_values`), straight to their
             // own out-of-line step.
-            Instruction::Binary { .. }
-            | Instruction::BinaryInt { .. }
-            | Instruction::BinaryBranch { .. }
-            | Instruction::BinaryBranchIf { .. }
-            | Instruction::BinaryIntBranch { .. }
-            | Instruction::BinaryIntBranchIf { .. }
-            | Instruction::AssignOp { .. }
-            | Instruction::AssignOpTake { .. }
-            | Instruction::Unary { .. }
-            | Instruction::Cast { .. }
-            | Instruction::JumpIfNull { .. }
-            | Instruction::JumpIfNotNull { .. }
-            | Instruction::NewArray { .. }
-            | Instruction::ArraySet { .. }
-            | Instruction::ArrayPush { .. }
-            | Instruction::ArrayKeyExists { .. } => {
-                self.value_step::<GUARDED>(instruction, position)
-            }
+            value_operators!() => self.value_step::<GUARDED>(instruction, position),
             // Listed, so that the instructions further_step never takes do
             // not pay for a call to it on their way to the VM.
             Instruction::GuardBuiltin { .. }

@@ -97,7 +97,7 @@ impl Machine<'_> {
                 .property_object(position, body.base)
                 .cloned()
                 .map(Value::Object),
-            (PathBase::NamedStaticProperty { .. }, _) => self.static_value(position, path)?,
+            (PathBase::NamedStaticProperty { .. }, _) => self.static_value(position, body)?,
             _ => None,
         }
     }

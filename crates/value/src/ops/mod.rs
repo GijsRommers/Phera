@@ -13,7 +13,7 @@ pub use compare::{
     LazyComparison, ObjectComparator, ObjectComparison, ObjectOperands, StringComparison,
     StringComparisonStep, compare, compare_after_error, compare_op, compare_with_objects,
     compare_with_string_objects, less, less_equal, loose_equals, loose_equals_with_objects,
-    strict_equals,
+    strict_equals, try_identical_leaf,
 };
 pub use concat::concat;
 pub use incdec::{decrement, increment};

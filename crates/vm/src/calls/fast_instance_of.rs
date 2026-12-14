@@ -80,8 +80,8 @@ impl Machine<'_> {
             return None;
         }
         let slot = position.frame.base() + source.index();
-        match self.registers.window(slot, 1) {
-            [Some(Value::Object(object))] => {
+        match self.registers.slot_at(slot)? {
+            Some(Value::Object(object)) => {
                 let class = object.class.as_any().downcast_ref::<Class>()?;
                 let function = position.frame.function;
                 let target = if let Some(target) =
@@ -95,11 +95,10 @@ impl Machine<'_> {
                 Some(target.is_valid() && class.derives_from_index(target))
             }
             // An undefined variable warns, which the VM does.
-            [Some(Value::Reference(_))] | [None] | [] => None,
+            Some(Value::Reference(_)) | None => None,
             // Only an object is an instance; the name is not even resolved
             // (`self` outside a class raises nothing here).
-            [Some(_)] => Some(false),
-            _ => None,
+            Some(_) => Some(false),
         }
     }
 

@@ -711,11 +711,10 @@ fn binary_branch_step<
         }
         return ScalarStep::Complete;
     }
-    // An identity test where at least one side owns no heap value
-    // runs no PHP code, so the answer is decided here. An unset
-    // register fell back above: the general handler warns for it.
+    // Identity needs no coercion. References and distinct arrays can
+    // still require a borrow or a recursive comparison in the value tier.
     if matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
-        && let Some(same) = identity_condition(&left.deref(), &right.deref())
+        && let Some(same) = identity_condition(left, right)
     {
         let condition = if op == BinaryOp::Identical {
             same
@@ -730,33 +729,13 @@ fn binary_branch_step<
     ScalarStep::Fallback
 }
 
-/// `===` between two values where at least one owns no heap value (a number,
-/// a boolean or null): no PHP code can run, so identity is decided here. Two
-/// such values are identical when they are the same kind and equal — float
-/// equality says `NAN === NAN` is false and `-0.0 === 0.0` is true, as in PHP —
-/// and a value that owns nothing is never identical to a string, array,
-/// object, resource or reference.
-#[inline(always)]
+/// Shared by the interpreter and native branches. Keep the leaf type
+/// dispatch out of the two inlined branch polarities.
+#[inline(never)]
 pub(crate) fn identity_condition(left: &Value, right: &Value) -> Option<bool> {
-    let owns_nothing = |value: &Value| {
-        matches!(
-            value,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
-        )
-    };
-    if !owns_nothing(left) && !owns_nothing(right) {
-        return None;
-    }
-    Some(match (left, right) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Int(a), Value::Int(b)) => a == b,
-        (Value::Float(a), Value::Float(b)) => a == b,
-        _ => false,
-    })
+    phera_value::try_identical_leaf(left, right)
 }
 
-/// Existing integer keys need no conversion or diagnostic work.
 /// `AssignConst`: a copy of the file's literal into `local`. A reference
 /// in the local takes the general path, as `Assign` does.
 #[inline(always)]
@@ -784,10 +763,18 @@ pub(crate) fn array_index_step<const GUARDED: bool, S: crate::calls::registers::
     let Some(Some(Value::Array(array))) = slots.slot(base) else {
         return ScalarStep::Fallback;
     };
-    let Some(Some(Value::Int(index))) = slots.slot(index) else {
-        return ScalarStep::Fallback;
+    // Keep quiet string reads on the path that fuses their null test.
+    let element = match slots.slot(index) {
+        Some(Some(Value::Int(index))) => crate::array_slots::read_integer(array, *index),
+        Some(Some(Value::InternedStr(key))) if mode == phera_bytecode::FetchMode::Read => {
+            array.get_interned(key)
+        }
+        Some(Some(Value::String(key))) if mode == phera_bytecode::FetchMode::Read => {
+            array.get_str(key)
+        }
+        _ => return ScalarStep::Fallback,
     };
-    let Some(value) = crate::array_slots::read_integer(array, *index) else {
+    let Some(value) = element else {
         return if matches!(
             mode,
             phera_bytecode::FetchMode::Quiet
