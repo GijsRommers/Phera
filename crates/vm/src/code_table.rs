@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use phera_bytecode::{CompiledUnit, Function, FunctionSignature, Instruction};
 
+use crate::calls::execution_loop::threaded::Streams;
 pub(crate) use crate::function_facts::{ColdFacts, FunctionFacts, FunctionShape};
 
 use crate::unit_caches::{CachedSite, Sites, UnitCache};
@@ -44,6 +45,7 @@ impl FunctionIndex {
 
 /// One loaded file: its bytecode and the request-local values made from it.
 pub(crate) struct LoadedUnit {
+    pub(crate) streams: Streams,
     pub(crate) unit: Arc<CompiledUnit>,
     pub(crate) cache: UnitCache,
     /// The number of the file's top-level code; its functions follow it.
@@ -577,6 +579,7 @@ impl CodeTable {
             self.put_facts(start + offset, facts);
         }
         self.units.push(LoadedUnit {
+            streams: Streams::new(count as usize),
             unit: unit.clone(),
             cache: UnitCache::new(unit),
             first,
@@ -914,7 +917,7 @@ impl CodeTable {
         }
     }
 
-    fn loaded(&self, function: FunctionIndex) -> &LoadedUnit {
+    pub(crate) fn loaded(&self, function: FunctionIndex) -> &LoadedUnit {
         &self.units[self.facts(function).unit.0 as usize]
     }
 
@@ -1166,6 +1169,7 @@ impl crate::snapshot::ForkCopy for CodeTable {
                 .units
                 .iter()
                 .map(|loaded| LoadedUnit {
+                    streams: loaded.streams.clone(),
                     unit: loaded.unit.clone(),
                     cache: loaded.cache.fork_copy(fork),
                     first: loaded.first,
