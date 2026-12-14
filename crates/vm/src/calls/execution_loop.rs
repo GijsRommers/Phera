@@ -121,6 +121,7 @@ pub(crate) struct Machine<'a> {
     pub(crate) code: &'a CodeTable,
     pub(crate) classes: &'a mut ClassTable,
     pub(crate) stack: &'a mut CallStack,
+    pub(super) captures: &'a mut Vec<crate::closures::PendingCapture>,
     pub(crate) registers: &'a mut Registers,
     pub(super) fast_stack: &'a mut Option<Box<crate::fast_tier::FastStack>>,
     /// Loop rounds and calls since the last hand-over.
@@ -274,6 +275,7 @@ impl Vm {
                 code: &self.code,
                 classes: &mut self.classes,
                 stack: &mut self.call_stack,
+                captures: &mut self.closure_captures,
                 registers: &mut self.registers,
                 fast_stack: &mut self.fast_stack,
                 work: *work,
@@ -774,6 +776,22 @@ impl<'a> Machine<'a> {
                     ip += 1;
                     let step = match scalar_step::<GUARDED, _>(instruction, slots, &mut ip) {
                         ScalarStep::Fallback => match *instruction {
+                            // Stay in the scalar loop for a proven global binding.
+                            // The guard must run before any argument side effects.
+                            Instruction::GuardBuiltin { .. } => {
+                                if !facts.builtin_bound(ip) {
+                                    let Some(next) = self.code.guard_target(
+                                        self.functions,
+                                        self.registry,
+                                        frame.function,
+                                        ip,
+                                    ) else {
+                                        break instruction;
+                                    };
+                                    ip = next;
+                                }
+                                ScalarStep::Complete
+                            }
                             Instruction::FetchIndex {
                                 dst,
                                 base,
@@ -1469,13 +1487,6 @@ impl<'a> Machine<'a> {
                 mode,
                 is_this,
             } => self.inc_dec_prop_fast::<GUARDED>(position, mode, dst, object, path, is_this),
-            Instruction::GuardBuiltin { .. } => {
-                if facts.builtin_bound(position.ip) {
-                    Step::Done(position.ip)
-                } else {
-                    self.builtin_guard(position)
-                }
-            }
             Instruction::FetchIndex {
                 dst,
                 base,
@@ -1564,7 +1575,15 @@ impl<'a> Machine<'a> {
             }
             // Listed, so that the instructions further_step never takes do
             // not pay for a call to it on their way to the VM.
-            Instruction::InLiteralArray { .. }
+            Instruction::GuardBuiltin { .. }
+            | Instruction::BindReference { .. }
+            | Instruction::DynamicInstanceOfBranch { .. }
+            | Instruction::DynamicInstanceOfBranchIf { .. }
+            | Instruction::CheckReturn { .. }
+            | Instruction::ReturnChecked { .. }
+            | Instruction::MakeClosure { .. }
+            | Instruction::Capture { .. }
+            | Instruction::InLiteralArray { .. }
             | Instruction::CallNativeDirect { .. }
             | Instruction::AssignPath { .. }
             | Instruction::AssignPathFromLocal { .. }

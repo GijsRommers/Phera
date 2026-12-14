@@ -1182,7 +1182,18 @@ impl Machine<'_> {
         scope: Option<ClassIndex>,
         value: &mut Option<Value>,
     ) -> bool {
-        let Some((table, packed)) = self.resolve_prop(position, object, name, scope) else {
+        if self.classes.has_lazy_objects && object.lazy().is_some() {
+            return false;
+        }
+        let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
+            return false;
+        };
+        let table = class.property_table();
+        let key = self.code.unit_prop_key(position.frame.function, name);
+        let Some(packed) = table
+            .resolve_declared(key, scope)
+            .filter(|packed| packed.visible_to(scope, self.classes))
+        else {
             return self.write_dynamic_prop_named(position, object, name, scope, value);
         };
         self.write_packed_prop(object, table, packed, scope, value)

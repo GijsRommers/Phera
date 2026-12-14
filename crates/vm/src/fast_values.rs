@@ -333,6 +333,17 @@ pub(crate) fn cast_value<const GUARDED: bool>(
         },
         CastKind::Array => match slots.get(src.index()) {
             Some(Some(Value::Array(value))) => Some(Value::Array(value.clone())),
+            Some(Some(Value::Null)) => Some(crate::arrays::new_array(0)),
+            Some(Some(
+                value @ (Value::Int(_)
+                | Value::Float(_)
+                | Value::Bool(_)
+                | Value::InternedStr(_)
+                | Value::String(_)),
+            )) => Some(Value::from(phera_value::PhpArray::from_values(
+                [value.clone()],
+                1,
+            ))),
             _ => None,
         },
         _ => None,

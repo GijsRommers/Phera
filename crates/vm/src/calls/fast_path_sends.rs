@@ -42,9 +42,6 @@ impl Machine<'_> {
             return Step::Slow;
         }
         let index = call.sent as usize;
-        if call.base() + index >= self.registers.len() {
-            return Step::Slow;
-        }
         let takes_value = match call.callee {
             PreparedCallee::Php(function) => {
                 !call.flags.contains(CallFlags::SIDE_ENTRIES)
@@ -64,7 +61,7 @@ impl Machine<'_> {
                 self.accepts_argument(function, index, &value)
                     || self.accepts_on_second_look(function, index, &mut value)
             }
-            _ => self.other_accepts(call.callee, index, &value),
+            _ => self.accept_native_send(call, index, &value),
         };
         if !accepted {
             drop(value);

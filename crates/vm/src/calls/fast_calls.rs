@@ -214,7 +214,9 @@ impl Machine<'_> {
                     Some(source) => {
                         match self.registers.take_non_ref(frame.base() + source.index()) {
                             Some(value) => value,
-                            None => return Step::Slow,
+                            None => {
+                                return self.leave_plain_general::<GUARDED>(frame, Some(source));
+                            }
                         }
                     }
                     None => Value::Null,
@@ -304,6 +306,26 @@ impl Machine<'_> {
         };
         let value = match source {
             Some(source) => match self.registers.window(frame.base() + source.index(), 1) {
+                // Return by value from a reference (often a static local).
+                // Keep the cell in the frame and release it with its peers.
+                [Some(value @ Value::Reference(_))]
+                    if !GUARDED
+                        && kind != CallKind::Constructor
+                        && (!frame.has_extras()
+                            || self.stack.current_extras().plain_return_can_release())
+                        && !self.code.function(frame.function).returns_reference =>
+                {
+                    let Ok(result) = value.try_deref().map(|value| value.clone()) else {
+                        return Step::Slow;
+                    };
+                    if facts
+                        .return_mask
+                        .is_some_and(|mask| !return_fits(mask, &result))
+                    {
+                        return Step::Slow;
+                    }
+                    return self.finish_plain_return(frame, caller, destination, result);
+                }
                 [Some(value)] if !value.is_reference() => value,
                 _ => return Step::Slow,
             },
@@ -708,7 +730,7 @@ impl Machine<'_> {
             // One out-of-line arm for both, so that the match keeps the
             // shape the loop was laid out with.
             PreparedCallee::General | PreparedCallee::Native(_) => {
-                self.other_accepts(call.callee, index, &value)
+                self.accept_native_send(call, index, &value)
             }
             PreparedCallee::Constructed => false,
         };
@@ -721,6 +743,39 @@ impl Machine<'_> {
         self.registers.put_empty(call.base() + index, value);
         call.mark_sent(index, true);
         Ok(Step::Done(position.ip))
+    }
+
+    /// Native and magic windows start with room for their declared
+    /// parameters. Further positional arguments to a by-value variadic
+    /// parameter extend this same contiguous window.
+    #[inline(never)]
+    pub(super) fn accept_native_send(
+        &mut self,
+        call: super::prepared_call::PreparedCall,
+        index: usize,
+        value: &Value,
+    ) -> bool {
+        if call.flags.contains(CallFlags::NAMED) {
+            return false;
+        }
+        if !self.other_accepts(call.callee, index, value) {
+            if call.callee != PreparedCallee::General || self.stack.top_named().is_some() {
+                return false;
+            }
+            let Some(callee) = self.stack.top_callee() else {
+                return false;
+            };
+            if index + 1 < callee.parameters.len()
+                || !callee
+                    .parameters
+                    .last()
+                    .is_some_and(|p| p.variadic && !p.by_reference && p.ty.is_none())
+            {
+                return false;
+            }
+        }
+        self.registers.grow_to(call.base() + index + 1);
+        true
     }
 
     /// The second look at an argument the first test refused, out of line:
@@ -789,7 +844,12 @@ impl Machine<'_> {
                 .parameters
                 .get(index)
                 .and_then(|parameter| parameter.ty)
-                .is_some_and(|declared| self.class_type_matches(function, declared, value))
+                .is_some_and(|declared| {
+                    crate::types::closure_for_callable(
+                        value,
+                        &self.code.unit(function).types[declared.index()],
+                    ) || self.class_type_matches(function, declared, value)
+                })
     }
 
     /// Whether `value` is an object of a class that the absolute class, union,

@@ -46,6 +46,19 @@ impl Machine<'_> {
         {
             return step;
         }
+        // An async registration can select a lean implementation for
+        // these actual arguments. Only ordinary caller binding can use
+        // the current file's strict_types in the lean environment.
+        if let Some(super::call_state::Callee {
+            target: CallTarget::Native(id),
+            argument_binding: super::callback_binding::ArgumentBinding::Caller,
+            ..
+        }) = self.stack.top_callee()
+            && self.stack.top_named().is_none()
+            && let Some(step) = self.lean_prepared(position, destination, call, *id)
+        {
+            return step;
+        }
         let Some(result) = self.general_native_answer(call) else {
             return Step::Slow;
         };
@@ -61,9 +74,6 @@ impl Machine<'_> {
     }
 
     fn general_native_answer(&self, call: PreparedCall) -> Option<Value> {
-        use crate::class_intrinsics::ClassFunction;
-        use crate::intrinsics::Intrinsic;
-
         if !call.is_plain() {
             return None;
         }
@@ -77,28 +87,23 @@ impl Machine<'_> {
         let count = call.sent as usize;
         let window = self.registers.window(call.base(), count);
         match self.stack.top_callee()?.target {
-            CallTarget::Intrinsic(Intrinsic::Class(ClassFunction::ClassUses)) => {
-                let first = match window {
-                    [Some(first)] | [Some(first), Some(Value::Bool(_))] => first,
-                    _ => return None,
-                };
-                Some(crate::class_listings::class_uses(self.loaded_class(first)?))
-            }
-            CallTarget::Intrinsic(Intrinsic::Class(ClassFunction::MethodExists)) => {
-                let [Some(first), Some(name)] = window else {
-                    return None;
-                };
-                let class = self.loaded_class(first)?;
-                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-                let mut buffer = [0; 64];
-                let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
-                Some(Value::Bool(crate::class_member_queries::method_exists(
-                    class,
-                    first.is_object(),
-                    lower,
-                )))
-            }
             CallTarget::Native(id) => match self.registry.function_at(id)?.name {
+                // Empty searches still validate the callable. Only a
+                // Closure is known callable without running PHP or loading
+                // a class. A non-empty search needs the callback loop.
+                name @ ("array_find" | "array_find_key" | "array_any" | "array_all") => {
+                    let [Some(Value::Array(input)), Some(Value::Object(callback))] = window else {
+                        return None;
+                    };
+                    if !input.is_empty() || callback.class.name() != "Closure" {
+                        return None;
+                    }
+                    Some(match name {
+                        "array_any" => Value::Bool(false),
+                        "array_all" => Value::Bool(true),
+                        _ => Value::Null,
+                    })
+                }
                 "array_keys" => eval_pure_native(PureNative::ArrayKeys, window),
                 "in_array" => eval_pure_native(PureNative::InArray, window),
                 "is_numeric" => eval_pure_native(PureNative::IsNumeric, window),

@@ -30,3 +30,27 @@ missing(two)
 6
 1
 1/late
+10/3/App\ChildBox
+120
+16
+other=3
+Cannot modify readonly property App\Box::$id
+Cannot assign array to property App\Box::$n of type int
+23/24/9
+finally/7/strict/4
+strict/App\strictChecked(): Return value must be of type int, string returned
+23/24/9
+finally/7/strict/4
+strict/App\strictChecked(): Return value must be of type int, string returned
+MixedCase:32
+1/shadow
+8/12
+9
+4
+1/9
+Undefined variable $missing
+quiet
+42
+Cannot assign array to property App\Stored::$value of type int
+23
+Call to private method App\HidingRunner::store() from scope App\Runner

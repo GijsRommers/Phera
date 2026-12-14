@@ -82,6 +82,7 @@ impl Machine<'_> {
                 Instruction::SendTake { src, .. } => self.send_take(at, src),
                 Instruction::SendConst { .. } => self.literal_step::<GUARDED>(instruction, at),
                 Instruction::SendPath { path } => self.send_path_value(at, path),
+                Instruction::SendSpread { src, .. } => self.send_array_spread(at, src),
                 // A PHP function, or `new` of a class without a
                 // constructor. Any other callee's `Call` mostly needs the
                 // VM: the loop takes it there itself.
@@ -193,6 +194,9 @@ impl Machine<'_> {
             [_, I::Call { dst, .. }, ..] => (1, *dst),
             [_, _, I::Call { dst, .. }, ..] => (2, *dst),
             [_, _, _, I::Call { dst, .. }, ..] => (3, *dst),
+            [_, _, _, _, I::Call { dst, .. }, ..] => (4, *dst),
+            [_, _, _, _, _, I::Call { dst, .. }, ..] => (5, *dst),
+            [_, _, _, _, _, _, I::Call { dst, .. }, ..] => (6, *dst),
             _ => return None,
         };
         let facts = self.code.facts(function);
@@ -206,8 +210,8 @@ impl Machine<'_> {
         {
             return None;
         }
-        let mut arguments = [None, None, None];
-        let mut take = None;
+        let mut arguments = [const { None }; 6];
+        let mut takes = 0u8;
         for (index, send) in code[..count].iter().enumerate() {
             if !facts.takes_value(index) {
                 return None;
@@ -222,11 +226,18 @@ impl Machine<'_> {
                         return None;
                     }
                     if matches!(send, I::SendTake { .. }) {
-                        // A later argument could read the consumed register.
-                        if index + 1 != count {
+                        // Validate before consuming any temporary. A later
+                        // path can use it in the root or any index.
+                        if code[index + 1..count].iter().any(|next| match next {
+                            I::SendLocal { local: other }
+                            | I::SendValue { src: other, .. }
+                            | I::SendTake { src: other, .. } => *other == src,
+                            I::SendConst { .. } => false,
+                            _ => true,
+                        }) {
                             return None;
                         }
-                        take = Some(slot);
+                        takes |= 1 << index;
                     }
                     crate::fast::duplicate(value)
                 }
@@ -258,8 +269,15 @@ impl Machine<'_> {
             ip: position.ip + count + 1,
             ..position
         };
-        if let Some(slot) = take {
-            drop(self.registers.take_defined(slot));
+        while takes != 0 {
+            let index = takes.trailing_zeros() as usize;
+            takes &= takes - 1;
+            if let I::SendTake { src, .. } = code[index] {
+                drop(
+                    self.registers
+                        .take_defined(position.frame.base() + src.index()),
+                );
+            }
         }
         if facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF != 0
             && let Some(value) = self.direct_leaf_value(function, facts, &arguments[..count])

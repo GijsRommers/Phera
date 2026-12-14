@@ -48,13 +48,14 @@ impl Machine<'_> {
     /// this shape. The root and final element may be PHP references.
     pub(super) fn local_element(&self, position: Position, path: PathId) -> Option<Option<Value>> {
         let function = self.code.function(position.frame.function);
-        if function.dynamic_scope {
-            return None;
-        }
         let body = function.paths.get(path.index())?;
         let PathBase::Register(root) = body.base else {
             return None;
         };
+        // Compiler temporaries are never addressed by variable name.
+        if function.dynamic_scope && root.index() < function.locals.len() {
+            return None;
+        }
         if body.steps.is_empty() || body.steps.len() > MOST_KEYS {
             return None;
         }

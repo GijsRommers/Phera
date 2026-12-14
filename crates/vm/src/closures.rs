@@ -54,11 +54,7 @@ impl Vm {
                 let slot = self
                     .current_slot_mut(source)
                     .ok_or_else(|| internal_error!("capture slot"))?;
-                if !slot.as_ref().is_some_and(Value::is_reference) {
-                    let value = slot.take().unwrap_or_default();
-                    *slot = Some(Value::Reference(Rc::new(RefCell::new(value))));
-                }
-                slot.clone()
+                captured_reference(slot)
             }
         };
         let base = self
@@ -77,55 +73,21 @@ impl Vm {
         function: FunctionId,
         binding: ClosureBinding,
     ) -> Result<(), NativeError> {
-        let frame = self
+        let frame = *self
+            .call_stack
             .current()
             .ok_or_else(|| internal_error!("closure frame"))?;
-        let main = self.code.facts(frame.frame.function).unit_first;
-        let (index, _) = self
-            .code
-            .declared_facts(main, function.index())
-            .ok_or_else(|| internal_error!("closure body"))?;
-        let body = self.code.function(index);
-        let capture_count = body.captures as usize;
-        let statics = (!body.statics.is_empty()).then(|| Rc::new(RefCell::new(HashMap::new())));
-        let context = self.closure_context(binding);
-        let callee = frame.cache().closure_signature(function.index(), || {
-            Rc::new(closure_callee(&self.code, index))
-        });
-        let mut captures = ClosureCaptures::with_capacity(capture_count);
-        if capture_count != 0 {
-            let first_capture = self
-                .closure_captures
-                .len()
-                .checked_sub(capture_count)
-                .ok_or_else(|| internal_error!("capture count"))?;
-            captures.extend(
-                self.closure_captures
-                    .drain(first_capture..)
-                    .map(|capture| capture.value),
-            );
-        }
-        let state = ClosureState {
-            origin: ClosureOrigin::Lexical,
-            callee,
-            context,
-            binding,
-            captures,
-            statics,
+        let frame = crate::calls::frame_view::FrameView {
+            frame,
+            code: &self.code,
+            extras: self.call_stack.current_extras(),
+            registers: &self.registers,
+            classes: &self.classes,
         };
+        let state = lexical_state(frame, function, binding, &mut self.closure_captures)?;
         let object = self.allocate_closure(state)?;
         self.set(destination, Value::Object(object));
         Ok(())
-    }
-
-    /// A static closure keeps private class access while deliberately omitting the receiver.
-    fn closure_context(&self, binding: ClosureBinding) -> Option<MethodContext> {
-        let mut context = self.current()?.method()?.clone();
-        context.invocation = crate::classes::Invocation::Method;
-        if binding == ClosureBinding::Static {
-            context.receiver = None;
-        }
-        Some(context)
     }
 
     /// Native payload ownership gives each closure independent captures and static cells.
@@ -137,12 +99,61 @@ impl Vm {
             .classes
             .closure_class()
             .ok_or_else(|| internal_error!("Closure class"))?;
-        let object = self
-            .classes
-            .allocate_with_properties(class, phera_value::Properties::default());
-        *object.native.borrow_mut() = Some(Box::new(state));
-        Ok(object)
+        Ok(allocate(&mut self.classes, class, state))
     }
+}
+
+pub(crate) fn allocate(
+    classes: &mut crate::classes::ClassTable,
+    class: Rc<crate::classes::Class>,
+    state: ClosureState,
+) -> Rc<Object> {
+    let object = classes.allocate_with_properties(class, phera_value::Properties::default());
+    *object.native.borrow_mut() = Some(Box::new(state));
+    object
+}
+
+pub(crate) fn lexical_state(
+    frame: crate::calls::frame_view::FrameView<'_>,
+    function: FunctionId,
+    binding: ClosureBinding,
+    pending: &mut Vec<PendingCapture>,
+) -> Result<ClosureState, NativeError> {
+    let main = frame.code.facts(frame.frame.function).unit_first;
+    let (index, _) = frame
+        .code
+        .declared_facts(main, function.index())
+        .ok_or_else(|| internal_error!("closure body"))?;
+    let body = frame.code.function(index);
+    let capture_count = body.captures as usize;
+    let statics = (!body.statics.is_empty()).then(|| Rc::new(RefCell::new(HashMap::new())));
+    let context = frame.method().map(|mut context| {
+        context.invocation = crate::classes::Invocation::Method;
+        if binding == ClosureBinding::Static {
+            context.receiver = None;
+        }
+        context
+    });
+    let callee = frame.cache().closure_signature(function.index(), || {
+        Rc::new(closure_callee(frame.code, index))
+    });
+    let mut captures = ClosureCaptures::with_capacity(capture_count);
+    if capture_count != 0 {
+        let first_capture = pending
+            .len()
+            .checked_sub(capture_count)
+            .ok_or_else(|| internal_error!("capture count"))?;
+        captures.extend(pending.drain(first_capture..).map(|capture| capture.value));
+    }
+    let state = ClosureState {
+        origin: ClosureOrigin::Lexical,
+        callee,
+        context,
+        binding,
+        captures,
+        statics,
+    };
+    Ok(state)
 }
 
 /// The variables a closure object captured, for describing where a value
@@ -230,4 +241,12 @@ pub(super) fn closure_callee(
         parameters: parameters.into(),
         target: CallTarget::User(function),
     }
+}
+
+pub(crate) fn captured_reference(slot: &mut Option<Value>) -> Option<Value> {
+    if !slot.as_ref().is_some_and(Value::is_reference) {
+        let value = slot.take().unwrap_or_default();
+        *slot = Some(Value::Reference(Rc::new(RefCell::new(value))));
+    }
+    slot.clone()
 }
