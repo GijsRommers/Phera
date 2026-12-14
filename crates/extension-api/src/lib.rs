@@ -16,6 +16,8 @@ mod registry;
 mod request_references;
 pub use request_references::register_cycle_fork;
 pub mod serialization;
+mod slices;
+pub use slices::ShortSlices;
 mod state;
 pub mod testing;
 pub mod traversal;

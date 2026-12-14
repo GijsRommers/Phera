@@ -578,19 +578,19 @@ pub(crate) fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Op
         }
         PureNative::Substr => {
             let (string, offset, length) = match values {
-                [s, o] => (as_str_bytes(s)?, as_int(o)?, None),
+                [s, o] => (s.as_ref()?.str_ref()?, as_int(o)?, None),
                 [s, o, l] => {
                     let len = match l.as_ref()? {
                         Value::Null => None,
                         Value::Int(n) => Some(*n),
                         _ => return None,
                     };
-                    (as_str_bytes(s)?, as_int(o)?, len)
+                    (s.as_ref()?.str_ref()?, as_int(o)?, len)
                 }
                 _ => return None,
             };
             let range = clamped_range(string.len(), offset, length);
-            Some(Value::from(&string[range]))
+            Some(string.slice(range))
         }
         PureNative::Trim => eval_trim(values, true, true),
         PureNative::Ltrim => eval_trim(values, true, false),

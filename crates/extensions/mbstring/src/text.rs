@@ -66,7 +66,15 @@ fn mb_strlen(ctx: &mut dyn NativeEnv, a: &[impl args::Slot]) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 1, "mb_strlen")?;
     let text = if encoding == Encoding::Utf8 {
         // Counting reads the whole UTF-8 string anyway, so keep its kind.
-        args::string(a, 0).map(StrRef::text)
+        if let Some(string) = args::string(a, 0) {
+            let text = string.text();
+            if text == TextKind::Ascii {
+                return Ok(Value::Int(string.len() as i64));
+            }
+            Some(text)
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -166,6 +174,14 @@ fn substring_value(
     } else {
         None
     };
+    // Resolve known ASCII directly to a byte range. Keep the owner for a
+    // full slice and use the static byte table for single-character reads.
+    if text == Some(TextKind::Ascii)
+        && let Some(owner) = string
+    {
+        let (first, last) = bounds(bytes.len(), start, length);
+        return phera_extension_api::ShortSlices::select(ctx, owner, first..last);
+    }
     let substring = substring_of(ctx, bytes, text, start, length, encoding);
     match (substring, string) {
         (Cow::Borrowed(slice), Some(string)) if slice.len() == bytes.len() => string.to_value(),

@@ -46,6 +46,7 @@ impl Extension for Pcre {
     fn register(&self, registry: &mut Registry) {
         // How a fork of a snapshot gets this extension's request state.
         registry.fork_state::<crate::errors::Error>(phera_extension_api::fresh_state);
+        registry.fork_state::<matches::CapturePairs>(phera_extension_api::fresh_state);
         settings::register(registry);
         signatures::register(registry);
         for &(name, value) in CONSTANTS {

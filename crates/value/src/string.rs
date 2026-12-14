@@ -70,6 +70,12 @@ enum Bytes {
         buffer: [u8; INLINE_CAPACITY],
     },
     Heap(Vec<u8>),
+    // A view always names the original allocation, never another view.
+    View {
+        owner: PhpString,
+        start: usize,
+        end: usize,
+    },
 }
 
 impl Default for StringData {
@@ -134,13 +140,25 @@ impl Bytes {
             // out of every read; `len` never exceeds the capacity.
             Bytes::Inline { len, buffer } => &buffer[..usize::from(*len).min(INLINE_CAPACITY)],
             Bytes::Heap(vec) => vec,
+            Bytes::View { owner, start, end } => owner.view_bytes(*start, *end),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn detach(&mut self) -> &mut Vec<u8> {
+        *self = Self::Heap(self.as_slice().to_vec());
+        let Self::Heap(buffer) = self else {
+            unreachable!()
+        };
+        buffer
     }
 
     fn as_mut_slice(&mut self) -> &mut [u8] {
         match self {
             Bytes::Inline { len, buffer } => &mut buffer[..usize::from(*len).min(INLINE_CAPACITY)],
             Bytes::Heap(vec) => vec,
+            Bytes::View { .. } => self.detach(),
         }
     }
 
@@ -166,12 +184,13 @@ impl Bytes {
                 }
             }
             Bytes::Heap(vec) => vec.extend_from_slice(extra),
+            Bytes::View { .. } => *self = Self::joined(&[self.as_slice(), extra]),
         }
     }
 
     fn into_vec(self) -> Vec<u8> {
         match self {
-            Bytes::Inline { .. } => self.as_slice().to_vec(),
+            Bytes::Inline { .. } | Bytes::View { .. } => self.as_slice().to_vec(),
             Bytes::Heap(vec) => vec,
         }
     }
@@ -216,15 +235,46 @@ impl PhpString {
         }))
     }
 
+    #[inline(never)]
+    fn view_bytes(&self, start: usize, end: usize) -> &[u8] {
+        let Bytes::Heap(buffer) = &self.0.bytes else {
+            unreachable!()
+        };
+        &buffer[start..end]
+    }
+
+    /// Keep a substantial contiguous range of a heap string alive without
+    /// copying its payload. Bound retention against the original allocation
+    /// even when the caller slices an existing view repeatedly.
+    pub(crate) fn view(&self, start: usize, end: usize) -> Option<Self> {
+        let (owner, base) = match &self.0.bytes {
+            Bytes::Inline { .. } => return None,
+            Bytes::Heap(_) => (self, 0),
+            Bytes::View { owner, start, .. } => (owner, *start),
+        };
+        let Bytes::Heap(buffer) = &owner.0.bytes else {
+            unreachable!()
+        };
+        if buffer.capacity() / 4 > end - start {
+            return None;
+        }
+        let result = Self::from_bytes(Bytes::View {
+            owner: owner.clone(),
+            start: base + start,
+            end: base + end,
+        });
+        if self.known_text() == Some(TextKind::Ascii) {
+            result.0.text.set(Some(TextKind::Ascii));
+        }
+        Some(result)
+    }
+
     /// Converts an ASCII string in a single backing buffer, inline when it
     /// fits. The caller has already checked that a letter changes case.
     pub fn from_ascii_case(bytes: &[u8], uppercase: bool) -> Self {
         debug_assert!(bytes.is_ascii());
         let mut bytes = Bytes::copied(bytes);
-        let slice = match &mut bytes {
-            Bytes::Inline { buffer, len } => &mut buffer[..usize::from(*len)],
-            Bytes::Heap(vec) => vec.as_mut_slice(),
-        };
+        let slice = bytes.as_mut_slice();
         if uppercase {
             slice.make_ascii_uppercase();
         } else {
@@ -270,6 +320,7 @@ impl PhpString {
             data.text.set(None);
             data.hash.set(0);
             match &mut data.bytes {
+                Bytes::View { .. } => write(data.bytes.detach()),
                 Bytes::Heap(buffer) => {
                     write(buffer);
                 }
@@ -545,6 +596,42 @@ impl fmt::Debug for PhpString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slice_views_pin_the_original_and_separate_on_write() {
+        use crate::{StrRef, Value};
+        let original: Vec<u8> = (0..160).collect();
+        let mut source = PhpString::from(original.clone());
+        let Value::String(mut outer) = StrRef::Dynamic(&source).slice(8..148) else {
+            panic!("expected dynamic slice");
+        };
+        let Value::String(mut inner) = StrRef::Dynamic(&outer).slice(12..102) else {
+            panic!("expected dynamic slice");
+        };
+        assert_eq!(inner.as_bytes().as_ptr(), source.as_bytes()[20..].as_ptr());
+        assert_eq!(outer.storage_owners(), 1);
+        source.make_mut_bytes()[20] = 255;
+        outer.as_unique_bytes_mut().unwrap()[12] = 254;
+        assert_eq!(inner.as_bytes(), &original[20..110]);
+        let mut appended = inner.clone();
+        appended.push_bytes(b"!");
+        inner.append_growing(1, |buf| buf.push(b'?'));
+        assert_eq!(appended.as_bytes(), [&original[20..110], b"!"].concat());
+        assert_eq!(inner.into_bytes(), [&original[20..110], b"?"].concat());
+        assert_eq!(source.as_bytes()[20], 255);
+        assert_eq!(outer.as_bytes()[12], 254);
+    }
+
+    #[test]
+    fn slices_do_not_pin_disproportionately_large_buffers() {
+        use crate::{StrRef, Value};
+        let source = PhpString::from(vec![b'x'; 4096]);
+        let Value::String(part) = StrRef::Dynamic(&source).slice(10..110) else {
+            panic!("expected dynamic slice");
+        };
+        assert_eq!(source.storage_owners(), 1);
+        assert_eq!(part.as_bytes(), &[b'x'; 100]);
+    }
 
     #[test]
     fn copy_on_write() {

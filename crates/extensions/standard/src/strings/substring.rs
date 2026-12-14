@@ -32,11 +32,13 @@ const SUBSTR: FunctionEntry = FunctionEntry::lean(
     substr,
 );
 
-fn substr(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let string = args::bytes(arguments, 0);
+fn substr(ctx: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+    let Some(string) = args::string(arguments, 0) else {
+        return Ok(Value::from(""));
+    };
     let offset = args::int(arguments, 1).unwrap_or_default();
     let range = clamped_range(string.len(), offset, args::int(arguments, 2));
-    Ok(Value::from(&string[range]))
+    Ok(phera_extension_api::ShortSlices::select(ctx, string, range))
 }
 
 /// `strstr(string $haystack, string $needle, bool $before_needle = false):
