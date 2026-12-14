@@ -78,6 +78,7 @@ fn request_timezone_and_invalid_identifiers() {
 
 #[test]
 fn embedded_zone_calendar_matrix() {
+    assert_eq!(jiff_tzdb::VERSION, tzdb_data::VERSION);
     let mut script = String::from("<?php\n");
     let mut labels = Vec::new();
     let mut rust = Vec::new();
@@ -193,10 +194,10 @@ fn embedded_zone_calendar_matrix() {
     )
     .unwrap();
     eprintln!(
-        "{} core comparisons; {} mismatches; Rust IANA {} (historical backzone 2026b)",
+        "{} core comparisons; {} mismatches; Rust IANA {}",
         labels.len(),
         mismatches.len(),
-        jiff_tzdb::VERSION.unwrap_or("unknown")
+        jiff_tzdb::VERSION
     );
     oracle::compare("calendar zones", &labels, &php, &rust);
 }

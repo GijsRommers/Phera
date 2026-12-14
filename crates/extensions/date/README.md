@@ -10,7 +10,7 @@ covers the PHP surface and the remaining engine integration.
 | --- | --- | --- |
 | `date_default_timezone_get` | DONE | Request-local default starts at UTC. |
 | `date_default_timezone_set` | DONE | Identifier lookup and invalid-name notice. |
-| `timezone_version_get` | DONE | Pinned PHP-compatible database version 2026.5. |
+| `timezone_version_get` | DONE | Pinned PHP-compatible database version 2026.6. |
 | `date` | DONE | Date format letters and byte escaping. |
 | `gmdate` | DONE | UTC formatting with GMT abbreviation. |
 | `idate` | DONE | Integer format letters and invalid-format diagnostics. |
@@ -85,30 +85,22 @@ The implementation uses pure Rust, with exact dependency pins:
 
 - `tz-rs = 0.7.3`: TZif decoding and ordinary IANA offset lookup, with its `alloc`
   feature. Calendar arithmetic and timelib's full-width POSIX-rule behavior live here.
-- `jiff-tzdb = 0.1.9`: embedded IANA **2026e** data for current and future rules.
-- `tzdb_data = 0.2.5`: embedded IANA **2026b**, including the distinct pre-1970
-  `backzone` histories that PHP retains. These histories are lost by some modern
-  canonical aliases. Dublin/Eire use the newer data for their historical correction.
+- `jiff-tzdb = 1.0.0` supplies IANA **2026f** rearguard rules for modern dates.
+- `tzdb_data = 0.2.7` supplies IANA **2026f** with the distinct pre-1970
+  `backzone` histories that PHP retains and the negative-DST flags used for
+  Dublin/Eire, Morocco and Windhoek.
 
-The real local PHP reports **8.5.12**, with `timezone_version_get()` **2026.5**.
-[PHP's 2026.5 release](https://pecl.php.net/package/timezonedb/2026.5) uses IANA 2026e.
-No runtime code reads the host's zoneinfo or invokes PHP. The reported version is
-the compatibility target of the combined data, not the older backzone bundle alone.
+PHP 8.5.13 and [PECL timezonedb 2026.6](https://pecl.php.net/package/timezonedb/2026.6)
+ship the same timelib header. Run `python3 crates/extensions/date/tools/import_timezones.py /path/to/php-src`
+with that PHP release to regenerate the catalog. Keep `locations.tsv` and
+`transitions.bin` together because the table stores byte offsets into the binary.
+The explicit transition records and POSIX rules match `tzdb_data` for all 598
+identifiers. Jiff merges some historical aliases and uses positive DST, so the
+adapter combines the two sources and handles the four legacy US POSIX identifiers.
+No runtime code reads the host's zoneinfo or invokes PHP.
 
-The 2026b versus 2026e differences found while comparing with PHP include:
-
-| Zones | Changed instant or interval (UTC) | PHP 2026.5 behavior |
-| --- | --- | --- |
-| Africa/Casablanca, Africa/El_Aaiun | 2026-09-20 01:00 onward | Permanent UTC+00. |
-| America/Edmonton, America/Inuvik, Canada/Mountain | 2026-11-01 08:00 | UTC-06, CST. |
-| America/Winnipeg, Canada/Central | 2026-11-01 07:00 | UTC-05, EST. |
-| Europe/Dublin, Eire | 1925-09-20 02:00 to October 4 | Earlier return to GMT. |
-
-Jiff distributes rearguard data; PHP exposes vanguard negative-DST flags.
-The adapter preserves PHP's flags for Dublin/Eire, Morocco, and Windhoek.
-The four legacy US POSIX identifiers also need their pre-1970 rules and abbreviations
-restored. The oracle matrix checks these differences; this list is not a complete
-release-to-release IANA database diff.
+In 2026f, `America/Havana` and `Cuba` stay on CDT (UTC−04) from March 8, 2026
+until November 7, 2027. Both identifiers have 134 explicit transitions, up from 106.
 
 The abbreviation lookup in `data/abbreviations.tsv` contains the first mapping for
 each abbreviation in PHP's timelib `timezonemap.h`. Its license is retained in
@@ -118,7 +110,7 @@ general parser used by `strtotime` and `date_parse`. The fallback abbreviation t
 is consulted by timelib only for offset/DST reverse lookup; these string parsers use
 the first abbreviation mapping, as does PHP.
 
-## Verified local comparisons
+## Verified local comparisons (PHP 8.5.12)
 
 All oracle tests discover PHP with `testing::oracle::find_php()` and run it with `-n`.
 They preserve mismatches and compare against real PHP, including native diagnostics.
@@ -242,7 +234,7 @@ a fixed base, and identical checksums (1707946012000000). It measures native fun
 calls, not compiler/VM throughput. Process startup is included; compilation is not.
 Wall-clock time is not used because other workloads share this machine.
 
-CI uses PHP 8.5.12 with timezonedb 2026.5. When the system PHP uses a different
+CI uses PHP 8.5 with timezonedb 2026.6. When the system PHP uses a different
 database, CI builds the pinned PECL release with `TIMELIB_SUPPORT_SLIM_FILE`
 and loads it through the `-n` oracle wrapper. This matches the bundled PHP
 database's explicit transition layout, including where it switches to POSIX
@@ -270,7 +262,7 @@ methods with argument coercion and compare their results separately.
 | Release CLI scripts | 189 | 0 |
 | Timezone catalog check within the CLI scripts | 2,557 output rows | 0 |
 
-`tools/import_timezones.py` reads PHP 8.5.12's timelib data. The class catalog
+`tools/import_timezones.py` reads PHP 8.5.13's timelib data. The class catalog
 retains the ordered identifier index, country flags, location coordinates,
 explicit transition type indices, abbreviation data and POSIX rules. The
 timezone catalog script checks every identifier against PHP with the default,
