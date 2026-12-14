@@ -260,38 +260,53 @@ impl PhpString {
         }
     }
 
-    /// Appends what `write` writes (about `extra` bytes) for a
-    /// concatenation that keeps its result in place, `$text = $text . $more`
-    /// as string interpolation compiles: into the buffer itself when this
-    /// handle owns it, otherwise into a copy with room to grow, so that the
-    /// appends after it need no new buffer.
-    pub fn append_growing(&mut self, extra: usize, write: impl FnOnce(&mut Vec<u8>)) {
-        if let Some(data) = Rc::get_mut(&mut self.0) {
-            data.text.set(None);
-            data.hash.set(0);
-            match &mut data.bytes {
-                Bytes::Heap(buffer) => {
-                    write(buffer);
-                }
-                Bytes::Inline { len, buffer } => {
-                    let old = usize::from(*len).min(INLINE_CAPACITY);
-                    let mut vec = Vec::with_capacity(
-                        old.saturating_add(extra)
-                            .saturating_mul(2)
-                            .max(2 * INLINE_CAPACITY),
-                    );
+    /// Appends `extra` for a concatenation that keeps its result in place,
+    /// `$text = $text . $more` as string interpolation compiles: into this
+    /// string itself when this handle owns it, inline while the result
+    /// fits and past that into a buffer with room to grow, so that the
+    /// appends after it need no new buffer; otherwise into a new string as
+    /// [`PhpString::concat_growing`] makes it.
+    pub fn append_in_place(&mut self, extra: &[u8]) {
+        let Some(data) = Rc::get_mut(&mut self.0) else {
+            *self = Self::concat_growing(self.as_bytes(), extra);
+            return;
+        };
+        match &mut data.bytes {
+            Bytes::Heap(buffer) => buffer.extend_from_slice(extra),
+            Bytes::Inline { len, buffer } => {
+                let old = usize::from(*len).min(INLINE_CAPACITY);
+                let new = old + extra.len();
+                if new <= INLINE_CAPACITY {
+                    buffer[old..new].copy_from_slice(extra);
+                    *len = new as u8;
+                } else {
+                    let mut vec = Vec::with_capacity(new.saturating_mul(2));
                     vec.extend_from_slice(&buffer[..old]);
-                    write(&mut vec);
+                    vec.extend_from_slice(extra);
                     data.bytes = Bytes::Heap(vec);
                 }
             }
-            return;
         }
-        let slice = self.as_bytes();
-        let mut buffer = Vec::with_capacity(slice.len().saturating_add(extra).saturating_mul(2));
-        buffer.extend_from_slice(slice);
-        write(&mut buffer);
-        *self = Self::from_bytes(Bytes::Heap(buffer));
+        data.hash.set(0);
+        // ASCII stays ASCII when ASCII is appended; anything else is found
+        // again when asked.
+        if data.text.get() != Some(TextKind::Ascii) || !extra.is_ascii() {
+            data.text.set(None);
+        }
+    }
+
+    /// `left` followed by `right` as the start of a string that grows in
+    /// place: inline in its one allocation when it fits, otherwise in a
+    /// buffer with room for as much again.
+    pub fn concat_growing(left: &[u8], right: &[u8]) -> Self {
+        let total = left.len().saturating_add(right.len());
+        if total <= INLINE_CAPACITY {
+            return Self::concat(left, right);
+        }
+        let mut buffer = Vec::with_capacity(total.saturating_mul(2));
+        buffer.extend_from_slice(left);
+        buffer.extend_from_slice(right);
+        Self::from_bytes(Bytes::Heap(buffer))
     }
 
     /// Borrows mutable bytes only when this PHP string owns its buffer.
@@ -685,7 +700,7 @@ mod tests {
     fn every_byte_mutator_invalidates_only_the_changed_strings_hash() {
         let mutations: [fn(&mut PhpString); 3] = [
             |s| s.push_bytes(b"suffix"),
-            |s| s.append_growing(1, |bytes| bytes.push(b'x')),
+            |s| s.append_in_place(b"x"),
             |s| s.make_mut_bytes()[0] = 0xff,
         ];
         for len in [1, 38, 39, 200] {
@@ -716,6 +731,49 @@ mod tests {
             assert_eq!(string.0.hash.get(), 0);
             assert_eq!(string.array_hash(), hash_string_key(string.as_bytes()));
         }
+    }
+
+    #[test]
+    fn appending_in_place_stays_inline_while_it_fits_and_grows_after() {
+        let mut grown = PhpString::from("ab");
+        assert_eq!(grown.text(), TextKind::Ascii);
+        grown.append_in_place(b"cd");
+        assert!(matches!(grown.0.bytes, Bytes::Inline { .. }));
+        assert_eq!(grown.as_bytes(), b"abcd");
+        assert_eq!(grown.known_text(), Some(TextKind::Ascii));
+        grown.append_in_place("é".as_bytes());
+        assert_eq!(grown.known_text(), None);
+        assert_eq!(grown.text(), TextKind::Utf8);
+        let target = pattern(300);
+        let mut built = PhpString::from(&target[..2]);
+        for chunk in target[2..].chunks(7) {
+            let before = built.clone();
+            built.append_in_place(chunk);
+            // A shared string is left as it was.
+            assert_eq!(before.as_bytes().len() + chunk.len(), built.len());
+            drop(before);
+            built.append_in_place(b"");
+        }
+        assert_eq!(built.as_bytes(), target.as_slice());
+        let Bytes::Heap(buffer) = &built.0.bytes else {
+            panic!("a long string is on the heap");
+        };
+        assert!(buffer.capacity() >= target.len());
+        let pairs: [(&[u8], &[u8]); 3] = [(b"", b"x"), (b"abc", b"def"), (&[7; 30], &[8; 8])];
+        for (left, right) in pairs {
+            let joined = PhpString::concat_growing(left, right);
+            assert!(matches!(joined.0.bytes, Bytes::Inline { .. }));
+            assert_eq!(joined.as_bytes(), [left, right].concat().as_slice());
+        }
+        let long = PhpString::concat_growing(&[1; 30], &[2; 9]);
+        let Bytes::Heap(buffer) = &long.0.bytes else {
+            panic!("39 bytes are on the heap");
+        };
+        assert_eq!(buffer.capacity(), 78);
+        assert_eq!(
+            long.as_bytes(),
+            [[1u8; 30].as_slice(), &[2; 9]].concat().as_slice()
+        );
     }
 
     #[test]

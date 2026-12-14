@@ -45,7 +45,7 @@ impl ForkCopy for CallTarget {
             },
             CallTarget::Closure(object) => CallTarget::Closure(fork.object(object)),
             CallTarget::Magic(call) => CallTarget::Magic(Rc::new(MagicCall {
-                written: call.written.clone(),
+                written: fork.value(&call.written),
                 method: call.method.clone(),
                 context: call.context.fork_copy(fork),
             })),
