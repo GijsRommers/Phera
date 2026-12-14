@@ -244,10 +244,10 @@ impl Machine<'_> {
                 NativeArgument::Bool(boolean) => Value::Bool(boolean),
                 NativeArgument::Int(integer) => Value::Int(i64::from(integer)),
                 NativeArgument::Constant(constant) => {
-                    match self.load_constant(position, register, constant) {
-                        Step::Done(_) => continue,
-                        _ => return Step::Slow,
+                    if self.site_constant(position, register, constant) {
+                        continue;
                     }
+                    return Step::Slow;
                 }
                 NativeArgument::Reference { path, .. } => {
                     match self.make_local_reference(position, register, path) {
@@ -256,7 +256,7 @@ impl Machine<'_> {
                     }
                 }
             };
-            self.registers.put(base + register.index(), value);
+            self.registers.put_empty(base + register.index(), value);
         }
         match self.call_native_direct::<GUARDED>(
             position,
@@ -274,6 +274,16 @@ impl Machine<'_> {
             },
             step => step,
         }
+    }
+
+    /// A literal argument of a native site, out of the site's line so that
+    /// sites of locals and small literals stay short.
+    #[inline(never)]
+    fn site_constant(&mut self, position: Position, register: Reg, constant: ConstId) -> bool {
+        matches!(
+            self.load_constant(position, register, constant),
+            Step::Done(_)
+        )
     }
 
     /// The truth value of a result that only decides a branch, taken out of
