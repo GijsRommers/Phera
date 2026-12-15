@@ -911,7 +911,7 @@ impl Machine<'_> {
         };
         match (path_body.base, path_body.steps.as_slice()) {
             (PathBase::NamedStaticProperty { .. }, _) if mode != FetchMode::Destructure => {
-                return self.fetch_static::<GUARDED>(position, destination, (path, mode));
+                return self.fetch_static_path::<GUARDED>(position, destination, path_body, mode);
             }
             (PathBase::This { .. }, []) if !GUARDED && mode == FetchMode::Read => {
                 return self.fetch_this(position, destination);
@@ -935,6 +935,15 @@ impl Machine<'_> {
             (PathBase::Register(register), [])
                 if matches!(mode, FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty) =>
             {
+                // A quiet local followed by a null test and a clear only
+                // needs the discriminant. Do not retain the local for that test.
+                if !GUARDED
+                    && !function.dynamic_scope
+                    && mode != FetchMode::Empty
+                    && let Some(next) = self.test_local_null(position, register, destination)
+                {
+                    return Step::Done(next);
+                }
                 let Some(value) = self.quiet_local(position, register, function) else {
                     return Step::Slow;
                 };
@@ -961,6 +970,24 @@ impl Machine<'_> {
             return step;
         }
         self.further_step::<GUARDED>(instruction, position)
+    }
+
+    /// Consume only the taken edge's clear. A coalesce whose value
+    /// survives the branch must still materialize the result.
+    #[inline]
+    fn test_local_null(&self, position: Position, register: Reg, dst: Reg) -> Option<usize> {
+        let base = position.frame.base();
+        let value = self.registers.val_at(base + register.index());
+        if value.is_ref_handle()
+            || !self.registers.has_window(base + dst.index(), 1)
+            || self.registers.val_at(base + dst.index()).is_defined()
+        {
+            return None;
+        }
+        let is_null = value.is_null() || value.is_undef();
+        let code = self.code.instructions(position.frame.function);
+        let (next, clear) = null_successor(code, position.ip, dst, is_null)?;
+        clear.then_some(next + 1)
     }
 
     /// Read one or two dimensions without materializing the intermediate
@@ -1638,30 +1665,14 @@ impl Machine<'_> {
             }
             _ => None,
         };
-        if let Some(
-            test @ (I::JumpIfNull {
-                value: operand,
-                target,
-            }
-            | I::JumpIfNotNull {
-                value: operand,
-                target,
-            }),
-        ) = code.get(branch)
-            && *operand == dst
-            && target.index() > branch
+        if let Some((next, discard)) = null_successor(code, branch, dst, value.is_null())
             && self.registers.has_window(base + dst.index(), 1)
             && self.registers.val_at(base + dst.index()).is_undef()
         {
             if let Some(reg) = clear {
                 self.registers.clear_val(base + reg.index());
             }
-            let next = if value.is_null() == matches!(test, I::JumpIfNull { .. }) {
-                target.index()
-            } else {
-                branch + 1
-            };
-            if matches!(code.get(next), Some(I::Clear { reg }) if *reg == dst) {
+            if discard {
                 return Step::Done(next + 1);
             }
             self.registers.put_fast(base + dst.index(), value);
@@ -1669,6 +1680,41 @@ impl Machine<'_> {
         }
         self.store_quiet::<false>(position, dst, value)
     }
+}
+
+/// A forward null test on the fetched register, and whether the selected
+/// edge immediately discards its value. Back edges require work accounting.
+#[inline]
+fn null_successor(
+    code: &[phera_bytecode::Instruction],
+    branch: usize,
+    dst: Reg,
+    is_null: bool,
+) -> Option<(usize, bool)> {
+    use phera_bytecode::Instruction as I;
+    let test @ (I::JumpIfNull {
+        value: operand,
+        target,
+    }
+    | I::JumpIfNotNull {
+        value: operand,
+        target,
+    }) = code.get(branch)?
+    else {
+        return None;
+    };
+    if *operand != dst || target.index() <= branch {
+        return None;
+    }
+    let next = if is_null == matches!(test, I::JumpIfNull { .. }) {
+        target.index()
+    } else {
+        branch + 1
+    };
+    Some((
+        next,
+        matches!(code.get(next), Some(I::Clear { reg }) if *reg == dst),
+    ))
 }
 
 #[cfg(test)]

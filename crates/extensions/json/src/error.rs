@@ -13,7 +13,7 @@ use phera_extension_api::{Context, NativeError, NativeResult, Value};
 /// is kept in the request state.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 #[repr(i64)]
-pub(crate) enum Error {
+pub enum Error {
     #[default]
     None = 0,
     Depth = 1,

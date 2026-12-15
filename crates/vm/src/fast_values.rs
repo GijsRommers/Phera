@@ -83,7 +83,27 @@ fn cast_to_int_vm(val: VmVal, heap: &mut VmHeap) -> Option<VmVal> {
     Some(heap.alloc_int(i))
 }
 
-/// Runs `instruction` on `&mut [VmVal]` + `&mut VmHeap`; `Fallback` for anything else.
+/// Keep the large operator dispatch outside the scalar loop. Pass the IP
+/// by value so the caller can keep its copy in a register across the call.
+#[inline(never)]
+pub(crate) fn value_step_on_window<const GUARDED: bool>(
+    instruction: &Instruction,
+    slots: &mut [VmVal],
+    rc_bits: &mut [u64],
+    base: usize,
+    heap: &mut VmHeap,
+    mut ip: usize,
+) -> (ScalarStep, usize) {
+    let result = value_step::<GUARDED>(instruction, slots, rc_bits, base, heap, &mut ip);
+    (result, ip)
+}
+
+/// Runs `instruction` if it is one of the cases above; `Fallback`, with
+/// nothing changed, for anything else. Shared by window and general dispatch.
+///
+/// Each case is its own function, so that native AOT code
+/// (`crate::native_aot`), which knows its instruction already, calls the
+/// case without building an `Instruction` or passing this `match`.
 #[inline(always)]
 pub(crate) fn value_step<const GUARDED: bool>(
     instruction: &Instruction,
@@ -457,6 +477,18 @@ pub(crate) fn cast_value<const GUARDED: bool>(
     };
     if val.is_undef() || val.is_ref_handle() {
         return ScalarStep::Fallback;
+    }
+    if dst == src
+        && match to {
+            CastKind::String => val.is_string(),
+            CastKind::Array => val.is_any_array(),
+            CastKind::Bool => val.as_bool().is_some(),
+            CastKind::Int => val.is_i48() || val.is_boxed_int_handle(),
+            CastKind::Float => val.is_float(),
+            _ => false,
+        }
+    {
+        return ScalarStep::Complete;
     }
     let res = match to {
         CastKind::String => cast_to_string_vm(val, heap),
@@ -942,7 +974,7 @@ fn is_plain(value: &Value) -> bool {
 pub(crate) fn plain_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
     match op {
         BinaryOp::Identical | BinaryOp::NotIdentical | BinaryOp::Equal | BinaryOp::NotEqual => {
-            if let Some(equal) = string_comparison(op, left, right) {
+            if let Some(equal) = simple_comparison(op, left, right) {
                 return Some(Value::Bool(equal));
             }
         }
@@ -1033,20 +1065,31 @@ impl Diagnostics for Silent {
     }
 }
 
+/// Decide strict comparisons directly on borrowed leaves. Different
+/// arrays still need recursive comparison. Loose string equality can only
+/// compare bytes directly when at least one operand cannot be numeric.
 #[inline(always)]
-fn string_comparison(op: BinaryOp, left: &Value, right: &Value) -> Option<bool> {
-    let (equal, loose) = match op {
-        BinaryOp::Identical => (true, false),
-        BinaryOp::NotIdentical => (false, false),
-        BinaryOp::Equal => (true, true),
-        BinaryOp::NotEqual => (false, true),
+fn simple_comparison(op: BinaryOp, left: &Value, right: &Value) -> Option<bool> {
+    let equal = match op {
+        BinaryOp::Identical | BinaryOp::NotIdentical => {
+            return phera_value::try_identical_leaf(left, right)
+                .map(|same| same == (op == BinaryOp::Identical));
+        }
+        BinaryOp::Equal => true,
+        BinaryOp::NotEqual => false,
         _ => return None,
     };
+    match (left, right) {
+        (Value::Null, Value::Null) => return Some(equal),
+        (Value::Bool(a), Value::Bool(b)) => return Some((a == b) == equal),
+        (Value::Int(a), Value::Int(b)) => return Some((a == b) == equal),
+        _ => {}
+    }
     let (left, right) = (left.str_ref()?, right.str_ref()?);
     if matches!((left, right), (StrRef::Interned(a), StrRef::Interned(b)) if std::ptr::eq(a, b)) {
         return Some(equal);
     }
-    if loose && may_be_numeric(left.as_bytes()) && may_be_numeric(right.as_bytes()) {
+    if may_be_numeric(left.as_bytes()) && may_be_numeric(right.as_bytes()) {
         return None;
     }
     Some((left == right) == equal)
@@ -1113,7 +1156,7 @@ fn branch_on_binary_vm(
 /// decides without a diagnostic; `None` for the general handler.
 #[inline(always)]
 pub(crate) fn binary_condition(op: BinaryOp, left: &Value, right: &Value) -> Option<bool> {
-    if let Some(holds) = string_comparison(op, left, right) {
+    if let Some(holds) = simple_comparison(op, left, right) {
         return Some(holds);
     }
     numeric_or_quiet_binary(op, left, right).map(|value| to_bool(&value))

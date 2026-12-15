@@ -1,0 +1,809 @@
+//! Places inside values: `$this->items[$key]`, `$row['id']`, `$this->n++`.
+//!
+//! A read walks its path with borrowed values and takes one reference at the
+//! end, so `$this->a->b['k']` touches one reference count, not three. A write
+//! walks the same way to the last place and hands the rest to one helper.
+
+use phera_bytecode::facts::{ClassBound, PropFlags, SoundMask, SoundType};
+use phera_bytecode::{
+    BinaryOp, FetchMode, IncDec, Instruction as I, PathBase, PathId, Reg, Step, Target,
+};
+
+use super::super::flow::Kind;
+use super::super::resolve;
+use super::ops::{delta, is_quiet, mode_number, slot_value};
+use super::{Body, Mode, Next, Operand, Rep, Slot, State};
+
+/// The key of `$a[] = ...`.
+const APPEND: &str = "Aot2Val::UNDEF";
+
+/// A value on the way along a path.
+enum At {
+    /// The receiver itself, known by its handle.
+    This,
+    Value(Found),
+}
+
+/// A value reached by a path.
+struct Found {
+    text: String,
+    value: Slot,
+    /// Whether the text already comes with a reference of its own.
+    owned: bool,
+}
+
+/// Where a write goes.
+enum Place {
+    /// A declared property: the object's handle and the slot.
+    Property(String, resolve::Slot),
+    /// A property found by name: the object and the name's number.
+    Named(String, u32),
+    /// An element of a variable.
+    Elements(usize, Vec<String>),
+    /// An element of a declared property.
+    PropertyElements(String, resolve::Slot, Vec<String>),
+    /// A static property: a class operand and the name's number.
+    Static(String, u32),
+}
+
+impl Body<'_> {
+    pub(super) fn path_op(&mut self, state: &mut State, index: usize, op: I) -> Next {
+        let done = match op {
+            I::FetchProp {
+                dst, path, mode, ..
+            }
+            | I::FetchIndex {
+                dst, path, mode, ..
+            }
+            | I::Fetch { dst, path, mode } => {
+                if let Some(next) = self.fetch_and_test(state, index, dst, path, mode) {
+                    return next;
+                }
+                self.fetch(state, dst.index(), path, mode)
+            }
+            I::IssetPath { dst, path } => self.isset(state, dst, path),
+            I::AppendLocal { local, src } => {
+                self.defined(state, src.index());
+                self.append_local(state, local.index(), src.index())
+            }
+            I::AssignProp { src, path, .. } | I::AssignPath { path, src } => {
+                self.assign_path(state, path, src, None)
+            }
+            I::AssignPathFromLocal { path, src, dst } => {
+                // The value is worth a copy only where something reads it.
+                let dst = self.is_used_after(index, dst).then_some(dst);
+                self.assign_path(state, path, src, dst)
+            }
+            I::AssignOpPath { op, dst, path, src } => {
+                self.defined(state, src.index());
+                let unused = !self.is_used_after(index, dst);
+                if op == BinaryOp::Concat {
+                    self.append_path(state, dst.index(), path, src.index(), unused)
+                } else {
+                    self.modify(state, dst.index(), path, Change::Op(op, src), unused)
+                }
+            }
+            I::IncDecProp {
+                dst, path, mode, ..
+            }
+            | I::IncDecPath { mode, dst, path } => {
+                let unused = !self.is_used_after(index, dst);
+                self.modify(state, dst.index(), path, Change::IncDec(mode), unused)
+            }
+            I::UnsetPath { path } => self.unset(state, path),
+            _ => None,
+        };
+        match done {
+            Some(()) => Next::Continue,
+            None => self.side_exit(state),
+        }
+    }
+
+    fn is_used_after(&self, index: usize, reg: Reg) -> bool {
+        self.flow
+            .live
+            .contains(self.flow.steps[index].next, reg.index())
+    }
+
+    // Reads.
+
+    /// `dst = <path>`.
+    pub(super) fn fetch(
+        &mut self,
+        state: &mut State,
+        dst: usize,
+        path: PathId,
+        mode: FetchMode,
+    ) -> Option<()> {
+        if self.is_temp(dst) && !self.path_reads(path, dst) {
+            self.release(state, dst);
+        }
+        let place = self.f.paths.get(path.index())?;
+        if let (PathBase::Register(base), []) = (place.base, place.steps.as_slice()) {
+            return self.fetch_variable(state, dst, base.index(), mode);
+        }
+        let found = self.read(state, path, mode, true)?;
+        self.keep(state, dst, found);
+        Some(())
+    }
+
+    /// `$x ?? ...`, where an unassigned variable is null.
+    fn fetch_variable(
+        &mut self,
+        state: &mut State,
+        dst: usize,
+        base: usize,
+        mode: FetchMode,
+    ) -> Option<()> {
+        let mut value = state[base];
+        if !is_quiet(mode) || !value.may_be(SoundMask::UNDEF) || value.rep() != Rep::Boxed {
+            self.defined(state, base);
+            self.copy(state, dst, base);
+            return Some(());
+        }
+        value.mask = SoundMask(value.mask.0 & !SoundMask::UNDEF.0 | SoundMask::NULL.0);
+        let found = Found {
+            text: format!("{}.or_null()", self.bare(state, base)),
+            value,
+            owned: false,
+        };
+        self.keep(state, dst, found);
+        Some(())
+    }
+
+    /// Stores a found value in a register, with a reference of its own.
+    fn keep(&mut self, state: &mut State, dst: usize, found: Found) {
+        let mut value = found.value;
+        value.owned = value.counted;
+        let text = match value.rep() {
+            Rep::Boxed if found.owned || !value.counted => found.text,
+            Rep::Boxed => format!("own(rt, {})", found.text),
+            Rep::Int if !found.owned => format!("as_int(rt, {})", found.text),
+            _ => Self::unbox(value, &found.text),
+        };
+        let text = if state[dst].holds() {
+            let temp = self.temp();
+            self.line(&format!("let {temp} = {text};"));
+            temp
+        } else {
+            text
+        };
+        self.replace(state, dst, value, &text);
+    }
+
+    /// A fetch whose only reader is the branch behind it needs no reference.
+    fn fetch_and_test(
+        &mut self,
+        state: &mut State,
+        index: usize,
+        dst: Reg,
+        path: PathId,
+        mode: FetchMode,
+    ) -> Option<Next> {
+        let next = self.flow.steps[index].next;
+        let Kind::Op(op) = self.flow.steps.get(next)?.kind else {
+            return None;
+        };
+        let (reg, target, on_null, when): (Reg, Target, bool, bool) = match op {
+            I::JumpIf { condition, target } => (condition, target, false, true),
+            I::JumpIfNot { condition, target } => (condition, target, false, false),
+            I::JumpIfNull { value, target } => (value, target, true, true),
+            I::JumpIfNotNull { value, target } => (value, target, true, false),
+            _ => return None,
+        };
+        let jump = self.flow.step_at(target)?;
+        let dead = reg == dst
+            && !self.flow.is_start(next)
+            && !self.is_used_after(next, dst)
+            && !self.flow.live.contains(jump, dst.index())
+            && !state[dst.index()].holds();
+        let place = self.f.paths.get(path.index())?;
+        if !dead || place.steps.is_empty() {
+            return None;
+        }
+        let found = self.read(state, path, mode, false)?;
+        state[dst.index()] = Slot::EMPTY;
+        let text = &found.text;
+        let condition = match (on_null, found.value.rep()) {
+            (true, _) if !found.value.may_be(SoundMask::NULL) => "false".to_owned(),
+            (true, _) => format!("{text}.is_null()"),
+            (false, Rep::Bool) => format!("{text}.is_true()"),
+            (false, Rep::Int) => format!("as_int(rt, {text}) != 0"),
+            (false, Rep::Float) => format!("{text}.as_float() != 0.0"),
+            (false, _) => format!("rt.truthy({text})"),
+        };
+        Some(self.branch(state, next, &condition, when, target))
+    }
+
+    fn isset(&mut self, state: &mut State, dst: Reg, path: PathId) -> Option<()> {
+        let found = self.read(state, path, FetchMode::Isset, false)?;
+        let temp = self.temp();
+        self.line(&format!("let {temp} = !{}.is_null();", found.text));
+        if found.owned {
+            // The property it came from still holds it.
+            self.line(&format!("drop_ref(rt, {});", found.text));
+        }
+        self.put(state, dst, Slot::BOOL, &temp, &[dst.index()]);
+        Some(())
+    }
+
+    /// The value at the end of a path, with everything that would warn,
+    /// throw or run PHP code left to the interpreter. `own` asks for a
+    /// reference where that is cheaper than taking one afterwards.
+    fn read(
+        &mut self,
+        state: &mut State,
+        path: PathId,
+        mode: FetchMode,
+        own: bool,
+    ) -> Option<Found> {
+        let path = self.f.paths.get(path.index())?;
+        if let PathBase::NamedStaticProperty { class, name, .. } = path.base {
+            if !path.steps.is_empty() {
+                return None;
+            }
+            let class = self.class_operand(state, class)?;
+            let call = format!(
+                "rt.static_prop({class}, {}, {})",
+                self.name_id(name),
+                self.func()
+            );
+            return Some(Found {
+                text: self.answer(state, &call),
+                value: Slot::VALUE,
+                owned: true,
+            });
+        }
+        match self.walk(state, path.base, &path.steps, mode, own)? {
+            At::This => None,
+            At::Value(found) => Some(found),
+        }
+    }
+
+    fn walk(
+        &mut self,
+        state: &mut State,
+        base: PathBase,
+        steps: &[Step],
+        mode: FetchMode,
+        own: bool,
+    ) -> Option<At> {
+        let mut at = match base {
+            PathBase::This { .. } if self.scope.is_some() && !self.is_static => At::This,
+            PathBase::Register(reg) => {
+                let slot = reg.index();
+                let may_miss = state[slot].may_be(SoundMask::UNDEF);
+                if may_miss && !is_quiet(mode) {
+                    self.defined(state, slot);
+                }
+                let (text, None) = self.boxed(state, Operand::Reg(slot)) else {
+                    // An integer has no properties and no elements.
+                    return None;
+                };
+                let quiet = may_miss && is_quiet(mode);
+                At::Value(Found {
+                    text: if quiet {
+                        format!("{text}.or_null()")
+                    } else {
+                        text
+                    },
+                    value: if quiet { Slot::VALUE } else { state[slot] },
+                    owned: false,
+                })
+            }
+            _ => return None,
+        };
+        for (position, step) in steps.iter().enumerate() {
+            let own = own && position + 1 == steps.len();
+            at = At::Value(match *step {
+                Step::Property(name) => self.read_property(state, &at, name, mode, own)?,
+                Step::Index(key) => {
+                    let At::Value(base) = &at else { return None };
+                    let base = base.text.clone();
+                    let key = self.key(state, key)?;
+                    let method = if own { "dim" } else { "peek_dim" };
+                    let call = format!("rt.{method}({base}, {key}, {})", mode_number(mode));
+                    Found {
+                        text: self.answer(state, &call),
+                        value: Slot::VALUE,
+                        owned: own,
+                    }
+                }
+                Step::DynamicProperty(_) | Step::Append => return None,
+            });
+        }
+        Some(at)
+    }
+
+    fn read_property(
+        &mut self,
+        state: &State,
+        object: &At,
+        name: phera_bytecode::NameId,
+        mode: FetchMode,
+        own: bool,
+    ) -> Option<Found> {
+        match self.property(object, name)? {
+            // Where a missing value is no error, it must also be rare.
+            Place::Property(handle, slot) if !is_quiet(mode) || slot.has_default => {
+                let value = slot_value(slot.ty);
+                let own = own && value.rep() == Rep::Boxed;
+                let method = if own { "read" } else { "peek" };
+                let call = format!("rt.{method}_prop_slot({handle}, {})", slot.index);
+                Some(Found {
+                    text: self.answer(state, &call),
+                    value,
+                    owned: own,
+                })
+            }
+            _ => {
+                let object = self.object_value(object);
+                let call = format!(
+                    "rt.peek_prop({object}, {}, {}, {})",
+                    self.name_id(name),
+                    mode_number(mode),
+                    self.func()
+                );
+                Some(Found {
+                    text: self.answer(state, &call),
+                    value: Slot::VALUE,
+                    owned: false,
+                })
+            }
+        }
+    }
+
+    /// Where `object->name` is.
+    fn property(&self, object: &At, name: phera_bytecode::NameId) -> Option<Place> {
+        let text = self.unit.names.get(name.index())?;
+        let (handle, ty) = match object {
+            At::This => ("this".to_owned(), self.world.this_type(self.scope)),
+            At::Value(found) => (format!("{}.handle()", found.text), found.value.ty()),
+        };
+        Some(match self.world.property(ty, text, self.scope) {
+            Some(slot) => Place::Property(handle, slot),
+            None => Place::Named(String::new(), self.name_id(name)),
+        })
+    }
+
+    fn object_value(&mut self, object: &At) -> String {
+        match object {
+            At::This => {
+                let temp = self.temp();
+                self.line(&format!("let {temp} = rt.this_value(this);"));
+                temp
+            }
+            At::Value(found) => found.text.clone(),
+        }
+    }
+
+    /// Calls a helper and leaves when it declines.
+    fn answer(&mut self, state: &State, call: &str) -> String {
+        let temp = self.temp();
+        self.line(&format!("let {temp} = {call};"));
+        self.decline_if(state, &format!("{temp}.declined()"));
+        format!("{temp}.val()")
+    }
+
+    /// An array key. An integer past 48 bits leaves, so that no key needs a
+    /// box the rest of the instruction would have to drop.
+    fn key(&mut self, state: &mut State, key: Reg) -> Option<String> {
+        let slot = key.index();
+        self.defined(state, slot);
+        if state[slot].rep() != Rep::Int {
+            return Some(self.boxed(state, Operand::Reg(slot)).0);
+        }
+        let bare = self.bare(state, slot);
+        let temp = self.temp();
+        self.line(&format!(
+            "let Some({temp}) = Aot2Val::int48({bare}) else {{"
+        ));
+        self.nested_decline(state);
+        self.line("};");
+        Some(temp)
+    }
+
+    fn path_reads(&self, path: PathId, reg: usize) -> bool {
+        let Some(path) = self.f.paths.get(path.index()) else {
+            return true;
+        };
+        matches!(path.base, PathBase::Register(base) if base.index() == reg)
+            || path
+                .steps
+                .iter()
+                .any(|step| matches!(step, Step::Index(key) if key.index() == reg))
+    }
+
+    // Writes.
+
+    /// Walks to the place a path names. Nothing has been written yet.
+    fn place(&mut self, state: &mut State, path: PathId) -> Option<Place> {
+        if self.mode == Mode::Leaf {
+            return None;
+        }
+        let path = self.f.paths.get(path.index())?;
+        if let PathBase::NamedStaticProperty { class, name, .. } = path.base {
+            if !path.steps.is_empty() {
+                return None;
+            }
+            let class = self.class_operand(state, class)?;
+            return Some(Place::Static(class, self.name_id(name)));
+        }
+        let elements = path
+            .steps
+            .iter()
+            .rev()
+            .take_while(|step| matches!(step, Step::Index(_) | Step::Append))
+            .count();
+        let (way, elements) = path.steps.split_at(path.steps.len() - elements);
+        let Some((last, way)) = way.split_last() else {
+            let PathBase::Register(base) = path.base else {
+                return None;
+            };
+            let keys = self.keys(state, elements)?;
+            let boxed = matches!(state[base.index()].rep(), Rep::Boxed | Rep::Empty);
+            return (boxed && !keys.is_empty()).then(|| Place::Elements(base.index(), keys));
+        };
+        let Step::Property(name) = *last else {
+            return None;
+        };
+        let object = self.walk(state, path.base, way, FetchMode::Read, false)?;
+        let place = self.property(&object, name)?;
+        if elements.is_empty() {
+            return Some(match place {
+                Place::Property(handle, slot) if is_plain(slot.flags) => {
+                    Place::Property(handle, slot)
+                }
+                _ => Place::Named(self.object_value(&object), self.name_id(name)),
+            });
+        }
+        let keys = self.keys(state, elements)?;
+        match place {
+            Place::Property(handle, slot) if is_plain(slot.flags) => {
+                Some(Place::PropertyElements(handle, slot, keys))
+            }
+            _ => None,
+        }
+    }
+
+    fn keys(&mut self, state: &mut State, steps: &[Step]) -> Option<Vec<String>> {
+        steps
+            .iter()
+            .map(|step| match *step {
+                Step::Index(key) => self.key(state, key),
+                _ => Some(APPEND.to_owned()),
+            })
+            .collect()
+    }
+
+    /// Writes a borrowed value of type `value` to a place. `boxes` are
+    /// dropped in any case, and the body leaves when the write declines.
+    fn store(
+        &mut self,
+        state: &mut State,
+        place: &Place,
+        text: &str,
+        value: Slot,
+        boxes: &[Option<String>],
+    ) {
+        let func = self.func();
+        let call = match place {
+            Place::Property(handle, slot) => {
+                format!("rt.write_prop_slot({handle}, {}, {text})", slot.index)
+            }
+            Place::Named(object, name) => {
+                format!("rt.write_prop({object}, {name}, {text}, {func})")
+            }
+            Place::PropertyElements(handle, slot, keys) => format!(
+                "rt.write_prop_path({handle}, {}, &[{}], {text})",
+                slot.index,
+                keys.join(", ")
+            ),
+            Place::Static(class, name) => {
+                format!("rt.write_static_prop({class}, {name}, {text}, {func})")
+            }
+            Place::Elements(base, keys) => {
+                let old = self.boxed(state, Operand::Reg(*base)).0;
+                let call = format!("rt.write_dims({old}, &[{}], {text})", keys.join(", "));
+                return self.consume(state, *base, Slot::ARRAY, &call, boxes);
+            }
+        };
+        debug_assert!(value.rep() != Rep::Empty);
+        let temp = self.temp();
+        self.line(&format!("let {temp} = {call};"));
+        self.drop_boxes(boxes);
+        self.decline_if(state, &format!("!{temp}"));
+    }
+
+    /// The value at a place that is about to be written again.
+    fn load(&mut self, state: &State, place: &Place) -> Option<Found> {
+        let read = mode_number(FetchMode::Read);
+        let func = self.func();
+        let (call, value, owned) = match place {
+            Place::Property(handle, slot) => (
+                format!("rt.peek_prop_slot({handle}, {})", slot.index),
+                slot_value(slot.ty),
+                false,
+            ),
+            Place::Named(object, name) => (
+                format!("rt.peek_prop({object}, {name}, {read}, {func})"),
+                Slot::VALUE,
+                false,
+            ),
+            Place::Static(class, name) => (
+                format!("rt.static_prop({class}, {name}, {func})"),
+                Slot::VALUE,
+                true,
+            ),
+            Place::Elements(_, keys) | Place::PropertyElements(_, _, keys) => {
+                let mut base = match place {
+                    Place::PropertyElements(handle, slot, _) => {
+                        let call = format!("rt.peek_prop_slot({handle}, {})", slot.index);
+                        self.answer(state, &call)
+                    }
+                    Place::Elements(base, _) => {
+                        let text = self.boxed(state, Operand::Reg(*base)).0;
+                        self.decline_if(state, &format!("{text}.is_undef()"));
+                        text
+                    }
+                    _ => return None,
+                };
+                for key in keys {
+                    if key == APPEND {
+                        return None;
+                    }
+                    base = self.answer(state, &format!("rt.peek_dim({base}, {key}, {read})"));
+                }
+                return Some(Found {
+                    text: base,
+                    value: Slot::VALUE,
+                    owned: false,
+                });
+            }
+        };
+        Some(Found {
+            text: self.answer(state, &call),
+            value,
+            owned,
+        })
+    }
+
+    /// The place to use for a value of this type: by number when the declared
+    /// type takes it as it is, else by name, where the runtime checks.
+    fn typed_place(&mut self, place: Place, path: PathId, value: Slot) -> Option<Place> {
+        let Place::Property(handle, slot) = &place else {
+            return Some(place);
+        };
+        if self.accepts(slot, value) {
+            return Some(place);
+        }
+        let Some(&Step::Property(name)) = self.f.paths[path.index()].steps.last() else {
+            return None;
+        };
+        let object = match handle.strip_suffix(".handle()") {
+            Some(object) => object.to_owned(),
+            None => self.object_value(&At::This),
+        };
+        Some(Place::Named(object, self.name_id(name)))
+    }
+
+    /// Whether a property's declared type takes every such value unchanged.
+    fn accepts(&self, slot: &resolve::Slot, value: Slot) -> bool {
+        if !slot.flags.contains(PropFlags::TYPED) {
+            return true;
+        }
+        let SoundType { mask, class } = slot.ty;
+        // A type the facts cannot express looks like every value.
+        if mask.is_unknown() || !mask.contains(value.mask) {
+            return false;
+        }
+        if !value.may_be(SoundMask::OBJECT) {
+            return true;
+        }
+        match (class, value.class) {
+            (
+                ClassBound::Exact(base) | ClassBound::Within(base),
+                ClassBound::Exact(class) | ClassBound::Within(class),
+            ) => self.world.derives(class, base),
+            _ => false,
+        }
+    }
+
+    fn assign_path(
+        &mut self,
+        state: &mut State,
+        path: PathId,
+        src: Reg,
+        dst: Option<Reg>,
+    ) -> Option<()> {
+        let src = src.index();
+        self.defined(state, src);
+        if let Some(dst) = dst {
+            if dst.index() == src || self.path_reads(path, dst.index()) {
+                return None;
+            }
+            self.release(state, dst.index());
+        }
+        let place = self.place(state, path)?;
+        let mut value = state[src];
+        let widens = matches!(&place, Place::Property(_, slot)
+            if slot.ty.mask == SoundMask::FLOAT && value.rep() == Rep::Int && dst.is_none());
+        let (text, boxes) = if widens {
+            value = Slot::FLOAT;
+            let bare = self.bare(state, src);
+            (format!("Aot2Val::float({bare} as f64)"), None)
+        } else {
+            (String::new(), None)
+        };
+        let place = self.typed_place(place, path, value)?;
+        let (text, boxes) = if widens {
+            (text, boxes)
+        } else {
+            self.boxed(state, Operand::Reg(src))
+        };
+        self.store(state, &place, &text, value, &[boxes]);
+        if let Some(dst) = dst {
+            self.copy(state, dst.index(), src);
+        }
+        Some(())
+    }
+
+    /// `$local[] = $src`.
+    fn append_local(&mut self, state: &mut State, local: usize, src: usize) -> Option<()> {
+        if self.mode == Mode::Leaf || !matches!(state[local].rep(), Rep::Boxed) {
+            return None;
+        }
+        let (value, boxes) = self.boxed(state, Operand::Reg(src));
+        let base = self.bare(state, local);
+        let call = if state[local].mask == SoundMask::ARRAY {
+            format!("rt.array_push({base}, {value})")
+        } else {
+            format!("rt.write_dims({base}, &[Aot2Val::UNDEF], {value})")
+        };
+        self.consume(state, local, Slot::ARRAY, &call, &[boxes]);
+        Some(())
+    }
+
+    /// `<path> .= $src`.
+    fn append_path(
+        &mut self,
+        state: &mut State,
+        dst: usize,
+        path: PathId,
+        src: usize,
+        unused: bool,
+    ) -> Option<()> {
+        if dst == src || self.path_reads(path, dst) {
+            return None;
+        }
+        self.release(state, dst);
+        // Appending to an element by reading and writing it would copy the
+        // string every time, so those stay with the interpreter.
+        let Place::Property(handle, slot) = self.place(state, path)? else {
+            return None;
+        };
+        if !self.accepts(&slot, Slot::STRING) {
+            return None;
+        }
+        let (value, boxes) = self.boxed(state, Operand::Reg(src));
+        let temp = self.temp();
+        self.line(&format!(
+            "let {temp} = rt.append_prop_slot({handle}, {}, {value});",
+            slot.index
+        ));
+        self.drop_boxes(&[boxes]);
+        self.decline_if(state, &format!("!{temp}"));
+        if !unused {
+            let call = format!("rt.read_prop_slot({handle}, {}).val()", slot.index);
+            self.set(state, dst, Slot::STRING, &call);
+        }
+        Some(())
+    }
+
+    /// `<path> += $src`, `<path>++`: the old value goes to `dst`, which the
+    /// instruction replaces anyway, and is computed on there.
+    fn modify(
+        &mut self,
+        state: &mut State,
+        dst: usize,
+        path: PathId,
+        change: Change,
+        unused: bool,
+    ) -> Option<()> {
+        let source = match change {
+            Change::Op(BinaryOp::Coalesce, _) => return None,
+            Change::Op(_, src) => Some(src.index()),
+            Change::IncDec(_) => None,
+        };
+        let clean = self.is_temp(dst) && source != Some(dst) && !self.path_reads(path, dst);
+        if !clean {
+            return None;
+        }
+        self.release(state, dst);
+        let place = self.place(state, path)?;
+        let found = self.load(state, &place)?;
+        self.keep(state, dst, found);
+        let before = matches!(
+            change,
+            Change::IncDec(IncDec::PostIncrement | IncDec::PostDecrement)
+        );
+        let keep = before && !unused;
+        let (text, value, boxes) = match change {
+            Change::IncDec(mode) if keep => {
+                let delta = delta(mode);
+                if state[dst].rep() == Rep::Int {
+                    let bare = self.bare(state, dst);
+                    let temp = self.temp();
+                    self.line(&format!(
+                        "let Some({temp}) = {bare}.checked_add({delta}) else {{"
+                    ));
+                    self.nested_decline(state);
+                    self.line("};");
+                    let boxed = self.temp();
+                    self.line(&format!("let {boxed} = box_int(rt, {temp});"));
+                    (boxed.clone(), Slot::INT, Some(boxed))
+                } else {
+                    let (old, _) = self.boxed(state, Operand::Reg(dst));
+                    let number = self.temp();
+                    let call = format!("rt.inc_dec({old}, {delta})");
+                    self.line(&format!("let {number} = {call};"));
+                    self.decline_if(state, &format!("{number}.declined()"));
+                    self.line(&format!("let {number} = {number}.val();"));
+                    let value = Slot::of(SoundMask(SoundMask::INT.0 | SoundMask::FLOAT.0));
+                    (number.clone(), value, Some(number))
+                }
+            }
+            _ => {
+                match change {
+                    Change::IncDec(mode) => self.increment(state, dst, delta(mode)),
+                    Change::Op(op, src) => {
+                        self.binary(state, op, dst, Operand::Reg(dst), Operand::Reg(src.index()))
+                    }
+                }
+                let value = state[dst];
+                let (text, boxes) = self.boxed(state, Operand::Reg(dst));
+                (text, value, boxes)
+            }
+        };
+        let place = self.typed_place(place, path, value)?;
+        self.store(state, &place, &text, value, &[boxes]);
+        if unused && !state[dst].can_destruct() {
+            self.release(state, dst);
+        }
+        Some(())
+    }
+
+    fn unset(&mut self, state: &mut State, path: PathId) -> Option<()> {
+        match self.place(state, path)? {
+            Place::Elements(base, keys) => {
+                if state[base].rep() != Rep::Boxed {
+                    return None;
+                }
+                let value = state[base];
+                let call = format!("rt.unset_dims(r{base}, &[{}])", keys.join(", "));
+                self.consume(state, base, value, &call, &[]);
+            }
+            Place::PropertyElements(handle, slot, keys) => {
+                let call = format!(
+                    "!rt.unset_prop_path({handle}, {}, &[{}])",
+                    slot.index,
+                    keys.join(", ")
+                );
+                self.decline_if(state, &call);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    Op(BinaryOp, Reg),
+    IncDec(IncDec),
+}
+
+/// A property any code that sees it may write, as often as it likes.
+fn is_plain(flags: PropFlags) -> bool {
+    !flags.contains(PropFlags::READONLY) && !flags.contains(PropFlags::SET_RESTRICTED)
+}

@@ -128,13 +128,22 @@ impl Machine<'_> {
                 return Step::Done(position.ip + 1);
             }
         }
-        let parts = (&mut *self.stack, &mut *self.registers);
         match constructor {
             Some(function) => {
                 let this = Some(Value::Object(object));
+                if !GUARDED {
+                    return self.enter_with_sends(
+                        position,
+                        function,
+                        CallKind::Constructor,
+                        this,
+                        None,
+                    );
+                }
+                let parts = (&mut *self.stack, &mut *self.registers);
                 push_php_call(self.code, parts, function, CallKind::Constructor, [this]);
             }
-            None => push_constructed(parts, object),
+            None => push_constructed((&mut *self.stack, &mut *self.registers), object),
         }
         // The constructor's arguments, and its `Call`, run here too.
         self.continue_call::<GUARDED>(position, true)

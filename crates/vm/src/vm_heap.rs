@@ -604,6 +604,52 @@ impl VmHeap {
         }
     }
 
+    /// `left === right` without dereferencing cells or descending into two
+    /// different arrays; `None` for those and for an unset register. The
+    /// counterpart of [`phera_value::try_identical_leaf`].
+    pub fn identical_leaf(&self, left: VmVal, right: VmVal) -> Option<bool> {
+        if left.is_undef() || right.is_undef() || left.is_ref_handle() || right.is_ref_handle() {
+            return None;
+        }
+        if let (Some(left), Some(right)) = (self.as_int(left), self.as_int(right)) {
+            return Some(left == right);
+        }
+        if left.is_float() || right.is_float() {
+            return Some(
+                left.is_float()
+                    && right.is_float()
+                    && left.f64_unchecked() == right.f64_unchecked(),
+            );
+        }
+        if left.bits() == right.bits() {
+            return Some(true);
+        }
+        let (mut left_buf, mut right_buf) = ([0; 5], [0; 5]);
+        if let (Some(left), Some(right)) = (
+            self.str_bytes(left, &mut left_buf),
+            self.str_bytes(right, &mut right_buf),
+        ) {
+            return Some(left == right);
+        }
+        // One object, array or resource can sit behind several handles.
+        if let (Some(left), Some(right)) = (self.as_object(left), self.as_object(right)) {
+            return Some(Rc::ptr_eq(left, right));
+        }
+        if left.is_any_array() && right.is_any_array() {
+            return match (self.as_array_rc(left), self.as_array_rc(right)) {
+                (Some(left), Some(right)) if Rc::ptr_eq(left, right) => Some(true),
+                _ => None,
+            };
+        }
+        if left.is_res_handle() && right.is_res_handle() {
+            return Some(Rc::ptr_eq(
+                self.res.get(left.handle()),
+                self.res.get(right.handle()),
+            ));
+        }
+        Some(false)
+    }
+
     /// Prepares `*val` for mutation through `&mut Rc<PhpArray>` with exact COW
     /// semantics. If slab `rc > 1`, separates the slab slot by O(1) `Rc::clone`
     /// (preserving inner `Rc::strong_count` so `Rc::make_mut` performs COW only

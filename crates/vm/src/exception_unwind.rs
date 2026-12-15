@@ -10,6 +10,7 @@
 
 use crate::{
     Vm,
+    calls::frame::Frame,
     exceptions::{Thrown, throwable_root},
     finally::Continuation,
 };
@@ -117,7 +118,7 @@ impl Vm {
             return;
         };
         let (base, end) = (frame.base(), frame.end());
-        let iterators: Vec<_> = if frame.extras.iterators.is_empty() {
+        let iterators: Vec<_> = if !self.call_stack.current_iterates() {
             Vec::new()
         } else {
             frame
@@ -142,10 +143,11 @@ impl Vm {
             self.registers.clear_val(base + register.index());
         }
         if !iterators.is_empty() {
-            let extras = self.call_stack.current_extras_mut();
+            let running = self.call_stack.current_iterators_mut();
             for iterator in iterators {
-                extras.iterators.remove(&iterator.0);
+                running.remove(&iterator.0);
             }
+            self.call_stack.settle_iterators();
         }
         self.restore_lexical_silence(Some(target));
     }
@@ -197,10 +199,23 @@ impl Vm {
                 .retain(|capture| capture.base < frame.base());
             self.abandon_calls_unconstructed(frame.start());
             self.mark_failed_constructor(&frame);
+            self.release_temporaries(&frame);
             self.registers.release_frame(frame.start(), frame.base());
         }
         self.restore_lexical_silence(None);
         Ok(())
+    }
+
+    /// Empties the temporaries of a frame that leaves in the middle of a
+    /// statement (a `foreach` subject, an operand, an argument). PHP frees
+    /// those before the function's variables, in order.
+    pub(crate) fn release_temporaries(&mut self, frame: &Frame) {
+        let function = self.code.function(frame.function);
+        let (first, end) = (function.locals.len(), function.registers as usize);
+        if first < end {
+            self.registers
+                .clear_arguments(frame.base() + first, end - first);
+        }
     }
 
     /// A throw escaping finally appends its saved exception to the new previous chain.

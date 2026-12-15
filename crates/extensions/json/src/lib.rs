@@ -9,6 +9,15 @@
 //!
 //! Calls JsonSerializable before falling back to a backed enum case’s value.
 
+/// Default flags and depth 512. The caller publishes the returned error,
+/// or Error::None on success. Encoding declines objects, references and
+/// arrays beyond the synchronous traversal budget before producing output.
+pub mod frameless {
+    pub use crate::{
+        decode::json_decode_assoc as json_decode, encode::json_encode_array as json_encode,
+        error::Error,
+    };
+}
 mod decode;
 mod encode;
 mod error;

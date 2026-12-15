@@ -34,11 +34,18 @@ const ARRAY_PUSH: FunctionEntry = FunctionEntry::lean(
 
 fn array_push(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     change_array_argument(arguments, |array| {
-        for value in &arguments[1..] {
-            array.push(value.clone())?;
-        }
-        Ok(Value::Int(array.len() as i64))
+        push(array, arguments[1..].iter().cloned()).map(Value::Int)
     })
+}
+
+pub fn push(
+    array: &mut PhpArray,
+    values: impl IntoIterator<Item = Value>,
+) -> Result<i64, phera_extension_api::NativeError> {
+    for value in values {
+        array.push(value)?;
+    }
+    Ok(array.len() as i64)
 }
 
 /// `array_pop(array &$array): mixed`, the last value removed, or null; the
@@ -55,13 +62,15 @@ const ARRAY_POP: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_pop(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let last = change_array_argument(arguments, |array| {
-        let last = array.pop().unwrap_or(Value::Null);
-        array.reset();
-        Ok(last)
-    })?;
-    // A removed self-reference points to the array after the removal.
+    let last = change_array_argument(arguments, |array| Ok(pop(array)))?;
     Ok(last.try_deref()?.clone())
+}
+
+/// Dereference after releasing the mutable borrow of the variable.
+pub fn pop(array: &mut PhpArray) -> Value {
+    let last = array.pop().unwrap_or(Value::Null);
+    array.reset();
+    last
 }
 
 /// `array_shift(array &$array): mixed`, the first value removed, or null;
@@ -78,8 +87,13 @@ const ARRAY_SHIFT: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_shift(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let first = change_array_argument(arguments, |array| Ok(array.shift().unwrap_or(Value::Null)))?;
+    let first = change_array_argument(arguments, |array| Ok(shift(array)))?;
     Ok(first.try_deref()?.clone())
+}
+
+/// Dereference after releasing the mutable borrow of the variable.
+pub fn shift(array: &mut PhpArray) -> Value {
+    array.shift().unwrap_or(Value::Null)
 }
 
 /// `array_unshift(array &$array, mixed ...$values): int`, the values put in

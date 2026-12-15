@@ -154,3 +154,38 @@ echo "end";
     assert_eq!(status, 0);
     assert_eq!(output, b"Plain Counted 300000 end");
 }
+
+/// Leaf identity and value dispatch must agree in a byte-indexed window
+/// and in a frame with more registers than the window can address.
+#[tokio::test]
+async fn borrowed_values_in_small_and_large_frames() {
+    for locals in [0, 270] {
+        let padding = (0..locals)
+            .map(|i| format!("$p{i} = {i};"))
+            .collect::<String>();
+        let source = format!(
+            r#"<?php
+            class Box {{
+                public array $data = ['01' => 'v', 1 => 'w'];
+                function check($other, $key) {{
+                    {padding}
+                    $copy = $this->data;
+                    $value =& $copy[$key];
+                    if ($value === $this->data[$key]) echo 'a';
+                    $value .= '!';
+                    if ($copy !== $this->data) echo 'b';
+                    if ($this === $other) echo 'c';
+                    if ($this->data === ['01' => 'v', 1 => 'w']) echo 'd';
+                    echo $copy[$key], $this->data[$key], $missing ?? 'e';
+                }}
+            }}
+            $box = new Box;
+            $box->check($box, '01');
+            $box->check(new Box, '1');
+            "#
+        );
+        let (status, output) = execute(&source, 20).await;
+        assert_eq!(status, 0);
+        assert_eq!(output, b"abcdv!veabdw!we");
+    }
+}

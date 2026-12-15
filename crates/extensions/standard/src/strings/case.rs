@@ -4,6 +4,7 @@
 //! of the ASCII letters only, whatever the locale. A UTF-8 `é` keeps its
 //! case, and `strrev` reverses the two bytes it is made of.
 
+use crate::frameless;
 use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
@@ -19,7 +20,7 @@ const STRLEN: FunctionEntry =
     FunctionEntry::lean("strlen", &[Param::new("string", ParamType::String)], strlen);
 
 fn strlen(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    Ok(Value::Int(args::bytes(arguments, 0).len() as i64))
+    Ok(Value::Int(frameless::strlen(args::bytes(arguments, 0))))
 }
 
 /// `strtoupper(string $string): string`
@@ -34,7 +35,9 @@ const STRTOUPPER: FunctionEntry = FunctionEntry::lean(
 );
 
 fn strtoupper(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    Ok(Value::from(args::bytes(arguments, 0).to_ascii_uppercase()))
+    Ok(Value::from(frameless::strtoupper(args::bytes(
+        arguments, 0,
+    ))))
 }
 
 /// `strtolower(string $string): string`
@@ -49,7 +52,9 @@ const STRTOLOWER: FunctionEntry = FunctionEntry::lean(
 );
 
 fn strtolower(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    Ok(Value::from(args::bytes(arguments, 0).to_ascii_lowercase()))
+    Ok(Value::from(frameless::strtolower(args::bytes(
+        arguments, 0,
+    ))))
 }
 
 /// `ucfirst(string $string): string`, the first byte in upper case.

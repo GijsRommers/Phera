@@ -1429,7 +1429,7 @@ fn plain_frame_of(frame: &Frame, function: FunctionIndex) -> bool {
     frame.function == function
         && frame.kind() == CallKind::Function
         && frame.destination().is_some()
-        && !frame.has_extras()
+        && !frame.has_side_state()
         && frame.passed().is_none()
 }
 

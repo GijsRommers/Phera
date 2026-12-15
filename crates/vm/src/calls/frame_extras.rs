@@ -2,7 +2,7 @@
 //!
 //! ```php
 //! function plain($a) { return $a + 1; }          // never touches this table
-//! function loop($xs) { foreach ($xs as $x) {} }  // iterator state lives here
+//! function loop($xs) { foreach ($xs as $x) {} }  // nor this (see `CallStack`)
 //! function named() { $$n = 1; }                  // variables found by name too
 //! ```
 //!
@@ -22,7 +22,8 @@ pub(crate) struct FrameExtras {
     pub(crate) dynamic: DynamicVariables,
     /// The register count once variables were created by name.
     pub(crate) dynamic_count: Option<usize>,
-    /// Active `foreach` loops.
+    /// The active `foreach` loops of a suspended generator. A frame on the
+    /// call stack has them in `CallStack::iterators` instead.
     pub(crate) iterators: Iterators,
     /// How the call passed its arguments, when that differs from "one per
     /// parameter".
@@ -112,7 +113,6 @@ impl FrameExtras {
     pub(crate) fn plain_return_can_release(&self) -> bool {
         self.dynamic_count.is_none()
             && self.dynamic.is_empty()
-            && self.iterators.is_empty()
             && self.arguments.is_default()
             && self.variadic.is_none()
             && self.magic_guards == 0
@@ -142,17 +142,15 @@ impl FrameExtras {
     /// `__clone`'s `$this` back itself, so those two do not stop it.
     ///
     /// `unguarded` says that no live object has a destructor, so that what
-    /// the return releases, and in which order, runs no PHP code. Then two
-    /// more cases are allowed: a `return` from inside `foreach` loops over
-    /// arrays (the loops end by dropping array handles), and a frame called
-    /// with more arguments than it declares, as `array_filter($items, $fn,
-    /// ARRAY_FILTER_USE_BOTH)` calls `fn ($item) => ...` with a key as
-    /// well. The surplus arguments sit above the frame's registers, so
-    /// releasing the window releases them too.
+    /// the return releases, and in which order, runs no PHP code. Then one
+    /// more case is allowed: a frame called with more arguments than it
+    /// declares, as `array_filter($items, $fn, ARRAY_FILTER_USE_BOTH)` calls
+    /// `fn ($item) => ...` with a key as well. The surplus arguments sit
+    /// above the frame's registers, so releasing the window releases them
+    /// too.
     pub(crate) fn loop_return_can_release(&self, unguarded: bool) -> bool {
         self.dynamic_count.is_none()
             && self.dynamic.is_empty()
-            && (self.iterators.is_empty() || (unguarded && self.iterators.only_arrays()))
             && (self.arguments.is_default() || (unguarded && self.arguments.saved.is_none()))
             && self.variadic.is_none()
     }

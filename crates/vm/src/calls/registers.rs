@@ -65,14 +65,14 @@ impl Vm {
         let Some(frame) = self.current() else {
             return;
         };
-        if !frame.frame.has_extras() {
+        if !frame.frame.has_iterators() {
             return;
         }
         let base = frame.base();
         let count = frame.count();
         let subject = self.registers.val_at(base + register.index());
         if subject.is_defined() {
-            let iterators = &mut self.call_stack.current_extras_mut().iterators;
+            let iterators = self.call_stack.current_iterators_mut();
             let (slots, heap) = (
                 self.registers.window_vals(base, count),
                 &self.registers.heap,
@@ -479,19 +479,25 @@ impl Registers {
         self.slots.get(base..base + count).unwrap_or(&[])
     }
 
-    /// Borrow the fixed 256-slot frame window, `rc_bits`, and `heap`
-    /// simultaneously for the hot scalar loop (zero bounds checks!).
+    /// The scalar loop borrows the frame's fixed window once per entry, so
+    /// register accesses inside it need no bounds check. With it come the
+    /// slots below the window, `rc_bits` and the heap.
     #[inline(always)]
     pub(crate) fn window_parts_mut(
         &mut self,
         base: usize,
-    ) -> Option<(&mut Window, &mut [u64], &mut VmHeap)> {
+    ) -> Option<(&[VmVal], &mut Window, &mut [u64], &mut VmHeap)> {
         let end = base + WINDOW;
         if self.slots.len() < end {
             self.grow_backing(end);
         }
-        let window: &mut Window = self.slots.get_mut(base..end)?.try_into().ok()?;
-        Some((window, &mut self.rc_bits, &mut self.heap))
+        // The receiver, when present, is immediately below the window.
+        // Keep it disjoint from all register writes, including r0.
+        let (prefix, window) = self
+            .slots
+            .get_mut(..end)?
+            .split_last_chunk_mut::<WINDOW>()?;
+        Some((prefix, window, &mut self.rc_bits, &mut self.heap))
     }
 
     /// Borrow the current frame's tail (`slots[base..]`), `rc_bits`, and `heap`

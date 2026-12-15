@@ -33,7 +33,26 @@ impl Machine<'_> {
         destination: Reg,
         (path, mode): (PathId, FetchMode),
     ) -> Step {
-        let value = match (self.static_value(position, path), mode) {
+        let Some(body) = self
+            .code
+            .function(position.frame.function)
+            .paths
+            .get(path.index())
+        else {
+            return Step::Slow;
+        };
+        self.fetch_static_path::<GUARDED>(position, destination, body, mode)
+    }
+
+    /// The path dispatcher already resolved the path id.
+    pub(super) fn fetch_static_path<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        body: &phera_bytecode::Path,
+        mode: FetchMode,
+    ) -> Step {
+        let value = match (self.static_value(position, body), mode) {
             (Some(Some(value)), _) => value,
             (Some(None), FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty) => Value::Null,
             _ => return Step::Slow,
@@ -43,9 +62,12 @@ impl Machine<'_> {
 
     /// The value `path` names: `Some(None)` when a key on the way is
     /// missing, `None` for a path this does not take.
-    pub(super) fn static_value(&self, position: Position, path: PathId) -> Option<Option<Value>> {
+    pub(super) fn static_value(
+        &self,
+        position: Position,
+        body: &phera_bytecode::Path,
+    ) -> Option<Option<Value>> {
         let function = position.frame.function;
-        let body = self.code.function(function).paths.get(path.index())?;
         self.with_static_property(
             function,
             body,

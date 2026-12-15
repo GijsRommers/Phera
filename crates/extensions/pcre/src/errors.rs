@@ -16,7 +16,7 @@ use phera_extension_api::{NativeEnv, NativeResult, Value};
 /// The values of PHP's `PREG_*_ERROR` constants.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(i64)]
-pub(crate) enum Error {
+pub enum Error {
     #[default]
     None = 0,
     Internal = 1,

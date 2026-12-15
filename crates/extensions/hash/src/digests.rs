@@ -8,11 +8,11 @@
 //! hash_equals($stored, $computed);         // in constant time
 //! ```
 
+use crate::frameless;
 use digest::Digest;
 use phera_extension_api::{
     FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray, Value, args,
 };
-use subtle::ConstantTimeEq;
 
 use crate::algorithms::ALGORITHMS;
 use crate::given;
@@ -35,20 +35,14 @@ pub fn output(digest: impl AsRef<[u8]>, binary: bool) -> Value {
     if binary {
         Value::from(digest)
     } else {
-        Value::from(hex(digest))
+        Value::from_bytes(frameless::encode(digest, false, &mut [0; 128]))
     }
 }
 
 /// Lowercase hexadecimal, two digits per byte.
 pub fn hex(bytes: &[u8]) -> Vec<u8> {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut text = vec![0; bytes.len() * 2];
-    for (pair, byte) in text.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
-        *pair = [
-            DIGITS[usize::from(byte >> 4)],
-            DIGITS[usize::from(byte & 0x0f)],
-        ];
-    }
+    frameless::hex_into(bytes, &mut text);
     text
 }
 
@@ -65,10 +59,20 @@ const HASH: FunctionEntry = FunctionEntry::lean(
 );
 
 fn hash(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let algorithm = options::algorithm(args::bytes(arguments, 0), "hash")?;
+    let name = args::bytes(arguments, 0);
+    let data = args::bytes(arguments, 1);
+    let binary = args::bool(arguments, 2).unwrap_or(false);
+    if arguments.get(3).is_none() {
+        return Ok(Value::from_bytes(frameless::hash(
+            name,
+            data,
+            binary,
+            &mut [0; 128],
+        )?));
+    }
+    let algorithm = options::algorithm(name, "hash")?;
     let options = Options::read(context, algorithm, arguments.get(3), "hash")?;
-    let digest = algorithm.digest_once(&options, args::bytes(arguments, 1));
-    Ok(output(digest, args::bool(arguments, 2).unwrap_or(false)))
+    Ok(output(algorithm.digest_once(&options, data), binary))
 }
 
 /// `hash_hmac(string $algo, string $data, string $key, bool $binary = false): string`
@@ -85,9 +89,13 @@ const HASH_HMAC: FunctionEntry = FunctionEntry::lean(
 
 fn hash_hmac(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let algorithm = options::cryptographic_algorithm(args::bytes(arguments, 0), "hash_hmac")?;
-    let hmac = Hmac::new(algorithm, args::bytes(arguments, 2));
-    let digest = hmac.sign(args::bytes(arguments, 1));
-    Ok(output(digest, args::bool(arguments, 3).unwrap_or(false)))
+    let key = args::bytes(arguments, 2);
+    let data = args::bytes(arguments, 1);
+    let binary = args::bool(arguments, 3).unwrap_or(false);
+    if let Some(result) = frameless::sign(algorithm, data, key, binary, &mut [0; 128]) {
+        return Ok(Value::from_bytes(result));
+    }
+    Ok(output(Hmac::new(algorithm, key).sign(data), binary))
 }
 
 /// `hash_algos(): array`, all sixty names.
@@ -141,8 +149,10 @@ fn hash_equals(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
         }
     }
     // The time taken must not tell an attacker how many bytes matched.
-    let equal = args::bytes(arguments, 0).ct_eq(args::bytes(arguments, 1));
-    Ok(Value::Bool(equal.into()))
+    Ok(Value::Bool(frameless::hash_equals(
+        args::bytes(arguments, 0),
+        args::bytes(arguments, 1),
+    )))
 }
 
 /// `md5(string $string, bool $binary = false): string`. It and `sha1()`

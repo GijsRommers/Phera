@@ -29,17 +29,36 @@ pub(crate) fn assign(arguments: &[Value], index: usize, value: Value) {
     }
 }
 
+/// A raw subject has no PHP owner. Preserve sharing when the caller has one.
+#[derive(Clone, Copy)]
+pub(crate) struct Subject<'a> {
+    pub bytes: &'a [u8],
+    pub owner: Option<StrRef<'a>>,
+}
+
+impl<'a> From<StrRef<'a>> for Subject<'a> {
+    fn from(owner: StrRef<'a>) -> Self {
+        Self {
+            bytes: owner.as_bytes(),
+            owner: Some(owner),
+        }
+    }
+}
+
 /// One group as PHP shows it: its text (`""`, or null with
 /// `PREG_UNMATCHED_AS_NULL`, when it did not take part), or with
 /// `PREG_OFFSET_CAPTURE` the pair `[text, offset]`, the offset -1 then.
-pub(crate) fn captured(
-    subject: StrRef<'_>,
+pub(crate) fn captured<'a>(
+    subject: impl Into<Subject<'a>>,
     span: Option<(usize, usize)>,
     flags: CaptureFlags,
 ) -> Value {
+    let subject = subject.into();
     let value = match span {
-        Some((0, end)) if end == subject.len() => subject.to_value(),
-        Some((start, end)) => Value::from(&subject.as_bytes()[start..end]),
+        Some((0, end)) if end == subject.bytes.len() => subject
+            .owner
+            .map_or_else(|| Value::from(subject.bytes), StrRef::to_value),
+        Some((start, end)) => Value::from(&subject.bytes[start..end]),
         None if flags.unmatched_null => Value::Null,
         None => Value::interned(b""),
     };
@@ -63,13 +82,13 @@ pub(crate) fn row_from_locations(
     flags: CaptureFlags,
     mark: Option<&[u8]>,
 ) -> Value {
-    Value::from(row_array(subject, locations, compiled, flags, mark))
+    Value::from(row_array(subject.into(), locations, compiled, flags, mark))
 }
 
 /// [`row_from_locations`] before it becomes a value, so that `preg_match`
 /// can store it in the allocation of the `$matches` array it replaces.
 pub(crate) fn row_array(
-    subject: StrRef<'_>,
+    subject: Subject<'_>,
     locations: &CaptureLocations,
     compiled: &Compiled,
     flags: CaptureFlags,
@@ -116,6 +135,10 @@ pub(crate) fn row_array(
 /// previous call, in a loop), the new one takes over its allocation. The
 /// old elements are released at the same point as by a plain assignment.
 pub(crate) fn store(cell: &RefCell<Value>, array: PhpArray) {
+    if array.is_empty() {
+        drop(cell.replace(Value::empty_array()));
+        return;
+    }
     let mut slot = cell.borrow_mut();
     if let Value::Array(existing) = &mut *slot
         && let Some(existing) = Rc::get_mut(existing)

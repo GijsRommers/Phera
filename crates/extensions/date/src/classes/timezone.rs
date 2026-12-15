@@ -82,8 +82,9 @@ pub fn offset(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> Nativ
     let zone = state::<ZoneKind>(receiver(this)?, CLASS)?;
     let date = args::object(arguments, 0).expect("DateTimeInterface argument");
     let instant = Instant::borrow(date)?;
-    Ok(Value::Int(i64::from(
-        zone.offset(instant.timestamp).seconds,
+    Ok(Value::Int(crate::frameless::timezone_offset_get(
+        &zone,
+        instant.timestamp,
     )))
 }
 

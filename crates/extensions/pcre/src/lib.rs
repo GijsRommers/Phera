@@ -18,6 +18,7 @@ mod callbacks;
 mod compile;
 mod errors;
 mod flags;
+pub mod frameless;
 mod grep;
 mod mark;
 mod mark_pattern;

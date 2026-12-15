@@ -9,6 +9,7 @@ use crate::calls::prepared_call::{
     CallDetails, CallFlags, NamedArguments, PreparedCall, PreparedCallee,
 };
 use crate::classes::ClassIndex;
+use crate::iterators::Iterators;
 
 /// How deeply native code may nest on the Rust stack: callbacks a built-in
 /// awaits, and fiber switches (each counts `fibers::switch::SWITCH_DEPTH`
@@ -28,6 +29,11 @@ pub(crate) struct CallStack {
     extras: Vec<FrameExtras>,
     /// What `extras` returns for a frame that stores nothing there.
     empty: FrameExtras,
+    /// The running `foreach` loops of each frame marked as having some
+    /// (`Frame::has_iterators`), by depth. They are beside `extras`, not in
+    /// it: most frames that loop need nothing else there. An entry whose
+    /// frame is not marked holds no loop, only room for the next one's.
+    iterators: Vec<Iterators>,
     /// The called class of each frame marked as having one
     /// (`Frame::has_called`), by depth. A stale entry belongs to no frame:
     /// only the mark makes it one's, so a return leaves it as it is.
@@ -59,6 +65,7 @@ impl CallStack {
             frames: vec![],
             extras: vec![],
             empty: FrameExtras::new(),
+            iterators: Vec::new(),
             called: Vec::new(),
             callback_depth: 0,
             native_arguments: Vec::new(),
@@ -128,20 +135,29 @@ impl CallStack {
     /// and its optional side-table owners without handing the frame back.
     #[inline(always)]
     pub(crate) fn pop_for_return(&mut self) {
-        if self.frames.pop().is_some_and(|frame| frame.has_extras()) {
-            self.clear_popped_extras();
+        if let Some(frame) = self.frames.pop()
+            && frame.has_side_state()
+        {
+            self.clear_popped_state(frame);
         }
     }
 
-    /// Only frames that acquired side-table state have an entry to release.
+    /// Only frames that acquired side state have something to release: the
+    /// loops still running first, then what the side table holds.
     #[cold]
     #[inline(never)]
-    fn clear_popped_extras(&mut self) {
-        self.extras[self.frames.len()].clear();
+    fn clear_popped_state(&mut self, frame: Frame) {
+        let depth = self.frames.len();
+        if frame.has_iterators() {
+            self.iterators[depth].clear();
+        }
+        if frame.has_extras() {
+            self.extras[depth].clear();
+        }
     }
 
     /// Detach a generator without releasing the owners in its side table.
-    /// A called class kept beside the frame goes into that entry.
+    /// A called class and the loops kept beside the frame go into that entry.
     pub(crate) fn detach_frame(&mut self) -> Option<(Frame, Option<FrameExtras>)> {
         let mut frame = self.frames.pop()?;
         let depth = self.frames.len();
@@ -156,7 +172,85 @@ impl CallStack {
             extras.get_or_insert_with(FrameExtras::new).called = self.called.get(depth).copied();
             frame.called_to_extras();
         }
+        if frame.has_iterators() {
+            if let Some(loops) = self.iterators.get_mut(depth) {
+                extras.get_or_insert_with(FrameExtras::new).iterators =
+                    std::mem::replace(loops, Iterators::new(0));
+            }
+            frame.iterators_to_extras();
+        }
         Some((frame, extras))
+    }
+
+    /// Puts back the side state that [`CallStack::detach_frame`] took off
+    /// with the innermost frame, a resumed generator's.
+    pub(crate) fn attach_extras(&mut self, mut extras: FrameExtras) {
+        if !extras.iterators.is_empty() {
+            *self.current_iterators_mut() =
+                std::mem::replace(&mut extras.iterators, Iterators::new(0));
+        }
+        *self.current_extras_mut() = extras;
+    }
+
+    /// The running loops of the innermost frame, for writing. The frame is
+    /// marked so that they end when it leaves.
+    #[inline]
+    pub(crate) fn current_iterators_mut(&mut self) -> &mut Iterators {
+        let depth = self.frames.len().saturating_sub(1);
+        if self.iterators.len() <= depth {
+            self.grow_iterators(depth);
+        }
+        if let Some(frame) = self.frames.last_mut() {
+            frame.mark_iterators();
+        }
+        &mut self.iterators[depth]
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow_iterators(&mut self, depth: usize) {
+        self.iterators.resize_with(depth + 16, || Iterators::new(0));
+    }
+
+    /// The running loops of the innermost frame, which is marked as having
+    /// some. Unlike [`CallStack::current_iterators_mut`] this never makes
+    /// an entry, so it is a bounds check and an index: the interpreter
+    /// loop's `foreach` step uses it every round.
+    #[inline]
+    pub(crate) fn current_iterators_present(&mut self) -> Option<&mut Iterators> {
+        let depth = self.frames.len().checked_sub(1)?;
+        self.iterators.get_mut(depth)
+    }
+
+    /// Takes the mark off the innermost frame once its last loop ended, so
+    /// that it returns as a frame that never looped.
+    #[inline]
+    pub(crate) fn settle_iterators(&mut self) {
+        let depth = self.frames.len().saturating_sub(1);
+        if let Some(frame) = self.frames.last_mut()
+            && self.iterators.get(depth).is_none_or(Iterators::is_empty)
+        {
+            frame.unmark_iterators();
+        }
+    }
+
+    /// Whether the innermost frame has a `foreach` running.
+    pub(crate) fn current_iterates(&self) -> bool {
+        let depth = self.frames.len().saturating_sub(1);
+        self.frames.last().is_some_and(Frame::has_iterators)
+            && self
+                .iterators
+                .get(depth)
+                .is_some_and(|loops| !loops.is_empty())
+    }
+
+    /// Whether the innermost frame's running loops may end in a plain
+    /// return: they all walk arrays, so that ending them only drops array
+    /// handles. Only where no live object has a destructor does that run no
+    /// PHP code; the caller checks.
+    pub(crate) fn current_iterates_only_arrays(&self) -> bool {
+        let depth = self.frames.len().saturating_sub(1);
+        self.iterators.get(depth).is_none_or(Iterators::only_arrays)
     }
 
     /// The called class of the frame at `depth`, when it is not the class
@@ -235,17 +329,6 @@ impl CallStack {
             frame.mark_extras();
         }
         &mut self.extras[depth]
-    }
-
-    /// The side-table entry of the innermost frame, which is marked as
-    /// having one; `None` if it has none yet. Unlike
-    /// [`CallStack::current_extras_mut`] this never makes an entry, so it
-    /// is a bounds check and an index: the interpreter loop's `foreach`
-    /// step uses it every round.
-    #[inline]
-    pub(crate) fn current_extras_present(&mut self) -> Option<&mut FrameExtras> {
-        let depth = self.frames.len().checked_sub(1)?;
-        self.extras.get_mut(depth)
     }
 
     /// The innermost frame's side-table entry, for writing.
@@ -482,7 +565,13 @@ impl CallStack {
                         || !extra.plain_return_can_release(),
                 )
             })
-            .sum()
+            .sum::<usize>()
+            + self
+                .iterators
+                .iter()
+                .skip(self.frames.len())
+                .filter(|loops| !loops.is_empty())
+                .count()
     }
 
     /// A million sequential calls need no more side-table entries than a single call.
@@ -510,10 +599,20 @@ impl crate::snapshot::ForkCopy for CallStack {
                 extras.push(FrameExtras::new());
             }
         }
+        let iterators = self
+            .frames
+            .iter()
+            .zip(self.iterators.iter())
+            .map(|(frame, loops)| match frame.has_iterators() {
+                true => loops.fork_copy(fork),
+                false => Iterators::new(0),
+            })
+            .collect();
         CallStack {
             frames: self.frames.clone(),
             extras,
             empty: FrameExtras::new(),
+            iterators,
             called: self.called.clone(),
             preparing: self.preparing.clone(),
             callees: self

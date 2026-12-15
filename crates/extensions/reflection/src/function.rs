@@ -10,7 +10,7 @@ use phera_extension_api::{
 
 use crate::class::{NAME_PROPERTY, reflect_class, split};
 pub(crate) mod display;
-use crate::{UNCLONEABLE, allocate, bind, engine, exception, inspect, load, receiver, values};
+use crate::{UNCLONEABLE, allocate, bind, engine, exception, inspect, load, receiver};
 
 pub(crate) const ARGS: Param = Param::new("args", ParamType::Mixed).variadic();
 pub(crate) const ARRAY: Param = Param::new("args", ParamType::Array);
@@ -87,7 +87,7 @@ pub(crate) fn register(registry: &mut Registry) {
 
 const ABSTRACT_METHODS: &[MethodEntry] = &[
     MethodEntry::public("getName", &[], |_, o, _| {
-        data(o, |f| Value::from(f.name.as_str()))
+        data(o, |f| Value::from(crate::frameless::method_name(f)))
     })
     .with_direct(direct_get_name),
     MethodEntry::public("getShortName", &[], |_, o, _| {
@@ -314,11 +314,12 @@ fn name_parts(function: &FunctionInfo) -> (&str, &str) {
 
 fn parameters(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
     let function = reflected(this)?;
-    let mut result = Vec::new();
-    for position in 0..function.parameters.len() {
-        result.push(crate::parameter::make(context, function.clone(), position)?);
+    let parameters = crate::frameless::get_parameters(&function);
+    let mut result = PhpArray::with_capacity(parameters.len());
+    for position in 0..parameters.len() {
+        result.push(crate::parameter::make(context, &function, position)?)?;
     }
-    values(result)
+    Ok(Value::from(result))
 }
 
 fn class(
@@ -403,7 +404,9 @@ pub(crate) fn direct(
 }
 
 fn direct_get_name(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
-    direct(object, arguments, |f| Value::from(f.name.as_str()))
+    direct(object, arguments, |f| {
+        Value::from(crate::frameless::method_name(f))
+    })
 }
 
 fn direct_is_closure(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {

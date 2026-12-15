@@ -35,6 +35,14 @@ fn explode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let separator = args::bytes(arguments, 0);
     let string = args::bytes(arguments, 1);
     let limit = args::int(arguments, 2).unwrap_or(i64::MAX);
+    explode_bytes(separator, string, limit).map(Value::from)
+}
+
+pub fn explode_bytes(
+    separator: &[u8],
+    string: &[u8],
+    limit: i64,
+) -> Result<phera_extension_api::PhpArray, NativeError> {
     if separator.is_empty() {
         return Err(NativeError::value_error(
             "explode(): Argument #1 ($separator) must not be empty",
@@ -45,26 +53,32 @@ fn explode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     } else {
         limit.max(1) as usize
     };
-    let mut remaining = most_parts;
-    let mut rest = Some(string);
-    let parts = std::iter::from_fn(|| {
-        let part = rest.take()?;
-        if remaining > 1
-            && let Some(position) = find(part, separator)
-        {
-            remaining -= 1;
-            rest = Some(&part[position + separator.len()..]);
-            return Some(&part[..position]);
-        }
-        Some(part)
-    });
+    let parts = || {
+        let mut remaining = most_parts;
+        let mut rest = Some(string);
+        std::iter::from_fn(move || {
+            let part = rest.take()?;
+            if remaining > 1
+                && let Some(position) = find(part, separator)
+            {
+                remaining -= 1;
+                rest = Some(&part[position + separator.len()..]);
+                return Some(&part[..position]);
+            }
+            Some(part)
+        })
+    };
     if limit < 0 {
         // The discarded suffix must not allocate PHP strings.
-        let mut retained: Vec<_> = parts.collect();
-        retained.truncate(retained.len().saturating_sub(limit.unsigned_abs() as usize));
-        return Ok(Value::from(list(retained.into_iter().map(Value::from))));
+        let keep = parts()
+            .count()
+            .saturating_sub(limit.unsigned_abs() as usize);
+        return Ok(phera_extension_api::PhpArray::from_values(
+            parts().take(keep).map(Value::from),
+            keep,
+        ));
     }
-    Ok(Value::from(list(parts.map(Value::from))))
+    Ok(list(parts().map(Value::from)))
 }
 
 /// `str_repeat(string $string, int $times): string`
@@ -83,7 +97,11 @@ const STR_REPEAT: FunctionEntry = FunctionEntry::lean(
 
 fn str_repeat(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
-    let Ok(times) = usize::try_from(args::int(arguments, 1).unwrap_or_default()) else {
+    repeat_bytes(string, args::int(arguments, 1).unwrap_or_default()).map(Value::from)
+}
+
+pub fn repeat_bytes(string: &[u8], times: i64) -> Result<Vec<u8>, NativeError> {
+    let Ok(times) = usize::try_from(times) else {
         return Err(NativeError::value_error(
             "str_repeat(): Argument #2 ($times) must be greater than or equal to 0",
         ));
@@ -108,7 +126,7 @@ fn str_repeat(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
         }
         _ => {}
     }
-    Ok(Value::from(result))
+    Ok(result)
 }
 
 /// `str_split(string $string, int $length = 1): array`, the string in

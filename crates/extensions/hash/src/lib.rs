@@ -13,6 +13,8 @@
 //!
 //! `crc32()` itself belongs to the standard extension.
 
+pub mod frameless;
+
 mod algorithms;
 mod digests;
 mod files;

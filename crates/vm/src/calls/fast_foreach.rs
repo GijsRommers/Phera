@@ -6,7 +6,7 @@
 //!
 //! A `foreach` by value over an array iterates over the array as it was
 //! when the loop started: the iterator keeps its own owner of it, in the
-//! frame's slot for that loop (`FrameExtras::iterators`, one slot per
+//! frame's slot for that loop (`CallStack::iterators`, one slot per
 //! `foreach` of the function, by the compiler's number). The loop's
 //! `IterNext` step already walks that owner; these two steps make and drop
 //! it, as `Vm::iter_start` and `Vm::end_iterator` do.
@@ -23,8 +23,8 @@ use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::{IteratorState, TraversalMode};
 
 impl Machine<'_> {
-    /// `IterStart` of an array. Making the frame's side table marks the
-    /// frame, so the step continues with the frame as it now is.
+    /// `IterStart` of an array. The loop marks the frame, so the step
+    /// continues with the frame as it now is.
     pub(super) fn start_array_iteration<const GUARDED: bool>(
         &mut self,
         position: Position,
@@ -36,11 +36,11 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let array = array.clone();
-        let extras = self.stack.current_extras_mut();
-        if !extras.iterators.is_free(iterator.0) {
+        let iterators = self.stack.current_iterators_mut();
+        if !iterators.is_free(iterator.0) {
             return Step::Slow;
         }
-        extras.iterators.insert(
+        iterators.insert(
             iterator.0,
             IteratorState {
                 snapshot: Some(array),
@@ -62,24 +62,38 @@ impl Machine<'_> {
         })
     }
 
-    /// `IterEnd` of a loop over an array snapshot.
+    /// `IterEnd` of a loop over an array snapshot. The frame's last loop
+    /// takes its mark off the frame, which then returns plainly, so the step
+    /// continues with the frame as it now is.
     pub(super) fn end_array_iteration<const GUARDED: bool>(
         &mut self,
         position: Position,
         iterator: IterId,
     ) -> Step {
-        if !position.frame.has_extras() {
+        if !position.frame.has_iterators() {
             return Step::Slow;
         }
-        let Some(extras) = self.stack.current_extras_present() else {
+        let Some(iterators) = self.stack.current_iterators_present() else {
             return Step::Slow;
         };
-        match extras.iterators.take_by_value(iterator.0) {
-            Some(state) => {
-                drop(state);
-                Step::Done(position.ip)
-            }
-            None => Step::Slow,
+        let Some(state) = iterators.take_by_value(iterator.0) else {
+            return Step::Slow;
+        };
+        let last = iterators.is_empty();
+        drop(state);
+        if !last {
+            return Step::Done(position.ip);
         }
+        let Some(frame) = self.stack.current_mut() else {
+            return Step::Slow;
+        };
+        frame.unmark_iterators();
+        // The guarded loop may leave for a destructor the array's release
+        // made due: it goes on after this instruction.
+        frame.set_ip(position.ip);
+        Step::Switched(Position {
+            frame: *frame,
+            ip: position.ip,
+        })
     }
 }

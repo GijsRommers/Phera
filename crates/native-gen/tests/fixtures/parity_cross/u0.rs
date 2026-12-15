@@ -302,6 +302,7 @@ pub fn phera_aot_u0_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     match ctx.init_call(0, SymbolId(5)) {
         Ok(1) => {}
         Ok(2) => { break 'b2; }
+        Ok(3) => { break 'b3; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
@@ -366,6 +367,7 @@ pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     match ctx.init_call(1, SymbolId(7)) {
         Ok(2) => {}
         Ok(3) => { break 'b3; }
+        Ok(4) => { break 'b4; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }

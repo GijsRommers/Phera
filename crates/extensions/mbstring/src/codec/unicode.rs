@@ -10,14 +10,7 @@ use super::BAD;
 use crate::encoding::ByteOrder;
 
 pub fn decode_utf8(bytes: &[u8]) -> Vec<u32> {
-    let mut points = Vec::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        points.extend(chunk.valid().chars().map(u32::from));
-        if !chunk.invalid().is_empty() {
-            points.push(BAD);
-        }
-    }
-    points
+    super::utf8_points(bytes).collect()
 }
 
 pub fn decode_ucs4(bytes: &[u8], order: ByteOrder) -> Vec<u32> {

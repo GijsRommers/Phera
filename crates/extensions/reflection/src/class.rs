@@ -81,8 +81,10 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
             }
             bind_class(object, target, info).ok()
         }),
-        MethodEntry::public("getName", &[], |_, o, _| data(o, |r| r.name_value.clone()))
-            .with_direct(|o, a| direct(o, a, |r| r.name_value.clone())),
+        MethodEntry::public("getName", &[], |_, o, _| {
+            data(o, |r| crate::frameless::class_name(r).clone())
+        })
+        .with_direct(|o, a| direct(o, a, |r| crate::frameless::class_name(r).clone())),
         MethodEntry::public("getShortName", &[], |_, o, _| {
             data(o, |r| Value::from(split(&r.name).1))
         })
@@ -108,9 +110,9 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
         })
         .with_direct(|o, a| direct(o, a, |r| Value::Bool(r.anonymous))),
         MethodEntry::public("isInstantiable", &[], |_, o, _| {
-            data(o, |r| Value::Bool(r.instantiable))
+            data(o, |r| Value::Bool(crate::frameless::is_instantiable(r)))
         })
-        .with_direct(|o, a| direct(o, a, |r| Value::Bool(r.instantiable))),
+        .with_direct(|o, a| direct(o, a, |r| Value::Bool(crate::frameless::is_instantiable(r)))),
         MethodEntry::public("isCloneable", &[], |_, o, _| {
             data(o, |r| Value::Bool(r.cloneable))
         })
@@ -124,9 +126,13 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
         })
         .with_direct(|o, a| direct(o, a, |r| Value::Bool(r.iterable))),
         MethodEntry::public("isAbstract", &[], |_, o, _| {
-            data(o, |r| Value::Bool(r.is_abstract))
+            data(o, |r| Value::Bool(crate::frameless::class_is_abstract(r)))
         })
-        .with_direct(|o, a| direct(o, a, |r| Value::Bool(r.is_abstract))),
+        .with_direct(|o, a| {
+            direct(o, a, |r| {
+                Value::Bool(crate::frameless::class_is_abstract(r))
+            })
+        }),
         MethodEntry::public("isFinal", &[], |_, o, _| {
             data(o, |r| Value::Bool(r.modifiers & 32 != 0))
         })
@@ -136,13 +142,9 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
         })
         .with_direct(|o, a| direct(o, a, |r| Value::Bool(r.modifiers & 65536 != 0))),
         MethodEntry::public("isInterface", &[], |_, o, _| {
-            data(o, |r| Value::Bool(r.kind == ReflectedClassKind::Interface))
+            data(o, |r| Value::Bool(crate::frameless::is_interface(r)))
         })
-        .with_direct(|o, a| {
-            direct(o, a, |r| {
-                Value::Bool(r.kind == ReflectedClassKind::Interface)
-            })
-        }),
+        .with_direct(|o, a| direct(o, a, |r| Value::Bool(crate::frameless::is_interface(r)))),
         MethodEntry::public("isTrait", &[], |_, o, _| {
             data(o, |r| Value::Bool(r.kind == ReflectedClassKind::Trait))
         })

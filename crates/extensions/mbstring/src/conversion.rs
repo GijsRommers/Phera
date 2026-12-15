@@ -66,6 +66,22 @@ fn mb_convert_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
         2,
         "to_encoding",
     )?;
+    let subject = args::value(a, 0);
+    let source = args::value(a, 2);
+    if to == Encoding::Utf8
+        && let Some(bytes) = subject.as_str_bytes()
+        && ((source.is_null()
+            && ctx
+                .state()
+                .slot::<Settings>()
+                .is_none_or(|s| s.internal == Encoding::Utf8))
+            || source.as_str_bytes().is_some_and(|s| {
+                s.eq_ignore_ascii_case(b"UTF-8") || s.eq_ignore_ascii_case(b"UTF8")
+            }))
+        && crate::frameless::mb_convert_encoding_utf8(bytes).is_some()
+    {
+        return Ok(subject.clone());
+    }
     let from = if args::value(a, 2).is_null() {
         vec![ctx.state().slot_or_default::<Settings>().internal]
     } else {
@@ -77,7 +93,6 @@ fn mb_convert_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
             "from_encoding",
         )?
     };
-    let subject = args::value(a, 0);
     // Base64 and Quoted-Printable encode the bytes, whatever their encoding.
     if matches!(
         to.transfer(),
@@ -187,6 +202,11 @@ fn mb_check_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
                 .into(),
         );
         return Ok(Value::Bool(true));
+    }
+    if encoding == Encoding::Utf8
+        && let Some(bytes) = args::value(a, 0).as_str_bytes()
+    {
+        return Ok(Value::Bool(crate::frameless::mb_check_encoding_utf8(bytes)));
     }
     let Ok(strings) = walk::strings(args::value(a, 0).clone()) else {
         return Ok(Value::Bool(false));

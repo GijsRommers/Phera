@@ -35,8 +35,12 @@ const SUBSTR: FunctionEntry = FunctionEntry::lean(
 fn substr(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let offset = args::int(arguments, 1).unwrap_or_default();
-    let range = clamped_range(string.len(), offset, args::int(arguments, 2));
-    Ok(Value::from(&string[range]))
+    let part = crate::frameless::substr(string, offset, args::int(arguments, 2));
+    Ok(if part.len() == string.len() {
+        arguments[0].clone()
+    } else {
+        Value::from(part)
+    })
 }
 
 /// `strstr(string $haystack, string $needle, bool $before_needle = false):

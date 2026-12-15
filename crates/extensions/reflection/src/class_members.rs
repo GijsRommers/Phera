@@ -256,7 +256,7 @@ fn constant(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]
 
 fn constructor(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
     let class = inspect(this, |class: &ReflectedClass| {
-        class.info.constructor.as_ref().map(|_| class.info.id)
+        crate::frameless::get_constructor(&class.info)
     })?;
     let Some(class) = class else {
         return Ok(Value::Null);

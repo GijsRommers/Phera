@@ -184,15 +184,17 @@ impl Machine<'_> {
         facts: &FunctionFacts,
     ) -> Step {
         debug_assert_eq!(
-            Some(frame.has_extras()),
-            self.stack.current().map(Frame::has_extras),
-            "the loop's frame lost its side-table mark"
+            Some((frame.has_extras(), frame.has_iterators())),
+            self.stack
+                .current()
+                .map(|frame| (frame.has_extras(), frame.has_iterators())),
+            "the loop's frame lost its side-state marks"
         );
-        // Hot inline path: extras-free, non-constructor PHP return (both
+        // Hot inline path: free of side state, non-constructor PHP return (both
         // untyped `is_fast_return()` and built-in typed returns).
         let kind = frame.kind();
         if let Some(destination) = frame.destination()
-            && !frame.has_extras()
+            && !frame.has_side_state()
             && kind != CallKind::Constructor
         {
             let depth = self.stack.depth();
@@ -233,7 +235,7 @@ impl Machine<'_> {
                         .then_some(VmVal::NULL),
                 };
                 let Some(val) = accepted else {
-                    return self.leave_plain_general::<GUARDED>(frame, source);
+                    return self.leave_class_typed::<GUARDED>(frame, caller, source);
                 };
                 val
             };
@@ -283,6 +285,66 @@ impl Machine<'_> {
         self.finish_plain_return_vm(frame, caller, destination, val)
     }
 
+    /// The rest of [`Self::leave_plain`] for a value that fails the bit test
+    /// of its return type, usually because the type names a class: an object
+    /// the type takes is returned as plainly as any other value.
+    #[inline(never)]
+    fn leave_class_typed<const GUARDED: bool>(
+        &mut self,
+        frame: Frame,
+        caller: Frame,
+        source: Option<Reg>,
+    ) -> Step {
+        if let Some(destination) = frame.destination()
+            && let Some(register) = source
+            && let val = self.registers.val_at(frame.base() + register.index())
+            && val.is_obj_handle()
+            && self.returns_declared_class(frame, val)
+        {
+            let val = self.registers.take_val(frame.base() + register.index());
+            if GUARDED
+                && self.registers.heap.would_free_on_drop(val)
+                && self.discards_result(frame, caller, source, destination)
+            {
+                let value = self.registers.heap.take_value(val).unwrap_or_default();
+                return self.leave_in_order(frame, caller, (source, destination), value);
+            }
+            return self.finish_plain_return_vm(frame, caller, destination, val);
+        }
+        self.leave_plain_general::<GUARDED>(frame, source)
+    }
+
+    /// Whether the class type `frame`'s function declares takes `value`.
+    /// `static` is the class of `$this`, or a static method's called class.
+    fn returns_declared_class(&self, frame: Frame, value: VmVal) -> bool {
+        let Some(declared) = self.code.function(frame.function).return_type else {
+            return false;
+        };
+        let called = if frame.kind() == CallKind::Method {
+            match self.registers.object_at(frame.base() - 1) {
+                Some(this) => this
+                    .class
+                    .as_any()
+                    .downcast_ref::<crate::classes::Class>()
+                    .map(|class| class.index),
+                None => self
+                    .stack
+                    .called(self.stack.depth() - 1)
+                    .or(self.code.facts(frame.function).class()),
+            }
+        } else {
+            None
+        };
+        crate::class_types::fast_class_type_matches_in(
+            self.code,
+            self.classes,
+            frame.function,
+            declared,
+            &self.registers.heap.to_value_defined(value),
+            called,
+        )
+    }
+
     #[inline(never)]
     pub(super) fn leave_plain_general<const GUARDED: bool>(
         &mut self,
@@ -306,7 +368,7 @@ impl Machine<'_> {
         let facts = self.code.facts(frame.function);
         if depth <= self.stop + 1
             || facts.local().is_none()
-            || (frame.has_extras() && !self.extras_release_on_return::<GUARDED>(depth))
+            || (frame.has_side_state() && !self.releases_on_return::<GUARDED>(frame, depth))
             || self.stack.has_calls_from(start)
         {
             return Step::Slow;
@@ -320,8 +382,7 @@ impl Machine<'_> {
                 if v.is_ref_handle() {
                     if !GUARDED
                         && kind != CallKind::Constructor
-                        && (!frame.has_extras()
-                            || self.stack.current_extras().plain_return_can_release())
+                        && (!frame.has_side_state() || self.plain_return_can_release(frame, depth))
                         && !self.code.function(frame.function).returns_reference
                     {
                         let Ok(result) = self
@@ -353,37 +414,9 @@ impl Machine<'_> {
         };
         if let Some(mask) = facts.return_mask
             && !return_fits_vm(mask, val, &self.registers.heap)
+            && !self.returns_declared_class(frame, val)
         {
-            let value = self.registers.heap.to_value_defined(val);
-            if !self
-                .code
-                .function(frame.function)
-                .return_type
-                .is_some_and(|declared| {
-                    let called = if kind == CallKind::Method {
-                        match self.registers.object_at(frame.base() - 1) {
-                            Some(this) => this
-                                .class
-                                .as_any()
-                                .downcast_ref::<crate::classes::Class>()
-                                .map(|c| c.index),
-                            _ => self.stack.called(depth - 1).or(facts.class()),
-                        }
-                    } else {
-                        None
-                    };
-                    crate::class_types::fast_class_type_matches_in(
-                        self.code,
-                        self.classes,
-                        frame.function,
-                        declared,
-                        &value,
-                        called,
-                    )
-                })
-            {
-                return Step::Slow;
-            }
+            return Step::Slow;
         }
         // A `__get` the loop entered drops its guard; a `__clone` it
         // entered gives the copy (`$this`) as its result, an `__isset` a
@@ -431,15 +464,25 @@ impl Machine<'_> {
 }
 
 impl Machine<'_> {
-    /// Whether a plain return may release the side state of the frame at
+    /// Whether `frame`, at `depth - 1`, holds nothing a plain return would
+    /// have to release in a particular order.
+    fn plain_return_can_release(&self, frame: Frame, depth: usize) -> bool {
+        !self.stack.current_iterates()
+            && (!frame.has_extras() || self.stack.extras(depth - 1).plain_return_can_release())
+    }
+
+    /// Whether a plain return may release the side state of `frame`, at
     /// `depth - 1`. Outside the guarded loop that includes a `return` from
     /// inside `foreach` over arrays: no object has a destructor due, so
     /// dropping the loops' array handles first is not observable.
     #[inline]
-    fn extras_release_on_return<const GUARDED: bool>(&self, depth: usize) -> bool {
-        self.stack
-            .extras(depth - 1)
-            .loop_return_can_release(!GUARDED)
+    fn releases_on_return<const GUARDED: bool>(&self, frame: Frame, depth: usize) -> bool {
+        (!self.stack.current_iterates() || (!GUARDED && self.stack.current_iterates_only_arrays()))
+            && (!frame.has_extras()
+                || self
+                    .stack
+                    .extras(depth - 1)
+                    .loop_return_can_release(!GUARDED))
     }
 
     /// The side state a frame the loop entered for a magic method holds:
@@ -513,7 +556,7 @@ impl Machine<'_> {
             || frame.returns_to_native_loop()
             || function.is_generator
             || function.returns_reference
-            || (frame.has_extras() && !self.stack.extras(depth - 1).plain_return_can_release())
+            || (frame.has_side_state() && !self.plain_return_can_release(frame, depth))
             || self.stack.has_calls_from(frame.start())
         {
             return Step::Slow;
@@ -576,10 +619,9 @@ impl Machine<'_> {
         if facts.local().is_none()
             || function.is_generator
             || function.returns_reference
-            || (frame.has_extras() && {
-                let extras = self.stack.extras(depth - 1);
-                extras.holds_magic_entry() || !extras.loop_return_can_release(!GUARDED)
-            })
+            || (frame.has_side_state()
+                && (self.stack.extras(depth - 1).holds_magic_entry()
+                    || !self.releases_on_return::<GUARDED>(frame, depth)))
             || self.stack.has_calls_from(frame.start())
         {
             return Step::Slow;
@@ -638,7 +680,7 @@ impl Machine<'_> {
     #[inline(never)]
     fn leave_discarded(&mut self, frame: Frame, source: Option<Reg>) -> Step {
         if self.stack.depth() <= self.stop + 1
-            || frame.has_extras()
+            || frame.has_side_state()
             || self.stack.has_calls_from(frame.start())
         {
             return Step::Slow;
@@ -1055,7 +1097,9 @@ impl Machine<'_> {
                         && facts.takes_value(0)
                         && self.stack.depth().saturating_add(1) < self.frame_limit =>
                 {
-                    self.prepared_parent_value(function, call)
+                    self.registers.object_at(call.start()).and_then(|this| {
+                        self.parent_reader_value(function, this, self.registers.val_at(call.base()))
+                    })
                 }
                 crate::function_facts::FunctionLeaf::ReturnBinaryInt(..)
                     if facts.takes_value(0) =>
@@ -1099,36 +1143,6 @@ impl Machine<'_> {
             return Step::Yield;
         }
         Step::Switched(Position { frame, ip: 0 })
-    }
-
-    #[inline(never)]
-    fn prepared_parent_value(
-        &self,
-        function: FunctionIndex,
-        call: super::prepared_call::PreparedCall,
-    ) -> Option<Value> {
-        let facts = self.code.facts(function);
-        let (handler, mask) = self.parent_reader(function)?;
-        let this = self.registers.object_at(call.start())?;
-        if (self.classes.has_lazy_objects && this.lazy().is_some())
-            || !this
-                .class
-                .as_any()
-                .downcast_ref::<crate::classes::Class>()?
-                .derives_from_index(facts.class()?)
-        {
-            return None;
-        }
-        let arg = self.registers.read_value(call.base())?;
-        if !mask.intersects(super::native_signature::native_type(&arg)) {
-            return None;
-        }
-        let args = [Some(arg)];
-        let value = handler(this, &args)?;
-        facts
-            .return_mask
-            .is_none_or(|mask| return_fits(mask, &value))
-            .then_some(value)
     }
 }
 

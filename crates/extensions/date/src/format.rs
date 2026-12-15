@@ -119,19 +119,30 @@ impl<'a> DateFormat<'a> {
         }
     }
 
+    pub(crate) fn render_bounded<'b>(
+        &self,
+        format: &[u8],
+        buffer: &'b mut [u8],
+    ) -> Option<&'b [u8]> {
+        let capacity = buffer.len();
+        let mut scratch = Scratch {
+            remaining: buffer,
+            overflow: false,
+        };
+        self.render_into(format, &mut scratch);
+        if scratch.overflow {
+            return None;
+        }
+        let length = capacity - scratch.remaining.len();
+        Some(&buffer[..length])
+    }
+
     pub fn render(&self, format: &[u8]) -> Value {
         const CAPACITY: usize = 64;
-        if format.len() <= CAPACITY {
-            let mut buffer = [0; CAPACITY];
-            let mut scratch = Scratch {
-                remaining: &mut buffer,
-                overflow: false,
-            };
-            self.render_into(format, &mut scratch);
-            if !scratch.overflow {
-                let length = CAPACITY - scratch.remaining.len();
-                return Value::from_bytes(&buffer[..length]);
-            }
+        if format.len() <= CAPACITY
+            && let Some(bytes) = self.render_bounded(format, &mut [0; CAPACITY])
+        {
+            return Value::from_bytes(bytes);
         }
         let mut output = Vec::with_capacity(format.len().saturating_mul(2).saturating_add(16));
         self.render_into(format, &mut output);

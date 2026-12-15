@@ -65,7 +65,7 @@ impl Vm {
             ));
             None
         };
-        self.call_stack.current_extras_mut().iterators.insert(
+        self.call_stack.current_iterators_mut().insert(
             iterator.0,
             frame::IteratorState {
                 snapshot: if object_iteration || place.is_none() {
@@ -103,7 +103,7 @@ impl Vm {
                 }
             ));
         }
-        self.call_stack.current_extras_mut().iterators.insert(
+        self.call_stack.current_iterators_mut().insert(
             iterator.0,
             frame::IteratorState {
                 snapshot: None,
@@ -120,11 +120,10 @@ impl Vm {
         Ok(())
     }
 
-    /// Put a `foreach` state back into the running frame's side table.
+    /// Put a `foreach` state back among the running frame's loops.
     fn keep_iterator(&mut self, iterator: IterId, state: frame::IteratorState) {
         self.call_stack
-            .current_extras_mut()
-            .iterators
+            .current_iterators_mut()
             .insert(iterator.0, state);
     }
 
@@ -141,8 +140,7 @@ impl Vm {
         }
         let mut state = self
             .call_stack
-            .current_extras_mut()
-            .iterators
+            .current_iterators_mut()
             .remove(&iterator.0)
             .ok_or_else(|| internal_error!("missing iterator"))?;
         if state.snapshot.is_none() && (state.traversal.is_some() || state.property_hooks.is_some())

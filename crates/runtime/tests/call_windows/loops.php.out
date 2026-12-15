@@ -1,0 +1,174 @@
+== round 0
+<1><2>1,21,2,3,4,51|B|null|12|3|null|21|x|[1]|3123456G12345677123456G
+[8,3.14,{"0":1,"k":[2]},"SC"][1,3.14,{"0":1,"k":[2]},"SC"][1,2,3,4]+dflt -dflt dflt+given -given given
++d1 +d2 (body)-d1 -d2 d1d2
++p1 +d2 (body)-p1 -d2 p1d2
+1[]1[2,3]1[]1{"x":2,"y":3}1{"0":2,"1":3,"z":4}6
+ftvar(): Argument #3 must be of type int, string given, called in %DIR%/loops.php on line 44
+4|B|[2]|35|B|[]|31|B|[3]|3
+f3(): Argument #1 ($a) not passed
+Named parameter $a overwrites previous argument
+Too few arguments to function f2(), 1 passed in F on line 48 and exactly 2 expected
+f3(): Argument #1 ($a) must be of type int, string given, 
+[9][9,5][9,2,3,4]
+["qrqr",["qr","qrqr"]]
+[{"0":2,"1":8,"new":{"deep":1}},2,3]
++e1 -e1 0boomt +e2 +e3 -e2 -e3 1boomt +e4 -e4 2boomt 3boomt +e5 -e5 4boomt +e6 -e6 5boomt +e7 6e7t -e7 7boomt +e8 -e8 8boomt 
+[warn: Undefined variable $undefd]
+,1
+8,89,1010,33
+A:1NULLA:12A:436pc- BB:1'bb'BB:12BB:4312s77 A:1NULLA:12A:438pc- BB:1'bb'BB:12BB:4314s99 
+A1pc0B120A122B6pc1Pzpc0
+C0 named51
+P::__construct(): Argument #1 ($x) must be of type int, string given, 
+Cannot instantiate abstract class P
+161317 124 126
+19 26 9
+53
+foo[1,"x"]::bar[]1i12zip[1,2]named{"k":1}
+1,2zap[3]A1pc03
+1|n|null|2BB:1'bb'113,24
+== round 1
+<1><2>1,21,2,3,4,51|B|null|12|3|null|21|x|[1]|3123456G12345677123456G
+[8,3.14,{"0":1,"k":[2]},"SC"][1,3.14,{"0":1,"k":[2]},"SC"][1,2,3,4]+dflt -dflt dflt+given -given given
++d1 +d2 (body)-d1 -d2 d1d2
++p1 +d2 (body)-p1 -d2 p1d2
+1[]1[2,3]1[]1{"x":2,"y":3}1{"0":2,"1":3,"z":4}6
+ftvar(): Argument #3 must be of type int, string given, called in %DIR%/loops.php on line 44
+4|B|[2]|35|B|[]|31|B|[3]|3
+f3(): Argument #1 ($a) not passed
+Named parameter $a overwrites previous argument
+Too few arguments to function f2(), 1 passed in F on line 48 and exactly 2 expected
+f3(): Argument #1 ($a) must be of type int, string given, 
+[9][9,5][9,2,3,4]
+["qrqr",["qr","qrqr"]]
+[{"0":2,"1":8,"new":{"deep":1}},2,3]
++e1 -e1 0boomt +e2 +e3 -e2 -e3 1boomt +e4 -e4 2boomt 3boomt +e5 -e5 4boomt +e6 -e6 5boomt +e7 6e7t -e7 7boomt +e8 -e8 8boomt 
+[warn: Undefined variable $undefd]
+,1
+8,89,1010,33
+A:1NULLA:12A:436pc- BB:1'bb'BB:12BB:4312s77 A:1NULLA:12A:438pc- BB:1'bb'BB:12BB:4314s99 
+A1pc0B120A122B6pc1Pzpc0
+C0 named51
+P::__construct(): Argument #1 ($x) must be of type int, string given, 
+Cannot instantiate abstract class P
+161317 124 126
+19 26 9
+53
+foo[1,"x"]::bar[]1i12zip[1,2]named{"k":1}
+1,2zap[3]A1pc03
+1|n|null|2BB:1'bb'113,24
+== round 2
+<1><2>1,21,2,3,4,51|B|null|12|3|null|21|x|[1]|3123456G12345677123456G
+[8,3.14,{"0":1,"k":[2]},"SC"][1,3.14,{"0":1,"k":[2]},"SC"][1,2,3,4]+dflt -dflt dflt+given -given given
++d1 +d2 (body)-d1 -d2 d1d2
++p1 +d2 (body)-p1 -d2 p1d2
+1[]1[2,3]1[]1{"x":2,"y":3}1{"0":2,"1":3,"z":4}6
+ftvar(): Argument #3 must be of type int, string given, called in %DIR%/loops.php on line 44
+4|B|[2]|35|B|[]|31|B|[3]|3
+f3(): Argument #1 ($a) not passed
+Named parameter $a overwrites previous argument
+Too few arguments to function f2(), 1 passed in F on line 48 and exactly 2 expected
+f3(): Argument #1 ($a) must be of type int, string given, 
+[9][9,5][9,2,3,4]
+["qrqr",["qr","qrqr"]]
+[{"0":2,"1":8,"new":{"deep":1}},2,3]
++e1 -e1 0boomt +e2 +e3 -e2 -e3 1boomt +e4 -e4 2boomt 3boomt +e5 -e5 4boomt +e6 -e6 5boomt +e7 6e7t -e7 7boomt +e8 -e8 8boomt 
+[warn: Undefined variable $undefd]
+,1
+8,89,1010,33
+A:1NULLA:12A:436pc- BB:1'bb'BB:12BB:4312s77 A:1NULLA:12A:438pc- BB:1'bb'BB:12BB:4314s99 
+A1pc0B120A122B6pc1Pzpc0
+C0 named51
+P::__construct(): Argument #1 ($x) must be of type int, string given, 
+Cannot instantiate abstract class P
+161317 124 126
+19 26 9
+53
+foo[1,"x"]::bar[]1i12zip[1,2]named{"k":1}
+1,2zap[3]A1pc03
+1|n|null|2BB:1'bb'113,24
+== foreach
+-- 0
+121 +i1 +i2 +loc -i2 -i1 -loc i1 
++t1 +t2 -t1 +t1 +t2 -t2 -t2 -t1 at 2 
+f1 f2 r21424[2,4,6,20]{"3":1,"4":2,"5":3}781c27834342none1278
+[warn: foreach() argument must be of type array|object, null given]
+ok[warn: foreach() argument must be of type array|object, int given]
+ok[warn: foreach() argument must be of type array|object, string given]
+ok
+a=1,b=[2]yy-It 0=1,1=20=3,1=4
++tmp1 +tmp2 tmp1 tmp2 -tmp1 end -tmp2 
+yy-It 1:2
+RVCKNVCK-Arr 1:2
+RVCKNVCKNVCKNVCKNVCKNVvalid-Arr 
+01 02 15 gotS 6 genfin 
+1 2 2 3 genfin 1 2 genfin 2 3 genfin 
++g1 +g2 g1 g2 -g1 -g2 
+genfin into
+1212[1,2,"v"]
++t1 +t2 -t2 -t1 at 2 +t1 +t2 -t2 -t1 at 2 uw["btloop0"]2122p1q23
+1a1a1b1b2a121stopped2aall
++fb -fb 
+10,30,02
+[1,2,3]
+{"1":{"3":"1,3","4":"1,4"},"2":{"3":"2,3","4":"2,4"}}
+[3,null]
+5
+123456
+-- 1
+121 +i1 +i2 +loc -i2 -i1 -loc i1 
++t1 +t2 -t1 +t1 +t2 -t2 -t2 -t1 at 2 
+f1 f2 r21424[2,4,6,20]{"3":1,"4":2,"5":3}781c27834342none1278
+[warn: foreach() argument must be of type array|object, null given]
+ok[warn: foreach() argument must be of type array|object, int given]
+ok[warn: foreach() argument must be of type array|object, string given]
+ok
+a=1,b=[2]yy-It 0=1,1=20=3,1=4
++tmp1 +tmp2 tmp1 tmp2 -tmp1 end -tmp2 
+yy-It 1:2
+RVCKNVCK-Arr 1:2
+RVCKNVCKNVCKNVCKNVCKNVvalid-Arr 
+01 02 15 gotS 6 genfin 
+1 2 2 3 genfin 1 2 genfin 2 3 genfin 
++g1 +g2 g1 -g1 -g2 
+genfin into
+1212[1,2,"v"]
++t1 +t2 -t2 -t1 at 2 +t1 +t2 -t2 -t1 at 2 uw["btloop0"]2122p1q23
+1a1a1b1b2a121stopped2aall
++fb -fb 
+10,30,02
+[1,2,3]
+{"1":{"3":"1,3","4":"1,4"},"2":{"3":"2,3","4":"2,4"}}
+[3,null]
+5
+123456
+-- 2
+121 +i1 +i2 +loc -i2 -i1 -loc i1 
++t1 +t2 -t1 +t1 +t2 -t2 -t2 -t1 at 2 
+f1 f2 r21424[2,4,6,20]{"3":1,"4":2,"5":3}781c27834342none1278
+[warn: foreach() argument must be of type array|object, null given]
+ok[warn: foreach() argument must be of type array|object, int given]
+ok[warn: foreach() argument must be of type array|object, string given]
+ok
+a=1,b=[2]yy-It 0=1,1=20=3,1=4
++tmp1 +tmp2 tmp1 tmp2 -tmp1 end -tmp2 
+yy-It 1:2
+RVCKNVCK-Arr 1:2
+RVCKNVCKNVCKNVCKNVCKNVvalid-Arr 
+01 02 15 gotS 6 genfin 
+1 2 2 3 genfin 1 2 genfin 2 3 genfin 
++g1 +g2 g1 g2 -g1 -g2 
+genfin into
+1212[1,2,"v"]
++t1 +t2 -t2 -t1 at 2 +t1 +t2 -t2 -t1 at 2 uw["btloop0"]2122p1q23
+1a1a1b1b2a121stopped2aall
++fb -fb 
+10,30,02
+[1,2,3]
+{"1":{"3":"1,3","4":"1,4"},"2":{"3":"2,3","4":"2,4"}}
+[3,null]
+5
+123456
++global +x1 bye
+-x1 -global 

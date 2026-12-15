@@ -279,7 +279,49 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: Slots + ?Sized>(
     heap: &mut VmHeap,
     ip: &mut usize,
 ) -> ScalarStep {
+    scalar_step_with_reads::<GUARDED, _>(
+        instruction,
+        slots,
+        rc_bits,
+        base,
+        heap,
+        ip,
+        || None,
+        |_| None,
+    )
+}
+
+/// Read the receiver and literals in the scalar opcode match. Decoding them
+/// in a second match on every fallback adds another indirect branch to calls.
+///
+/// `receiver` lends the handle on `$this` that the caller's window owns.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scalar_step_with_reads<'c, const GUARDED: bool, S: Slots + ?Sized>(
+    instruction: &Instruction,
+    slots: &mut S,
+    rc_bits: &mut [u64],
+    base: usize,
+    heap: &mut VmHeap,
+    ip: &mut usize,
+    receiver: impl FnOnce() -> Option<VmVal>,
+    literal: impl FnOnce(phera_bytecode::ConstId) -> Option<&'c Value>,
+) -> ScalarStep {
     match *instruction {
+        Instruction::FetchThis { dst } | Instruction::ThisOrNull { dst } => {
+            let Some(this) = receiver() else {
+                return ScalarStep::Fallback;
+            };
+            heap.inc_ref(this);
+            store_val::<GUARDED, _>(slots, rc_bits, base, heap, dst, this)
+        }
+        Instruction::LoadConst { dst, constant } => {
+            let Some(value) = literal(constant) else {
+                return ScalarStep::Fallback;
+            };
+            let value = heap.from_value_ref(value);
+            store_val::<GUARDED, _>(slots, rc_bits, base, heap, dst, value)
+        }
         Instruction::Nop => ScalarStep::Complete,
         Instruction::LoadInt { dst, value } => {
             store_non_rc::<GUARDED, _>(slots, rc_bits, base, heap, dst, VmVal::from_i32(value))
@@ -429,13 +471,13 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: Slots + ?Sized>(
             lhs,
             rhs,
             target,
-        } => binary_branch_step::<false, _>(slots, op, lhs, rhs, target, ip),
+        } => binary_branch_step::<false, _>(slots, heap, op, lhs, rhs, target, ip),
         Instruction::BinaryBranchIf {
             op,
             lhs,
             rhs,
             target,
-        } => binary_branch_step::<true, _>(slots, op, lhs, rhs, target, ip),
+        } => binary_branch_step::<true, _>(slots, heap, op, lhs, rhs, target, ip),
         Instruction::AssignOp { op, local, src } | Instruction::AssignOpTake { op, local, src } => {
             let (Some(left_v), Some(right_v)) = (slots.get_val(local), slots.get_val(src)) else {
                 return ScalarStep::Fallback;
@@ -672,6 +714,7 @@ fn binary_int_branch_step<const WHEN: bool, S: Slots + ?Sized>(
 #[inline(always)]
 fn binary_branch_step<const WHEN: bool, S: Slots + ?Sized>(
     slots: &S,
+    heap: &VmHeap,
     op: BinaryOp,
     lhs: Reg,
     rhs: Reg,
@@ -699,11 +742,10 @@ fn binary_branch_step<const WHEN: bool, S: Slots + ?Sized>(
         }
         return ScalarStep::Complete;
     }
-    // An identity test where at least one side owns no heap value
-    // runs no PHP code, so the answer is decided here. An unset
-    // register fell back above: the general handler warns for it.
+    // Identity needs no coercion. References and distinct arrays can
+    // still require a borrow or a recursive comparison in the value tier.
     if matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
-        && let Some(same) = left_v.fast_scalar_identical(right_v)
+        && let Some(same) = identity_condition_vm(left_v, right_v, heap)
     {
         let condition = if op == BinaryOp::Identical {
             same
@@ -718,29 +760,22 @@ fn binary_branch_step<const WHEN: bool, S: Slots + ?Sized>(
     ScalarStep::Fallback
 }
 
-/// `===` between two `Value`s where at least one is a plain scalar (kept for
-/// legacy/AOT callers).
-#[inline(always)]
-pub(crate) fn identity_condition(left: &Value, right: &Value) -> Option<bool> {
-    let owns_nothing = |value: &Value| {
-        matches!(
-            value,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
-        )
-    };
-    if !owns_nothing(left) && !owns_nothing(right) {
-        return None;
-    }
-    Some(match (left, right) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Int(a), Value::Int(b)) => a == b,
-        (Value::Float(a), Value::Float(b)) => a == b,
-        _ => false,
-    })
+/// Shared by the interpreter and native branches. Keep the leaf type
+/// dispatch out of the two inlined branch polarities.
+#[inline(never)]
+pub(crate) fn identity_condition_vm(left: VmVal, right: VmVal, heap: &VmHeap) -> Option<bool> {
+    left.fast_scalar_identical(right)
+        .or_else(|| heap.identical_leaf(left, right))
 }
 
-/// `AssignConst`: copies a unit constant literal into `local`.
+/// [`identity_condition_vm`] for two `Value`s.
+#[inline(never)]
+pub(crate) fn identity_condition(left: &Value, right: &Value) -> Option<bool> {
+    phera_value::try_identical_leaf(left, right)
+}
+
+/// `AssignConst`: a copy of the file's literal into `local`. A reference
+/// in the local takes the general path, as `Assign` does.
 #[inline(always)]
 pub(crate) fn assign_literal<const GUARDED: bool, S: Slots + ?Sized>(
     slots: &mut S,
@@ -775,13 +810,24 @@ pub(crate) fn array_index_step<const GUARDED: bool, S: Slots + ?Sized>(
     let (Some(arr_v), Some(idx_v)) = (slots.get_val(base_reg), slots.get_val(index_reg)) else {
         return ScalarStep::Fallback;
     };
-    let Some(index) = heap.as_int(idx_v) else {
-        return ScalarStep::Fallback;
-    };
+    // Keep quiet string reads on the path that fuses their null test.
     let Some(array) = heap.as_array(arr_v) else {
         return ScalarStep::Fallback;
     };
-    let Some(value) = crate::array_slots::read_integer(array, index) else {
+    let element = if let Some(index) = heap.as_int(idx_v) {
+        crate::array_slots::read_integer(array, index)
+    } else if mode != phera_bytecode::FetchMode::Read {
+        return ScalarStep::Fallback;
+    } else if let Some(key) = idx_v.as_interned() {
+        array.get_interned(key)
+    } else {
+        let mut small = [0u8; 5];
+        let Some(key) = heap.str_bytes(idx_v, &mut small) else {
+            return ScalarStep::Fallback;
+        };
+        array.get_str_bytes(key)
+    };
+    let Some(value) = element else {
         return if matches!(
             mode,
             phera_bytecode::FetchMode::Quiet

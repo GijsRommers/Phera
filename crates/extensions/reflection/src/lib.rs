@@ -1,5 +1,7 @@
 //! PHP introspection, such as `(new ReflectionClass(Service::class))->getConstructor()`.
 
+pub mod frameless;
+
 use std::any::Any;
 use std::rc::Rc;
 

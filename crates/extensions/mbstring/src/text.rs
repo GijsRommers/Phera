@@ -93,10 +93,18 @@ fn count_characters(bytes: &[u8], text: Option<TextKind>, encoding: Encoding) ->
     if encoding != Encoding::Utf8 {
         return decode(bytes, encoding).len();
     }
+    mb_strlen_utf8(bytes, text)
+}
+
+/// Pass a known text kind only for these exact bytes.
+pub fn mb_strlen_utf8(bytes: &[u8], text: Option<TextKind>) -> usize {
     match text.unwrap_or_else(|| TextKind::of(bytes)) {
         TextKind::Ascii => bytes.len(),
         TextKind::Utf8 => utf8_characters(bytes),
-        TextKind::Binary => decode(bytes, encoding).len(),
+        TextKind::Binary => bytes
+            .utf8_chunks()
+            .map(|chunk| chunk.valid().chars().count() + usize::from(!chunk.invalid().is_empty()))
+            .sum(),
     }
 }
 
@@ -124,17 +132,7 @@ const MB_SUBSTR: &[Param] = &[
 
 /// `mb_substr(string $string, int $start, ?int $length = null, ?string $encoding = null): string`
 fn mb_substr(ctx: &mut dyn NativeEnv, a: &[impl args::Slot]) -> NativeResult {
-    // PHP negates offsets, which `PHP_INT_MIN` does not survive.
-    for (index, parameter) in [(1, "start"), (2, "length")] {
-        if args::int(a, index) == Some(i64::MIN) {
-            return Err(NativeError::value_error(format!(
-                "mb_substr(): Argument #{} (${parameter}) must be between -{} and {}",
-                index + 1,
-                i64::MAX,
-                i64::MAX
-            )));
-        }
-    }
+    check_offsets(args::int(a, 1).unwrap_or_default(), args::int(a, 2))?;
     let encoding = encoding::argument(ctx, a, 3, "mb_substr")?;
     let start = args::int(a, 1).unwrap_or(0);
     let length = args::int(a, 2);
@@ -145,6 +143,19 @@ fn mb_substr(ctx: &mut dyn NativeEnv, a: &[impl args::Slot]) -> NativeResult {
         length,
         encoding,
     ))
+}
+
+fn check_offsets(start: i64, length: Option<i64>) -> Result<(), NativeError> {
+    for (number, parameter, value) in [(2, "start", Some(start)), (3, "length", length)] {
+        if value == Some(i64::MIN) {
+            return Err(NativeError::value_error(format!(
+                "mb_substr(): Argument #{number} (${parameter}) must be between -{} and {}",
+                i64::MAX,
+                i64::MAX
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Both native entry points finish a substring from the same borrowed input.
@@ -230,18 +241,9 @@ pub fn substring_of<'a>(
     encoding: Encoding,
 ) -> Cow<'a, [u8]> {
     if encoding == Encoding::Utf8 {
-        let slice = match text {
-            Some(TextKind::Ascii) => {
-                let (first, last) = bounds(bytes.len(), start, length);
-                Some(&bytes[first..last])
-            }
-            Some(TextKind::Utf8) => utf8_substring(bytes, start, length, true),
-            Some(TextKind::Binary) => None,
-            None => utf8_substring(bytes, start, length, false),
-        };
-        if let Some(slice) = slice {
-            return Cow::Borrowed(slice);
-        }
+        return slice_utf8(bytes, text, start, length, || {
+            crate::frameless::substitute(ctx)
+        });
     }
     if let Some(width) = encoding.fixed_width() {
         return Cow::Borrowed(fixed_width_substring(bytes, width, start, length));
@@ -249,6 +251,50 @@ pub fn substring_of<'a>(
     let points = decode(bytes, encoding);
     let (start, end) = bounds(points.len(), start, length);
     Cow::Owned(encode_result(ctx, &points[start..end], encoding))
+}
+
+/// The optional text kind must describe the entire input.
+pub fn mb_substr_utf8<'a>(
+    bytes: &'a [u8],
+    text: Option<TextKind>,
+    start: i64,
+    length: Option<i64>,
+    substitute: &Substitute,
+) -> Result<Cow<'a, [u8]>, NativeError> {
+    check_offsets(start, length)?;
+    Ok(slice_utf8(bytes, text, start, length, || {
+        substitute.clone()
+    }))
+}
+
+fn slice_utf8(
+    bytes: &[u8],
+    text: Option<TextKind>,
+    start: i64,
+    length: Option<i64>,
+    substitute: impl FnOnce() -> Substitute,
+) -> Cow<'_, [u8]> {
+    let slice = match text {
+        Some(TextKind::Ascii) => {
+            let (first, last) = bounds(bytes.len(), start, length);
+            Some(&bytes[first..last])
+        }
+        Some(TextKind::Utf8) => utf8_substring(bytes, start, length, true),
+        Some(TextKind::Binary) => None,
+        None => utf8_substring(bytes, start, length, false),
+    };
+    if let Some(slice) = slice {
+        return Cow::Borrowed(slice);
+    }
+    let (first, last) = bounds(mb_strlen_utf8(bytes, Some(TextKind::Binary)), start, length);
+    let points = crate::codec::utf8_points(bytes)
+        .skip(first)
+        .take(last - first);
+    Cow::Owned(crate::codec::encode_utf8(
+        points,
+        last - first,
+        &substitute(),
+    ))
 }
 
 /// Slices valid UTF-8 at character boundaries; `None` when the bytes that

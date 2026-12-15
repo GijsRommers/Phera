@@ -67,6 +67,32 @@ pub fn decode(bytes: &[u8], encoding: Encoding) -> Vec<u32> {
     }
 }
 
+pub(crate) fn utf8_points(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    bytes.utf8_chunks().flat_map(|chunk| {
+        chunk
+            .valid()
+            .chars()
+            .map(u32::from)
+            .chain((!chunk.invalid().is_empty()).then_some(BAD))
+    })
+}
+
+pub(crate) fn encode_utf8(
+    points: impl Iterator<Item = u32>,
+    capacity: usize,
+    substitute: &Substitute,
+) -> Vec<u8> {
+    let mut output = Vec::with_capacity(capacity);
+    for point in points {
+        if let Some(c) = char::from_u32(point) {
+            output.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        } else {
+            encode_substitute(point, Family::Utf8, substitute, &mut output);
+        }
+    }
+    output
+}
+
 pub fn encode(points: &[u32], encoding: Encoding, substitute: &Substitute) -> Vec<u8> {
     let family = encoding.family();
     match family {
@@ -74,20 +100,10 @@ pub fn encode(points: &[u32], encoding: Encoding, substitute: &Substitute) -> Ve
         Family::Transfer(transfer) => return transfer::encode(points, transfer),
         _ => {}
     }
-    let mut output = Vec::with_capacity(points.len());
     if let Family::Utf8 = family {
-        // Most strings are UTF-8: one loop without the dispatch of `encode_one`.
-        for &point in points {
-            match char::from_u32(point) {
-                Some(character) if point < 0x80 => output.push(character as u8),
-                Some(character) => {
-                    output.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
-                }
-                None => encode_substitute(point, family, substitute, &mut output),
-            }
-        }
-        return output;
+        return encode_utf8(points.iter().copied(), points.len(), substitute);
     }
+    let mut output = Vec::with_capacity(points.len());
     for &point in points {
         if !encode_one(point, family, &mut output) {
             encode_substitute(point, family, substitute, &mut output);

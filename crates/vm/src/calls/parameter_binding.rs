@@ -31,6 +31,22 @@ impl Vm {
         {
             return Ok(());
         }
+        // Named arguments may leave a required parameter open below the last
+        // one passed. PHP reports that gap before it checks any type.
+        let passed = (call.sent as usize).min(function.parameters.len());
+        for (index, parameter) in function.parameters[..passed].iter().enumerate() {
+            if !parameter.has_default
+                && !parameter.variadic
+                && self.registers.val_at(slots.slot(index)).is_undef()
+            {
+                return Err(NativeError::argument_count_error(format!(
+                    "{}(): Argument #{} (${}) not passed",
+                    self.code.function_name(entry),
+                    index + 1,
+                    self.code.unit(entry).names[parameter.name.index()]
+                )));
+            }
+        }
         for index in 0..function.parameters.len() {
             let parameter = &self.code.function(entry).parameters[index];
             if parameter.variadic {

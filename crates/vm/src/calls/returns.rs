@@ -251,6 +251,10 @@ impl Vm {
         };
         self.call_stack.pop_for_return();
         self.call_stack.abandon_calls_from(frame.start());
+        if frame.has_iterators() {
+            // A return out of `foreach` lets go of what it iterates over first.
+            self.release_temporaries(&frame);
+        }
         self.registers.release_frame(frame.start(), frame.base());
         // The loop gives such an entry a register; should one return any
         // other way, its kept `__isset` guard goes with it.

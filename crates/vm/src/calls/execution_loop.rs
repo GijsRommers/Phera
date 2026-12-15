@@ -29,7 +29,9 @@ use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::{Registers, WINDOW};
 use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
-use crate::fast::{ScalarStep, array_index_step, assign_literal, scalar_step};
+use crate::fast::{
+    ScalarStep, array_index_step, assign_literal, scalar_step, scalar_step_with_reads,
+};
 use crate::unit_caches::{PropSite, SiteRecord};
 
 /// How many loop rounds or calls a script may run before it lets other tasks
@@ -770,7 +772,8 @@ impl<'a> Machine<'a> {
                 }
             } else {
                 let frame_base = frame.base();
-                let Some((slots, rc_bits, heap)) = self.registers.window_parts_mut(frame_base)
+                let Some((prefix, slots, rc_bits, heap)) =
+                    self.registers.window_parts_mut(frame_base)
                 else {
                     self.work = work;
                     self.publish(ip);
@@ -784,13 +787,20 @@ impl<'a> Machine<'a> {
                     };
                     let previous = ip;
                     ip += 1;
-                    let step = match scalar_step::<GUARDED, _>(
+                    let step = match scalar_step_with_reads::<GUARDED, _>(
                         instruction,
                         slots,
                         rc_bits,
                         frame_base,
                         heap,
                         &mut ip,
+                        || {
+                            if frame.kind() == CallKind::Function {
+                                return None;
+                            }
+                            prefix.last().copied().filter(|this| this.is_obj_handle())
+                        },
+                        |constant| self.code.literals(facts).get(constant.index()),
                     ) {
                         ScalarStep::Fallback => match *instruction {
                             // Stay in the scalar loop for a proven global binding.
@@ -932,11 +942,10 @@ impl<'a> Machine<'a> {
         let base = position.frame.base();
         let mut ip = position.ip;
         match instruction {
-            Instruction::IterNext { iter, value, end } if position.frame.has_extras() => {
-                let Some(extras) = self.stack.current_extras_present() else {
+            Instruction::IterNext { iter, value, end } if position.frame.has_iterators() => {
+                let Some(iterators) = self.stack.current_iterators_present() else {
                     return Step::Slow;
                 };
-                let iterators = &mut extras.iterators;
                 let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
                 match crate::iteration::snapshot_step(
                     iter, value, end, iterators, slots, rc_bits, base, heap, &mut ip,
@@ -950,17 +959,16 @@ impl<'a> Machine<'a> {
                 key,
                 value,
                 end,
-            } if position.frame.has_extras() => {
+            } if position.frame.has_iterators() => {
                 if !GUARDED
                     && let Some(step) =
                         self.try_keyed_add_loop(iter, (key, value), end, position, &mut ip)
                 {
                     return step;
                 }
-                let Some(extras) = self.stack.current_extras_present() else {
+                let Some(iterators) = self.stack.current_iterators_present() else {
                     return Step::Slow;
                 };
-                let iterators = &mut extras.iterators;
                 let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
                 match crate::iteration::keyed_step(
                     iter,
@@ -1542,7 +1550,7 @@ impl<'a> Machine<'a> {
                 by_copy,
                 ..
             } => {
-                let unit_first = self.code.facts(position.frame.function).unit_first;
+                let unit_first = facts.unit_first;
                 self.enter_direct::<GUARDED>(
                     position,
                     unit_first,
@@ -1619,7 +1627,10 @@ impl<'a> Machine<'a> {
             | Instruction::ArraySet { .. }
             | Instruction::ArrayPush { .. }
             | Instruction::ArrayKeyExists { .. } => {
-                self.value_step::<GUARDED>(instruction, position)
+                self.work = *work;
+                let step = self.value_step::<GUARDED>(instruction, position);
+                *work = self.work;
+                step
             }
             // Listed, so that the instructions further_step never takes do
             // not pay for a call to it on their way to the VM.
@@ -1668,8 +1679,7 @@ impl<'a> Machine<'a> {
         let func = self.code.function(position.frame.function);
         let (dst_arr, expr_dst, clear_dst) = match_keyed_add_loop_fn(func, iter_ip, key, value)?;
         let budget = YIELD_AFTER_STEPS.saturating_sub(self.work).max(1);
-        let extras = self.stack.current_extras_present()?;
-        let iterators = &mut extras.iterators;
+        let iterators = self.stack.current_iterators_present()?;
         let base = position.frame.base();
         let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
         match crate::iteration::keyed_add_loop_step(

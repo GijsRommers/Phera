@@ -265,7 +265,7 @@ impl Machine<'_> {
                 Some(I::Return { src }) if *src == destination => {
                     let frame = position.frame;
                     let start = frame.base() - frame.kind().prefix();
-                    if !frame.has_extras()
+                    if !frame.has_side_state()
                         && frame.is_fast_return()
                         && frame.kind() != super::prepared_call::CallKind::Constructor
                         && self.stack.depth() > self.stop + 1

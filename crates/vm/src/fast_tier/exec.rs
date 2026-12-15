@@ -1728,7 +1728,7 @@ pub(crate) fn run_fast(
     let entry_can_fast_return = entry_depth > stop + 1
         && matches!(entry_frame.kind(), CallKind::Function | CallKind::Method)
         && entry_frame.destination().is_some()
-        && !entry_frame.has_extras()
+        && !entry_frame.has_side_state()
         && code.facts(entry_frame.function).local().is_some()
         && !stack.has_calls_from(entry_frame.start());
 

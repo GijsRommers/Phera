@@ -89,10 +89,12 @@ impl Machine<'_> {
         if let Some(object) = heap.as_object(first) {
             return Some(match (function, args.len()) {
                 (ClassFunction::ObjectId, 1) => Value::Int(object.id.into()),
-                (ClassFunction::GetClass, 1) => self.classes.for_object(object)?.name_value.clone(),
+                (ClassFunction::GetClass, 1) => {
+                    self.classes.borrow_for_object(object)?.name_value.clone()
+                }
                 (ClassFunction::GetParentClass, 1) => self
                     .classes
-                    .for_object(object)?
+                    .borrow_for_object(object)?
                     .parent
                     .as_ref()
                     .map_or(Value::Bool(false), |parent| parent.name_value.clone()),

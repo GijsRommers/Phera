@@ -65,12 +65,14 @@ pub fn partition_blocks(function: &Function) -> Vec<BasicBlock> {
             | Instruction::InitMethodCall { .. }
             | Instruction::InitCall { .. } => {
                 mark(&mut starts, ip + 2);
+                mark(&mut starts, argument_run_end(insts, ip));
             }
             Instruction::InitStaticCall { .. }
             | Instruction::StaticCall { .. }
             | Instruction::InitDynamicCall { .. } => {
                 mark(&mut starts, ip + 2);
                 mark(&mut starts, ip + 3);
+                mark(&mut starts, argument_run_end(insts, ip));
             }
             _ => {}
         }
@@ -95,6 +97,38 @@ pub fn partition_blocks(function: &Function) -> Vec<BasicBlock> {
         blocks.push(BasicBlock { start, end });
     }
     blocks
+}
+
+/// Where the VM's step for the instruction at `ip`, which finds a callee,
+/// usually stops: it also runs the sends that follow and the loads between
+/// them (`Machine::enter_with_sends` in `phera-vm`), up to the first instruction
+/// that is neither. At a `Call` that is after it, when the callee was a leaf.
+pub fn argument_run_end(insts: &[Instruction], ip: usize) -> usize {
+    let mut end = ip + 1;
+    while matches!(
+        insts.get(end),
+        Some(
+            Instruction::SendLocal { .. }
+                | Instruction::SendValue { .. }
+                | Instruction::SendTake { .. }
+                | Instruction::SendConst { .. }
+                | Instruction::SendPath { .. }
+                | Instruction::SendSpread { .. }
+                | Instruction::LoadInt { .. }
+                | Instruction::LoadConst { .. }
+                | Instruction::LoadNull { .. }
+                | Instruction::LoadBool { .. }
+                | Instruction::Move { .. }
+                | Instruction::FetchClassName { .. }
+                | Instruction::FetchIndex { .. }
+        )
+    ) {
+        end += 1;
+    }
+    match insts.get(end) {
+        Some(Instruction::Call { .. }) => end + 1,
+        _ => end,
+    }
 }
 
 /// Returns the explicit jump/branch target of `inst`, if any.
