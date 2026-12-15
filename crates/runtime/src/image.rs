@@ -87,6 +87,11 @@ pub fn registry_fingerprint(registry: &Registry) -> [u8; 16] {
     for (name, value, deprecated) in registry.constant_entries_in_order() {
         out.text(name);
         out.bytes(&[u8::from(deprecated.is_some())]);
+        // The path of the running binary: `phera build` writes the hash into
+        // another binary, and either may be moved.
+        if name == "PHP_BINARY" {
+            continue;
+        }
         match value {
             ConstantValue::Null => out.bytes(&[0]),
             ConstantValue::Bool(v) => out.bytes(&[1, u8::from(*v)]),
@@ -352,6 +357,17 @@ pub fn compile_bytes_for_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A native binary runs from another path than the `phera` that built it.
+    #[test]
+    fn the_fingerprint_does_not_depend_on_where_the_binary_is() {
+        let at = |path: &'static str| {
+            let mut registry = Registry::default();
+            registry.constant("PHP_BINARY", path);
+            registry_fingerprint(&registry)
+        };
+        assert_eq!(at("/usr/bin/phera"), at("/srv/app"));
+    }
 
     #[test]
     fn native_inventory_includes_shipped_symfony_runtime_subclass() {
