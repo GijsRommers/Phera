@@ -203,3 +203,80 @@ fn framework_benchmark() {
         &bench_framework_patterns::registry()
     ));
 }
+
+#[test]
+fn val8_matches_the_generated_code_abi() {
+    use phera_native_gen::aot2::abi::{Aot2Res, Aot2Val};
+    use phera_value::val8::Val;
+    assert_eq!(size_of::<Val>(), 8);
+    assert!(!std::mem::needs_drop::<Val>());
+
+    for (ours, theirs) in [
+        (Val::TAG_SPECIAL, Aot2Val::TAG_SPECIAL),
+        (Val::TAG_INT48, Aot2Val::TAG_INT48),
+        (Val::TAG_INTERNED, Aot2Val::TAG_INTERNED),
+        (Val::TAG_SMALLSTR, Aot2Val::TAG_SMALLSTR),
+        (Val::RC_BASE, Aot2Val::RC_BASE),
+        (Val::TAG_OBJECT, Aot2Val::TAG_OBJECT),
+        (Val::TAG_ARRAY, Aot2Val::TAG_ARRAY),
+        (Val::TAG_STRING, Aot2Val::TAG_STRING),
+        (Val::TAG_OTHER, Aot2Val::TAG_OTHER),
+        (Val::TAG_WIDE_INT, Aot2Val::TAG_OTHER),
+        (Val::OBJ_HAS_DTOR, Aot2Val::OBJ_HAS_DTOR),
+        (Val::UNDEF.0, Aot2Val::UNDEF.0),
+        (Val::NULL.0, Aot2Val::NULL.0),
+        (Val::FALSE.0, Aot2Val::FALSE.0),
+        (Val::TRUE.0, Aot2Val::TRUE.0),
+        (Val::EMPTY_ARR.0, Aot2Val::EMPTY_ARR.0),
+        (Val::DECLINED.0, Aot2Res::DECLINED.val().0),
+        (Val::object(9, true).0, Aot2Val::object(9, true).0),
+        (Val::object(9, false).0, Aot2Val::object(9, false).0),
+    ] {
+        assert_eq!(ours, theirs);
+    }
+    for value in [0, 1, -1, 1 << 46, 1 << 47, -(1 << 47), i64::MIN, i64::MAX] {
+        assert_eq!(
+            Val::int48(value).map(|val| val.0),
+            Aot2Val::int48(value).map(|val| val.0)
+        );
+    }
+    for bits in [0, 1 << 63, 0x7FF8 << 48, 0xFFF8 << 48, 0xFFF9 << 48, !0] {
+        let value = f64::from_bits(bits);
+        assert_eq!(Val::float(value).0, Aot2Val::float(value).0);
+    }
+
+    // The predicates agree on every tag, and on bit 47 and the sub-tags.
+    for tag in 0xFFF0..=0xFFFF_u64 {
+        for payload in [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            1 << 40,
+            1 << 46,
+            1 << 47,
+            6 << 45,
+            7 << 45,
+            (1 << 48) - 1,
+        ] {
+            let bits = tag << 48 | payload;
+            let (ours, theirs) = (Val(bits), Aot2Val(bits));
+            assert_eq!(ours.is_rc(), theirs.is_rc());
+            assert_eq!(ours.is_undef(), theirs.is_undef());
+            assert_eq!(ours.is_unset(), theirs.is_unset());
+            assert_eq!(ours.is_null(), theirs.is_null());
+            assert_eq!(ours.is_bool(), theirs.is_bool());
+            assert_eq!(ours.is_true(), theirs.is_true());
+            assert_eq!(ours.is_int48(), theirs.is_int48());
+            assert_eq!(ours.is_float(), theirs.is_float());
+            assert_eq!(ours.is_string(), theirs.is_string());
+            assert_eq!(ours.is_array(), theirs.is_array());
+            assert_eq!(ours.is_object(), theirs.is_object());
+            assert_eq!(ours.small_int(), theirs.small_int());
+            assert_eq!(ours.handle(), theirs.handle());
+            assert_eq!(ours.or_null().0, theirs.or_null().0);
+        }
+    }
+}

@@ -608,7 +608,7 @@ impl Heap {
     /// The loop a register stands for, if it has started.
     #[inline(always)]
     pub fn iter_mut(&mut self, word: WordVal) -> Option<&mut WordIter> {
-        if word.0 >> 46 != WordVal::OTHER_ITER >> 46 {
+        if !word.is_iterator() {
             return None;
         }
         match &mut self.others.data[word.handle() as usize] {
