@@ -31,6 +31,7 @@ enum Definition {
     Type,
     Group,
     Attribute,
+    AttributeGroup,
 }
 
 pub(crate) struct SchemaFile {
@@ -60,6 +61,7 @@ impl Schema {
                 "complexType" | "simpleType" => Definition::Type,
                 "group" => Definition::Group,
                 "attribute" => Definition::Attribute,
+                "attributeGroup" => Definition::AttributeGroup,
                 _ => continue,
             };
             if let Some(name) = attr(&schema.arena, node, "name") {

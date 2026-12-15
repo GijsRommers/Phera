@@ -100,3 +100,24 @@ fn fork_config(
         disabled: config.disabled,
     }))
 }
+
+/// Open an explicit XML input or output URI with the request's libxml context.
+pub async fn open_stream(context: &mut dyn Context, uri: &[u8], mode: &str) -> NativeResult {
+    let supplied = context
+        .state()
+        .get_or_default::<Config>()
+        .stream_context
+        .clone()
+        .unwrap_or(Value::Null);
+    context
+        .call(
+            &Value::from("fopen"),
+            vec![
+                Value::from(uri.to_vec()),
+                Value::from(mode.to_owned()),
+                Value::Bool(false),
+                supplied,
+            ],
+        )
+        .await
+}

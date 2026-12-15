@@ -9,6 +9,7 @@
 mod constants;
 mod loaders;
 pub(super) use constants::register_dom_constants;
+pub use loaders::open_stream;
 
 use phera_extension_api::value::ArrayKey;
 use phera_extension_api::{
