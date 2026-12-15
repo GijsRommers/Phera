@@ -111,7 +111,14 @@ impl Vm {
             }
             _ => false,
         };
-        if (!is_breakable(instruction) || loop_back) && !debugger.force_break {
+        if loop_back && !debugger.force_break {
+            // The loop header is not a new line, but passing it ends the
+            // iteration: a body made of a single breakable instruction must
+            // still begin a new line on the next pass.
+            debugger.visit(position);
+            return false;
+        }
+        if !is_breakable(instruction) && !debugger.force_break {
             return false;
         }
         let previous = debugger.visit(position);

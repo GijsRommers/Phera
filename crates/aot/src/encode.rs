@@ -499,6 +499,7 @@ fn encode_function(
         write_u16(out, site.arguments);
         write_u32(out, site.after.0);
         write_u8(out, u8::from(site.receiver_taken));
+        write_u8(out, u8::from(site.this));
     }
 
     write_len(out, func.site_arguments.len())?;

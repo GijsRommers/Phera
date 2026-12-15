@@ -304,6 +304,11 @@ fn validate_function(func: &Function, unit: &CompiledUnit, label: &str) -> Resul
         check_reg(site.receiver, regs, label, i)?;
         check_name(site.method, names, label, i)?;
         check_target(site.after, ins_len, label, i)?;
+        if site.this && site.receiver_taken {
+            return Err(ImageError::Validation(format!(
+                "{label}: method site#{i} takes $this"
+            )));
+        }
         let end = (site.first_argument as usize)
             .checked_add(site.arguments as usize)
             .ok_or_else(|| ImageError::Validation(format!("{label}: method site#{i} overflow")))?;

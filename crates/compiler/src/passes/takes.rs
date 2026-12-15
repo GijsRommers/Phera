@@ -182,7 +182,9 @@ fn mark_taken_receivers(function: &mut Function) {
             function.instructions.swap(call, clear);
             function.lines.swap(call, clear);
             function.method_sites[index].after = Target(site.after.0 + 1);
-            function.method_sites[index].receiver_taken = true;
+            // A site on `$this` never filled the register on its quick
+            // entry: the `Clear` belongs to the general sequence alone.
+            function.method_sites[index].receiver_taken = !site.this;
         }
     }
 }

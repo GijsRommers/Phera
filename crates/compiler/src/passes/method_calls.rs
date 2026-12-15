@@ -52,6 +52,10 @@ struct FoundCall {
     /// Literal loads into a register the call already loaded, with the
     /// send that reads them: each gets a register of its own.
     renamed: Vec<(usize, usize)>,
+    /// The receiver is the `FetchThis` just before `init`, into a
+    /// temporary nothing else reads: the site reads `$this` itself, and
+    /// the `FetchThis` moves into the general sequence.
+    this: bool,
 }
 
 /// Give the eligible method calls of one function a `CallMethod`, after
@@ -79,6 +83,14 @@ pub(crate) fn rewrite(function: &mut Function) {
             index += 1;
             continue;
         };
+        // `$this->m()`: the `FetchThis` goes after `CallMethod`, and a jump
+        // to it lands on the call's start.
+        let this = call.this.then(|| {
+            instructions.pop();
+            lines.pop();
+            moved[call.init - 1] = instructions.len() as u32;
+            call.init - 1
+        });
         // A jump to the call's start lands on its literal loads, which now
         // come first.
         for slot in &mut moved[call.init..=call.call] {
@@ -105,6 +117,10 @@ pub(crate) fn rewrite(function: &mut Function) {
         lines.push(line(call.call));
         // The general sequence. A jump to the call keeps landing on its
         // start (set above), not on this `InitMethodCall`.
+        if let Some(fetch) = this {
+            instructions.push(old[fetch]);
+            lines.push(line(fetch));
+        }
         instructions.push(old[call.init]);
         lines.push(line(call.init));
         for written_out in call
@@ -125,6 +141,7 @@ pub(crate) fn rewrite(function: &mut Function) {
             after: Target(instructions.len() as u32),
             // Settled by the takes pass, once the code no longer moves.
             receiver_taken: false,
+            this: call.this,
         });
         index = call.call + 1;
     }
@@ -264,6 +281,7 @@ fn plain_call(
                 sends.push((index, SiteArgument::Value(src)));
             }
             Instruction::Call { dst, result } => {
+                let this = receives_this(function, (init, index), receiver, locals, targets);
                 return (sends.len() <= usize::from(u16::MAX)).then_some(FoundCall {
                     init,
                     receiver,
@@ -274,12 +292,32 @@ fn plain_call(
                     sends,
                     call: index,
                     renamed,
+                    this,
                 });
             }
             _ => return None,
         }
     }
     None
+}
+
+/// Whether the receiver of the call from `init` to `call` is a temporary
+/// that the `FetchThis` just before it fills and that nothing reads after
+/// the call: then the site may read `$this` itself.
+fn receives_this(
+    function: &Function,
+    (init, call): (usize, usize),
+    receiver: Reg,
+    locals: usize,
+    targets: &HashSet<usize>,
+) -> bool {
+    receiver.index() >= locals
+        && !targets.contains(&init)
+        && init
+            .checked_sub(1)
+            .and_then(|fetch| function.instructions.get(fetch))
+            == Some(&Instruction::FetchThis { dst: receiver })
+        && crate::passes::integer_operands::dead_after(function, call, receiver)
 }
 
 #[cfg(test)]
@@ -359,6 +397,41 @@ mod tests {
         assert!(matches!(code[call + 3], Instruction::SendValue { .. }));
         assert!(matches!(code[call + 4], Instruction::Call { .. }));
         assert_eq!(site.after, Target(call as u32 + 5));
+    }
+
+    #[test]
+    fn a_call_on_this_reads_this_and_fetches_it_only_in_the_general_sequence() {
+        let source = r#"<?php class C {
+            function f($a) { return $this->m($a, 7) + $this->m($a, 8); }
+            function g($a) { $t = $this; return $t->m($a); }
+            function m($a, $b = 0) { return 1; }
+        }"#;
+        let other = function(source, "C::g");
+        let function = function(source, "C::f");
+        assert_eq!(function.method_sites.len(), 2);
+        for (index, site) in function.method_sites.iter().enumerate() {
+            assert!(site.this, "site#{index}");
+            assert!(!site.receiver_taken, "site#{index}");
+            let call = function
+                .instructions
+                .iter()
+                .position(
+                    |i| matches!(i, Instruction::CallMethod { site, .. } if site.index() == index),
+                )
+                .expect("CallMethod");
+            let code = &function.instructions;
+            assert!(!matches!(code[call - 1], Instruction::FetchThis { .. }));
+            assert_eq!(
+                code[call + 1],
+                Instruction::FetchThis { dst: site.receiver }
+            );
+            assert!(matches!(
+                code[call + 2],
+                Instruction::InitMethodCall { receiver, .. } if receiver == site.receiver
+            ));
+        }
+        // A variable holding `$this` is not `$this` for the site.
+        assert!(other.method_sites.iter().all(|site| !site.this));
     }
 
     #[test]

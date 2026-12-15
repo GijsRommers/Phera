@@ -1096,7 +1096,20 @@ fn lower_body(
                         } else {
                             (dst.0 as u8, false, after)
                         };
-                    let flags = u8::from(site_def.receiver_taken) | (u8::from(fused_assign) << 1);
+                    // A site on `$this` reads the receiver into its register
+                    // here, as the `FetchThis` before the call did, and takes it.
+                    if site_def.this {
+                        ops.push(FastOp::new(
+                            Op::FetchThis,
+                            site_def.receiver.0 as u8,
+                            0,
+                            0,
+                            0,
+                        ));
+                        bc_ip.push(i as u32);
+                    }
+                    let flags = u8::from(site_def.receiver_taken || site_def.this)
+                        | (u8::from(fused_assign) << 1);
                     ops.push(FastOp::new(
                         Op::CallMethod,
                         final_dst,
@@ -3229,7 +3242,9 @@ fn visit_reads(function: &Function, inst: I, read: &mut impl FnMut(Reg)) {
         I::InitMethodCall { receiver, .. } => read(receiver),
         I::CallMethod { site, .. } => {
             if let Some(site_def) = function.method_sites.get(site.index()) {
-                read(site_def.receiver);
+                if !site_def.this {
+                    read(site_def.receiver);
+                }
                 for arg in &function.site_arguments[site_def.argument_range()] {
                     read(arg.register());
                 }

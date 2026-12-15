@@ -106,11 +106,10 @@ impl Machine<'_> {
         let Some(sent) = site_arguments.get(site.argument_range()) else {
             return declined;
         };
-        let Some([Some(Value::Object(object))]) = self
-            .registers
-            .window(base + site.receiver.index(), 1)
-            .get(..)
-        else {
+        let Some(receiver) = super::fast_methods::site_receiver(position, site) else {
+            return declined;
+        };
+        let Some([Some(Value::Object(object))]) = self.registers.window(receiver, 1).get(..) else {
             return declined;
         };
         if self.classes.has_lazy_objects && object.lazy().is_some() {
@@ -131,7 +130,7 @@ impl Machine<'_> {
             return declined;
         };
         if site.receiver_taken {
-            drop(self.registers.take_defined(base + site.receiver.index()));
+            drop(self.registers.take_defined(receiver));
         }
         self.registers.put(base + destination.index(), value);
         Step::Done(site.after.index())

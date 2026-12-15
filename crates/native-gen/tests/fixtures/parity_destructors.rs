@@ -147,13 +147,12 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
 
 // PHP: Watch::__construct
 pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    'b10: {    'b9: {    'b5: {    'b1: {    'b0: {
+    'b9: {    'b5: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
         1 => break 'b1,
         5 => break 'b5,
         9 => break 'b9,
-        10 => break 'b10,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
@@ -169,19 +168,17 @@ pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     if let Err(exit) = ctx.concat(7, Reg(2), Reg(2), Reg(3)) { return exit; }
     if let Err(exit) = ctx.echo(8, Reg(2)) { return exit; }
     }
-    if let Err(exit) = ctx.clear_set(9, phera_bytecode::RegisterSet { first: Reg(2), others: 3 }) { return exit; }
-    }
+    if ctx.clear_reg(Reg(4)) { return CompiledExit::Destructors { ip: 10 }; }
     return ctx.return_at(10, None);
 }
 
 // PHP: Watch::__destruct
 pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    'b9: {    'b8: {    'b4: {    'b0: {
+    'b8: {    'b4: {    'b0: {
     match resume {
         0 => break 'b0,
         4 => break 'b4,
         8 => break 'b8,
-        9 => break 'b9,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
@@ -195,8 +192,7 @@ pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     if let Err(exit) = ctx.concat(6, Reg(0), Reg(0), Reg(1)) { return exit; }
     if let Err(exit) = ctx.echo(7, Reg(0)) { return exit; }
     }
-    if let Err(exit) = ctx.clear_set(8, phera_bytecode::RegisterSet { first: Reg(0), others: 3 }) { return exit; }
-    }
+    if ctx.clear_reg(Reg(2)) { return CompiledExit::Destructors { ip: 9 }; }
     return ctx.return_at(9, None);
 }
 
@@ -295,8 +291,7 @@ pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     if let Err(exit) = ctx.load_const(12, Reg(1), ConstId(13)) { return exit; }
     if let Err(exit) = ctx.echo(13, Reg(1)) { return exit; }
     }
-    if ctx.clear_reg(Reg(1)) { return CompiledExit::Destructors { ip: 15 }; }
-    return ctx.return_at(15, None);
+    return ctx.return_at(14, None);
 }
 
 // PHP: nested

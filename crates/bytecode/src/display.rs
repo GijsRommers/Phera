@@ -60,7 +60,7 @@ impl CompiledUnit {
                 .unwrap_or_default();
             writeln!(
                 f,
-                "  site#{index} = {:?}->{:?}({arguments:?}), after {:?}{}",
+                "  site#{index} = {:?}->{:?}({arguments:?}), after {:?}{}{}",
                 site.receiver,
                 site.method,
                 site.after,
@@ -68,7 +68,8 @@ impl CompiledUnit {
                     ", takes the receiver"
                 } else {
                     ""
-                }
+                },
+                if site.this { ", on $this" } else { "" }
             )?;
         }
         for (index, handler) in function.handlers.iter().enumerate() {

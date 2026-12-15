@@ -1181,6 +1181,7 @@ fn decode_function(cur: &mut Cursor<'_>, pool: &StringPool) -> Result<Function, 
         let arguments = cur.u16()?;
         let after = Target(cur.u32()?);
         let receiver_taken = cur.bool("method_site.receiver_taken")?;
+        let this = cur.bool("method_site.this")?;
         method_sites.push(MethodSite {
             receiver,
             method,
@@ -1188,6 +1189,7 @@ fn decode_function(cur: &mut Cursor<'_>, pool: &StringPool) -> Result<Function, 
             arguments,
             after,
             receiver_taken,
+            this,
         });
     }
 

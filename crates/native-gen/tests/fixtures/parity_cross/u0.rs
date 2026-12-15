@@ -168,13 +168,13 @@ pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(value) = value { return ctx.direct_entered(11, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
-    'b11: {    'b9: {    'b8: {    'b7: {    'b6: {    'b3: {    'b2: {    'b1: {    'b0: {
+    'b11: {    'b9: {    'b8: {    'b7: {    'b5: {    'b3: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
         1 => break 'b1,
         2 => break 'b2,
         3 => break 'b3,
-        6 => break 'b6,
+        5 => break 'b5,
         7 => break 'b7,
         8 => break 'b8,
         9 => break 'b9,
@@ -211,7 +211,6 @@ pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     if let Err(exit) = ctx.load_const(2, Reg(1), ConstId(5)) { return exit; }
     }
     if let Err(exit) = ctx.concat(3, Reg(0), Reg(0), Reg(1)) { return exit; }
-    if let Err(exit) = ctx.fetch_this(4, Reg(1)) { return exit; }
     if !G && !RESTARTS_U0_F1.off() {
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
@@ -222,18 +221,18 @@ pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
             direct::discard(receiver); value
         };
         if let Some(value) = direct {
-            ctx.direct_consume(Reg(1));
-            if let Err(exit) = ctx.direct_result(5, Reg(2), value) { return exit; }
+            if let Err(exit) = ctx.direct_result(4, Reg(2), value) { return exit; }
             break 'b9;
         }
     }
-    match ctx.call_method_known(5, MethodSiteId(0), Reg(2), phera_aot_u0_f1::<G>) {
-        Ok(6) => {}
+    match ctx.call_method_known(4, MethodSiteId(0), Reg(2), phera_aot_u0_f1::<G>) {
+        Ok(5) => {}
         Ok(9) => { break 'b9; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
+    if let Err(exit) = ctx.fetch_this(5, Reg(1)) { return exit; }
     match ctx.init_method_call(6, Reg(1), NameId(0)) {
         Ok(7) => {}
         Ok(8) => { break 'b8; }
@@ -273,7 +272,6 @@ fn fast_u0_f2_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     { let (g, how, gc) = ctx.direct_static(f, 0, (0, super::u1::phera_aot_u1_f5::<false>), this, called)?; let this = match how { DirectThis::None => None, DirectThis::Caller => Some(this?) }; let value = super::u1::fast_u1_f5::<G>(ctx, g, this, gc, depth + 1)?; direct::set(&mut r0, value); }
     { let value = ctx.direct_const(f, ConstId(5))?; direct::set(&mut r1, value); }
     { let value = direct::binary(BinaryOp::Concat, r0.as_ref()?, r1.as_ref()?)?; direct::set(&mut r0, value); }
-    { let value = direct::copy(this?); direct::set(&mut r1, value); }
     'b9: {
     if RESTARTS_U0_F1.off() { return None; }
     { let receiver = r1.as_ref()?; let g = ctx.direct_method(f, MethodSiteId(0), receiver, 0, phera_aot_u0_f1::<false>)?; let value = fast_u0_f1::<G>(ctx, g, Some(receiver), DirectClass::NONE, depth + 1)?; direct::set(&mut r2, value); }

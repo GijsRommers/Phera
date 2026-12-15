@@ -78,6 +78,10 @@ pub struct MethodSite {
     /// quick entry makes moves it into `$this`, and the general sequence
     /// clears it just before its `Call`, once the prepared call holds it.
     pub receiver_taken: bool,
+    /// The receiver is `$this`: the quick entry reads it from the frame,
+    /// and the general sequence starts with the `FetchThis` into `receiver`
+    /// that came before the call, ahead of its `InitMethodCall`.
+    pub this: bool,
 }
 
 impl MethodSite {
