@@ -161,3 +161,23 @@ fixed register window loop and `completed` counts those handled directly
 by compact dispatch. These exclude compiled bodies, specialized loops,
 wide frames and the separate debugger and instruction-counting loops.
 The ratio measures coverage. Use end-to-end timings to measure speed.
+
+### Profile-guided builds
+
+The release script accepts `--word-vm` for both compiler passes. To
+compare the two interpreters, give each build its own output directory
+and train them with the same workloads.
+
+```sh
+CARGO_TARGET_DIR=target/standard bash .github/scripts/build-pgo.sh
+CARGO_TARGET_DIR=target/compact bash .github/scripts/build-pgo.sh --word-vm
+```
+
+By default both commands run the project's CLI and HTTP training suite.
+To train on a local application, add `--train-with ./train-app` to each
+command. The executable receives the absolute path of the instrumented
+interpreter as its only argument and runs from the repository root.
+It replaces the built-in training suite. Use a disposable application
+database, keep `LLVM_PROFILE_FILE` in the environment, validate responses
+and stop workers cleanly before exiting. A nonzero exit stops the build.
+Measure separate requests after training and check unrelated routes too.
