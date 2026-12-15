@@ -984,6 +984,12 @@ impl CodeTable {
         &self.loaded(function).cache
     }
 
+    /// The dispatch loop already holds the active function's facts.
+    #[inline]
+    pub(crate) fn literals(&self, facts: &FunctionFacts) -> &[phera_value::Value] {
+        &self.units[facts.unit.0 as usize].cache.constants
+    }
+
     /// The function's number within its file; `None` for top-level code.
     pub(crate) fn local(&self, function: FunctionIndex) -> Option<usize> {
         self.facts(function).local().map(|local| local as usize)

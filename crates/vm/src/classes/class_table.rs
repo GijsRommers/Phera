@@ -761,6 +761,17 @@ impl ClassTable {
         }
     }
 
+    /// Read class metadata while the receiver stays alive. Native
+    /// receivers can supply their own class implementation.
+    #[inline]
+    pub(crate) fn borrow_for_object<'a>(&'a self, object: &'a Object) -> Option<&'a Class> {
+        object
+            .class
+            .as_any()
+            .downcast_ref::<Class>()
+            .or_else(|| self.get_ref(object.class.name()).map(Rc::as_ref))
+    }
+
     /// Mirrors name lookup for external handles, while linked VM classes carry
     /// a weak self identity whose owner is already kept alive by the object.
     pub(crate) fn for_object(&self, object: &Object) -> Option<Rc<Class>> {

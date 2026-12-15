@@ -85,11 +85,11 @@ impl Machine<'_> {
     ) -> Option<Value> {
         Some(match (function, args) {
             (ClassFunction::GetClass, [Some(Value::Object(object))]) => {
-                self.classes.for_object(object)?.name_value.clone()
+                self.classes.borrow_for_object(object)?.name_value.clone()
             }
             (ClassFunction::GetParentClass, [Some(Value::Object(object))]) => self
                 .classes
-                .for_object(object)?
+                .borrow_for_object(object)?
                 .parent
                 .as_ref()
                 .map_or(Value::Bool(false), |parent| parent.name_value.clone()),

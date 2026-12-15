@@ -24,7 +24,7 @@ use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::fast::{ScalarStep, store};
-use crate::fast_values::value_step;
+use crate::fast_values::value_step_on_window;
 use crate::unit_caches::GlobalBinding;
 
 impl Machine<'_> {
@@ -85,7 +85,7 @@ impl Machine<'_> {
                 };
                 let answer = match self.registers.slot_at(base + src.index()) {
                     Some(Some(Value::Object(obj))) => {
-                        self.classes.for_object(obj).is_some_and(|class| {
+                        self.classes.borrow_for_object(obj).is_some_and(|class| {
                             self.classes
                                 .get_ref(name)
                                 .is_some_and(|target| class.derives_from_index(target.index))
@@ -586,15 +586,16 @@ impl Machine<'_> {
     /// A simple instruction on values other than integers, on the running
     /// frame's registers. `Machine::step` calls it directly for the value
     /// operators, so that they pass one dispatch, not three.
-    #[inline(never)]
+    // Only inline the frame adapter. The operator match stays out of line.
+    #[inline(always)]
     pub(super) fn value_step<const GUARDED: bool>(
         &mut self,
         instruction: &Instruction,
         position: Position,
     ) -> Step {
         let slots = self.registers.tail_mut(position.frame.base());
-        let mut ip = position.ip;
-        match value_step::<GUARDED>(instruction, slots, &mut ip) {
+        let (result, ip) = value_step_on_window::<GUARDED>(instruction, slots, position.ip);
+        match result {
             ScalarStep::Fallback => Step::Slow,
             // A jump back is a loop round, like one in the inner loop.
             ScalarStep::Complete if ip < position.ip && self.spend_work() => {

@@ -29,7 +29,9 @@ use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::{Registers, WINDOW};
 use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
-use crate::fast::{ScalarStep, array_index_step, assign_literal, scalar_step};
+use crate::fast::{
+    ScalarStep, array_index_step, assign_literal, scalar_step, scalar_step_with_reads,
+};
 use crate::unit_caches::{PropSite, SiteRecord};
 
 /// How many loop rounds or calls a script may run before it lets other tasks
@@ -765,7 +767,7 @@ impl<'a> Machine<'a> {
                     }
                 }
             } else {
-                let Some(slots) = self.registers.window_at(frame.base()) else {
+                let Some((prefix, slots)) = self.registers.window_at(frame.base()) else {
                     self.work = work;
                     self.publish(ip);
                     return LoopExit::Invalid;
@@ -778,7 +780,21 @@ impl<'a> Machine<'a> {
                     };
                     let previous = ip;
                     ip += 1;
-                    let step = match scalar_step::<GUARDED, _>(instruction, slots, &mut ip) {
+                    let step = match scalar_step_with_reads::<GUARDED, _>(
+                        instruction,
+                        slots,
+                        &mut ip,
+                        || {
+                            if frame.kind() == CallKind::Function {
+                                return None;
+                            }
+                            let Some(Some(Value::Object(this))) = prefix.last() else {
+                                return None;
+                            };
+                            Some(Value::Object(this.clone()))
+                        },
+                        |constant| self.code.literals(facts).get(constant.index()).cloned(),
+                    ) {
                         ScalarStep::Fallback => match *instruction {
                             // Stay in the scalar loop for a proven global binding.
                             // The guard must run before any argument side effects.
@@ -1510,7 +1526,7 @@ impl<'a> Machine<'a> {
                 by_copy,
                 ..
             } => {
-                let unit_first = self.code.facts(position.frame.function).unit_first;
+                let unit_first = facts.unit_first;
                 self.enter_direct::<GUARDED>(
                     position,
                     unit_first,
@@ -1587,7 +1603,10 @@ impl<'a> Machine<'a> {
             | Instruction::ArraySet { .. }
             | Instruction::ArrayPush { .. }
             | Instruction::ArrayKeyExists { .. } => {
-                self.value_step::<GUARDED>(instruction, position)
+                self.work = *work;
+                let step = self.value_step::<GUARDED>(instruction, position);
+                *work = self.work;
+                step
             }
             // Listed, so that the instructions further_step never takes do
             // not pay for a call to it on their way to the VM.

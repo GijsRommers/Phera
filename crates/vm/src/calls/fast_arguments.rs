@@ -282,9 +282,9 @@ impl Machine<'_> {
             Some(Value::Reference(cell)) => Value::Reference(cell.clone()),
             _ => {
                 let value = local.take().unwrap_or_default();
-                let reference = Value::Reference(Rc::new(RefCell::new(value)));
-                *local = Some(reference.clone());
-                reference
+                let cell = Rc::new(RefCell::new(value));
+                *local = Some(Value::Reference(cell.clone()));
+                Value::Reference(cell)
             }
         };
         self.registers
