@@ -214,7 +214,8 @@ impl Machine<'_> {
     ) -> Step {
         let result = match body {
             LeanBody::Window(window_body) => {
-                let operands = self.registers.take_operands(base, count);
+                let mut operands = super::registers::Operands::new();
+                self.registers.take_operands(base, count, &mut operands);
                 let mut env = loop_env!(self, position);
                 let result = window_body(&mut env, &operands);
                 let raised = env.pending;

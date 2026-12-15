@@ -567,25 +567,27 @@ impl Registers {
     /// The arguments in a register window, for a native function's selector:
     /// the registers keep them.
     #[inline(never)]
-    pub(crate) fn copy_operands(&self, base: usize, count: usize) -> Operands {
-        self.window_vals(base, count)
-            .iter()
-            .map(|&val| self.heap.to_value(val))
-            .collect()
+    pub(crate) fn copy_operands(&self, base: usize, count: usize, operands: &mut Operands) {
+        for &val in self.window_vals(base, count) {
+            operands.push(self.heap.to_value(val));
+        }
     }
 
     /// Move the arguments of a native function out of their registers. A
     /// function that declines them gets them back by
     /// [`Self::return_operands`].
     #[inline(never)]
-    pub(crate) fn take_operands(&mut self, base: usize, count: usize) -> Operands {
+    pub(crate) fn take_operands(&mut self, base: usize, count: usize, operands: &mut Operands) {
         let end = (base + count).min(self.slots.len());
-        let operands = self.slots[base..end]
-            .iter_mut()
-            .map(|slot| self.heap.take_value(std::mem::take(slot)))
-            .collect();
+        for slot in &mut self.slots[base..end] {
+            let val = std::mem::take(slot);
+            operands.push(if val.is_rc() {
+                Some(self.heap.take_counted(val))
+            } else {
+                self.heap.to_value(val)
+            });
+        }
         clear_rc_range(&mut self.rc_bits, base, end);
-        operands
     }
 
     /// Put back what [`Self::take_operands`] moved out of `base`.

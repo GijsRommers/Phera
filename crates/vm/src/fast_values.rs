@@ -226,13 +226,23 @@ pub(crate) fn string_comparison_vm(
     if left.bits() == right.bits() && (left.is_interned() || left.is_small_str()) {
         return Some(equal);
     }
+    if !left.is_any_string() || !right.is_any_string() {
+        return None;
+    }
+    Some(equal_strings(left, right, loose, heap)? == equal)
+}
+
+/// Whether two string registers hold the same bytes; `None` for a loose
+/// comparison that may have to compare numbers.
+#[inline(never)]
+fn equal_strings(left: VmVal, right: VmVal, loose: bool, heap: &VmHeap) -> Option<bool> {
     let (mut lbuf, mut rbuf) = ([0u8; 5], [0u8; 5]);
     let lb = heap.str_bytes(left, &mut lbuf)?;
     let rb = heap.str_bytes(right, &mut rbuf)?;
     if loose && may_be_numeric(lb) && may_be_numeric(rb) {
         return None;
     }
-    Some((lb == rb) == equal)
+    Some(lb == rb)
 }
 
 /// `Binary`: `$left . $right`, `$a === $b`, `$x + $y` on plain values.
@@ -291,18 +301,28 @@ pub(crate) fn binary_value<const GUARDED: bool>(
             return store_val::<GUARDED, _>(slots, rc_bits, base, heap, dst, val);
         }
     }
-    let (Some(left), Some(right)) = (heap.to_value_deref(left_v), heap.to_value_deref(right_v))
-    else {
-        return ScalarStep::Fallback;
-    };
-    match plain_binary(op, &left, &right) {
-        Some(value) => store_value::<GUARDED, _>(slots, rc_bits, base, heap, dst, value),
+    match binary_through_values(op, left_v, right_v, heap) {
+        Some(value) => store_val::<GUARDED, _>(slots, rc_bits, base, heap, dst, value),
         None => ScalarStep::Fallback,
     }
 }
 
+/// [`plain_binary`] of two registers, for operands the loop has no
+/// instruction-level case for. One copy for every binary instruction.
+#[inline(never)]
+fn binary_through_values(
+    op: BinaryOp,
+    left: VmVal,
+    right: VmVal,
+    heap: &mut VmHeap,
+) -> Option<VmVal> {
+    let (left, right) = (heap.to_value_deref(left)?, heap.to_value_deref(right)?);
+    let value = plain_binary(op, &left, &right)?;
+    Some(heap.from_value(value))
+}
+
 /// Fast `VmVal` string/int concatenation without `Value` materialization.
-#[inline(always)]
+#[inline(never)]
 fn concat_vm_vals(left_v: VmVal, right_v: VmVal, heap: &mut VmHeap) -> Option<VmVal> {
     let mut lbuf = [0u8; 5];
     let mut rbuf = [0u8; 5];
@@ -355,12 +375,8 @@ pub(crate) fn binary_int_value<const GUARDED: bool>(
     let Some(&left_v) = slots.get(lhs.index()) else {
         return ScalarStep::Fallback;
     };
-    let Some(left) = heap.to_value_deref(left_v) else {
-        return ScalarStep::Fallback;
-    };
-    let right = Value::Int(i64::from(rhs));
-    match plain_binary(op, &left, &right) {
-        Some(value) => store_value::<GUARDED, _>(slots, rc_bits, base, heap, dst, value),
+    match binary_through_values(op, left_v, VmVal::from_i32(rhs), heap) {
+        Some(value) => store_val::<GUARDED, _>(slots, rc_bits, base, heap, dst, value),
         None => ScalarStep::Fallback,
     }
 }
@@ -404,12 +420,8 @@ pub(crate) fn assign_op_value<const GUARDED: bool>(
         if left_v.is_undef() || right_v.is_undef() || left_v.is_ref_handle() {
             return ScalarStep::Fallback;
         }
-        let left = heap.to_value_defined(left_v);
-        let Some(right) = heap.to_value_deref(right_v) else {
-            return ScalarStep::Fallback;
-        };
-        match plain_binary(op, &left, &right) {
-            Some(value) => store_value::<GUARDED, _>(slots, rc_bits, base, heap, local, value),
+        match binary_through_values(op, left_v, right_v, heap) {
+            Some(value) => store_val::<GUARDED, _>(slots, rc_bits, base, heap, local, value),
             None => return ScalarStep::Fallback,
         }
     };
@@ -561,7 +573,7 @@ fn detached_bytes<'a>(
 }
 
 /// `$local .= $src` in-place for plain non-reference strings.
-#[inline(always)]
+#[inline(never)]
 pub(crate) fn assign_concat_plain(
     slots: &mut [VmVal],
     rc_bits: &mut [u64],
@@ -696,7 +708,7 @@ pub(crate) fn concat_in_place(
 }
 
 /// `ArraySet`: `$array[$key] = $src` during array literal construction.
-#[inline(always)]
+#[inline(never)]
 pub(crate) fn array_set(
     slots: &mut [VmVal],
     rc_bits: &mut [u64],
@@ -744,7 +756,7 @@ pub(crate) fn array_set(
 }
 
 /// `ArrayPush`: `$array[] = $src` during array literal construction.
-#[inline(always)]
+#[inline(never)]
 pub(crate) fn array_push(
     slots: &mut [VmVal],
     rc_bits: &mut [u64],
@@ -871,7 +883,7 @@ fn jump_on_null(
 }
 
 /// `$array[$key]` or `$string[$int_index]` directly on `VmVal` + `VmHeap`.
-#[inline(always)]
+#[inline(never)]
 pub(crate) fn array_element_vm(
     slots: &[VmVal],
     heap: &mut VmHeap,
@@ -1134,11 +1146,7 @@ fn branch_on_binary_vm(
             return ScalarStep::Complete;
         }
     }
-    let (Some(left), Some(right)) = (heap.to_value_deref(left_v), heap.to_value_deref(right_v))
-    else {
-        return ScalarStep::Fallback;
-    };
-    match binary_condition(op, &left, &right) {
+    match condition_through_values(op, left_v, right_v, heap) {
         Some(holds) => {
             if holds == when {
                 *ip = target.index();
@@ -1147,6 +1155,18 @@ fn branch_on_binary_vm(
         }
         None => ScalarStep::Fallback,
     }
+}
+
+/// [`binary_condition`] of two registers.
+#[inline(never)]
+fn condition_through_values(
+    op: BinaryOp,
+    left: VmVal,
+    right: VmVal,
+    heap: &VmHeap,
+) -> Option<bool> {
+    let (left, right) = (heap.to_value_deref(left)?, heap.to_value_deref(right)?);
+    binary_condition(op, &left, &right)
 }
 
 /// Whether `left <op> right` holds, for a comparison the value tier

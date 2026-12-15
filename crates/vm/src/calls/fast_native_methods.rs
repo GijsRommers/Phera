@@ -204,7 +204,7 @@ impl Machine<'_> {
         if raw_operands.len() != sent {
             return Step::Slow;
         }
-        let operands;
+        let mut operands = super::registers::Operands::new();
         let answer = if let Some(handler) = entry.quiet {
             if !self.runs_lean()
                 || entry.preparation.is_some()
@@ -219,7 +219,8 @@ impl Machine<'_> {
             {
                 return Step::Slow;
             }
-            operands = self.registers.take_operands(call.base(), sent);
+            self.registers
+                .take_operands(call.base(), sent, &mut operands);
             let ini = crate::ini::IniView::new(
                 self.registry,
                 self.ini_overrides,
@@ -253,7 +254,8 @@ impl Machine<'_> {
             ) {
                 return Step::Slow;
             }
-            operands = self.registers.take_operands(call.base(), sent);
+            self.registers
+                .take_operands(call.base(), sent, &mut operands);
             direct(receiver, &operands)
         };
         let Some(mut value) = answer else {
@@ -308,7 +310,8 @@ impl Machine<'_> {
             classes: self.classes,
             reflection: self.reflection,
         };
-        let operands = self.registers.take_operands(base, count);
+        let mut operands = super::registers::Operands::new();
+        self.registers.take_operands(base, count, &mut operands);
         let Some(result) = handler(&mut env, &operands) else {
             self.registers.return_operands(base, operands);
             return None;

@@ -275,14 +275,10 @@ pub(crate) fn builtin_vm_val(
                 b"array"
             } else if val.is_obj_handle() {
                 b"object"
-            } else if let Some(resource) = heap.as_resource(val) {
-                if resource.is_closed() {
-                    b"resource (closed)"
-                } else {
-                    b"resource"
-                }
+            } else if heap.as_resource(val)?.is_closed() {
+                b"resource (closed)"
             } else {
-                return None;
+                b"resource"
             };
             Some(heap.from_bytes(name))
         }

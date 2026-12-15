@@ -77,13 +77,20 @@ impl VmHeap {
     #[inline(never)]
     fn alloc(&mut self, value: Value) -> u32 {
         let Some(handle) = self.free.pop() else {
-            let handle = self.cells.len() as u32;
-            self.rc.push(1);
-            self.cells.push(value);
-            return handle;
+            return self.grow(value);
         };
         self.rc[handle as usize] = 1;
-        self.cells[handle as usize] = value;
+        // A free cell holds null: there is nothing to drop.
+        std::mem::forget(std::mem::replace(&mut self.cells[handle as usize], value));
+        handle
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, value: Value) -> u32 {
+        let handle = self.cells.len() as u32;
+        self.rc.push(1);
+        self.cells.push(value);
         handle
     }
 
@@ -242,11 +249,33 @@ impl VmHeap {
             Value::Int(i) => self.alloc_int(i),
             Value::Float(f) => VmVal::from_f64(f),
             Value::InternedStr(s) => VmVal::from_interned(s),
-            Value::String(s) => self.alloc_str(s),
-            Value::Array(a) => self.alloc_arr(a),
-            Value::Object(o) => self.alloc_obj(o),
-            Value::Resource(r) => self.alloc_res(r),
-            Value::Reference(r) => self.alloc_ref(r),
+            counted => self.from_counted(counted),
+        }
+    }
+
+    /// [`Self::from_value`] of the kinds that need a cell. Apart from it, so
+    /// that the other kinds save no registers.
+    #[inline(never)]
+    fn from_counted(&mut self, value: Value) -> VmVal {
+        match &value {
+            Value::String(string) => {
+                if let Some(small) = VmVal::from_small_str(string.as_bytes()) {
+                    return small;
+                }
+                VmVal::str_handle(self.alloc(value))
+            }
+            Value::Array(array) => {
+                if array.is_shared_empty() {
+                    return VmVal::EMPTY_ARR;
+                }
+                VmVal::arr_handle(self.alloc(value))
+            }
+            Value::Object(object) => {
+                let has_dtor = object.destruction() == Destruction::Due;
+                VmVal::obj_handle(self.alloc(value), has_dtor)
+            }
+            Value::Resource(_) => VmVal::res_handle(self.alloc(value)),
+            _ => VmVal::ref_handle(self.alloc(value)),
         }
     }
 
@@ -258,14 +287,7 @@ impl VmHeap {
             Value::Int(i) => self.alloc_int(*i),
             Value::Float(f) => VmVal::from_f64(*f),
             Value::InternedStr(s) => VmVal::from_interned(s),
-            Value::String(s) => match VmVal::from_small_str(s.as_bytes()) {
-                Some(small) => small,
-                None => VmVal::str_handle(self.alloc(Value::String(s.clone()))),
-            },
-            Value::Array(a) => self.alloc_arr(a.clone()),
-            Value::Object(o) => self.alloc_obj(o.clone()),
-            Value::Resource(r) => self.alloc_res(r.clone()),
-            Value::Reference(r) => self.alloc_ref(r.clone()),
+            counted => self.from_counted(counted.clone()),
         }
     }
 
@@ -325,15 +347,21 @@ impl VmHeap {
         if !val.is_rc() {
             return val.is_defined().then(|| self.unboxed_value(val));
         }
+        Some(self.take_counted(val))
+    }
+
+    /// [`Self::take_value`] of a `val` that names a cell.
+    #[inline(never)]
+    pub fn take_counted(&mut self, val: VmVal) -> Value {
         let handle = val.handle();
         let count = &mut self.rc[handle as usize];
         *count -= 1;
-        Some(if *count == 0 {
+        if *count == 0 {
             self.free.push(handle);
             std::mem::replace(&mut self.cells[handle as usize], Value::Null)
         } else {
             crate::fast::duplicate(self.cell(val))
-        })
+        }
     }
 
     /// Dereferences `val` into a fresh owned `VmVal` (incrementing RC for

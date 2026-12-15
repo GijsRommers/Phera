@@ -176,7 +176,9 @@ impl Vm {
         if sent > 4 {
             return Ok(None);
         }
-        let window_buf = self.registers.copy_operands(call.base(), sent);
+        let mut window_buf = super::registers::Operands::new();
+        self.registers
+            .copy_operands(call.base(), sent, &mut window_buf);
         let window = window_buf.as_slice();
         let name = entry.map(|entry| entry.name);
         let mut sort = None;

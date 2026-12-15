@@ -259,7 +259,8 @@ impl Machine<'_> {
                 .quiet_function(position, destination, arg_base, count, None, handler)
                 .unwrap_or(Step::Slow)),
             Some(selector) => {
-                let operands = self.registers.copy_operands(arg_base, count);
+                let mut operands = super::registers::Operands::new();
+                self.registers.copy_operands(arg_base, count, &mut operands);
                 match selector.select(&operands) {
                     Some(SyncBody::Lean(body)) => Ok(LeanBody::of(self.registry, link.id, body)),
                     _ => Err(Step::Slow),
@@ -313,7 +314,9 @@ impl Machine<'_> {
                     );
                 }
                 selector => {
-                    let operands = self.registers.copy_operands(call.base(), count);
+                    let mut operands = super::registers::Operands::new();
+                    self.registers
+                        .copy_operands(call.base(), count, &mut operands);
                     match selector.select(&operands)? {
                         SyncBody::Lean(body) => LeanBody::of(self.registry, id, body),
                         SyncBody::Full(_) => return None,
@@ -571,8 +574,10 @@ pub(crate) fn eval_pure_native_vm(
         }
         _ => {}
     }
-    let operands: super::registers::Operands =
-        values.iter().map(|&value| heap.to_value(value)).collect();
+    let mut operands = super::registers::Operands::new();
+    for &value in values {
+        operands.push(heap.to_value(value));
+    }
     eval_pure_native(pure, &operands)
 }
 

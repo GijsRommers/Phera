@@ -320,7 +320,8 @@ impl NativeLink {
     ) -> Option<(SyncBody, &'static str)> {
         let entry = registry.function_at(self.id)?;
         let body = if self.selects() {
-            let operands = registers.copy_operands(base, count);
+            let mut operands = super::registers::Operands::new();
+            registers.copy_operands(base, count, &mut operands);
             registry.sync_selector_at(self.id)?.select(&operands)?
         } else {
             entry.handler.sync_body()?
@@ -667,7 +668,9 @@ impl Vm {
         match select {
             None => entry.handler.sync_body(),
             Some(select) => {
-                let operands = self.registers.copy_operands(call.base(), count);
+                let mut operands = super::registers::Operands::new();
+                self.registers
+                    .copy_operands(call.base(), count, &mut operands);
                 select.select(&operands)
             }
         }
