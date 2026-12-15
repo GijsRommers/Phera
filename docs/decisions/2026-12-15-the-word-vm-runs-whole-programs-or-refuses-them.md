@@ -7,9 +7,9 @@
 ## Decision
 
 A second interpreter lives in `crates/vm/src/word_vm/`. It runs the word
-operations (`WordOp`, 8 bytes) that the compiler already makes. **No command
-of `phera` uses it yet.** Tests run it next to the interpreter that every
-program runs on, the general VM.
+operations (`WordOp`, 8 bytes) that the compiler already makes. Tests run this standalone engine
+alongside the general VM. The [hosted mode](#hosted-mode) uses the same
+compact instruction format in the general VM's existing request loop.
 
 - **A value is one `Copy` word** (`WordVal`): a number, a short string, or the
   kind and index of something on the heap. The heap is a set of flat tables,
@@ -116,3 +116,39 @@ left a value on the heap.
 
 The limits on the loop and the table above are ignored tests, for a release
 build.
+
+## Hosted mode
+
+To try the compact instructions on a multi-file application, build the CLI
+with the experimental `word-vm` feature. Run these commands from the Phera
+checkout, substituting the application's public directory.
+
+```sh
+cargo build --release -p phera-cli --features word-vm
+PHERA_WORD_VM_STATS=1 target/release/phera serve --workers 1 --preload /path/to/app/public
+```
+
+The feature also applies to CLI scripts. The environment variable only
+prints counts to stderr. Leave it unset for timing runs. Use a standard
+build without the feature to return to the original dispatch loop.
+
+The compiled file shares a compact view across requests. Each 8-byte
+instruction keeps its source position, including jump targets and the
+positions where AOT code resumes. The original code stays available for
+operations with wide operands and for PHP semantics handled by the host.
+This costs additional memory for functions that execute.
+
+The hosted path executes loads, moves, assignments, clears, branches and
+numeric operations on the current frame. The arithmetic kernels use
+8-byte immediate values. Objects, references, arrays and strings stay in
+the request's existing storage. The host owns the stack, autoloader,
+extension calls, diagnostics and destructor queue. A declined operation
+has made no change, so the host can execute it once at the same position.
+The standalone engine's separate heap, fused instructions and file-level
+admission rules are independent of this mode.
+
+For each completed request, `windowed` counts instructions entering the
+fixed register window loop and `completed` counts those handled directly
+by compact dispatch. These exclude compiled bodies, specialized loops,
+wide frames and the separate debugger and instruction-counting loops.
+The ratio measures coverage. Use end-to-end timings to measure speed.

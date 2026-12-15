@@ -120,6 +120,8 @@ impl Vm {
         // 3. Output buffers. Objects their callbacks create still get
         //    destructors, since the pool is not closed yet.
         self.finish_buffers().await;
+        #[cfg(feature = "word-vm")]
+        self.word_counts.report();
         // 4. Everything still alive is freed without its destructor.
         drop(self.classes.ids().close());
         self.call_stack.clear();

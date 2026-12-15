@@ -190,6 +190,8 @@ pub(crate) struct Machine<'a> {
     /// Whether lean native calls run here (see [`Machine::runs_lean`]).
     pub(super) lean: bool,
     pub(super) count_instructions: bool,
+    #[cfg(feature = "word-vm")]
+    word_counts: &'a mut crate::word_vm::WordCounts,
 }
 
 /// A function's method call sites, their arguments and their records.
@@ -309,6 +311,8 @@ impl Vm {
                 state: &mut self.state,
                 ini_overrides: &self.ini_overrides,
                 lean,
+                #[cfg(feature = "word-vm")]
+                word_counts: &mut self.word_counts,
                 count_instructions,
             };
             // While no live object has a destructor due, no release can
@@ -750,6 +754,8 @@ impl<'a> Machine<'a> {
         }
         let mut work = self.work;
 
+        #[cfg(feature = "word-vm")]
+        let mut words = facts.instructions.words();
         'frames: loop {
             let instructions: &'a [Instruction] = &facts.instructions;
             let windowed = facts.registers as usize <= WINDOW;
@@ -780,48 +786,66 @@ impl<'a> Machine<'a> {
                     };
                     let previous = ip;
                     ip += 1;
-                    let step = match scalar_step_with_reads::<GUARDED, _>(
-                        instruction,
-                        slots,
-                        &mut ip,
-                        || {
-                            if frame.kind() == CallKind::Function {
-                                return None;
+                    let step = 'scalar: {
+                        #[cfg(feature = "word-vm")]
+                        {
+                            let hosted = crate::word_vm::WordVm::hosted_step::<GUARDED>(
+                                words[previous],
+                                slots,
+                                &mut ip,
+                                |constant| self.code.literals(facts).get(constant.index()).cloned(),
+                            );
+                            self.word_counts.record(matches!(
+                                hosted,
+                                Some(ScalarStep::Complete | ScalarStep::Released)
+                            ));
+                            if let Some(step) = hosted {
+                                break 'scalar step;
                             }
-                            let Some(Some(Value::Object(this))) = prefix.last() else {
-                                return None;
-                            };
-                            Some(Value::Object(this.clone()))
-                        },
-                        |constant| self.code.literals(facts).get(constant.index()).cloned(),
-                    ) {
-                        ScalarStep::Fallback => match *instruction {
-                            // Stay in the scalar loop for a proven global binding.
-                            // The guard must run before any argument side effects.
-                            Instruction::GuardBuiltin { .. } => {
-                                if !facts.builtin_bound(ip) {
-                                    let Some(next) = self.code.guard_target(
-                                        self.functions,
-                                        self.registry,
-                                        frame.function,
-                                        ip,
-                                    ) else {
-                                        break instruction;
-                                    };
-                                    ip = next;
+                        }
+                        match scalar_step_with_reads::<GUARDED, _>(
+                            instruction,
+                            slots,
+                            &mut ip,
+                            || {
+                                if frame.kind() == CallKind::Function {
+                                    return None;
                                 }
-                                ScalarStep::Complete
-                            }
-                            Instruction::FetchIndex {
-                                dst,
-                                base,
-                                index,
-                                mode,
-                                ..
-                            } => array_index_step::<GUARDED, _>(dst, base, index, mode, slots),
-                            _ => ScalarStep::Fallback,
-                        },
-                        complete => complete,
+                                let Some(Some(Value::Object(this))) = prefix.last() else {
+                                    return None;
+                                };
+                                Some(Value::Object(this.clone()))
+                            },
+                            |constant| self.code.literals(facts).get(constant.index()).cloned(),
+                        ) {
+                            ScalarStep::Fallback => match *instruction {
+                                // Stay in the scalar loop for a proven global binding.
+                                // The guard must run before any argument side effects.
+                                Instruction::GuardBuiltin { .. } => {
+                                    if !facts.builtin_bound(ip) {
+                                        let Some(next) = self.code.guard_target(
+                                            self.functions,
+                                            self.registry,
+                                            frame.function,
+                                            ip,
+                                        ) else {
+                                            break 'scalar ScalarStep::Fallback;
+                                        };
+                                        ip = next;
+                                    }
+                                    ScalarStep::Complete
+                                }
+                                Instruction::FetchIndex {
+                                    dst,
+                                    base,
+                                    index,
+                                    mode,
+                                    ..
+                                } => array_index_step::<GUARDED, _>(dst, base, index, mode, slots),
+                                _ => ScalarStep::Fallback,
+                            },
+                            complete => complete,
+                        }
                     };
                     if step == ScalarStep::Fallback {
                         break instruction;
@@ -904,6 +928,10 @@ impl<'a> Machine<'a> {
                                     Err(exit) => return exit,
                                 }
                             }
+                        }
+                        #[cfg(feature = "word-vm")]
+                        {
+                            words = facts.instructions.words();
                         }
                     }
                 }

@@ -8,6 +8,9 @@
 //! loop itself stays small enough for the instruction cache, and because
 //! every value in it is a `Copy` word it contains no drop code.
 
+#[cfg(feature = "word-vm")]
+mod hosted;
+
 use phera_bytecode::{
     BinaryOp, FetchMode, IncDec, Instruction as I, NameId, Path, PathBase, PathId, Reg, Step,
     TypeId, TypeMask, UnaryOp, Visibility, WordOpcode as W,

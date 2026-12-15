@@ -13,6 +13,9 @@ path = "src/lib.rs"
 name = "phera"
 path = "src/main.rs"
 
+[features]
+word-vm = ["phera-vm/word-vm"]
+
 [dependencies]
 phera-packages.workspace = true
 phera-dotenv.workspace = true

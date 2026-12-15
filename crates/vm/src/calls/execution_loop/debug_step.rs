@@ -52,6 +52,8 @@ impl Vm {
             property_guards: &mut self.property_guards,
             unset_typed_properties: &self.unset_typed_properties,
             echo: None,
+            #[cfg(feature = "word-vm")]
+            word_counts: &mut self.word_counts,
             prop_sites: None,
             method_sites: None,
             pending_error: None,

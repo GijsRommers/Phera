@@ -82,7 +82,7 @@ macro_rules! schema {
             EchoTake, BinaryTake, ConcatConstLeft, AssignInt, MoveConst, SendCall, FetchBranchNull, FetchBranchNotNull,
         }
         impl WordOp {
-            fn compact(i:Instruction)->Option<Self>{
+            pub(crate) fn compact(i:Instruction)->Option<Self>{
                 let (op,bits):(WordOpcode,u64)=match i{
                     $(Instruction::$name{$($field),*}=>{
                         $(let $field=$field.bits();

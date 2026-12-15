@@ -525,3 +525,31 @@ impl<'p> WordVm<'p> {
         self.put(register, WordVal::UNDEF)
     }
 }
+
+/// Per-request coverage of compact dispatch. Debugger, AOT, fast-tier and
+/// instruction-counting loops are deliberately outside these totals.
+#[cfg(feature = "word-vm")]
+#[derive(Default)]
+pub(crate) struct WordCounts {
+    windowed: u64,
+    completed: u64,
+}
+
+#[cfg(feature = "word-vm")]
+impl WordCounts {
+    #[inline(always)]
+    pub(crate) fn record(&mut self, completed: bool) {
+        self.windowed += 1;
+        self.completed += u64::from(completed);
+    }
+
+    pub(crate) fn report(&self) {
+        static REPORT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *REPORT.get_or_init(|| std::env::var_os("PHERA_WORD_VM_STATS").is_some()) {
+            eprintln!(
+                "word-vm windowed={} completed={}",
+                self.windowed, self.completed
+            );
+        }
+    }
+}

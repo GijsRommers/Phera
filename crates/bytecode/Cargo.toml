@@ -5,6 +5,9 @@ authors.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+word-vm = []
+
 [dependencies]
 foldhash.workspace = true
 phera-source.workspace = true
