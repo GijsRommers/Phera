@@ -5,7 +5,7 @@
 //! $title = mb_substr($title, 0, 40);
 //! ```
 //!
-//! A native function written as a [`LeanFn`] needs only a [`NativeEnv`]: the
+//! A native function written as a [`phera_extension_api::LeanFn`] needs only a [`NativeEnv`]: the
 //! request's extension state, the INI settings, the calling file's
 //! `strict_types`, and a place for its warnings. The loop has all of these
 //! at hand (they are fields of the VM next to the registers it borrows), so
@@ -22,11 +22,12 @@
 //! the same `set_error_handler`, `@` and `error_get_last()` behaviour.
 
 use phera_bytecode::Reg;
-use phera_extension_api::{LeanFn, NativeEnv, NativeError, NativeId, NativeResult, RequestState};
+use phera_extension_api::{NativeEnv, NativeError, NativeId, NativeResult, RequestState};
 use phera_value::{Diagnostics, PhpString, Value};
 
 use super::callback_binding::ArgumentBinding;
 use super::execution_loop::{BatchExit, HandedBack, Machine, Position, Step, YIELD_AFTER_STEPS};
+use super::sync_native::LeanBody;
 use crate::Vm;
 use crate::ini::IniView;
 
@@ -167,54 +168,142 @@ fn take_arguments(
     arguments
 }
 
+/// The environment of a lean call the loop makes from `$position`: the
+/// calling file's `strict_types` is a bit of the caller's facts. A macro,
+/// not a method, so that it borrows only the fields it reads, beside the
+/// argument registers.
+macro_rules! loop_env {
+    ($machine:expr, $position:expr) => {{
+        let strict_types = $machine.code.facts($position.frame.function).strict_types();
+        // `runs_lean` holds only where the loop writes output (`echo`).
+        let web_dev = $machine
+            .echo
+            .and_then(|echo| echo.output.web_diagnostics_dev());
+        let ini = IniView::new($machine.registry, $machine.ini_overrides, web_dev);
+        LoopEnv::new($machine.state, ini, strict_types)
+    }};
+}
+
 impl Machine<'_> {
     /// Run checked arguments in their registers when the body accepts a
     /// window. Diagnostics retain the original arguments for the native frame.
-    #[inline(never)]
+    ///
+    /// Everything the call needs was settled when it was linked: the body
+    /// (register window or value slice) comes with the link, and the
+    /// calling file's `strict_types` is a bit of the caller's facts, so the
+    /// quiet case is the body's call, one look at what it raised, and the
+    /// result's store. Inlined into its two callers, each of which is a
+    /// single out-of-line step of the loop.
+    #[inline(always)]
     pub(super) fn run_lean(
         &mut self,
         position: Position,
-        (body, id): (LeanFn, NativeId),
+        (body, id): (LeanBody, NativeId),
         (base, count): (usize, usize),
         prepared: Option<usize>,
         destination: Reg,
     ) -> Step {
-        let strict_types = self.code.function(position.frame.function).strict_types;
-        // `runs_lean` holds only where the loop writes output (`echo`).
-        let web_dev = self.echo.and_then(|echo| echo.output.web_diagnostics_dev());
-        let ini = IniView::new(self.registry, self.ini_overrides, web_dev);
-        let mut env = LoopEnv::new(self.state, ini, strict_types);
-        let window_body = self.registry.window_body(id);
-        let mut owned = None;
-        let result = if let Some(window_body) = window_body {
-            window_body(&mut env, self.registers.window(base, count))
-        } else if count == 0 {
-            body(&mut env, &[])
-        } else if let [Some(value)] = self.registers.window(base, count) {
-            // A single initialized slot is already a contiguous Value slice.
-            body(&mut env, std::slice::from_ref(value))
-        } else {
-            let arguments = owned.insert(take_arguments(self.registers, base, count));
-            body(&mut env, &arguments[..count])
-        };
-        if env.pending.is_none()
-            && let Ok(value) = result
-        {
-            if let Some(start) = prepared {
-                let end = if owned.is_some() { base } else { base + count };
-                self.registers.release_prepared(start, end);
-            } else if owned.is_none() {
-                self.registers.clear_arguments(base, count);
+        let result = match body {
+            LeanBody::Window(window_body) => {
+                let mut env = loop_env!(self, position);
+                let result = window_body(&mut env, self.registers.window(base, count));
+                (result, env.pending)
             }
-            drop(owned);
-            // The caller checked the destination. Both loops finish this
-            // instruction; the guarded loop observes any queued destructor.
-            self.registers
-                .put_fast(position.frame.base() + destination.index(), value);
-            return Step::Done(position.ip);
+            LeanBody::Slice(body) => match self.registers.window(base, count) {
+                [] => {
+                    let mut env = loop_env!(self, position);
+                    (body(&mut env, &[]), env.pending)
+                }
+                // A single initialized slot is already a contiguous Value slice.
+                [Some(value)] => {
+                    let mut env = loop_env!(self, position);
+                    (body(&mut env, std::slice::from_ref(value)), env.pending)
+                }
+                _ => {
+                    return self.run_lean_owned(
+                        position,
+                        (body, id),
+                        (base, count),
+                        prepared,
+                        destination,
+                    );
+                }
+            },
+        };
+        match result {
+            (Ok(value), None) => {
+                match prepared {
+                    Some(start) => self.registers.release_prepared(start, base + count),
+                    None => self.registers.clear_arguments(base, count),
+                }
+                // The caller checked the destination. Both loops finish this
+                // instruction; the guarded loop observes any queued destructor.
+                self.registers
+                    .put_fast(position.frame.base() + destination.index(), value);
+                Step::Done(position.ip)
+            }
+            raised => self.hand_back_lean(
+                position,
+                id,
+                (base, count),
+                (prepared, None),
+                raised,
+                destination,
+            ),
         }
+    }
+
+    /// [`Machine::run_lean`] of a body that takes its arguments as a slice
+    /// of values, for more than one argument: they move out of their
+    /// registers into an array first.
+    #[inline(never)]
+    fn run_lean_owned(
+        &mut self,
+        position: Position,
+        (body, id): (phera_extension_api::LeanFn, NativeId),
+        (base, count): (usize, usize),
+        prepared: Option<usize>,
+        destination: Reg,
+    ) -> Step {
+        let arguments = take_arguments(self.registers, base, count);
+        let mut env = loop_env!(self, position);
+        let result = body(&mut env, &arguments[..count]);
+        match (result, env.pending) {
+            (Ok(value), None) => {
+                if let Some(start) = prepared {
+                    self.registers.release_prepared(start, base);
+                }
+                drop(arguments);
+                self.registers
+                    .put_fast(position.frame.base() + destination.index(), value);
+                Step::Done(position.ip)
+            }
+            raised => self.hand_back_lean(
+                position,
+                id,
+                (base, count),
+                (prepared, Some(arguments)),
+                raised,
+                destination,
+            ),
+        }
+    }
+
+    /// The rest of [`Machine::run_lean`] for a call that raised something or
+    /// failed: what it raised goes to the VM (see the module documentation).
+    #[cold]
+    #[inline(never)]
+    fn hand_back_lean(
+        &mut self,
+        position: Position,
+        id: NativeId,
+        (base, count): (usize, usize),
+        (prepared, owned): (Option<usize>, Option<[Value; LEAN_ARGUMENTS]>),
+        (result, pending): (NativeResult, Option<Box<PendingDiagnostics>>),
+        destination: Reg,
+    ) -> Step {
         let PendingDiagnostics { raised, failed } =
-            env.pending.map(|pending| *pending).unwrap_or_default();
+            pending.map(|pending| *pending).unwrap_or_default();
         let arguments = owned.unwrap_or_else(|| take_arguments(self.registers, base, count));
         if let Some(start) = prepared {
             self.registers.release_prepared(start, base);

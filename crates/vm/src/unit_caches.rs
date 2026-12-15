@@ -609,8 +609,11 @@ pub(crate) struct StaticCallCache {
 /// Carbon::parse($value);   // a named class: the scope decides visibility
 /// ```
 ///
-/// Each static call has its own cell, including calls in separate functions
-/// with the same instruction offset.
+/// Each static call has its own pair of cells, including calls in separate
+/// functions with the same instruction offset: the record it made last and
+/// the one before, for a `static::` call that two called classes reach (an
+/// inherited `static::create()`) or a trait method that runs in two class
+/// scopes.
 #[derive(Clone, Copy)]
 pub(crate) struct StaticSite {
     /// The site's position in the file (see [`UnitCache::site_position`])
@@ -1111,14 +1114,34 @@ impl UnitCache {
 
     /// What the static call at position `at` last found: this request's
     /// record, or until it makes one, its snapshot's.
-    #[inline(always)]
+    #[cfg(test)]
     pub(crate) fn static_site(&self, at: usize) -> Option<StaticSite> {
+        self.static_sites_at(at).map(|(last, _)| last)
+    }
+
+    /// The records of the static call at position `at`: the last one it
+    /// made, and the one before if there is one.
+    #[inline(always)]
+    pub(crate) fn static_sites_at(
+        &self,
+        at: usize,
+    ) -> Option<(StaticSite, Option<&Cell<StaticSite>>)> {
         let cells = match self.static_sites.get() {
             Some(cells) => cells,
             None => self.base.as_deref()?.static_sites.get()?,
         };
-        let site = cells.get(self.static_cell(at)?)?.get();
-        (Some(site.at) == StaticSite::tag(at)).then_some(site)
+        let first = 2 * self.static_cell(at)?;
+        let [last, before] = cells.get(first..first + 2)? else {
+            return None;
+        };
+        let site = last.get();
+        if Some(site.at) != StaticSite::tag(at) {
+            return None;
+        }
+        Some((
+            site,
+            Some(before).filter(|before| before.get().at == site.at),
+        ))
     }
 
     /// Remembers what the static call at position `at` found.
@@ -1137,12 +1160,22 @@ impl UnitCache {
                 None => {
                     let last = &self.static_index[self.static_index.len() - 1];
                     let count = last.first + last.bits.count_ones();
-                    (0..count).map(|_| Cell::new(StaticSite::EMPTY)).collect()
+                    (0..2 * count)
+                        .map(|_| Cell::new(StaticSite::EMPTY))
+                        .collect()
                 }
             }
         });
-        if let Some(cell) = cells.get(index) {
-            cell.set(site);
+        if let Some([last, before]) = cells.get(2 * index..2 * index + 2) {
+            // The record it replaces stays as the one before, unless it was
+            // for the same scope and called class.
+            let kept = last.get();
+            if kept.at == site.at
+                && (kept.scope != site.scope || kept.call.called != site.call.called)
+            {
+                before.set(kept);
+            }
+            last.set(site);
         }
     }
 }

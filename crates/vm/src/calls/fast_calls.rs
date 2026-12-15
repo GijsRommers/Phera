@@ -350,7 +350,7 @@ impl Machine<'_> {
                                 .as_any()
                                 .downcast_ref::<crate::classes::Class>()
                                 .map(|c| c.index),
-                            _ => self.stack.extras(depth - 1).called.or(facts.class()),
+                            _ => self.stack.called(depth - 1).or(facts.class()),
                         }
                     } else {
                         None
@@ -1029,9 +1029,9 @@ impl Machine<'_> {
             frame = frame.with_passed(sent);
         }
         self.stack.push(frame);
-        if call.called.is_some() {
-            self.stack.current_extras_mut().called = call.called;
-            frame.mark_extras();
+        if let Some(called) = call.called {
+            self.stack.set_called(called);
+            frame.mark_called();
         }
         if self.spend_work() {
             return Step::Yield;

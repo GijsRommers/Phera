@@ -24,7 +24,7 @@ use crate::calls::call_state::CallTarget;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::lean_natives::LEAN_ARGUMENTS;
 use crate::calls::prepared_call::{CallFlags, PreparedCall};
-use crate::calls::sync_native::{NativeLink, PureNative, accepts_lean_window};
+use crate::calls::sync_native::{LeanBody, NativeLink, PureNative, accepts_lean_window};
 use crate::classes::Class;
 use crate::fast::{ScalarStep, store};
 
@@ -209,7 +209,9 @@ impl Machine<'_> {
 
     /// `CallNativeDirect` of a lean native function (see
     /// `calls::lean_natives`) on arguments its parameters take as they are.
-    #[inline(never)]
+    /// Part of [`Self::call_native_direct`], the one step out of the loop
+    /// for both kinds of linked native.
+    #[inline(always)]
     fn lean_direct(
         &mut self,
         position: Position,
@@ -226,17 +228,9 @@ impl Machine<'_> {
         }
         let body = match link.lean {
             Some(body) => body,
-            None => match self.registry.sync_selector_at(link.id) {
-                Some(phera_extension_api::Selector::Quiet(handler, _)) => {
-                    return self
-                        .quiet_function(position, destination, arg_base, count, None, handler)
-                        .unwrap_or(Step::Slow);
-                }
-                Some(selector) => match selector.select(values) {
-                    Some(SyncBody::Lean(body)) => body,
-                    _ => return Step::Slow,
-                },
-                None => return Step::Slow,
+            None => match self.select_lean_body(position, link, (arg_base, count), destination) {
+                Ok(body) => body,
+                Err(step) => return step,
             },
         };
         if self
@@ -253,6 +247,28 @@ impl Machine<'_> {
             None,
             destination,
         )
+    }
+
+    /// The body a selecting native function chooses for these arguments,
+    /// or the step that a quiet selector's own call made (`Err`).
+    #[inline(never)]
+    fn select_lean_body(
+        &mut self,
+        position: Position,
+        link: NativeLink,
+        (arg_base, count): (usize, usize),
+        destination: Reg,
+    ) -> Result<LeanBody, Step> {
+        match self.registry.sync_selector_at(link.id) {
+            Some(phera_extension_api::Selector::Quiet(handler, _)) => Err(self
+                .quiet_function(position, destination, arg_base, count, None, handler)
+                .unwrap_or(Step::Slow)),
+            Some(selector) => match selector.select(self.registers.window(arg_base, count)) {
+                Some(SyncBody::Lean(body)) => Ok(LeanBody::of(self.registry, link.id, body)),
+                _ => Err(Step::Slow),
+            },
+            None => Err(Step::Slow),
+        }
     }
 
     /// `Call` of a lean native function prepared by `InitCall` on arguments
@@ -287,7 +303,7 @@ impl Machine<'_> {
             return None;
         }
         let body = match entry.handler {
-            NativeFn::Lean(body) => body,
+            NativeFn::Lean(body) => LeanBody::of(self.registry, id, body),
             NativeFn::Async(_) => match self.registry.sync_selector_at(id)? {
                 phera_extension_api::Selector::Quiet(handler, _) => {
                     return self.quiet_function(
@@ -300,7 +316,7 @@ impl Machine<'_> {
                     );
                 }
                 selector => match selector.select(values)? {
-                    SyncBody::Lean(body) => body,
+                    SyncBody::Lean(body) => LeanBody::of(self.registry, id, body),
                     SyncBody::Full(_) => return None,
                 },
             },

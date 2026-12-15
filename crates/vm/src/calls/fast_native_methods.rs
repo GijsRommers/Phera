@@ -233,7 +233,7 @@ impl Machine<'_> {
                 native: super::lean_natives::LoopEnv::new(
                     self.state,
                     ini,
-                    self.code.function(position.frame.function).strict_types,
+                    self.code.facts(position.frame.function).strict_types(),
                 ),
                 code: self.code,
                 classes: self.classes,
@@ -298,7 +298,7 @@ impl Machine<'_> {
             native: super::lean_natives::LoopEnv::new(
                 self.state,
                 ini,
-                self.code.function(position.frame.function).strict_types,
+                self.code.facts(position.frame.function).strict_types(),
             ),
             code: self.code,
             classes: self.classes,

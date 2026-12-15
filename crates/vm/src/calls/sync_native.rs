@@ -179,10 +179,35 @@ pub(crate) struct NativeLink {
     min: u8,
     max: u8,
     /// The low four bits mark parameters passed by reference. Higher bits
-    /// describe dispatch so the link including its handler fits in 24 bytes.
+    /// describe dispatch so the link including its handler fits in 32 bytes.
     flags: u8,
-    pub(crate) lean: Option<phera_extension_api::LeanFn>,
+    pub(crate) lean: Option<LeanBody>,
     pub(crate) pure: Option<PureNative>,
+}
+
+/// The body the interpreter loop runs for a lean native function, chosen
+/// when the call is linked: one that reads the argument registers as they
+/// are, or one that takes the arguments as a slice of values.
+#[derive(Clone, Copy)]
+pub(crate) enum LeanBody {
+    Slice(phera_extension_api::LeanFn),
+    Window(phera_extension_api::WindowFn),
+}
+
+impl LeanBody {
+    /// The body for `id` whose plain body is `body`: its register-window
+    /// body, when the function has one.
+    #[inline]
+    pub(crate) fn of(
+        registry: &phera_extension_api::Registry,
+        id: NativeId,
+        body: phera_extension_api::LeanFn,
+    ) -> Self {
+        match registry.window_body(id) {
+            Some(window) => Self::Window(window),
+            None => Self::Slice(body),
+        }
+    }
 }
 
 impl NativeLink {
@@ -198,7 +223,7 @@ impl NativeLink {
         let mut flags = 0;
         let lean = match entry.handler {
             NativeFn::Sync(_) => None,
-            NativeFn::Lean(body) => Some(body),
+            NativeFn::Lean(body) => Some(LeanBody::of(registry, entry.id, body)),
             NativeFn::DeprecatedSync(_) | NativeFn::DeprecatedAsync(_) => return None,
             NativeFn::Async(_) => {
                 registry.sync_selector(entry.name)?;
@@ -260,6 +285,7 @@ impl NativeLink {
         count >= usize::from(self.min) && count <= usize::from(self.max)
     }
 
+    #[inline(always)]
     pub(crate) fn accepts(&self, values: &[Option<Value>]) -> bool {
         values
             .iter()
@@ -808,9 +834,12 @@ mod tests {
 
     /// A call site copies its link out of its cell on every call: it must
     /// stay a few words (it was 72 bytes with the handler and the name).
+    /// The lean body is resolved when the call is linked, a register-window
+    /// body or a value-slice one: its tag takes the link from 24 bytes to 32,
+    /// and saves the registry lookup of the window body at every call.
     #[test]
     fn native_links_stay_small() {
-        assert!(std::mem::size_of::<Option<NativeLink>>() <= 24);
+        assert!(std::mem::size_of::<Option<NativeLink>>() <= 32);
     }
 
     /// `from_index` inverts the discriminant, which `call_prepared_native`

@@ -1357,17 +1357,18 @@ impl<'a> Machine<'a> {
     #[inline(never)]
     fn try_run_fast(&mut self, position: Position) -> Option<crate::fast_tier::FastExit> {
         let frame = position.frame;
-        let extras_blocked = frame.has_extras()
-            && self
-                .stack
-                .depth()
-                .checked_sub(1)
-                .map(|depth| self.stack.extras(depth))
-                .is_some_and(|extras| {
-                    extras.called.is_some()
-                        || extras.property_hook.is_some()
-                        || extras.holds_magic_entry()
-                });
+        let extras_blocked = frame.has_called()
+            || (frame.has_extras()
+                && self
+                    .stack
+                    .depth()
+                    .checked_sub(1)
+                    .map(|depth| self.stack.extras(depth))
+                    .is_some_and(|extras| {
+                        extras.called.is_some()
+                            || extras.property_hook.is_some()
+                            || extras.holds_magic_entry()
+                    }));
         if extras_blocked
             || frame.passed().is_some()
             || matches!(frame.kind(), CallKind::Closure | CallKind::Constructor)

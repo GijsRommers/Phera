@@ -528,12 +528,11 @@ impl CodeTable {
             facts.extend(metadata.functions.iter().cloned().enumerate().map(
                 |(offset, signature)| {
                     let local = offset.checked_sub(1).map(|local| local as u32);
+                    let body = body(unit, local.map(|local| local as usize));
                     let mut entry = FunctionFacts::bind(
                         (index, first, local),
                         signature,
-                        body(unit, local.map(|local| local as usize))
-                            .instructions
-                            .clone(),
+                        (body.instructions.clone(), body.strict_types),
                     );
                     if has_fast {
                         entry.0.fast_candidate = fast_candidates.get(offset);
@@ -554,7 +553,7 @@ impl CodeTable {
                 let mut entry = FunctionFacts::bind(
                     (index, first, local),
                     FunctionSignature::new(body, &unit.types),
-                    body.instructions.clone(),
+                    (body.instructions.clone(), body.strict_types),
                 );
                 entry.0.fast_candidate =
                     crate::fast_tier::lower::classify_fast_candidate(body, local);

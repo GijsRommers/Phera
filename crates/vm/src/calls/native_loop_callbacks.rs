@@ -122,8 +122,8 @@ pub(super) fn enter_php_callback_direct(
     if let Some(called) = target.called
         && Some(called) != facts.class()
     {
-        env.stack.current_extras_mut().called = Some(called);
-        frame.mark_extras();
+        env.stack.set_called(called);
+        frame.mark_called();
     }
     record_surplus(env, &mut frame, surplus);
     Some(frame)

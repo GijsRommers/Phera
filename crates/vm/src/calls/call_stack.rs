@@ -8,6 +8,7 @@ use crate::calls::frame_extras::FrameExtras;
 use crate::calls::prepared_call::{
     CallDetails, CallFlags, NamedArguments, PreparedCall, PreparedCallee,
 };
+use crate::classes::ClassIndex;
 
 /// How deeply native code may nest on the Rust stack: callbacks a built-in
 /// awaits, and fiber switches (each counts `fibers::switch::SWITCH_DEPTH`
@@ -27,6 +28,10 @@ pub(crate) struct CallStack {
     extras: Vec<FrameExtras>,
     /// What `extras` returns for a frame that stores nothing there.
     empty: FrameExtras,
+    /// The called class of each frame marked as having one
+    /// (`Frame::has_called`), by depth. A stale entry belongs to no frame:
+    /// only the mark makes it one's, so a return leaves it as it is.
+    called: Vec<ClassIndex>,
     /// The calls whose arguments are being evaluated, innermost last.
     preparing: Vec<PreparedCall>,
     /// The callees of the prepared calls that have a full description
@@ -54,6 +59,7 @@ impl CallStack {
             frames: vec![],
             extras: vec![],
             empty: FrameExtras::new(),
+            called: Vec::new(),
             callback_depth: 0,
             native_arguments: Vec::new(),
             native_loops: Vec::new(),
@@ -135,16 +141,55 @@ impl CallStack {
     }
 
     /// Detach a generator without releasing the owners in its side table.
+    /// A called class kept beside the frame goes into that entry.
     pub(crate) fn detach_frame(&mut self) -> Option<(Frame, Option<FrameExtras>)> {
-        let frame = self.frames.pop()?;
-        let extras = if frame.has_extras() {
+        let mut frame = self.frames.pop()?;
+        let depth = self.frames.len();
+        let mut extras = if frame.has_extras() {
             self.extras
-                .get_mut(self.frames.len())
+                .get_mut(depth)
                 .map(|entry| std::mem::replace(entry, FrameExtras::new()))
         } else {
             None
         };
+        if frame.has_called() {
+            extras.get_or_insert_with(FrameExtras::new).called = self.called.get(depth).copied();
+            frame.called_to_extras();
+        }
         Some((frame, extras))
+    }
+
+    /// The called class of the frame at `depth`, when it is not the class
+    /// that declares its method (see [`Frame::has_called`]).
+    #[inline]
+    pub(crate) fn called(&self, depth: usize) -> Option<ClassIndex> {
+        let frame = self.frames.get(depth)?;
+        if frame.has_called() {
+            return self.called.get(depth).copied();
+        }
+        if frame.has_extras() {
+            return self.extras[depth].called;
+        }
+        None
+    }
+
+    /// Records the called class of the innermost frame, beside it.
+    #[inline]
+    pub(crate) fn set_called(&mut self, called: ClassIndex) {
+        let Some(depth) = self.frames.len().checked_sub(1) else {
+            return;
+        };
+        if self.called.len() <= depth {
+            self.grow_called(depth);
+        }
+        self.called[depth] = called;
+        self.frames[depth].mark_called();
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow_called(&mut self, depth: usize) {
+        self.called.resize(depth + 16, ClassIndex::INVALID);
     }
 
     /// Exit discards preparations and all active activations.
@@ -469,6 +514,7 @@ impl crate::snapshot::ForkCopy for CallStack {
             frames: self.frames.clone(),
             extras,
             empty: FrameExtras::new(),
+            called: self.called.clone(),
             preparing: self.preparing.clone(),
             callees: self
                 .callees

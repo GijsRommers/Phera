@@ -13,7 +13,9 @@
 //! result goes to main's r6 and `g`'s registers are emptied again. Pushing
 //! and popping a frame copies sixteen bytes. A frame that uses `foreach`,
 //! `$$name` or `func_get_args()` keeps that state in `FrameExtras` at its
-//! depth, and only such frames touch it. A method's `$this` and a closure
+//! depth, and only such frames touch it. A static method frame whose called
+//! class differs from its declaring class keeps that class in a flat table
+//! beside the frames instead (`CallStack::called`). A method's `$this` and a closure
 //! are in its window (see `window_context`); `FrameView` reads a frame.
 
 use std::rc::Rc;
@@ -90,6 +92,12 @@ impl FrameFlags {
     /// return, and not a constructor — `leave_plain` can skip loading
     /// `FunctionFacts` entirely when `!has_extras()`.
     const FAST_RETURN: u16 = 1 << 6;
+    /// The frame's called class is not the class that declares its method
+    /// (`static::` after `Child::create()`): the call stack keeps it beside
+    /// the frame, at the frame's depth (see `CallStack::called`), so that
+    /// such a frame needs no side-table entry and returns as plainly as
+    /// any other.
+    const CALLED: u16 = 1 << 7;
     /// The top eight bits hold how many arguments the call passed, when it
     /// passed fewer than the function's parameters (at most 64, see
     /// `FunctionShape::Plain`), so that a call with defaults needs no
@@ -240,6 +248,24 @@ impl Frame {
 
     pub(crate) fn mark_extras(&mut self) {
         self.flags.0 |= FrameFlags::EXTRAS;
+    }
+
+    /// Whether the call stack keeps a called class for this frame.
+    #[inline(always)]
+    pub(crate) fn has_called(&self) -> bool {
+        self.flags.0 & FrameFlags::CALLED != 0
+    }
+
+    /// Marks that the call stack keeps a called class for this frame.
+    #[inline(always)]
+    pub(crate) fn mark_called(&mut self) {
+        self.flags.0 |= FrameFlags::CALLED;
+    }
+
+    /// The frame's called class moves to its side-table entry (a
+    /// generator's frame leaving the stack keeps it there).
+    pub(crate) fn called_to_extras(&mut self) {
+        self.flags.0 = (self.flags.0 & !FrameFlags::CALLED) | FrameFlags::EXTRAS;
     }
 
     pub(crate) fn discard_result(&mut self) {

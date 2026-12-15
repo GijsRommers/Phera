@@ -81,6 +81,9 @@ impl Vm {
             frame,
             code: &self.code,
             extras: self.call_stack.current_extras(),
+            called: self
+                .call_stack
+                .called(self.call_stack.depth().saturating_sub(1)),
             registers: &self.registers,
             classes: &self.classes,
         };

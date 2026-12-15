@@ -193,6 +193,26 @@ impl FunctionFacts {
     /// A direct call can return a value without entering its frame.
     pub(crate) const CALL_DIRECT_LEAF: u8 = 1 << 3;
 
+    /// The function's file declares `strict_types=1`: what a native function
+    /// it calls reads as the caller's mode, without a look at the body.
+    pub(crate) const CALL_STRICT_TYPES: u8 = 1 << 4;
+
+    /// Whether the function's file declares `strict_types=1`.
+    #[inline(always)]
+    pub(crate) fn strict_types(&self) -> bool {
+        self.call_flags.get() & Self::CALL_STRICT_TYPES != 0
+    }
+
+    /// Records the `strict_types` of the function's file (see
+    /// [`Self::CALL_STRICT_TYPES`]).
+    fn with_strict_types(self, strict_types: bool) -> Self {
+        if strict_types {
+            self.call_flags
+                .set(self.call_flags.get() | Self::CALL_STRICT_TYPES);
+        }
+        self
+    }
+
     #[inline(always)]
     pub(crate) fn is_fast_return(&self) -> bool {
         self.call_flags.get() & Self::CALL_FAST_RETURN != 0
@@ -257,11 +277,20 @@ impl FunctionFacts {
                 return_mask: None,
                 shape: phera_bytecode::FunctionShape::Plain,
             },
-            Default::default(),
+            (Default::default(), false),
         )
     }
 
     pub(crate) fn bind(
+        (unit, unit_first, local): (UnitIndex, FunctionIndex, Option<u32>),
+        signature: FunctionSignature,
+        (instructions, strict_types): (Code, bool),
+    ) -> (Self, ColdFacts) {
+        let (facts, cold) = Self::bind_code((unit, unit_first, local), signature, instructions);
+        (facts.with_strict_types(strict_types), cold)
+    }
+
+    fn bind_code(
         (unit, unit_first, local): (UnitIndex, FunctionIndex, Option<u32>),
         signature: FunctionSignature,
         instructions: Code,

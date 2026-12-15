@@ -285,8 +285,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         DirectClass::stored(
             self.machine
                 .stack
-                .extras(self.stack_depth.saturating_sub(1))
-                .called,
+                .called(self.stack_depth.saturating_sub(1)),
         )
     }
 
@@ -523,11 +522,14 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         called: DirectClass,
     ) -> Option<(DirectFn, DirectThis, DirectClass)> {
         let (_, cache, facts) = self.machine.code.function_parts(caller.0);
-        let site = cache.static_site(cache.site_position(facts, ip as usize + 1)?)?;
         // A `static::` record (late binding) never matches a plain scope.
-        if site.scope != PropSite::scope_bits(facts.class()) {
-            return None;
-        }
+        let scope = PropSite::scope_bits(facts.class());
+        let (last, before) = cache.static_sites_at(cache.site_position(facts, ip as usize + 1)?)?;
+        let site = match before {
+            _ if last.scope == scope => last,
+            Some(before) if before.get().scope == scope => before.get(),
+            _ => return None,
+        };
         self.static_target(caller, site.call, (argc, expected), this, called)
     }
 
@@ -544,13 +546,15 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         called: DirectClass,
     ) -> Option<(DirectFn, DirectThis, DirectClass)> {
         let (_, cache, facts) = self.machine.code.function_parts(caller.0);
-        let site = cache.static_site(cache.site_position(facts, ip as usize + 1)?)?;
         let late = self.called_class(caller, this, called)?;
-        if site.scope != PropSite::scope_bits(facts.class()) | StaticSite::LATE
-            || site.call.called != late
-        {
-            return None;
-        }
+        let scope = PropSite::scope_bits(facts.class()) | StaticSite::LATE;
+        let holds = |site: &StaticSite| site.scope == scope && site.call.called == late;
+        let (last, before) = cache.static_sites_at(cache.site_position(facts, ip as usize + 1)?)?;
+        let site = match before {
+            _ if holds(&last) => last,
+            Some(before) if holds(&before.get()) => before.get(),
+            _ => return None,
+        };
         self.static_target(caller, site.call, (argc, expected), this, called)
     }
 
