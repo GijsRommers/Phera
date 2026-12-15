@@ -3643,12 +3643,15 @@ dependencies = [
 name = "phera-native-gen"
 version = "0.1.0"
 dependencies = [
+ "phera-analyzer",
  "phera-aot",
  "phera-bytecode",
  "phera-compiler",
  "phera-extension-api",
  "phera-runtime",
+ "phera-value",
  "phera-vm",
+ "regex",
  "serde_json",
  "tempfile",
 ]

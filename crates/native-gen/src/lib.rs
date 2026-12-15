@@ -10,6 +10,7 @@
 //! cleanly to Phera's canonical interpreter via `CompiledExit::Interpret { ip }`,
 //! guaranteeing 100% PHP 8.5 parity across every PHP program.
 
+pub mod aot2;
 mod cfg;
 mod direct_lower;
 mod eligibility;
