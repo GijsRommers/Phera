@@ -1072,12 +1072,13 @@ fn build_native_crate(
         .arg(&manifest_path)
         .arg("--target-dir")
         .arg(&target_dir);
-    if let Some(flag) = pgo {
-        // Profile flags go to every crate of the build, as the release
-        // build of `phera` itself gets them; they leave cargo's crate
-        // hashes alone, so a profile from a `--pgo-generate` build of the
-        // same crate matches the `--pgo-use` build.
-        command.env("CARGO_ENCODED_RUSTFLAGS", encoded_rustflags(flag));
+    // On Linux x86_64 (ELF), every native build gets the Leap 4 code-layout
+    // flags on top of the caller's own rustflags, plus any PGO profile flag.
+    // An env `CARGO_ENCODED_RUSTFLAGS` overrides `.cargo/config.toml`, so the
+    // generated crate is always laid out like a PGO build of `phera` itself.
+    let encoded_flags = native_build_rustflags(pgo);
+    if !encoded_flags.is_empty() {
+        command.env("CARGO_ENCODED_RUSTFLAGS", encoded_flags);
         command.env_remove("RUSTFLAGS");
     }
     let status = command
@@ -1106,16 +1107,44 @@ fn build_native_crate(
     })
 }
 
-/// The caller's rustc flags (`CARGO_ENCODED_RUSTFLAGS`, else `RUSTFLAGS`)
-/// followed by `extra`, in cargo's encoded form.
-fn encoded_rustflags(extra: &str) -> String {
-    let mut flags: Vec<String> = match std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+/// LLVM code-layout flags for `phera build` native binaries on Linux x86_64
+/// (ELF): split the cold basic blocks of hot functions into `.text.unlikely`
+/// (`-split-machine-functions`) and align each function to a 64-byte cache
+/// line (`-align-all-functions=6`), so hot VM code never shares an L1I line
+/// with cold code. Plain `-Cllvm-args`, accepted by stable rustc.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const NATIVE_LAYOUT_FLAGS: &[&str] = &[
+    "-Cllvm-args=-split-machine-functions",
+    "-Cllvm-args=-align-all-functions=6",
+];
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+const NATIVE_LAYOUT_FLAGS: &[&str] = &[];
+
+/// The caller's rustc flags (`CARGO_ENCODED_RUSTFLAGS`, else `RUSTFLAGS`).
+fn rustflags_from_env() -> Vec<String> {
+    match std::env::var("CARGO_ENCODED_RUSTFLAGS") {
         Ok(encoded) if !encoded.is_empty() => encoded.split('\x1f').map(str::to_owned).collect(),
         _ => std::env::var("RUSTFLAGS")
             .map(|flags| flags.split_whitespace().map(str::to_owned).collect())
             .unwrap_or_default(),
-    };
-    flags.push(extra.to_owned());
+    }
+}
+
+/// The rustflags of a `phera build` native build, in cargo's encoded form: the
+/// caller's own flags, then the Leap 4 code-layout flags, then the PGO
+/// profile flag if any.
+///
+/// The profile flag goes to every crate of the build, as the release build
+/// of `phera` itself gets it; the layout flags are constant across the
+/// `--pgo-generate` and `--pgo-use` passes, so a profile from one pass
+/// matches the other.
+fn native_build_rustflags(pgo: Option<&str>) -> String {
+    let mut flags = rustflags_from_env();
+    flags.extend(NATIVE_LAYOUT_FLAGS.iter().map(|flag| (*flag).to_owned()));
+    if let Some(flag) = pgo {
+        flags.push(flag.to_owned());
+    }
     flags.join("\x1f")
 }
 
@@ -1206,8 +1235,19 @@ mod tests {
     }
 
     #[test]
-    fn appends_pgo_flag_to_encoded_rustflags() {
-        let flags = encoded_rustflags("-Cprofile-use=/p");
-        assert!(flags.ends_with("-Cprofile-use=/p"), "{flags}");
+    fn native_build_rustflags_have_layout_then_pgo_flags() {
+        // On targets with layout flags (Linux x86_64), the layout flags must
+        // appear in order, with the PGO flag last, no matter which rustflags
+        // the test binary itself was built with.
+        let layout = NATIVE_LAYOUT_FLAGS.join("\x1f");
+        let flags = native_build_rustflags(Some("-Cprofile-use=/p"));
+        if layout.is_empty() {
+            assert!(flags.ends_with("-Cprofile-use=/p"), "{flags}");
+        } else {
+            assert!(flags.contains(&layout), "{flags}");
+            assert!(flags.ends_with("\x1f-Cprofile-use=/p"), "{flags}");
+            let flags = native_build_rustflags(None);
+            assert!(flags.ends_with(&layout), "{flags}");
+        }
     }
 }

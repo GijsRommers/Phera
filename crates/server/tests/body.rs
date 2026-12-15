@@ -65,3 +65,39 @@ fn body_at_the_limit_is_accepted() {
     assert_eq!(response.body, b"0123456789abcdef");
     server.shutdown();
 }
+
+#[test]
+fn pipeline_drains_fixed_bodies_then_hands_only_unread_bytes_to_hyper() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+
+    fn read_echo(socket: &mut BufReader<TcpStream>) -> [u8; 3] {
+        let mut lines = socket.by_ref().lines();
+        assert_eq!(lines.next().unwrap().unwrap(), "HTTP/1.1 200 OK");
+        while !lines.next().unwrap().unwrap().is_empty() {}
+        let mut body = [0; 3];
+        socket.read_exact(&mut body).unwrap();
+        body
+    }
+
+    let (server, addr) = common::start(EchoFactory, 1, 64 * 1024);
+    let mut socket = BufReader::new(TcpStream::connect(addr).unwrap());
+    let first = concat!(
+        "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 3\r\n\r\none",
+        "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 3\r\n\r\ntwo",
+        "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 3\r\n\r\nt",
+    );
+    socket.get_mut().write_all(first.as_bytes()).unwrap();
+    assert_eq!(&read_echo(&mut socket), b"one");
+    assert_eq!(&read_echo(&mut socket), b"two");
+
+    let rest = concat!(
+        "ri",
+        "POST / HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n",
+        "Connection: close\r\n\r\n3\r\nend\r\n0\r\n\r\n",
+    );
+    socket.get_mut().write_all(rest.as_bytes()).unwrap();
+    assert_eq!(&read_echo(&mut socket), b"tri");
+    assert_eq!(&read_echo(&mut socket), b"end");
+    server.shutdown();
+}

@@ -351,9 +351,9 @@ fn all_workers_closed(workers: &[WorkerSlot]) -> bool {
 fn pick_worker(workers: &[WorkerSlot], max_per_worker: usize, cursor: &mut usize) -> Option<usize> {
     let count = workers.len();
     let mut best: Option<(usize, usize)> = None;
-    for offset in 0..count {
-        let index = (*cursor + offset) % count;
-        let worker = &workers[index];
+    // Visit each contiguous run once, starting at the round-robin cursor.
+    let indexed = workers.iter().enumerate();
+    for (index, worker) in indexed.clone().skip(*cursor).chain(indexed.take(*cursor)) {
         if worker.tx.is_closed() {
             continue;
         }
