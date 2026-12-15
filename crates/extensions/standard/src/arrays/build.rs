@@ -151,7 +151,13 @@ const ARRAY_FLIP: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_flip(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let array = required_array(arguments, 0);
+    flip(required_array(arguments, 0), context.diagnostics()).map(Value::from)
+}
+
+pub fn flip(
+    array: &PhpArray,
+    diagnostics: &mut dyn phera_extension_api::Diagnostics,
+) -> Result<PhpArray, NativeError> {
     let mut result = PhpArray::with_capacity(array.len());
     for (key, value) in array.iter() {
         if matches!(
@@ -160,12 +166,12 @@ fn array_flip(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult 
         ) {
             result.insert(ArrayKey::from_value(value)?, Value::from(key));
         } else {
-            context.warning(
+            diagnostics.warning(
                 "array_flip(): Can only flip string and integer values, entry skipped".into(),
             );
         }
     }
-    Ok(Value::from(result))
+    Ok(result)
 }
 
 /// `array_fill(int $start_index, int $count, mixed $value): array`

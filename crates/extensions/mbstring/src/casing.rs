@@ -8,10 +8,8 @@
 //!
 //! The mappings themselves are in [`crate::unicode`].
 
-use phera_extension_api::value::TextKind;
 use phera_extension_api::{
-    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpString, Registry,
-    StrRef, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
 };
 
 use crate::codec::decode;
@@ -81,8 +79,15 @@ fn mb_convert_case(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
 
 fn change_case(ctx: &mut dyn NativeEnv, a: &[Value], function: &str, case: Case) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 1, function)?;
-    if encoding == Encoding::Utf8 && args::string(a, 0).map(StrRef::text) == Some(TextKind::Ascii) {
-        return Ok(ascii_case(a, case == Case::Upper));
+    if encoding == Encoding::Utf8 {
+        let bytes = args::bytes(a, 0);
+        let substitute = crate::frameless::substitute(ctx);
+        let changed = if case == Case::Upper {
+            crate::frameless::mb_strtoupper_utf8(bytes, &substitute)
+        } else {
+            crate::frameless::mb_strtolower_utf8(bytes, &substitute)
+        };
+        return Ok(changed.map_or_else(|| args::value(a, 0).clone(), Value::String));
     }
     let points = decode(args::bytes(a, 0), encoding);
     if let Some(quirk) = uuencode_quirk(&points, encoding, args::bytes(a, 0)) {
@@ -93,32 +98,6 @@ fn change_case(ctx: &mut dyn NativeEnv, a: &[Value], function: &str, case: Case)
         &unicode::convert(&points, case),
         encoding,
     )))
-}
-
-/// Upper or lower case of an ASCII string: Unicode maps only the ASCII
-/// letters among these characters, each to the other ASCII case. A string
-/// without letters to change is returned as it is.
-fn ascii_case(a: &[Value], upper: bool) -> Value {
-    let bytes = args::bytes(a, 0);
-    let changes = |byte: &u8| {
-        if upper {
-            byte.is_ascii_lowercase()
-        } else {
-            byte.is_ascii_uppercase()
-        }
-    };
-    if !bytes.iter().any(changes) {
-        return args::value(a, 0).clone();
-    }
-    if let [byte] = bytes {
-        let changed = if upper {
-            byte.to_ascii_uppercase()
-        } else {
-            byte.to_ascii_lowercase()
-        };
-        return Value::from(&[changed][..]);
-    }
-    Value::String(PhpString::from_ascii_case(bytes, upper))
 }
 
 /// Changes the first character and copies the rest as it is, so invalid

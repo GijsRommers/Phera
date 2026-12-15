@@ -9,10 +9,10 @@ const BACKTRACK_LIMIT: u32 = 1_000_000;
 const RECURSION_LIMIT: u32 = 100_000;
 /// The request's PCRE settings affect both the compiler and the cache key.
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub(crate) struct Settings {
-    pub(super) backtrack: u32,
-    pub(super) recursion: u32,
-    pub(super) jit: bool,
+pub struct Settings {
+    pub backtrack: u32,
+    pub recursion: u32,
+    pub jit: bool,
 }
 phera_extension_api::state_slot!(Settings);
 

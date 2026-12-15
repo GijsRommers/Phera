@@ -6,24 +6,24 @@ use std::rc::Rc;
 
 use phera_extension_api::{ArrayKey, NativeError, PhpArray, Registry, Value, args};
 
-mod build;
+pub(crate) mod build;
 mod callback;
 mod callback_sets;
 mod callback_sort;
-mod combine;
+pub(crate) mod combine;
 mod combine_recursive;
 mod filter;
 mod find;
-mod keys;
+pub(crate) mod keys;
 mod multisort;
 mod ordering;
 mod pointer;
 mod range;
 mod range_endpoint;
 mod range_values;
-mod search;
+pub(crate) mod search;
 mod sets;
-mod slice;
+pub(crate) mod slice;
 mod sort;
 
 /// Registered implementations shared with the SPL array containers.
@@ -34,7 +34,8 @@ pub fn associative_sort(name: &str) -> Option<phera_extension_api::FunctionEntry
         .find(|entry| entry.name == name)
         .copied()
 }
-mod stack;
+
+pub(crate) mod stack;
 mod tables;
 mod walk;
 pub(crate) use phera_extension_api::zend_sort;

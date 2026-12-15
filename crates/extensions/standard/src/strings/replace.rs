@@ -5,7 +5,7 @@ use phera_extension_api::{
     PhpString, Value, args,
 };
 
-use super::{CaseSensitivity, reserve};
+use super::{CaseSensitivity, check_size};
 use crate::arguments::stringify;
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[STR_REPLACE, STR_IREPLACE];
@@ -52,13 +52,10 @@ fn replace_string_subject(arguments: &[Value], case: CaseSensitivity) -> NativeR
     if needle.is_empty() || subject.is_empty() {
         return Ok(subject_val.clone());
     }
-    let mut replacer = Replacer {
-        search,
-        replace,
-        case,
-        count: 0,
+    let replaced = match case {
+        CaseSensitivity::Sensitive => replace_one(needle, replacement, subject, &mut 0)?,
+        CaseSensitivity::Insensitive => replace_all(case, &mut 0, subject, needle, replacement)?,
     };
-    let replaced = replacer.replace_all(subject, needle, replacement)?;
     Ok(replaced.map_or_else(|| subject_val.clone(), Value::from))
 }
 
@@ -205,63 +202,95 @@ impl Replacer<'_> {
                     None => PhpString::from(""),
                 };
                 if !needle.is_empty()
-                    && let Some(replaced) =
-                        self.replace_all(subject.as_bytes(), &needle, replacement.as_bytes())?
+                    && let Some(replaced) = replace_all(
+                        self.case,
+                        &mut self.count,
+                        subject.as_bytes(),
+                        &needle,
+                        replacement.as_bytes(),
+                    )?
                 {
-                    subject = PhpString::from(replaced);
+                    subject = replaced;
                 }
             }
         } else {
             let needle = stringify(context, self.search).await?;
             let replacement = stringify(context, self.replace).await?;
             if !needle.is_empty()
-                && let Some(replaced) =
-                    self.replace_all(subject.as_bytes(), &needle, replacement.as_bytes())?
+                && let Some(replaced) = replace_all(
+                    self.case,
+                    &mut self.count,
+                    subject.as_bytes(),
+                    &needle,
+                    replacement.as_bytes(),
+                )?
             {
-                subject = PhpString::from(replaced);
+                subject = replaced;
             }
         }
         Ok(subject)
     }
+}
 
-    /// The subject with every `needle` replaced, or `None` when there is
-    /// none, so an unchanged subject keeps sharing its bytes.
-    fn replace_all(
-        &mut self,
-        subject: &[u8],
-        needle: &[u8],
-        replacement: &[u8],
-    ) -> Result<Option<Vec<u8>>, NativeError> {
-        if let (CaseSensitivity::Sensitive, [needle], [replacement]) =
-            (self.case, needle, replacement)
-        {
-            let Some(first) = subject.iter().position(|byte| byte == needle) else {
-                return Ok(None);
-            };
-            let mut result = super::buffer(subject.len())?;
-            result.extend_from_slice(subject);
-            for byte in &mut result[first..] {
-                if byte == needle {
-                    *byte = *replacement;
-                    self.count += 1;
-                }
-            }
-            return Ok(Some(result));
-        }
-        let mut result = Vec::new();
-        let mut rest = subject;
-        while let Some(position) = self.case.find(rest, needle) {
-            reserve(&mut result, position + replacement.len())?;
-            result.extend_from_slice(&rest[..position]);
-            result.extend_from_slice(replacement);
-            rest = &rest[position + needle.len()..];
-            self.count += 1;
-        }
-        if rest.len() == subject.len() {
-            return Ok(None);
-        }
-        reserve(&mut result, rest.len())?;
-        result.extend_from_slice(rest);
-        Ok(Some(result))
+pub fn replace_one(
+    needle: &[u8],
+    replacement: &[u8],
+    subject: &[u8],
+    count: &mut i64,
+) -> Result<Option<PhpString>, NativeError> {
+    replace_all(
+        CaseSensitivity::Sensitive,
+        count,
+        subject,
+        needle,
+        replacement,
+    )
+}
+
+/// The subject with every `needle` replaced, or `None` when there is
+/// none, so an unchanged subject keeps sharing its bytes.
+fn replace_all(
+    case: CaseSensitivity,
+    count: &mut i64,
+    subject: &[u8],
+    needle: &[u8],
+    replacement: &[u8],
+) -> Result<Option<PhpString>, NativeError> {
+    if needle.is_empty() {
+        return Ok(None);
     }
+    if let (CaseSensitivity::Sensitive, [needle], [replacement]) = (case, needle, replacement) {
+        let Some(first) = subject.iter().position(|byte| byte == needle) else {
+            return Ok(None);
+        };
+        check_size(subject.len())?;
+        let mut result = PhpString::from(subject);
+        for byte in &mut result.make_mut_bytes()[first..] {
+            if byte == needle {
+                *byte = *replacement;
+                *count += 1;
+            }
+        }
+        return Ok(Some(result));
+    }
+    let mut result = phera_extension_api::value::StringBuilder::new();
+    let mut rest = subject;
+    while let Some(position) = case.find(rest, needle) {
+        check_size(
+            result
+                .len()
+                .saturating_add(position)
+                .saturating_add(replacement.len()),
+        )?;
+        result.push(&rest[..position]);
+        result.push(replacement);
+        rest = &rest[position + needle.len()..];
+        *count += 1;
+    }
+    if rest.len() == subject.len() {
+        return Ok(None);
+    }
+    check_size(result.len().saturating_add(rest.len()))?;
+    result.push(rest);
+    Ok(Some(result.finish()))
 }

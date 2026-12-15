@@ -74,7 +74,11 @@ type_test!(is_bool, Value::Bool(_));
 type_test!(is_int, Value::Int(_));
 type_test!(is_float, Value::Float(_));
 type_test!(is_string, Value::InternedStr(_) | Value::String(_));
-type_test!(is_array, Value::Array(_));
+fn is_array(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+    Ok(Value::Bool(crate::frameless::is_array(args::value(
+        arguments, 0,
+    ))))
+}
 type_test!(is_object, Value::Object(_));
 type_test!(
     is_scalar,

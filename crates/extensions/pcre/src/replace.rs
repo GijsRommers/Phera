@@ -148,6 +148,31 @@ fn replace_texts_as(
 }
 
 fn run_texts(context: &mut dyn NativeEnv, arguments: &[Value], function: Function) -> NativeResult {
+    if let [pattern, template, subject, ..] = arguments
+        && pattern.as_str_bytes().is_some()
+        && let Some(template) = template.as_str_bytes()
+        && let Some(bytes) = subject.as_str_bytes()
+    {
+        let mut count = 0;
+        let result = if let Some(compiled) = cache::get_value(context, function.name(), pattern) {
+            let result = substitute(
+                &compiled,
+                bytes,
+                template,
+                match_limit(args::int(arguments, 3).unwrap_or(-1)),
+                &mut count,
+            );
+            errors::set(context, result.as_ref().err().copied().unwrap_or_default());
+            match result {
+                Ok(Some(output)) => Value::from(output),
+                Ok(None) if function == Function::Replace => subject.clone(),
+                _ => Value::Null,
+            }
+        } else {
+            Value::Null
+        };
+        return matches::finish(arguments, 4, count, result);
+    }
     let mut operation = Operation::new(arguments, function)?;
     let result = if let Some(subjects) = args::array(arguments, 2) {
         let mut output = PhpArray::new();
@@ -282,7 +307,7 @@ impl Operation {
 
 /// Replaces up to `limit` matches, counting each in `count` as it goes, so
 /// that the count includes the matches before a failing one.
-fn substitute(
+pub(crate) fn substitute(
     compiled: &Compiled,
     subject: &[u8],
     template: &[u8],

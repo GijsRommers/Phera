@@ -46,10 +46,11 @@ fn array_values(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     if array.is_empty() {
         return Ok(Value::empty_array());
     }
-    Ok(Value::from(PhpArray::from_values(
-        array.values().cloned(),
-        array.len(),
-    )))
+    Ok(Value::from(values(array)))
+}
+
+pub fn values(array: &PhpArray) -> PhpArray {
+    PhpArray::from_values(array.values().cloned(), array.len())
 }
 
 /// `array_keys(array $array, mixed $filter_value, bool $strict = false):
@@ -80,10 +81,11 @@ fn array_keys_unfiltered(_: &mut dyn Context, arguments: &[Value]) -> NativeResu
     if array.is_empty() {
         return Ok(Value::empty_array());
     }
-    Ok(Value::from(PhpArray::from_values(
-        array.keys().map(Value::from),
-        array.len(),
-    )))
+    Ok(Value::from(keys(array)))
+}
+
+pub fn keys(array: &PhpArray) -> PhpArray {
+    PhpArray::from_values(array.keys().map(Value::from), array.len())
 }
 
 async fn collect_keys(context: &mut dyn Context, arguments: Vec<Value>) -> NativeResult {
@@ -174,7 +176,9 @@ const ARRAY_IS_LIST: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_is_list(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    Ok(Value::Bool(required_array(arguments, 0).is_list()))
+    Ok(Value::Bool(crate::frameless::array_is_list(
+        required_array(arguments, 0),
+    )))
 }
 
 /// `array_key_exists(string|int|float|bool|resource|null $key, array
@@ -208,24 +212,31 @@ const KEY_EXISTS: FunctionEntry = FunctionEntry::sync(
 
 fn array_key_exists(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let array = required_array(arguments, 1);
-    let key = &arguments[0];
+    contains(&arguments[0], array, context.diagnostics()).map(Value::Bool)
+}
+
+pub fn contains(
+    key: &Value,
+    array: &PhpArray,
+    diagnostics: &mut dyn phera_extension_api::Diagnostics,
+) -> Result<bool, phera_extension_api::NativeError> {
     let found = match key {
         Value::Int(i) => array.contains_int(*i),
         Value::InternedStr(s) => array.contains_interned(s),
         Value::String(s) => array.contains_str(s),
         Value::Null => {
-            context.deprecated(
+            diagnostics.deprecated(
                 "Using null as the key parameter for array_key_exists() is deprecated, use an empty string instead"
                     .into(),
             );
             array.contains_interned(phera_extension_api::InternedStr::empty())
         }
         _ => {
-            let key = ArrayKey::from_value_diag(key, context.diagnostics())?;
+            let key = ArrayKey::from_value_diag(key, diagnostics)?;
             array.contains_key(&key)
         }
     };
-    Ok(Value::Bool(found))
+    Ok(found)
 }
 
 /// `array_change_key_case(array $array, int $case = CASE_LOWER): array`,

@@ -50,14 +50,6 @@ impl Function {
             ))),
         }
     }
-
-    /// How many matches to look for.
-    fn limit(self) -> usize {
-        match self {
-            Self::Match => 1,
-            Self::MatchAll => usize::MAX,
-        }
-    }
 }
 
 fn run(
@@ -129,37 +121,37 @@ fn execute(
         return Ok(Value::Bool(false));
     }
     errors::set(context, Error::None);
+    let capture_flags = CaptureFlags::parse(flags);
+    let Some(order) = order else {
+        let result = crate::frameless::single(
+            &compiled,
+            subject.into(),
+            position,
+            capture_flags,
+            args.captures.is_some(),
+            args.omitted_captures,
+        );
+        let (count, row) = match result {
+            Ok((matched, row)) => (Value::Int(i64::from(matched)), row),
+            Err(error) => {
+                errors::set(context, error);
+                (Value::Bool(false), None)
+            }
+        };
+        if let Some(cell) = args.captures {
+            matches::store(cell, row.unwrap_or_default());
+        }
+        return Ok(count);
+    };
     let mut scanner = Scanner::new(&compiled, subject.as_bytes(), position);
     let Some(captures) = args.captures else {
-        let count = scanner.count_up_to(function.limit()).and_then(|count| {
-            if function == Function::Match && args.omitted_captures {
-                scanner.check_empty_retry()?;
-            }
-            Ok(count)
-        });
-        return Ok(match count {
+        return Ok(match scanner.count_up_to(usize::MAX) {
             Ok(count) => Value::Int(count as i64),
             Err(error) => {
                 errors::set(context, error);
                 Value::Bool(false)
             }
         });
-    };
-    let capture_flags = CaptureFlags::parse(flags);
-    let Some(order) = order else {
-        let row = |locations: &pcre2::bytes::CaptureLocations, mark: Option<&[u8]>| {
-            matches::row_array(subject, locations, &compiled, capture_flags, mark)
-        };
-        let (count, row) = match scanner.next_with_mark(row) {
-            Some(Ok(row)) => (Value::Int(1), row),
-            None => (Value::Int(0), PhpArray::new()),
-            Some(Err(error)) => {
-                errors::set(context, error);
-                (Value::Bool(false), PhpArray::new())
-            }
-        };
-        matches::store(captures, row);
-        return Ok(count);
     };
     let row = |locations: &pcre2::bytes::CaptureLocations, mark: Option<&[u8]>| {
         matches::row_from_locations(subject, locations, &compiled, capture_flags, mark)
