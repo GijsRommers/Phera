@@ -629,10 +629,18 @@ pub(crate) struct StaticSite {
 
 const _: () = assert!(std::mem::size_of::<StaticSite>() == 20);
 
+/// The static calls among 32 instruction positions. The rank of each
+/// position is written out, so finding a site's record is two loads: a
+/// population count of a bit set is twenty instructions on a processor
+/// level without one.
 #[derive(Clone, Copy)]
 struct StaticBlock {
+    /// How many static calls the file has before this block.
     first: u32,
-    bits: u32,
+    /// How many of the block's static calls are before each position.
+    rank: [u8; 32],
+    /// How many static calls the block has.
+    count: u8,
 }
 
 impl StaticBlock {
@@ -644,8 +652,17 @@ impl StaticBlock {
             for (ip, op) in body.instructions.iter().enumerate() {
                 if matches!(op, phera_bytecode::Instruction::InitStaticCall { .. }) {
                     let at = start + ip;
-                    blocks.resize(at / 32 + 1, Self { first, bits: 0 });
-                    blocks[at / 32].bits |= 1 << (at % 32);
+                    let empty = Self {
+                        first,
+                        rank: [0; 32],
+                        count: 0,
+                    };
+                    blocks.resize(at / 32 + 1, empty);
+                    let block: &mut Self = &mut blocks[at / 32];
+                    for rank in &mut block.rank[at % 32 + 1..] {
+                        *rank += 1;
+                    }
+                    block.count += 1;
                     first += 1;
                 }
             }
@@ -1103,13 +1120,12 @@ impl UnitCache {
         word.set(word.get() | (1 << (at % 64)));
     }
 
-    /// Count preceding static calls in the same block to get the dense
-    /// ordinal. The tag check still rejects unrelated instruction positions.
+    /// The dense ordinal of the static call at position `at`. The tag check
+    /// still rejects unrelated instruction positions.
     #[inline(always)]
     fn static_cell(&self, at: usize) -> Option<usize> {
         let block = self.static_index.get(at / 32)?;
-        let before = (1u32 << (at % 32)) - 1;
-        Some((block.first + (block.bits & before).count_ones()) as usize)
+        Some(block.first as usize + usize::from(block.rank[at % 32]))
     }
 
     /// What the static call at position `at` last found: this request's
@@ -1159,7 +1175,7 @@ impl UnitCache {
                 Some(cells) => cells.iter().map(|cell| Cell::new(cell.get())).collect(),
                 None => {
                     let last = &self.static_index[self.static_index.len() - 1];
-                    let count = last.first + last.bits.count_ones();
+                    let count = last.first + u32::from(last.count);
                     (0..2 * count)
                         .map(|_| Cell::new(StaticSite::EMPTY))
                         .collect()

@@ -37,7 +37,8 @@ impl Machine<'_> {
         }
     }
 
-    fn class_name(&self, position: Position, symbol: SymbolId) -> Option<Value> {
+    /// The name `symbol::class` gives in the running frame.
+    pub(super) fn class_name(&self, position: Position, symbol: SymbolId) -> Option<Value> {
         let function = position.frame.function;
         let written = &self
             .code

@@ -210,6 +210,7 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     match ctx.init_call(49, SymbolId(6)) {
         Ok(50) => {}
         Ok(51) => { break 'b51; }
+        Ok(57) => { break 'b57; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
@@ -686,6 +687,7 @@ pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     match ctx.new_object(0, SymbolId(13)) {
         Ok(1) => {}
         Ok(2) => { break 'b2; }
+        Ok(3) => { break 'b3; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
@@ -803,11 +805,12 @@ pub fn phera_aot_u0_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(value) = value { return ctx.direct_entered(13, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
-    'b13: {    'b12: {    'b11: {    'b10: {    'b9: {    'b3: {    'b2: {    'b0: {
+    'b13: {    'b12: {    'b11: {    'b10: {    'b9: {    'b4: {    'b3: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
         2 => break 'b2,
         3 => break 'b3,
+        4 => break 'b4,
         9 => break 'b9,
         10 => break 'b10,
         11 => break 'b11,
@@ -824,6 +827,7 @@ pub fn phera_aot_u0_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     match ctx.new_object(1, SymbolId(10)) {
         Ok(2) => {}
         Ok(3) => { break 'b3; }
+        Ok(4) => { break 'b4; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
@@ -831,6 +835,7 @@ pub fn phera_aot_u0_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     if let Err(exit) = ctx.load_const(2, Reg(1), ConstId(5)) { return exit; }
     }
     if let Err(exit) = ctx.load_const(3, Reg(2), ConstId(6)) { return exit; }
+    }
     if let Err(exit) = ctx.concat(4, Reg(1), Reg(1), Reg(2)) { return exit; }
     if let Err(exit) = ctx.move_reg(5, Reg(2), Reg(0)) { return exit; }
     if let Err(exit) = ctx.concat(6, Reg(1), Reg(1), Reg(2)) { return exit; }
@@ -1165,6 +1170,7 @@ pub fn phera_aot_u0_f12<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     match ctx.init_call(0, SymbolId(17)) {
         Ok(1) => {}
         Ok(2) => { break 'b2; }
+        Ok(3) => { break 'b3; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
@@ -1184,6 +1190,7 @@ pub fn phera_aot_u0_f12<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     match ctx.init_call(10, SymbolId(18)) {
         Ok(11) => {}
         Ok(12) => { break 'b12; }
+        Ok(14) => { break 'b14; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }

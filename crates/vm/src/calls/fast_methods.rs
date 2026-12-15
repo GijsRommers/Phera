@@ -2625,16 +2625,8 @@ impl Machine<'_> {
             }
             return Step::Switched(Position { frame, ip: 0 });
         }
-        let position = if GUARDED {
-            position
-        } else {
-            self.path_operands(position)
-        };
-        if !GUARDED
-            && let Some(step) =
-                self.enter_positional(position, function, CallKind::Method, this.as_ref(), called)
-        {
-            return step;
+        if !GUARDED {
+            return self.enter_with_sends(position, function, CallKind::Method, this, called);
         }
         self.push_prepared_php_method::<GUARDED>(position, function, this, has_this, called)
     }

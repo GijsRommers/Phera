@@ -917,11 +917,10 @@ impl<'a> Machine<'a> {
         let base = position.frame.base();
         let mut ip = position.ip;
         match instruction {
-            Instruction::IterNext { iter, value, end } if position.frame.has_extras() => {
-                let Some(extras) = self.stack.current_extras_present() else {
+            Instruction::IterNext { iter, value, end } if position.frame.has_iterators() => {
+                let Some(iterators) = self.stack.current_iterators_present() else {
                     return Step::Slow;
                 };
-                let iterators = &mut extras.iterators;
                 let slots = self.registers.tail_mut(base);
                 match crate::iteration::snapshot_step(iter, value, end, iterators, slots, &mut ip) {
                     true => Step::Done(ip),
@@ -933,17 +932,16 @@ impl<'a> Machine<'a> {
                 key,
                 value,
                 end,
-            } if position.frame.has_extras() => {
+            } if position.frame.has_iterators() => {
                 if !GUARDED
                     && let Some(step) =
                         self.try_keyed_add_loop(iter, (key, value), end, position, &mut ip)
                 {
                     return step;
                 }
-                let Some(extras) = self.stack.current_extras_present() else {
+                let Some(iterators) = self.stack.current_iterators_present() else {
                     return Step::Slow;
                 };
-                let iterators = &mut extras.iterators;
                 let slots = self.registers.tail_mut(base);
                 match crate::iteration::keyed_step(
                     iter,
@@ -1636,8 +1634,7 @@ impl<'a> Machine<'a> {
         let func = self.code.function(position.frame.function);
         let (dst_arr, expr_dst, clear_dst) = match_keyed_add_loop_fn(func, iter_ip, key, value)?;
         let budget = YIELD_AFTER_STEPS.saturating_sub(self.work).max(1);
-        let extras = self.stack.current_extras_present()?;
-        let iterators = &mut extras.iterators;
+        let iterators = self.stack.current_iterators_present()?;
         let slots = self.registers.tail_mut(position.frame.base());
         match crate::iteration::keyed_add_loop_step(
             iter,
