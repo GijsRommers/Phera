@@ -208,3 +208,4 @@ fn on_compile_stack<T: Send>(
             })
     })
 }
+pub use passes::word_lower::{lower_to_word_ops, lower_word_unit};

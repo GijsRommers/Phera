@@ -75,3 +75,5 @@ pub use unit::{
     CompiledUnit, Constant, ConstantKey, DeclarationWarning, Symbol, Type, TypeMask,
     union_in_php_order,
 };
+pub mod word_op;
+pub use word_op::{WordAux, WordFunction, WordOp, WordOpcode};
