@@ -7,7 +7,7 @@ use std::hash::Hash;
 use std::sync::{Arc, OnceLock};
 
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use crate::bucket::Bucket;
@@ -83,27 +83,28 @@ where
         let options = self.options().map_err(AcquireError::Settings)?;
         let runtime = self.start(options).await?;
         let bucket = self.bucket(key, options, &runtime).await;
-        let (mut sender, receiver) = oneshot::channel();
-        runtime.spawn(async move {
-            // A request that is cancelled while it waits leaves the queue at once.
-            let permit = tokio::select! {
-                _ = sender.closed() => return,
-                permit = bucket.capacity.clone().acquire_owned() => permit,
-            };
-            // A bucket never closes its semaphore; if it did, the request
-            // would see the channel closed and get a runtime error.
-            let Ok(permit) = permit else { return };
-            // Cancelled from here on, the undelivered lease is dropped, which
-            // resets and returns its connection like any other.
-            let _ = sender.send(bucket.lend(permit, connect).await);
-        });
-        match timeout(options.wait, receiver).await {
-            Err(_) => Err(AcquireError::Exhausted {
+        // Dropping the calling future removes its waiter immediately, without
+        // a second task and channel per queued request.
+        let lend = async move {
+            let permit = bucket
+                .capacity
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|error| AcquireError::Runtime(error.to_string()))?;
+            // Finish admitted handshakes on the I/O runtime even if the caller
+            // disappears. Dropping the detached result recycles the lease.
+            runtime
+                .spawn(bucket.lend(permit, connect))
+                .await
+                .map_err(|lost| AcquireError::Runtime(lost.to_string()))?
+                .map_err(AcquireError::Connect)
+        };
+        timeout(options.wait, lend)
+            .await
+            .unwrap_or(Err(AcquireError::Exhausted {
                 limit: options.size,
-            }),
-            Ok(Err(lost)) => Err(AcquireError::Runtime(lost.to_string())),
-            Ok(Ok(lent)) => lent.map_err(AcquireError::Connect),
-        }
+            }))
     }
 
     /// Opens a connection outside the pool: it counts against no limit, and

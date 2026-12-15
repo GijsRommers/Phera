@@ -158,7 +158,9 @@ pub fn key(value: &Value, method: Option<&str>) -> Result<String, NativeError> {
                     "{method}(): Argument #1 ($param) must not be empty"
                 )));
             }
-            Ok(name.to_string_lossy().trim_start_matches(':').to_owned())
+            Ok(String::from_utf8_lossy(name.as_bytes())
+                .trim_start_matches(':')
+                .to_owned())
         }
         _ => Err(NativeError::type_error(
             "Parameter must be an integer or string",
@@ -169,13 +171,16 @@ pub fn key(value: &Value, method: Option<&str>) -> Result<String, NativeError> {
 fn execute_bindings(params: &Value) -> Result<HashMap<String, Binding>, NativeError> {
     let mut bindings = HashMap::new();
     if let Value::Array(array) = &*params.deref() {
+        bindings.reserve(array.len());
         for (param, value) in array.iter() {
             let name = match param {
                 ArrayKey::Int(position) => key(&Value::Int(position), None)?,
-                ArrayKey::Interned(name) => {
-                    name.to_string_lossy().trim_start_matches(':').to_owned()
-                }
-                ArrayKey::String(name) => name.to_string_lossy().trim_start_matches(':').to_owned(),
+                ArrayKey::Interned(name) => String::from_utf8_lossy(name.as_bytes())
+                    .trim_start_matches(':')
+                    .to_owned(),
+                ArrayKey::String(name) => String::from_utf8_lossy(name.as_bytes())
+                    .trim_start_matches(':')
+                    .to_owned(),
             };
             bindings.insert(
                 name,
@@ -193,35 +198,19 @@ pub fn ordered<'a>(
     sql: &Sql,
     bindings: &'a HashMap<String, Binding>,
 ) -> Result<Vec<&'a Binding>, DbError> {
-    let mut seen = std::collections::HashSet::new();
-    let mut result = Vec::new();
-    for parameter in &sql.parameters {
-        let name = match parameter {
-            Parameter::Name(name) => name.clone(),
-            Parameter::Position(position) => position.to_string(),
-        };
-        seen.insert(name.clone());
-        result.push(bindings.get(&name).ok_or_else(|| {
-            let count = sql
-                .parameters
-                .iter()
-                .map(|parameter| match parameter {
-                    Parameter::Name(name) => name.clone(),
-                    Parameter::Position(position) => position.to_string(),
-                })
-                .collect::<std::collections::HashSet<_>>()
-                .len();
-            DbError::parameter(if count == bindings.len() {
-                "parameter was not defined"
-            } else {
-                "number of bound variables does not match number of tokens"
-            })
-        })?);
-    }
-    if seen.len() != bindings.len() {
+    if sql.binding_count() != bindings.len() {
         return Err(DbError::parameter(
             "number of bound variables does not match number of tokens",
         ));
     }
-    Ok(result)
+    sql.parameters
+        .iter()
+        .map(|parameter| {
+            match parameter {
+                Parameter::Name(name) => bindings.get(name),
+                Parameter::Position(position) => bindings.get(&position.to_string()),
+            }
+            .ok_or_else(|| DbError::parameter("parameter was not defined"))
+        })
+        .collect()
 }

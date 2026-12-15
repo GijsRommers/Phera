@@ -83,7 +83,7 @@ pub enum Prepared {
     PostgresUnnamed,
     Mysql(mysql_async::Statement),
     /// A live SQLite statement on its database's thread; see `sqlite`.
-    Sqlite(phera_sqlite::Statement),
+    Sqlite(std::rc::Rc<phera_sqlite::Statement>),
 }
 
 /// A result whose client rows still have to be converted into PHP cells.
@@ -158,7 +158,7 @@ impl Driver {
     pub async fn prepare(&mut self, sql: &Sql, number: u64) -> Result<Prepared, DbError> {
         match self {
             Self::Postgres(driver) => Ok(Prepared::Postgres {
-                statement: driver.prepare(number),
+                statement: driver.prepare(number, sql),
                 number,
             }),
             Self::Mysql(driver) => driver.prepare(sql).await.map(Prepared::Mysql),
@@ -166,6 +166,7 @@ impl Driver {
                 .database
                 .prepare(sql.source.clone())
                 .await
+                .map(std::rc::Rc::new)
                 .map(Prepared::Sqlite)
                 .map_err(sqlite::error),
         }
