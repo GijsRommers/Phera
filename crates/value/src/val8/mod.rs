@@ -34,11 +34,11 @@
 //! # What is not here
 //!
 //! There is no cycle collector yet: a cycle stays until
-//! [`ValHeap::purge_request`]. Nothing uses this module yet either; it stands
-//! beside `PhpArray` and `Object` until the interpreter moves over.
+//! [`ValHeap::purge_request`]. The Word VM shares tag constants, but each
+//! heap owns its own handles. A word with a handle cannot cross heaps as is.
 //!
-//! The bits are those of `Aot2Val` in `crates/native-gen/src/aot2/abi.rs`,
-//! which `tests/val8_parity.rs` checks against that file.
+//! The native generator's `aot2_codegen` test checks the shared layout
+//! against its public `Aot2Val` type.
 
 mod array;
 mod bridge;

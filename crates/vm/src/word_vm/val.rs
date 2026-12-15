@@ -1,8 +1,8 @@
 //! One PHP value in one `Copy` machine word.
 //!
-//! The layout is bit for bit the one AOT 2.0 uses (`Aot2Val` in
-//! `crates/native-gen/src/aot2/abi.rs`), so a compiled body and this
-//! interpreter can hand each other values without converting them:
+//! The primary tags match AOT 2.0 (`Aot2Val` in
+//! `crates/native-gen/src/aot2/abi.rs`). A handle is only meaningful in
+//! the heap that allocated it.
 //!
 //! ```text
 //! 0x0000..=0xFFF8  double (a NaN with another payload is canonicalized)
@@ -20,6 +20,7 @@
 //! something" is one comparison ([`WordVal::is_rc`]).
 
 use phera_bytecode::TypeMask;
+use phera_value::val8::Val;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
@@ -30,27 +31,28 @@ const _: () = assert!(size_of::<WordVal>() == 8 && !std::mem::needs_drop::<WordV
 const PAYLOAD: u64 = (1 << 48) - 1;
 
 /// How many bytes a string may have to be stored in the word itself.
-pub const INLINE_STRING: usize = 5;
+pub const INLINE_STRING: usize = Val::SMALL_STR_MAX;
 
 impl WordVal {
-    pub const TAG_SPECIAL: u64 = 0xFFF9 << 48;
-    pub const TAG_INT48: u64 = 0xFFFA << 48;
-    pub const TAG_INTERNED: u64 = 0xFFFB << 48;
-    pub const TAG_SMALLSTR: u64 = Self::TAG_INTERNED | 1 << 47;
+    pub const TAG_SPECIAL: u64 = Val::TAG_SPECIAL;
+    pub const TAG_INT48: u64 = Val::TAG_INT48;
+    pub const TAG_INTERNED: u64 = Val::TAG_INTERNED;
+    pub const TAG_SMALLSTR: u64 = Val::TAG_SMALLSTR;
     /// Every counted value is at or above this.
-    pub const RC_BASE: u64 = 0xFFFC << 48;
-    pub const TAG_OBJECT: u64 = Self::RC_BASE;
-    pub const TAG_ARRAY: u64 = 0xFFFD << 48;
-    pub const TAG_STRING: u64 = 0xFFFE << 48;
-    pub const TAG_OTHER: u64 = 0xFFFF << 48;
+    pub const RC_BASE: u64 = Val::RC_BASE;
+    pub const TAG_OBJECT: u64 = Val::TAG_OBJECT;
+    pub const TAG_ARRAY: u64 = Val::TAG_ARRAY;
+    pub const TAG_STRING: u64 = Val::TAG_STRING;
+    pub const TAG_OTHER: u64 = Val::TAG_OTHER;
     /// On an object: its class, or a parent, declares `__destruct`.
-    pub const OBJ_HAS_DTOR: u64 = 1 << 47;
+    pub const OBJ_HAS_DTOR: u64 = Val::OBJ_HAS_DTOR;
 
-    // What an `other` value is, in the two highest bits of its payload. A
-    // wide integer has neither, as in AOT 2.0.
-    pub const OTHER_REF: u64 = Self::TAG_OTHER | 1 << 46;
-    pub const OTHER_RESOURCE: u64 = Self::TAG_OTHER | 2 << 46;
-    pub const OTHER_ITER: u64 = Self::TAG_OTHER | 3 << 46;
+    // The top two payload bits distinguish wide integers, references,
+    // resources and internal values. Bit 45 separates iterators from the
+    // value heap's wrapped legacy values.
+    pub const OTHER_REF: u64 = Val::TAG_REF;
+    pub const OTHER_RESOURCE: u64 = Val::TAG_RESOURCE;
+    pub const OTHER_ITER: u64 = Self::TAG_OTHER | 0b110 << 45;
 
     pub const UNDEF: Self = Self(Self::TAG_SPECIAL);
     pub const NULL: Self = Self(Self::TAG_SPECIAL | 1);
@@ -203,6 +205,11 @@ impl WordVal {
         self.0 >> 46 == Self::OTHER_RESOURCE >> 46
     }
 
+    #[inline(always)]
+    pub(super) const fn is_iterator(self) -> bool {
+        self.0 >> 45 == Self::OTHER_ITER >> 45
+    }
+
     /// The payload of a 48-bit integer, sign-extended.
     #[inline(always)]
     pub const fn small_int(self) -> i64 {
@@ -322,6 +329,29 @@ impl std::fmt::Debug for WordVal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counted_words_agree_with_val8_and_keep_private_kinds_distinct() {
+        for handle in [0, 1, u32::MAX] {
+            for tag in [
+                Val::TAG_WIDE_INT,
+                Val::TAG_REF,
+                Val::TAG_RESOURCE,
+                Val::TAG_LEGACY,
+                WordVal::OTHER_ITER,
+            ] {
+                let value = Val::other(tag, handle);
+                let word = WordVal(value.0);
+                assert_eq!(word.handle(), handle);
+                assert_eq!(word.is_wide_int(), value.is_wide_int());
+                assert_eq!(word.is_ref(), value.is_ref());
+                assert_eq!(word.is_resource(), value.is_resource());
+                assert_eq!(word.is_iterator(), tag == WordVal::OTHER_ITER);
+                assert_eq!(value.is_legacy(), tag == Val::TAG_LEGACY);
+                assert_eq!(word.type_bit() == TypeMask::INT, value.is_wide_int());
+            }
+        }
+    }
 
     #[test]
     fn integers_round_trip_up_to_48_bits() {

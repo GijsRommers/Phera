@@ -13,7 +13,7 @@
 /// 0xFFFD           array
 /// 0xFFFE           string on the heap
 /// 0xFFFF           other: wide integer, reference, resource or legacy value,
-///                  told apart by bits 40..47
+///                  told apart by bits 45..47
 /// ```
 ///
 /// Everything at or above `0xFFFC << 48` is counted, so [`Val::is_rc`] is one
@@ -51,12 +51,12 @@ impl Val {
     /// An integer outside 48 bits. Zero, as the AOT runtime tags it.
     pub const TAG_WIDE_INT: u64 = Self::TAG_OTHER;
     /// A PHP `&` reference: a counted cell with one value.
-    pub const TAG_REF: u64 = Self::TAG_OTHER | 1 << 40;
-    pub const TAG_RESOURCE: u64 = Self::TAG_OTHER | 2 << 40;
+    pub const TAG_REF: u64 = Self::TAG_OTHER | 1 << 46;
+    pub const TAG_RESOURCE: u64 = Self::TAG_OTHER | 2 << 46;
     /// A [`Value`](crate::Value) that has no form of its own here, such as
-    /// an object with native state.
-    pub const TAG_LEGACY: u64 = Self::TAG_OTHER | 3 << 40;
-    const OTHER_KIND: u64 = !((1 << 40) - 1);
+    /// an object with native state. The Word VM uses 0b110 for iterators.
+    pub const TAG_LEGACY: u64 = Self::TAG_OTHER | 0b111 << 45;
+    const OTHER_KIND: u64 = !((1 << 45) - 1);
 
     pub const UNDEF: Self = Self(Self::TAG_SPECIAL);
     pub const NULL: Self = Self(Self::TAG_SPECIAL | 1);
