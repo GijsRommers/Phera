@@ -445,15 +445,10 @@ fn native_method(name: &str) -> Option<(&str, &str, &str)> {
     }
 }
 
-/// `Class::method` (or `Class->method`, with `separator` "->") as its two
-/// names. A class or function name has no `:` or `-`, so the first byte of
-/// the separator finds it; `str::split_once` would set up a substring
-/// search for every frame.
+/// Anonymous class names contain a path and line number. Only the final
+/// separator belongs to the method, even when the path contains punctuation.
 fn split_name<'a>(name: &'a str, separator: &str) -> Option<(&'a str, &'a str)> {
-    let at = name.find(separator.as_bytes()[0] as char)?;
-    name[at..]
-        .starts_with(separator)
-        .then(|| (&name[..at], &name[at + separator.len()..]))
+    name.rsplit_once(separator)
 }
 
 /// A function, class or operator name in a trace. Interned: a program has
