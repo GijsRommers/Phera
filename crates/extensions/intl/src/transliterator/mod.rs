@@ -95,7 +95,9 @@ fn inverse_id(id: &str) -> String {
                 "nfkc" => "NFKD".to_owned(),
                 "nfkd" => "NFKC".to_owned(),
                 "lower" => "Upper".to_owned(),
-                "upper" => "Lower".to_owned(),
+                "upper" | "title" => "Lower".to_owned(),
+                "any-upper" | "any-title" => "Any-Lower".to_owned(),
+                "any-lower" => "Any-Upper".to_owned(),
                 _ => step.split_once('-').map_or_else(
                     || step.to_owned(),
                     |(source, target)| format!("{target}-{source}"),
