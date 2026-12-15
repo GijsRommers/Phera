@@ -96,9 +96,9 @@ fn trace_lines(trace: &Value, string_limit: usize) -> Vec<String> {
         };
         lines.push(format!(
             "#{index} {location}{}{}{}({arguments})",
-            field(frame, "class"),
+            phera_value::class_display_name(&field(frame, "class")),
             field(frame, "type"),
-            field(frame, "function")
+            phera_value::class_display_name(&field(frame, "function"))
         ));
     }
     lines

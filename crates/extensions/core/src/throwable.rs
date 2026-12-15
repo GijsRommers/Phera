@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use phera_extension_api::value::{float_to_string_precision14, to_php_string};
+use phera_extension_api::value::{class_display_name, float_to_string_precision14, to_php_string};
 use phera_extension_api::{
     ArrayKey, ClassEntry, ClassKind, ConstantValue, Context, MethodEntry, NativeResult, Object,
     Param, ParamType, PhpArray, PropertyEntry, PropertyType, Registry, Value, Visibility, args,
@@ -446,9 +446,15 @@ fn frame_line(text: &mut Vec<u8>, frame: &PhpArray) {
         }
         None => text.extend_from_slice(b"[internal function]: "),
     }
+    // Both class names and closure names can contain an anonymous
+    // declaration site. PHP prints these fields as NUL-terminated strings.
     for part in ["class", "type", "function"] {
         if let Some(value) = field(part) {
-            text.extend_from_slice(&display(&value));
+            if let Some(bytes) = value.as_str_bytes() {
+                text.extend_from_slice(bytes.split(|&byte| byte == 0).next().unwrap_or_default());
+            } else {
+                text.extend_from_slice(&display(&value));
+            }
         }
     }
     text.push(b'(');
@@ -478,7 +484,9 @@ fn render_argument(value: &Value) -> Vec<u8> {
             text
         }
         Value::Array(_) => b"Array".to_vec(),
-        Value::Object(object) => format!("Object({})", object.class.name()).into_bytes(),
+        Value::Object(object) => {
+            format!("Object({})", class_display_name(object.class.name())).into_bytes()
+        }
         Value::Resource(resource) => format!("Resource id #{}", resource.id).into_bytes(),
         Value::Reference(_) => b"NULL".to_vec(),
     }
