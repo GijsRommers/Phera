@@ -111,7 +111,7 @@ fn execute(
     // nothing in between can observe `$matches`.
     let empty_matches = || {
         if let Some(cell) = args.captures {
-            *cell.borrow_mut() = Value::from(PhpArray::new());
+            matches::store(cell, PhpArray::new());
         }
     };
     let flags = args.flags;
@@ -146,20 +146,23 @@ fn execute(
         });
     };
     let capture_flags = CaptureFlags::parse(flags);
-    let row = |locations: &pcre2::bytes::CaptureLocations, mark: Option<&[u8]>| {
-        matches::row_from_locations(subject, locations, &compiled, capture_flags, mark)
-    };
     let Some(order) = order else {
+        let row = |locations: &pcre2::bytes::CaptureLocations, mark: Option<&[u8]>| {
+            matches::row_array(subject, locations, &compiled, capture_flags, mark)
+        };
         let (count, row) = match scanner.next_with_mark(row) {
             Some(Ok(row)) => (Value::Int(1), row),
-            None => (Value::Int(0), Value::from(PhpArray::new())),
+            None => (Value::Int(0), PhpArray::new()),
             Some(Err(error)) => {
                 errors::set(context, error);
-                (Value::Bool(false), Value::from(PhpArray::new()))
+                (Value::Bool(false), PhpArray::new())
             }
         };
-        *captures.borrow_mut() = row;
+        matches::store(captures, row);
         return Ok(count);
+    };
+    let row = |locations: &pcre2::bytes::CaptureLocations, mark: Option<&[u8]>| {
+        matches::row_from_locations(subject, locations, &compiled, capture_flags, mark)
     };
     let mut count = 0;
     let mut error = None;

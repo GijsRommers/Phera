@@ -11,6 +11,8 @@ use crate::flags::CaptureFlags;
 use crate::scan::matched_groups;
 use pcre2::bytes::CaptureLocations;
 use phera_extension_api::{ArrayKey, NativeResult, PhpArray, StrRef, Value, args};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// A PHP list of `values`.
 pub(crate) fn list(values: impl IntoIterator<Item = Value>) -> Value {
@@ -61,6 +63,18 @@ pub(crate) fn row_from_locations(
     flags: CaptureFlags,
     mark: Option<&[u8]>,
 ) -> Value {
+    Value::from(row_array(subject, locations, compiled, flags, mark))
+}
+
+/// [`row_from_locations`] before it becomes a value, so that `preg_match`
+/// can store it in the allocation of the `$matches` array it replaces.
+pub(crate) fn row_array(
+    subject: StrRef<'_>,
+    locations: &CaptureLocations,
+    compiled: &Compiled,
+    flags: CaptureFlags,
+    mark: Option<&[u8]>,
+) -> PhpArray {
     let length = if flags.unmatched_null {
         locations.len()
     } else {
@@ -73,7 +87,10 @@ pub(crate) fn row_from_locations(
         names.iter().flatten().count()
     };
     if named == 0 && mark.is_none() {
-        return list((0..length).map(|index| captured(subject, locations.get(index), flags)));
+        return PhpArray::from_values(
+            (0..length).map(|index| captured(subject, locations.get(index), flags)),
+            length,
+        );
     }
     let mut result = PhpArray::with_map_capacity(length + named + usize::from(mark.is_some()));
     for (index, key) in names.iter().enumerate() {
@@ -91,7 +108,26 @@ pub(crate) fn row_from_locations(
     if let Some(name) = mark {
         result.insert(ArrayKey::str("MARK"), Value::from(name));
     }
-    Value::from(result)
+    result
+}
+
+/// Stores `array` as the new value of a `$matches` argument. When the old
+/// value is an array that nothing else shares (the `$matches` of the
+/// previous call, in a loop), the new one takes over its allocation. The
+/// old elements are released at the same point as by a plain assignment.
+pub(crate) fn store(cell: &RefCell<Value>, array: PhpArray) {
+    let mut slot = cell.borrow_mut();
+    if let Value::Array(existing) = &mut *slot
+        && let Some(existing) = Rc::get_mut(existing)
+    {
+        let old = std::mem::replace(existing, array);
+        drop(slot);
+        drop(old);
+    } else {
+        let old = std::mem::replace(&mut *slot, Value::from(array));
+        drop(slot);
+        drop(old);
+    }
 }
 
 /// Pattern order transposes the capture spans into columns, including the
