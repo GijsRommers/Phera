@@ -9,6 +9,7 @@
 //! self-recursive functions into raw-`i64` [`int_rec::IntRecFunc`] kernels.
 
 pub(crate) mod exec;
+mod framework;
 pub(crate) mod int_rec;
 pub(crate) mod list_loop;
 pub(crate) mod lower;
@@ -210,6 +211,19 @@ pub(crate) enum Op {
     SendNew,
     FinishNew,
 
+    // Framework values and by-value array iteration
+    Concat,
+    CastString,
+    CountArray,
+    FetchPath,
+    AssignPropPath,
+    ClassName,
+    IterStart,
+    IterNext,
+    IterEnd,
+    ReceiveDefault,
+    CheckParam,
+
     // Exact deoptimization escape hatch
     Deopt,
 }
@@ -252,6 +266,7 @@ pub(crate) struct FastFunction {
     pub(crate) reg_count: u8,
     pub(crate) local_count: u8,
     pub(crate) param_count: u8,
+    pub(crate) required_params: u8,
     pub(crate) typed_params: u64,
     pub(crate) param_masks: Arc<[TypeMask]>,
     pub(crate) return_mask: Option<TypeMask>,

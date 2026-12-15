@@ -88,7 +88,7 @@ pub(crate) struct Window<'w> {
 impl Window<'_> {
     /// Whether register `dst` is a named variable holding a PHP reference.
     #[inline(always)]
-    fn holds_reference(&self, dst: usize) -> bool {
+    pub(super) fn holds_reference(&self, dst: usize) -> bool {
         dst < self.local_count as usize
             && self.t[dst] == TAG_HEAP
             && self
@@ -100,7 +100,7 @@ impl Window<'_> {
 
     /// Writes a scalar into register `dst`, releasing the heap value it held.
     #[inline(always)]
-    fn write_scalar(&mut self, dst: usize, tag: u8, bit: u64) -> bool {
+    pub(super) fn write_scalar(&mut self, dst: usize, tag: u8, bit: u64) -> bool {
         if self.holds_reference(dst) {
             return false;
         }
@@ -118,7 +118,7 @@ impl Window<'_> {
 
     /// Writes a heap value into register `dst`, reusing the heap slot it held.
     #[inline(always)]
-    fn write_heap(&mut self, dst: usize, value: Value) -> bool {
+    pub(super) fn write_heap(&mut self, dst: usize, value: Value) -> bool {
         if self.holds_reference(dst) {
             return false;
         }
@@ -175,6 +175,7 @@ pub(crate) fn fill_prop_site_fast(
     let prop_name = match path_body.steps.as_slice() {
         [PathStep::Property(name)] => *name,
         [PathStep::Property(name), PathStep::Append] if allow_chain => *name,
+        [PathStep::Property(name), PathStep::Index(_), ..] if allow_chain => *name,
         [PathStep::Index(_), PathStep::Property(name)] if allow_chain => *name,
         _ => return None,
     };
@@ -465,7 +466,7 @@ pub(crate) fn assign_prop_other_fast(
     heap: &[Option<Value>],
     consts: &[Value],
 ) -> bool {
-    let mut value = match tag {
+    let value = match tag {
         TAG_INT => Value::Int(bit as i64),
         TAG_FLOAT => Value::Float(f64::from_bits(bit)),
         TAG_NULL => Value::Null,
@@ -480,6 +481,15 @@ pub(crate) fn assign_prop_other_fast(
         },
         _ => return false,
     };
+    assign_plain_property(classes, object, cached, value)
+}
+
+pub(super) fn assign_plain_property(
+    classes: &ClassTable,
+    object: &Object,
+    cached: PropSite,
+    mut value: Value,
+) -> bool {
     if (cached.scope_flags & PropSite::PROP_UNTYPED) == 0 {
         let own = crate::types::own_type(&value);
         if !cached.type_mask.intersects(own) {
@@ -1036,8 +1046,14 @@ fn prepare_arg_fast(
             return None;
         }
     }
-    if tag == TAG_HEAP {
-        let cloned = crate::fast::duplicate(heap.get(bit as usize)?.as_ref()?);
+    if tag == TAG_HEAP
+        || (tag == TAG_CONST && !std::ptr::eq(consts, code.cache(callee_idx).constants.as_ref()))
+    {
+        let cloned = if tag == TAG_CONST {
+            consts.get(bit as usize)?.clone()
+        } else {
+            crate::fast::duplicate(heap.get(bit as usize)?.as_ref()?)
+        };
         let new_idx = if let Some(slot) = free_heap.pop() {
             heap[slot as usize] = Some(cloned);
             slot
@@ -1194,7 +1210,7 @@ pub(crate) fn call_method_enter_fast<'a>(
     }
 }
 
-/// Execute `Op::CallStatic0` (`InitStaticCall` + `Call { dst }`) in Tier 2,
+/// Execute a static call with ready arguments in Tier 2,
 /// filling `oop.cache.static0_sites_slice()` so subsequent leaf hits run inline.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -1215,17 +1231,54 @@ pub(crate) fn call_static0_fast<'a>(
     base: usize,
     ip: usize,
     dst: usize,
-    init_bc_ip: usize,
+    op: FastOp,
     max_fast_frames: usize,
 ) -> OopCallResult<'a> {
     if fast_stack.frames.len() >= max_fast_frames {
         return OopCallResult::Bail;
     }
+    let init_bc_ip = op.imm as usize;
+    let count = op.b as usize;
+    let late = op.c != 0;
     let key = ((cur_fn_idx.0 as u64) << 32) | (init_bc_ip as u64);
     let slot_idx = (cur_fn_idx.0 as usize ^ init_bc_ip) & 15;
     let slot_cell = &oop.cache.static0_sites_slice()[slot_idx];
     let existing = slot_cell.get();
-    let cached = if existing.key == key {
+    let cached = if late {
+        let called = if cur_this_slot == u32::MAX {
+            oop.scope_index
+        } else {
+            match fast_stack.heap.get(cur_this_slot as usize) {
+                Some(Some(Value::Object(this))) => this
+                    .class
+                    .as_any()
+                    .downcast_ref::<Class>()
+                    .map(|class| class.index),
+                _ => None,
+            }
+        };
+        let Some(called) = called else {
+            return OopCallResult::Bail;
+        };
+        let Some(resolved) = resolve_static_cold(
+            code,
+            classes,
+            cur_fn_idx,
+            oop.scope_index,
+            init_bc_ip,
+            Some(called),
+        ) else {
+            return OopCallResult::Bail;
+        };
+        resolved
+    } else if count != 0 {
+        let Some(resolved) =
+            resolve_static_cold(code, classes, cur_fn_idx, oop.scope_index, init_bc_ip, None)
+        else {
+            return OopCallResult::Bail;
+        };
+        resolved
+    } else if existing.key == key {
         existing.cache
     } else {
         match code.read_site(cur_fn_idx, init_bc_ip + 1, |site| match site {
@@ -1233,8 +1286,14 @@ pub(crate) fn call_static0_fast<'a>(
             _ => None,
         }) {
             Some(Some(c)) => c,
-            _ => match resolve_static0_cold(code, classes, cur_fn_idx, oop.scope_index, init_bc_ip)
-            {
+            _ => match resolve_static_cold(
+                code,
+                classes,
+                cur_fn_idx,
+                oop.scope_index,
+                init_bc_ip,
+                None,
+            ) {
                 Some(c) => c,
                 None => return OopCallResult::Bail,
             },
@@ -1244,58 +1303,64 @@ pub(crate) fn call_static0_fast<'a>(
         return OopCallResult::Bail;
     }
     let callee_facts = code.facts(cached.function);
-    if callee_facts.shape != FunctionShape::Plain || callee_facts.required != 0 {
+    if callee_facts.shape != FunctionShape::Plain
+        || !callee_facts.takes_values_only()
+        || count < callee_facts.required as usize
+        || count > callee_facts.parameters as usize
+    {
         return OopCallResult::Bail;
     }
     // Zero-frame leaf fast path (`return 1;`, `return 2;`, `return;`).
-    match callee_facts.leaf {
-        FunctionLeaf::ReturnInt(value)
-            if callee_facts
-                .return_mask
-                .is_none_or(|mask| mask.intersects(TypeMask::INT)) =>
-        {
-            slot_cell.set(Static0Slot {
-                key,
-                cache: cached,
-                leaf_kind: 1,
-                leaf_int: value,
-            });
-            if write_scalar_fast(
-                fast_stack,
-                base,
-                dst,
-                TAG_INT,
-                i64::from(value) as u64,
-                cur_local_count,
-            ) {
-                return OopCallResult::InlineDone;
-            }
-            return OopCallResult::Bail;
-        }
-        FunctionLeaf::ReturnNull
-            if callee_facts.return_mask.is_none_or(|mask| {
-                mask.intersects(TypeMask::NULL) || mask.intersects(TypeMask::VOID)
-            }) =>
-        {
-            slot_cell.set(Static0Slot {
-                key,
-                cache: cached,
-                leaf_kind: 2,
-                leaf_int: 0,
-            });
-            if write_scalar_fast(fast_stack, base, dst, TAG_NULL, 0, cur_local_count) {
-                return OopCallResult::InlineDone;
-            }
-            return OopCallResult::Bail;
-        }
-        _ => {
-            if existing.key != key {
+    if count == 0 && !late {
+        match callee_facts.leaf {
+            FunctionLeaf::ReturnInt(value)
+                if callee_facts
+                    .return_mask
+                    .is_none_or(|mask| mask.intersects(TypeMask::INT)) =>
+            {
                 slot_cell.set(Static0Slot {
                     key,
                     cache: cached,
-                    leaf_kind: 0,
+                    leaf_kind: 1,
+                    leaf_int: value,
+                });
+                if write_scalar_fast(
+                    fast_stack,
+                    base,
+                    dst,
+                    TAG_INT,
+                    i64::from(value) as u64,
+                    cur_local_count,
+                ) {
+                    return OopCallResult::InlineDone;
+                }
+                return OopCallResult::Bail;
+            }
+            FunctionLeaf::ReturnNull
+                if callee_facts.return_mask.is_none_or(|mask| {
+                    mask.intersects(TypeMask::NULL) || mask.intersects(TypeMask::VOID)
+                }) =>
+            {
+                slot_cell.set(Static0Slot {
+                    key,
+                    cache: cached,
+                    leaf_kind: 2,
                     leaf_int: 0,
                 });
+                if write_scalar_fast(fast_stack, base, dst, TAG_NULL, 0, cur_local_count) {
+                    return OopCallResult::InlineDone;
+                }
+                return OopCallResult::Bail;
+            }
+            _ => {
+                if existing.key != key {
+                    slot_cell.set(Static0Slot {
+                        key,
+                        cache: cached,
+                        leaf_kind: 0,
+                        leaf_int: 0,
+                    });
+                }
             }
         }
     }
@@ -1340,6 +1405,59 @@ pub(crate) fn call_static0_fast<'a>(
     } else {
         (u32::MAX, false)
     };
+    let mut args = [(TAG_UNINIT, 0); 4];
+    let mut take = [None; 4];
+    let mut callee_has_heap = false;
+    let instructions = code.instructions(cur_fn_idx);
+    let params = Params {
+        code,
+        classes,
+        function: cached.function,
+        func: callee,
+    };
+    for (index, send) in instructions[init_bc_ip + 1..init_bc_ip + 1 + count]
+        .iter()
+        .enumerate()
+    {
+        use phera_bytecode::Instruction as I;
+        let arg = match *send {
+            I::SendLocal { local } | I::SendValue { src: local, .. } => {
+                let reg = base + local.index();
+                (fast_stack.tags[reg], fast_stack.bits[reg])
+            }
+            I::SendTake { src, .. } => {
+                let reg = base + src.index();
+                take[index] = Some(reg);
+                (fast_stack.tags[reg], fast_stack.bits[reg])
+            }
+            I::SendConst { constant } => match &oop.consts[constant.index()] {
+                Value::Int(value) => (TAG_INT, *value as u64),
+                Value::Float(value) => (TAG_FLOAT, value.to_bits()),
+                Value::Bool(value) => (TAG_BOOL, u64::from(*value)),
+                Value::Null => (TAG_NULL, 0),
+                _ => (TAG_CONST, u64::from(constant.0)),
+            },
+            _ => unreachable!("static call argument validated by the lowerer"),
+        };
+        let Some((tag, bits, has_heap)) =
+            prepare_arg_fast(params, index, arg, fast_stack, oop.consts)
+        else {
+            for &(tag, bits) in &args[..index] {
+                if tag == TAG_HEAP {
+                    fast_stack.free_heap_slot(bits as u32);
+                }
+            }
+            return OopCallResult::Bail;
+        };
+        args[index] = (tag, bits);
+        callee_has_heap |= has_heap;
+    }
+    for reg in take[..count].iter().flatten().copied() {
+        if fast_stack.tags[reg] == TAG_HEAP {
+            fast_stack.free_heap_slot(fast_stack.bits[reg] as u32);
+        }
+        fast_stack.tags[reg] = TAG_UNINIT;
+    }
     let new_base = base + cur_reg_count as usize;
     fast_stack.frames.push(FastFrame {
         function: cur_fn_idx,
@@ -1350,21 +1468,22 @@ pub(crate) fn call_static0_fast<'a>(
         has_heap: cur_has_heap,
         kind: cur_kind,
         is_constructor: cur_is_constructor,
-        passed: 0,
+        passed: count as u8,
         return_dst: dst as u8,
         return_fast_ip: (ip + 1) as u16,
-        return_bc_ip: (init_bc_ip + 2) as u32,
+        return_bc_ip: (init_bc_ip + count + 2) as u32,
     });
     fast_stack.ensure_window(new_base);
-    let regs_n = callee.reg_count as usize;
-    if regs_n > 0 {
-        fast_stack.tags[new_base..new_base + regs_n].fill(TAG_UNINIT);
+    fast_stack.clear_window(new_base, callee.reg_count as usize);
+    for (index, &(tag, bits)) in args[..count].iter().enumerate() {
+        fast_stack.tags[new_base + index] = tag;
+        fast_stack.bits[new_base + index] = bits;
     }
     OopCallResult::Enter {
         callee_idx: cached.function,
         callee,
         new_base,
-        callee_has_heap: false,
+        callee_has_heap,
         callee_this_slot,
         callee_this_borrowed,
         callee_is_constructor: false,
@@ -1373,12 +1492,13 @@ pub(crate) fn call_static0_fast<'a>(
 
 #[cold]
 #[inline(never)]
-fn resolve_static0_cold(
+fn resolve_static_cold(
     code: &CodeTable,
     classes: &ClassTable,
     function: FunctionIndex,
     scope_index: Option<ClassIndex>,
     init_bc_ip: usize,
+    called: Option<ClassIndex>,
 ) -> Option<StaticCallCache> {
     use phera_bytecode::Instruction as I;
     use phera_bytecode::name_keys::{key_parent, key_self, key_static};
@@ -1391,11 +1511,10 @@ fn resolve_static0_cold(
         return None;
     };
     let class_key = code.unit_symbol_key(function, class_sym);
-    if class_key == key_static() {
-        return None;
-    }
     let scope = scope_index.map(|idx| classes.class(idx));
-    let (class_ref, relative): (&Class, bool) = if class_key == key_self() {
+    let (class_ref, relative): (&Class, bool) = if class_key == key_static() {
+        (classes.class(called?).as_ref(), true)
+    } else if class_key == key_self() {
         (scope?.as_ref(), true)
     } else if class_key == key_parent() {
         (scope?.parent.as_ref()?.as_ref(), true)
@@ -1431,7 +1550,9 @@ fn resolve_static0_cold(
         called: class_ref.index,
         mode,
     };
-    code.write_site(function, init_bc_ip + 1, CachedSite::StaticCall(entry));
+    if called.is_none() {
+        code.write_site(function, init_bc_ip + 1, CachedSite::StaticCall(entry));
+    }
     Some(entry)
 }
 

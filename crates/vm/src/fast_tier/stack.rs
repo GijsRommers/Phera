@@ -53,6 +53,8 @@ pub(crate) struct FastScratch {
     pub(crate) rec_stack: Vec<WaitingCall>,
     /// Active in-progress `new Class(...)` argument buffers inside Tier 2.
     pub(crate) pending_news: Vec<PendingNew>,
+    /// Array snapshots for active by-value foreach loops.
+    pub(super) iterators: Vec<super::framework::FastIterator>,
     /// What `echo` wrote during one run of the interpreter loop, which the
     /// VM sends to the request's output when the loop hands back, before
     /// anything else can write (`Vm::write_fast_echo`).
@@ -94,6 +96,7 @@ impl FastStack {
                 list_buf_f64: Vec::new(),
                 rec_stack: Vec::new(),
                 pending_news: Vec::new(),
+                iterators: Vec::new(),
                 echo: Vec::new(),
                 echo_open: false,
             },
@@ -178,6 +181,7 @@ impl FastStack {
     #[inline]
     pub(crate) fn reset(&mut self) {
         self.frames.clear();
+        self.scratch.iterators.clear();
         if !self.scratch.pending_news.is_empty() {
             self.scratch.pending_news.clear();
         }
