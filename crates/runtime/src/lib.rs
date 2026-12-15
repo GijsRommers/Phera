@@ -33,6 +33,7 @@ mod preload;
 mod process_oracle_tests;
 mod snapshots;
 mod websocket;
+pub mod word_vm_host;
 mod worker_code_cache;
 
 use std::path::Path;

@@ -1,0 +1,26 @@
+Access to undeclared static property Node::$
+Cannot assign stdClass to property Node::$next of type ?Node
+~result
+~local
+called
+caught outside: Undefined variable $missing
+
+Warning: Array to string conversion in %DIR%/names-and-endings.php on line 71
+Array and 3
+NAN
+Array
+(
+    [0] => 123
+)
+Array
+(
+    [0] => 123
+)
+only_arrays(): Return value must be of type array, int returned
+#0 %DIR%/names-and-endings.php(91): only_arrays(7)
+#1 {main}
+end
+#0 [internal function]: Last->__destruct()
+#1 {main}
+~first
+~second
