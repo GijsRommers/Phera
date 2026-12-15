@@ -31,6 +31,7 @@ type FileSlot = Arc<Mutex<Option<CachedRevision>>>;
 
 struct CachedRevision {
     stamp: FileStamp,
+    cli_source_hash: Option<u64>,
     compiled: Result<Arc<CompiledUnit>, CompileError>,
 }
 
@@ -40,6 +41,8 @@ struct FileStamp {
     len: u64,
     #[cfg(unix)]
     inode: (u64, u64),
+    #[cfg(unix)]
+    changed: (i64, i64),
 }
 
 impl FileStamp {
@@ -52,6 +55,8 @@ impl FileStamp {
             len: metadata.len(),
             #[cfg(unix)]
             inode: (metadata.dev(), metadata.ino()),
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
         })
     }
 }
@@ -59,6 +64,8 @@ impl FileStamp {
 #[derive(Clone, Copy)]
 pub(crate) enum Validation {
     Frozen,
+    /// Recheck CLI filesystem includes while keeping prebuilt units frozen.
+    Filesystem,
     Timestamps,
 }
 
@@ -263,7 +270,7 @@ impl CodeCache {
             .or_insert_with(|| Arc::new(Mutex::new(None)))
             .clone();
         let mut revision = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(validation, Validation::Frozen)
+        if matches!(validation, Validation::Frozen | Validation::Filesystem)
             && let Some(cached) = revision.as_ref()
             && cached.compiled.is_ok()
         {
@@ -285,6 +292,7 @@ impl CodeCache {
             let unit = Self::load_image_unit(image, unit_id)?;
             *revision = Some(CachedRevision {
                 stamp,
+                cli_source_hash: None,
                 compiled: Ok(unit.clone()),
             });
             return Ok(unit);
@@ -296,6 +304,7 @@ impl CodeCache {
         );
         *revision = Some(CachedRevision {
             stamp,
+            cli_source_hash: None,
             compiled: compiled.clone(),
         });
         compiled.map_err(RuntimeError::Compile)
@@ -340,15 +349,26 @@ impl CodeCache {
             return cached.compiled.clone().map_err(RuntimeError::Compile);
         }
         let stamp = FileStamp::read(canonical).map_err(read_error)?;
-        if let Some(cached) = revision.as_ref()
-            && cached.stamp == stamp
+        let matching = revision.as_ref().filter(|cached| cached.stamp == stamp);
+        if !matches!(validation, Validation::Filesystem)
+            && let Some(cached) = matching
         {
             return cached.compiled.clone().map_err(RuntimeError::Compile);
         }
+        // A generator can rewrite a same-sized file within one filesystem
+        // clock tick. Only CLI includes need to disambiguate equal stamps.
         let source = std::fs::read(canonical).map_err(read_error)?;
+        let cli_source_hash = matches!(validation, Validation::Filesystem)
+            .then(|| xxhash_rust::xxh3::xxh3_64(&source));
+        if let Some(cached) = matching
+            && cached.cli_source_hash == cli_source_hash
+        {
+            return cached.compiled.clone().map_err(RuntimeError::Compile);
+        }
         let compiled = self.compile_source(&source, &canonical.to_string_lossy(), stack);
         *revision = Some(CachedRevision {
             stamp,
+            cli_source_hash,
             compiled: compiled.clone(),
         });
         compiled.map_err(RuntimeError::Compile)
@@ -532,6 +552,23 @@ impl phera_vm::CodeLoader for CodeCache {
         Box::pin(async move { self.compile(path).await.map_err(include_error) })
     }
 
+    fn load_include<'a>(
+        &'a self,
+        lookup: phera_vm::IncludeLookup<'a>,
+        policy: phera_vm::IncludeCachePolicy,
+    ) -> phera_vm::IncludeLoad<'a> {
+        let validation = if policy.validate_timestamps {
+            Validation::Filesystem
+        } else {
+            Validation::Frozen
+        };
+        phera_vm::IncludeLoad::Pending(Box::pin(async move {
+            self.compile_candidates(lookup.candidates(), validation)
+                .await
+                .map_err(include_error)
+        }))
+    }
+
     fn load_bundled(
         &self,
         source: phera_extension_api::BundledSource,
@@ -581,6 +618,46 @@ mod tests {
         std::fs::write(&path, "<?php echo 'edited';").unwrap();
         let edited = cache.compile(path).await.unwrap();
         assert!(!Arc::ptr_eq(&first, &edited));
+    }
+
+    #[tokio::test]
+    async fn cli_include_policy_controls_revalidation() {
+        use phera_vm::{CodeLoader, IncludeCachePolicy, IncludeLoad, IncludeLookup};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("generated.php");
+        let cache = CodeCache::new(
+            Arc::new(phera_extension_api::Registry::new()),
+            FileMode::Cli,
+        );
+        let load = async |validate_timestamps| {
+            let policy = IncludeCachePolicy {
+                validate_timestamps,
+                ..IncludeCachePolicy::default()
+            };
+            let lookup = IncludeLookup::Absolute(path.as_os_str());
+            match cache.load_include(lookup, policy) {
+                IncludeLoad::Cached(unit) => unit,
+                IncludeLoad::Pending(future) => {
+                    future.await.unwrap_or_else(|_| panic!("include failed"))
+                }
+            }
+        };
+        std::fs::write(&path, "<?php return 1;").unwrap();
+        let first = load(true).await;
+        assert!(Arc::ptr_eq(&first, &load(true).await));
+        std::fs::write(&path, "<?php return 222;").unwrap();
+        assert!(Arc::ptr_eq(&first, &load(false).await));
+        let edited = load(true).await;
+        assert!(!Arc::ptr_eq(&first, &edited));
+        assert!(Arc::ptr_eq(&edited, &load(false).await));
+
+        // Simulate a filesystem whose clock did not advance between writes.
+        std::fs::write(&path, "<?php return 333;").unwrap();
+        let canonical = path.canonicalize().unwrap();
+        let slot = cache.units.lock().unwrap()[&canonical].clone();
+        slot.lock().unwrap().as_mut().unwrap().stamp = FileStamp::read(&canonical).unwrap();
+        assert!(!Arc::ptr_eq(&edited, &load(true).await));
     }
 
     fn build_single_file_image(
