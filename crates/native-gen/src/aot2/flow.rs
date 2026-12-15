@@ -1,0 +1,752 @@
+//! A function as the generator walks it: steps, calls under construction,
+//! blocks and liveness.
+//!
+//! ```php
+//! strlen($this->name($i))
+//! ```
+//!
+//! compiles to `InitCall strlen, CallMethod name, SendValue, Call`. A step is
+//! one instruction, or a method call with the whole general sequence that
+//! repeats it. [`Plan`] gathers a call whose arguments are sent one by one,
+//! so that the generator can emit it in one place, at its `Call`.
+
+use phera_bytecode::{
+    CallResult, ConstId, Function, Instruction as I, MethodSiteId, PathBase, PathId, Reg, Target,
+    WordFunction, WordOpcode as W,
+};
+use phera_compiler::register_operands;
+
+use super::lower::SkipReason;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Kind {
+    Op(I),
+    /// A fused method call; the next step is the one at the site's `after`.
+    Method {
+        site: MethodSiteId,
+        dst: Reg,
+        result: CallResult,
+    },
+    /// A native from the runtime's frameless table, its arguments in
+    /// consecutive registers that the call empties.
+    Frameless {
+        native: u32,
+        args: Reg,
+        count: u16,
+        dst: Reg,
+    },
+    /// A word this generator cannot read.
+    Opaque,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Step {
+    /// The original instruction index, which is what an exit reports.
+    pub pc: u32,
+    pub kind: Kind,
+    /// The step that follows, or the function's step count.
+    pub next: usize,
+}
+
+/// Where an argument waits between its send and the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Arg {
+    /// In a register: `take` when the send emptied it.
+    Reg {
+        reg: usize,
+        take: bool,
+    },
+    /// In a slot of its own, because the register is reused before the call.
+    Slot {
+        slot: usize,
+        from: Reg,
+        take: bool,
+    },
+    Const(ConstId),
+    /// The value of a path, fetched into a slot of its own.
+    Path {
+        slot: usize,
+        path: PathId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Plan {
+    /// Step indices.
+    pub init: usize,
+    pub call: usize,
+    pub args: Vec<Arg>,
+    /// The step that sends each argument.
+    pub sends: Vec<usize>,
+    /// A copy of the receiver, or the new object.
+    pub receiver: Option<Arg>,
+    /// No named, spread or otherwise unplannable argument.
+    pub plain: bool,
+    /// Nothing between the lookup and the call has an effect, so a lookup
+    /// that fails can be left to the call.
+    pub quiet: bool,
+}
+
+/// A variable a native call binds by reference: `$m` in
+/// `preg_match($p, $s, $m)`, which compiles to
+///
+/// ```text
+/// MakeReference r9, $m ; CallNativeDirect preg_match, args r7, count 3
+/// ```
+///
+/// Nothing between the two has an effect, so the generator passes the
+/// variable itself, and an exit at the call repeats from `make`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Reference {
+    /// Step indices.
+    pub make: usize,
+    pub call: usize,
+    /// The argument register, and the variable.
+    pub argument: usize,
+    pub local: usize,
+}
+
+/// Registers live before each step, one bit set per step.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Liveness {
+    words: usize,
+    bits: Vec<u64>,
+}
+
+impl Liveness {
+    pub fn contains(&self, step: usize, reg: usize) -> bool {
+        self.bits
+            .get(step * self.words + reg / 64)
+            .is_some_and(|word| word >> (reg % 64) & 1 != 0)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Flow {
+    pub steps: Vec<Step>,
+    pub plans: Vec<Plan>,
+    pub references: Vec<Reference>,
+    /// Block starts, ascending. A landing follows for every handler.
+    pub starts: Vec<usize>,
+    pub live: Liveness,
+    /// Frame registers plus the slots calls under construction use.
+    pub slots: usize,
+    /// The word operations the steps came from.
+    pub words: usize,
+    step_at: Vec<u32>,
+}
+
+const NOWHERE: u32 = u32::MAX;
+
+impl Flow {
+    pub fn new(f: &Function, word: &WordFunction<'_>) -> Result<Self, SkipReason> {
+        let mut steps = read_steps(word)?;
+        let mut step_at = vec![NOWHERE; f.instructions.len() + 1];
+        for (index, step) in steps.iter().enumerate() {
+            step_at[step.pc as usize] = index as u32;
+        }
+        step_at[f.instructions.len()] = steps.len() as u32;
+        for (index, step) in steps.iter_mut().enumerate() {
+            step.next = match step.kind {
+                Kind::Method { site, .. } => {
+                    let after = f
+                        .method_sites
+                        .get(site.index())
+                        .ok_or(SkipReason::Malformed)?
+                        .after;
+                    match step_at.get(after.index()) {
+                        Some(&after) if after != NOWHERE => after as usize,
+                        _ => return Err(SkipReason::Malformed),
+                    }
+                }
+                _ => index + 1,
+            };
+        }
+        let mut flow = Self {
+            steps,
+            plans: Vec::new(),
+            references: Vec::new(),
+            starts: Vec::new(),
+            live: Liveness::default(),
+            slots: usize::from(f.registers),
+            words: word.ops.len(),
+            step_at,
+        };
+        flow.plan_calls(f)?;
+        flow.find_references(f);
+        flow.find_blocks(f);
+        flow.find_live(f);
+        Ok(flow)
+    }
+
+    pub fn step_at(&self, target: Target) -> Option<usize> {
+        let step = *self.step_at.get(target.index())?;
+        ((step as usize) < self.steps.len()).then_some(step as usize)
+    }
+
+    /// The block that starts at `step`.
+    pub fn block_at(&self, step: usize) -> usize {
+        match self.starts.binary_search(&step) {
+            Ok(block) => block,
+            Err(after) => after - 1,
+        }
+    }
+
+    pub fn is_start(&self, step: usize) -> bool {
+        self.starts.binary_search(&step).is_ok()
+    }
+
+    /// The plan `step` starts, adds to or finishes, and the argument it adds.
+    pub fn plan_of(&self, step: usize) -> Option<(usize, Option<usize>)> {
+        self.plans.iter().enumerate().find_map(|(index, plan)| {
+            if plan.init == step || plan.call == step {
+                return Some((index, None));
+            }
+            let arg = plan.sends.iter().position(|&send| send == step)?;
+            Some((index, Some(arg)))
+        })
+    }
+
+    /// Calls whose lookup ran before `step` and that have not been made,
+    /// outermost first.
+    pub fn open_plans(&self, step: usize) -> impl Iterator<Item = &Plan> {
+        self.plans
+            .iter()
+            .filter(move |plan| plan.init < step && step <= plan.call)
+    }
+
+    /// The instruction that does the lookup of a call. A word also covers the
+    /// guards before it that the closed world made superfluous.
+    pub fn init_pc(&self, f: &Function, plan: &Plan) -> usize {
+        let start = self.steps[plan.init].pc as usize;
+        let guards = f.instructions[start..]
+            .iter()
+            .take_while(|op| matches!(op, I::GuardBuiltin { .. } | I::Nop))
+            .count();
+        start + guards
+    }
+
+    fn plan_calls(&mut self, f: &Function) -> Result<(), SkipReason> {
+        let registers = usize::from(f.registers);
+        let mut open: Vec<Plan> = Vec::new();
+        let mut done = Vec::new();
+        for index in 0..self.steps.len() {
+            let Kind::Op(op) = self.steps[index].kind else {
+                continue;
+            };
+            // Slots of the calls around this one stay in use.
+            let in_use = |open: &[Plan]| -> usize {
+                open.iter()
+                    .map(|plan| plan.args.len() + usize::from(plan.receiver.is_some()))
+                    .sum()
+            };
+            let slot = registers + in_use(&open);
+            let begin = |receiver: Option<Arg>, plain: bool| Plan {
+                init: index,
+                call: index,
+                args: Vec::new(),
+                sends: Vec::new(),
+                receiver,
+                plain,
+                quiet: true,
+            };
+            let receiver = |from: Reg| {
+                Some(Arg::Slot {
+                    slot,
+                    from,
+                    take: false,
+                })
+            };
+            match op {
+                I::InitCall { .. } | I::InitStaticCall { .. } => open.push(begin(None, true)),
+                I::New { .. } => open.push(begin(receiver(Reg(0)), true)),
+                I::InitMethodCall { receiver: from, .. } | I::InitDynamicCall { callee: from } => {
+                    open.push(begin(receiver(from), true));
+                }
+                I::StaticCall { .. }
+                | I::NewDynamic { .. }
+                | I::DynamicMethodCall { .. }
+                | I::InitUserCallback { .. } => open.push(begin(None, false)),
+                I::SendValue { .. }
+                | I::SendTake { .. }
+                | I::SendConst { .. }
+                | I::SendLocal { .. }
+                | I::SendPath { .. } => {
+                    let plan = open.last_mut().ok_or(SkipReason::Malformed)?;
+                    let arg = match op {
+                        I::SendValue { src, .. } | I::SendLocal { local: src } => Arg::Slot {
+                            slot,
+                            from: src,
+                            take: false,
+                        },
+                        I::SendTake { src, .. } => Arg::Slot {
+                            slot,
+                            from: src,
+                            take: true,
+                        },
+                        I::SendConst { constant } => Arg::Const(constant),
+                        I::SendPath { path } => Arg::Path { slot, path },
+                        _ => return Err(SkipReason::Malformed),
+                    };
+                    plan.args.push(arg);
+                    plan.sends.push(index);
+                }
+                I::SendSpread { .. } | I::NameArgument { .. } | I::SendUserCallback { .. } => {
+                    open.last_mut().ok_or(SkipReason::Malformed)?.plain = false;
+                }
+                I::Call { .. } | I::MakeCallable { .. } => {
+                    let mut plan = open.pop().ok_or(SkipReason::Malformed)?;
+                    plan.call = index;
+                    plan.plain &= matches!(op, I::Call { .. });
+                    done.push(plan);
+                }
+                _ => {}
+            }
+            self.slots = self.slots.max(registers + in_use(&open));
+        }
+        if !open.is_empty() {
+            return Err(SkipReason::Malformed);
+        }
+        for plan in &mut done {
+            let range = plan.init + 1..plan.call;
+            plan.quiet = self.steps[range.clone()]
+                .iter()
+                .all(|step| is_quiet(step.kind));
+            // An argument may stay in its register when nothing writes the
+            // register before the call.
+            let settle = |arg: &mut Arg, sent: usize| {
+                if let Arg::Slot { from, take, .. } = *arg
+                    && !self.steps[sent + 1..plan.call]
+                        .iter()
+                        .any(|step| writes(f, step.kind, from))
+                {
+                    *arg = Arg::Reg {
+                        reg: from.index(),
+                        take,
+                    };
+                }
+            };
+            for (arg, &sent) in plan.args.iter_mut().zip(&plan.sends) {
+                settle(arg, sent);
+            }
+            let object = matches!(self.steps[plan.init].kind, Kind::Op(I::New { .. }));
+            if let Some(receiver) = &mut plan.receiver
+                && !object
+            {
+                settle(receiver, plan.init);
+            }
+        }
+        done.sort_by_key(|plan| plan.init);
+        self.plans = done;
+        Ok(())
+    }
+
+    fn find_references(&mut self, f: &Function) {
+        for (make, step) in self.steps.iter().enumerate() {
+            let Kind::Op(I::MakeReference { dst, path }) = step.kind else {
+                continue;
+            };
+            let Some(path) = f.paths.get(path.index()) else {
+                continue;
+            };
+            let (PathBase::Register(local), []) = (path.base, path.steps.as_slice()) else {
+                continue;
+            };
+            let after = &self.steps[make + 1..];
+            let between = after
+                .iter()
+                .take_while(|step| repeats(step.kind) && !writes(f, step.kind, local))
+                .count();
+            let call = make + 1 + between;
+            if let Some(Kind::Op(I::CallNativeDirect { args, count, .. })) =
+                self.steps.get(call).map(|step| step.kind)
+                && (args.0..args.0 + count).contains(&dst.0)
+            {
+                self.references.push(Reference {
+                    make,
+                    call,
+                    argument: dst.index(),
+                    local: local.index(),
+                });
+            }
+        }
+    }
+
+    fn find_blocks(&mut self, f: &Function) {
+        let mut starts = vec![0];
+        for (index, step) in self.steps.iter().enumerate() {
+            let target = target(step.kind).and_then(|target| self.step_at(target));
+            starts.extend(target);
+            let ends = target.is_some()
+                || leaves(step.kind)
+                || step.next != index + 1
+                || calls(step.kind) && landing_of(f, step.pc).is_some();
+            if ends && step.next < self.steps.len() {
+                starts.push(step.next);
+            }
+            if ends && index + 1 < self.steps.len() {
+                starts.push(index + 1);
+            }
+        }
+        for handler in &f.handlers {
+            starts.extend(handler.catch.and_then(|target| self.step_at(target)));
+        }
+        starts.sort_unstable();
+        starts.dedup();
+        self.starts = starts;
+    }
+
+    fn find_live(&mut self, f: &Function) {
+        let slots = self.slots;
+        let words = slots.div_ceil(64).max(1);
+        let count = self.steps.len();
+        let mut bits = vec![0u64; words * (count + 1)];
+        let mut row = vec![0u64; words];
+        loop {
+            let mut changed = false;
+            for index in (0..count).rev() {
+                let step = self.steps[index];
+                row.fill(0);
+                let merge = |step: usize, row: &mut [u64]| {
+                    let from = &bits[step * words..(step + 1) * words];
+                    for (word, &other) in row.iter_mut().zip(from) {
+                        *word |= other;
+                    }
+                };
+                if !leaves(step.kind) || matches!(step.kind, Kind::Op(I::ReceiveDefault { .. })) {
+                    merge(step.next, &mut row);
+                }
+                if let Some(target) = target(step.kind).and_then(|target| self.step_at(target)) {
+                    merge(target, &mut row);
+                }
+                // The interpreter can leave for a handler from any
+                // instruction, also one that cannot fail here.
+                let handled = f
+                    .handlers
+                    .iter()
+                    .filter(|handler| handler.start.0 <= step.pc && step.pc < handler.end.0)
+                    .flat_map(|handler| [handler.catch, handler.finally])
+                    .flatten();
+                kill(step.kind, |reg| clear(&mut row, reg));
+                for target in handled {
+                    if let Some(target) = self.step_at(target) {
+                        merge(target, &mut row);
+                    }
+                }
+                self.reads(f, index, &mut row);
+                let at = &mut bits[index * words..(index + 1) * words];
+                if at != row {
+                    at.copy_from_slice(&row);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.live = Liveness { words, bits };
+    }
+
+    fn reads(&self, f: &Function, index: usize, row: &mut [u64]) {
+        let step = self.steps[index];
+        match step.kind {
+            Kind::Op(I::Call { .. }) => {
+                let Some((plan, _)) = self.plan_of(index) else {
+                    return row.fill(u64::MAX);
+                };
+                let plan = &self.plans[plan];
+                for arg in plan.args.iter().chain(&plan.receiver) {
+                    match *arg {
+                        Arg::Reg { reg, .. } => set(row, reg),
+                        Arg::Slot { slot, .. } | Arg::Path { slot, .. } => set(row, slot),
+                        Arg::Const(_) => {}
+                    }
+                }
+            }
+            Kind::Op(op) => {
+                for bound in self.references.iter().filter(|bound| bound.call == index) {
+                    set(row, bound.local);
+                }
+                // A path's root counts as written too; that is not a kill.
+                if !register_operands(f, op, |reg| set(row, reg.index()), |_| {}) {
+                    row.fill(u64::MAX);
+                }
+                if let I::IterNext { iter, .. } | I::IterNextKeyed { iter, .. } = op {
+                    set(row, iter.index());
+                }
+            }
+            Kind::Method { site, .. } => {
+                let site = &f.method_sites[site.index()];
+                if !site.this {
+                    set(row, site.receiver.index());
+                }
+                for arg in &f.site_arguments[site.argument_range()] {
+                    set(row, arg.register().index());
+                }
+            }
+            Kind::Frameless { args, count, .. } => {
+                for offset in 0..usize::from(count) {
+                    set(row, args.index() + offset);
+                }
+            }
+            Kind::Opaque => row.fill(u64::MAX),
+        }
+        // A trace shows the parameters of every running function.
+        for parameter in 0..f.parameters.len() {
+            set(row, parameter);
+        }
+    }
+}
+
+fn set(row: &mut [u64], reg: usize) {
+    row[reg / 64] |= 1 << (reg % 64);
+}
+
+fn clear(row: &mut [u64], reg: Reg) {
+    row[reg.index() / 64] &= !(1 << (reg.index() % 64));
+}
+
+fn read_steps(word: &WordFunction<'_>) -> Result<Vec<Step>, SkipReason> {
+    let mut steps = Vec::with_capacity(word.lines.len());
+    let mut push = |pc: u32, kind: Kind| steps.push(Step { pc, kind, next: 0 });
+    let mut guards = word.guards.iter().peekable();
+    for (index, &op) in word.ops.iter().enumerate() {
+        let start = word.pc_map[index];
+        // The guard was proven away for this namespace epoch. Its position
+        // stays the word's, so an exit still repeats it.
+        let guarded = guards.next_if(|guard| guard.0 == start).is_some();
+        let in_range = |first: W, last: W| (first as u8..=last as u8).contains(&op.op);
+        let method = in_range(W::CallThisMethod0, W::CallMethod3);
+        let call_result = |flag: u8| {
+            if flag == 0 {
+                CallResult::Used
+            } else {
+                CallResult::Discarded
+            }
+        };
+        if method {
+            push(
+                start,
+                Kind::Method {
+                    site: MethodSiteId(op.imm as u32),
+                    dst: Reg(op.a.into()),
+                    result: call_result(op.b),
+                },
+            );
+            continue;
+        }
+        if in_range(W::CallFramelessNative0, W::CallFramelessNative3) {
+            push(
+                start,
+                Kind::Frameless {
+                    native: op.imm as u32,
+                    args: Reg(op.b.into()),
+                    count: (op.op - W::CallFramelessNative0 as u8).into(),
+                    dst: Reg(op.a.into()),
+                },
+            );
+            continue;
+        }
+        let fused = op.op > W::Wide as u8 || op.op == W::ReturnNull as u8 && op.c != 0;
+        if !fused {
+            push(
+                start,
+                match op.decode(&word.aux) {
+                    Some(I::CallMethod { site, dst, result }) => Kind::Method { site, dst, result },
+                    Some(op) => Kind::Op(op),
+                    None => Kind::Opaque,
+                },
+            );
+            continue;
+        }
+        let mut pc = start + u32::from(guarded);
+        let mut first = true;
+        op.expand(word.sites, word.arguments, &[], |op| {
+            push(if first { start } else { pc }, Kind::Op(op));
+            first = false;
+            pc += 1;
+        })
+        .ok_or(SkipReason::Malformed)?;
+    }
+    if steps.is_empty() {
+        return Err(SkipReason::Malformed);
+    }
+    Ok(steps)
+}
+
+/// Where a step can jump, besides going on to the next one.
+pub(super) fn target(kind: Kind) -> Option<Target> {
+    let Kind::Op(op) = kind else { return None };
+    match op {
+        I::Jump { target }
+        | I::JumpIf { target, .. }
+        | I::JumpIfNot { target, .. }
+        | I::JumpIfNull { target, .. }
+        | I::JumpIfNotNull { target, .. }
+        | I::BinaryBranch { target, .. }
+        | I::BinaryBranchIf { target, .. }
+        | I::BinaryIntBranch { target, .. }
+        | I::BinaryIntBranchIf { target, .. }
+        | I::InstanceOfBranch { target, .. }
+        | I::InstanceOfBranchIf { target, .. }
+        | I::DynamicInstanceOfBranch { target, .. }
+        | I::DynamicInstanceOfBranchIf { target, .. }
+        | I::IncLocalJump { target, .. }
+        | I::GuardBuiltin { call: target, .. }
+        | I::ReceiveDefault { passed: target, .. }
+        | I::IterNext { end: target, .. }
+        | I::IterNextKeyed { end: target, .. }
+        | I::BindStatic {
+            initialized: target,
+            ..
+        }
+        | I::FinallyCall { target, .. } => Some(target),
+        // `IterStart` jumps to `end` only after a warning, which the
+        // interpreter gives.
+        _ => None,
+    }
+}
+
+/// Whether control never reaches the next step.
+pub(super) fn leaves(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Op(
+            I::Jump { .. }
+                | I::IncLocalJump { .. }
+                | I::Return { .. }
+                | I::ReturnNull
+                | I::ReturnMissing
+                | I::ReturnChecked { .. }
+                | I::ReturnReference { .. }
+                | I::GeneratorReturn { .. }
+                | I::Throw { .. }
+                | I::Exit { .. }
+                | I::FinallyReturn { .. }
+        )
+    )
+}
+
+/// Steps at which an exception can start or arrive.
+fn calls(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Method { .. }
+            | Kind::Op(
+                I::Call { .. }
+                    | I::CallDirect { .. }
+                    | I::CallNativeDirect { .. }
+                    | I::Throw { .. }
+            )
+    )
+}
+
+/// The innermost handler an exception at `pc` goes to.
+pub(super) fn landing_of(f: &Function, pc: u32) -> Option<usize> {
+    f.handlers
+        .iter()
+        .position(|handler| handler.start.0 <= pc && pc < handler.end.0)
+}
+
+/// Steps that may run twice in a row.
+fn repeats(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Op(
+            I::Nop
+                | I::LoadInt { .. }
+                | I::LoadConst { .. }
+                | I::LoadNull { .. }
+                | I::LoadBool { .. }
+                | I::Move { .. }
+                | I::MakeReference { .. }
+        )
+    )
+}
+
+/// Steps between a call's lookup and the call that neither fail nor have an
+/// effect PHP code could see.
+fn is_quiet(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Op(
+            I::Nop
+                | I::LoadInt { .. }
+                | I::LoadConst { .. }
+                | I::LoadNull { .. }
+                | I::LoadBool { .. }
+                | I::SendValue { .. }
+                | I::SendTake { .. }
+                | I::SendConst { .. }
+                | I::SendLocal { .. }
+        )
+    )
+}
+
+fn writes(f: &Function, kind: Kind, reg: Reg) -> bool {
+    match kind {
+        Kind::Op(I::SendLocal { .. } | I::SendValue { .. } | I::SendTake { .. }) => false,
+        Kind::Op(op) => {
+            let mut found = false;
+            let known = register_operands(f, op, |_| {}, |written| found |= written == reg);
+            found || !known
+        }
+        Kind::Method { dst, site, .. } => {
+            dst == reg || f.method_sites[site.index()].receiver == reg
+        }
+        Kind::Frameless {
+            args, count, dst, ..
+        } => dst == reg || (args.0..args.0 + count).contains(&reg.0),
+        Kind::Opaque => true,
+    }
+}
+
+/// Registers the step certainly replaces or empties when it succeeds.
+fn kill(kind: Kind, mut kill: impl FnMut(Reg)) {
+    let op = match kind {
+        Kind::Op(op) => op,
+        Kind::Method { dst, .. } | Kind::Frameless { dst, .. } => return kill(dst),
+        Kind::Opaque => return,
+    };
+    match op {
+        I::LoadInt { dst, .. }
+        | I::LoadNull { dst }
+        | I::LoadBool { dst, .. }
+        | I::LoadConst { dst, .. }
+        | I::AssignConst { local: dst, .. }
+        | I::Move { dst, .. }
+        | I::Assign { local: dst, .. }
+        | I::AssignTake { local: dst, .. }
+        | I::Clear { reg: dst }
+        | I::UnsetLocal { local: dst }
+        | I::BuiltinUnary { dst, .. }
+        | I::NamespacedBuiltin { dst, .. }
+        | I::Unary { dst, .. }
+        | I::Cast { dst, .. }
+        | I::Binary { dst, .. }
+        | I::BinaryInt { dst, .. }
+        | I::IncDecLocal { dst, .. }
+        | I::FetchProp { dst, .. }
+        | I::IncDecProp { dst, .. }
+        | I::FetchIndex { dst, .. }
+        | I::Fetch { dst, .. }
+        | I::FetchThis { dst }
+        | I::ThisOrNull { dst }
+        | I::NewArray { dst, .. }
+        | I::InstanceOf { dst, .. }
+        | I::FetchConstant { dst, .. }
+        | I::FetchClassName { dst, .. }
+        | I::FetchNamedClassConstant { dst, .. }
+        | I::IssetLocal { dst, .. }
+        | I::IssetPath { dst, .. }
+        | I::AssignOpPath { dst, .. }
+        | I::AssignPathFromLocal { dst, .. }
+        | I::IncDecPath { dst, .. }
+        | I::ArrayKeyExists { dst, .. }
+        | I::Call { dst, .. }
+        | I::CallDirect { dst, .. }
+        | I::CallNativeDirect { dst, .. } => kill(dst),
+        I::ClearSet { registers } => registers.iter().for_each(kill),
+        _ => {}
+    }
+}

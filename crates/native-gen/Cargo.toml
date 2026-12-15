@@ -13,8 +13,11 @@ phera-vm.workspace = true
 serde_json = "1"
 
 [dev-dependencies]
+phera-analyzer.workspace = true
 phera-extension-api.workspace = true
 phera-runtime.workspace = true
+phera-value.workspace = true
+regex.workspace = true
 tempfile.workspace = true
 
 [lints]

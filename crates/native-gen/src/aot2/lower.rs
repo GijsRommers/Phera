@@ -1,0 +1,1425 @@
+//! One PHP function as compact safe Rust.
+//!
+//! ```php
+//! function sum(int $n): int { $s = 0; for ($i = 0; $i < $n; $i++) $s += $i; return $s; }
+//! ```
+//!
+//! becomes a loop over `i64` locals. Every register has an abstract value
+//! ([`Slot`]): a set of PHP types, and whether it owns a counted reference.
+//! A register proven to hold an integer, a bool or a float is a bare machine
+//! value; anything else is one `Aot2Val`.
+//!
+//! ## One walk, two uses
+//!
+//! Analysis and emission are the same code. [`Body::step`] emits Rust for an
+//! instruction and updates the abstract state; the analysis runs it until the
+//! states at block entries stop changing and throws the text away. So what a
+//! state claims and what the text does cannot drift apart.
+//!
+//! ## Leaving
+//!
+//! Integer overflow, an unassigned variable, a missing array key: the body
+//! does not handle these. It breaks to the end of the function with the
+//! number of an exit site, and the interpreter repeats that instruction from
+//! the same registers. That is also what makes `int + int` an integer here:
+//! the one case where PHP answers with a float has left.
+//!
+//! Which registers own a counted value is known at every instruction, so the
+//! `rc_mask` of an exit is a constant in its site, not something the body
+//! keeps up to date.
+
+mod calls;
+mod ops;
+mod paths;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use phera_bytecode::facts::{
+    ClassBound, ClassRef, FunctionFlags, FunctionRef, SoundMask, SoundType,
+};
+use phera_bytecode::{CompiledUnit, Function, Instruction as I, SymbolId};
+
+use super::flow::{Arg, Flow, landing_of};
+use super::resolve::World;
+use super::{Aot2Config, abi};
+
+/// A site's slots are one `u64` each way.
+const MAX_SLOTS: usize = 64;
+/// A longer argument list gains nothing from a register calling convention.
+const MAX_PARAMETERS: usize = 12;
+
+/// The longest body, in instructions, that is copied into its callers.
+const MAX_LEAF: usize = 8;
+
+/// Why a function has no AOT 2.0 body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SkipReason {
+    Generator,
+    ReturnsReference,
+    ReferenceParameter,
+    /// `$$name`, `extract`, `include`: variables reachable by name.
+    DynamicScope,
+    /// `func_get_args` and its relatives.
+    ObservesArguments,
+    /// A closure with `use` variables.
+    Captures,
+    TooManyParameters,
+    /// More than 64 registers are in use at exits.
+    TooManySlots,
+    /// A `goto` into a loop.
+    Irreducible,
+    /// The first block always leaves for the interpreter at this instruction.
+    Unsupported(u32),
+    /// `self` and `$this` differ per class that uses the trait.
+    TraitMethod,
+    Malformed,
+}
+
+/// What the generator knows about a function that has a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct Compiled {
+    /// Has a body that can be called.
+    pub body: bool,
+    /// Also available as a pure function inlined at the call.
+    pub leaf: bool,
+    /// Can throw, run unknown code or recurse, so its callers announce
+    /// themselves on the shadow stack.
+    pub observes: bool,
+}
+
+pub(super) type CompiledSet = BTreeMap<FunctionRef, Compiled>;
+
+/// The abstract value of one register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Slot {
+    mask: SoundMask,
+    class: ClassBound,
+    /// May be a counted value. Cleared for a string constant, for instance.
+    counted: bool,
+    /// The reference, if counted, belongs to this register.
+    owned: bool,
+}
+
+/// How a register's value is represented in the generated code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rep {
+    Empty,
+    Int,
+    Bool,
+    Float,
+    Boxed,
+}
+
+const COUNTED: SoundMask = SoundMask(
+    SoundMask::STRING.0
+        | SoundMask::ARRAY.0
+        | SoundMask::OBJECT.0
+        | SoundMask::RESOURCE.0
+        // An integer outside 48 bits, once it is boxed.
+        | SoundMask::INT.0,
+);
+/// Releasing one of these can reach a destructor.
+const DESTRUCTIBLE: SoundMask =
+    SoundMask(SoundMask::ARRAY.0 | SoundMask::OBJECT.0 | SoundMask::RESOURCE.0);
+/// Any value, but not an unassigned variable.
+const VALUE: SoundMask = SoundMask(SoundMask::UNKNOWN.0 & !SoundMask::UNDEF.0);
+
+impl Slot {
+    const EMPTY: Self = Self {
+        mask: SoundMask::NONE,
+        class: ClassBound::Any,
+        counted: false,
+        owned: false,
+    };
+    const INT: Self = Self::of(SoundMask::INT);
+    const BOOL: Self = Self::of(SoundMask::BOOL);
+    const FLOAT: Self = Self::of(SoundMask::FLOAT);
+    const NULL: Self = Self::of(SoundMask::NULL);
+    const UNDEF: Self = Self::of(SoundMask::UNDEF);
+    const STRING: Self = Self::of(SoundMask::STRING);
+    const ARRAY: Self = Self::of(SoundMask::ARRAY);
+    const VALUE: Self = Self::of(VALUE);
+
+    const fn of(mask: SoundMask) -> Self {
+        Self::typed(SoundType {
+            mask,
+            class: ClassBound::Any,
+        })
+    }
+
+    const fn typed(ty: SoundType) -> Self {
+        let counted = ty.mask.intersects(COUNTED);
+        Self {
+            mask: ty.mask,
+            class: ty.class,
+            counted,
+            owned: counted,
+        }
+    }
+
+    const fn ty(self) -> SoundType {
+        SoundType {
+            mask: self.mask,
+            class: self.class,
+        }
+    }
+
+    fn rep(self) -> Rep {
+        match self.mask {
+            SoundMask::NONE => Rep::Empty,
+            SoundMask::INT => Rep::Int,
+            SoundMask::FLOAT => Rep::Float,
+            mask if SoundMask::BOOL.contains(mask) => Rep::Bool,
+            _ => Rep::Boxed,
+        }
+    }
+
+    /// Whether an exit must release this register.
+    fn holds(self) -> bool {
+        self.counted && self.owned && self.rep() == Rep::Boxed
+    }
+
+    fn can_destruct(self) -> bool {
+        self.holds() && self.mask.intersects(DESTRUCTIBLE)
+    }
+
+    fn may_be(self, kind: SoundMask) -> bool {
+        self.mask.intersects(kind)
+    }
+
+    /// Either of two values that meet at a block entry. One that nothing
+    /// reads again is dropped, unless it owns something.
+    fn join(self, other: Self, live: bool) -> Self {
+        let keep = |slot: Self| {
+            if live || slot.holds() {
+                slot
+            } else {
+                Self::EMPTY
+            }
+        };
+        let (a, b) = (keep(self), keep(other));
+        match (a.rep(), b.rep()) {
+            (Rep::Empty, Rep::Empty) => Self::EMPTY,
+            (Rep::Empty, _) | (_, Rep::Empty) => {
+                let full = if a.rep() == Rep::Empty { b } else { a };
+                if full.holds() {
+                    Self {
+                        mask: full.mask.union(SoundMask::UNDEF),
+                        ..full
+                    }
+                } else {
+                    Self::EMPTY
+                }
+            }
+            _ => {
+                let ty = a.ty().union(b.ty());
+                let mixed = Self::typed(ty).rep() == Rep::Boxed;
+                let int = mixed && (a.rep() == Rep::Int || b.rep() == Rep::Int);
+                Self {
+                    mask: ty.mask,
+                    class: ty.class,
+                    counted: a.counted || b.counted || int,
+                    owned: a.owned || b.owned || int,
+                }
+            }
+        }
+    }
+}
+
+pub(super) type State = Vec<Slot>;
+
+/// A value an instruction reads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Operand {
+    Reg(usize),
+    Int(i32),
+}
+
+/// A site before the registers are numbered densely.
+#[derive(Debug, Clone, PartialEq)]
+struct SiteDraft {
+    pc: u32,
+    callee: u32,
+    flags: u32,
+    take: u32,
+    state: State,
+    taken: Vec<usize>,
+    /// Index into [`Body::pending`].
+    pending: usize,
+}
+
+/// Whether control goes on to the next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    Continue,
+    Ends,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Body,
+    /// Parameters are borrowed, there is no exit site, and the answer is an
+    /// `Option`: `None` leaves the whole call to the caller's exit.
+    Leaf,
+}
+
+/// The text and the facts of one lowered function.
+#[derive(Debug, Clone)]
+pub(super) struct Lowered {
+    pub source: String,
+    /// Bodies it calls directly.
+    pub callees: BTreeSet<FunctionRef>,
+    /// Functions it has inline.
+    pub leaves: BTreeSet<FunctionRef>,
+    /// It hands control to code the generator does not know.
+    pub slow_calls: bool,
+    pub words: usize,
+    pub sites: usize,
+}
+
+pub(super) struct Body<'a> {
+    world: &'a World<'a>,
+    config: &'a Aot2Config,
+    compiled: &'a CompiledSet,
+    target: FunctionRef,
+    unit: &'a CompiledUnit,
+    f: &'a Function,
+    flow: Flow,
+    scope: Option<ClassRef>,
+    is_static: bool,
+    mode: Mode,
+
+    // Analysis.
+    entry: Vec<Option<State>>,
+    edges: BTreeSet<(usize, usize)>,
+    /// The first instruction that throws into each handler.
+    throwers: Vec<u32>,
+    /// The representations each slot ever has, one bit per `Rep`.
+    reps: Vec<u8>,
+    changed: BTreeSet<usize>,
+    emitting: bool,
+
+    // Emission.
+    graph: Graph,
+    out: String,
+    depth: usize,
+    temps: usize,
+    /// The block and the step being lowered.
+    current: usize,
+    at: usize,
+    sites: Vec<SiteDraft>,
+    pending: Vec<String>,
+    declines: bool,
+    exits: bool,
+    callees: BTreeSet<FunctionRef>,
+    leaves: BTreeSet<FunctionRef>,
+    slow_calls: bool,
+    failure: Option<SkipReason>,
+}
+
+/// Blocks in the nesting order generated code gives them: reverse postorder,
+/// the dominator tree, and which blocks need a label.
+#[derive(Debug, Clone, Default)]
+struct Graph {
+    /// Position in reverse postorder; `usize::MAX` for an unreachable block.
+    order: Vec<usize>,
+    /// Blocks placed after their dominator because several jumps reach them,
+    /// in reverse postorder.
+    merges: Vec<Vec<usize>>,
+    is_merge: Vec<bool>,
+    is_loop: Vec<bool>,
+}
+
+impl Graph {
+    fn new(blocks: usize, edges: &BTreeSet<(usize, usize)>) -> Result<Self, SkipReason> {
+        let mut successors = vec![Vec::new(); blocks];
+        let mut predecessors = vec![Vec::new(); blocks];
+        for &(from, to) in edges {
+            successors[from].push(to);
+            predecessors[to].push(from);
+        }
+        let mut postorder = Vec::with_capacity(blocks);
+        let mut seen = vec![false; blocks];
+        let mut stack = vec![(0, 0)];
+        seen[0] = true;
+        while let Some((block, next)) = stack.pop() {
+            // Highest first, so that source order survives where it can.
+            let count = successors[block].len();
+            if next == count {
+                postorder.push(block);
+                continue;
+            }
+            stack.push((block, next + 1));
+            let to = successors[block][count - 1 - next];
+            if !seen[to] {
+                seen[to] = true;
+                stack.push((to, 0));
+            }
+        }
+        let sequence: Vec<usize> = postorder.iter().rev().copied().collect();
+        let mut order = vec![usize::MAX; blocks];
+        for (position, &block) in sequence.iter().enumerate() {
+            order[block] = position;
+        }
+        // Cooper, Harvey and Kennedy's iteration, on reverse postorder
+        // positions.
+        let mut dominator = vec![usize::MAX; blocks];
+        dominator[0] = 0;
+        let meet = |dominator: &[usize], mut a: usize, mut b: usize| {
+            while a != b {
+                while order[a] > order[b] {
+                    a = dominator[a];
+                }
+                while order[b] > order[a] {
+                    b = dominator[b];
+                }
+            }
+            a
+        };
+        loop {
+            let mut changed = false;
+            for &block in sequence.iter().skip(1) {
+                let found = predecessors[block]
+                    .iter()
+                    .copied()
+                    .filter(|&from| dominator[from] != usize::MAX)
+                    .reduce(|a, b| meet(&dominator, a, b));
+                let found = found.ok_or(SkipReason::Malformed)?;
+                if dominator[block] != found {
+                    dominator[block] = found;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut is_loop = vec![false; blocks];
+        let mut is_merge = vec![false; blocks];
+        let mut merges = vec![Vec::new(); blocks];
+        for &block in &sequence {
+            let mut forward = 0;
+            for &from in &predecessors[block] {
+                if order[from] >= order[block] {
+                    if meet(&dominator, from, block) != block {
+                        return Err(SkipReason::Irreducible);
+                    }
+                    is_loop[block] = true;
+                } else {
+                    forward += 1;
+                }
+            }
+            if forward > 1 {
+                is_merge[block] = true;
+                merges[dominator[block]].push(block);
+            }
+        }
+        Ok(Self {
+            order,
+            merges,
+            is_merge,
+            is_loop,
+        })
+    }
+}
+
+/// The abstract value a parameter arrives with, the same for the caller and
+/// the body. The frame checks or coerces arguments before either runs.
+fn parameter(world: &World<'_>, target: FunctionRef, f: &Function, index: usize) -> Slot {
+    let parameter = &f.parameters[index];
+    if parameter.variadic {
+        return Slot::ARRAY;
+    }
+    let mut ty = world.declared_in(target, parameter.ty);
+    if parameter.has_default {
+        ty.mask = ty.mask.union(SoundMask::UNDEF);
+    }
+    Slot::typed(ty)
+}
+
+fn parameter_type(slot: Slot) -> &'static str {
+    match slot.rep() {
+        Rep::Int => "i64",
+        Rep::Bool => "bool",
+        Rep::Float => "f64",
+        _ => "Aot2Val",
+    }
+}
+
+pub(super) fn body_name(target: FunctionRef) -> String {
+    format!("aot2_u{}_f{}", target.unit.0, target.function)
+}
+
+/// Functions no body can stand for, whatever their instructions.
+pub(super) fn eligible(f: &Function) -> Result<(), SkipReason> {
+    if f.is_generator {
+        Err(SkipReason::Generator)
+    } else if f.returns_reference {
+        Err(SkipReason::ReturnsReference)
+    } else if f.dynamic_scope {
+        Err(SkipReason::DynamicScope)
+    } else if f.observes_arguments {
+        Err(SkipReason::ObservesArguments)
+    } else if f.captures > 0 {
+        Err(SkipReason::Captures)
+    } else if f.parameters.iter().any(|parameter| parameter.by_reference) {
+        Err(SkipReason::ReferenceParameter)
+    } else if f.parameters.len() > MAX_PARAMETERS {
+        Err(SkipReason::TooManyParameters)
+    } else {
+        Ok(())
+    }
+}
+
+/// A function short enough to evaluate inside its callers, and without any
+/// effect: if it meets something unusual it is simply called, by PHP's rules.
+///
+/// The facts tag the ones whose `$this` has an exact class. Reading a slot
+/// all subclasses share is just as pure, so a short body is enough here.
+pub(super) fn is_leaf(world: &World<'_>, target: FunctionRef) -> bool {
+    let Some((_, f)) = world.function(target) else {
+        return false;
+    };
+    let tagged = world.program.units[target.unit.0 as usize]
+        .facts
+        .functions
+        .get(target.function as usize)
+        .is_some_and(|facts| facts.flags.contains(FunctionFlags::INLINE_LEAF));
+    (tagged || f.instructions.len() <= MAX_LEAF)
+        && f.handlers.is_empty()
+        && eligible(f).is_ok()
+        && f.parameters.iter().all(|p| !p.variadic && !p.has_default)
+        && f.instructions.iter().all(|op| {
+            matches!(
+                op,
+                I::LoadInt { .. }
+                    | I::LoadConst { .. }
+                    | I::LoadNull { .. }
+                    | I::LoadBool { .. }
+                    | I::Move { .. }
+                    | I::Clear { .. }
+                    | I::Return { .. }
+                    | I::ReturnNull
+                    | I::Unary { .. }
+                    | I::Binary { .. }
+                    | I::BinaryInt { .. }
+                    | I::BuiltinUnary { .. }
+                    | I::FetchProp { .. }
+                    | I::FetchIndex { .. }
+                    | I::Fetch { .. }
+                    | I::IssetPath { .. }
+            )
+        })
+}
+
+impl<'a> Body<'a> {
+    pub fn lower(
+        world: &'a World<'a>,
+        config: &'a Aot2Config,
+        compiled: &'a CompiledSet,
+        target: FunctionRef,
+        mode: Mode,
+    ) -> Result<Lowered, SkipReason> {
+        let (unit, f) = world.function(target).ok_or(SkipReason::Malformed)?;
+        eligible(f)?;
+        if world.is_trait_method(target) {
+            return Err(SkipReason::TraitMethod);
+        }
+        let words = world.program.units[target.unit.0 as usize]
+            .words
+            .functions
+            .get(target.function as usize)
+            .ok_or(SkipReason::Malformed)?;
+        let flow = Flow::new(f, words)?;
+        let blocks = flow.starts.len() + f.handlers.len();
+        let slots = flow.slots;
+        let owner = world.owner(target).map(|(class, _)| class);
+        let mut body = Self {
+            world,
+            config,
+            compiled,
+            target,
+            unit,
+            f,
+            flow,
+            scope: owner,
+            is_static: world.is_static(target),
+            mode,
+            entry: vec![None; blocks],
+            edges: BTreeSet::new(),
+            throwers: vec![u32::MAX; f.handlers.len()],
+            reps: vec![0; slots],
+            changed: BTreeSet::new(),
+            emitting: false,
+            graph: Graph::default(),
+            out: String::new(),
+            depth: 0,
+            temps: 0,
+            current: 0,
+            at: 0,
+            sites: Vec::new(),
+            pending: Vec::new(),
+            declines: false,
+            exits: false,
+            callees: BTreeSet::new(),
+            leaves: BTreeSet::new(),
+            slow_calls: false,
+            failure: None,
+        };
+        body.analyze()?;
+        body.graph = Graph::new(blocks, &body.edges)?;
+        body.emit()
+    }
+
+    fn entry_state(&mut self) -> State {
+        let mut state = vec![Slot::EMPTY; self.flow.slots];
+        let locals = self.f.locals.len().min(state.len());
+        state[..locals].fill(Slot::UNDEF);
+        for (index, slot) in state.iter_mut().enumerate().take(self.f.parameters.len()) {
+            *slot = parameter(self.world, self.target, self.f, index);
+            slot.owned &= self.mode == Mode::Body;
+        }
+        for (index, &slot) in state.iter().enumerate() {
+            self.note_rep(index, slot);
+        }
+        state
+    }
+
+    fn analyze(&mut self) -> Result<(), SkipReason> {
+        self.entry[0] = Some(self.entry_state());
+        self.changed.insert(0);
+        while let Some(block) = self.changed.pop_first() {
+            self.out.clear();
+            self.block(block);
+            if let Some(reason) = self.failure {
+                return Err(reason);
+            }
+        }
+        self.out.clear();
+        self.callees.clear();
+        self.leaves.clear();
+        self.slow_calls = false;
+        Ok(())
+    }
+
+    fn emit(mut self) -> Result<Lowered, SkipReason> {
+        self.emitting = true;
+        self.depth = 3;
+        self.tree(0);
+        if let Some(reason) = self.failure {
+            return Err(reason);
+        }
+        let code = std::mem::take(&mut self.out);
+        let source = match self.mode {
+            Mode::Body => self.render_body(&code)?,
+            Mode::Leaf => self.render_leaf(&code),
+        };
+        Ok(Lowered {
+            source,
+            callees: self.callees,
+            leaves: self.leaves,
+            slow_calls: self.slow_calls,
+            words: self.flow.words,
+            sites: self.sites.len(),
+        })
+    }
+
+    // Structured control flow: Ramsey's translation of a reducible graph by
+    // its dominator tree. A block that several jumps reach is placed behind a
+    // labeled block inside its dominator; a jump to it is a `break`.
+
+    fn tree(&mut self, block: usize) {
+        let is_loop = self.graph.is_loop[block];
+        if is_loop {
+            self.line(&format!("'l{block}: loop {{"));
+            self.depth += 1;
+        }
+        let merges = std::mem::take(&mut self.graph.merges[block]);
+        self.within(block, &merges);
+        if is_loop {
+            self.depth -= 1;
+            self.line("}");
+        }
+    }
+
+    fn within(&mut self, block: usize, merges: &[usize]) {
+        let Some((&last, rest)) = merges.split_last() else {
+            return self.block(block);
+        };
+        self.line(&format!("'b{last}: {{"));
+        self.depth += 1;
+        self.within(block, rest);
+        self.depth -= 1;
+        self.line("}");
+        self.tree(last);
+    }
+
+    fn block(&mut self, block: usize) {
+        let Some(mut state) = self.entry[block].clone() else {
+            self.failure = Some(SkipReason::Malformed);
+            return;
+        };
+        self.current = block;
+        if let Some(handler) = block.checked_sub(self.flow.starts.len()) {
+            return self.landing(handler, &mut state);
+        }
+        let mut index = self.flow.starts[block];
+        loop {
+            self.at = index;
+            let next = match self.step(&mut state, index) {
+                Next::Ends => return,
+                Next::Continue => self.flow.steps[index].next,
+            };
+            if next >= self.flow.steps.len() {
+                self.failure = Some(SkipReason::Malformed);
+                return;
+            }
+            if self.flow.is_start(next) {
+                return self.goto(&state, next);
+            }
+            index = next;
+        }
+    }
+
+    /// Where an exception arrives: drops what the `try` block had under way
+    /// and gives the handler its exception.
+    fn landing(&mut self, handler: usize, state: &mut State) {
+        let f = self.f;
+        let handler_data = &f.handlers[handler];
+        let pc = self.throwers[handler];
+        self.at = self.flow.steps.partition_point(|step| step.pc < pc);
+        let registers = usize::from(f.registers);
+        let under_way = (registers..state.len()).filter(|&slot| state[slot].holds());
+        let abandoned: Vec<usize> = handler_data
+            .cleanup
+            .iter()
+            .map(|reg| reg.index())
+            .chain([handler_data.exception.index()])
+            .chain(under_way)
+            .collect();
+        for slot in abandoned {
+            if state[slot].can_destruct() {
+                let site = self.site_at(state, pc, 0, abi::ShadowFrame::PENDING_EXCEPTION, 0, &[]);
+                let leave = self.break_decline(site);
+                self.line(&format!("if !release(rt, r{slot}) {{ {leave} }}"));
+            } else if state[slot].holds() {
+                self.line(&format!("drop_ref(rt, r{slot});"));
+            }
+            state[slot] = Slot::EMPTY;
+        }
+        let exception = handler_data.exception.index();
+        self.set(
+            state,
+            exception,
+            Slot::of(SoundMask::OBJECT),
+            "rt.take_exception()",
+        );
+        match handler_data
+            .catch
+            .and_then(|target| self.flow.step_at(target))
+        {
+            Some(target) => self.goto(state, target),
+            None => self.failure = Some(SkipReason::Malformed),
+        }
+    }
+
+    /// The block that catches an exception thrown at `pc`, if the body itself
+    /// does. A `finally` without `catch` is the interpreter's.
+    fn handler(&self, pc: u32) -> Option<usize> {
+        let handler = landing_of(self.f, pc)?;
+        self.f.handlers[handler]
+            .catch
+            .map(|_| self.flow.starts.len() + handler)
+    }
+
+    /// Jumps to a step that starts a block.
+    fn goto(&mut self, state: &State, step: usize) {
+        let block = self.flow.block_at(step);
+        self.goto_block(state, block, Some(step));
+    }
+
+    fn goto_block(&mut self, state: &State, block: usize, step: Option<usize>) {
+        let from = self.current;
+        if !self.emitting {
+            self.edges.insert((from, block));
+            let joined: State = match &self.entry[block] {
+                None => state
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, &value)| value.join(value, self.is_live(step, slot)))
+                    .collect(),
+                Some(old) => old
+                    .iter()
+                    .zip(state)
+                    .enumerate()
+                    .map(|(slot, (&old, &new))| old.join(new, self.is_live(step, slot)))
+                    .collect(),
+            };
+            for (slot, &value) in joined.iter().enumerate() {
+                self.note_rep(slot, value);
+            }
+            if self.entry[block].as_ref() != Some(&joined) {
+                self.entry[block] = Some(joined);
+                self.changed.insert(block);
+            }
+            return;
+        }
+        let Some(to) = self.entry[block].clone() else {
+            self.failure = Some(SkipReason::Malformed);
+            return;
+        };
+        for (slot, (&old, &new)) in state.iter().zip(&to).enumerate() {
+            let absent = old.rep() == Rep::Empty || old == Slot::UNDEF;
+            let same = old.rep() == new.rep() && !absent;
+            if same || new.rep() == Rep::Empty || new == Slot::UNDEF {
+                continue;
+            }
+            let value = if absent {
+                "Aot2Val::UNDEF".to_owned()
+            } else {
+                self.owned_copy(state, slot)
+            };
+            self.line(&format!("r{slot} = {value};"));
+        }
+        if self.graph.order[block] <= self.graph.order[from] {
+            let outer = self.at;
+            if let Some(step) = step {
+                self.at = step;
+                self.line("if rt.interrupted() {");
+                self.depth += 1;
+                self.decline(&to);
+                self.depth -= 1;
+                self.line("}");
+            }
+            self.at = outer;
+            self.line(&format!("continue 'l{block};"));
+        } else if self.graph.is_merge[block] {
+            self.line(&format!("break 'b{block};"));
+        } else {
+            let outer = self.at;
+            self.tree(block);
+            self.at = outer;
+            self.current = from;
+        }
+    }
+
+    fn is_live(&self, step: Option<usize>, slot: usize) -> bool {
+        match step {
+            Some(step) => self.flow.live.contains(step, slot),
+            // At a landing the handler's reads count, which every step it
+            // covers has among its own.
+            None => self.flow.live.contains(self.at, slot),
+        }
+    }
+
+    // Text.
+
+    fn line(&mut self, text: &str) {
+        for _ in 0..self.depth {
+            self.out.push_str("    ");
+        }
+        self.out.push_str(text);
+        self.out.push('\n');
+    }
+
+    fn temp(&mut self) -> String {
+        self.temps += 1;
+        format!("t{}", self.temps)
+    }
+
+    fn note_rep(&mut self, slot: usize, value: Slot) {
+        // "Never assigned" is known without looking, so it costs a local
+        // that otherwise only holds integers nothing.
+        if value.rep() != Rep::Empty && value != Slot::UNDEF {
+            self.reps[slot] |= 1 << value.rep() as u8;
+        }
+    }
+
+    /// The representation of a register that has only one its whole life.
+    fn pure(&self, slot: usize) -> Option<Rep> {
+        [Rep::Int, Rep::Bool, Rep::Float]
+            .into_iter()
+            .find(|&rep| self.reps[slot] == 1 << rep as u8)
+    }
+
+    /// The register as it is, in its representation.
+    fn bare(&self, state: &State, slot: usize) -> String {
+        if state[slot] == Slot::UNDEF {
+            return "Aot2Val::UNDEF".to_owned();
+        }
+        match (state[slot].rep(), self.pure(slot)) {
+            (Rep::Int, Some(_)) => format!("i{slot}"),
+            (Rep::Bool, Some(_)) => format!("b{slot}"),
+            (Rep::Float, Some(_)) => format!("f{slot}"),
+            (Rep::Int, None) => format!("r{slot}.to_raw_int()"),
+            (Rep::Bool, None) => format!("r{slot}.to_raw_bool()"),
+            (Rep::Float, None) => format!("r{slot}.to_raw_float()"),
+            _ => format!("r{slot}"),
+        }
+    }
+
+    /// The bits of a register for a table-described array.
+    fn raw(&self, slot: usize) -> String {
+        match self.pure(slot) {
+            Some(Rep::Int) => format!("Aot2Val::raw_int(i{slot})"),
+            Some(Rep::Bool) => format!("Aot2Val::raw_bool(b{slot})"),
+            Some(Rep::Float) => format!("Aot2Val::raw_float(f{slot})"),
+            _ => format!("r{slot}"),
+        }
+    }
+
+    /// Stores `text`, which has `value`'s representation, in an empty
+    /// register.
+    fn set(&mut self, state: &mut State, slot: usize, value: Slot, text: &str) {
+        self.note_rep(slot, value);
+        state[slot] = value;
+        // What a step computes can already be in the right place.
+        let place = match value.rep() {
+            Rep::Int => format!("i{slot}"),
+            Rep::Bool => format!("b{slot}"),
+            Rep::Float => format!("f{slot}"),
+            _ => format!("r{slot}"),
+        };
+        if text == place {
+            return;
+        }
+        let line = match (value.rep(), self.pure(slot)) {
+            (Rep::Int, Some(_)) => format!("i{slot} = {text};"),
+            (Rep::Bool, Some(_)) => format!("b{slot} = {text};"),
+            (Rep::Float, Some(_)) => format!("f{slot} = {text};"),
+            (Rep::Int, None) => format!("r{slot} = Aot2Val::raw_int({text});"),
+            (Rep::Bool, None) => format!("r{slot} = Aot2Val::raw_bool({text});"),
+            (Rep::Float, None) => format!("r{slot} = Aot2Val::raw_float({text});"),
+            _ => format!("r{slot} = {text};"),
+        };
+        self.line(&line);
+    }
+
+    /// The register's value as a borrowed `Aot2Val`, and the name of a box
+    /// made for it, which the caller drops.
+    fn boxed(&mut self, state: &State, operand: Operand) -> (String, Option<String>) {
+        let slot = match operand {
+            Operand::Int(value) => return (format!("Aot2Val::small({value})"), None),
+            Operand::Reg(slot) => slot,
+        };
+        let bare = self.bare(state, slot);
+        match state[slot].rep() {
+            Rep::Empty => ("Aot2Val::UNDEF".to_owned(), None),
+            Rep::Boxed => (bare, None),
+            Rep::Bool => (format!("Aot2Val::bool({bare})"), None),
+            Rep::Float => (format!("Aot2Val::float({bare})"), None),
+            Rep::Int => {
+                let temp = self.temp();
+                self.line(&format!("let {temp} = box_int(rt, {bare});"));
+                (temp.clone(), Some(temp))
+            }
+        }
+    }
+
+    fn drop_boxes(&mut self, boxes: &[Option<String>]) {
+        for name in boxes.iter().flatten() {
+            self.line(&format!("drop_ref(rt, {name});"));
+        }
+    }
+
+    /// An expression for a value the receiver owns, leaving the register as
+    /// it is.
+    fn owned_copy(&self, state: &State, slot: usize) -> String {
+        let bare = self.bare(state, slot);
+        match state[slot].rep() {
+            Rep::Empty => "Aot2Val::UNDEF".to_owned(),
+            Rep::Int => format!("box_int(rt, {bare})"),
+            Rep::Bool => format!("Aot2Val::bool({bare})"),
+            Rep::Float => format!("Aot2Val::float({bare})"),
+            Rep::Boxed if state[slot].counted => format!("own(rt, {bare})"),
+            Rep::Boxed => bare,
+        }
+    }
+
+    /// `text`, an owned `Aot2Val`, converted to `value`'s representation.
+    fn unbox(value: Slot, text: &str) -> String {
+        match value.rep() {
+            Rep::Int => format!("take_int(rt, {text})"),
+            Rep::Bool => format!("{text}.is_true()"),
+            Rep::Float => format!("{text}.as_float()"),
+            _ => text.to_owned(),
+        }
+    }
+
+    /// Records that a register's value is also of type `mask` from here on.
+    fn narrow(&mut self, state: &mut State, slot: usize, mask: SoundMask) {
+        let old = state[slot];
+        let mask = SoundMask(old.mask.0 & mask.0);
+        if mask == SoundMask::NONE || mask == old.mask {
+            return;
+        }
+        let new = Slot {
+            mask,
+            counted: old.counted && mask.intersects(COUNTED),
+            owned: old.owned,
+            class: old.class,
+        };
+        if new.rep() == old.rep() {
+            state[slot] = new;
+            return;
+        }
+        let text = if old.owned || new.rep() != Rep::Int {
+            Self::unbox(new, &format!("r{slot}"))
+        } else {
+            format!("as_int(rt, r{slot})")
+        };
+        self.set(state, slot, new, &text);
+    }
+
+    /// Leaves when a variable that may be unassigned is: PHP warns.
+    fn defined(&mut self, state: &mut State, slot: usize) {
+        if state[slot].may_be(SoundMask::UNDEF) {
+            let bare = self.bare(state, slot);
+            self.decline_if(state, &format!("{bare}.is_undef()"));
+            self.narrow(state, slot, VALUE);
+        }
+    }
+
+    // Exits.
+
+    fn pc(&self) -> u32 {
+        self.flow.steps[self.at].pc
+    }
+
+    fn site(&mut self, state: &State) -> usize {
+        self.site_at(state, self.pc(), 0, 0, 0, &[])
+    }
+
+    fn site_at(
+        &mut self,
+        state: &State,
+        pc: u32,
+        callee: u32,
+        flags: u32,
+        take: u32,
+        taken: &[usize],
+    ) -> usize {
+        if !self.emitting || self.mode == Mode::Leaf {
+            return 0;
+        }
+        let pending = self.pending_text(state);
+        let pending = match self.pending.iter().position(|text| *text == pending) {
+            Some(index) => index,
+            None => {
+                self.pending.push(pending);
+                self.pending.len() - 1
+            }
+        };
+        let draft = SiteDraft {
+            pc,
+            callee,
+            flags,
+            take,
+            state: state.clone(),
+            taken: taken.to_vec(),
+            pending,
+        };
+        if let Some(index) = self.sites.iter().position(|site| *site == draft) {
+            return index;
+        }
+        self.sites.push(draft);
+        self.sites.len() - 1
+    }
+
+    /// The calls under construction, as a Rust slice literal.
+    fn pending_text(&self, state: &State) -> String {
+        let place = |arg: &Arg| match *arg {
+            Arg::Reg { reg, take: false } => format!("PendingValue::Copy({reg})"),
+            Arg::Reg { reg, take: true } => format!("PendingValue::Move({reg})"),
+            Arg::Slot { slot, .. } | Arg::Path { slot, .. } => {
+                // A slot's reference is the pending call's own.
+                debug_assert!(slot < state.len());
+                format!("PendingValue::Slot({slot})")
+            }
+            Arg::Const(id) => format!("PendingValue::Constant({})", self.constant_id(id)),
+        };
+        let mut text = String::new();
+        for plan in self.flow.open_plans(self.at) {
+            let sent = plan.sends.iter().filter(|&&send| send < self.at).count();
+            let args: Vec<String> = plan.args[..sent].iter().map(place).collect();
+            let receiver = plan
+                .receiver
+                .as_ref()
+                .map_or("PendingValue::None".to_owned(), place);
+            let _ = write!(
+                text,
+                "PendingCall {{ init_pc: {}, receiver: {receiver}, args: &[{}] }}, ",
+                self.flow.init_pc(self.f, plan),
+                args.join(", ")
+            );
+        }
+        text.trim_end_matches(", ").to_owned()
+    }
+
+    /// The statement that leaves at `site` without having had an effect.
+    fn break_decline(&mut self, site: usize) -> String {
+        self.declines = true;
+        match self.mode {
+            Mode::Body => format!("break 'd {site};"),
+            Mode::Leaf => "return None;".to_owned(),
+        }
+    }
+
+    fn decline(&mut self, state: &State) {
+        let site = self.site(state);
+        if self.mode == Mode::Leaf {
+            for (slot, value) in state.iter().enumerate() {
+                if value.holds() {
+                    self.line(&format!("let _ = release(rt, r{slot});"));
+                }
+            }
+        }
+        let text = self.break_decline(site);
+        self.line(&text);
+    }
+
+    fn nested_decline(&mut self, state: &State) {
+        self.depth += 1;
+        self.decline(state);
+        self.depth -= 1;
+    }
+
+    fn decline_if(&mut self, state: &State, condition: &str) {
+        self.line(&format!("if {condition} {{"));
+        self.nested_decline(state);
+        self.line("}");
+    }
+
+    /// The statement that leaves at `site` with `exit`.
+    fn break_exit(&mut self, site: usize, exit: &str) -> String {
+        self.exits = true;
+        format!("break 'x ({site}, {exit});")
+    }
+
+    /// Gives up a register's value before the instruction has an effect.
+    fn release(&mut self, state: &mut State, slot: usize) {
+        if state[slot].can_destruct() {
+            self.decline_if(state, &format!("!release(rt, r{slot})"));
+        } else if state[slot].holds() {
+            self.line(&format!("drop_ref(rt, r{slot});"));
+        }
+        state[slot] = Slot::EMPTY;
+    }
+
+    /// Replaces a register's value by `text`, a name or constant computed
+    /// already. A destructor of the old value is the interpreter's, so then
+    /// the new value is given up again.
+    fn replace(&mut self, state: &mut State, slot: usize, value: Slot, text: &str) {
+        if state[slot].can_destruct() {
+            self.line(&format!("if !release(rt, r{slot}) {{"));
+            self.depth += 1;
+            if value.holds() {
+                self.line(&format!("let _ = release(rt, {text});"));
+            }
+            self.decline(state);
+            self.depth -= 1;
+            self.line("}");
+        } else if state[slot].holds() {
+            self.line(&format!("drop_ref(rt, r{slot});"));
+        }
+        self.set(state, slot, value, text);
+    }
+
+    fn is_temp(&self, slot: usize) -> bool {
+        slot >= self.f.locals.len()
+    }
+
+    fn constant_id(&self, id: phera_bytecode::ConstId) -> u32 {
+        self.world.layout.constants[self.target.unit.0 as usize] + id.0
+    }
+
+    fn name_id(&self, id: phera_bytecode::NameId) -> u32 {
+        self.world.layout.names[self.target.unit.0 as usize] + id.0
+    }
+
+    fn symbol_id(&self, id: SymbolId) -> u32 {
+        self.world.layout.symbols[self.target.unit.0 as usize] + id.0
+    }
+
+    /// The running function's dense number.
+    fn func(&self) -> u32 {
+        self.world.layout.function_id(self.target)
+    }
+
+    /// A class operand for a helper, or `None` for a word like `self` in a
+    /// closure, whose class is not known here.
+    fn class_operand(&mut self, state: &State, class: SymbolId) -> Option<String> {
+        let dense = |class: ClassRef| format!("DENSE_CLASS | {}", class.0);
+        match self.class_word(class) {
+            None => Some(self.symbol_id(class).to_string()),
+            Some("self") => self.scope.map(dense),
+            Some("parent") => self.world.class(self.scope?).parent.map(dense),
+            Some(_) => self.called_class(state),
+        }
+    }
+
+    /// The class `static` means, as a class operand.
+    fn called_class(&mut self, state: &State) -> Option<String> {
+        let scope = self.scope?;
+        if self.is_static {
+            return Some("DENSE_CLASS | this".to_owned());
+        }
+        if let ClassBound::Exact(class) = self.world.this_type(Some(scope)).class {
+            return Some(format!("DENSE_CLASS | {}", class.0));
+        }
+        let temp = self.temp();
+        self.line(&format!("let {temp} = rt.this_value(this);"));
+        self.line(&format!("let {temp} = rt.class_of({temp});"));
+        self.decline_if(state, &format!("{temp} == NO_CLASS"));
+        Some(format!("DENSE_CLASS | {temp}"))
+    }
+
+    fn static_name(&self) -> String {
+        body_name(self.target).to_uppercase()
+    }
+
+    /// The parameters as `enter` and the slow calls take them.
+    fn parameters(&self) -> String {
+        let list: Vec<String> = (0..self.f.parameters.len()).map(|i| self.raw(i)).collect();
+        format!("&[{}]", list.join(", "))
+    }
+
+    // The finished text.
+
+    fn signature(&self) -> (String, String) {
+        let mut parameters = String::new();
+        let mut locals = String::new();
+        for index in 0..self.f.parameters.len() {
+            let slot = parameter(self.world, self.target, self.f, index);
+            let _ = write!(parameters, ", a{index}: {}", parameter_type(slot));
+        }
+        for slot in 0..self.flow.slots {
+            if self.reps[slot] == 0 {
+                continue;
+            }
+            let argument = (slot < self.f.parameters.len())
+                .then(|| parameter(self.world, self.target, self.f, slot));
+            let (name, start) = match self.pure(slot) {
+                Some(Rep::Int) => ("i", "0i64".to_owned()),
+                Some(Rep::Bool) => ("b", "false".to_owned()),
+                Some(Rep::Float) => ("f", "0f64".to_owned()),
+                _ => (
+                    "r",
+                    match argument.map(Slot::rep) {
+                        Some(Rep::Int) => format!("Aot2Val::raw_int(a{slot})"),
+                        Some(Rep::Bool) => format!("Aot2Val::raw_bool(a{slot})"),
+                        Some(Rep::Float) => format!("Aot2Val::raw_float(a{slot})"),
+                        _ => "Aot2Val::UNDEF".to_owned(),
+                    },
+                ),
+            };
+            let start = match argument {
+                Some(_) if !start.contains('(') => format!("a{slot}"),
+                _ => start,
+            };
+            let _ = writeln!(locals, "    let mut {name}{slot} = {start};");
+        }
+        (parameters, locals)
+    }
+
+    fn render_leaf(&self, code: &str) -> String {
+        let (parameters, locals) = self.signature();
+        let result = match result_of(self.world, self.f, self.target).rep() {
+            Rep::Int => "i64",
+            Rep::Bool => "bool",
+            Rep::Float => "f64",
+            _ => "Aot2Val",
+        };
+        format!(
+            "/// {} inside its callers.\n#[inline(always)]\npub fn {}_leaf<R: Aot2Runtime>(rt: &mut R, this: u32{parameters}) -> Option<{result}> {{\n{locals}{code}}}\n",
+            doc(&self.f.name),
+            body_name(self.target)
+        )
+    }
+
+    fn render_body(&self, code: &str) -> Result<String, SkipReason> {
+        let (parameters, locals) = self.signature();
+        let name = body_name(self.target);
+        let arity = self.f.parameters.len();
+        let mut text = format!(
+            "/// {}\n#[inline(never)]\npub fn {name}_a{arity}<R: Aot2Runtime>(rt: &mut R, this: u32{parameters}) -> Aot2Exit {{\n{locals}",
+            doc(&self.f.name)
+        );
+        if self.sites.is_empty() {
+            let _ = write!(text, "{code}}}\n{}", self.entry_wrapper());
+            return Ok(text);
+        }
+        // Dense numbers for the registers any site mentions. Parameters come
+        // first: the shadow stack reads them by position.
+        let mut slots: Vec<usize> = (0..arity).collect();
+        for slot in arity..self.flow.slots {
+            let used = |site: &SiteDraft| {
+                site.state[slot].rep() != Rep::Empty && site.state[slot] != Slot::UNDEF
+            };
+            if self.sites.iter().any(used) {
+                slots.push(slot);
+            }
+        }
+        if slots.len() > MAX_SLOTS {
+            return Err(SkipReason::TooManySlots);
+        }
+        let registers: Vec<String> = slots.iter().map(|&slot| self.raw(slot)).collect();
+        let registers = registers.join(", ");
+        let table = self.static_name();
+        match (self.declines, self.exits) {
+            (true, true) => {
+                let _ = write!(
+                    text,
+                    "    let (site, exit) = 'x: {{\n        let site: u32 = 'd: {{\n{code}        }};\n        (site, Aot2Exit::DECLINED)\n    }};\n    leave(rt, &{table}, site, this, exit, &[{registers}])\n}}\n"
+                );
+            }
+            (true, false) => {
+                let _ = write!(
+                    text,
+                    "    let site: u32 = 'd: {{\n        {{\n{code}        }}\n    }};\n    deopt(rt, &{table}, site, this, Aot2Exit::DECLINED, &[{registers}])\n}}\n"
+                );
+            }
+            (false, _) => {
+                let _ = write!(
+                    text,
+                    "    let (site, exit): (u32, Aot2Exit) = 'x: {{\n        {{\n{code}        }}\n    }};\n    leave(rt, &{table}, site, this, exit, &[{registers}])\n}}\n"
+                );
+            }
+        }
+        text.push_str(&self.entry_wrapper());
+        text.push_str(&self.render_table(&slots));
+        Ok(text)
+    }
+
+    /// The entry the interpreter uses: one value per parameter, `UNDEF` for
+    /// an optional one that was not passed.
+    fn entry_wrapper(&self) -> String {
+        let name = body_name(self.target);
+        let arity = self.f.parameters.len();
+        let names: Vec<String> = (0..arity).map(|index| format!("a{index}")).collect();
+        let mut text = format!(
+            "pub fn {name}<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {{\n    let &[{}] = args else {{ return Aot2Exit::DECLINED }};\n",
+            names.join(", ")
+        );
+        for index in 0..arity {
+            let slot = parameter(self.world, self.target, self.f, index);
+            if slot.rep() != Rep::Boxed {
+                let value = Self::unbox(slot, &format!("a{index}"));
+                let _ = writeln!(text, "    let a{index} = {value};");
+            }
+        }
+        let args: String = names.iter().map(|name| format!(", {name}")).collect();
+        let _ = write!(text, "    {name}_a{arity}(rt, this{args})\n}}\n");
+        text
+    }
+
+    fn render_table(&self, slots: &[usize]) -> String {
+        let bits = |state: &State, test: &dyn Fn(Slot) -> bool| -> u64 {
+            slots
+                .iter()
+                .enumerate()
+                .filter(|&(_, &slot)| test(state[slot]))
+                .fold(0, |bits, (dense, _)| bits | 1 << dense)
+        };
+        let mut reps: Vec<abi::RepSet> = Vec::new();
+        let mut sites = String::new();
+        for site in &self.sites {
+            let set = abi::RepSet {
+                boxed: bits(&site.state, &|slot| {
+                    slot.rep() == Rep::Boxed && slot != Slot::UNDEF
+                }),
+                int: bits(&site.state, &|slot| slot.rep() == Rep::Int),
+                boolean: bits(&site.state, &|slot| slot.rep() == Rep::Bool),
+                float: bits(&site.state, &|slot| slot.rep() == Rep::Float),
+            };
+            let index = match reps.iter().position(|known| *known == set) {
+                Some(index) => index,
+                None => {
+                    reps.push(set);
+                    reps.len() - 1
+                }
+            };
+            let taken = slots
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| site.taken.contains(slot))
+                .fold(0u64, |bits, (dense, _)| bits | 1 << dense);
+            let _ = writeln!(
+                sites,
+                "        Aot2Site::new({}, {}, {}, {}, {index}, {}, {:#x}, {taken:#x}),",
+                site.pc,
+                site.callee,
+                site.flags,
+                site.take,
+                site.pending,
+                bits(&site.state, &Slot::holds),
+            );
+        }
+        let mut sets = String::new();
+        for set in &reps {
+            let _ = writeln!(
+                sets,
+                "        RepSet {{ boxed: {:#x}, int: {:#x}, boolean: {:#x}, float: {:#x} }},",
+                set.boxed, set.int, set.boolean, set.float
+            );
+        }
+        let pending: Vec<String> = self
+            .pending
+            .iter()
+            .map(|text| format!("&[{text}]"))
+            .collect();
+        let flags = if self.is_static {
+            abi::ShadowFrame::STATIC_CLASS
+        } else {
+            0
+        };
+        format!(
+            "static {}: Aot2Fn = Aot2Fn {{\n    func_id: {},\n    frame_flags: {flags},\n    params: {},\n    slots: &{slots:?},\n    sites: &[\n{sites}    ],\n    reps: &[\n{sets}    ],\n    pending: &[{}],\n}};\n",
+            self.static_name(),
+            self.world.layout.function_id(self.target),
+            self.f.parameters.len(),
+            pending.join(", ")
+        )
+    }
+}
+
+/// The abstract value a call to `target` answers with.
+fn result_of(world: &World<'_>, f: &Function, target: FunctionRef) -> Slot {
+    if f.is_generator || f.returns_reference {
+        return Slot::VALUE;
+    }
+    if f.return_type.is_some() {
+        return Slot::typed(world.declared_in(target, f.return_type));
+    }
+    let facts = world.program.units[target.unit.0 as usize]
+        .facts
+        .functions
+        .get(target.function as usize);
+    match facts {
+        Some(facts)
+            if facts.returns.mask.intersects(VALUE)
+                && world
+                    .program
+                    .facts
+                    .audit
+                    .holds
+                    .contains(facts.flags.type_needs()) =>
+        {
+            Slot::typed(SoundType {
+                mask: SoundMask(facts.returns.mask.0 & VALUE.0),
+                class: facts.returns.class,
+            })
+        }
+        _ => Slot::VALUE,
+    }
+}
+
+/// A PHP name as the text of a doc comment.
+fn doc(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    format!("`{safe}`")
+}
