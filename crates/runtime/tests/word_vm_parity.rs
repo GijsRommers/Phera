@@ -146,6 +146,11 @@ fn arrays_and_strings_are_copied_and_references_shared() {
 }
 
 #[test]
+fn frame_ownership_tracks_arguments_and_captures() {
+    check("frame-ownership");
+}
+
+#[test]
 fn finally_destructors_and_handlers_run_in_order() {
     check("exceptions-and-destructors");
 }

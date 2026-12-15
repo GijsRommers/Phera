@@ -497,12 +497,16 @@ impl WordVm<'_> {
         if variadic {
             self.stack[base + fixed] = rest;
         }
+        // The remainder of the local window was just filled with UNDEF.
+        // Only arguments and closure captures can contribute counted slots.
+        let mut initialized = passed.min(parameters);
         let closure = pending.closure;
         if closure.is_object() {
             flags |= FRAME_CLOSURE;
             if let Payload::Closure(payload) = &self.heap.object(closure).payload {
                 let scope = payload.scope;
                 let captures: SmallVec<[WordVal; 8]> = payload.captures.iter().copied().collect();
+                initialized = parameters + captures.len();
                 for (at, capture) in captures.into_iter().enumerate() {
                     self.stack[base + parameters + at] = self.heap.own(capture);
                 }
@@ -513,7 +517,7 @@ impl WordVm<'_> {
         }
         // Temporaries hold nothing yet; what an earlier frame left there is
         // plain data.
-        let rc_mask = self.stack[base..base + locals]
+        let rc_mask = self.stack[base..base + initialized]
             .iter()
             .zip(0u32..)
             .fold(0, |mask, (value, at)| {

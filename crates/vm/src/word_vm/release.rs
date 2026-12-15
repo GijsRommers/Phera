@@ -209,19 +209,25 @@ impl WordVm<'_> {
     pub(super) fn leave_frame(&mut self) {
         let frame = self.frames.pop().expect("a function is running");
         let base = frame.base as usize;
-        if frame.flags & FRAME_WIDE != 0 {
-            let registers = self.program.functions[frame.func_id as usize].registers as usize;
-            for at in base..base + registers {
-                let value = std::mem::replace(&mut self.stack[at], WordVal::UNDEF);
-                self.drop_quietly(value);
-            }
-        } else {
-            let mut mask = frame.rc_mask;
-            while mask != 0 {
-                let at = base + mask.trailing_zeros() as usize;
-                mask &= mask - 1;
-                let value = std::mem::replace(&mut self.stack[at], WordVal::UNDEF);
-                self.drop_quietly(value);
+        if frame.rc_mask != 0 {
+            // Wide frames share bit n across registers n, n+64, ... . Visit
+            // each block in order so destructors still run in register order.
+            let registers = if frame.flags & FRAME_WIDE != 0 {
+                self.program.functions[frame.func_id as usize].registers as usize
+            } else {
+                64
+            };
+            for block in (0..registers).step_by(64) {
+                let mut mask = frame.rc_mask;
+                while mask != 0 {
+                    let slot = block + mask.trailing_zeros() as usize;
+                    if slot >= registers {
+                        break;
+                    }
+                    mask &= mask - 1;
+                    let value = std::mem::replace(&mut self.stack[base + slot], WordVal::UNDEF);
+                    self.drop_quietly(value);
+                }
             }
         }
         if frame.flags & FRAME_EXTRA_ARGUMENTS != 0

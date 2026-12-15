@@ -1,0 +1,20 @@
+drop local
+0
+drop local
+drop first
+0
+drop local
+drop extra
+1
+captured 0
+17
+captured 1
+drop tail
+17
+drop captured
+done
+drop wide first
+drop wide middle
+drop wide last
+drop wide first
+drop wide middle
