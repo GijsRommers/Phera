@@ -34,7 +34,7 @@ use crate::vm_val::VmVal;
 impl Machine<'_> {
     /// Call the PHP function `function`, found by the instruction before
     /// `position`: run its sends and its `Call`, as far as they go.
-    /// `receiver` is a method's `$this`; a static method has its called
+    /// `receiver` is a method's `$this`, owned by the call; a static method has its called
     /// class in `called` instead.
     ///
     /// Only for the loop in which no live object has a destructor: what a
@@ -45,7 +45,7 @@ impl Machine<'_> {
         position: Position,
         function: FunctionIndex,
         kind: CallKind,
-        receiver: Option<Value>,
+        receiver: Option<VmVal>,
         called: Option<ClassIndex>,
     ) -> Step {
         use Instruction as I;
@@ -60,7 +60,7 @@ impl Machine<'_> {
             .grow_to(base + super::pending::php_window(table, function));
         let is_static = receiver.is_none();
         if let Some(this) = receiver {
-            self.registers.put_empty(start, this);
+            self.registers.write_val_empty(start, this);
         }
         let mut sent = 0;
         let mut ip = position.ip;

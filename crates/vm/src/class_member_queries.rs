@@ -93,7 +93,7 @@ impl Vm {
             MemberQuery::Property => {
                 class.name != phera_extension_api::serialization::INCOMPLETE_CLASS
                     && self.class_property_exists(
-                        &self.registers.heap.to_value_defined(first),
+                        self.registers.heap.borrow_value(first, &mut Value::Null),
                         &class,
                         name,
                     )

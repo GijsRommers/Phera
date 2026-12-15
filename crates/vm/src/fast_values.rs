@@ -316,8 +316,19 @@ fn binary_through_values(
     right: VmVal,
     heap: &mut VmHeap,
 ) -> Option<VmVal> {
-    let (left, right) = (heap.to_value_deref(left)?, heap.to_value_deref(right)?);
-    let value = plain_binary(op, &left, &right)?;
+    let (mut left_scratch, mut right_scratch) = (Value::Null, Value::Null);
+    let value = if let (Some(left), Some(right)) = (
+        heap.borrow_plain(left, &mut left_scratch),
+        heap.borrow_plain(right, &mut right_scratch),
+    ) {
+        plain_binary(op, left, right)?
+    } else {
+        plain_binary(
+            op,
+            &heap.to_value_deref(left)?,
+            &heap.to_value_deref(right)?,
+        )?
+    };
     Some(heap.from_value(value))
 }
 
@@ -1165,8 +1176,18 @@ fn condition_through_values(
     right: VmVal,
     heap: &VmHeap,
 ) -> Option<bool> {
-    let (left, right) = (heap.to_value_deref(left)?, heap.to_value_deref(right)?);
-    binary_condition(op, &left, &right)
+    let (mut left_scratch, mut right_scratch) = (Value::Null, Value::Null);
+    if let (Some(left), Some(right)) = (
+        heap.borrow_plain(left, &mut left_scratch),
+        heap.borrow_plain(right, &mut right_scratch),
+    ) {
+        return binary_condition(op, left, right);
+    }
+    binary_condition(
+        op,
+        &heap.to_value_deref(left)?,
+        &heap.to_value_deref(right)?,
+    )
 }
 
 /// Whether `left <op> right` holds, for a comparison the value tier

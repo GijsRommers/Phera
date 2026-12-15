@@ -17,6 +17,7 @@ use std::rc::Rc;
 
 use phera_bytecode::{ConstId, Reg, SymbolId};
 use phera_value::{NoDiagnostics, PhpArray, Value, power_of_two_digits};
+use smallvec::SmallVec;
 
 use phera_extension_api::{NativeFn, SyncBody};
 
@@ -574,10 +575,22 @@ pub(crate) fn eval_pure_native_vm(
         }
         _ => {}
     }
-    let mut operands = super::registers::Operands::new();
-    for &value in values {
-        operands.push(heap.to_value(value));
-    }
+    // What has no cell is made here, beside the cells the rest is read in.
+    let made: SmallVec<[Value; 3]> = values
+        .iter()
+        .map(|&value| match value.is_rc() {
+            true => Value::Null,
+            false => heap.to_value(value).unwrap_or_default(),
+        })
+        .collect();
+    let operands: SmallVec<[Option<&Value>; 3]> = values
+        .iter()
+        .zip(&made)
+        .map(|(&value, made)| match value.is_rc() {
+            true => Some(heap.cell(value)),
+            false => value.is_defined().then_some(made),
+        })
+        .collect();
     eval_pure_native(pure, &operands)
 }
 
@@ -632,7 +645,7 @@ impl Machine<'_> {
 }
 
 #[inline(always)]
-fn as_str_bytes(slot: &Option<Value>) -> Option<&[u8]> {
+fn as_str_bytes<'a>(slot: &Option<&'a Value>) -> Option<&'a [u8]> {
     match slot.as_ref()? {
         Value::InternedStr(s) => Some(s.as_bytes()),
         Value::String(s) => Some(s.as_bytes()),
@@ -641,7 +654,7 @@ fn as_str_bytes(slot: &Option<Value>) -> Option<&[u8]> {
 }
 
 #[inline(always)]
-fn as_int(slot: &Option<Value>) -> Option<i64> {
+fn as_int(slot: &Option<&Value>) -> Option<i64> {
     match slot.as_ref()? {
         Value::Int(n) => Some(*n),
         _ => None,
@@ -677,7 +690,7 @@ fn prepared_pure(answer: u8) -> Option<PreparedPure> {
     }
 }
 
-pub(crate) fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Option<Value> {
+pub(crate) fn eval_pure_native(pure: PureNative, values: &[Option<&Value>]) -> Option<Value> {
     match pure {
         PureNative::StrStartsWith => {
             let [h, n] = values else { return None };
@@ -819,10 +832,10 @@ pub(crate) fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Op
             let replace_bytes = as_str_bytes(replace)?;
             let subject_bytes = as_str_bytes(subject)?;
             if search_bytes.is_empty() {
-                return subject.clone();
+                return subject.cloned();
             }
             let Some(first) = find_bytes(subject_bytes, search_bytes) else {
-                return subject.clone();
+                return subject.cloned();
             };
             let mut out = Vec::with_capacity(subject_bytes.len());
             out.extend_from_slice(&subject_bytes[..first]);
@@ -928,7 +941,7 @@ pub(crate) fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Op
             let [s] = values else { return None };
             let bytes = as_str_bytes(s)?;
             if !bytes.iter().any(u8::is_ascii_lowercase) {
-                return s.clone();
+                return s.cloned();
             }
             Some(Value::from(bytes.to_ascii_uppercase()))
         }
@@ -936,7 +949,7 @@ pub(crate) fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Op
             let [s] = values else { return None };
             let bytes = as_str_bytes(s)?;
             if !bytes.iter().any(u8::is_ascii_uppercase) {
-                return s.clone();
+                return s.cloned();
             }
             Some(Value::from(bytes.to_ascii_lowercase()))
         }
@@ -944,14 +957,14 @@ pub(crate) fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Op
             let [s] = values else { return None };
             let bytes = as_str_bytes(s)?;
             let Some(&first) = bytes.first() else {
-                return s.clone();
+                return s.cloned();
             };
             let changed = match pure {
                 PureNative::Ucfirst => first.to_ascii_uppercase(),
                 _ => first.to_ascii_lowercase(),
             };
             if changed == first {
-                return s.clone();
+                return s.cloned();
             }
             let mut out = bytes.to_vec();
             out[0] = changed;
@@ -1052,7 +1065,7 @@ pub(crate) fn eval_pure_native(pure: PureNative, values: &[Option<Value>]) -> Op
 /// general handler. Search in order so an earlier match wins over a later
 /// comparison that could run PHP code or raise an error.
 #[inline(never)]
-fn in_array(values: &[Option<Value>]) -> Option<Value> {
+fn in_array(values: &[Option<&Value>]) -> Option<Value> {
     let (needle, haystack, strict) = match values {
         [Some(needle), Some(Value::Array(haystack))] => (needle, haystack, false),
         [
@@ -1134,7 +1147,7 @@ fn compare_ignoring_case(left: &[u8], right: &[u8]) -> Value {
     })
 }
 
-fn eval_trim(values: &[Option<Value>], left: bool, right: bool) -> Option<Value> {
+fn eval_trim(values: &[Option<&Value>], left: bool, right: bool) -> Option<Value> {
     let (original_val, chars) = match values {
         [s] => (s.as_ref()?, DEFAULT_TRIM_BYTES),
         [s, c] => {
@@ -1168,7 +1181,7 @@ fn eval_trim(values: &[Option<Value>], left: bool, right: bool) -> Option<Value>
         trimmed = &trimmed[..end];
     }
     if trimmed.len() == original.len() {
-        Some(original_val.clone())
+        Some((*original_val).clone())
     } else {
         Some(Value::from(trimmed))
     }

@@ -237,7 +237,7 @@ impl VmHeap {
 
     /// What refcounted `val` names.
     #[inline(always)]
-    fn cell(&self, val: VmVal) -> &Value {
+    pub(crate) fn cell(&self, val: VmVal) -> &Value {
         &self.cells[val.handle() as usize]
     }
 
@@ -307,6 +307,25 @@ impl VmHeap {
             return crate::fast::duplicate(self.cell(val));
         }
         self.unboxed_value(val)
+    }
+
+    /// Defined `val` as a `Value`, without a second owner of what a cell
+    /// holds: a value that has no cell is put in `scratch`.
+    #[inline(always)]
+    pub fn borrow_value<'a>(&'a self, val: VmVal, scratch: &'a mut Value) -> &'a Value {
+        if val.is_rc() {
+            return self.cell(val);
+        }
+        *scratch = self.to_value_defined(val);
+        scratch
+    }
+
+    /// [`Self::borrow_value`] for an operand an instruction reads through a
+    /// PHP reference: `None` if `val` is unset or a reference, which the
+    /// caller reads by [`Self::to_value_deref`].
+    #[inline(always)]
+    pub fn borrow_plain<'a>(&'a self, val: VmVal, scratch: &'a mut Value) -> Option<&'a Value> {
+        (val.is_defined() && !val.is_ref_handle()).then(|| self.borrow_value(val, scratch))
     }
 
     /// The `Value` of a `val` that names no cell (null for an unset one).

@@ -1669,14 +1669,18 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     #[inline(never)]
     fn direct_binary_general(&mut self, op: BinaryOp, lhs: VmVal, rhs: VmVal) -> Option<VmVal> {
         let heap = &self.machine.registers.heap;
-        let left = heap.to_value(lhs)?;
-        let right = heap.to_value(rhs)?;
+        if lhs.is_undef() || rhs.is_undef() {
+            return None;
+        }
+        let (mut left, mut right) = (Value::Null, Value::Null);
+        let left = heap.borrow_value(lhs, &mut left);
+        let right = heap.borrow_value(rhs, &mut right);
         if matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
-            && let Some(same) = crate::fast::identity_condition(&left, &right)
+            && let Some(same) = crate::fast::identity_condition(left, right)
         {
             return Some(VmVal::from_bool(same == (op == BinaryOp::Identical)));
         }
-        let value = crate::fast_values::plain_binary(op, &left, &right)?;
+        let value = crate::fast_values::plain_binary(op, left, right)?;
         Some(self.machine.registers.heap.from_value(value))
     }
 
@@ -1704,14 +1708,18 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     #[inline(never)]
     fn direct_holds_general(&self, op: BinaryOp, lhs: VmVal, rhs: VmVal) -> Option<bool> {
         let heap = &self.machine.registers.heap;
-        let left = heap.to_value(lhs)?;
-        let right = heap.to_value(rhs)?;
+        if lhs.is_undef() || rhs.is_undef() {
+            return None;
+        }
+        let (mut left, mut right) = (Value::Null, Value::Null);
+        let left = heap.borrow_value(lhs, &mut left);
+        let right = heap.borrow_value(rhs, &mut right);
         if matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
-            && let Some(same) = crate::fast::identity_condition(&left, &right)
+            && let Some(same) = crate::fast::identity_condition(left, right)
         {
             return Some(same == (op == BinaryOp::Identical));
         }
-        crate::fast_values::binary_condition(op, &left, &right)
+        crate::fast_values::binary_condition(op, left, right)
     }
 
     #[inline(never)]

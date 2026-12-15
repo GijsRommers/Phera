@@ -291,7 +291,7 @@ impl NativeLink {
     pub(crate) fn accepts_vm(&self, values: &[VmVal], heap: &VmHeap) -> bool {
         values
             .iter()
-            .zip(self.masks)
+            .zip(&self.masks)
             .enumerate()
             .all(|(index, (&val, mask))| {
                 if val.is_undef() {

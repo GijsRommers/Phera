@@ -564,6 +564,14 @@ impl Registers {
         self.heap.to_value_deref(self.val_at(index))
     }
 
+    /// Another owner of what register `index` holds.
+    #[inline(always)]
+    pub(crate) fn share(&mut self, index: usize) -> VmVal {
+        let val = self.slots[index];
+        self.heap.inc_ref(val);
+        val
+    }
+
     /// The arguments in a register window, for a native function's selector:
     /// the registers keep them.
     #[inline(never)]

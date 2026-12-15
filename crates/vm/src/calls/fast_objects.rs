@@ -130,8 +130,8 @@ impl Machine<'_> {
         }
         match constructor {
             Some(function) => {
-                let this = Some(Value::Object(object));
                 if !GUARDED {
+                    let this = Some(self.registers.heap.alloc_obj(object));
                     return self.enter_with_sends(
                         position,
                         function,
@@ -140,6 +140,7 @@ impl Machine<'_> {
                         None,
                     );
                 }
+                let this = Some(Value::Object(object));
                 let parts = (&mut *self.stack, &mut *self.registers);
                 push_php_call(self.code, parts, function, CallKind::Constructor, [this]);
             }
@@ -182,12 +183,8 @@ impl Machine<'_> {
                 Some(Instruction::MakeCallable { .. })
             )
         {
-            return self.prepare_php_method::<GUARDED>(
-                position,
-                function,
-                Some(object.clone()),
-                None,
-            );
+            let this = self.registers.share(slot);
+            return self.prepare_php_method::<GUARDED>(position, function, Some(this), None);
         }
         let object = Rc::clone(object);
         if let Some(step) = self.try_enter_lexical_closure::<GUARDED>(position, base, object) {

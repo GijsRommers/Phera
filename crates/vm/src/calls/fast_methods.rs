@@ -143,6 +143,7 @@ impl Machine<'_> {
         } else {
             (Some(object.clone()), None)
         };
+        let this = this.map(|this| self.registers.heap.alloc_obj(this));
         self.prepare_php_method::<GUARDED>(position, function, this, called)
     }
 
@@ -182,7 +183,7 @@ impl Machine<'_> {
                 {
                     return Step::Slow;
                 }
-                let receiver = Some(object.clone());
+                let receiver = Some(self.registers.share(slot));
                 self.prepare_php_method::<GUARDED>(position, function, receiver, None)
             }
             // `Closure::__invoke` and the methods of a generator have their
@@ -2013,10 +2014,7 @@ impl Machine<'_> {
                     {
                         return step;
                     }
-                    let Some(this) = self.registers.object_at(position.frame.base() - 1) else {
-                        return Step::Slow;
-                    };
-                    (Some(this.clone()), None)
+                    (Some(self.registers.share(position.frame.base() - 1)), None)
                 }
             };
             return self.prepare_php_method::<GUARDED>(position, cached.function, receiver, called);
@@ -2251,6 +2249,7 @@ impl Machine<'_> {
             },
             (false, _) => Some(class_index),
         };
+        let receiver = receiver.map(|this| self.registers.heap.alloc_obj(this));
         self.prepare_php_method::<GUARDED>(position, target_function, receiver, called)
     }
 
@@ -2560,7 +2559,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         function: FunctionIndex,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<VmVal>,
         called: Option<ClassIndex>,
     ) -> Step {
         if !GUARDED && receiver.is_none() {
@@ -2574,8 +2573,7 @@ impl Machine<'_> {
                 return step;
             }
         }
-        let this = receiver.map(Value::Object);
-        let has_this = this.is_some();
+        let has_this = receiver.is_some();
         let facts = self.code.facts(function);
         if facts.shape == FunctionShape::Plain
             && facts.required == 0
@@ -2590,8 +2588,8 @@ impl Machine<'_> {
             let first = start + CallKind::Method.prefix();
             let window = (facts.registers.max(facts.parameters) as usize).max(1);
             self.registers.grow_to(first + window);
-            if let Some(value) = this {
-                self.registers.put_empty(start, value);
+            if let Some(this) = receiver {
+                self.registers.write_val_empty(start, this);
             }
             self.publish(position.ip + 1);
             let mut frame = Frame::of_kind(function, CallKind::Method, first, Some(destination))
@@ -2613,8 +2611,9 @@ impl Machine<'_> {
             return Step::Switched(Position { frame, ip: 0 });
         }
         if !GUARDED {
-            return self.enter_with_sends(position, function, CallKind::Method, this, called);
+            return self.enter_with_sends(position, function, CallKind::Method, receiver, called);
         }
+        let this = receiver.map(|this| self.registers.heap.take_counted(this));
         self.push_prepared_php_method::<GUARDED>(position, function, this, has_this, called)
     }
 

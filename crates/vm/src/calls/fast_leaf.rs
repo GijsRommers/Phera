@@ -51,24 +51,36 @@ impl BinaryLeaf {
         evaluate_binary(self.op, self.return_mask, left, right)
     }
 
-    #[inline]
+    #[inline(always)]
+    fn operand_vm<'a>(
+        self,
+        register: Reg,
+        (arguments, heap, captures): (
+            &[crate::vm_val::VmVal],
+            &'a crate::vm_heap::VmHeap,
+            &'a [Option<Value>],
+        ),
+        scratch: &'a mut Value,
+    ) -> Option<&'a Value> {
+        let index = register.index();
+        if index < self.parameters {
+            heap.borrow_plain(*arguments.get(index)?, scratch)
+        } else {
+            captures.get(index - self.parameters)?.as_ref()
+        }
+    }
+
+    #[inline(never)]
     pub(super) fn evaluate_vm(
         self,
         arguments: &[crate::vm_val::VmVal],
         heap: &crate::vm_heap::VmHeap,
         captures: &[Option<Value>],
     ) -> Option<Value> {
-        let operand = |reg: Reg| -> Option<Value> {
-            let index = reg.index();
-            if index < self.parameters {
-                heap.to_value(*arguments.get(index)?)
-            } else {
-                captures.get(index - self.parameters)?.clone()
-            }
-        };
-        let left = operand(self.lhs)?;
-        let right = operand(self.rhs)?;
-        evaluate_binary(self.op, self.return_mask, &left, &right)
+        let (mut left_scratch, mut right_scratch) = (Value::Null, Value::Null);
+        let left = self.operand_vm(self.lhs, (arguments, heap, captures), &mut left_scratch)?;
+        let right = self.operand_vm(self.rhs, (arguments, heap, captures), &mut right_scratch)?;
+        evaluate_binary(self.op, self.return_mask, left, right)
     }
 }
 
@@ -117,7 +129,7 @@ impl Machine<'_> {
                 return evaluate_binary(
                     op,
                     facts.return_mask,
-                    &argument(0)?,
+                    heap.borrow_plain(*arguments.first()?, &mut Value::Null)?,
                     &Value::Int(i64::from(literal)),
                 );
             }

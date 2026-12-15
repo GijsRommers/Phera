@@ -125,10 +125,11 @@ impl Machine<'_> {
                     return Step::Slow;
                 }
                 if typed & 1 != 0 && !mask.intersects(heap.own_type(val)) {
-                    let value = heap.to_value_defined(val);
+                    let mut scratch = Value::Null;
+                    let value = heap.borrow_value(val, &mut scratch);
                     if !self.code.function(function).parameters[index]
                         .ty
-                        .is_some_and(|declared| self.class_type_matches(function, declared, &value))
+                        .is_some_and(|declared| self.class_type_matches(function, declared, value))
                     {
                         return Step::Slow;
                     }
@@ -340,7 +341,7 @@ impl Machine<'_> {
             self.classes,
             frame.function,
             declared,
-            &self.registers.heap.to_value_defined(value),
+            self.registers.heap.borrow_value(value, &mut Value::Null),
             called,
         )
     }
