@@ -45,17 +45,13 @@ impl Vm {
     pub(crate) fn capture(&mut self, source: Reg, kind: CaptureKind) -> Result<(), NativeError> {
         let value = match kind {
             CaptureKind::Value => Some(self.read_local(source)),
-            CaptureKind::Quiet => self
-                .current()
-                .and_then(|frame| frame.slots(&self.registers).get(source.index()))
-                .and_then(Option::as_ref)
-                .map(|value| value.deref().clone()),
-            CaptureKind::Reference => {
-                let slot = self
-                    .current_slot_mut(source)
-                    .ok_or_else(|| internal_error!("capture slot"))?;
-                captured_reference(slot)
-            }
+            CaptureKind::Quiet => self.current().and_then(|frame| {
+                let v = frame.val_at(&self.registers, source);
+                self.registers.heap.to_value_deref(v)
+            }),
+            CaptureKind::Reference => self
+                .with_current_slot_mut(source, captured_reference)
+                .ok_or_else(|| internal_error!("capture slot"))?,
         };
         let base = self
             .current()

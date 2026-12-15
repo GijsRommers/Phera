@@ -31,7 +31,7 @@ impl Vm {
             return false;
         };
         let slot = frame.base() + receiver.index();
-        let [Some(Value::Object(object))] = self.registers.window(slot, 1) else {
+        let Some(object) = self.registers.object_at(slot) else {
             return false;
         };
         let Some(class) = self.classes.for_object(object) else {
@@ -139,10 +139,10 @@ impl Vm {
                     && !parameter.by_ref
                     && !parameter.variadic =>
             {
-                let [Some(value)] = self.registers.window(call.base(), 1) else {
+                let Some(value) = self.registers.read_value(call.base()) else {
                     return Ok(None);
                 };
-                Some(value.clone())
+                Some(value)
             }
             _ => return Ok(None),
         };

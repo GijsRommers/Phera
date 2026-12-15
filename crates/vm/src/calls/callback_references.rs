@@ -60,10 +60,11 @@ impl Vm {
         let parameters = view.parameters();
         let parameter = parameters.receiving(index)?;
         let slot = view.slots().slot(index);
-        let [Some(value)] = self.registers.window(slot, 1) else {
+        let val = self.registers.val_at(slot);
+        if val.is_undef() {
             return None;
-        };
-        (parameters.requires_reference(parameter) && !value.is_reference()).then(|| {
+        }
+        (parameters.requires_reference(parameter) && !val.is_ref_handle()).then(|| {
             (
                 slot,
                 format!(

@@ -37,8 +37,9 @@ use crate::calls::prepared_call::CallKind;
 use crate::classes::property_table::PackedProp;
 use crate::classes::{Class, ClassIndex};
 use crate::code_table::FunctionIndex;
-use crate::fast::{ScalarStep, duplicate, frees_on_drop, store, store_integer};
+use crate::fast::{ScalarStep, duplicate, frees_on_drop, store_value};
 use crate::unit_caches::{PropSite, SiteRecord};
+use crate::vm_val::VmVal;
 
 /// Maximum path depth walked directly in the loop.
 const MAX_CHAIN_STEPS: usize = 6;
@@ -226,25 +227,25 @@ impl Machine<'_> {
         }
         let scope = self.caller_scope_index(position);
         let scope_name = scope.map(|s| self.classes.class(s).name.as_str());
-        if let Some(slot_idx) = class.instance_property_named(name_str, scope_name) {
-            let packed = table.by_slot(slot_idx)?;
-            if !packed.visible_to(scope, self.classes) || !packed.is_plain_readable() {
+        let Some(slot_idx) = class.instance_property_named(name_str.as_ref(), scope_name) else {
+            if !table.allows_dynamic_read() {
                 return None;
             }
-            let found = object.with_properties(|properties| {
-                properties.layout()?;
-                Some(properties.slot(packed.slot()).map(|v| v.deref().clone()))
-            })??;
-            return match found {
-                Some(value) => Some(value),
-                None if quiet && table.quiet_null_when_missing() => Some(Value::Null),
-                None => None,
-            };
-        }
-        if !table.allows_dynamic_read() {
+            return read_dynamic_key(object, &array_key, quiet);
+        };
+        let packed = table.by_slot(slot_idx)?;
+        if !packed.visible_to(scope, self.classes) || !packed.is_plain_readable() {
             return None;
         }
-        read_dynamic_key(object, &array_key, quiet)
+        let found = object.with_properties(|properties| {
+            properties.layout()?;
+            Some(properties.slot(packed.slot()).map(|v| v.deref().clone()))
+        })??;
+        match found {
+            Some(value) => Some(value),
+            None if quiet && table.quiet_null_when_missing() => Some(Value::Null),
+            None => None,
+        }
     }
 
     /// Borrow the UTF-8 name and non-normalized string [`ArrayKey`] from a
@@ -254,19 +255,34 @@ impl Machine<'_> {
         &self,
         position: Position,
         name_reg: Reg,
-    ) -> Option<(&str, ArrayKey)> {
+    ) -> Option<(std::borrow::Cow<'_, str>, ArrayKey)> {
         let slot = position.frame.base() + name_reg.index();
-        match self.registers.window(slot, 1) {
-            [Some(Value::InternedStr(s))] => {
-                let name = std::str::from_utf8(s.as_bytes()).ok()?;
-                (!name.starts_with('\0')).then_some((name, ArrayKey::Interned(s)))
-            }
-            [Some(Value::String(s))] => {
-                let name = std::str::from_utf8(s.as_bytes()).ok()?;
-                (!name.starts_with('\0')).then(|| (name, ArrayKey::String(s.clone())))
-            }
-            _ => None,
+        let val = self.registers.val_at(slot);
+        if let Some(s) = val.as_interned() {
+            let name = std::str::from_utf8(s.as_bytes()).ok()?;
+            return (!name.starts_with('\0'))
+                .then_some((std::borrow::Cow::Borrowed(name), ArrayKey::Interned(s)));
         }
+        if val.is_small_str() {
+            let (buf, len) = val.small_str_bytes();
+            let s = std::str::from_utf8(&buf[..len]).ok()?;
+            return (!s.starts_with('\0')).then(|| {
+                (
+                    std::borrow::Cow::Owned(s.to_owned()),
+                    ArrayKey::String(phera_value::PhpString::from(&buf[..len])),
+                )
+            });
+        }
+        if let Some(s) = self.registers.heap.as_php_string(val) {
+            let name = std::str::from_utf8(s.as_bytes()).ok()?;
+            return (!name.starts_with('\0')).then(|| {
+                (
+                    std::borrow::Cow::Borrowed(name),
+                    ArrayKey::String(s.clone()),
+                )
+            });
+        }
+        None
     }
 
     /// Read a declared array property and walk trailing `Step::Index` steps in a
@@ -384,14 +400,17 @@ impl Machine<'_> {
         {
             let key = self.array_key_ref(position, *index_reg)?;
             let base_slot = position.frame.base() + root.index();
-            let object = match self.registers.window(base_slot, 1) {
-                [Some(Value::Array(array))] => match key.get(array) {
+            let base_val = self.registers.val_at(base_slot);
+            let object = if let Some(array) = self.registers.heap.as_array(base_val) {
+                match key.get(array) {
                     Some(Value::Object(object)) => object,
                     Some(Value::Null) | None if quiet => return Some(Value::Null),
                     _ => return None,
-                },
-                [Some(Value::Null)] if quiet => return Some(Value::Null),
-                _ => return None,
+                }
+            } else if base_val.is_null() && quiet {
+                return Some(Value::Null);
+            } else {
+                return None;
             };
             let scope = self.caller_scope_index(position);
             return self.read_prop_value(position, object, *name, scope, quiet);
@@ -414,15 +433,18 @@ impl Machine<'_> {
             (PathBase::Register(root), PathStep::Index(index_reg)) => {
                 let key = self.array_key_ref(position, index_reg)?;
                 let base_slot = position.frame.base() + root.index();
-                match self.registers.window(base_slot, 1) {
-                    [Some(Value::Array(array))] => match key.get(array) {
+                let base_val = self.registers.val_at(base_slot);
+                if let Some(array) = self.registers.heap.as_array(base_val) {
+                    match key.get(array) {
                         Some(Value::Reference(_)) => return None,
                         Some(element) => element.clone(),
                         None if quiet => return Some(Value::Null),
                         None => return None,
-                    },
-                    [Some(Value::Null)] if quiet => return Some(Value::Null),
-                    _ => return None,
+                    }
+                } else if base_val.is_null() && quiet {
+                    return Some(Value::Null);
+                } else {
+                    return None;
                 }
             }
             _ => return None,
@@ -490,15 +512,12 @@ impl Machine<'_> {
             }
             (PathBase::Register(root), PathStep::Index(index_reg)) => {
                 let key = self.array_key_ref(position, index_reg)?;
-                match self
+                let array = self
                     .registers
-                    .window(position.frame.base() + root.index(), 1)
-                {
-                    [Some(Value::Array(array))] => match key.get(array) {
-                        Some(Value::Reference(_)) | None => return None,
-                        Some(element) => element.clone(),
-                    },
-                    _ => return None,
+                    .array_at(position.frame.base() + root.index())?;
+                match key.get(array) {
+                    Some(Value::Reference(_)) | None => return None,
+                    Some(element) => element.clone(),
                 }
             }
             _ => return None,
@@ -597,7 +616,7 @@ impl Machine<'_> {
         } else {
             base + object_reg.index()
         };
-        let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver_idx) else {
+        let Some(object) = self.registers.object_at(receiver_idx) else {
             return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
         };
         let cached = site_cell.get();
@@ -608,79 +627,30 @@ impl Machine<'_> {
         {
             return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
         }
+        let dst_idx = base + dst.index();
+        if dst_idx >= self.registers.slots.len() {
+            return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
+        }
         match object.read_slot_fast(cached.slot as usize) {
             SlotRead::Int(integer) => {
-                let dst_idx = base + dst.index();
-                if let Some(slot) = self.registers.slot_mut_at(dst_idx) {
-                    match slot {
-                        Some(Value::Int(target)) => {
-                            *target = integer;
-                            return Step::Done(position.ip);
-                        }
-                        slot @ None => {
-                            *slot = Some(Value::Int(integer));
-                            return Step::Done(position.ip);
-                        }
-                        slot => {
-                            if !GUARDED {
-                                *slot = Some(Value::Int(integer));
-                                return Step::Done(position.ip);
-                            }
-                        }
-                    }
-                }
-                let slots = self.registers.tail_mut(base);
-                if store_integer::<GUARDED, _>(slots, dst, integer) != ScalarStep::Fallback {
-                    return Step::Done(position.ip);
-                }
+                let val = self.registers.heap.alloc_int(integer);
+                self.registers.write_val(dst_idx, val);
+                return Step::Done(position.ip);
             }
             SlotRead::Float(float) => {
-                let dst_idx = base + dst.index();
-                if let Some(slot) = self.registers.slot_mut_at(dst_idx) {
-                    match slot {
-                        Some(Value::Float(target)) => {
-                            *target = float;
-                            return Step::Done(position.ip);
-                        }
-                        slot @ None => {
-                            *slot = Some(Value::Float(float));
-                            return Step::Done(position.ip);
-                        }
-                        slot => {
-                            if !GUARDED {
-                                *slot = Some(Value::Float(float));
-                                return Step::Done(position.ip);
-                            }
-                        }
-                    }
-                }
-                let slots = self.registers.tail_mut(base);
-                if store::<GUARDED, _>(slots, dst, Value::Float(float)) != ScalarStep::Fallback {
-                    return Step::Done(position.ip);
-                }
+                self.registers.write_val(dst_idx, VmVal::from_f64(float));
+                return Step::Done(position.ip);
             }
             SlotRead::Value(value) => {
-                if !GUARDED {
-                    self.registers.put_fast(base + dst.index(), value);
-                    return Step::Done(position.ip);
-                }
-                let slots = self.registers.tail_mut(base);
-                if store::<GUARDED, _>(slots, dst, value) != ScalarStep::Fallback {
-                    return Step::Done(position.ip);
-                }
+                self.registers.put_fast(dst_idx, value);
+                return Step::Done(position.ip);
             }
             SlotRead::Missing
                 if mode != FetchMode::Read
                     && (cached.scope_flags & PropSite::PROP_QUIET_NULL) != 0 =>
             {
-                if !GUARDED {
-                    self.registers.put_fast(base + dst.index(), Value::Null);
-                    return Step::Done(position.ip);
-                }
-                let slots = self.registers.tail_mut(base);
-                if store::<GUARDED, _>(slots, dst, Value::Null) != ScalarStep::Fallback {
-                    return Step::Done(position.ip);
-                }
+                self.registers.write_val(dst_idx, VmVal::NULL);
+                return Step::Done(position.ip);
             }
             SlotRead::Missing | SlotRead::Slow => {}
         }
@@ -713,7 +683,7 @@ impl Machine<'_> {
         } else {
             base + object_reg.index()
         };
-        let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver_idx) else {
+        let Some(object) = self.registers.object_at(receiver_idx) else {
             return self.fill_and_assign_prop::<GUARDED>(position, path, src);
         };
         let cached = site_cell.get();
@@ -724,11 +694,12 @@ impl Machine<'_> {
         {
             return self.fill_and_assign_prop::<GUARDED>(position, path, src);
         }
-        let Some(Some(source_val)) = self.registers.slot_at(base + src.index()) else {
+        let src_val = self.registers.val_at(base + src.index());
+        if src_val.is_undef() {
             return self.fill_and_assign_prop::<GUARDED>(position, path, src);
-        };
+        }
         let fill_missing = (cached.scope_flags & PropSite::PROP_FILLS_MISSING) != 0;
-        if let Value::Int(integer) = *source_val {
+        if let Some(integer) = self.registers.heap.as_int(src_val) {
             if (cached.scope_flags & (PropSite::PROP_UNTYPED | PropSite::PROP_ALLOWS_INT)) != 0 {
                 if object.write_slot_int_fast(cached.slot as usize, integer, fill_missing) {
                     return Step::Done(position.ip);
@@ -740,7 +711,7 @@ impl Machine<'_> {
             }
             return self.fill_and_assign_prop::<GUARDED>(position, path, src);
         }
-        if let Value::Float(float) = *source_val {
+        if let Some(float) = src_val.as_f64() {
             if ((cached.scope_flags & PropSite::PROP_UNTYPED) != 0
                 || cached.type_mask.intersects(TypeMask::FLOAT))
                 && object.write_slot_float_fast(cached.slot as usize, float, fill_missing)
@@ -749,7 +720,8 @@ impl Machine<'_> {
             }
             return self.fill_and_assign_prop::<GUARDED>(position, path, src);
         }
-        if assign_prop_non_int::<GUARDED>(object, source_val, cached) != ScalarStep::Fallback {
+        let source_val = self.registers.heap.to_value_defined(src_val);
+        if assign_prop_non_int::<GUARDED>(object, &source_val, cached) != ScalarStep::Fallback {
             return Step::Done(position.ip);
         }
         self.fill_and_assign_prop::<GUARDED>(position, path, src)
@@ -782,7 +754,7 @@ impl Machine<'_> {
         } else {
             base + object_reg.index()
         };
-        let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver_idx) else {
+        let Some(object) = self.registers.object_at(receiver_idx) else {
             return self.fill_and_inc_dec_prop::<GUARDED>(position, mode, dst, path);
         };
         let cached = site_cell.get();
@@ -800,28 +772,13 @@ impl Machine<'_> {
             -1
         };
         let post = matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement);
-        if let Some(result) = object.inc_dec_slot_int_fast(cached.slot as usize, delta, post) {
-            if let Some(slot) = self.registers.slot_mut_at(base + dst.index()) {
-                match slot {
-                    Some(Value::Int(target)) => {
-                        *target = result;
-                        return Step::Done(position.ip);
-                    }
-                    slot @ None => {
-                        *slot = Some(Value::Int(result));
-                        return Step::Done(position.ip);
-                    }
-                    slot if !GUARDED => {
-                        *slot = Some(Value::Int(result));
-                        return Step::Done(position.ip);
-                    }
-                    _ => {}
-                }
-            }
-            let slots = self.registers.tail_mut(base);
-            if store_integer::<GUARDED, _>(slots, dst, result) != ScalarStep::Fallback {
-                return Step::Done(position.ip);
-            }
+        let dst_idx = base + dst.index();
+        if dst_idx < self.registers.slots.len()
+            && let Some(result) = object.inc_dec_slot_int_fast(cached.slot as usize, delta, post)
+        {
+            let val = self.registers.heap.alloc_int(result);
+            self.registers.write_val(dst_idx, val);
+            return Step::Done(position.ip);
         }
         self.fill_and_inc_dec_prop::<GUARDED>(position, mode, dst, path)
     }
@@ -963,9 +920,9 @@ impl Machine<'_> {
                 PathBase::Register(register),
                 steps @ ([PathStep::Index(_)] | [PathStep::Index(_), PathStep::Index(_)]),
             ) if (!function.dynamic_scope || register.index() >= function.locals.len())
-                && let Some(Some(Value::Array(array))) = self
+                && let Some(array) = self
                     .registers
-                    .slot_at(position.frame.base() + register.index())
+                    .array_at(position.frame.base() + register.index())
                 && let Some(value) = self.read_short_indices(
                     position,
                     array,
@@ -1020,16 +977,16 @@ impl Machine<'_> {
     #[inline]
     fn test_local_null(&self, position: Position, register: Reg, dst: Reg) -> Option<usize> {
         let base = position.frame.base();
-        let value = self
-            .registers
-            .slot_at(base + register.index())?
-            .as_ref()
-            .unwrap_or(&Value::Null);
-        if value.is_reference() || self.registers.slot_at(base + dst.index())?.is_some() {
+        let value = self.registers.val_at(base + register.index());
+        if value.is_ref_handle()
+            || !self.registers.has_window(base + dst.index(), 1)
+            || self.registers.val_at(base + dst.index()).is_defined()
+        {
             return None;
         }
+        let is_null = value.is_null() || value.is_undef();
         let code = self.code.instructions(position.frame.function);
-        let (next, clear) = null_successor(code, position.ip, dst, value)?;
+        let (next, clear) = null_successor(code, position.ip, dst, is_null)?;
         clear.then_some(next + 1)
     }
 
@@ -1128,8 +1085,9 @@ impl Machine<'_> {
         let Some(value) = self.read_path_fast(position, path, false) else {
             return self.read_magic_or_slow(position, destination, path);
         };
-        let slots = self.registers.tail_mut(position.frame.base());
-        match store::<GUARDED, _>(slots, destination, value) {
+        let base = position.frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        match store_value::<GUARDED, _>(slots, rc_bits, base, heap, destination, value) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
@@ -1147,8 +1105,9 @@ impl Machine<'_> {
         let Some(value) = self.read_path_fast(position, path, true) else {
             return self.quiet_magic_or_slow::<GUARDED>(position, destination, (path, mode));
         };
-        let slots = self.registers.tail_mut(position.frame.base());
-        match store::<GUARDED, _>(slots, destination, value) {
+        let base = position.frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        match store_value::<GUARDED, _>(slots, rc_bits, base, heap, destination, value) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
@@ -1179,14 +1138,14 @@ impl Machine<'_> {
         }
         let base = position.frame.base();
         // Once the property is written, the value must be stored.
-        if result.is_some_and(|result| self.registers.window(base + result.index(), 1).is_empty()) {
+        if result.is_some_and(|result| !self.registers.has_window(base + result.index(), 1)) {
             return Step::Slow;
         }
-        let mut value = match self.registers.window(base + source.index(), 1) {
-            [Some(Value::Reference(_))] => return Step::Slow,
-            [Some(value)] => Some(crate::fast::duplicate(value)),
-            _ => return Step::Slow,
-        };
+        let src_val = self.registers.val_at(base + source.index());
+        if src_val.is_undef() || src_val.is_ref_handle() {
+            return Step::Slow;
+        }
+        let mut value = Some(self.registers.heap.to_value_defined(src_val));
         let result_value = result.map(|_| crate::fast::duplicate(value.as_ref().unwrap()));
         let scope = self.caller_scope_index(position);
         let written = match *last_step {
@@ -1237,7 +1196,8 @@ impl Machine<'_> {
                 Some(widened) => widened,
                 None => result_value,
             };
-            let _ = store::<GUARDED, _>(self.registers.tail_mut(base), result, stored);
+            let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+            let _ = store_value::<GUARDED, _>(slots, rc_bits, base, heap, result, stored);
         }
         Step::Done(position.ip)
     }
@@ -1399,7 +1359,7 @@ impl Machine<'_> {
             return false;
         }
         let scope_name = scope.map(|s| self.classes.class(s).name.as_str());
-        if let Some(slot_idx) = class.instance_property_named(name_str, scope_name) {
+        if let Some(slot_idx) = class.instance_property_named(name_str.as_ref(), scope_name) {
             let Some(packed) = table.by_slot(slot_idx) else {
                 return false;
             };
@@ -1491,9 +1451,8 @@ impl Machine<'_> {
         path: PathId,
     ) -> Step {
         let slot_reg = position.frame.base() + destination.index();
-        match self.registers.window(slot_reg, 1) {
-            [_] => {}
-            _ => return Step::Slow,
+        if !self.registers.has_window(slot_reg, 1) {
+            return Step::Slow;
         }
         let body = self.code.function(position.frame.function);
         let Some(path_body) = body.paths.get(path.index()) else {
@@ -1550,8 +1509,9 @@ impl Machine<'_> {
         else {
             return Step::Slow;
         };
-        let slots = self.registers.tail_mut(position.frame.base());
-        match store::<GUARDED, _>(slots, destination, value) {
+        let base = position.frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        match store_value::<GUARDED, _>(slots, rc_bits, base, heap, destination, value) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
@@ -1569,20 +1529,11 @@ impl Machine<'_> {
                 if position.frame.kind() == CallKind::Function {
                     return None;
                 }
-                match self.registers.slot_at(position.frame.base() - 1) {
-                    Some(Some(Value::Object(object))) => Some(object),
-                    _ => None,
-                }
+                self.registers.object_at(position.frame.base() - 1)
             }
-            PathBase::Register(register) => {
-                match self
-                    .registers
-                    .slot_at(position.frame.base() + register.index())
-                {
-                    Some(Some(Value::Object(object))) => Some(object),
-                    _ => None,
-                }
-            }
+            PathBase::Register(register) => self
+                .registers
+                .object_at(position.frame.base() + register.index()),
             _ => None,
         }
     }
@@ -1704,24 +1655,22 @@ impl Machine<'_> {
         let base = position.frame.base();
         let clear = match code.get(branch) {
             Some(I::Clear { reg })
-                if *reg != dst
-                    && matches!(
-                        self.registers.slot_at(base + reg.index()),
-                        Some(Some(
-                            Value::Int(_) | Value::String(_) | Value::InternedStr(_)
-                        ))
-                    ) =>
+                if *reg != dst && {
+                    let v = self.registers.val_at(base + reg.index());
+                    v.is_any_int() || v.is_any_string()
+                } =>
             {
                 branch += 1;
                 Some(*reg)
             }
             _ => None,
         };
-        if let Some((next, discard)) = null_successor(code, branch, dst, &value)
-            && matches!(self.registers.slot_at(base + dst.index()), Some(None))
+        if let Some((next, discard)) = null_successor(code, branch, dst, value.is_null())
+            && self.registers.has_window(base + dst.index(), 1)
+            && self.registers.val_at(base + dst.index()).is_undef()
         {
             if let Some(reg) = clear {
-                drop(self.registers.take_defined(base + reg.index()));
+                self.registers.clear_val(base + reg.index());
             }
             if discard {
                 return Step::Done(next + 1);
@@ -1740,7 +1689,7 @@ fn null_successor(
     code: &[phera_bytecode::Instruction],
     branch: usize,
     dst: Reg,
-    value: &Value,
+    is_null: bool,
 ) -> Option<(usize, bool)> {
     use phera_bytecode::Instruction as I;
     let test @ (I::JumpIfNull {
@@ -1757,7 +1706,7 @@ fn null_successor(
     if *operand != dst || target.index() <= branch {
         return None;
     }
-    let next = if value.is_null() == matches!(test, I::JumpIfNull { .. }) {
+    let next = if is_null == matches!(test, I::JumpIfNull { .. }) {
         target.index()
     } else {
         branch + 1

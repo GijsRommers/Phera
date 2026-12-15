@@ -51,15 +51,12 @@ impl Vm {
         let frame = self
             .current()
             .ok_or_else(|| internal_error!("operator frame"))?;
-        let left = frame
-            .slots(&self.registers)
-            .get(lhs.index())
-            .and_then(Option::as_ref);
-        let right = frame
-            .slots(&self.registers)
-            .get(rhs.index())
-            .and_then(Option::as_ref);
-        let (Some(left), Some(right)) = (left, right) else {
+        let left_v = frame.val_at(&self.registers, lhs);
+        let right_v = frame.val_at(&self.registers, rhs);
+        let (Some(left), Some(right)) = (
+            self.registers.heap.to_value_deref(left_v),
+            self.registers.heap.to_value_deref(right_v),
+        ) else {
             return Ok(Some(BatchExit::UndefinedBinary {
                 dst: destination,
                 op: operator,
@@ -67,8 +64,6 @@ impl Vm {
                 rhs,
             }));
         };
-        let left = left.deref();
-        let right = right.deref();
         let result = match fast_numeric_binary(operator, &left, &right) {
             None if crate::object_operators::has_binary(&left, &right) => {
                 return Ok(Some(BatchExit::Instruction(Instruction::Binary {
@@ -82,15 +77,12 @@ impl Vm {
             None if needs_comparison_step(operator, &left, &right) => {
                 if self.classes.has_property_views()
                     && matches!(
-                        (&*left, &*right),
+                        (&left, &right),
                         (Value::Array(_), Value::Array(_)) | (Value::Object(_), Value::Object(_))
                     )
                 {
-                    let (a, b) = ((*left).clone(), (*right).clone());
-                    drop(left);
-                    drop(right);
                     let step = self.step_comparison(|diagnostics, objects| {
-                        begin_comparison(operator, &a, &b, diagnostics, objects)
+                        begin_comparison(operator, &left, &right, diagnostics, objects)
                     })?;
                     return Ok(self.store_comparison(step, operator, destination));
                 }
@@ -109,8 +101,6 @@ impl Vm {
                         step
                         @ (StringComparisonStep::Cast(_) | StringComparisonStep::Initialize(_)),
                     ) => {
-                        drop(left);
-                        drop(right);
                         if self.diagnostic_reporter.has_pending() {
                             self.flush_operator_diagnostics();
                         }
@@ -131,8 +121,6 @@ impl Vm {
                 ops::binary(operator, &left, &right, self.diagnostic_reporter.operator())
             }
         };
-        drop(left);
-        drop(right);
         if self.diagnostic_reporter.has_pending() {
             self.flush_operator_diagnostics();
         }
@@ -176,28 +164,30 @@ impl Vm {
     pub(crate) fn assign_concat(&mut self, local: Reg, source: Reg) -> Result<bool, NativeError> {
         use crate::fast_values::{assign_concat_plain, assign_concat_strings};
 
-        if let Some(frame) = self.current()
-            && assign_concat_plain(self.registers.tail_mut(frame.base()), local, source)
+        if let Some(frame) = self.current() {
+            let base = frame.base();
+            let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+            if assign_concat_plain(slots, rc_bits, base, heap, local, source)
                 == crate::fast::ScalarStep::Complete
-        {
-            return Ok(true);
+            {
+                return Ok(true);
+            }
         }
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         let source = to_string_value(&diagnostics.vm.operand(source), &mut diagnostics.buffer)?;
-        let target = diagnostics
+        let changed = diagnostics
             .vm
-            .current_slot_mut(local)
-            .and_then(Option::as_mut);
-        let changed = match target {
-            Some(Value::Reference(reference)) => {
-                let mut target = reference
-                    .try_borrow_mut()
-                    .map_err(|_| internal_error!("borrowed string"))?;
-                assign_concat_strings(&mut target, &source)
-            }
-            Some(target) => assign_concat_strings(target, &source),
-            None => false,
-        };
+            .with_current_slot_mut(local, |slot| match slot {
+                Some(Value::Reference(reference)) => {
+                    let mut target = reference
+                        .try_borrow_mut()
+                        .map_err(|_| internal_error!("borrowed string"))?;
+                    Ok::<bool, NativeError>(assign_concat_strings(&mut target, &source))
+                }
+                Some(target) => Ok::<bool, NativeError>(assign_concat_strings(target, &source)),
+                None => Ok::<bool, NativeError>(false),
+            })
+            .unwrap_or(Ok(false))?;
         drop(diagnostics);
         Ok(changed)
     }
@@ -578,8 +568,8 @@ impl Vm {
     ) -> Result<Option<BatchExit>, NativeError> {
         let unassigned = |vm: &Self, register: Reg| {
             vm.current()
-                .and_then(|frame| frame.slots(&vm.registers).get(register.index()))
-                .is_some_and(Option::is_none)
+                .and_then(|frame| frame.slots(&vm.registers).get(register.index()).copied())
+                .is_some_and(|v| v.is_undef())
         };
         // `$missing += 1` reads a variable that was never assigned. The
         // slow path warns for it and lets an error handler run before the
@@ -597,15 +587,16 @@ impl Vm {
         }
         let reference = self
             .current()
-            .and_then(|frame| frame.slots(&self.registers).get(local.index()))
-            .and_then(Option::as_ref)
-            .is_some_and(Value::is_reference);
+            .is_some_and(|frame| frame.val_at(&self.registers, local).is_ref_handle());
         if operator != phera_bytecode::BinaryOp::Concat && !reference {
             if operator == BinaryOp::Add
                 && let Some(frame) = self.current()
-                && assign_array_union(self.registers.tail_mut(frame.base()), local, source)
             {
-                return Ok(None);
+                let base = frame.base();
+                let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+                if assign_array_union_vm(slots, rc_bits, base, heap, local, source) {
+                    return Ok(None);
+                }
             }
             return self.execute_binary(operator, local, local, source);
         }
@@ -669,23 +660,56 @@ impl Vm {
 }
 
 /// Array `+=` extends the left array in place when it has a single owner.
-/// A shared left side separates before the merge, just as on an element write.
 #[inline(never)]
-pub(crate) fn assign_array_union(slots: &mut [Option<Value>], local: Reg, source: Reg) -> bool {
-    if local == source {
-        return matches!(slots.get(local.index()), Some(Some(Value::Array(_))));
+pub(crate) fn assign_array_union_vm(
+    slots: &mut [crate::vm_val::VmVal],
+    rc_bits: &mut [u64],
+    base: usize,
+    heap: &mut crate::vm_heap::VmHeap,
+    local: Reg,
+    source: Reg,
+) -> bool {
+    let Some(&left_v) = slots.get(local.index()) else {
+        return false;
+    };
+    if !left_v.is_any_array() {
+        return false;
     }
-    let Ok([Some(Value::Array(left)), Some(right)]) =
-        slots.get_disjoint_mut([local.index(), source.index()])
-    else {
+    if local == source {
+        return true;
+    }
+    let Some(&right_v) = slots.get(source.index()) else {
         return false;
     };
-    let right = right.deref();
-    let Value::Array(right) = &*right else {
+    let right_rc = if let Some(rc) = heap.as_array_rc(right_v) {
+        rc.clone()
+    } else if let Some(cell) = heap.as_ref_cell(right_v) {
+        let Ok(borrowed) = cell.try_borrow() else {
+            return false;
+        };
+        match &*borrowed {
+            Value::Array(rc) => rc.clone(),
+            _ => return false,
+        }
+    } else {
         return false;
     };
-    if !std::rc::Rc::ptr_eq(left, right) {
-        std::rc::Rc::make_mut(left).merge_missing(right);
+    if let Some(left_rc) = heap.as_array_rc(left_v)
+        && std::rc::Rc::ptr_eq(left_rc, &right_rc)
+    {
+        return true;
+    }
+    if right_rc.is_empty() {
+        return true;
+    }
+    let mut slot_val = left_v;
+    let left_mut = heap.make_array_mut(&mut slot_val).expect("checked array");
+    left_mut.merge_missing(&right_rc);
+    if slot_val != left_v {
+        slots[local.index()] = slot_val;
+        if slot_val.is_rc() && !left_v.is_rc() {
+            crate::calls::registers::set_rc_bit_slice(rc_bits, base + local.index(), true);
+        }
     }
     true
 }

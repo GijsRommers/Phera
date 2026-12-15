@@ -22,7 +22,8 @@ use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::classes::{Class, ClassIndex};
-use crate::fast::{ScalarStep, store};
+use crate::fast::{ScalarStep, store_non_rc};
+use crate::vm_val::VmVal;
 
 impl Machine<'_> {
     /// `InstanceOf`, as `Vm::instance_of` answers it.
@@ -36,8 +37,16 @@ impl Machine<'_> {
         let Some(answer) = self.instance_of_answer::<GUARDED>(position, source, symbol) else {
             return Step::Slow;
         };
-        let slots = self.registers.tail_mut(position.frame.base());
-        match store::<GUARDED, _>(slots, destination, Value::Bool(answer)) {
+        let base = position.frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        match store_non_rc::<GUARDED, _>(
+            slots,
+            rc_bits,
+            base,
+            heap,
+            destination,
+            VmVal::from_bool(answer),
+        ) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
@@ -80,26 +89,26 @@ impl Machine<'_> {
             return None;
         }
         let slot = position.frame.base() + source.index();
-        match self.registers.slot_at(slot)? {
-            Some(Value::Object(object)) => {
-                let class = object.class.as_any().downcast_ref::<Class>()?;
-                let function = position.frame.function;
-                let target = if let Some(target) =
-                    self.code
-                        .unit_symbol_class_index(function, symbol, self.classes)
-                {
-                    target
-                } else {
-                    self.relative_instance_target(position, symbol)?
-                };
-                Some(target.is_valid() && class.derives_from_index(target))
-            }
-            // An undefined variable warns, which the VM does.
-            Some(Value::Reference(_)) | None => None,
+        let val = self.registers.val_at(slot);
+        if val.is_undef() || val.is_ref_handle() {
+            return None;
+        }
+        let Some(object) = self.registers.heap.as_object(val) else {
             // Only an object is an instance; the name is not even resolved
             // (`self` outside a class raises nothing here).
-            Some(_) => Some(false),
-        }
+            return Some(false);
+        };
+        let class = object.class.as_any().downcast_ref::<Class>()?;
+        let function = position.frame.function;
+        let target = if let Some(target) =
+            self.code
+                .unit_symbol_class_index(function, symbol, self.classes)
+        {
+            target
+        } else {
+            self.relative_instance_target(position, symbol)?
+        };
+        Some(target.is_valid() && class.derives_from_index(target))
     }
 
     #[cold]

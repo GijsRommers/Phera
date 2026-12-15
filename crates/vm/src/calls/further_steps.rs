@@ -23,7 +23,7 @@ use phera_bytecode::{
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::fast::{ScalarStep, store};
+use crate::fast::{ScalarStep, store_value};
 use crate::fast_values::value_step_on_window;
 use crate::unit_caches::GlobalBinding;
 
@@ -49,14 +49,13 @@ impl Machine<'_> {
                 let (PathBase::Register(dst), []) = (path.base, path.steps.as_slice()) else {
                     return Step::Slow;
                 };
-                let Some(Some(value @ Value::Reference(_))) =
-                    self.registers.slot_at(frame.base() + src.index())
-                else {
+                let src_val = self.registers.val_at(frame.base() + src.index());
+                if !src_val.is_ref_handle() {
                     return Step::Slow;
-                };
+                }
                 let slot = frame.base() + dst.index();
                 // Replacing a typed property's last alias may unwrap its slot.
-                if let Some(Some(Value::Reference(old))) = self.registers.slot_at(slot)
+                if let Some(old) = self.registers.ref_cell_at(slot)
                     && std::rc::Rc::strong_count(old) == 2
                     && self
                         .property_references
@@ -66,7 +65,8 @@ impl Machine<'_> {
                 {
                     return Step::Slow;
                 }
-                self.registers.put(slot, value.clone());
+                self.registers.heap.inc_ref_rc(src_val);
+                self.registers.write_val(slot, src_val);
                 Step::Done(position.ip)
             }
             Instruction::DynamicInstanceOfBranch { src, class, target }
@@ -76,23 +76,27 @@ impl Machine<'_> {
                     return Step::Slow;
                 }
                 let base = position.frame.base();
-                let Some(Some(rhs)) = self.registers.slot_at(base + class.index()) else {
-                    return Step::Slow;
-                };
-                let Some(name) = rhs.as_str_bytes().and_then(|b| std::str::from_utf8(b).ok())
+                let rhs = self.registers.val_at(base + class.index());
+                let mut rbuf = [0u8; 5];
+                let Some(name) = self
+                    .registers
+                    .heap
+                    .str_bytes(rhs, &mut rbuf)
+                    .and_then(|b| std::str::from_utf8(b).ok())
                 else {
                     return Step::Slow;
                 };
-                let answer = match self.registers.slot_at(base + src.index()) {
-                    Some(Some(Value::Object(obj))) => {
-                        self.classes.borrow_for_object(obj).is_some_and(|class| {
-                            self.classes
-                                .get_ref(name)
-                                .is_some_and(|target| class.derives_from_index(target.index))
-                        })
-                    }
-                    Some(Some(Value::Reference(_))) | Some(None) | None => return Step::Slow,
-                    _ => false,
+                let src_val = self.registers.val_at(base + src.index());
+                let answer = if let Some(obj) = self.registers.heap.as_object(src_val) {
+                    self.classes.borrow_for_object(obj).is_some_and(|class| {
+                        self.classes
+                            .get_ref(name)
+                            .is_some_and(|target| class.derives_from_index(target.index))
+                    })
+                } else if src_val.is_undef() || src_val.is_ref_handle() {
+                    return Step::Slow;
+                } else {
+                    false
                 };
                 Step::Done(
                     if answer
@@ -106,18 +110,16 @@ impl Machine<'_> {
             }
             Instruction::CheckReturn { source } => {
                 let frame = position.frame;
-                let Some(Some(value)) = self.registers.slot_at(frame.base() + source.index())
-                else {
-                    return Step::Slow;
-                };
-                if value.is_reference() {
+                let val = self.registers.val_at(frame.base() + source.index());
+                if val.is_undef() || val.is_ref_handle() {
                     return Step::Slow;
                 }
                 if let Some(declared) = self.code.function(frame.function).return_type {
                     let ty = &self.code.unit(frame.function).types[declared.index()];
-                    if let Some(float) = crate::types::widen_int_to_float(value, ty.mask) {
+                    let value = self.registers.heap.to_value_defined(val);
+                    if let Some(float) = crate::types::widen_int_to_float(&value, ty.mask) {
                         self.registers.put(frame.base() + source.index(), float);
-                    } else if !crate::types::accepts_as_is(value, ty) {
+                    } else if !crate::types::accepts_as_is(&value, ty) {
                         return Step::Slow;
                     }
                 }
@@ -136,13 +138,28 @@ impl Machine<'_> {
             Instruction::Capture { src, kind } => {
                 use phera_bytecode::CaptureKind;
                 let base = position.frame.base();
-                let Some(slot) = self.registers.slot_mut_at(base + src.index()) else {
+                let idx = base + src.index();
+                if idx >= self.registers.slots.len() {
                     return Step::Slow;
-                };
+                }
                 let value = match kind {
-                    CaptureKind::Reference => crate::closures::captured_reference(slot),
-                    CaptureKind::Value if slot.is_none() => return Step::Slow,
-                    _ => slot.as_ref().map(|v| v.deref().clone()),
+                    CaptureKind::Reference => {
+                        let cur = self.registers.val_at(idx);
+                        if let Some(cell) = self.registers.heap.as_ref_cell(cur) {
+                            Some(Value::Reference(cell.clone()))
+                        } else {
+                            let inner = self.registers.take_defined(idx).unwrap_or(Value::Null);
+                            let cell = std::rc::Rc::new(std::cell::RefCell::new(inner));
+                            let ref_val = Value::Reference(cell);
+                            self.registers.put(idx, ref_val.clone());
+                            Some(ref_val)
+                        }
+                    }
+                    CaptureKind::Value => match self.registers.read_value_deref(idx) {
+                        Some(v) => Some(v),
+                        None => return Step::Slow,
+                    },
+                    _ => self.registers.read_value_deref(idx),
                 };
                 self.captures
                     .push(crate::closures::PendingCapture { base, value });
@@ -447,13 +464,18 @@ impl Machine<'_> {
         if function.dynamic_scope {
             return None;
         }
-        match self
-            .registers
-            .window(position.frame.base() + register.index(), 1)
-        {
-            [Some(value)] => Some(value.try_deref().ok()?.clone()),
-            [None] => Some(Value::Null),
-            _ => None,
+        let slot = position.frame.base() + register.index();
+        if slot >= self.registers.slots.len() {
+            return None;
+        }
+        let val = self.registers.val_at(slot);
+        if val.is_undef() {
+            return Some(Value::Null);
+        }
+        if let Some(cell) = self.registers.heap.as_ref_cell(val) {
+            Some(cell.try_borrow().ok()?.clone())
+        } else {
+            Some(self.registers.heap.to_value_defined(val))
         }
     }
 
@@ -511,10 +533,10 @@ impl Machine<'_> {
                     return Step::Slow;
                 }
                 let index = file_scope.base() + register.index();
-                match self.registers.window(index, 1).first() {
-                    Some(Some(Value::Reference(cell))) => cell,
-                    _ => return Step::Slow,
-                }
+                let Some(cell) = self.registers.ref_cell_at(index) else {
+                    return Step::Slow;
+                };
+                cell
             }
             GlobalBinding::Table { index } => {
                 let names = &self.code.cache(position.frame.function).names;
@@ -548,17 +570,18 @@ impl Machine<'_> {
         if GUARDED || position.frame.has_side_state() {
             return Step::Slow;
         }
-        let slots = self.registers.tail_mut(position.frame.base());
-        let Some(Some(Value::Reference(cell))) = slots.get(local.index()) else {
+        let base = position.frame.base();
+        let Some(cell) = self.registers.ref_cell_at(base + local.index()) else {
             return Step::Slow;
         };
         if !self.property_references.borrow().constraints.is_empty() {
             return Step::Slow;
         }
-        let value = match slots.get(source.index()) {
-            Some(Some(value)) if is_plain_scalar(value) => value.clone(),
-            _ => return Step::Slow,
-        };
+        let src_val = self.registers.val_at(base + source.index());
+        if src_val.is_undef() || src_val.may_queue_destructor() {
+            return Step::Slow;
+        }
+        let value = self.registers.heap.to_value_defined(src_val);
         let Ok(mut target) = cell.try_borrow_mut() else {
             return Step::Slow;
         };
@@ -576,8 +599,9 @@ impl Machine<'_> {
         destination: Reg,
         value: Value,
     ) -> Step {
-        let slots = self.registers.tail_mut(position.frame.base());
-        match store::<GUARDED, _>(slots, destination, value) {
+        let base = position.frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        match store_value::<GUARDED, _>(slots, rc_bits, base, heap, destination, value) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
@@ -593,8 +617,10 @@ impl Machine<'_> {
         instruction: &Instruction,
         position: Position,
     ) -> Step {
-        let slots = self.registers.tail_mut(position.frame.base());
-        let (result, ip) = value_step_on_window::<GUARDED>(instruction, slots, position.ip);
+        let base = position.frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        let (result, ip) =
+            value_step_on_window::<GUARDED>(instruction, slots, rc_bits, base, heap, position.ip);
         match result {
             ScalarStep::Fallback => Step::Slow,
             // A jump back is a loop round, like one in the inner loop.

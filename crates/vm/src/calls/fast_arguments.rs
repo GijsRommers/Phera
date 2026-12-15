@@ -28,18 +28,25 @@ impl Machine<'_> {
     /// names, references, type coercion and arguments beyond the parameters.
     #[inline(never)]
     pub(super) fn send_array_spread(&mut self, position: Position, source: Reg) -> Step {
-        let Some(Some(source)) = self
+        let val = self
             .registers
-            .slot_at(position.frame.base() + source.index())
-        else {
+            .val_at(position.frame.base() + source.index());
+        if val.is_undef() {
             return Step::Slow;
-        };
+        }
         // A local unpack operand can itself be a reference.
-        // Release its borrow before writing the first positional argument.
-        let Ok(borrowed) = source.try_deref() else {
-            return Step::Slow;
-        };
-        let Value::Array(array) = &*borrowed else {
+        // Clone the `Rc<PhpArray>` (O(1)) so no borrow lives across writes.
+        let array = if let Some(array) = self.registers.heap.as_array_rc(val) {
+            array.clone()
+        } else if let Some(cell) = self.registers.heap.as_ref_cell(val) {
+            let Ok(borrowed) = cell.try_borrow() else {
+                return Step::Slow;
+            };
+            let Value::Array(array) = &*borrowed else {
+                return Step::Slow;
+            };
+            array.clone()
+        } else {
             return Step::Slow;
         };
         let count = array.len();
@@ -60,9 +67,9 @@ impl Machine<'_> {
         if base + count > self.registers.len()
             || self
                 .registers
-                .window(base, count)
+                .window_vals(base, count)
                 .iter()
-                .any(Option::is_some)
+                .any(|v| v.is_defined())
         {
             return Step::Slow;
         }
@@ -100,8 +107,6 @@ impl Machine<'_> {
         if !accepted {
             return Step::Slow;
         }
-        let array = array.clone();
-        drop(borrowed);
         let mut write = |(offset, value)| {
             self.registers
                 .put_empty(base + offset, crate::fast::duplicate(value));
@@ -128,9 +133,10 @@ impl Machine<'_> {
         passed: Target,
     ) -> Step {
         let slot = position.frame.base() + parameter.index();
-        match self.registers.window(slot, 1) {
-            [Some(_)] => Step::Done(passed.index()),
-            _ => Step::Done(position.ip),
+        if self.registers.val_at(slot).is_defined() {
+            Step::Done(passed.index())
+        } else {
+            Step::Done(position.ip)
         }
     }
 
@@ -158,10 +164,11 @@ impl Machine<'_> {
     pub(super) fn check_type(&self, position: Position, local: Reg, ty: TypeId) -> Step {
         let frame = position.frame;
         let declared = &self.code.unit(frame.function).types[ty.index()];
-        let accepted = match self.registers.window(frame.base() + local.index(), 1) {
-            [Some(value)] => crate::types::accepts_as_is(value, declared),
-            _ => false,
-        };
+        let val = self.registers.val_at(frame.base() + local.index());
+        let accepted = val.is_defined()
+            && !val.is_ref_handle()
+            && declared.classes.is_empty()
+            && declared.mask.intersects(self.registers.heap.own_type(val));
         match accepted && !frame.has_extras() {
             true => Step::Done(position.ip),
             false => Step::Slow,
@@ -201,15 +208,17 @@ impl Machine<'_> {
             return Step::Slow;
         }
         let slot = frame.base() + local.index();
-        let reference = match self.registers.window(slot, 1) {
-            [Some(Value::Reference(cell))] => Value::Reference(cell.clone()),
-            [value] => {
-                let value = value.clone().unwrap_or_default();
-                let reference = Value::Reference(Rc::new(RefCell::new(value)));
-                self.registers.put(slot, reference.clone());
-                reference
-            }
-            _ => return Step::Slow,
+        if !self.registers.has_window(slot, 1) {
+            return Step::Slow;
+        }
+        let val = self.registers.val_at(slot);
+        let reference = if let Some(cell) = self.registers.heap.as_ref_cell(val) {
+            Value::Reference(cell.clone())
+        } else {
+            let value = self.registers.take(slot);
+            let reference = Value::Reference(Rc::new(RefCell::new(value)));
+            self.registers.put(slot, reference.clone());
+            reference
         };
         self.registers.put(call.base() + index, reference);
         if let Some(call) = self.stack.last_call_mut() {
@@ -275,17 +284,17 @@ impl Machine<'_> {
             return Step::Slow;
         }
         let slot = frame.base() + local.index();
-        let Some(local) = self.registers.slot_mut_at(slot) else {
+        if !self.registers.has_window(slot, 1) {
             return Step::Slow;
-        };
-        let reference = match local {
-            Some(Value::Reference(cell)) => Value::Reference(cell.clone()),
-            _ => {
-                let value = local.take().unwrap_or_default();
-                let cell = Rc::new(RefCell::new(value));
-                *local = Some(Value::Reference(cell.clone()));
-                Value::Reference(cell)
-            }
+        }
+        let val = self.registers.val_at(slot);
+        let reference = if let Some(cell) = self.registers.heap.as_ref_cell(val) {
+            Value::Reference(cell.clone())
+        } else {
+            let value = self.registers.take(slot);
+            let reference = Value::Reference(Rc::new(RefCell::new(value)));
+            self.registers.put(slot, reference.clone());
+            reference
         };
         self.registers
             .put_fast(frame.base() + destination.index(), reference);

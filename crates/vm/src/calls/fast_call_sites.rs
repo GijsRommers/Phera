@@ -20,11 +20,11 @@
 //! arguments, every warning and every `try` range stay as they were.
 
 use phera_bytecode::Instruction;
-use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 
-use crate::fast::{ScalarStep, store, store_integer};
+use crate::fast::{ScalarStep, store_non_rc, store_val};
+use crate::vm_val::VmVal;
 
 impl Machine<'_> {
     /// Resume argument processing after a computed argument. A rejected
@@ -88,19 +88,42 @@ impl Machine<'_> {
             };
             let step = match instruction {
                 Instruction::LoadInt { dst, value } => {
-                    let slots = self.registers.tail_mut(position.frame.base());
+                    let base = position.frame.base();
+                    let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
                     scalar(
-                        store_integer::<GUARDED, _>(slots, dst, i64::from(value)),
+                        store_non_rc::<GUARDED, _>(
+                            slots,
+                            rc_bits,
+                            base,
+                            heap,
+                            dst,
+                            VmVal::from_i32(value),
+                        ),
                         at,
                     )
                 }
                 Instruction::LoadNull { dst } => {
-                    let slots = self.registers.tail_mut(position.frame.base());
-                    scalar(store::<GUARDED, _>(slots, dst, Value::Null), at)
+                    let base = position.frame.base();
+                    let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+                    scalar(
+                        store_non_rc::<GUARDED, _>(slots, rc_bits, base, heap, dst, VmVal::NULL),
+                        at,
+                    )
                 }
                 Instruction::LoadBool { dst, value } => {
-                    let slots = self.registers.tail_mut(position.frame.base());
-                    scalar(store::<GUARDED, _>(slots, dst, Value::Bool(value)), at)
+                    let base = position.frame.base();
+                    let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+                    scalar(
+                        store_non_rc::<GUARDED, _>(
+                            slots,
+                            rc_bits,
+                            base,
+                            heap,
+                            dst,
+                            VmVal::from_bool(value),
+                        ),
+                        at,
+                    )
                 }
                 Instruction::LoadConst { dst, constant } => self.load_constant(at, dst, constant),
                 Instruction::SendLocal { local } => match self.send(at, local) {
@@ -123,8 +146,12 @@ impl Machine<'_> {
                 // A load that feeds a later send.
                 _ if !GUARDED => match self.operand(at, &instruction) {
                     Some((dst, value)) => {
-                        let slots = self.registers.tail_mut(position.frame.base());
-                        scalar(store::<GUARDED, _>(slots, dst, value), at)
+                        let base = position.frame.base();
+                        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+                        scalar(
+                            store_val::<GUARDED, _>(slots, rc_bits, base, heap, dst, value),
+                            at,
+                        )
                     }
                     None => return Step::Done(ip),
                 },

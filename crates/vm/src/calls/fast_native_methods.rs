@@ -109,18 +109,19 @@ impl Machine<'_> {
         let Some(receiver) = super::fast_methods::site_receiver(position, site) else {
             return declined;
         };
-        let Some([Some(Value::Object(object))]) = self.registers.window(receiver, 1).get(..) else {
+        let Some(object) = self.registers.object_at(receiver) else {
             return declined;
         };
         if self.classes.has_lazy_objects && object.lazy().is_some() {
             return declined;
         }
         let value = match sent {
-            [argument] => run_direct(
-                direct,
-                object,
-                self.registers.window(base + argument.register().index(), 1),
-            ),
+            [argument] => {
+                let arg = [self
+                    .registers
+                    .read_value(base + argument.register().index())];
+                run_direct(direct, object, &arg)
+            }
             _ => {
                 let object = object.clone();
                 self.lend_to_direct(base, sent, &object, direct)
@@ -136,8 +137,8 @@ impl Machine<'_> {
         Step::Done(site.after.index())
     }
 
-    /// [`Machine::call_site_direct`] for several arguments, lent out of
-    /// their registers and put back.
+    /// [`Machine::call_site_direct`] for several arguments, materialized on
+    /// the stack without disturbing the caller's registers.
     fn lend_to_direct(
         &mut self,
         base: usize,
@@ -147,17 +148,11 @@ impl Machine<'_> {
     ) -> Option<Value> {
         let mut arguments: [Option<Value>; DIRECT_SITE_ARGUMENTS] = [None, None, None];
         for (slot, argument) in arguments.iter_mut().zip(sent) {
-            self.registers
-                .swap_value(base + argument.register().index(), slot);
+            *slot = self
+                .registers
+                .read_value(base + argument.register().index());
         }
-        let value = run_direct(direct, object, &arguments[..sent.len()]);
-        // Back in the reverse order, so that a variable lent twice (the
-        // second time as nothing) ends up where it was.
-        for (slot, argument) in arguments.iter_mut().zip(sent).rev() {
-            self.registers
-                .swap_value(base + argument.register().index(), slot);
-        }
-        value
+        run_direct(direct, object, &arguments[..sent.len()])
     }
 
     #[inline(never)]
@@ -205,10 +200,11 @@ impl Machine<'_> {
         if sent < required || sent > entry.params.len() {
             return Step::Slow;
         }
-        let operands = self.registers.window(call.base(), call.sent as usize);
-        if operands.len() != sent {
+        let raw_operands = self.registers.window_vals(call.base(), sent);
+        if raw_operands.len() != sent {
             return Step::Slow;
         }
+        let mut operands = super::registers::Operands::new();
         let answer = if let Some(handler) = entry.quiet {
             if !self.runs_lean()
                 || entry.preparation.is_some()
@@ -217,12 +213,14 @@ impl Machine<'_> {
                     .receiver
                     .as_ref()
                     .is_some_and(|o| o.lazy().is_some())
-                || operands
+                || raw_operands
                     .iter()
-                    .any(|slot| slot.as_ref().is_none_or(Value::is_reference))
+                    .any(|v| v.is_undef() || v.is_ref_handle())
             {
                 return Step::Slow;
             }
+            self.registers
+                .take_operands(call.base(), sent, &mut operands);
             let ini = crate::ini::IniView::new(
                 self.registry,
                 self.ini_overrides,
@@ -242,18 +240,26 @@ impl Machine<'_> {
                 &mut env,
                 context.receiver.as_ref(),
                 &context.called.name,
-                operands,
+                &operands,
             )
         } else {
             let (Some(direct), Some(receiver)) = (entry.direct, context.receiver.as_deref()) else {
                 return Step::Slow;
             };
-            if !super::native_signature::accepts_direct(entry.params, operands) {
+            let values = self.registers.window_vals(call.base(), sent);
+            if !super::native_signature::accepts_direct_vm(
+                entry.params,
+                values,
+                &self.registers.heap,
+            ) {
                 return Step::Slow;
             }
-            direct(receiver, operands)
+            self.registers
+                .take_operands(call.base(), sent, &mut operands);
+            direct(receiver, &operands)
         };
         let Some(mut value) = answer else {
+            self.registers.return_operands(call.base(), operands);
             return Step::Slow;
         };
         if context.invocation == crate::classes::Invocation::Constructor {
@@ -267,6 +273,7 @@ impl Machine<'_> {
         }
         self.stack.pop_plain();
         self.registers.truncate(call.start());
+        drop(operands);
         self.registers
             .put(position.frame.base() + destination.index(), value);
         if self.spend_work() {
@@ -303,15 +310,17 @@ impl Machine<'_> {
             classes: self.classes,
             reflection: self.reflection,
         };
-        let result = handler(&mut env, self.registers.window(base, count))?;
+        let mut operands = super::registers::Operands::new();
+        self.registers.take_operands(base, count, &mut operands);
+        let Some(result) = handler(&mut env, &operands) else {
+            self.registers.return_operands(base, operands);
+            return None;
+        };
         if let Some(start) = prepared {
             self.stack.pop_plain();
             self.registers.truncate(start);
-        } else {
-            for slot in self.registers.window_mut(base, count) {
-                drop(slot.take());
-            }
         }
+        drop(operands);
         self.registers
             .put(position.frame.base() + destination.index(), result);
         Some(Step::Done(position.ip))

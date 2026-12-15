@@ -25,20 +25,30 @@ impl Vm {
         // Appending to an existing array needs neither key conversion nor a
         // parent reconstruction stack. References retain the general handler.
         let mut steps = place.steps()?;
-        if matches!(steps.next(), Some(Step::Append))
-            && steps.next().is_none()
-            && let Some(Value::Array(array)) =
-                self.current_slot_mut(register).and_then(Option::as_mut)
-        {
-            let reference = match &value {
-                Value::Reference(cell) => Some(cell.clone()),
-                _ => None,
-            };
-            Rc::make_mut(array).push(value)?;
-            if let Some(reference) = reference {
-                self.state.track_cycle_reference(&reference);
+        if matches!(steps.next(), Some(Step::Append)) && steps.next().is_none() {
+            let is_array = self
+                .current()
+                .is_some_and(|frame| frame.val_at(&self.registers, register).is_any_array());
+            if is_array {
+                let reference = match &value {
+                    Value::Reference(cell) => Some(cell.clone()),
+                    _ => None,
+                };
+                self.with_current_slot_mut(register, |slot| {
+                    if let Some(Value::Array(array)) = slot.as_mut() {
+                        Rc::make_mut(array).push(value)
+                    } else {
+                        Ok::<phera_value::ArrayKey, phera_value::OpError>(
+                            phera_value::ArrayKey::Int(0),
+                        )
+                    }
+                })
+                .transpose()?;
+                if let Some(reference) = reference {
+                    self.state.track_cycle_reference(&reference);
+                }
+                return Ok(());
             }
-            return Ok(());
         }
         if let Some((class, name)) = crate::static_places::static_base(place.base()?)
             && place.steps()?.next().is_none()
@@ -113,9 +123,12 @@ impl Vm {
         {
             self.state.track_cycle_reference(reference);
         }
-        let mut root = self
-            .current_slot_mut(register)
-            .and_then(Option::take)
+        let slot_idx = self.current().and_then(|frame| {
+            let idx = register.index();
+            (idx < frame.count()).then_some(frame.base() + idx)
+        });
+        let mut root = slot_idx
+            .and_then(|i| self.registers.take_defined(i))
             .unwrap_or_default();
         if binding == Binding::ByValue {
             match self.check_path_reference_assignment(&root, &keys, value) {
@@ -338,9 +351,12 @@ impl Vm {
         if self.validate_property_mutation(current, keys, &mut Value::Null, Mutation::Unset)? {
             return Ok(());
         }
-        let mut root = self
-            .current_slot_mut(register)
-            .and_then(Option::take)
+        let slot_idx = self.current().and_then(|frame| {
+            let idx = register.index();
+            (idx < frame.count()).then_some(frame.base() + idx)
+        });
+        let mut root = slot_idx
+            .and_then(|i| self.registers.take_defined(i))
             .unwrap_or_default();
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         let result = update(

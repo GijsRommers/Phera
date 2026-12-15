@@ -50,8 +50,7 @@ impl Vm {
     ) -> Result<(), NativeError> {
         if self
             .current()
-            .and_then(|frame| frame.slots(&self.registers).get(param.index()))
-            .is_some_and(Option::is_some)
+            .is_some_and(|frame| frame.val_at(&self.registers, param).is_defined())
         {
             self.jump(passed)?;
         }

@@ -36,6 +36,7 @@ use crate::function_facts::FunctionLeaf;
 use crate::unit_caches::{
     LeafLiteral, PropSite, SiteOutcome, SiteRecord, StaticCallCache, StaticCallMode, StaticSite,
 };
+use crate::vm_val::VmVal;
 
 impl Machine<'_> {
     /// Resolve a computed name before sending arguments, just as a literal
@@ -48,13 +49,20 @@ impl Machine<'_> {
         method: Reg,
     ) -> Step {
         let base = position.frame.base();
-        let [Some(receiver)] = self.registers.window(base + receiver.index(), 1) else {
-            return Step::Slow;
-        };
-        let Ok(receiver) = receiver.try_deref() else {
-            return Step::Slow;
-        };
-        let Value::Object(object) = &*receiver else {
+        let recv_val = self.registers.val_at(base + receiver.index());
+        let recv_owned;
+        let object: &Rc<Object> = if let Some(obj) = self.registers.heap.as_object(recv_val) {
+            obj
+        } else if let Some(cell) = self.registers.heap.as_ref_cell(recv_val) {
+            let Ok(borrowed) = cell.try_borrow() else {
+                return Step::Slow;
+            };
+            let Value::Object(obj) = &*borrowed else {
+                return Step::Slow;
+            };
+            recv_owned = obj.clone();
+            &recv_owned
+        } else {
             return Step::Slow;
         };
         let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
@@ -65,18 +73,30 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        let [Some(name)] = self.registers.window(base + method.index(), 1) else {
-            return Step::Slow;
-        };
-        let Ok(name_value) = name.try_deref() else {
-            return Step::Slow;
-        };
-        let Some(name) = name_value
-            .as_str_bytes()
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        else {
-            return Step::Slow;
-        };
+        let name_val = self.registers.val_at(base + method.index());
+        let mut small_buf = [0u8; 5];
+        let name_owned;
+        let name: &str =
+            if let Some(bytes) = self.registers.heap.str_bytes(name_val, &mut small_buf) {
+                let Ok(s) = std::str::from_utf8(bytes) else {
+                    return Step::Slow;
+                };
+                s
+            } else if let Some(cell) = self.registers.heap.as_ref_cell(name_val) {
+                let Ok(borrowed) = cell.try_borrow() else {
+                    return Step::Slow;
+                };
+                let Some(s) = borrowed
+                    .as_str_bytes()
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                else {
+                    return Step::Slow;
+                };
+                name_owned = s.to_owned();
+                &name_owned
+            } else {
+                return Step::Slow;
+            };
         let mut buffer = [0; 64];
         let Some(lower) = crate::class_member_queries::lowercase_method(name, &mut buffer) else {
             return Step::Slow;
@@ -98,8 +118,6 @@ impl Machine<'_> {
             let handler = handler.clone();
             let this = object.clone();
             let written = Value::from(name);
-            drop(name_value);
-            drop(receiver);
             return self.enter_positional_magic(position, &handler, Some(this), None, written);
         };
         let MethodBody::User(function) = method.body else {
@@ -125,8 +143,7 @@ impl Machine<'_> {
         } else {
             (Some(object.clone()), None)
         };
-        drop(name_value);
-        drop(receiver);
+        let this = this.map(|this| self.registers.heap.alloc_obj(this));
         self.prepare_php_method::<GUARDED>(position, function, this, called)
     }
 
@@ -140,9 +157,8 @@ impl Machine<'_> {
         name: NameId,
     ) -> Step {
         let slot = position.frame.base() + receiver.index();
-        let object = match self.registers.window(slot, 1) {
-            [Some(Value::Object(object))] => object,
-            _ => return Step::Slow,
+        let Some(object) = self.registers.object_at(slot) else {
+            return Step::Slow;
         };
         // The receiver owns its class through this lookup.
         let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
@@ -167,7 +183,7 @@ impl Machine<'_> {
                 {
                     return Step::Slow;
                 }
-                let receiver = Some(object.clone());
+                let receiver = Some(self.registers.share(slot));
                 self.prepare_php_method::<GUARDED>(position, function, receiver, None)
             }
             // `Closure::__invoke` and the methods of a generator have their
@@ -185,9 +201,8 @@ impl Machine<'_> {
         packed: PackedMethod,
         key: NameKey,
     ) -> Step {
-        let object = match self.registers.window(slot, 1) {
-            [Some(Value::Object(object))] => object,
-            _ => return Step::Slow,
+        let Some(object) = self.registers.object_at(slot) else {
+            return Step::Slow;
         };
         let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
             return Step::Slow;
@@ -248,7 +263,8 @@ impl Machine<'_> {
         let Some(receiver) = site_receiver(position, site) else {
             return Step::Done(position.ip);
         };
-        let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver) else {
+        let receiver_val = self.registers.val_at(receiver);
+        let Some(object) = self.registers.heap.as_object(receiver_val) else {
             return Step::Done(position.ip);
         };
         let address = SiteRecord::address(&object.class);
@@ -306,24 +322,19 @@ impl Machine<'_> {
                                         if untyped || return_mask.intersects(TypeMask::INT) =>
                                     {
                                         if site.receiver_taken {
-                                            drop(self.registers.take_defined(receiver));
+                                            self.registers.clear_val(receiver);
                                         }
-                                        self.registers.put_fast(dst_idx, Value::Int(integer));
+                                        let v = self.registers.heap.alloc_int(integer);
+                                        self.registers.write_val(dst_idx, v);
                                         true
                                     }
                                     SlotRead::Float(float)
                                         if untyped || return_mask.intersects(TypeMask::FLOAT) =>
                                     {
                                         if site.receiver_taken {
-                                            drop(self.registers.take_defined(receiver));
+                                            self.registers.clear_val(receiver);
                                         }
-                                        match self.registers.slot_mut_at(dst_idx) {
-                                            Some(Some(Value::Float(target))) => *target = float,
-                                            Some(slot @ None) => *slot = Some(Value::Float(float)),
-                                            _ => self
-                                                .registers
-                                                .put_fast(dst_idx, Value::Float(float)),
-                                        }
+                                        self.registers.write_val(dst_idx, VmVal::from_f64(float));
                                         true
                                     }
                                     SlotRead::Value(value)
@@ -332,7 +343,7 @@ impl Machine<'_> {
                                                 .intersects(crate::types::own_type(&value)) =>
                                     {
                                         if site.receiver_taken {
-                                            drop(self.registers.take_defined(receiver));
+                                            self.registers.clear_val(receiver);
                                         }
                                         self.registers.put_fast(dst_idx, value);
                                         true
@@ -492,7 +503,7 @@ impl Machine<'_> {
                             && count <= parameters as usize
                             && self.stack.depth() < self.frame_limit
                         {
-                            let arg0 = if count == 0 {
+                            let arg0: Option<Option<VmVal>> = if count == 0 {
                                 Some(None)
                             } else if count == 1
                                 && (flags & SiteOutcome::PLAIN_VALUES_ONLY) != 0
@@ -500,53 +511,35 @@ impl Machine<'_> {
                                     site_arguments.get(site.first_argument as usize)
                             {
                                 let arg_slot = base + argument.register().index();
-                                match self.registers.slot_at(arg_slot) {
-                                    Some(Some(Value::Int(integer)))
-                                        if (flags & SiteOutcome::PLAIN_UNTYPED) != 0
-                                            || param0_mask.intersects(TypeMask::INT) =>
-                                    {
-                                        Some(Some(Value::Int(*integer)))
-                                    }
-                                    Some(Some(Value::Float(float)))
-                                        if (flags & SiteOutcome::PLAIN_UNTYPED) != 0
-                                            || param0_mask.intersects(TypeMask::FLOAT) =>
-                                    {
-                                        Some(Some(Value::Float(*float)))
-                                    }
-                                    Some(Some(value))
-                                        if !value.is_reference()
-                                            && ((flags & SiteOutcome::PLAIN_UNTYPED) != 0
-                                                || param0_mask
-                                                    .intersects(crate::types::own_type(value))) =>
-                                    {
-                                        Some(Some(crate::fast::duplicate(value)))
-                                    }
-                                    _ => None,
+                                let arg_val = self.registers.val_at(arg_slot);
+                                if !arg_val.is_undef()
+                                    && !arg_val.is_ref_handle()
+                                    && ((flags & SiteOutcome::PLAIN_UNTYPED) != 0
+                                        || param0_mask
+                                            .intersects(self.registers.heap.own_type(arg_val)))
+                                {
+                                    Some(Some(arg_val))
+                                } else {
+                                    None
                                 }
                             } else {
                                 None
                             };
                             if let Some(arg0) = arg0 {
-                                let object = if site.receiver_taken {
-                                    match self.registers.take_defined(receiver) {
-                                        Some(Value::Object(object)) => object,
-                                        other => {
-                                            if let Some(value) = other {
-                                                self.registers.put(receiver, value);
-                                            }
-                                            return Step::Done(position.ip);
-                                        }
-                                    }
+                                let obj_val = if site.receiver_taken {
+                                    self.registers.take_val(receiver)
                                 } else {
-                                    object.clone()
+                                    self.registers.heap.inc_ref_rc(receiver_val);
+                                    receiver_val
                                 };
                                 let start = self.registers.len();
                                 let first = start + CallKind::Method.prefix();
                                 let window = (registers.max(u16::from(parameters)) as usize).max(1);
                                 self.registers.grow_to(first + window);
-                                self.registers.put_empty(start, Value::Object(object));
-                                if let Some(arg_value) = arg0 {
-                                    self.registers.put_empty(first, arg_value);
+                                self.registers.write_val_empty(start, obj_val);
+                                if let Some(arg_val) = arg0 {
+                                    self.registers.heap.inc_ref(arg_val);
+                                    self.registers.write_val_empty(first, arg_val);
                                 }
                                 self.publish(site.after.index());
                                 let mut frame = Frame::of_kind(
@@ -724,46 +717,36 @@ impl Machine<'_> {
             && site.arguments == 1
             && parameters == 1
             && self.stack.depth() < self.frame_limit
-            && let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver)
+            && let Some(object) = self.registers.object_at(receiver)
             && !(self.classes.has_lazy_objects && object.lazy().is_some())
             && let Some(&argument) = site_arguments.get(site.first_argument as usize)
         {
             let arg_slot = base + argument.register().index();
             let untyped_p0 = (flags & SiteOutcome::LEAF_UNTYPED_PARAM0) != 0;
             let untyped_ret = (flags & SiteOutcome::LEAF_UNTYPED_RETURN) != 0;
-            let leaf_val = match self.registers.slot_at(arg_slot) {
-                Some(Some(Value::Int(integer)))
-                    if (untyped_p0 || param0_mask.intersects(TypeMask::INT))
-                        && (untyped_ret || return_mask.intersects(TypeMask::INT)) =>
-                {
-                    Some(Value::Int(*integer))
+            let arg_val = self.registers.val_at(arg_slot);
+            let matched = if !arg_val.is_undef() && !arg_val.is_ref_handle() {
+                let own = self.registers.heap.own_type(arg_val);
+                let p0_ok = untyped_p0 || param0_mask.intersects(own);
+                let ret_ok = untyped_ret || return_mask.intersects(own);
+                if p0_ok && ret_ok {
+                    true
+                } else if arg_val.is_obj_handle() {
+                    let value = self.registers.heap.to_value_defined(arg_val);
+                    self.leaf_param_class_matches(function, &value, p0_ok, ret_ok)
+                } else {
+                    false
                 }
-                Some(Some(Value::Float(float)))
-                    if (untyped_p0 || param0_mask.intersects(TypeMask::FLOAT))
-                        && (untyped_ret || return_mask.intersects(TypeMask::FLOAT)) =>
-                {
-                    Some(Value::Float(*float))
-                }
-                Some(Some(value)) if !value.is_reference() => {
-                    let own = crate::types::own_type(value);
-                    let p0_ok = untyped_p0 || param0_mask.intersects(own);
-                    let ret_ok = untyped_ret || return_mask.intersects(own);
-                    if (p0_ok && ret_ok)
-                        || (matches!(value, Value::Object(_))
-                            && self.leaf_param_class_matches(function, value, p0_ok, ret_ok))
-                    {
-                        Some(crate::fast::duplicate(value))
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
+            } else {
+                false
             };
-            if let Some(value) = leaf_val {
+            if matched {
+                self.registers.heap.inc_ref(arg_val);
                 if site.receiver_taken {
-                    drop(self.registers.take_defined(receiver));
+                    self.registers.clear_val(receiver);
                 }
-                self.registers.put_fast(base + destination.index(), value);
+                self.registers
+                    .write_val(base + destination.index(), arg_val);
                 self.code.record_hot_if_enabled(function);
                 *work += 1;
                 if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
@@ -888,9 +871,9 @@ impl Machine<'_> {
                     return Step::Done(position.ip);
                 }
             },
-            false => match self.registers.window(receiver, 1) {
-                [Some(Value::Object(object))] => object.clone(),
-                _ => return Step::Done(position.ip),
+            false => match self.registers.object_at(receiver) {
+                Some(object) => object.clone(),
+                None => return Step::Done(position.ip),
             },
         };
         self.enter_site_method(
@@ -923,9 +906,8 @@ impl Machine<'_> {
         let Some(receiver) = site_receiver(position, site) else {
             return Step::Done(position.ip);
         };
-        let object = match self.registers.window(receiver, 1) {
-            [Some(Value::Object(object))] => object,
-            _ => return Step::Done(position.ip),
+        let Some(object) = self.registers.object_at(receiver) else {
+            return Step::Done(position.ip);
         };
         let outcome = if let Some(outcome) = resolved {
             outcome
@@ -1427,9 +1409,12 @@ impl Machine<'_> {
         };
         let base = position.frame.base();
         for (index, argument) in arguments.iter().enumerate() {
-            let accepted = match self.registers.window(base + argument.register().index(), 1) {
-                [Some(value)] => self.other_accepts(call.callee, index, &value.deref()),
-                _ => false,
+            let accepted = match self
+                .registers
+                .read_value_deref(base + argument.register().index())
+            {
+                Some(value) => self.other_accepts(call.callee, index, &value),
+                None => false,
             };
             if !accepted {
                 return Step::Done(sends.ip);
@@ -1437,9 +1422,11 @@ impl Machine<'_> {
         }
         // All passed: each goes where `send` would put it, by value.
         for (index, argument) in arguments.iter().enumerate() {
-            let value = match self.registers.window(base + argument.register().index(), 1) {
-                [Some(value)] => value.deref().clone(),
-                _ => return Step::Done(sends.ip),
+            let Some(value) = self
+                .registers
+                .read_value_deref(base + argument.register().index())
+            else {
+                return Step::Done(sends.ip);
             };
             self.registers.put(call.base() + index, value);
             if let Some(call) = self.stack.last_call_mut() {
@@ -1507,18 +1494,23 @@ impl Machine<'_> {
             if !facts.takes_value(index) {
                 return self.record_site_call(function, start, sends);
             }
-            let value = match self.registers.window(base + argument.register().index(), 1) {
-                [Some(value)] if !value.is_reference() => value,
-                _ => return self.record_site_call(function, start, sends),
-            };
-            let plain = !facts.is_typed(index)
-                || self.code.parameter_masks(function)[index]
-                    .intersects(crate::types::own_type(value));
-            let mut value = crate::fast::duplicate(value);
-            if !plain && !self.accepts_on_second_look(function, index, &mut value) {
+            let arg_val = self.registers.val_at(base + argument.register().index());
+            if arg_val.is_undef() || arg_val.is_ref_handle() {
                 return self.record_site_call(function, start, sends);
             }
-            self.registers.put_empty(first + index, value);
+            let plain = !facts.is_typed(index)
+                || self.code.parameter_masks(function)[index]
+                    .intersects(self.registers.heap.own_type(arg_val));
+            if plain {
+                self.registers.heap.inc_ref(arg_val);
+                self.registers.write_val_empty(first + index, arg_val);
+            } else {
+                let mut value = self.registers.heap.to_value_defined(arg_val);
+                if !self.accepts_on_second_look(function, index, &mut value) {
+                    return self.record_site_call(function, start, sends);
+                }
+                self.registers.put_empty(first + index, value);
+            }
         }
         // The caller goes on after the call's `Call`.
         self.publish(site.after.index());
@@ -1629,8 +1621,7 @@ impl Machine<'_> {
         let base = position.frame.base();
         let (array, dst, length) = match code {
             [I::SendSpread { src }, I::Call { dst, .. }, ..] => {
-                let Some(Some(Value::Array(array))) = self.registers.slot_at(base + src.index())
-                else {
+                let Some(array) = self.registers.array_at(base + src.index()) else {
                     return Step::Slow;
                 };
                 let Some((_, slots)) = array.list_slots() else {
@@ -1652,13 +1643,11 @@ impl Machine<'_> {
                 let mut values = smallvec::SmallVec::<[Value; 6]>::new();
                 for op in code.iter().take(6) {
                     let I::SendLocal { local } = op else { break };
-                    let Some(Some(value)) = self.registers.slot_at(base + local.index()) else {
-                        return Step::Slow;
-                    };
-                    if value.is_reference() {
+                    let v = self.registers.val_at(base + local.index());
+                    if v.is_undef() || v.is_ref_handle() {
                         return Step::Slow;
                     }
-                    values.push(value.clone());
+                    values.push(self.registers.heap.to_value_defined(v));
                 }
                 let n = values.len();
                 let Some(I::Call { dst, .. }) = code.get(n) else {
@@ -1720,16 +1709,16 @@ impl Machine<'_> {
         // Verify receiver (non-lazy) and every argument before mutating state
         // so any fallback cleanly re-enters the written-out `InitMethodCall`.
         {
-            let [Some(Value::Object(object))] = self.registers.window(receiver, 1) else {
+            let Some(object) = self.registers.object_at(receiver) else {
                 return Step::Done(position.ip);
             };
             if self.classes.has_lazy_objects && object.lazy().is_some() {
                 return Step::Done(position.ip);
             }
             for argument in arguments {
-                match self.registers.window(base + argument.register().index(), 1) {
-                    [Some(value)] if !value.is_reference() => {}
-                    _ => return Step::Done(position.ip),
+                let v = self.registers.val_at(base + argument.register().index());
+                if v.is_undef() || v.is_ref_handle() {
+                    return Step::Done(position.ip);
                 }
             }
         }
@@ -1747,11 +1736,13 @@ impl Machine<'_> {
         } else {
             let mut values = Vec::with_capacity(arguments.len());
             for argument in arguments {
-                let [Some(value)] = self.registers.window(base + argument.register().index(), 1)
+                let Some(value) = self
+                    .registers
+                    .read_value(base + argument.register().index())
                 else {
                     return Step::Done(position.ip);
                 };
-                values.push(crate::fast::duplicate(value));
+                values.push(value);
             }
             phera_value::PhpArray::from_values(values, arguments.len())
         };
@@ -1766,7 +1757,7 @@ impl Machine<'_> {
                 }
             }
         } else {
-            let [Some(Value::Object(object))] = self.registers.window(receiver, 1) else {
+            let Some(object) = self.registers.object_at(receiver) else {
                 return Step::Done(position.ip);
             };
             object.clone()
@@ -1993,8 +1984,7 @@ impl Machine<'_> {
                             position.frame.kind(),
                             CallKind::Method | CallKind::Constructor
                         )
-                        && let Some(Some(Value::Object(this))) =
-                            self.registers.slot_at(position.frame.base() - 1)
+                        && let Some(this) = self.registers.object_at(position.frame.base() - 1)
                         && SiteRecord::address(&this.class)
                             == Rc::as_ptr(self.classes.class(cached.called)).cast::<()>() as usize
                     {
@@ -2012,21 +2002,19 @@ impl Machine<'_> {
                 StaticCallMode::Instance => {
                     // Check `$this` exists; if this is a 0-arg leaf constant call,
                     // elide the frame AND skip cloning/dropping `$this`.
-                    let Some(Some(Value::Object(_))) =
-                        self.registers.slot_at(position.frame.base() - 1)
-                    else {
+                    if self
+                        .registers
+                        .object_at(position.frame.base() - 1)
+                        .is_none()
+                    {
                         return Step::Slow;
-                    };
+                    }
                     if !GUARDED
                         && let Some(step) = self.try_leaf_zero_arg_call(position, cached.function)
                     {
                         return step;
                     }
-                    let receiver = match self.registers.slot_at(position.frame.base() - 1) {
-                        Some(Some(Value::Object(this))) => Some(this.clone()),
-                        _ => return Step::Slow,
-                    };
-                    (receiver, None)
+                    (Some(self.registers.share(position.frame.base() - 1)), None)
                 }
             };
             return self.prepare_php_method::<GUARDED>(position, cached.function, receiver, called);
@@ -2261,6 +2249,7 @@ impl Machine<'_> {
             },
             (false, _) => Some(class_index),
         };
+        let receiver = receiver.map(|this| self.registers.heap.alloc_obj(this));
         self.prepare_php_method::<GUARDED>(position, target_function, receiver, called)
     }
 
@@ -2341,10 +2330,10 @@ impl Machine<'_> {
         binding: ClassBinding,
     ) -> Step {
         let base = position.frame.base();
-        let method_bytes = match self.registers.window(base + method_reg.index(), 1) {
-            [Some(Value::InternedStr(string))] => string.as_bytes(),
-            [Some(Value::String(string))] => string.as_bytes(),
-            _ => return Step::Slow,
+        let method_val = self.registers.val_at(base + method_reg.index());
+        let mut mbuf = [0u8; 5];
+        let Some(method_bytes) = self.registers.heap.str_bytes(method_val, &mut mbuf) else {
+            return Step::Slow;
         };
         let Ok(method_str) = std::str::from_utf8(method_bytes) else {
             return Step::Slow;
@@ -2362,30 +2351,23 @@ impl Machine<'_> {
         } else {
             return Step::Slow;
         };
-        let class_ref: &Class = match self.registers.window(base + class_reg.index(), 1) {
-            [Some(Value::Object(object))] => match object.class.as_any().downcast_ref::<Class>() {
+        let class_val = self.registers.val_at(base + class_reg.index());
+        let mut cbuf = [0u8; 5];
+        let class_ref: &Class = if let Some(object) = self.registers.heap.as_object(class_val) {
+            match object.class.as_any().downcast_ref::<Class>() {
                 Some(class) => class,
                 None => return Step::Slow,
-            },
-            [Some(Value::InternedStr(name))] => {
-                let Ok(name) = std::str::from_utf8(name.as_bytes()) else {
-                    return Step::Slow;
-                };
-                match self.classes.get_ref(name) {
-                    Some(class) => class.as_ref(),
-                    None => return Step::Slow,
-                }
             }
-            [Some(Value::String(name))] => {
-                let Ok(name) = std::str::from_utf8(name.as_bytes()) else {
-                    return Step::Slow;
-                };
-                match self.classes.get_ref(name) {
-                    Some(class) => class.as_ref(),
-                    None => return Step::Slow,
-                }
+        } else if let Some(bytes) = self.registers.heap.str_bytes(class_val, &mut cbuf) {
+            let Ok(name) = std::str::from_utf8(bytes) else {
+                return Step::Slow;
+            };
+            match self.classes.get_ref(name) {
+                Some(class) => class.as_ref(),
+                None => return Step::Slow,
             }
-            _ => return Step::Slow,
+        } else {
+            return Step::Slow;
         };
         let Some(method) = class_ref.methods.get(method_lower) else {
             return Step::Slow;
@@ -2462,19 +2444,23 @@ impl Machine<'_> {
             | Instruction::SendLocal { local: src }
             | Instruction::SendTake { src, .. } => {
                 let take = matches!(send, Instruction::SendTake { .. });
-                let [Some(value)] = self.registers.window(base + src.index(), 1) else {
-                    return None;
-                };
-                if value.is_reference() {
+                let val = self.registers.val_at(base + src.index());
+                if val.is_undef() || val.is_ref_handle() {
                     return None;
                 }
-                let key = match (backing, value) {
-                    (EnumBacking::Int, Value::Int(number)) => ArrayKey::Int(*number),
-                    (EnumBacking::String, Value::InternedStr(string)) => ArrayKey::Interned(string),
-                    (EnumBacking::String, Value::String(string)) => {
-                        ArrayKey::String(string.clone())
+                let key = match backing {
+                    EnumBacking::Int => ArrayKey::Int(self.registers.heap.as_int(val)?),
+                    EnumBacking::String => {
+                        if let Some(s) = val.as_interned() {
+                            ArrayKey::Interned(s)
+                        } else if val.is_small_str() {
+                            let (buf, len) = val.small_str_bytes();
+                            ArrayKey::String(phera_value::PhpString::from(&buf[..len]))
+                        } else {
+                            let s = self.registers.heap.as_php_string(val)?;
+                            ArrayKey::String(s.clone())
+                        }
                     }
-                    _ => return None,
                 };
                 (key, take.then_some(src))
             }
@@ -2501,14 +2487,14 @@ impl Machine<'_> {
             None if matches!(operation, crate::classes::enums::EnumMethod::TryFrom) => Value::Null,
             None => return None,
         };
-        if self.registers.window(base + dst.index(), 1).is_empty() {
+        if !self.registers.has_window(base + dst.index(), 1) {
             return None;
         }
         if let Some(src) = clear_src {
-            drop(self.registers.take_defined(base + src.index()));
+            self.registers.clear_val(base + src.index());
         }
-        let slots = self.registers.tail_mut(base);
-        match crate::fast::store::<GUARDED, _>(slots, dst, result) {
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        match crate::fast::store_value::<GUARDED, _>(slots, rc_bits, base, heap, dst, result) {
             crate::fast::ScalarStep::Complete | crate::fast::ScalarStep::Released => {
                 Some(Step::Done(position.ip + 2))
             }
@@ -2573,7 +2559,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         function: FunctionIndex,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<VmVal>,
         called: Option<ClassIndex>,
     ) -> Step {
         if !GUARDED && receiver.is_none() {
@@ -2587,8 +2573,7 @@ impl Machine<'_> {
                 return step;
             }
         }
-        let this = receiver.map(Value::Object);
-        let has_this = this.is_some();
+        let has_this = receiver.is_some();
         let facts = self.code.facts(function);
         if facts.shape == FunctionShape::Plain
             && facts.required == 0
@@ -2603,8 +2588,8 @@ impl Machine<'_> {
             let first = start + CallKind::Method.prefix();
             let window = (facts.registers.max(facts.parameters) as usize).max(1);
             self.registers.grow_to(first + window);
-            if let Some(value) = this {
-                self.registers.put_empty(start, value);
+            if let Some(this) = receiver {
+                self.registers.write_val_empty(start, this);
             }
             self.publish(position.ip + 1);
             let mut frame = Frame::of_kind(function, CallKind::Method, first, Some(destination))
@@ -2626,8 +2611,9 @@ impl Machine<'_> {
             return Step::Switched(Position { frame, ip: 0 });
         }
         if !GUARDED {
-            return self.enter_with_sends(position, function, CallKind::Method, this, called);
+            return self.enter_with_sends(position, function, CallKind::Method, receiver, called);
         }
+        let this = receiver.map(|this| self.registers.heap.take_counted(this));
         self.push_prepared_php_method::<GUARDED>(position, function, this, has_this, called)
     }
 

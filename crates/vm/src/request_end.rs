@@ -124,6 +124,11 @@ impl Vm {
         drop(self.classes.ids().close());
         self.call_stack.clear();
         self.registers.truncate(0);
+        debug_assert_eq!(
+            self.registers.heap.live_count(),
+            0,
+            "VmHeap leaked live handles after request teardown"
+        );
     }
 
     /// A fatal error: PHP marks every object alive as destructed, and those

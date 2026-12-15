@@ -22,7 +22,7 @@ use phera_value::Value;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::classes::Class;
 use crate::classes::class::{ConstantInitializer, ConstantState};
-use crate::fast::{ScalarStep, store};
+use crate::fast::{ScalarStep, store_value};
 
 impl Machine<'_> {
     /// `FetchNamedClassConstant`, when the constant is ready (including
@@ -37,8 +37,9 @@ impl Machine<'_> {
         let Some(value) = self.ready_named_class_constant(position, class, name) else {
             return Step::Slow;
         };
-        let slots = self.registers.tail_mut(position.frame.base());
-        match store::<GUARDED, _>(slots, destination, value) {
+        let base = position.frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        match store_value::<GUARDED, _>(slots, rc_bits, base, heap, destination, value) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
@@ -54,8 +55,9 @@ impl Machine<'_> {
         let Some(value) = self.ready_class_constant(position, class_reg, name) else {
             return Step::Slow;
         };
-        let slots = self.registers.tail_mut(position.frame.base());
-        match store::<GUARDED, _>(slots, destination, value) {
+        let base = position.frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        match store_value::<GUARDED, _>(slots, rc_bits, base, heap, destination, value) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
@@ -70,12 +72,9 @@ impl Machine<'_> {
         let function = position.frame.function;
         let name_str = self.code.unit(function).names.get(name.index())?;
         let slot = position.frame.base() + class_reg.index();
-        let [Some(target)] = self.registers.window(slot, 1) else {
-            return None;
-        };
-        let target = target.deref();
+        let target = self.registers.read_value_deref(slot)?;
         if name_str.eq_ignore_ascii_case("class") {
-            let Value::Object(object) = &*target else {
+            let Value::Object(object) = &target else {
                 return None;
             };
             return if let Some(linked) = object.class.as_any().downcast_ref::<Class>() {
@@ -84,7 +83,7 @@ impl Machine<'_> {
                 Some(Value::from(object.class.name()))
             };
         }
-        let linked = match &*target {
+        let linked = match &target {
             Value::Object(object) => object.class.as_any().downcast_ref::<Class>()?,
             Value::InternedStr(class_name) => match self.context_class_named(class_name) {
                 Some(class) => class,

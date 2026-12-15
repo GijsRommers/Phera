@@ -1,4 +1,5 @@
-//! The Rust-stack calling convention of generated code ("direct" bodies).
+//! The Rust-stack calling convention of generated code ("direct" bodies)
+//! built on `Copy` 8-byte [`VmVal`] handles and request-local `VmHeap` slabs.
 //!
 //! ```php
 //! class Model {
@@ -7,32 +8,19 @@
 //! $name = $model->getKeyName();
 //! ```
 //!
-//! Besides its canonical body (which runs on Phera's frames and registers),
-//! `phera-native-gen` gives a small function that only computes a value a
-//! second, *direct* form: `fast_u{unit}_f{ordinal}`, a plain Rust function
-//! whose PHP variables are Rust locals on the Rust stack, whose arguments
-//! are Rust arguments and whose result is its Rust return value. A call to
-//! it pushes no [`Frame`](crate::calls::frame::Frame), grows no register
-//! window and goes through no `Machine::run`, so the optimizer sees through
-//! the whole call and may inline it.
+//! Every PHP local, argument, `$this`, and return value in a direct body is an
+//! 8-byte `Copy` [`VmVal`] (zero `Drop`, zero `drop_in_place::<Value>`, zero
+//! unwind landing pads). Live refcounted handles in `locals: [VmVal; K]` are
+//! tracked in a compact bitset `rc_mask: M` (`u64` for `K <= 64`, `[u64; W]`
+//! above) and released in one cold `tzcnt`/`blsr` epilogue
+//! (`ctx.direct_release(&locals, rc_mask)`) on both normal return and restart.
 //!
-//! # Why that is exact
-//!
-//! A direct body only does what PHP code cannot observe while it happens:
-//! it reads its arguments, `$this`, properties and array elements, computes
-//! with operators that raise no diagnostic, calls other direct bodies and
-//! returns. Every step that could be seen — a warning, an exception, a
-//! write to an object, output, a stack trace, a call of anything else, a
-//! destructor — is never taken: the body answers `None` ("restart") before
-//! it, having changed nothing anybody else can see, and the caller then
-//! makes the same call the canonical way, with a frame, from the start.
-//! Nothing is ever half done, so nothing needs undoing, and every
-//! backtrace, line number and error message is the interpreter's own.
-//!
-//! The helpers below each answer `None` (or `false`) for anything but the
-//! plain case they check for; the generated code turns that into the
-//! restart.
+//! All call arguments (`this`, `a0..aN`) are passed **borrowed** (caller keeps
+//! them alive across the call — zero `inc_ref`/`dec_ref` and zero `Lent`!).
+//! Return values `Option<VmVal>` are **owned** (`Some(v)` transfers one
+//! refcount to the caller; `None` restarts cleanly with nothing leaked).
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use phera_bytecode::{
@@ -41,16 +29,19 @@ use phera_bytecode::{
 };
 pub use phera_bytecode::{BuiltinUnary, NameId, SymbolId, TypeMask};
 pub use phera_value::Value;
-use phera_value::{PhpArray, SlotRead, to_bool};
+use phera_value::{PhpArray, PhpString, SlotRead};
+
+pub use crate::vm_val::VmVal;
 
 use super::{CompiledBody, CompiledExit, NativeAotCtx};
-use crate::calls::fast_calls::return_fits;
+use crate::calls::fast_calls::return_fits_vm;
 use crate::calls::prepared_call::CallKind;
 use crate::classes::{Class, ClassIndex};
 use crate::code_table::FunctionIndex;
 use crate::unit_caches::{
     NamedTarget, PropSite, SiteOutcome, SiteRecord, StaticCallMode, StaticSite,
 };
+use crate::vm_heap::VmHeap;
 
 /// How many direct bodies may nest on the Rust stack, counted together with
 /// the canonical bodies below them. A deeper call restarts, and the
@@ -58,18 +49,11 @@ use crate::unit_caches::{
 pub const MAX_DIRECT_DEPTH: u32 = 64;
 
 /// How many rounds the loops of one direct form call may run, together,
-/// besides `foreach` loops (which run once per element): a loop still
-/// running then restarts, and the canonical code runs it. That bounds the
-/// work a restart throws away and keeps a loop that would run for ever
-/// (or past `max_execution_time`) in the interpreter, which checks for it.
+/// besides `foreach` loops (which run once per element).
 pub const LOOP_BUDGET: u32 = 1 << 14;
 
 /// Whether a direct form's `CallNativeDirect` of the built-in `name` can
-/// finish there: only the pure built-ins (`str_contains`, `substr`,
-/// `in_array`...) answer in a direct form, any other restarts on every
-/// call, so `phera-native-gen` treats such a call as a restart when it
-/// plans the form. A name written in a namespace counts by its last part
-/// too (the global fallback the VM links).
+/// finish there.
 pub fn is_pure_native(name: &str) -> bool {
     let name = name.trim_start_matches('\\');
     let last = name.rsplit('\\').next().unwrap_or(name);
@@ -78,13 +62,7 @@ pub fn is_pure_native(name: &str) -> bool {
     })
 }
 
-/// Whether a direct form may call the built-in `name` by name (an
-/// `InitCall` that no PHP function of the build is expected to answer):
-/// a pure built-in, or a class query that reads the class table
-/// (`class_uses`, `method_exists`, `get_class`, `spl_object_id`...). The
-/// call restarts at run time unless the name is linked to that built-in
-/// and it answers its arguments without autoloading, converting or
-/// raising anything ([`NativeAotCtx::direct_named_native`]).
+/// Whether a direct form may call the built-in `name` by name.
 pub fn is_read_only_native(name: &str) -> bool {
     use crate::class_function::ClassFunction;
     let name = name.trim_start_matches('\\');
@@ -110,12 +88,7 @@ pub fn is_read_only_native(name: &str) -> bool {
         )
 }
 
-/// The native methods whose direct handler only reads
-/// (`MethodEntry::direct_reads_only`), by lowercase name: a direct form
-/// calls such a method on an object whose class has the native method
-/// itself (not a PHP override) through
-/// [`NativeAotCtx::direct_native_method`], and treats any other method
-/// call without a PHP target as a restart.
+/// The native methods whose direct handler only reads.
 pub const READING_NATIVE_METHODS: &[&str] = &[
     "format",
     "getmicrosecond",
@@ -126,21 +99,14 @@ pub const READING_NATIVE_METHODS: &[&str] = &[
 ];
 
 /// Whether a method call named `name` without a PHP target may be a
-/// native method that only reads (see [`READING_NATIVE_METHODS`]).
+/// native method that only reads.
 pub fn is_reading_native_method(name: &str) -> bool {
     READING_NATIVE_METHODS
         .iter()
         .any(|method| method.eq_ignore_ascii_case(name))
 }
 
-/// The restart tally of one direct form. A restart costs the work the form
-/// did before it, done again the canonical way, so a form that restarts on
-/// most calls (a callee that differs from call to call, an argument that is
-/// always converted, a recursion deeper than [`MAX_DIRECT_DEPTH`]) turns
-/// itself off: a restart adds 2, a finished call takes 1 off, and at
-/// [`Restarts::LIMIT`] the form stays off for the rest of the process.
-/// Relaxed loads and stores, not read-modify-write: an update lost between
-/// two threads only delays the tally, and the form stays exact either way.
+/// The restart tally of one direct form.
 pub struct Restarts(AtomicU32);
 
 impl Restarts {
@@ -184,18 +150,11 @@ impl Restarts {
     }
 }
 
-/// The PHP function a direct body runs as: its caches (property, method and
-/// static call sites), its constants and its declared types are that
-/// function's. Generated code only passes it on.
+/// The PHP function a direct body runs as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirectFn(FunctionIndex);
 
-/// The called class (`static::`) a direct form runs with, when the caller
-/// knows it is not derived the usual way: [`DirectClass::NONE`] means the
-/// class of `$this`, else the class scope, as a frame that stores no
-/// called class has it (`crate::calls::window_context`). A static method
-/// called on a subclass (`Sub::create()`, or `static::create()` from one)
-/// gets that class.
+/// The called class (`static::`) a direct form runs with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirectClass(ClassIndex);
 
@@ -208,64 +167,237 @@ impl DirectClass {
     }
 }
 
-/// A value lent out of a frame register to a direct form that borrows it
-/// ([`NativeAotCtx::direct_lend`]): the value, and whether it was moved out
-/// of the register (and goes back there) or is a copy (of a reference's
-/// value, dropped when it comes back).
-pub struct Lent(Option<Value>, bool);
-
-impl Lent {
-    const NONE: Self = Self(None, false);
-
-    /// The lent value, as the borrowed argument of a direct form.
-    #[inline(always)]
-    pub fn get(&self) -> Option<&Value> {
-        self.0.as_ref()
-    }
-}
-
-#[inline(always)]
-fn lend_slot(slot: Option<&mut Option<Value>>) -> Lent {
-    match slot {
-        Some(Some(Value::Reference(cell))) => match cell.try_borrow() {
-            Ok(inner) => Lent(Some(crate::fast::duplicate(&inner)), false),
-            Err(_) => Lent::NONE,
-        },
-        Some(slot) => Lent(slot.take(), true),
-        None => Lent::NONE,
-    }
-}
-
-#[inline(always)]
-fn unlend_slot(slot: Option<&mut Option<Value>>, lent: Lent) {
-    match (slot, lent) {
-        (Some(slot), Lent(value, true)) => *slot = value,
-        (_, Lent(value, _)) => discard_option(value),
-    }
-}
-
-#[inline(always)]
-fn discard_option(value: Option<Value>) {
-    if crate::fast::holds_plain(&value) {
-        std::mem::forget(value);
-    } else {
-        super::values::release(value);
-    }
-}
-
-/// How a static call (`self::f()`, `parent::f()`, `Foo::f()`) passes
-/// `$this` to the method it calls.
+/// How a static call (`self::f()`, `parent::f()`, `Foo::f()`) passes `$this`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirectThis {
-    /// A static method: no `$this`.
     None,
     /// An instance method called on the caller's `$this`.
     Caller,
 }
 
+// -----------------------------------------------------------------------------
+// Compact `Copy` RC bitset for direct-body stack locals (`u64` or `[u64; N]`)
+// -----------------------------------------------------------------------------
+
+/// Bitset tracking which slots in a direct body's `locals: [VmVal; K]` hold
+/// refcounted `VmHeap` handles.
+pub trait DirectMask: Copy {
+    fn is_zero(self) -> bool;
+    fn set_bit(&mut self, idx: usize);
+    fn clear_bit(&mut self, idx: usize);
+    fn release_into(self, locals: &[VmVal], heap: &mut VmHeap);
+}
+
+impl DirectMask for u64 {
+    #[inline(always)]
+    fn is_zero(self) -> bool {
+        self == 0
+    }
+
+    #[inline(always)]
+    fn set_bit(&mut self, idx: usize) {
+        *self |= 1u64 << idx;
+    }
+
+    #[inline(always)]
+    fn clear_bit(&mut self, idx: usize) {
+        *self &= !(1u64 << idx);
+    }
+
+    #[inline(always)]
+    fn release_into(self, locals: &[VmVal], heap: &mut VmHeap) {
+        let mut mask = self;
+        while mask != 0 {
+            let bit = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let val = locals[bit];
+            if val.is_rc() {
+                heap.dec_ref_rc(val);
+            }
+        }
+    }
+}
+
+impl<const N: usize> DirectMask for [u64; N] {
+    #[inline(always)]
+    fn is_zero(self) -> bool {
+        let mut acc = 0u64;
+        for w in self {
+            acc |= w;
+        }
+        acc == 0
+    }
+
+    #[inline(always)]
+    fn set_bit(&mut self, idx: usize) {
+        self[idx >> 6] |= 1u64 << (idx & 63);
+    }
+
+    #[inline(always)]
+    fn clear_bit(&mut self, idx: usize) {
+        self[idx >> 6] &= !(1u64 << (idx & 63));
+    }
+
+    #[inline(always)]
+    fn release_into(self, locals: &[VmVal], heap: &mut VmHeap) {
+        for (word_idx, mut mask) in self.into_iter().enumerate() {
+            let base = word_idx << 6;
+            while mask != 0 {
+                let bit = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let val = locals[base + bit];
+                if val.is_rc() {
+                    heap.dec_ref_rc(val);
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Inline `Copy` slot operations (zero `drop_in_place::<Value>`)
+// -----------------------------------------------------------------------------
+
+/// Reads a defined `VmVal` (returns `None` on `UNDEF` to restart).
+#[inline(always)]
+pub fn read(val: VmVal) -> Option<VmVal> {
+    val.is_defined().then_some(val)
+}
+
+/// Stores an owned `VmVal` into `locals[idx]`, updating `rc_mask` and
+/// releasing any previous RC occupant out of line.
+#[inline(always)]
+pub fn set_slot<const G: bool, M: DirectMask>(
+    ctx: &mut NativeAotCtx<'_, '_, G>,
+    locals: &mut [VmVal],
+    rc_mask: &mut M,
+    idx: usize,
+    val: VmVal,
+) {
+    let old = locals[idx];
+    locals[idx] = val;
+    if !val.is_rc() && !old.is_rc() {
+        return;
+    }
+    ctx.direct_update_rc(rc_mask, idx, old, val);
+}
+
+/// Clears `locals[idx]` to `VmVal::UNDEF`, releasing any RC occupant.
+#[inline(always)]
+pub fn clear_slot<const G: bool, M: DirectMask>(
+    ctx: &mut NativeAotCtx<'_, '_, G>,
+    locals: &mut [VmVal],
+    rc_mask: &mut M,
+    idx: usize,
+) {
+    let old = locals[idx];
+    locals[idx] = VmVal::UNDEF;
+    if old.is_rc() {
+        ctx.direct_clear_rc(rc_mask, idx, old);
+    }
+}
+
+/// Moves an owned `VmVal` out of `locals[idx]` (zero RC traffic!).
+#[inline(always)]
+pub fn take_slot<M: DirectMask>(
+    locals: &mut [VmVal],
+    rc_mask: &mut M,
+    idx: usize,
+) -> Option<VmVal> {
+    let val = locals[idx];
+    if val.is_undef() {
+        return None;
+    }
+    locals[idx] = VmVal::UNDEF;
+    if val.is_rc() {
+        rc_mask.clear_bit(idx);
+    }
+    Some(val)
+}
+
+/// Converts a compile-time `i64` into a `VmVal` (inline for `i48`, slab-boxed
+/// outside `i48`).
+#[inline(always)]
+pub fn int<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, value: i64) -> VmVal {
+    if let Some(v) = VmVal::try_from_i48(value) {
+        v
+    } else {
+        ctx.direct_box_int(value)
+    }
+}
+
+/// Whether a `VmVal` is null.
+#[inline(always)]
+pub fn is_null(val: VmVal) -> bool {
+    val.is_null()
+}
+
+// -----------------------------------------------------------------------------
+// NativeAotCtx direct-mode methods
+// -----------------------------------------------------------------------------
+
 impl<const G: bool> NativeAotCtx<'_, '_, G> {
     // -------------------------------------------------------------------------
-    // Entering a direct body from a canonical one
+    // Epilogue & RC helpers (cold, out of line)
+    // -------------------------------------------------------------------------
+
+    #[cold]
+    #[inline(never)]
+    pub fn direct_release<M: DirectMask>(&mut self, locals: &[VmVal], rc_mask: M) {
+        rc_mask.release_into(locals, &mut self.machine.registers.heap);
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn direct_update_rc<M: DirectMask>(
+        &mut self,
+        rc_mask: &mut M,
+        idx: usize,
+        old: VmVal,
+        val: VmVal,
+    ) {
+        if val.is_rc() {
+            rc_mask.set_bit(idx);
+        } else {
+            rc_mask.clear_bit(idx);
+        }
+        if old.is_rc() {
+            self.machine.registers.heap.dec_ref_rc(old);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn direct_clear_rc<M: DirectMask>(&mut self, rc_mask: &mut M, idx: usize, old: VmVal) {
+        rc_mask.clear_bit(idx);
+        self.machine.registers.heap.dec_ref_rc(old);
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn direct_box_int(&mut self, value: i64) -> VmVal {
+        self.machine.registers.heap.from_int(value)
+    }
+
+    /// Increments refcount of `val` if refcounted, returning `val`.
+    #[inline(always)]
+    pub fn direct_dup(&mut self, val: VmVal) -> VmVal {
+        if val.is_rc() {
+            self.machine.registers.heap.inc_ref_rc(val);
+        }
+        val
+    }
+
+    /// Decrements refcount of an owned `val` that was not stored into a local.
+    #[inline(always)]
+    pub fn direct_discard(&mut self, val: VmVal) {
+        if val.is_rc() {
+            self.machine.registers.heap.dec_ref_rc(val);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Entering a direct body from a canonical one (zero RC, zero Lent!)
     // -------------------------------------------------------------------------
 
     /// The function whose canonical body is running.
@@ -295,114 +427,69 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         self.depth
     }
 
-    /// A copy of register `reg` for a direct call: its value as a by-value
-    /// send would pass it (seen through a PHP reference). `None` when the
-    /// register is unset, which the canonical send warns about.
+    /// Borrows a defined non-reference `VmVal` directly from register `reg`
+    /// (zero RC traffic!). Returns `None` if unset or a PHP reference.
     #[inline(always)]
-    pub fn direct_copy(&self, reg: Reg) -> Option<Value> {
-        match self.slot(reg)? {
-            Some(Value::Reference(cell)) => {
-                let inner = cell.try_borrow().ok()?;
-                Some(crate::fast::duplicate(&inner))
-            }
-            Some(value) => Some(crate::fast::duplicate(value)),
-            None => None,
-        }
+    pub fn direct_peek(&self, reg: Reg) -> Option<VmVal> {
+        let val = self.val(reg);
+        (val.is_defined() && !val.is_ref_handle()).then_some(val)
     }
 
-    /// Lends the value of register `reg` to a direct form that only reads
-    /// that parameter (it never writes, takes or returns the local by move):
-    /// the value moves out of the frame's register into a [`Lent`] the
-    /// caller borrows from, and [`Self::direct_unlend`] puts it back. That
-    /// costs two moves where a copy costs a reference count up and down.
-    /// Nothing reads the frame's registers while its direct form runs (the
-    /// form has no frame of its own and restarts before anything that
-    /// could look). A PHP reference is lent as a copy of its value, as a
-    /// by-value send passes it.
+    /// Borrows a possibly-unset non-reference `VmVal` from register `reg`
+    /// (for canonical-to-direct self-entry where optional params may be `UNDEF`).
+    /// Returns `None` only if the slot holds a PHP reference.
     #[inline(always)]
-    pub fn direct_lend(&mut self, reg: Reg) -> Lent {
-        let index = self.base + reg.index();
-        lend_slot(self.machine.registers.slot_mut_at(index))
+    pub fn direct_peek_opt(&self, reg: Reg) -> Option<VmVal> {
+        let val = self.val(reg);
+        (!val.is_ref_handle()).then_some(val)
     }
 
-    /// Puts back what [`Self::direct_lend`] lent from register `reg`.
+    /// Borrows `$this` of the running canonical method (zero RC traffic!).
     #[inline(always)]
-    pub fn direct_unlend(&mut self, reg: Reg, lent: Lent) {
-        let index = self.base + reg.index();
-        unlend_slot(self.machine.registers.slot_mut_at(index), lent);
-    }
-
-    /// [`Self::direct_lend`] of `$this` of the running canonical method
-    /// (nothing outside a method, or when the slot holds no object).
-    #[inline(always)]
-    pub fn direct_lend_this(&mut self) -> Lent {
+    pub fn direct_peek_this(&self) -> VmVal {
         if self.frame.kind() == CallKind::Function {
-            return Lent::NONE;
+            return VmVal::UNDEF;
         }
-        let Some(index) = self.base.checked_sub(1) else {
-            return Lent::NONE;
+        let Some(below) = self.base.checked_sub(1) else {
+            return VmVal::UNDEF;
         };
-        match self.machine.registers.slot_mut_at(index) {
-            Some(slot @ Some(Value::Object(_))) => Lent(slot.take(), true),
-            _ => Lent::NONE,
+        let val = self.machine.registers.val_at(below);
+        if val.is_obj_handle() {
+            val
+        } else {
+            VmVal::UNDEF
         }
     }
 
-    /// Puts back what [`Self::direct_lend_this`] lent.
-    #[inline(always)]
-    pub fn direct_unlend_this(&mut self, lent: Lent) {
-        if !lent.1 {
-            return;
-        }
-        if let Some(index) = self.base.checked_sub(1) {
-            unlend_slot(self.machine.registers.slot_mut_at(index), lent);
-        }
-    }
-
-    /// `$this` of the running canonical method, for a direct call that
-    /// passes it on.
-    #[inline(always)]
-    pub fn direct_this(&self) -> Option<Value> {
-        if self.frame.kind() == CallKind::Function {
-            return None;
-        }
-        match self.machine.registers.slot_at(self.base.checked_sub(1)?)? {
-            Some(this @ Value::Object(_)) => Some(this.clone()),
-            _ => None,
-        }
-    }
-
-    /// Writes the result of a direct call into `dst`, as the `Call` at `ip`
-    /// would have.
+    /// Writes the owned `VmVal` result of a direct call into `dst`.
     #[inline(never)]
-    pub fn direct_result(&mut self, ip: u32, dst: Reg, value: Value) -> Result<(), CompiledExit> {
-        self.put(ip, dst, value)
+    pub fn direct_result_val(&mut self, ip: u32, dst: Reg, val: VmVal) -> Result<(), CompiledExit> {
+        self.put_vm(ip, dst, val)
     }
 
     /// The canonical body was entered with a frame (by `Machine::run`) and
-    /// its direct form computed the result: the frame returns `value`,
-    /// leaving through the register of its first parameter or temporary.
+    /// its direct form computed the owned `VmVal` result: return it through
+    /// `Reg(0)`.
     #[inline(never)]
-    pub fn direct_entered(&mut self, ip: u32, value: Value) -> CompiledExit {
-        if self.slot(Reg(0)).is_none() {
-            if value.is_null() {
+    pub fn direct_entered_val(&mut self, ip: u32, val: VmVal) -> CompiledExit {
+        if !self.machine.registers.has_window(self.base, 1) {
+            if val.is_null() {
                 return self.return_at(ip, None);
             }
+            self.machine.registers.heap.dec_ref(val);
             return CompiledExit::Interpret { ip: 0 };
         }
-        match self.put(ip, Reg(0), value) {
+        match self.put_vm(ip, Reg(0), val) {
             Ok(()) => self.return_at(ip, Some(Reg(0))),
             Err(_) => CompiledExit::Interpret { ip: 0 },
         }
     }
 
     /// Empties the temporary `reg` that a call's send would have moved into
-    /// the callee, after a direct call that only copied it.
+    /// the callee, after a direct call succeeded.
     #[inline(always)]
     pub fn direct_consume(&mut self, reg: Reg) {
-        if let Some(value) = self.machine.registers.take_defined(self.base + reg.index()) {
-            super::values::release(Some(value));
-        }
+        self.machine.registers.clear_val(self.base + reg.index());
     }
 
     // -------------------------------------------------------------------------
@@ -445,13 +532,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         &self,
         caller: DirectFn,
         site: MethodSiteId,
-        receiver: &Value,
+        receiver: VmVal,
         argc: u32,
         expected: CompiledBody<false>,
     ) -> Option<DirectFn> {
-        let Value::Object(object) = receiver else {
-            return None;
-        };
+        let object = self.machine.registers.heap.as_object(receiver)?;
         let (body, cache, facts) = self.machine.code.function_parts(caller.0);
         let record = cache
             .site_records_slice(facts, body.method_sites.len())
@@ -489,13 +574,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         &self,
         caller: DirectFn,
         name: NameId,
-        receiver: &Value,
+        receiver: VmVal,
         argc: u32,
         expected: CompiledBody<false>,
     ) -> Option<DirectFn> {
-        let Value::Object(object) = receiver else {
-            return None;
-        };
+        let object = self.machine.registers.heap.as_object(receiver)?;
         if self.machine.classes.has_lazy_objects && object.lazy().is_some() {
             return None;
         }
@@ -518,7 +601,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         caller: DirectFn,
         ip: u32,
         (argc, expected): (u32, CompiledBody<false>),
-        this: Option<&Value>,
+        this: VmVal,
         called: DirectClass,
     ) -> Option<(DirectFn, DirectThis, DirectClass)> {
         let (_, cache, facts) = self.machine.code.function_parts(caller.0);
@@ -542,7 +625,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         caller: DirectFn,
         ip: u32,
         (argc, expected): (u32, CompiledBody<false>),
-        this: Option<&Value>,
+        this: VmVal,
         called: DirectClass,
     ) -> Option<(DirectFn, DirectThis, DirectClass)> {
         let (_, cache, facts) = self.machine.code.function_parts(caller.0);
@@ -564,7 +647,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         caller: DirectFn,
         call: crate::unit_caches::StaticCallCache,
         (argc, expected): (u32, CompiledBody<false>),
-        this: Option<&Value>,
+        this: VmVal,
         called: DirectClass,
     ) -> Option<(DirectFn, DirectThis, DirectClass)> {
         if !self.runs_body(call.function, expected)
@@ -637,17 +720,17 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// class to autoload, a conversion or a diagnostic: `None`.
     #[inline(never)]
     pub fn direct_named_native(
-        &self,
+        &mut self,
         caller: DirectFn,
         (symbol, ip): (SymbolId, u32),
-        args: &[Option<Value>],
-    ) -> Option<Value> {
+        args: &[VmVal],
+    ) -> Option<VmVal> {
         use crate::calls::call_state::CallTarget;
         use crate::calls::callback_binding::ArgumentBinding;
         use crate::calls::pending::LinkedFunction;
         use crate::intrinsics::Intrinsic;
 
-        if args.iter().any(Option::is_none) {
+        if args.iter().any(|v| v.is_undef()) {
             return None;
         }
         let (_, cache, facts) = self.machine.code.function_parts(caller.0);
@@ -661,7 +744,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         {
             return None;
         }
-        match link.target {
+        let value = match link.target {
             NamedTarget::Native(id, _) => {
                 let entry = self.machine.registry.function_at(id)?;
                 let pure = crate::calls::sync_native::PureNative::for_name(entry.name)?;
@@ -673,7 +756,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
                 {
                     return None;
                 }
-                crate::calls::fast_natives::eval_pure_native(pure, args)
+                crate::calls::fast_natives::eval_pure_native_vm(
+                    pure,
+                    args,
+                    &self.machine.registers.heap,
+                )?
             }
             NamedTarget::Other | NamedTarget::Diverged => {
                 let function = self
@@ -693,10 +780,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
                         _ => None,
                     })
                     .flatten()?;
-                self.machine.plain_class_answer(function, args)
+                self.machine.plain_class_answer_vm(function, args)?
             }
-            NamedTarget::Unknown | NamedTarget::Php(_) => None,
-        }
+            NamedTarget::Unknown | NamedTarget::Php(_) => return None,
+        };
+        Some(self.machine.registers.heap.from_value(value))
     }
 
     /// `$receiver->name(...)` at method site `site` of `function`, when
@@ -708,15 +796,16 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// declines restarts.
     #[inline(never)]
     pub fn direct_native_method(
-        &self,
+        &mut self,
         function: DirectFn,
         site: MethodSiteId,
-        receiver: &Value,
-        args: &[Option<Value>],
-    ) -> Option<Value> {
-        let Value::Object(object) = receiver else {
+        receiver: VmVal,
+        args: &[VmVal],
+    ) -> Option<VmVal> {
+        if args.len() > 6 || args.iter().any(|v| v.is_undef()) {
             return None;
-        };
+        }
+        let object = self.machine.registers.heap.as_object(receiver)?;
         if self.machine.classes.has_lazy_objects && object.lazy().is_some() {
             return None;
         }
@@ -746,12 +835,18 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             || found.visibility != phera_bytecode::Visibility::Public
             || args.len() < required
             || args.len() > entry.params.len()
-            || args.iter().any(Option::is_none)
-            || !crate::calls::native_signature::accepts_direct(entry.params, args)
         {
             return None;
         }
-        direct(object, args)
+        let heap = &self.machine.registers.heap;
+        if !crate::calls::native_signature::accepts_direct_vm(entry.params, args, heap) {
+            return None;
+        }
+        let operands: crate::calls::registers::Operands =
+            args.iter().map(|&value| heap.to_value(value)).collect();
+        let out = direct(object, &operands)?;
+        drop(operands);
+        Some(self.machine.registers.heap.from_value(out))
     }
 
     /// `parent::format($f)` or `self::name()` of a native method on `$this`
@@ -762,15 +857,16 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// declines, restarts.
     #[inline(never)]
     pub fn direct_parent_native(
-        &self,
+        &mut self,
         function: DirectFn,
         (class, method): (SymbolId, SymbolId),
-        this: Option<&Value>,
-        args: &[Option<Value>],
-    ) -> Option<Value> {
-        let Some(Value::Object(object)) = this else {
+        this: VmVal,
+        args: &[VmVal],
+    ) -> Option<VmVal> {
+        if args.len() > 6 || args.iter().any(|v| v.is_undef()) {
             return None;
-        };
+        }
+        let object = self.machine.registers.heap.as_object(this)?;
         if self.machine.classes.has_lazy_objects && object.lazy().is_some() {
             return None;
         }
@@ -778,10 +874,15 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             .machine
             .relative_native_reader(function.0, class, method)?;
         let direct = entry.direct?;
-        if !crate::calls::native_signature::accepts_direct(entry.params, args) {
+        let heap = &self.machine.registers.heap;
+        if !crate::calls::native_signature::accepts_direct_vm(entry.params, args, heap) {
             return None;
         }
-        direct(object, args)
+        let operands: crate::calls::registers::Operands =
+            args.iter().map(|&value| heap.to_value(value)).collect();
+        let out = direct(object, &operands)?;
+        drop(operands);
+        Some(self.machine.registers.heap.from_value(out))
     }
 
     /// Function `function` of the caller's file (a `CallDirect`), when its
@@ -805,75 +906,126 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     }
 
     // -------------------------------------------------------------------------
-    // Inside a direct body
+    // Inside a direct body: parameter / type / return checks
     // -------------------------------------------------------------------------
 
-    /// Whether argument `value` passes parameter `index` of `function` as
-    /// it is (an `int` for a `float` becomes that float, as PHP converts
-    /// it under `strict_types` too). Any other conversion, and its
-    /// diagnostics, are the canonical call's.
+    /// Checks a borrowed parameter `val` against parameter `index` of `function`.
     #[inline(always)]
-    pub fn direct_param(&self, function: DirectFn, index: usize, value: &mut Value) -> bool {
-        self.machine.accepts_argument(function.0, index, value)
-            || self
+    pub fn direct_param_ref(&self, function: DirectFn, index: usize, val: VmVal) -> bool {
+        if self.machine.accepts_argument_vm(function.0, index, val) {
+            return true;
+        }
+        if let Some(object) = self.machine.registers.heap.as_object(val) {
+            let value = Value::Object(object.clone());
+            return self
                 .machine
-                .accepts_on_second_look(function.0, index, value)
+                .accepts_object_argument(function.0, index, &value);
+        }
+        false
     }
 
-    /// [`Self::direct_param`] of a borrowed parameter, which cannot change:
-    /// the value passes as it is, or the form restarts (`phera-native-gen`
-    /// borrows no parameter whose type an integer would widen to `float`).
+    /// Checks a mutable local slot `locals[slot]` against parameter `index` of
+    /// `function`, widening `int -> float` in place (and updating `rc_mask`).
     #[inline(always)]
-    pub fn direct_param_ref(&self, function: DirectFn, index: usize, value: &Value) -> bool {
-        self.machine.accepts_argument(function.0, index, value)
-            || (matches!(value, Value::Object(_))
-                && self
-                    .machine
-                    .accepts_object_argument(function.0, index, value))
+    pub fn direct_param_slot<M: DirectMask>(
+        &mut self,
+        function: DirectFn,
+        index: usize,
+        locals: &mut [VmVal],
+        rc_mask: &mut M,
+        slot: usize,
+    ) -> bool {
+        let val = locals[slot];
+        if val.is_undef() {
+            return true;
+        }
+        if self.direct_param_ref(function, index, val) {
+            return true;
+        }
+        if let Some(integer) = self.machine.registers.heap.as_int(val)
+            && self.machine.code.facts(function.0).takes_value(index)
+            && self
+                .machine
+                .code
+                .parameter_masks(function.0)
+                .get(index)
+                .is_some_and(|mask| mask.intersects(TypeMask::FLOAT))
+        {
+            set_slot(self, locals, rc_mask, slot, VmVal::from_f64(integer as f64));
+            return true;
+        }
+        false
     }
 
-    /// Whether `value` passes the declared type `ty` of `function` as it is
-    /// (a parameter's default value).
+    /// Checks `locals[slot]` against declared type `ty` of `function`
+    /// (for default parameter values), widening `int -> float` in place.
     #[inline(never)]
-    pub fn direct_check_type(&self, function: DirectFn, ty: TypeId, value: &mut Value) -> bool {
+    pub fn direct_check_type_slot<M: DirectMask>(
+        &mut self,
+        function: DirectFn,
+        ty: TypeId,
+        locals: &mut [VmVal],
+        rc_mask: &mut M,
+        slot: usize,
+    ) -> bool {
+        let val = locals[slot];
+        if val.is_undef() {
+            return false;
+        }
         let Some(declared) = self.machine.code.unit(function.0).types.get(ty.index()) else {
             return false;
         };
-        if let Some(float) = crate::types::widen_int_to_float(value, declared.mask) {
-            *value = float;
+        let heap = &self.machine.registers.heap;
+        if let Some(integer) = heap.as_int(val)
+            && !declared.mask.intersects(TypeMask::INT)
+            && declared.mask.intersects(TypeMask::FLOAT)
+        {
+            set_slot(self, locals, rc_mask, slot, VmVal::from_f64(integer as f64));
             return true;
         }
-        crate::types::accepts_as_is(value, declared)
+        declared.classes.is_empty()
+            && !val.is_ref_handle()
+            && declared.mask.intersects(heap.own_type(val))
     }
 
-    /// Whether `value` passes the declared return type of `function` as it
-    /// is (or as the float an `int` becomes).
+    /// Checks an owned return `val` against the declared return type of
+    /// `function`, widening `int -> float` in place.
     #[inline(always)]
-    pub fn direct_return(&self, function: DirectFn, value: &mut Value) -> bool {
+    pub fn direct_return(&mut self, function: DirectFn, val: &mut VmVal) -> bool {
         let Some(mask) = self.machine.code.facts(function.0).return_mask else {
             return true;
         };
-        if return_fits(mask, value) {
+        let heap = &self.machine.registers.heap;
+        if return_fits_vm(mask, *val, heap) {
             return true;
         }
-        match crate::types::widen_int_to_float(value, mask) {
-            Some(float) => {
-                *value = float;
-                true
+        if let Some(integer) = heap.as_int(*val)
+            && mask.intersects(TypeMask::FLOAT)
+        {
+            let old = *val;
+            *val = VmVal::from_f64(integer as f64);
+            if old.is_rc() {
+                self.machine.registers.heap.dec_ref_rc(old);
             }
-            None => false,
+            return true;
         }
+        false
     }
+
+    // -------------------------------------------------------------------------
+    // Constants, classes, statics, properties, pure natives
+    // -------------------------------------------------------------------------
 
     /// Unit constant `constant` of `function`'s file.
     #[inline(never)]
-    pub fn direct_const(&self, function: DirectFn, constant: ConstId) -> Option<Value> {
-        self.machine
+    pub fn direct_const(&mut self, function: DirectFn, constant: ConstId) -> Option<VmVal> {
+        let value = self
+            .machine
             .code
             .cache(function.0)
             .constants
-            .get(constant.index())
-            .cloned()
+            .get(constant.index())?;
+        Some(self.machine.registers.heap.from_value_ref(value))
     }
 
     /// The class scope (`self::`) of `function`.
@@ -889,10 +1041,10 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     fn called_class(
         &self,
         function: DirectFn,
-        this: Option<&Value>,
+        this: VmVal,
         called: DirectClass,
     ) -> Option<ClassIndex> {
-        if let Some(Value::Object(object)) = this {
+        if let Some(object) = self.machine.registers.heap.as_object(this) {
             return object
                 .class
                 .as_any()
@@ -911,7 +1063,6 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// the namespace, restarts (the canonical call fills the site).
     #[inline(always)]
     pub fn direct_builtin(&self, function: DirectFn, ip: u32) -> bool {
-        // The VM keys the site by the position after the instruction.
         self.machine
             .code
             .facts(function.0)
@@ -932,55 +1083,62 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         &self,
         function: DirectFn,
         class: SymbolId,
-        (this, called): (Option<&Value>, DirectClass),
-        value: &Value,
+        (this, called): (VmVal, DirectClass),
+        val: VmVal,
     ) -> Option<bool> {
-        if !matches!(value, Value::Object(_)) {
-            return (!value.is_reference()).then_some(false);
-        }
+        let Some(object) = self.machine.registers.heap.as_object(val) else {
+            return (!val.is_ref_handle()).then_some(false);
+        };
         let scope = self.scope_class(function);
         let called = self.called_class(function, this, called);
+        let value = Value::Object(object.clone());
         self.machine
-            .direct_instance_of(function.0, class, value, (scope, called))
+            .direct_instance_of(function.0, class, &value, (scope, called))
     }
 
     /// `SOME_CONSTANT` (symbol `constant` of `function`'s file) that this
     /// site read before, while no constant has been defined since.
     #[inline(never)]
-    pub fn direct_constant(&self, function: DirectFn, constant: SymbolId) -> Option<Value> {
-        self.machine
+    pub fn direct_constant(&mut self, function: DirectFn, constant: SymbolId) -> Option<VmVal> {
+        let value = self
+            .machine
             .code
             .cache(function.0)
-            .known_constant(constant.index(), self.machine.constant_epoch)
+            .known_constant(constant.index(), self.machine.constant_epoch)?;
+        Some(self.machine.registers.heap.from_value(value))
     }
 
     /// `Foo::class`, `self::class`, `static::class`, `parent::class`.
     #[inline(never)]
     pub fn direct_class_name(
-        &self,
+        &mut self,
         function: DirectFn,
         class: SymbolId,
-        (this, called): (Option<&Value>, DirectClass),
-    ) -> Option<Value> {
+        (this, called): (VmVal, DirectClass),
+    ) -> Option<VmVal> {
         let scope = self.scope_class(function);
         let called = self.called_class(function, this, called);
-        self.machine
-            .direct_class_name(function.0, class, scope, called)
+        let value = self
+            .machine
+            .direct_class_name(function.0, class, scope, called)?;
+        Some(self.machine.registers.heap.from_value(value))
     }
 
     /// `Foo::BAR` (and `self::`, `parent::`, `static::`) when the constant
     /// is ready: evaluated, visible, not deprecated.
     #[inline(never)]
     pub fn direct_class_constant(
-        &self,
+        &mut self,
         function: DirectFn,
         (class, name): (SymbolId, NameId),
-        (this, called): (Option<&Value>, DirectClass),
-    ) -> Option<Value> {
+        (this, called): (VmVal, DirectClass),
+    ) -> Option<VmVal> {
         let scope = self.scope_class(function);
         let called = self.called_class(function, this, called);
-        self.machine
-            .direct_named_class_constant(function.0, (class, name), scope, called)
+        let value =
+            self.machine
+                .direct_named_class_constant(function.0, (class, name), scope, called)?;
+        Some(self.machine.registers.heap.from_value(value))
     }
 
     /// `static::BAR`, `$class::BAR`, `$object::BAR` and `$object::class`,
@@ -988,19 +1146,22 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// a declared class.
     #[inline(never)]
     pub fn direct_class_constant_of(
-        &self,
+        &mut self,
         function: DirectFn,
-        class: &Value,
+        class: VmVal,
         name: NameId,
-        (this, called): (Option<&Value>, DirectClass),
-    ) -> Option<Value> {
-        if class.is_reference() {
+        (this, called): (VmVal, DirectClass),
+    ) -> Option<VmVal> {
+        if class.is_ref_handle() {
             return None;
         }
         let scope = self.scope_class(function);
         let called = self.called_class(function, this, called);
-        self.machine
-            .direct_class_constant_of(function.0, class, name, (scope, called))
+        let target = self.machine.registers.heap.to_value_defined(class);
+        let value =
+            self.machine
+                .direct_class_constant_of(function.0, &target, name, (scope, called))?;
+        Some(self.machine.registers.heap.from_value(value))
     }
 
     /// `Foo::$bar[$k1]...` (and `self::`, `parent::`, `static::`) that
@@ -1010,20 +1171,21 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// declared, not visible or not initialized yet restarts.
     #[inline(never)]
     pub fn direct_static_prop(
-        &self,
+        &mut self,
         function: DirectFn,
         path: PathId,
-        (this, called): (Option<&Value>, DirectClass),
-        keys: &[&Value],
+        (this, called): (VmVal, DirectClass),
+        keys: &[VmVal],
         quiet: bool,
-    ) -> Option<Value> {
+    ) -> Option<VmVal> {
         let body = self
             .machine
             .code
             .function(function.0)
             .paths
             .get(path.index())?;
-        self.machine.with_static_property(
+        let heap = &self.machine.registers.heap;
+        let value = self.machine.with_static_property(
             function.0,
             body,
             self.scope_class(function),
@@ -1032,10 +1194,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
                 if keys.is_empty() {
                     Some(root.clone())
                 } else {
-                    elements(root, keys, quiet)
+                    elements_vm(root, keys, heap, quiet)
                 }
             },
-        )
+        )?;
+        Some(self.machine.registers.heap.from_value(value))
     }
 
     /// `BindStatic` (`static $formats = [...];`) of a static variable that
@@ -1043,8 +1206,9 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// computes the initial value, restarts. Only a static whose local the
     /// form never writes is read this way (`phera-native-gen` checks).
     #[inline(never)]
-    pub fn direct_static_var(&self, function: DirectFn, variable: StaticId) -> Option<Value> {
-        self.machine.direct_static_value(function.0, variable)
+    pub fn direct_static_var(&mut self, function: DirectFn, variable: StaticId) -> Option<VmVal> {
+        let value = self.machine.direct_static_value(function.0, variable)?;
+        Some(self.machine.registers.heap.from_value(value))
     }
 
     /// `CallNativeDirect` of a pure built-in (`str_contains`, `substr`,
@@ -1052,12 +1216,15 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// them without a diagnostic or a conversion.
     #[inline(always)]
     pub fn direct_native(
-        &self,
+        &mut self,
         function: DirectFn,
         native: SymbolId,
-        args: &[Option<Value>],
-    ) -> Option<Value> {
-        self.machine.direct_pure_native(function.0, native, args)
+        args: &[VmVal],
+    ) -> Option<VmVal> {
+        let value = self
+            .machine
+            .direct_pure_native_vm(function.0, native, args)?;
+        Some(self.machine.registers.heap.from_value(value))
     }
 
     /// `in_array($needle, [...literal...], $strict)` against unit constant
@@ -1067,7 +1234,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         &self,
         function: DirectFn,
         haystack: ConstId,
-        needle: &Value,
+        needle: VmVal,
         strict: bool,
     ) -> Option<bool> {
         let Some(Value::Array(values)) = self
@@ -1079,10 +1246,15 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         else {
             return None;
         };
-        if needle.is_reference() {
+        if needle.is_ref_handle() {
             return None;
         }
-        crate::calls::fast_natives::literal_contains(values, needle, strict)
+        crate::calls::fast_natives::literal_contains_vm(
+            values,
+            needle,
+            &self.machine.registers.heap,
+            strict,
+        )
     }
 
     /// The single property that `path` of `function` names, read from
@@ -1091,15 +1263,21 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// uninitialized or unset property, a hook, `__get`, a lazy object or a
     /// site not filled yet for this class: `None`.
     #[inline(never)]
-    pub fn direct_prop(&self, function: DirectFn, path: PathId, object: &Value) -> Option<Value> {
-        let Value::Object(object) = object else {
-            return None;
+    pub fn direct_prop(
+        &mut self,
+        function: DirectFn,
+        path: PathId,
+        object: VmVal,
+    ) -> Option<VmVal> {
+        let read = {
+            let object = self.machine.registers.heap.as_object(object)?;
+            let slot = self.direct_prop_slot(function, path, object)?.0;
+            object.read_slot_fast(slot)
         };
-        let slot = self.direct_prop_slot(function, path, object)?.0;
-        match object.read_slot_fast(slot) {
-            SlotRead::Int(integer) => Some(Value::Int(integer)),
-            SlotRead::Float(float) => Some(Value::Float(float)),
-            SlotRead::Value(value) => Some(value),
+        match read {
+            SlotRead::Int(integer) => Some(self.machine.registers.heap.from_int(integer)),
+            SlotRead::Float(float) => Some(VmVal::from_f64(float)),
+            SlotRead::Value(value) => Some(self.machine.registers.heap.from_value(value)),
             SlotRead::Missing | SlotRead::Slow => None,
         }
     }
@@ -1111,24 +1289,26 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// interpreter's fast read does.
     #[inline(never)]
     pub fn direct_elements(
-        &self,
+        &mut self,
         function: DirectFn,
         path: PathId,
-        object: &Value,
-        keys: &[&Value],
+        object: VmVal,
+        keys: &[VmVal],
         quiet: bool,
-    ) -> Option<Value> {
-        let Value::Object(object) = object else {
-            return None;
+    ) -> Option<VmVal> {
+        let value = {
+            let heap = &self.machine.registers.heap;
+            let object = heap.as_object(object)?;
+            let (slot, flags) = self.direct_prop_slot(function, path, object)?;
+            let quiet_null = quiet && (flags & PropSite::PROP_QUIET_NULL) != 0;
+            object
+                .with_properties(|properties| match properties.slot_entry_fast(slot)? {
+                    Some(root) => elements_vm(root, keys, heap, quiet),
+                    None => quiet_null.then_some(Value::Null),
+                })
+                .flatten()?
         };
-        let (slot, flags) = self.direct_prop_slot(function, path, object)?;
-        let quiet_null = quiet && (flags & PropSite::PROP_QUIET_NULL) != 0;
-        object
-            .with_properties(|properties| match properties.slot_entry_fast(slot)? {
-                Some(root) => elements(root, keys, quiet),
-                None => quiet_null.then_some(Value::Null),
-            })
-            .flatten()
+        Some(self.machine.registers.heap.from_value(value))
     }
 
     /// The slot and flags of the property site of `path` for `object`.
@@ -1181,7 +1361,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     }
 
     // -------------------------------------------------------------------------
-    // Property writes (committed effects)
+    // Property writes (`PropWrite` is `Copy` and borrows `value`!)
     // -------------------------------------------------------------------------
 
     /// The write of `value` into the single property that `path` of
@@ -1192,19 +1372,18 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// that float), in a slot that holds no PHP reference and is filled or
     /// may be. That is exactly what the interpreter's `AssignProp` writes
     /// in place; anything else is `None` and the form restarts with
-    /// nothing written. [`commit_prop`] then makes the write, which cannot
+    /// nothing written. [`Self::direct_commit_prop`] then makes the write, which cannot
     /// fail: so a form can check several writes before it makes any.
     #[inline(never)]
     pub fn direct_prop_write(
         &self,
         function: DirectFn,
         path: PathId,
-        object: &Value,
-        value: &Value,
+        object: VmVal,
+        val: VmVal,
     ) -> Option<PropWrite> {
-        let Value::Object(object) = object else {
-            return None;
-        };
+        let heap = &self.machine.registers.heap;
+        let object = heap.as_object(object)?;
         let (body, cache, facts) = self.machine.code.function_parts(function.0);
         let mut site = cache
             .prop_sites_slice(facts, body.paths.len())
@@ -1219,34 +1398,32 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         {
             site = self.direct_prop_write_resolve(function, path, object)?;
         }
+        if val.is_undef() || val.is_ref_handle() {
+            return None;
+        }
         let untyped = site.scope_flags & PropSite::PROP_UNTYPED != 0;
-        let stored = match value {
-            Value::Reference(_) => return None,
-            Value::Int(integer) => {
-                if untyped || site.scope_flags & PropSite::PROP_ALLOWS_INT != 0 {
-                    Value::Int(*integer)
-                } else if site.type_mask.intersects(phera_bytecode::TypeMask::FLOAT) {
-                    Value::Float(*integer as f64)
-                } else {
-                    return None;
-                }
+        let stored = if let Some(integer) = heap.as_int(val) {
+            if untyped || site.scope_flags & PropSite::PROP_ALLOWS_INT != 0 {
+                val
+            } else if site.type_mask.intersects(TypeMask::FLOAT) {
+                VmVal::from_f64(integer as f64)
+            } else {
+                return None;
             }
-            Value::Float(float) => {
-                if untyped || site.type_mask.intersects(phera_bytecode::TypeMask::FLOAT) {
-                    Value::Float(*float)
-                } else {
-                    return None;
-                }
+        } else if val.is_float() {
+            if untyped || site.type_mask.intersects(TypeMask::FLOAT) {
+                val
+            } else {
+                return None;
             }
-            other => {
-                if !untyped
-                    && !site.type_mask.intersects(crate::types::own_type(other))
-                    && !self.class_typed_accepts(site, object, other)
-                {
-                    return None;
-                }
-                crate::fast::duplicate(other)
+        } else {
+            if !untyped
+                && !site.type_mask.intersects(heap.own_type(val))
+                && !self.class_typed_accepts_vm(site, object, val)
+            {
+                return None;
             }
+            val
         };
         let slot = site.slot as usize;
         let fill = site.scope_flags & PropSite::PROP_FILLS_MISSING != 0;
@@ -1257,11 +1434,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
                 Some(None) => fill,
             })
             .unwrap_or(false);
-        if !writable {
-            discard(stored);
-            return None;
-        }
-        Some(PropWrite {
+        writable.then_some(PropWrite {
             slot,
             fill,
             value: stored,
@@ -1272,20 +1445,20 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// `value` by its class (`private ?WrapperClock $clock`), as the typed
     /// loop checks it.
     #[inline(never)]
-    fn class_typed_accepts(
+    fn class_typed_accepts_vm(
         &self,
         site: PropSite,
         object: &phera_value::Object,
-        value: &Value,
+        val: VmVal,
     ) -> bool {
         if site.scope_flags & PropSite::PROP_HAS_CLASS_TYPE == 0 {
             return false;
         }
-        let Value::Object(value) = value else {
+        let Some(val_obj) = self.machine.registers.heap.as_object(val) else {
             return false;
         };
         let (Some(value_class), Some(owner)) = (
-            value.class.as_any().downcast_ref::<Class>(),
+            val_obj.class.as_any().downcast_ref::<Class>(),
             object.class.as_any().downcast_ref::<Class>(),
         ) else {
             return false;
@@ -1315,56 +1488,601 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         (site.scope_flags & PropSite::PROP_WRITABLE != 0).then_some(site)
     }
 
+    #[inline(never)]
+    pub fn direct_commit_prop(&self, object: VmVal, write: PropWrite) {
+        let heap = &self.machine.registers.heap;
+        let Some(object) = heap.as_object(object) else {
+            return;
+        };
+        let value = heap.to_value_defined(write.value);
+        let res = object.write_slot_plain_fast(write.slot, value, write.fill);
+        debug_assert!(res.is_ok(), "a checked property write failed");
+    }
+
     /// `$object->property = $value` in one step: [`Self::direct_prop_write`],
-    /// then [`commit_prop`].
+    /// then [`Self::direct_commit_prop`].
     #[inline(always)]
     pub fn direct_assign_prop(
         &self,
         function: DirectFn,
         path: PathId,
-        object: &Value,
-        value: &Value,
+        object: VmVal,
+        val: VmVal,
     ) -> Option<()> {
-        let write = self.direct_prop_write(function, path, object, value)?;
-        commit_prop(object, write);
+        let write = self.direct_prop_write(function, path, object, val)?;
+        self.direct_commit_prop(object, write);
         Some(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Arrays in direct-body locals
+    // -------------------------------------------------------------------------
+
+    #[inline(always)]
+    pub fn direct_new_array(&mut self, capacity: u16) -> VmVal {
+        if capacity == 0 {
+            VmVal::EMPTY_ARR
+        } else {
+            self.machine
+                .registers
+                .heap
+                .alloc_arr(Rc::new(PhpArray::with_capacity(capacity as usize)))
+        }
+    }
+
+    #[inline(never)]
+    pub fn direct_array_set<M: DirectMask>(
+        &mut self,
+        locals: &mut [VmVal],
+        rc_mask: &mut M,
+        idx: usize,
+        key: VmVal,
+        val: VmVal,
+    ) -> Option<()> {
+        if val.is_undef() || val.is_ref_handle() {
+            return None;
+        }
+        let heap = &mut self.machine.registers.heap;
+        let key = vm_array_key(key, heap)?;
+        let value = heap.to_value_defined(val);
+        let root_val = locals[idx];
+        let mut v = root_val;
+        let target = heap.make_array_mut(&mut v)?;
+        target.insert(key, value);
+        if v != root_val {
+            locals[idx] = v;
+            if v.is_rc() && !root_val.is_rc() {
+                rc_mask.set_bit(idx);
+            }
+        }
+        Some(())
+    }
+
+    #[inline(never)]
+    pub fn direct_array_push<M: DirectMask>(
+        &mut self,
+        locals: &mut [VmVal],
+        rc_mask: &mut M,
+        idx: usize,
+        val: VmVal,
+    ) -> Option<()> {
+        if val.is_undef() || val.is_ref_handle() {
+            return None;
+        }
+        let heap = &mut self.machine.registers.heap;
+        let value = heap.to_value_defined(val);
+        let root_val = locals[idx];
+        let mut v = root_val;
+        let target = heap.make_array_mut(&mut v)?;
+        let res = target.push(value);
+        if v != root_val {
+            locals[idx] = v;
+            if v.is_rc() && !root_val.is_rc() {
+                rc_mask.set_bit(idx);
+            }
+        }
+        res.ok()?;
+        Some(())
+    }
+
+    #[inline(never)]
+    pub fn direct_append<M: DirectMask>(
+        &mut self,
+        locals: &mut [VmVal],
+        rc_mask: &mut M,
+        idx: usize,
+        val: VmVal,
+    ) -> Option<()> {
+        self.direct_array_push(locals, rc_mask, idx, val)
+    }
+
+    #[inline(never)]
+    pub fn direct_assign_index<M: DirectMask>(
+        &mut self,
+        locals: &mut [VmVal],
+        rc_mask: &mut M,
+        idx: usize,
+        key: VmVal,
+        val: VmVal,
+    ) -> Option<()> {
+        if val.is_undef() || val.is_ref_handle() {
+            return None;
+        }
+        let heap = &mut self.machine.registers.heap;
+        let key_val = heap.to_value(key)?;
+        let value = heap.to_value_defined(val);
+        let root_val = locals[idx];
+        let mut v = root_val;
+        let target = heap.make_array_rc_mut(&mut v)?;
+        let res = crate::calls::fast_element_writes::write_local_index(target, &key_val, value);
+        if v != root_val {
+            locals[idx] = v;
+            if v.is_rc() && !root_val.is_rc() {
+                rc_mask.set_bit(idx);
+            }
+        }
+        res.ok()?;
+        Some(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Operators, casts, switches, indexing, built-ins
+    // -------------------------------------------------------------------------
+
+    #[inline(always)]
+    pub fn direct_binary(&mut self, op: BinaryOp, lhs: VmVal, rhs: VmVal) -> Option<VmVal> {
+        if let (Some(left), Some(right)) = (lhs.as_i48(), rhs.as_i48()) {
+            let out = match op {
+                BinaryOp::Add => self
+                    .machine
+                    .registers
+                    .heap
+                    .from_int(left.checked_add(right)?),
+                BinaryOp::Subtract => self
+                    .machine
+                    .registers
+                    .heap
+                    .from_int(left.checked_sub(right)?),
+                BinaryOp::Multiply => self
+                    .machine
+                    .registers
+                    .heap
+                    .from_int(left.checked_mul(right)?),
+                BinaryOp::Less => VmVal::from_bool(left < right),
+                BinaryOp::LessEqual => VmVal::from_bool(left <= right),
+                BinaryOp::Greater => VmVal::from_bool(left > right),
+                BinaryOp::GreaterEqual => VmVal::from_bool(left >= right),
+                BinaryOp::Equal | BinaryOp::Identical => VmVal::from_bool(left == right),
+                BinaryOp::NotEqual | BinaryOp::NotIdentical => VmVal::from_bool(left != right),
+                _ => return self.direct_binary_general(op, lhs, rhs),
+            };
+            return Some(out);
+        }
+        if matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
+            && let Some(same) = lhs.fast_scalar_identical(rhs)
+        {
+            return Some(VmVal::from_bool(same == (op == BinaryOp::Identical)));
+        }
+        self.direct_binary_general(op, lhs, rhs)
+    }
+
+    #[inline(never)]
+    fn direct_binary_general(&mut self, op: BinaryOp, lhs: VmVal, rhs: VmVal) -> Option<VmVal> {
+        let heap = &self.machine.registers.heap;
+        if lhs.is_undef() || rhs.is_undef() {
+            return None;
+        }
+        let (mut left, mut right) = (Value::Null, Value::Null);
+        let left = heap.borrow_value(lhs, &mut left);
+        let right = heap.borrow_value(rhs, &mut right);
+        if matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
+            && let Some(same) = crate::fast::identity_condition(left, right)
+        {
+            return Some(VmVal::from_bool(same == (op == BinaryOp::Identical)));
+        }
+        let value = crate::fast_values::plain_binary(op, left, right)?;
+        Some(self.machine.registers.heap.from_value(value))
+    }
+
+    #[inline(always)]
+    pub fn direct_holds(&self, op: BinaryOp, lhs: VmVal, rhs: VmVal) -> Option<bool> {
+        if let (Some(left), Some(right)) = (lhs.as_i48(), rhs.as_i48()) {
+            return Some(match op {
+                BinaryOp::Less => left < right,
+                BinaryOp::LessEqual => left <= right,
+                BinaryOp::Greater => left > right,
+                BinaryOp::GreaterEqual => left >= right,
+                BinaryOp::Equal | BinaryOp::Identical => left == right,
+                BinaryOp::NotEqual | BinaryOp::NotIdentical => left != right,
+                _ => return self.direct_holds_general(op, lhs, rhs),
+            });
+        }
+        if matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
+            && let Some(same) = lhs.fast_scalar_identical(rhs)
+        {
+            return Some(same == (op == BinaryOp::Identical));
+        }
+        self.direct_holds_general(op, lhs, rhs)
+    }
+
+    #[inline(never)]
+    fn direct_holds_general(&self, op: BinaryOp, lhs: VmVal, rhs: VmVal) -> Option<bool> {
+        let heap = &self.machine.registers.heap;
+        if lhs.is_undef() || rhs.is_undef() {
+            return None;
+        }
+        let (mut left, mut right) = (Value::Null, Value::Null);
+        let left = heap.borrow_value(lhs, &mut left);
+        let right = heap.borrow_value(rhs, &mut right);
+        if matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
+            && let Some(same) = crate::fast::identity_condition(left, right)
+        {
+            return Some(same == (op == BinaryOp::Identical));
+        }
+        crate::fast_values::binary_condition(op, left, right)
+    }
+
+    #[inline(never)]
+    pub fn direct_unary(&mut self, op: UnaryOp, val: VmVal) -> Option<VmVal> {
+        if op == UnaryOp::Not {
+            if val.as_f64().is_some_and(f64::is_nan) {
+                return None;
+            }
+            return Some(VmVal::from_bool(!self.direct_truthy(val)));
+        }
+        if op == UnaryOp::Negate
+            && let Some(i) = self.machine.registers.heap.as_int(val)
+            && let Some(neg) = i.checked_neg()
+        {
+            return Some(self.machine.registers.heap.from_int(neg));
+        }
+        let value = self.machine.registers.heap.to_value(val)?;
+        let out = crate::fast_values::quiet_unary(op, &value)?;
+        Some(self.machine.registers.heap.from_value(out))
+    }
+
+    #[inline(never)]
+    pub fn direct_cast(&mut self, kind: CastKind, val: VmVal) -> Option<VmVal> {
+        let heap = &mut self.machine.registers.heap;
+        Some(match kind {
+            CastKind::Bool => {
+                if val.is_obj_handle()
+                    || val.is_res_handle()
+                    || val.is_ref_handle()
+                    || val.as_f64().is_some_and(f64::is_nan)
+                {
+                    return None;
+                }
+                VmVal::from_bool(heap.is_truthy(val))
+            }
+            CastKind::Int => {
+                if let Some(i) = heap.as_int(val) {
+                    heap.from_int(i)
+                } else if let Some(b) = val.as_bool() {
+                    VmVal::from_i48_unchecked(i64::from(b))
+                } else if val.is_null() {
+                    VmVal::from_i48_unchecked(0)
+                } else {
+                    return None;
+                }
+            }
+            CastKind::Float => {
+                if val.is_float() {
+                    val
+                } else {
+                    let i = heap.as_int(val)?;
+                    VmVal::from_f64(i as f64)
+                }
+            }
+            CastKind::String if val.is_string() => {
+                heap.inc_ref(val);
+                val
+            }
+            _ => return None,
+        })
+    }
+
+    #[inline(always)]
+    pub fn direct_truthy(&self, val: VmVal) -> bool {
+        if let Some(b) = val.as_bool() {
+            return b;
+        }
+        if val.is_null() {
+            return false;
+        }
+        if let Some(i) = val.as_i48() {
+            return i != 0;
+        }
+        self.machine.registers.heap.is_truthy(val)
+    }
+
+    #[inline(always)]
+    pub fn direct_switch_int(&self, val: VmVal) -> Option<i64> {
+        self.machine.registers.heap.as_int(val)
+    }
+
+    #[inline(always)]
+    pub fn direct_switch_str(&mut self, val: VmVal) -> Option<&[u8]> {
+        self.machine
+            .registers
+            .heap
+            .str_bytes(val, &mut self.small_buf)
+    }
+
+    #[inline(always)]
+    pub fn direct_inc_dec<M: DirectMask>(
+        &mut self,
+        mode: IncDec,
+        locals: &mut [VmVal],
+        rc_mask: &mut M,
+        idx: usize,
+    ) -> Option<VmVal> {
+        let old = self.machine.registers.heap.as_int(locals[idx])?;
+        let new = match mode {
+            IncDec::PreIncrement | IncDec::PostIncrement => old.checked_add(1)?,
+            IncDec::PreDecrement | IncDec::PostDecrement => old.checked_sub(1)?,
+        };
+        let new_val = self.machine.registers.heap.from_int(new);
+        set_slot(self, locals, rc_mask, idx, new_val);
+        let result = match mode {
+            IncDec::PostIncrement | IncDec::PostDecrement => old,
+            IncDec::PreIncrement | IncDec::PreDecrement => new,
+        };
+        Some(self.machine.registers.heap.from_int(result))
+    }
+
+    #[inline(always)]
+    pub fn direct_step<M: DirectMask>(
+        &mut self,
+        locals: &mut [VmVal],
+        rc_mask: &mut M,
+        idx: usize,
+        delta: i8,
+    ) -> Option<()> {
+        let cur = self.machine.registers.heap.as_int(locals[idx])?;
+        let next = cur.checked_add(i64::from(delta))?;
+        let next_val = self.machine.registers.heap.from_int(next);
+        set_slot(self, locals, rc_mask, idx, next_val);
+        Some(())
+    }
+
+    #[inline(never)]
+    pub fn direct_index(&mut self, base: VmVal, key: VmVal, mode: FetchMode) -> Option<VmVal> {
+        self.direct_index_chain(base, &[key], mode)
+    }
+
+    #[inline(never)]
+    pub fn direct_index_chain(
+        &mut self,
+        base: VmVal,
+        keys: &[VmVal],
+        mode: FetchMode,
+    ) -> Option<VmVal> {
+        let quiet = match mode {
+            FetchMode::Read => false,
+            FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty => true,
+            FetchMode::Destructure => return None,
+        };
+        if keys.is_empty() {
+            return None;
+        }
+        let found: Value = {
+            let heap = &self.machine.registers.heap;
+            if base.is_null() {
+                return quiet.then_some(VmVal::NULL);
+            }
+            let array = heap.as_array(base)?;
+            let mut current = match lookup_vm(array, keys[0], heap)? {
+                Some(Value::Reference(_)) => return None,
+                Some(elem) => elem,
+                None if quiet => return Some(VmVal::NULL),
+                None => return None,
+            };
+            for &key in &keys[1..] {
+                match current {
+                    Value::Array(inner) => match lookup_vm(inner, key, heap)? {
+                        Some(Value::Reference(_)) => return None,
+                        Some(elem) => current = elem,
+                        None if quiet => return Some(VmVal::NULL),
+                        None => return None,
+                    },
+                    Value::Null if quiet => return Some(VmVal::NULL),
+                    _ => return None,
+                }
+            }
+            current.clone()
+        };
+        Some(self.machine.registers.heap.from_value(found))
+    }
+
+    #[inline(never)]
+    pub fn direct_builtin_unary(&mut self, op: BuiltinUnary, val: VmVal) -> Option<VmVal> {
+        if let BuiltinUnary::GetClass = op
+            && let Some(object) = self.machine.registers.heap.as_object(val)
+        {
+            let name = Value::from(object.class.name());
+            return Some(self.machine.registers.heap.from_value(name));
+        }
+        crate::builtin_calls::builtin_vm_val(op, val, &mut self.machine.registers.heap)
+    }
+
+    #[inline(always)]
+    pub fn direct_type_check(&self, mask: TypeMask, val: VmVal) -> Option<bool> {
+        if val.is_undef() || val.is_ref_handle() {
+            return None;
+        }
+        Some(mask.intersects(self.machine.registers.heap.own_type(val)))
+    }
+
+    #[inline(always)]
+    pub fn direct_key_exists(&self, key: VmVal, array: VmVal) -> Option<bool> {
+        let heap = &self.machine.registers.heap;
+        let arr = heap.as_array(array)?;
+        if let Some(i) = heap.as_int(key) {
+            return Some(arr.get_int(i).is_some());
+        }
+        if let Some(b) = key.as_bool() {
+            return Some(arr.get_int(i64::from(b)).is_some());
+        }
+        if key.is_null() {
+            return Some(arr.get_str_bytes(b"").is_some());
+        }
+        let mut small = [0u8; 5];
+        if let Some(bytes) = heap.str_bytes(key, &mut small) {
+            return Some(arr.get_str_bytes(bytes).is_some());
+        }
+        None
+    }
+
+    // -------------------------------------------------------------------------
+    // By-value `foreach` iterators (`Iter` is `Copy`; array lives in `locals[slot]`)
+    // -------------------------------------------------------------------------
+
+    #[inline(always)]
+    pub fn direct_iter_start<M: DirectMask>(
+        &mut self,
+        iter: &mut Iter,
+        locals: &mut [VmVal],
+        rc_mask: &mut M,
+        slot: usize,
+        val: VmVal,
+    ) -> Option<()> {
+        if !val.is_arr_handle() && !val.is_empty_arr() {
+            return None;
+        }
+        let dup = self.direct_dup(val);
+        set_slot(self, locals, rc_mask, slot, dup);
+        iter.position = 0;
+        iter.has_position = false;
+        iter.started = false;
+        Some(())
+    }
+
+    #[inline(always)]
+    pub fn direct_iter_next<M: DirectMask>(
+        &mut self,
+        iter: &mut Iter,
+        locals: &mut [VmVal],
+        rc_mask: &mut M,
+        slot: usize,
+        dst_slot: usize,
+    ) -> Option<bool> {
+        let entry = self.iter_step_vm(iter, locals[slot])?;
+        match entry {
+            Some((_, element)) => {
+                let elem_vm = self.machine.registers.heap.from_value(element);
+                set_slot(self, locals, rc_mask, dst_slot, elem_vm);
+                Some(true)
+            }
+            None => Some(false),
+        }
+    }
+
+    #[inline(always)]
+    pub fn direct_iter_next_keyed<M: DirectMask>(
+        &mut self,
+        iter: &mut Iter,
+        locals: &mut [VmVal],
+        rc_mask: &mut M,
+        slot: usize,
+        key_slot: usize,
+        dst_slot: usize,
+    ) -> Option<bool> {
+        let entry = self.iter_step_vm(iter, locals[slot])?;
+        match entry {
+            Some((index, element)) => {
+                let elem_vm = self.machine.registers.heap.from_value(element);
+                set_slot(self, locals, rc_mask, dst_slot, elem_vm);
+                let key_vm = self.machine.registers.heap.from_value(Value::from(index));
+                set_slot(self, locals, rc_mask, key_slot, key_vm);
+                Some(true)
+            }
+            None => Some(false),
+        }
+    }
+
+    #[inline(always)]
+    pub fn direct_iter_end<M: DirectMask>(
+        &mut self,
+        locals: &mut [VmVal],
+        rc_mask: &mut M,
+        slot: usize,
+    ) {
+        clear_slot(self, locals, rc_mask, slot);
+    }
+
+    #[inline(always)]
+    fn iter_step_vm(
+        &self,
+        iter: &mut Iter,
+        array_val: VmVal,
+    ) -> Option<Option<(phera_value::ArrayKey, Value)>> {
+        let array = self.machine.registers.heap.as_array(array_val)?;
+        let position = match (iter.started, iter.has_position) {
+            (true, true) => array.next_position(iter.position),
+            (true, false) => None,
+            (false, _) => array.first_position(),
+        };
+        match position {
+            Some(pos) => {
+                iter.position = pos;
+                iter.has_position = true;
+            }
+            None => {
+                iter.has_position = false;
+            }
+        }
+        iter.started = true;
+        let Some((key, value)) = position.and_then(|pos| array.entry_at(pos)) else {
+            return Some(None);
+        };
+        let value = match value {
+            Value::Reference(cell) => crate::fast::duplicate(&*cell.try_borrow().ok()?),
+            value => crate::fast::duplicate(value),
+        };
+        Some(Some((key, value)))
     }
 }
 
-/// A checked property write ([`NativeAotCtx::direct_prop_write`]) that
-/// [`commit_prop`] makes.
+/// A checked property write that [`NativeAotCtx::direct_commit_prop`] makes.
+/// `Copy` (zero `Drop`): borrows `value` from the caller's live local until commit.
+#[derive(Clone, Copy)]
 pub struct PropWrite {
     slot: usize,
     fill: bool,
-    value: Value,
+    value: VmVal,
 }
 
-/// Makes a write [`NativeAotCtx::direct_prop_write`] checked, on the same
-/// object. Nothing between the check and this runs PHP code (no destructor
-/// runs outside the guarded loop, the only loop direct forms run in), and a
-/// write changes only its own slot, so the slot still takes the value.
-/// The old value is let go of here.
-#[inline(never)]
-pub fn commit_prop(object: &Value, write: PropWrite) {
-    let Value::Object(object) = object else {
-        return;
-    };
-    match object.write_slot_plain_fast(write.slot, write.value, write.fill) {
-        Ok(old) => discard_option(old),
-        Err(value) => {
-            debug_assert!(false, "a checked property write failed");
-            discard(value);
+/// `Copy` cursor for a by-value `foreach` loop on the Rust stack.
+/// The snapshot array handle itself lives in the direct body's `locals[slot]`
+/// so the single `rc_mask` epilogue releases it on both normal exit and restart.
+#[derive(Clone, Copy, Default)]
+pub struct Iter {
+    position: usize,
+    has_position: bool,
+    started: bool,
+}
+
+impl Iter {
+    pub const fn new() -> Self {
+        Self {
+            position: 0,
+            has_position: false,
+            started: false,
         }
     }
 }
 
+const _: () = assert!(!std::mem::needs_drop::<Iter>());
+const _: () = assert!(!std::mem::needs_drop::<PropWrite>());
+
 /// `$value[$k1][$k2]...` of an array, for integer and string keys.
 #[inline(never)]
-fn elements(root: &Value, keys: &[&Value], quiet: bool) -> Option<Value> {
+fn elements_vm(root: &Value, keys: &[VmVal], heap: &VmHeap, quiet: bool) -> Option<Value> {
     let mut current = root;
-    for key in keys {
+    for &key in keys {
         match current {
-            Value::Array(array) => match lookup(array, key)? {
+            Value::Array(array) => match lookup_vm(array, key, heap)? {
                 Some(Value::Reference(_)) => return None,
                 Some(element) => current = element,
                 None if quiet => return Some(Value::Null),
@@ -1383,458 +2101,43 @@ fn elements(root: &Value, keys: &[&Value], quiet: bool) -> Option<Value> {
 /// The element of `array` at an integer or string `key` (`Some(None)`
 /// when there is none); `None` for any other kind of key.
 #[inline(always)]
-fn lookup<'a>(array: &'a PhpArray, key: &Value) -> Option<Option<&'a Value>> {
-    Some(match key {
-        Value::Int(integer) => array.get_int(*integer),
-        Value::InternedStr(string) => array.get_interned(string),
-        Value::String(string) => array.get_str(string),
-        _ => return None,
-    })
+fn lookup_vm<'a>(array: &'a PhpArray, key: VmVal, heap: &VmHeap) -> Option<Option<&'a Value>> {
+    if let Some(integer) = heap.as_int(key) {
+        return Some(array.get_int(integer));
+    }
+    if key.is_interned() {
+        return Some(array.get_interned(key.intern_id().resolve()));
+    }
+    if key.is_small_str() {
+        let (buf, len) = key.small_str_bytes();
+        return Some(array.get_str_bytes(&buf[..len]));
+    }
+    if let Some(string) = heap.as_php_string(key) {
+        return Some(array.get_str(string));
+    }
+    None
 }
 
-// -----------------------------------------------------------------------------
-// Values on the Rust stack
-// -----------------------------------------------------------------------------
-
-/// Writes `value` into a local, releasing what it held out of line.
 #[inline(always)]
-pub fn set(slot: &mut Option<Value>, value: Value) {
-    let old = slot.replace(value);
-    if crate::fast::holds_plain(&old) {
-        std::mem::forget(old);
-    } else {
-        super::values::release(old);
+fn vm_array_key(key: VmVal, heap: &VmHeap) -> Option<phera_value::ArrayKey> {
+    if let Some(integer) = heap.as_int(key) {
+        return Some(phera_value::ArrayKey::Int(integer));
     }
-}
-
-/// Empties a local, releasing what it held out of line.
-#[inline(always)]
-pub fn clear(slot: &mut Option<Value>) {
-    let old = slot.take();
-    if crate::fast::holds_plain(&old) {
-        std::mem::forget(old);
-    } else {
-        super::values::release(old);
-    }
-}
-
-/// Lets go of a value, releasing it out of line.
-#[inline(always)]
-pub fn discard(value: Value) {
-    let value = Some(value);
-    if crate::fast::holds_plain(&value) {
-        std::mem::forget(value);
-    } else {
-        super::values::release(value);
-    }
-}
-
-/// Moves a value out of a local, which is then empty.
-#[inline(always)]
-pub fn take(slot: &mut Option<Value>) -> Option<Value> {
-    slot.take()
-}
-
-/// A copy of a value, as an assignment or a by-value send makes it.
-#[inline(always)]
-pub fn copy(value: &Value) -> Value {
-    crate::fast::duplicate(value)
-}
-
-// -----------------------------------------------------------------------------
-// Arrays in locals
-// -----------------------------------------------------------------------------
-//
-// A direct form's locals are Rust locals: writing an array one holds is a
-// copy-on-write change of that local alone (a shared array is separated
-// first), which nobody else sees, so a restart after it is as exact as one
-// before it. The writes below are the interpreter's in-place ones; anything
-// they do not take (a key other than an integer or a string, an element
-// that is a PHP reference, a local that holds no array, the next index
-// already used) restarts.
-
-/// `[]` or the start of an array literal with room for `capacity` elements.
-#[inline(always)]
-pub fn new_array(capacity: u16) -> Value {
-    crate::arrays::new_array(capacity)
-}
-
-/// `ArraySet` of an array literal under construction: `[$key => $value]`.
-#[inline(never)]
-pub fn array_set(array: &mut Option<Value>, key: &Value, value: &Value) -> Option<()> {
-    let key = match key {
-        Value::Int(integer) => phera_value::ArrayKey::Int(*integer),
-        Value::InternedStr(string) => match string.numeric_key() {
-            Some(integer) => phera_value::ArrayKey::Int(integer),
-            None => phera_value::ArrayKey::Interned(string),
-        },
-        Value::String(string) => phera_value::ArrayKey::from_string(string.clone()),
-        _ => return None,
-    };
-    if value.is_reference() {
-        return None;
-    }
-    let Some(Value::Array(target)) = array else {
-        return None;
-    };
-    discard_option(std::rc::Rc::make_mut(target).insert(key, value.clone()));
-    Some(())
-}
-
-/// `ArrayPush` of an array literal under construction: `[$value]`.
-#[inline(never)]
-pub fn array_push(array: &mut Option<Value>, value: &Value) -> Option<()> {
-    if value.is_reference() {
-        return None;
-    }
-    let Some(Value::Array(target)) = array else {
-        return None;
-    };
-    std::rc::Rc::make_mut(target).push(value.clone()).ok()?;
-    Some(())
-}
-
-/// `$local[] = $value` (`AppendLocal`) of an array local.
-#[inline(never)]
-pub fn append(local: &mut Option<Value>, value: &Value) -> Option<()> {
-    if value.is_reference() {
-        return None;
-    }
-    let Some(Value::Array(target)) = local else {
-        return None;
-    };
-    std::rc::Rc::make_mut(target)
-        .push(crate::fast::duplicate(value))
-        .ok()?;
-    Some(())
-}
-
-/// `$local[$key] = $value` (`AssignPath` of one index) of an array local.
-#[inline(never)]
-pub fn assign_index(local: &mut Option<Value>, key: &Value, value: &Value) -> Option<()> {
-    if value.is_reference() {
-        return None;
-    }
-    let Some(Value::Array(target)) = local else {
-        return None;
-    };
-    match crate::calls::fast_element_writes::write_local_index(
-        target,
-        key,
-        crate::fast::duplicate(value),
-    ) {
-        Ok(old) => {
-            discard_option(old);
-            Some(())
-        }
-        Err(value) => {
-            discard(value);
-            None
-        }
-    }
-}
-
-/// `lhs <op> rhs` when it raises nothing: integers and floats inline, any
-/// other plain operands out of line.
-#[inline(always)]
-pub fn binary(op: BinaryOp, lhs: &Value, rhs: &Value) -> Option<Value> {
-    if let (Value::Int(left), Value::Int(right)) = (lhs, rhs) {
-        let (left, right) = (*left, *right);
-        let value = match op {
-            BinaryOp::Add => Value::Int(left.checked_add(right)?),
-            BinaryOp::Subtract => Value::Int(left.checked_sub(right)?),
-            BinaryOp::Multiply => Value::Int(left.checked_mul(right)?),
-            BinaryOp::Less => Value::Bool(left < right),
-            BinaryOp::LessEqual => Value::Bool(left <= right),
-            BinaryOp::Greater => Value::Bool(left > right),
-            BinaryOp::GreaterEqual => Value::Bool(left >= right),
-            BinaryOp::Equal | BinaryOp::Identical => Value::Bool(left == right),
-            BinaryOp::NotEqual | BinaryOp::NotIdentical => Value::Bool(left != right),
-            _ => return binary_general(op, lhs, rhs),
-        };
-        return Some(value);
-    }
-    binary_general(op, lhs, rhs)
-}
-
-#[inline(never)]
-fn binary_general(op: BinaryOp, lhs: &Value, rhs: &Value) -> Option<Value> {
-    if matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
-        && let Some(same) = crate::fast::identity_condition(lhs, rhs)
-    {
-        return Some(Value::Bool(same == (op == BinaryOp::Identical)));
-    }
-    crate::fast_values::plain_binary(op, lhs, rhs)
-}
-
-/// Whether `lhs <op> rhs` holds, when deciding it raises nothing.
-#[inline(always)]
-pub fn holds(op: BinaryOp, lhs: &Value, rhs: &Value) -> Option<bool> {
-    if let (Value::Int(left), Value::Int(right)) = (lhs, rhs) {
-        let (left, right) = (*left, *right);
-        return Some(match op {
-            BinaryOp::Less => left < right,
-            BinaryOp::LessEqual => left <= right,
-            BinaryOp::Greater => left > right,
-            BinaryOp::GreaterEqual => left >= right,
-            BinaryOp::Equal | BinaryOp::Identical => left == right,
-            BinaryOp::NotEqual | BinaryOp::NotIdentical => left != right,
-            _ => return holds_general(op, lhs, rhs),
+    if key.is_interned() {
+        let s = key.intern_id().resolve();
+        return Some(match s.numeric_key() {
+            Some(i) => phera_value::ArrayKey::Int(i),
+            None => phera_value::ArrayKey::Interned(s),
         });
     }
-    holds_general(op, lhs, rhs)
-}
-
-#[inline(never)]
-fn holds_general(op: BinaryOp, lhs: &Value, rhs: &Value) -> Option<bool> {
-    if matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
-        && let Some(same) = crate::fast::identity_condition(lhs, rhs)
-    {
-        return Some(same == (op == BinaryOp::Identical));
+    if key.is_small_str() {
+        let (buf, len) = key.small_str_bytes();
+        return Some(phera_value::ArrayKey::from_string(PhpString::from(
+            &buf[..len],
+        )));
     }
-    crate::fast_values::binary_condition(op, lhs, rhs)
-}
-
-/// `<op> value` when it raises nothing.
-#[inline(never)]
-pub fn unary(op: UnaryOp, value: &Value) -> Option<Value> {
-    if op == UnaryOp::Not {
-        return Some(Value::Bool(!truthy(value)));
+    if let Some(string) = heap.as_php_string(key) {
+        return Some(phera_value::ArrayKey::from_string(string.clone()));
     }
-    crate::fast_values::quiet_unary(op, value)
-}
-
-/// `(type) value` when the conversion is plain: `(bool)` of anything a
-/// condition tests, and the casts that keep a value's kind.
-#[inline(never)]
-pub fn cast(kind: CastKind, value: &Value) -> Option<Value> {
-    Some(match (kind, value) {
-        (CastKind::Bool, Value::Object(_) | Value::Resource(_) | Value::Reference(_)) => {
-            return None;
-        }
-        (CastKind::Bool, value) => Value::Bool(truthy(value)),
-        (CastKind::Int, Value::Int(integer)) => Value::Int(*integer),
-        (CastKind::Int, Value::Bool(boolean)) => Value::Int(i64::from(*boolean)),
-        (CastKind::Int, Value::Null) => Value::Int(0),
-        (CastKind::Float, Value::Float(float)) => Value::Float(*float),
-        (CastKind::Float, Value::Int(integer)) => Value::Float(*integer as f64),
-        (CastKind::String, Value::InternedStr(_) | Value::String(_)) => value.clone(),
-        _ => return None,
-    })
-}
-
-/// Whether a value is truthy (`if ($value)`).
-#[inline(always)]
-pub fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Bool(value) => *value,
-        Value::Int(value) => *value != 0,
-        Value::Null => false,
-        other => to_bool(other),
-    }
-}
-
-/// Whether a value is null (`$value ?? ...`, `=== null` branches).
-#[inline(always)]
-pub fn is_null(value: &Value) -> bool {
-    matches!(value, Value::Null)
-}
-
-/// The integer a `switch` subject holds, for a `match` over integer cases;
-/// `None` (unset or anything but an integer) runs the comparisons.
-#[inline(always)]
-pub fn switch_int(slot: Option<&Value>) -> Option<i64> {
-    match slot {
-        Some(Value::Int(value)) => Some(*value),
-        _ => None,
-    }
-}
-
-/// The bytes of the string a `switch` subject holds, for a `match` over
-/// cases that are not numeric strings (so that `==` is byte equality);
-/// `None` runs the comparisons.
-#[inline(always)]
-pub fn switch_str(slot: Option<&Value>) -> Option<&[u8]> {
-    match slot {
-        Some(Value::InternedStr(text)) => Some(text.as_bytes()),
-        Some(Value::String(text)) => Some(text.as_bytes()),
-        _ => None,
-    }
-}
-
-/// `$local++` and friends of an integer local: the new value goes into the
-/// local, the expression's value is the answer. Overflow and anything but
-/// an integer are the canonical path's.
-#[inline(always)]
-pub fn inc_dec(mode: IncDec, slot: &mut Option<Value>) -> Option<Value> {
-    let Some(Value::Int(current)) = slot else {
-        return None;
-    };
-    let old = *current;
-    let new = match mode {
-        IncDec::PreIncrement | IncDec::PostIncrement => old.checked_add(1)?,
-        IncDec::PreDecrement | IncDec::PostDecrement => old.checked_sub(1)?,
-    };
-    *current = new;
-    Some(Value::Int(match mode {
-        IncDec::PostIncrement | IncDec::PostDecrement => old,
-        IncDec::PreIncrement | IncDec::PreDecrement => new,
-    }))
-}
-
-/// The `$local += delta` of a counting loop's `IncLocalJump` on an
-/// integer local, in place. Overflow (PHP's int-to-float promotion) and
-/// anything but an integer are the canonical path's.
-#[inline(always)]
-pub fn step(slot: &mut Option<Value>, delta: i8) -> Option<()> {
-    let Some(Value::Int(current)) = slot else {
-        return None;
-    };
-    *current = current.checked_add(i64::from(delta))?;
-    Some(())
-}
-
-/// `$base[$key]` of an array (or a string offset) in `mode`: a read gives
-/// an element that is there, a quiet read null for a missing one.
-#[inline(never)]
-pub fn index(base: &Value, key: &Value, mode: FetchMode) -> Option<Value> {
-    let quiet = match mode {
-        FetchMode::Read => false,
-        FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty => true,
-        FetchMode::Destructure => return None,
-    };
-    match base {
-        Value::Array(array) => match lookup(array, key)? {
-            Some(Value::Reference(_)) => None,
-            Some(element) => Some(element.clone()),
-            None if quiet => Some(Value::Null),
-            None => None,
-        },
-        Value::Null if quiet => Some(Value::Null),
-        _ => None,
-    }
-}
-
-/// The one-argument built-ins that only look at their operand (`strlen`,
-/// `count`, `is_*`, `gettype`, `get_class`, `spl_object_id`,
-/// `strtolower`): the answer when the built-in raises nothing for it.
-#[inline(never)]
-pub fn builtin(op: BuiltinUnary, value: &Value) -> Option<Value> {
-    if let (BuiltinUnary::GetClass, Value::Object(object)) = (op, value) {
-        return Some(Value::from(object.class.name()));
-    }
-    crate::builtin_calls::builtin_value(op, value)
-}
-
-/// `is_string($value)` and the other type checks (`TypeCheck`).
-#[inline(always)]
-pub fn type_check(mask: TypeMask, value: &Value) -> Option<bool> {
-    if value.is_reference() {
-        return None;
-    }
-    Some(mask.intersects(crate::types::own_type(value)))
-}
-
-/// `array_key_exists($key, $array)` of an array and an integer, boolean or
-/// string key.
-#[inline(always)]
-pub fn key_exists(key: &Value, array: &Value) -> Option<bool> {
-    crate::fast_values::key_exists(key, array)
-}
-
-/// A by-value `foreach` over an array on the Rust stack: the array the
-/// loop started with (a handle on it, as PHP iterates over a copy) and the
-/// position of the current element.
-#[derive(Default)]
-pub struct Iter {
-    array: Option<Value>,
-    position: Option<usize>,
-    started: bool,
-}
-
-impl Iter {
-    pub const fn new() -> Self {
-        Self {
-            array: None,
-            position: None,
-            started: false,
-        }
-    }
-
-    /// The next element, as `IterNext` steps to it; `Some(None)` at the end.
-    #[inline(always)]
-    fn step(&mut self) -> Option<Option<(phera_value::ArrayKey, Value)>> {
-        let Some(Value::Array(array)) = &self.array else {
-            return None;
-        };
-        let position = match (self.started, self.position) {
-            (true, Some(position)) => array.next_position(position),
-            (true, None) => None,
-            (false, _) => array.first_position(),
-        };
-        self.position = position;
-        self.started = true;
-        let Some((key, value)) = position.and_then(|position| array.entry_at(position)) else {
-            return Some(None);
-        };
-        let value = match value {
-            Value::Reference(cell) => crate::fast::duplicate(&*cell.try_borrow().ok()?),
-            value => crate::fast::duplicate(value),
-        };
-        Some(Some((key, value)))
-    }
-}
-
-/// `IterStart` of a by-value `foreach`: only an array is iterated here
-/// (an object, a generator, anything that warns restarts).
-#[inline(always)]
-pub fn iter_start(iter: &mut Iter, value: &Value) -> Option<()> {
-    let Value::Array(_) = value else {
-        return None;
-    };
-    let old = iter.array.replace(crate::fast::duplicate(value));
-    iter.position = None;
-    iter.started = false;
-    if let Some(old) = old {
-        discard(old);
-    }
-    Some(())
-}
-
-/// `IterNext`: the next element into `value`; `false` at the end.
-#[inline(always)]
-pub fn iter_next(iter: &mut Iter, value: &mut Option<Value>) -> Option<bool> {
-    match iter.step()? {
-        Some((_, element)) => {
-            set(value, element);
-            Some(true)
-        }
-        None => Some(false),
-    }
-}
-
-/// `IterNextKeyed`: the next element into `value` and its key into `key`;
-/// `false` at the end.
-#[inline(always)]
-pub fn iter_next_keyed(
-    iter: &mut Iter,
-    key: &mut Option<Value>,
-    value: &mut Option<Value>,
-) -> Option<bool> {
-    match iter.step()? {
-        Some((index, element)) => {
-            set(value, element);
-            set(key, Value::from(index));
-            Some(true)
-        }
-        None => Some(false),
-    }
-}
-
-/// `IterEnd`: lets go of the array.
-#[inline(always)]
-pub fn iter_end(iter: &mut Iter) {
-    if let Some(array) = iter.array.take() {
-        discard(array);
-    }
+    None
 }

@@ -162,8 +162,17 @@ fn take_arguments(
     count: usize,
 ) -> [Value; LEAN_ARGUMENTS] {
     let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
-    for (out, slot) in arguments.iter_mut().zip(registers.window_mut(base, count)) {
-        *out = slot.take().unwrap_or_default();
+    registers.take_window_values(base, count, &mut arguments[..count]);
+    arguments
+}
+
+/// The arguments of a call that raised something, for its [`LeanReplay`].
+#[cold]
+#[inline(never)]
+fn owned_arguments(operands: impl IntoIterator<Item = Option<Value>>) -> [Value; LEAN_ARGUMENTS] {
+    let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
+    for (argument, operand) in arguments.iter_mut().zip(operands) {
+        *argument = operand.unwrap_or_default();
     }
     arguments
 }
@@ -205,19 +214,46 @@ impl Machine<'_> {
     ) -> Step {
         let result = match body {
             LeanBody::Window(window_body) => {
+                let mut operands = super::registers::Operands::new();
+                self.registers.take_operands(base, count, &mut operands);
                 let mut env = loop_env!(self, position);
-                let result = window_body(&mut env, self.registers.window(base, count));
-                (result, env.pending)
+                let result = window_body(&mut env, &operands);
+                let raised = env.pending;
+                if raised.is_some() || result.is_err() {
+                    return self.hand_back_lean(
+                        position,
+                        id,
+                        (base, count),
+                        (prepared, Some(owned_arguments(operands))),
+                        (result, raised),
+                        destination,
+                    );
+                }
+                drop(operands);
+                (result, raised)
             }
-            LeanBody::Slice(body) => match self.registers.window(base, count) {
-                [] => {
+            LeanBody::Slice(body) => match count {
+                0 => {
                     let mut env = loop_env!(self, position);
                     (body(&mut env, &[]), env.pending)
                 }
-                // A single initialized slot is already a contiguous Value slice.
-                [Some(value)] => {
+                1 => {
+                    let argument = self.registers.take(base);
                     let mut env = loop_env!(self, position);
-                    (body(&mut env, std::slice::from_ref(value)), env.pending)
+                    let result = body(&mut env, std::slice::from_ref(&argument));
+                    let raised = env.pending;
+                    if raised.is_some() || result.is_err() {
+                        return self.hand_back_lean(
+                            position,
+                            id,
+                            (base, count),
+                            (prepared, Some(owned_arguments([Some(argument)]))),
+                            (result, raised),
+                            destination,
+                        );
+                    }
+                    drop(argument);
+                    (result, raised)
                 }
                 _ => {
                     return self.run_lean_owned(
@@ -232,9 +268,9 @@ impl Machine<'_> {
         };
         match result {
             (Ok(value), None) => {
-                match prepared {
-                    Some(start) => self.registers.release_prepared(start, base + count),
-                    None => self.registers.clear_arguments(base, count),
+                // The arguments have left their registers.
+                if let Some(start) = prepared {
+                    self.registers.release_prepared(start, base);
                 }
                 // The caller checked the destination. Both loops finish this
                 // instruction; the guarded loop observes any queued destructor.

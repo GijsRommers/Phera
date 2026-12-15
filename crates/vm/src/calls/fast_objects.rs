@@ -120,29 +120,18 @@ impl Machine<'_> {
                 .instructions(position.frame.function)
                 .get(position.ip)
         {
-            let slots = self.registers.tail_mut(position.frame.base());
-            if let Some(slot) = slots.get_mut(dst.index())
-                && (!GUARDED
-                    || slot.as_ref().is_none_or(|v| {
-                        matches!(
-                            v,
-                            Value::Null
-                                | Value::Bool(_)
-                                | Value::Int(_)
-                                | Value::Float(_)
-                                | Value::InternedStr(_)
-                                | Value::String(_)
-                        )
-                    }))
+            let dst_slot = position.frame.base() + dst.index();
+            if self.registers.has_window(dst_slot, 1)
+                && (!GUARDED || !self.registers.val_at(dst_slot).may_queue_destructor())
             {
-                *slot = Some(Value::Object(object));
+                self.registers.put(dst_slot, Value::Object(object));
                 return Step::Done(position.ip + 1);
             }
         }
         match constructor {
             Some(function) => {
-                let this = Some(Value::Object(object));
                 if !GUARDED {
+                    let this = Some(self.registers.heap.alloc_obj(object));
                     return self.enter_with_sends(
                         position,
                         function,
@@ -151,6 +140,7 @@ impl Machine<'_> {
                         None,
                     );
                 }
+                let this = Some(Value::Object(object));
                 let parts = (&mut *self.stack, &mut *self.registers);
                 push_php_call(self.code, parts, function, CallKind::Constructor, [this]);
             }
@@ -172,7 +162,7 @@ impl Machine<'_> {
     ) -> Step {
         let base = position.frame.base();
         let slot = base + callee.index();
-        let Some(Some(Value::Object(object))) = self.registers.slot_at(slot) else {
+        let Some(object) = self.registers.object_at(slot) else {
             return Step::Slow;
         };
         if let Some(class) = object
@@ -193,12 +183,8 @@ impl Machine<'_> {
                 Some(Instruction::MakeCallable { .. })
             )
         {
-            return self.prepare_php_method::<GUARDED>(
-                position,
-                function,
-                Some(object.clone()),
-                None,
-            );
+            let this = self.registers.share(slot);
+            return self.prepare_php_method::<GUARDED>(position, function, Some(this), None);
         }
         let object = Rc::clone(object);
         if let Some(step) = self.try_enter_lexical_closure::<GUARDED>(position, base, object) {
@@ -213,7 +199,7 @@ impl Machine<'_> {
         position: Position,
         slot: usize,
     ) -> Step {
-        let Some(Some(Value::Object(object))) = self.registers.slot_at(slot) else {
+        let Some(object) = self.registers.object_at(slot) else {
             return Step::Slow;
         };
         let object = Rc::clone(object);
@@ -268,14 +254,13 @@ impl Machine<'_> {
                 return None;
             }
             let src_idx = base + src.index();
-            let Some(Some(val)) = self.registers.slot_at(src_idx) else {
-                return None;
-            };
-            if val.is_reference() {
+            let val = self.registers.val_at(src_idx);
+            if val.is_undef() || val.is_ref_handle() {
                 return None;
             }
             if facts.is_typed(0)
-                && !self.code.parameter_masks(function)[0].intersects(crate::types::own_type(val))
+                && !self.code.parameter_masks(function)[0]
+                    .intersects(self.registers.heap.own_type(val))
             {
                 return None;
             }
@@ -285,16 +270,16 @@ impl Machine<'_> {
         };
         if !GUARDED
             && let Some(leaf) = super::fast_leaf::BinaryLeaf::of(facts)
-            && let Some(value) = leaf.evaluate(
-                |index| {
-                    let (_, _, value) = argument?;
-                    (index == 0).then_some(value)
-                },
-                &state.captures,
-            )
+            && let Some(value) = {
+                let arg_slice: &[crate::vm_val::VmVal] = match &argument {
+                    Some((_, _, v)) => std::slice::from_ref(v),
+                    None => &[],
+                };
+                leaf.evaluate_vm(arg_slice, &self.registers.heap, &state.captures)
+            }
         {
             if let Some((src, true, _)) = argument {
-                self.registers.take_defined(src);
+                self.registers.clear_val(src);
             }
             drop(native);
             self.registers.put_fast(base + destination.index(), value);
@@ -304,10 +289,13 @@ impl Machine<'_> {
             }
             return Some(Step::Done(after_ip));
         }
-        let arg_value = match argument {
-            Some((src, true, _)) => self.registers.take_defined(src)?,
-            Some((_, false, value)) => crate::fast::duplicate(value),
-            None => Value::Null,
+        let arg_val = match argument {
+            Some((src, true, _)) => self.registers.take_val(src),
+            Some((_, false, v)) => {
+                self.registers.heap.inc_ref(v);
+                v
+            }
+            None => crate::vm_val::VmVal::UNDEF,
         };
         let this = state
             .context
@@ -321,7 +309,7 @@ impl Machine<'_> {
             self.registers.put_empty(start + 1, Value::Object(this));
         }
         if arg_send.is_some() {
-            self.registers.put_empty(first, arg_value);
+            self.registers.write_val_empty(first, arg_val);
         }
         let captures_base = first + facts.parameters as usize;
         for (index, value) in state.captures.iter().enumerate() {
@@ -365,11 +353,12 @@ impl Machine<'_> {
         if sent > 4 {
             return None;
         }
-        let [Some(Value::Object(object)), args @ ..] = self.registers.window(call.base(), sent + 1)
-        else {
+        let window = self.registers.window_vals(call.base(), sent + 1);
+        if window.len() != sent + 1 {
             return None;
-        };
-        let object = object.clone();
+        }
+        let object = self.registers.heap.as_object(window[0])?.clone();
+        let args = &window[1..];
         let storage = object.native.try_borrow().ok()?;
         let closure = storage.as_ref()?.downcast_ref::<ClosureState>()?;
         if closure.origin != ClosureOrigin::Lexical {
@@ -384,21 +373,21 @@ impl Machine<'_> {
         {
             return None;
         }
-        for (index, slot) in args.iter().enumerate() {
-            let value = slot.as_ref()?;
-            if !facts.takes_value(index)
-                || value.is_reference()
+        for (index, &val) in args.iter().enumerate() {
+            if val.is_undef()
+                || !facts.takes_value(index)
+                || val.is_ref_handle()
                 || (facts.is_typed(index)
                     && !self.code.parameter_masks(function)[index]
-                        .intersects(crate::types::own_type(value)))
+                        .intersects(self.registers.heap.own_type(val)))
             {
                 return None;
             }
         }
         drop(storage);
-        let mut values = [const { None }; 4];
+        let mut values = [crate::vm_val::VmVal::UNDEF; 4];
         for (i, slot) in values[..sent].iter_mut().enumerate() {
-            *slot = self.registers.take_defined(call.base() + 1 + i);
+            *slot = self.registers.take_val(call.base() + 1 + i);
         }
         self.stack.pop_plain();
         self.registers.truncate(call.start());
@@ -408,9 +397,8 @@ impl Machine<'_> {
             .stack
             .last_call_mut()
             .expect("validated lexical closure");
-        for (i, slot) in values.into_iter().take(sent).enumerate() {
-            self.registers
-                .put_empty(prepared.base() + i, slot.expect("validated argument"));
+        for (i, val) in values.into_iter().take(sent).enumerate() {
+            self.registers.write_val_empty(prepared.base() + i, val);
             prepared.mark_sent(i, true);
         }
         Some(self.enter_prepared::<true>(position, destination))
@@ -424,12 +412,13 @@ impl Machine<'_> {
         if frame.kind() == CallKind::Function {
             return Step::Slow;
         }
-        let this = match self.registers.slot_at(frame.base() - 1) {
-            Some(Some(Value::Object(object))) => Value::Object(object.clone()),
-            _ => return Step::Slow,
-        };
+        let this = self.registers.val_at(frame.base() - 1);
+        if !this.is_obj_handle() {
+            return Step::Slow;
+        }
+        self.registers.heap.inc_ref_rc(this);
         self.registers
-            .put_fast(frame.base() + destination.index(), this);
+            .write_val(frame.base() + destination.index(), this);
         Step::Done(position.ip)
     }
 }

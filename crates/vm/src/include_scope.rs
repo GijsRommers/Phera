@@ -47,7 +47,9 @@ impl Vm {
             let receiver = context.receiver.clone().map(Value::Object);
             self.registers.push_undefined();
             let index = self.registers.len() - 1;
-            self.registers.window_mut(index, 1)[0] = receiver;
+            if let Some(receiver) = receiver {
+                self.registers.put_empty(index, receiver);
+            }
             CallKind::Method
         } else {
             CallKind::Function
@@ -72,7 +74,11 @@ impl Vm {
                 extras.dynamic_count = Some(count);
                 extras.dynamic.insert(name, register);
             }
-            self.registers.window_mut(base + register.index(), 1)[0] = value;
+            if let Some(value) = value {
+                self.registers.put(base + register.index(), value);
+            } else {
+                self.registers.clear_val(base + register.index());
+            }
         }
         Ok(())
     }
@@ -113,18 +119,18 @@ impl Vm {
 
     fn share_include_local(&mut self, name: &str) -> Result<Option<Value>, NativeError> {
         let register = self.named_slot(name)?;
-        let slot = self
-            .current_slot_mut(register)
-            .ok_or_else(|| internal_error!("include variable slot"))?;
-        let reference = slot.take().map(|value| {
-            if value.is_reference() {
-                value
-            } else {
-                Value::Reference(Rc::new(RefCell::new(value)))
-            }
-        });
-        *slot = reference.clone();
-        Ok(reference)
+        self.with_current_slot_mut(register, |slot| {
+            let reference = slot.take().map(|value| {
+                if value.is_reference() {
+                    value
+                } else {
+                    Value::Reference(Rc::new(RefCell::new(value)))
+                }
+            });
+            *slot = reference.clone();
+            reference
+        })
+        .ok_or_else(|| internal_error!("include variable slot"))
     }
 
     /// Caller-only names remain accessible through variable variables, compact, and extract.
@@ -170,9 +176,7 @@ impl Vm {
                 continue;
             }
             let register = self.named_slot(&name)?;
-            if let Some(slot) = self.current_slot_mut(register) {
-                *slot = value;
-            }
+            let _ = self.with_current_slot_mut(register, |slot| *slot = value);
         }
         // Ordinary return still owns recycling and writing the result register.
         self.call_stack
@@ -190,11 +194,7 @@ fn scope_entries(
         .named_registers()
         .map(|(name, register)| ScopeEntry {
             name: name.clone(),
-            value: frame
-                .slots(registers)
-                .get(register.index())
-                .cloned()
-                .flatten(),
+            value: registers.heap.to_value(frame.val_at(registers, register)),
         })
         .collect()
 }

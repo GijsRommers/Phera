@@ -87,8 +87,11 @@ impl Vm {
             let function = frame.function();
             let unit = frame.unit();
             for (slot, name) in function.locals.iter().enumerate() {
-                if let (Some(Some(value)), Some(name)) = (
-                    frame.slots(&self.registers).get(slot),
+                if let (Some(value), Some(name)) = (
+                    frame
+                        .slots(&self.registers)
+                        .get(slot)
+                        .and_then(|&v| self.registers.heap.to_value(v)),
                     unit.names.get(name.index()),
                 ) {
                     let function = if function.name.is_empty() {
@@ -96,7 +99,7 @@ impl Vm {
                     } else {
                         function.name.as_str()
                     };
-                    roots.push((value.clone(), format!("${name} in {function}")));
+                    roots.push((value, format!("${name} in {function}")));
                 }
             }
         }

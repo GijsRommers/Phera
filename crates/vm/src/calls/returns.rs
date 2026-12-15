@@ -237,8 +237,8 @@ impl Vm {
             // to the copy (`calls::fast_magic`).
             if extras.returns_this {
                 extras.returns_this = false;
-                if let [Some(this)] = self.registers.window(frame.base() - 1, 1) {
-                    value = this.clone();
+                if let Some(this) = self.registers.read_value(frame.base() - 1) {
+                    value = this;
                 }
             }
             if take_hook {
@@ -313,9 +313,7 @@ impl Vm {
                 self.read_local(source)
             } else {
                 self.current()
-                    .and_then(|frame| frame.slots(&self.registers).get(source.index()))
-                    .and_then(Option::as_ref)
-                    .cloned()
+                    .and_then(|frame| self.registers.read_value(frame.base() + source.index()))
                     .unwrap_or_default()
             };
             let reference_return = matches!(kind, DispatchedReturn::Reference(_))

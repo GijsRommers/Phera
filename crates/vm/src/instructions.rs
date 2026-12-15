@@ -30,11 +30,6 @@ impl Vm {
         work: &mut usize,
     ) -> Result<Option<BatchExit>, NativeError> {
         use Instruction as I;
-        // A simple instruction that only fell back because it overwrites
-        // an array or object (see `crate::fast`).
-        if self.object_ids.has_due() && self.release_and_store(instruction) {
-            return Ok(None);
-        }
         match instruction {
             I::AssignPathFromLocal { .. }
             | I::MakeReference { .. }
@@ -658,9 +653,11 @@ impl Vm {
     fn check_return_register(&mut self, source: Reg) -> Result<(), NativeError> {
         let value = self
             .current()
-            .and_then(|frame| frame.slots(&self.registers).get(source.index()))
-            .and_then(Option::as_ref)
-            .cloned()
+            .and_then(|frame| {
+                self.registers
+                    .heap
+                    .to_value(frame.val_at(&self.registers, source))
+            })
             .unwrap_or_default();
         let value = self.check_return_value(value)?;
         self.set(source, value);

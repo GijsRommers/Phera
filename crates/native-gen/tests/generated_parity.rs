@@ -426,7 +426,14 @@ fn direct_forms_are_generated_and_called() {
         direct.contains("ctx.direct_function(f, FunctionId("),
         "{direct}"
     );
-    assert!(direct.contains("return ctx.direct_entered("), "{direct}");
+    assert!(
+        direct.contains("return ctx.direct_entered_val("),
+        "{direct}"
+    );
+    assert!(
+        !direct.contains("Option<Value>"),
+        "direct forms must use Copy VmVal, not Option<Value>\n{direct}"
+    );
     // `run` echoes and makes objects: no direct form.
     assert!(!direct.contains("// PHP: run (direct form)"), "{direct}");
     // `$this->label()` reaches a subclass, not the abstract declaration.
@@ -508,7 +515,7 @@ fn direct_forms_cover_builtins_reads_constants_and_loops() {
     }
     for helper in [
         "ctx.direct_builtin(f, ",
-        "direct::type_check(TypeMask(",
+        "ctx.direct_type_check(TypeMask(",
         "ctx.direct_native(f, SymbolId(",
         "ctx.direct_instance_of(f, SymbolId(",
         "ctx.direct_constant(f, SymbolId(",
@@ -518,8 +525,8 @@ fn direct_forms_cover_builtins_reads_constants_and_loops() {
         "ctx.direct_late_static(f, ",
         "ctx.direct_named(f, (SymbolId(",
         "ctx.direct_parent_native(f, (SymbolId(",
-        "direct::iter_next(&mut it",
-        "direct::iter_next_keyed(&mut it",
+        "ctx.direct_iter_next(&mut it",
+        "ctx.direct_iter_next_keyed(&mut it",
         "continue 'l",
     ] {
         assert!(direct.contains(helper), "no {helper}\n{direct}");
@@ -620,7 +627,7 @@ fn a10_keeps_direct_forms_and_their_callers_only() {
     // Loops: a `for` counter steps in place and a jump back spends the
     // budget; a `foreach` does not.
     for helper in [
-        "direct::step(&mut r",
+        "ctx.direct_step(&mut locals, &mut rc_mask, ",
         "budget = budget.checked_sub(1)?; continue 'l",
         "let mut budget: u32 = direct::LOOP_BUDGET;",
         "ctx.direct_named_native(f, (SymbolId(",
@@ -666,20 +673,19 @@ fn a10_keeps_direct_forms_and_their_callers_only() {
 fn a11_borrows_parameters_and_writes_arrays_and_properties() {
     let (a11, _) = generated_units_with(&["parity_direct_a11"], NativeBodies::Callers).remove(0);
     for helper in [
-        // A parameter the form only reads is borrowed.
-        "a0: Option<&Value>",
-        // Entering from `Machine::run` lends the registers.
-        "ctx.direct_lend(Reg(",
-        "ctx.direct_unlend(Reg(",
-        "ctx.direct_lend_this()",
+        // Every parameter is passed as a Copy borrowed 8-byte VmVal.
+        "a0: VmVal",
+        // Entering from `Machine::run` peeks registers without cloning or lending.
+        "ctx.direct_peek_opt(Reg(",
+        "ctx.direct_peek_this()",
         // Arrays written in locals.
-        "direct::array_set(&mut r",
-        "direct::array_push(&mut r",
-        "direct::append(&mut r",
+        "ctx.direct_array_set(&mut locals, &mut rc_mask, ",
+        "ctx.direct_array_push(&mut locals, &mut rc_mask, ",
+        "ctx.direct_append(&mut locals, &mut rc_mask, ",
         // Property writes: one write, and a run checked before any commits.
         "ctx.direct_assign_prop(f, PathId(",
         "ctx.direct_prop_write(f, PathId(",
-        "direct::commit_prop(",
+        "ctx.direct_commit_prop(",
     ] {
         assert!(a11.contains(helper), "no {helper}\n{a11}");
     }

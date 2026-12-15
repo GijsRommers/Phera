@@ -27,13 +27,14 @@ use crate::calls::frame::Frame;
 use crate::calls::prepared_call::{CallKind, PreparedCall, PreparedCallee};
 use crate::classes::ClassIndex;
 use crate::code_table::{FunctionIndex, FunctionShape};
-use crate::fast::{duplicate, store, store_integer};
+use crate::fast::{store_non_rc, store_val};
 use crate::function_facts::{FunctionFacts, FunctionLeaf};
+use crate::vm_val::VmVal;
 
 impl Machine<'_> {
     /// Call the PHP function `function`, found by the instruction before
     /// `position`: run its sends and its `Call`, as far as they go.
-    /// `receiver` is a method's `$this`; a static method has its called
+    /// `receiver` is a method's `$this`, owned by the call; a static method has its called
     /// class in `called` instead.
     ///
     /// Only for the loop in which no live object has a destructor: what a
@@ -44,7 +45,7 @@ impl Machine<'_> {
         position: Position,
         function: FunctionIndex,
         kind: CallKind,
-        receiver: Option<Value>,
+        receiver: Option<VmVal>,
         called: Option<ClassIndex>,
     ) -> Step {
         use Instruction as I;
@@ -59,7 +60,7 @@ impl Machine<'_> {
             .grow_to(base + super::pending::php_window(table, function));
         let is_static = receiver.is_none();
         if let Some(this) = receiver {
-            self.registers.put_empty(start, this);
+            self.registers.write_val_empty(start, this);
         }
         let mut sent = 0;
         let mut ip = position.ip;
@@ -75,23 +76,31 @@ impl Machine<'_> {
             let mut emptied = None;
             let argument = match *instruction {
                 I::SendLocal { local: src } | I::SendValue { src, .. } => {
-                    match self.registers.slot_at(caller_base + src.index()) {
-                        Some(Some(value)) if !value.is_reference() => Some(duplicate(value)),
-                        _ => None,
+                    let value = self.registers.val_at(caller_base + src.index());
+                    if value.is_undef() || value.is_ref_handle() {
+                        None
+                    } else {
+                        self.registers.heap.inc_ref(value);
+                        Some(value)
                     }
                 }
                 I::SendTake { src, .. } => {
                     let slot = caller_base + src.index();
                     emptied = Some(slot);
-                    self.registers.take_non_ref(slot)
+                    self.registers.take_non_ref_val(slot)
                 }
                 I::SendConst { constant } => {
-                    table.cache(caller).constants.get(constant.index()).cloned()
+                    let literal = table.cache(caller).constants.get(constant.index());
+                    literal.map(|literal| self.registers.heap.from_value_ref(literal))
                 }
-                I::SendPath { path } => self.path_value(at, path),
+                I::SendPath { path } => {
+                    let value = self.path_value(at, path);
+                    value.map(|value| self.registers.heap.from_value(value))
+                }
                 I::LoadInt { dst, value } => {
-                    let slots = self.registers.tail_mut(caller_base);
-                    store_integer::<false, _>(slots, dst, i64::from(value));
+                    let (slots, rc_bits, heap) = self.registers.tail_parts_mut(caller_base);
+                    let value = VmVal::from_i32(value);
+                    let _ = store_non_rc::<false, _>(slots, rc_bits, caller_base, heap, dst, value);
                     ip += 1;
                     continue;
                 }
@@ -104,8 +113,9 @@ impl Machine<'_> {
                 }
                 _ => match self.operand(at, instruction) {
                     Some((dst, value)) => {
-                        let slots = self.registers.tail_mut(caller_base);
-                        store::<false, _>(slots, dst, value);
+                        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(caller_base);
+                        let _ =
+                            store_val::<false, _>(slots, rc_bits, caller_base, heap, dst, value);
                         ip += 1;
                         continue;
                     }
@@ -118,15 +128,18 @@ impl Machine<'_> {
             if !facts.takes_value(sent)
                 || (facts.is_typed(sent)
                     && !table.parameter_masks(function)[sent]
-                        .intersects(crate::types::own_type(&value))
-                    && !self.accepts_on_second_look(function, sent, &mut value))
+                        .intersects(self.registers.heap.own_type(value))
+                    && !self.accepts_converted(function, sent, &mut value))
             {
-                if let Some(slot) = emptied {
-                    self.registers.put_empty(slot, value);
+                match emptied {
+                    Some(slot) => self.registers.write_val_empty(slot, value),
+                    None => {
+                        self.registers.heap.dec_ref(value);
+                    }
                 }
                 break None;
             }
-            self.registers.put_empty(base + sent, value);
+            self.registers.write_val_empty(base + sent, value);
             sent += 1;
             ip += 1;
         };
@@ -168,24 +181,49 @@ impl Machine<'_> {
         Step::Switched(Position { frame, ip: 0 })
     }
 
-    /// The register and value of a load that feeds a later send, when the
-    /// loop itself would finish it without the VM. Nothing is stored yet.
+    /// [`Self::accepts_on_second_look`] of an owned register value, which
+    /// becomes the float an `int` is passed as.
+    #[inline(never)]
+    fn accepts_converted(
+        &mut self,
+        function: FunctionIndex,
+        index: usize,
+        argument: &mut VmVal,
+    ) -> bool {
+        let mut value = self.registers.heap.to_value_defined(*argument);
+        if !self.accepts_on_second_look(function, index, &mut value) {
+            return false;
+        }
+        if let Value::Float(float) = value {
+            self.registers.heap.dec_ref(*argument);
+            *argument = VmVal::from_f64(float);
+        }
+        true
+    }
+
+    /// The register and owned value of a load that feeds a later send, when
+    /// the loop itself would finish it without the VM. Nothing is stored yet.
     #[inline(never)]
     pub(super) fn operand(
         &mut self,
         position: Position,
         load: &Instruction,
-    ) -> Option<(Reg, Value)> {
+    ) -> Option<(Reg, VmVal)> {
         use Instruction as I;
         let caller = position.frame.function;
         let base = position.frame.base();
         Some(match *load {
             I::Move { dst, src } => {
-                let value = self.registers.slot_at(base + src.index())?.as_ref()?;
-                let value = value.try_deref().ok()?;
-                (dst, duplicate(&value))
+                let value = self.registers.val_at(base + src.index());
+                if value.is_undef() {
+                    return None;
+                }
+                (dst, self.registers.heap.duplicate_deref(value))
             }
-            I::FetchClassName { dst, class } => (dst, self.class_name(position, class)?),
+            I::FetchClassName { dst, class } => {
+                let name = self.class_name(position, class)?;
+                (dst, self.registers.heap.from_value(name))
+            }
             I::FetchIndex {
                 dst,
                 base: array,
@@ -193,18 +231,19 @@ impl Machine<'_> {
                 mode,
                 ..
             } => {
-                let slots = self.registers.tail_mut(base);
+                let (slots, _, heap) = self.registers.tail_parts_mut(base);
                 (
                     dst,
-                    crate::fast_values::array_element(slots, array, index, mode)?,
+                    crate::fast_values::array_element_vm(slots, heap, array, index, mode)?,
                 )
             }
             I::LoadConst { dst, constant } => {
                 let constants = &self.code.cache(caller).constants;
-                (dst, constants.get(constant.index())?.clone())
+                let literal = constants.get(constant.index())?;
+                (dst, self.registers.heap.from_value_ref(literal))
             }
-            I::LoadNull { dst } => (dst, Value::Null),
-            I::LoadBool { dst, value } => (dst, Value::Bool(value)),
+            I::LoadNull { dst } => (dst, VmVal::NULL),
+            I::LoadBool { dst, value } => (dst, VmVal::from_bool(value)),
             _ => return None,
         })
     }
@@ -241,15 +280,15 @@ impl Machine<'_> {
         (start, base, count): (usize, usize, usize),
     ) -> Option<Value> {
         if facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF != 0 {
-            let arguments = self.registers.window(base, count);
+            let arguments = self.registers.window_vals(base, count);
             return self.direct_leaf_value(function, facts, arguments);
         }
         if facts.leaf == FunctionLeaf::ReturnParentCall
             && count == 1
-            && let Some(Some(Value::Object(this))) = self.registers.slot_at(start)
+            && let Some(this) = self.registers.object_at(start)
             && self.stack.depth().saturating_add(1) < self.frame_limit
         {
-            return self.parent_reader_value(function, this, self.registers.window(base, 1));
+            return self.parent_reader_value(function, this, self.registers.val_at(base));
         }
         None
     }
@@ -261,7 +300,7 @@ impl Machine<'_> {
         &self,
         function: FunctionIndex,
         this: &Rc<Object>,
-        arguments: &[Option<Value>],
+        argument: VmVal,
     ) -> Option<Value> {
         let facts = self.code.facts(function);
         let (handler, mask) = self.parent_reader(function)?;
@@ -274,13 +313,11 @@ impl Machine<'_> {
         {
             return None;
         }
-        let [Some(argument)] = arguments else {
-            return None;
-        };
-        if !mask.intersects(super::native_signature::native_type(argument)) {
+        let argument = self.registers.heap.to_value(argument)?;
+        if !mask.intersects(super::native_signature::native_type(&argument)) {
             return None;
         }
-        let value = handler(this, arguments)?;
+        let value = handler(this, &[Some(argument)])?;
         facts
             .return_mask
             .is_none_or(|mask| super::fast_calls::return_fits(mask, &value))

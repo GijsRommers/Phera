@@ -150,9 +150,18 @@ impl<'a> FrameView<'a> {
     }
 
     /// Local operands address only this activation, excluding saved arguments.
-    #[inline]
-    pub(crate) fn slots<'r>(&self, registers: &'r Registers) -> &'r [Option<Value>] {
-        registers.window(self.base(), self.count())
+    #[inline(always)]
+    pub(crate) fn slots<'r>(&self, registers: &'r Registers) -> &'r [crate::vm_val::VmVal] {
+        registers.window_vals(self.base(), self.count())
+    }
+
+    /// Read one local slot as a `VmVal` (`VmVal::UNDEF` if out of bounds or unset).
+    #[inline(always)]
+    pub(crate) fn val_at(&self, registers: &Registers, register: Reg) -> crate::vm_val::VmVal {
+        self.slots(registers)
+            .get(register.index())
+            .copied()
+            .unwrap_or(crate::vm_val::VmVal::UNDEF)
     }
 
     /// Ordinary reads see through PHP references without copying the reference cell.
@@ -162,11 +171,8 @@ impl<'a> FrameView<'a> {
         registers: &crate::calls::registers::Registers,
         register: Reg,
     ) -> Value {
-        self.slots(registers)
-            .get(register.index())
-            .and_then(Option::as_ref)
-            .map(|value| value.deref().clone())
-            .unwrap_or_default()
+        let val = self.val_at(registers, register);
+        registers.heap.to_value_deref(val).unwrap_or_default()
     }
 
     /// PHP exposes current fixed parameters, but keeps original variadic arguments separately.
@@ -186,12 +192,7 @@ impl<'a> FrameView<'a> {
         } else {
             self.base() + self.count() + index - fixed
         };
-        registers
-            .window(slot, 1)
-            .first()
-            .and_then(Option::as_ref)
-            .map(|value| value.deref().clone())
-            .unwrap_or_default()
+        registers.read_value_deref(slot).unwrap_or_default()
     }
 
     /// How many arguments the caller passed, for traces and `func_num_args()`.

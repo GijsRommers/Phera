@@ -106,12 +106,7 @@ impl Vm {
                     let parameters = view.parameters();
                     if let Some(pos) = parameters.position_of(bytes) {
                         let slot = slot_for(pos);
-                        if self
-                            .registers
-                            .window(slot, 1)
-                            .first()
-                            .is_some_and(Option::is_some)
-                        {
+                        if self.registers.val_at(slot).is_defined() {
                             return Err(NativeError::error(format!(
                                 "Named parameter ${} overwrites previous argument",
                                 String::from_utf8_lossy(bytes)
@@ -149,12 +144,7 @@ impl Vm {
                     let parameters = view.parameters();
                     if let Some(pos) = parameters.position_of(bytes) {
                         let slot = slot_for(pos);
-                        if self
-                            .registers
-                            .window(slot, 1)
-                            .first()
-                            .is_some_and(Option::is_some)
-                        {
+                        if self.registers.val_at(slot).is_defined() {
                             return Err(NativeError::error(format!(
                                 "Named parameter ${} overwrites previous argument",
                                 name.to_string_lossy()

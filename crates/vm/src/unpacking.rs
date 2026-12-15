@@ -23,9 +23,11 @@ impl Vm {
             self.reference(&AccessPath::local(register))?
         } else {
             frame
-                .and_then(|frame| frame.slots(&self.registers).get(register.index()))
-                .and_then(Option::as_ref)
-                .cloned()
+                .and_then(|frame| {
+                    self.registers
+                        .heap
+                        .to_value(frame.val_at(&self.registers, register))
+                })
                 .unwrap_or_default()
         };
         let mut array = match &*source.deref() {

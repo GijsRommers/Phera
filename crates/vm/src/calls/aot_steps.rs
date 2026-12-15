@@ -377,8 +377,11 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let mut ip = position.ip;
-        let slots = self.registers.tail_mut(position.frame.base());
-        match crate::iteration::snapshot_step(iter, value, end, iterators, slots, &mut ip) {
+        let base = position.frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        match crate::iteration::snapshot_step(
+            iter, value, end, iterators, slots, rc_bits, base, heap, &mut ip,
+        ) {
             true => Step::Done(ip),
             false => Step::Slow,
         }
@@ -404,8 +407,19 @@ impl Machine<'_> {
         let Some(iterators) = self.stack.current_iterators_present() else {
             return Step::Slow;
         };
-        let slots = self.registers.tail_mut(position.frame.base());
-        match crate::iteration::keyed_step(iter, (key, value), end, iterators, slots, &mut ip) {
+        let base = position.frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        match crate::iteration::keyed_step(
+            iter,
+            (key, value),
+            end,
+            iterators,
+            slots,
+            rc_bits,
+            base,
+            heap,
+            &mut ip,
+        ) {
             true => Step::Done(ip),
             false => Step::Slow,
         }
@@ -480,14 +494,15 @@ impl Machine<'_> {
             .get_or_insert_with(|| Box::new(crate::fast_tier::FastStack::new()))
             .scratch
             .echo;
-        match self.registers.slot_at(position.frame.base() + src.index()) {
-            Some(Some(Value::InternedStr(text))) => collected.extend_from_slice(text.as_bytes()),
-            Some(Some(Value::String(text))) => collected.extend_from_slice(text.as_bytes()),
-            Some(Some(Value::Int(integer))) => {
-                use std::io::Write as _;
-                let _ = write!(collected, "{integer}");
-            }
-            _ => return Step::Slow,
+        let val = self.registers.val_at(position.frame.base() + src.index());
+        let mut small = [0u8; 5];
+        if let Some(bytes) = self.registers.heap.str_bytes(val, &mut small) {
+            collected.extend_from_slice(bytes);
+        } else if let Some(integer) = self.registers.heap.as_int(val) {
+            use std::io::Write as _;
+            let _ = write!(collected, "{integer}");
+        } else {
+            return Step::Slow;
         }
         Step::Done(position.ip)
     }

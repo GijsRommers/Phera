@@ -94,7 +94,11 @@ fn argument(value: &Value) -> String {
 fn frame_arguments(vm: &Vm, frame: FrameView<'_>) -> String {
     let mut arguments = Vec::new();
     for (index, parameter) in frame.function().parameters.iter().enumerate() {
-        let Some(Some(value)) = frame.slots(&vm.registers).get(index) else {
+        let Some(value) = frame
+            .slots(&vm.registers)
+            .get(index)
+            .and_then(|&v| vm.registers.heap.to_value(v))
+        else {
             continue;
         };
         let sensitive = crate::sensitive_parameters::is_sensitive(frame, index);
@@ -121,7 +125,7 @@ fn frame_arguments(vm: &Vm, frame: FrameView<'_>) -> String {
                 }
             }
         } else {
-            arguments.push(describe(value));
+            arguments.push(describe(&value));
         }
     }
     arguments.join(", ")

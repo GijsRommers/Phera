@@ -50,6 +50,38 @@ impl BinaryLeaf {
         let right = operand(self.rhs)?;
         evaluate_binary(self.op, self.return_mask, left, right)
     }
+
+    #[inline(always)]
+    fn operand_vm<'a>(
+        self,
+        register: Reg,
+        (arguments, heap, captures): (
+            &[crate::vm_val::VmVal],
+            &'a crate::vm_heap::VmHeap,
+            &'a [Option<Value>],
+        ),
+        scratch: &'a mut Value,
+    ) -> Option<&'a Value> {
+        let index = register.index();
+        if index < self.parameters {
+            heap.borrow_plain(*arguments.get(index)?, scratch)
+        } else {
+            captures.get(index - self.parameters)?.as_ref()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn evaluate_vm(
+        self,
+        arguments: &[crate::vm_val::VmVal],
+        heap: &crate::vm_heap::VmHeap,
+        captures: &[Option<Value>],
+    ) -> Option<Value> {
+        let (mut left_scratch, mut right_scratch) = (Value::Null, Value::Null);
+        let left = self.operand_vm(self.lhs, (arguments, heap, captures), &mut left_scratch)?;
+        let right = self.operand_vm(self.rhs, (arguments, heap, captures), &mut right_scratch)?;
+        evaluate_binary(self.op, self.return_mask, left, right)
+    }
 }
 
 #[inline]
@@ -73,7 +105,7 @@ impl Machine<'_> {
         &self,
         function: FunctionIndex,
         facts: &FunctionFacts,
-        arguments: &[Option<Value>],
+        arguments: &[crate::vm_val::VmVal],
     ) -> Option<Value> {
         let body = self.code.function(function);
         if arguments.len() != usize::from(facts.parameters)
@@ -82,26 +114,27 @@ impl Machine<'_> {
         {
             return None;
         }
-        let argument = |index: usize| arguments.get(index)?.as_ref();
+        let heap = &self.registers.heap;
+        let argument = |index: usize| heap.to_value(*arguments.get(index)?);
         let value = match facts.leaf {
-            FunctionLeaf::ReturnParam(index) => argument(usize::from(index))?.clone(),
+            FunctionLeaf::ReturnParam(index) => argument(usize::from(index))?,
             FunctionLeaf::ReturnNonObjectParam => {
-                let value = argument(0)?;
-                if matches!(value, Value::Object(_) | Value::Reference(_)) {
+                let v = *arguments.first()?;
+                if v.is_undef() || v.is_obj_handle() || v.is_ref_handle() {
                     return None;
                 }
-                value.clone()
+                heap.to_value_defined(v)
             }
             FunctionLeaf::ReturnBinaryInt(op, literal) => {
                 return evaluate_binary(
                     op,
                     facts.return_mask,
-                    argument(0)?,
+                    heap.borrow_plain(*arguments.first()?, &mut Value::Null)?,
                     &Value::Int(i64::from(literal)),
                 );
             }
             FunctionLeaf::ReturnBinary(..) => {
-                return BinaryLeaf::of(facts)?.evaluate(argument, &[]);
+                return BinaryLeaf::of(facts)?.evaluate_vm(arguments, heap, &[]);
             }
             FunctionLeaf::ReturnInt(value) => Value::Int(i64::from(value)),
             FunctionLeaf::ReturnExplicitNull => Value::Null,
@@ -131,7 +164,7 @@ impl Machine<'_> {
         &self,
         function: FunctionIndex,
         facts: &FunctionFacts,
-        arguments: &[Option<Value>],
+        arguments: &[crate::vm_val::VmVal],
     ) -> Option<Value> {
         use Instruction as I;
         let code = self.code.instructions(function);
@@ -169,9 +202,10 @@ impl Machine<'_> {
                 return None;
             }
         }
+        let heap = &self.registers.heap;
         let operand = |reg: Reg| {
-            if let Some(value) = arguments.get(reg.index()) {
-                return value.clone();
+            if let Some(&val) = arguments.get(reg.index()) {
+                return heap.to_value(val);
             }
             match defaults.get(2 * reg.index().checked_sub(required)? + 1)? {
                 I::LoadInt { value, .. } => Some(Value::Int(i64::from(*value))),
@@ -211,7 +245,7 @@ impl Machine<'_> {
         }
         let code = self.code.instructions(position.frame.function);
         let mut value = value;
-        if matches!(self.registers.slot_at(slot), Some(None)) {
+        if self.registers.val_at(slot).is_undef() {
             match code.get(position.ip) {
                 Some(I::SendTake { src, .. }) if *src == destination && !value.is_reference() => {
                     let after = Position {
@@ -305,8 +339,12 @@ impl Machine<'_> {
                     | Instruction::SendValue { src, .. }
                     | Instruction::SendTake { src, .. } => {
                         let slot = position.frame.base() + src.index();
+                        let val = self.registers.val_at(slot);
+                        if val.is_undef() || val.is_obj_handle() || val.is_ref_handle() {
+                            return None;
+                        }
                         (
-                            self.registers.slot_at(slot)?.as_ref()?,
+                            self.registers.heap.to_value_defined(val),
                             matches!(send, Instruction::SendTake { .. }).then_some(slot),
                         )
                     }
@@ -314,17 +352,18 @@ impl Machine<'_> {
                         self.code
                             .cache(position.frame.function)
                             .constants
-                            .get(constant.index())?,
+                            .get(constant.index())?
+                            .clone(),
                         None,
                     ),
                     _ => return None,
                 };
                 if matches!(value, Value::Object(_) | Value::Reference(_))
-                    || !self.accepts_argument(function, 0, value)
+                    || !self.accepts_argument(function, 0, &value)
                 {
                     return None;
                 }
-                (value.clone(), *dst, position.ip + 2, take)
+                (value, *dst, position.ip + 2, take)
             }
             _ => return None,
         };

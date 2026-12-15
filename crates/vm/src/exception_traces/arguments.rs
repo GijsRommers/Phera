@@ -27,19 +27,57 @@ impl Vm {
             } else {
                 frame.supplied_arguments()
             };
-        snapshot_arguments(
+        snapshot_arguments_vm(
             &self.code,
             frame.frame.function,
             parameter_count,
             frame.slots(&self.registers),
             self.registers
-                .window(frame.base() + frame.count(), frame.extras.arguments.extra),
+                .window_vals(frame.base() + frame.count(), frame.extras.arguments.extra),
+            &self.registers.heap,
             frame.extras.variadic.as_deref(),
         )
     }
 }
 
 pub(crate) type TraceArguments = SmallVec<[(Option<ArrayKey>, Value, bool); 1]>;
+
+/// Snapshot live `VmVal` arguments directly from the active register stack.
+pub(crate) fn snapshot_arguments_vm(
+    code: &CodeTable,
+    function: FunctionIndex,
+    count: usize,
+    slots: &[crate::vm_val::VmVal],
+    extra: &[crate::vm_val::VmVal],
+    heap: &crate::vm_heap::VmHeap,
+    original_variadic: Option<&PhpArray>,
+) -> TraceArguments {
+    let params = &code.function(function).parameters;
+    let variadic = params.last().is_some_and(|parameter| parameter.variadic);
+    let fixed = params.len() - usize::from(variadic);
+    let mut snapshot = TraceArguments::new();
+    for (index, &slot) in slots.iter().take(fixed.min(count)).enumerate() {
+        let value = heap.to_value_deref(slot).unwrap_or(Value::Null);
+        let sensitive = crate::sensitive_parameters::is_sensitive_at(code, function, index);
+        snapshot.push((None, value, sensitive));
+    }
+    if let Some(items) = original_variadic {
+        let sensitive = crate::sensitive_parameters::is_sensitive_at(code, function, fixed);
+        for (key, value) in items.iter() {
+            let name = match key {
+                ArrayKey::Interned(_) | ArrayKey::String(_) => Some(key),
+                _ => None,
+            };
+            snapshot.push((name, value.deref().clone(), sensitive));
+        }
+    } else if !variadic {
+        for &slot in extra {
+            let value = heap.to_value_deref(slot).unwrap_or(Value::Null);
+            snapshot.push((None, value, false));
+        }
+    }
+    snapshot
+}
 
 /// The argument window can belong to a live or a suspended PHP activation.
 pub(crate) fn snapshot_arguments(

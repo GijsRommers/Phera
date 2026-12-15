@@ -101,18 +101,22 @@ impl Machine<'_> {
         let frame = *frame;
         let previous = frame.ip();
         let mut ip = previous + 1;
-        let slots = self.registers.tail_mut(frame.base());
-        let scalar = match scalar_step::<true, _>(&instruction, slots, &mut ip) {
+        let base = frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        let scalar = match scalar_step::<true, _>(&instruction, slots, rc_bits, base, heap, &mut ip)
+        {
             ScalarStep::Fallback => match instruction {
                 Instruction::FetchIndex {
                     dst,
-                    base,
+                    base: array_base,
                     index,
                     mode,
                     ..
-                } => array_index_step::<true, _>(dst, base, index, mode, slots),
+                } => array_index_step::<true, _>(
+                    dst, array_base, index, mode, slots, rc_bits, base, heap,
+                ),
                 Instruction::ClearSet { registers } => {
-                    clear_set::<true, _>(registers, slots, &mut ip)
+                    clear_set::<true, _>(registers, slots, rc_bits, base, heap, &mut ip)
                 }
                 _ => ScalarStep::Fallback,
             },

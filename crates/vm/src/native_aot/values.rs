@@ -12,21 +12,9 @@
 //! A generated function calls one helper per instruction, so the code of a
 //! PHP function is a row of calls: a few register moves, one `call`, one
 //! test of the answer. Every helper with more than a handful of machine
-//! instructions is `#[inline(never)]`, and a release of a heap value goes
-//! through one cold function, so neither the helpers nor `Value`'s drop glue
-//! are copied into the generated code at each of the thousands of places
-//! that use them.
-//!
-//! # Semantics
-//!
-//! Each helper first does what the interpreter loop's simple step does for
-//! its instruction (`crate::fast::scalar_step`), then what the value tier
-//! does (`crate::fast_values`), in the same order and on the same
-//! conditions, without building an [`Instruction`](phera_bytecode::Instruction)
-//! or passing a `match` over every instruction. Whatever neither does (a
-//! warning, an object operand, a PHP reference) leaves the instruction to
-//! the interpreter, `CompiledExit::Interpret { ip }`, whose general handler
-//! applies every PHP rule.
+//! instructions is `#[inline(never)]`, and all register storage uses 8-byte
+//! `Copy` [`VmVal`] handles backed by `VmHeap` so zero `drop_in_place::<Value>`
+//! glue is ever copied into generated code.
 
 use std::rc::Rc;
 
@@ -37,83 +25,57 @@ use phera_value::{PhpArray, Value, to_bool};
 
 use super::{CompiledExit, NativeAotCtx};
 use crate::fast::{
-    ScalarStep, array_index_step, assign_literal, duplicate, holds_plain, identity_condition,
-    integer_arithmetic, integer_condition, owns_heap_values,
+    ScalarStep, array_index_step, assign_literal, identity_condition, integer_arithmetic,
+    integer_condition,
 };
 use crate::fast_values::{
     array_key_exists, array_push, array_set, assign_op_value, binary_condition, binary_int_value,
     binary_value, cast_value, unary_value,
 };
 use crate::operators::fast_binary;
-
-thread_local! {
-    /// The empty array `[]` makes: one shared handle, which the first
-    /// write separates (copy-on-write) as it would separate any shared
-    /// array, so an `$options = []` that stays empty allocates nothing.
-    static EMPTY_ARRAY: Rc<PhpArray> = Rc::new(PhpArray::new());
-}
-
-/// Drops a value that owns memory. Out of line and cold, so that the drop
-/// glue of `Value` is not copied into every helper that overwrites a
-/// register.
-#[cold]
-#[inline(never)]
-pub(super) fn release(value: Option<Value>) {
-    drop(value);
-}
-
-/// Writes `value` into a register outside the guarded loop: over a value
-/// that owns no memory with a plain store, over anything else through
-/// [`release`].
-#[inline(always)]
-fn write_register(slot: &mut Option<Value>, value: Value) {
-    let old = slot.replace(value);
-    if holds_plain(&old) {
-        std::mem::forget(old);
-    } else {
-        release(old);
-    }
-}
+use crate::vm_val::VmVal;
 
 impl<const G: bool> NativeAotCtx<'_, '_, G> {
     // -------------------------------------------------------------------------
     // Writing registers
     // -------------------------------------------------------------------------
 
+    /// Writes a `VmVal` into `dst` for the instruction at `ip`.
+    #[inline(always)]
+    pub(super) fn put_vm(&mut self, ip: u32, dst: Reg, val: VmVal) -> Result<(), CompiledExit> {
+        let index = self.base + dst.index();
+        if !self.machine.registers.has_window(index, 1) {
+            self.machine.registers.heap.dec_ref(val);
+            return Err(CompiledExit::Interpret { ip });
+        }
+        let freed = self.machine.registers.write_val(index, val);
+        if G && freed {
+            return self.done(ip);
+        }
+        Ok(())
+    }
+
     /// Writes `value` into `dst` for the instruction at `ip`. In the guarded
     /// loop a release that made a destructor due leaves for it.
     #[inline(always)]
     pub(super) fn put(&mut self, ip: u32, dst: Reg, value: Value) -> Result<(), CompiledExit> {
-        let Some(slot) = self.machine.registers.slot_mut_at(self.base + dst.index()) else {
+        let index = self.base + dst.index();
+        if !self.machine.registers.has_window(index, 1) {
             return Err(CompiledExit::Interpret { ip });
-        };
-        if G && owns_heap_values(slot) {
-            if crate::fast::replace(slot, value) == ScalarStep::Released {
-                return self.done(ip);
-            }
-            return Ok(());
         }
-        write_register(slot, value);
+        let val = self.machine.registers.heap.from_value(value);
+        let freed = self.machine.registers.write_val(index, val);
+        if G && freed {
+            return self.done(ip);
+        }
         Ok(())
     }
 
-    /// [`Self::put`] of an integer, in place over an integer.
+    /// [`Self::put`] of an integer.
     #[inline(always)]
     fn put_int(&mut self, ip: u32, dst: Reg, value: i64) -> Result<(), CompiledExit> {
-        if let Some(slot) = self.machine.registers.slot_mut_at(self.base + dst.index()) {
-            match slot {
-                Some(Value::Int(target)) => {
-                    *target = value;
-                    return Ok(());
-                }
-                None => {
-                    *slot = Some(Value::Int(value));
-                    return Ok(());
-                }
-                _ => {}
-            }
-        }
-        self.put(ip, dst, Value::Int(value))
+        let val = self.machine.registers.heap.from_int(value);
+        self.put_vm(ip, dst, val)
     }
 
     /// Where an operation of the value tier (`crate::fast_values`) leaves
@@ -130,10 +92,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// The integer in register `reg`, if it holds one.
     #[inline(always)]
     fn int_at(&self, reg: Reg) -> Option<i64> {
-        match self.slot(reg) {
-            Some(Some(Value::Int(value))) => Some(*value),
-            _ => None,
-        }
+        self.machine.registers.int_at(self.base + reg.index())
     }
 
     /// Writes an integer into `dst`. Answers whether the write made a
@@ -152,19 +111,27 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// Writes a boolean into `dst`. Answers whether a destructor became due.
     #[inline(always)]
     pub fn load_bool(&mut self, dst: Reg, value: bool) -> bool {
-        self.set_reg(dst, Value::Bool(value))
+        let written = self.write_vm(dst, VmVal::from_bool(value));
+        G && matches!(written, Err(CompiledExit::Destructors { .. }))
     }
 
     /// Writes null into `dst`. Answers whether a destructor became due.
     #[inline(always)]
     pub fn load_null(&mut self, dst: Reg) -> bool {
-        self.set_reg(dst, Value::Null)
+        let written = self.write_vm(dst, VmVal::NULL);
+        G && matches!(written, Err(CompiledExit::Destructors { .. }))
     }
 
     /// Writes a float into `dst`. Answers whether a destructor became due.
     #[inline(always)]
     pub fn load_float(&mut self, dst: Reg, value: f64) -> bool {
-        self.set_reg(dst, Value::Float(value))
+        let written = self.write_vm(dst, VmVal::from_f64(value));
+        G && matches!(written, Err(CompiledExit::Destructors { .. }))
+    }
+
+    #[inline(never)]
+    fn write_vm(&mut self, reg: Reg, val: VmVal) -> Result<(), CompiledExit> {
+        self.put_vm(0, reg, val)
     }
 
     /// Writes `value` directly into register `reg`. Answers whether the
@@ -190,20 +157,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
 
     #[inline(never)]
     fn empty_register(&mut self, reg: Reg) -> bool {
-        let Some(slot) = self.machine.registers.slot_mut_at(self.base + reg.index()) else {
-            return false;
-        };
-        if G {
-            *slot = None;
-            return true;
-        }
-        let old = slot.take();
-        if holds_plain(&old) {
-            std::mem::forget(old);
-        } else {
-            release(old);
-        }
-        false
+        self.machine.registers.clear_val(self.base + reg.index())
     }
 
     // -------------------------------------------------------------------------
@@ -212,8 +166,6 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
 
     /// Empties a run of registers that follow each other's `Clear`s in one
     /// block (`Clear` at `ip`, `ip + 1`, ...): one call for the whole run.
-    /// In the guarded loop the run stops at the release that made a
-    /// destructor due, exactly where single `Clear`s would have.
     #[inline(never)]
     pub fn clear_regs(&mut self, ip: u32, regs: &[Reg]) -> Result<(), CompiledExit> {
         for (offset, &reg) in (0u32..).zip(regs) {
@@ -244,26 +196,21 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Ok(())
     }
 
-    /// The integer `reg` holds, for a `switch` over integer cases
-    /// (a run of `BinaryIntBranchIf` `==` on one register): generated
-    /// code then jumps straight to the matching case. `None` (anything
-    /// but a plain integer) runs the comparisons one by one.
+    /// The integer `reg` holds, for a `switch` over integer cases.
     #[inline(always)]
     pub fn switch_int(&self, reg: Reg) -> Option<i64> {
         self.int_at(reg)
     }
 
     /// The bytes of the string `reg` holds, for a `switch` whose cases are
-    /// strings that are not numeric (so that `==` is byte equality):
-    /// generated code then jumps straight to the matching case. `None`
-    /// (anything but a plain string) runs the comparisons one by one.
+    /// strings that are not numeric (so that `==` is byte equality).
     #[inline(always)]
-    pub fn switch_str(&self, reg: Reg) -> Option<&[u8]> {
-        match self.slot(reg) {
-            Some(Some(Value::InternedStr(text))) => Some(text.as_bytes()),
-            Some(Some(Value::String(text))) => Some(text.as_bytes()),
-            _ => None,
-        }
+    pub fn switch_str(&mut self, reg: Reg) -> Option<&[u8]> {
+        let val = self.val(reg);
+        self.machine
+            .registers
+            .heap
+            .str_bytes(val, &mut self.small_buf)
     }
 
     /// `LoadConst`: unit constant `constant` into `dst`.
@@ -278,8 +225,8 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         else {
             return Err(CompiledExit::Interpret { ip });
         };
-        let value = value.clone();
-        self.put(ip, dst, value)
+        let val = self.machine.registers.heap.from_value_ref(value);
+        self.put_vm(ip, dst, val)
     }
 
     /// `AssignConst`: a copy of unit constant `constant` into `local`.
@@ -299,81 +246,69 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         else {
             return Err(CompiledExit::Interpret { ip });
         };
-        let slots = self.machine.registers.tail_mut(self.base);
-        let step = assign_literal::<G, _>(slots, local, literal);
+        let (slots, rc_bits, heap) = self.machine.registers.tail_parts_mut(self.base);
+        let step = assign_literal::<G, _>(slots, rc_bits, self.base, heap, local, literal);
         self.after_value_step(ip, step)
     }
 
     /// `Move`: a copy of `src` (seen through a reference) into `dst`.
     #[inline(never)]
     pub fn move_reg(&mut self, ip: u32, dst: Reg, src: Reg) -> Result<(), CompiledExit> {
-        let value = match self.slot(src) {
-            Some(Some(Value::Int(value))) => {
-                let value = *value;
-                return self.put_int(ip, dst, value);
-            }
-            Some(Some(value)) => duplicate(&value.deref()),
-            _ => return Err(CompiledExit::Interpret { ip }),
-        };
-        self.put(ip, dst, value)
+        let val = self.val(src);
+        if val.is_undef() {
+            return Err(CompiledExit::Interpret { ip });
+        }
+        let dup = self.machine.registers.heap.duplicate_deref(val);
+        self.put_vm(ip, dst, dup)
     }
 
     /// `Assign`: `$local = $src`. A local holding a PHP reference writes
     /// through it on the VM's path.
     #[inline(never)]
     pub fn assign_reg(&mut self, ip: u32, local: Reg, src: Reg) -> Result<(), CompiledExit> {
-        if matches!(self.slot(local), Some(Some(Value::Reference(_)))) {
+        if self.val(local).is_ref_handle() {
             return self.general(ip);
         }
-        let value = match self.slot(src) {
-            Some(Some(Value::Int(value))) => {
-                let value = *value;
-                return self.put_int(ip, local, value);
-            }
-            Some(Some(value)) => duplicate(&value.deref()),
-            _ => return self.general(ip),
-        };
-        self.put(ip, local, value)
+        let val = self.val(src);
+        if val.is_undef() {
+            return self.general(ip);
+        }
+        let dup = self.machine.registers.heap.duplicate_deref(val);
+        self.put_vm(ip, local, dup)
     }
 
     /// `AssignTake`: moves the temporary `src` into `local`.
     #[inline(never)]
     pub fn assign_take(&mut self, ip: u32, local: Reg, src: Reg) -> Result<(), CompiledExit> {
-        match (self.slot(local), self.slot(src)) {
-            (Some(Some(Value::Reference(_))), _)
-            | (_, Some(Some(Value::Reference(_)) | None) | None)
-            | (None, _) => return Err(CompiledExit::Interpret { ip }),
-            _ => {}
-        }
-        let Some(value) = self.machine.registers.take_defined(self.base + src.index()) else {
+        let dst_idx = self.base + local.index();
+        let src_idx = self.base + src.index();
+        if !self.machine.registers.has_window(dst_idx, 1)
+            || !self.machine.registers.has_window(src_idx, 1)
+        {
             return Err(CompiledExit::Interpret { ip });
-        };
-        self.put(ip, local, value)
+        }
+        let dst_val = self.machine.registers.val_at(dst_idx);
+        let src_val = self.machine.registers.val_at(src_idx);
+        if dst_val.is_ref_handle() || src_val.is_undef() || src_val.is_ref_handle() {
+            return Err(CompiledExit::Interpret { ip });
+        }
+        let val = self.machine.registers.take_val(src_idx);
+        self.put_vm(ip, local, val)
     }
 
     /// `UnsetLocal` of a local that holds no array, object or reference
     /// (those forget a bound global and close generators on the VM's path).
     #[inline(never)]
     pub fn unset_local(&mut self, ip: u32, local: Reg) -> Result<(), CompiledExit> {
-        let Some(slot) = self
-            .machine
-            .registers
-            .slot_mut_at(self.base + local.index())
-        else {
-            return Err(CompiledExit::Interpret { ip });
-        };
-        if matches!(
-            slot,
-            Some(Value::Object(_) | Value::Array(_) | Value::Reference(_))
-        ) {
+        let idx = self.base + local.index();
+        if !self.machine.registers.has_window(idx, 1) {
             return Err(CompiledExit::Interpret { ip });
         }
-        let old = slot.take();
-        if holds_plain(&old) {
-            std::mem::forget(old);
-        } else {
-            release(old);
+        let val = self.machine.registers.val_at(idx);
+        if val.is_arr_handle() || val.is_empty_arr() || val.is_obj_handle() || val.is_ref_handle() {
+            return Err(CompiledExit::Interpret { ip });
         }
+        self.machine.registers.clear_val(idx);
         Ok(())
     }
 
@@ -397,15 +332,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
                 return self.put_int(ip, dst, value);
             }
             if let Some(holds) = integer_condition(op, left, right) {
-                return self.put(ip, dst, Value::Bool(holds));
+                return self.put_vm(ip, dst, VmVal::from_bool(holds));
             }
-        } else if let (Some(Some(left)), Some(Some(right))) = (self.slot(lhs), self.slot(rhs))
-            && let Some(value) = fast_binary(op, left, right)
-        {
-            return self.put(ip, dst, value);
         }
-        let slots = self.machine.registers.tail_mut(self.base);
-        let step = binary_value::<G>(slots, op, dst, (lhs, rhs));
+        let (slots, rc_bits, heap) = self.machine.registers.tail_parts_mut(self.base);
+        let step = binary_value::<G>(slots, rc_bits, self.base, heap, op, dst, (lhs, rhs));
         self.after_value_step(ip, step)
     }
 
@@ -413,8 +344,16 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// when `dst` is `lhs`, as interpolation builds its strings.
     #[inline(never)]
     pub fn concat(&mut self, ip: u32, dst: Reg, lhs: Reg, rhs: Reg) -> Result<(), CompiledExit> {
-        let slots = self.machine.registers.tail_mut(self.base);
-        let step = binary_value::<G>(slots, BinaryOp::Concat, dst, (lhs, rhs));
+        let (slots, rc_bits, heap) = self.machine.registers.tail_parts_mut(self.base);
+        let step = binary_value::<G>(
+            slots,
+            rc_bits,
+            self.base,
+            heap,
+            BinaryOp::Concat,
+            dst,
+            (lhs, rhs),
+        );
         self.after_value_step(ip, step)
     }
 
@@ -427,16 +366,18 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         (lhs, rhs): (Reg, Reg),
         negate: bool,
     ) -> Result<(), CompiledExit> {
-        if let (Some(left), Some(right)) = (self.int_at(lhs), self.int_at(rhs)) {
-            return self.put(ip, dst, Value::Bool((left == right) != negate));
+        let lv = self.val(lhs);
+        let rv = self.val(rhs);
+        if let Some(same) = lv.fast_scalar_identical(rv) {
+            return self.put_vm(ip, dst, VmVal::from_bool(same != negate));
         }
         let op = if negate {
             BinaryOp::NotIdentical
         } else {
             BinaryOp::Identical
         };
-        let slots = self.machine.registers.tail_mut(self.base);
-        let step = binary_value::<G>(slots, op, dst, (lhs, rhs));
+        let (slots, rc_bits, heap) = self.machine.registers.tail_parts_mut(self.base);
+        let step = binary_value::<G>(slots, rc_bits, self.base, heap, op, dst, (lhs, rhs));
         self.after_value_step(ip, step)
     }
 
@@ -456,15 +397,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
                 return self.put_int(ip, dst, value);
             }
             if let Some(holds) = integer_condition(op, left, right) {
-                return self.put(ip, dst, Value::Bool(holds));
+                return self.put_vm(ip, dst, VmVal::from_bool(holds));
             }
-        } else if let Some(Some(left)) = self.slot(lhs)
-            && let Some(value) = fast_binary(op, left, &Value::Int(right))
-        {
-            return self.put(ip, dst, value);
         }
-        let slots = self.machine.registers.tail_mut(self.base);
-        let step = binary_int_value::<G>(slots, op, dst, (lhs, rhs));
+        let (slots, rc_bits, heap) = self.machine.registers.tail_parts_mut(self.base);
+        let step = binary_int_value::<G>(slots, rc_bits, self.base, heap, op, dst, (lhs, rhs));
         self.after_value_step(ip, step)
     }
 
@@ -478,31 +415,16 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         (local, src): (Reg, Reg),
         take: bool,
     ) -> Result<(), CompiledExit> {
-        // Read the right operand before borrowing the local: `$x += $x`
-        // uses the old value on both sides.
-        if let Some(right) = self.int_at(src)
-            && let Some(Some(Value::Int(left))) = self
-                .machine
-                .registers
-                .slot_mut_at(self.base + local.index())
+        if let (Some(left), Some(right)) = (self.int_at(local), self.int_at(src))
+            && let Some(value) = integer_arithmetic(op, left, right)
         {
-            if let Some(value) = integer_arithmetic(op, *left, right) {
-                // A taken `src` holds an integer: nothing to release.
-                *left = value;
-                return Ok(());
+            if take {
+                self.machine.registers.clear_val(self.base + src.index());
             }
-        } else if !(take && G && self.slot(src).is_some_and(owns_heap_values))
-            && let (Some(Some(left)), Some(Some(right))) = (self.slot(local), self.slot(src))
-            && let Some(value) = fast_binary(op, left, right)
-        {
-            let written = self.put(ip, local, value);
-            if take && !matches!(written, Err(CompiledExit::Interpret { .. })) {
-                self.empty_register(src);
-            }
-            return written;
+            return self.put_int(ip, local, value);
         }
-        let slots = self.machine.registers.tail_mut(self.base);
-        let step = assign_op_value::<G>(slots, op, local, src, take);
+        let (slots, rc_bits, heap) = self.machine.registers.tail_parts_mut(self.base);
+        let step = assign_op_value::<G>(slots, rc_bits, self.base, heap, op, local, src, take);
         self.after_value_step(ip, step)
     }
 
@@ -516,8 +438,17 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         src: Reg,
         take: bool,
     ) -> Result<(), CompiledExit> {
-        let slots = self.machine.registers.tail_mut(self.base);
-        let step = assign_op_value::<G>(slots, BinaryOp::Concat, local, src, take);
+        let (slots, rc_bits, heap) = self.machine.registers.tail_parts_mut(self.base);
+        let step = assign_op_value::<G>(
+            slots,
+            rc_bits,
+            self.base,
+            heap,
+            BinaryOp::Concat,
+            local,
+            src,
+            take,
+        );
         self.after_value_step(ip, step)
     }
 
@@ -535,8 +466,8 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         {
             return self.put_int(ip, dst, negative);
         }
-        let slots = self.machine.registers.tail_mut(self.base);
-        let step = unary_value::<G>(slots, op, dst, src);
+        let (slots, rc_bits, heap) = self.machine.registers.tail_parts_mut(self.base);
+        let step = unary_value::<G>(slots, rc_bits, self.base, heap, op, dst, src);
         self.after_value_step(ip, step)
     }
 
@@ -544,20 +475,21 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// the conversion raises nothing.
     #[inline(never)]
     pub fn cast(&mut self, ip: u32, to: CastKind, dst: Reg, src: Reg) -> Result<(), CompiledExit> {
-        // A cast to the type the value has already: a copy.
-        let same = match (to, self.slot(src)) {
-            (CastKind::Bool, Some(Some(value @ Value::Bool(_))))
-            | (CastKind::Int, Some(Some(value @ Value::Int(_))))
-            | (CastKind::Float, Some(Some(value @ Value::Float(_))))
-            | (CastKind::String, Some(Some(value @ (Value::InternedStr(_) | Value::String(_)))))
-            | (CastKind::Array, Some(Some(value @ Value::Array(_)))) => Some(value.clone()),
-            _ => None,
+        let val = self.val(src);
+        let same = match to {
+            CastKind::Bool => val.as_bool().is_some(),
+            CastKind::Int => val.is_i48() || val.is_boxed_int_handle(),
+            CastKind::Float => val.is_float(),
+            CastKind::String => val.is_string(),
+            CastKind::Array => val.is_empty_arr() || val.is_arr_handle(),
+            _ => false,
         };
-        if let Some(value) = same {
-            return self.put(ip, dst, value);
+        if same {
+            self.machine.registers.heap.inc_ref(val);
+            return self.put_vm(ip, dst, val);
         }
-        let slots = self.machine.registers.tail_mut(self.base);
-        let step = cast_value::<G>(slots, to, dst, src);
+        let (slots, rc_bits, heap) = self.machine.registers.tail_parts_mut(self.base);
+        let step = cast_value::<G>(slots, rc_bits, self.base, heap, to, dst, src);
         self.after_value_step(ip, step)
     }
 
@@ -571,14 +503,9 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         dst: Reg,
         local: Reg,
     ) -> Result<(), CompiledExit> {
-        let Some(Some(Value::Int(current))) = self
-            .machine
-            .registers
-            .slot_mut_at(self.base + local.index())
-        else {
+        let Some(old) = self.int_at(local) else {
             return Err(CompiledExit::Interpret { ip });
         };
-        let old = *current;
         let delta = match mode {
             IncDec::PreIncrement | IncDec::PostIncrement => 1,
             IncDec::PreDecrement | IncDec::PostDecrement => -1,
@@ -586,7 +513,10 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         let Some(new) = old.checked_add(delta) else {
             return Err(CompiledExit::Interpret { ip });
         };
-        *current = new;
+        let new_val = self.machine.registers.heap.from_int(new);
+        self.machine
+            .registers
+            .write_val(self.base + local.index(), new_val);
         let result = match mode {
             IncDec::PostIncrement | IncDec::PostDecrement => old,
             IncDec::PreIncrement | IncDec::PreDecrement => new,
@@ -602,13 +532,13 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// `IncLocalJump`'s increment: `$i += delta` of an integer in place.
     #[inline(never)]
     pub fn inc_local(&mut self, ip: u32, local: Reg, delta: i8) -> Result<(), CompiledExit> {
-        if let Some(Some(Value::Int(current))) = self
-            .machine
-            .registers
-            .slot_mut_at(self.base + local.index())
+        if let Some(current) = self.int_at(local)
             && let Some(next) = current.checked_add(i64::from(delta))
         {
-            *current = next;
+            let next_val = self.machine.registers.heap.from_int(next);
+            self.machine
+                .registers
+                .write_val(self.base + local.index(), next_val);
             return Ok(());
         }
         Err(CompiledExit::Interpret { ip })
@@ -621,21 +551,28 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// `JumpIf` / `JumpIfNot`: whether `reg` is truthy.
     #[inline(never)]
     pub fn is_truthy(&mut self, ip: u32, reg: Reg) -> Result<bool, CompiledExit> {
-        match self.slot(reg) {
-            Some(Some(Value::Bool(value))) => Ok(*value),
-            Some(Some(value)) => Ok(to_bool(value)),
-            _ => Err(CompiledExit::Interpret { ip }),
+        let val = self.val(reg);
+        if val.is_undef() {
+            return Err(CompiledExit::Interpret { ip });
         }
+        Ok(self.machine.registers.heap.is_truthy(val))
     }
 
     /// `JumpIfNull` / `JumpIfNotNull`: whether `reg` holds null (seen
     /// through a reference). An unset register warns on the VM's path.
     #[inline(never)]
     pub fn is_null(&mut self, ip: u32, reg: Reg) -> Result<bool, CompiledExit> {
-        match self.slot(reg) {
-            Some(Some(value)) => Ok(value.deref().is_null()),
-            _ => Err(CompiledExit::Interpret { ip }),
+        let val = self.val(reg);
+        if val.is_undef() {
+            return Err(CompiledExit::Interpret { ip });
         }
+        if val.is_null() {
+            return Ok(true);
+        }
+        if let Some(cell) = self.machine.registers.heap.as_ref_cell(val) {
+            return Ok(cell.borrow().is_null());
+        }
+        Ok(false)
     }
 
     /// `BinaryBranch` / `BinaryBranchIf`: whether `lhs <op> rhs` holds.
@@ -652,11 +589,19 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         {
             return Ok(holds);
         }
-        let (Some(Some(left)), Some(Some(right))) = (self.slot(lhs), self.slot(rhs)) else {
+        let lv = self.val(lhs);
+        let rv = self.val(rhs);
+        if matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
+            && let Some(same) = lv.fast_scalar_identical(rv)
+        {
+            return Ok(same == (op == BinaryOp::Identical));
+        }
+        let (Some(left), Some(right)) = (
+            self.machine.registers.heap.to_value_deref(lv),
+            self.machine.registers.heap.to_value_deref(rv),
+        ) else {
             return Err(CompiledExit::Interpret { ip });
         };
-        let left = left.deref();
-        let right = right.deref();
         if let Some(value) = fast_binary(op, &left, &right) {
             return Ok(match value {
                 Value::Bool(holds) => holds,
@@ -687,37 +632,40 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         {
             return Ok(holds);
         }
-        let Some(Some(left)) = self.slot(lhs) else {
+        let Some(left) = self
+            .machine
+            .registers
+            .read_value_deref(self.base + lhs.index())
+        else {
             return Err(CompiledExit::Interpret { ip });
         };
-        if let Some(value) = fast_binary(op, left, &Value::Int(right)) {
+        if let Some(value) = fast_binary(op, &left, &Value::Int(right)) {
             return Ok(to_bool(&value));
         }
-        binary_condition(op, &left.deref(), &Value::Int(right))
-            .ok_or(CompiledExit::Interpret { ip })
+        binary_condition(op, &left, &Value::Int(right)).ok_or(CompiledExit::Interpret { ip })
     }
 
     // -------------------------------------------------------------------------
     // Arrays and unary built-ins
     // -------------------------------------------------------------------------
 
-    /// `NewArray`: `[]`, sized for `capacity` elements. An empty one shares
-    /// [`EMPTY_ARRAY`].
+    /// `NewArray`: `[]`, sized for `capacity` elements. An empty one is the
+    /// immediate `VmVal::EMPTY_ARR` (zero allocation, zero refcount).
     #[inline(never)]
     pub fn new_array(&mut self, ip: u32, dst: Reg, capacity: u16) -> Result<(), CompiledExit> {
-        let array = if capacity == 0 {
-            EMPTY_ARRAY.with(Rc::clone)
-        } else {
-            Rc::new(PhpArray::with_capacity(capacity as usize))
-        };
-        self.put(ip, dst, Value::Array(array))
+        if capacity == 0 {
+            return self.put_vm(ip, dst, VmVal::EMPTY_ARR);
+        }
+        let array = Rc::new(PhpArray::with_capacity(capacity as usize));
+        let val = self.machine.registers.heap.alloc_arr(array);
+        self.put_vm(ip, dst, val)
     }
 
     /// `ArrayPush`: `$array[] = $src` while an array literal is built.
     #[inline(never)]
     pub fn array_push(&mut self, ip: u32, array: Reg, src: Reg) -> Result<(), CompiledExit> {
-        let slots = self.machine.registers.tail_mut(self.base);
-        let step = array_push(slots, array, src);
+        let (slots, rc_bits, heap) = self.machine.registers.tail_parts_mut(self.base);
+        let step = array_push(slots, rc_bits, self.base, heap, array, src);
         self.after_value_step(ip, step)
     }
 
@@ -730,26 +678,38 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         key: Reg,
         src: Reg,
     ) -> Result<(), CompiledExit> {
-        let slots = self.machine.registers.tail_mut(self.base);
-        let step = array_set(slots, array, key, src);
+        let (slots, rc_bits, heap) = self.machine.registers.tail_parts_mut(self.base);
+        let step = array_set(slots, rc_bits, self.base, heap, array, key, src);
         self.after_value_step(ip, step)
     }
 
     /// `AppendLocal`: `$list[] = $src` on a local array.
     #[inline(never)]
     pub fn append_local(&mut self, ip: u32, local: Reg, src: Reg) -> Result<(), CompiledExit> {
-        let Some(Some(value)) = self.slot(src) else {
-            return self.general(ip);
-        };
-        let value = duplicate(&value.deref());
-        let Some(Some(Value::Array(array))) = self
+        let Some(value) = self
             .machine
             .registers
-            .slot_mut_at(self.base + local.index())
+            .read_value_deref(self.base + src.index())
         else {
             return self.general(ip);
         };
-        match Rc::make_mut(array).push(value) {
+        let slot = self.base + local.index();
+        let root_val = self.machine.registers.val_at(slot);
+        if !root_val.is_arr_handle() && !root_val.is_empty_arr() {
+            return self.general(ip);
+        }
+        let mut v = root_val;
+        let Some(array) = self.machine.registers.heap.make_array_mut(&mut v) else {
+            return self.general(ip);
+        };
+        let res = array.push(value);
+        if v != root_val {
+            self.machine.registers.slots[slot] = v;
+            if v.is_rc() && !root_val.is_rc() {
+                self.machine.registers.set_rc_bit(slot, true);
+            }
+        }
+        match res {
             Ok(_) => Ok(()),
             Err(_) => self.general(ip),
         }
@@ -764,8 +724,8 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         key: Reg,
         array: Reg,
     ) -> Result<(), CompiledExit> {
-        let slots = self.machine.registers.tail_mut(self.base);
-        let step = array_key_exists::<G>(slots, dst, key, array);
+        let (slots, rc_bits, heap) = self.machine.registers.tail_parts_mut(self.base);
+        let step = array_key_exists::<G>(slots, rc_bits, self.base, heap, dst, key, array);
         self.after_value_step(ip, step)
     }
 
@@ -780,15 +740,13 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         dst: Reg,
         src: Reg,
     ) -> Result<(), CompiledExit> {
-        let value = match self.slot(src) {
-            Some(Some(value)) => crate::builtin_calls::builtin_value(op, value),
-            _ => None,
+        let val = self.val(src);
+        let Some(out) =
+            crate::builtin_calls::builtin_vm_val(op, val, &mut self.machine.registers.heap)
+        else {
+            return Err(CompiledExit::Interpret { ip });
         };
-        match value {
-            Some(Value::Int(value)) => self.put_int(ip, dst, value),
-            Some(value) => self.put(ip, dst, value),
-            None => Err(CompiledExit::Interpret { ip }),
-        }
+        self.put_vm(ip, dst, out)
     }
 
     /// `FetchIndex`: `$base[$index]`, an integer key first, then string keys
@@ -802,8 +760,8 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         _path: PathId,
         mode: FetchMode,
     ) -> Result<(), CompiledExit> {
-        let slots = self.machine.registers.tail_mut(self.base);
-        match array_index_step::<G, _>(dst, base, index, mode, slots) {
+        let (slots, rc_bits, heap) = self.machine.registers.tail_parts_mut(self.base);
+        match array_index_step::<G, _>(dst, base, index, mode, slots, rc_bits, self.base, heap) {
             ScalarStep::Complete => Ok(()),
             ScalarStep::Released => self.done(ip),
             ScalarStep::Fallback => {

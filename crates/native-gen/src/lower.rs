@@ -213,10 +213,11 @@ pub fn lower_unit(
         ("self", "direct::"),
         ("DirectClass", "DirectClass"),
         ("DirectFn", "DirectFn"),
+        ("DirectMask", "DirectMask"),
         ("DirectThis", "DirectThis::"),
         ("Iter", "Iter::new()"),
         ("Restarts", "Restarts::new()"),
-        ("Value", "Option<Value>"),
+        ("VmVal", "VmVal"),
     ]
     .iter()
     .filter(|(_, marker)| bodies.contains(marker))
@@ -340,36 +341,28 @@ fn lower_function(
         let _ = writeln!(out, "        let depth = ctx.direct_depth();");
         let _ = writeln!(out, "        let f = ctx.direct_here();");
         let _ = writeln!(out, "        let called = ctx.direct_called();");
-        // `$this` and the parameters the form only reads are lent out of
-        // the frame's registers for the call (two moves, no copy), and put
-        // back before the frame goes on.
-        let _ = writeln!(out, "        let this = ctx.direct_lend_this();");
-        for index in (0..shape.params).filter(|&index| shape.borrows(index)) {
-            let _ = writeln!(out, "        let l{index} = ctx.direct_lend(Reg({index}));");
+        let _ = writeln!(out, "        let this = ctx.direct_peek_this();");
+        let _ = writeln!(out, "        let value = 'enter: {{");
+        let mut args = Vec::with_capacity(shape.params);
+        for index in 0..shape.params {
+            let _ = writeln!(
+                out,
+                "            let Some(a{index}) = ctx.direct_peek_opt(Reg({index})) else {{ break 'enter None }};"
+            );
+            args.push(format!("a{index}"));
         }
-        let args: Vec<(String, String)> = (0..shape.params)
-            .map(|index| {
-                (
-                    format!("ctx.direct_copy(Reg({index}))"),
-                    format!("l{index}.get()"),
-                )
-            })
-            .collect();
         let call = direct_lower::call_expr(
             own,
             shape,
             context.unit_index,
-            ("f", "this.get()", "called"),
+            ("f", "this", "called"),
             &args,
         );
-        let _ = writeln!(out, "        let value = {call};");
-        for index in (0..shape.params).filter(|&index| shape.borrows(index)) {
-            let _ = writeln!(out, "        ctx.direct_unlend(Reg({index}), l{index});");
-        }
-        let _ = writeln!(out, "        ctx.direct_unlend_this(this);");
+        let _ = writeln!(out, "            {call}");
+        let _ = writeln!(out, "        }};");
         let _ = writeln!(
             out,
-            "        if let Some(value) = value {{ return ctx.direct_entered({}, value); }}",
+            "        if let Some(value) = value {{ return ctx.direct_entered_val({}, value); }}",
             insts.len().saturating_sub(1)
         );
         let _ = writeln!(out, "    }}");
@@ -651,8 +644,8 @@ impl<'a> Emitter<'a> {
         (setup, (this, called), argc): (&[String], (&str, &str), usize),
         (finish, dst, then): (&[String], Reg, &str),
     ) {
-        let args: Vec<(String, String)> = (0..argc.min(shape.params))
-            .map(|index| (format!("Some(a{index})"), format!("Some(&a{index})")))
+        let args: Vec<String> = (0..argc.min(shape.params))
+            .map(|index| format!("a{index}"))
             .collect();
         let call = direct_lower::call_expr(
             callee,
@@ -676,7 +669,7 @@ impl<'a> Emitter<'a> {
             self.line(&format!("        {line}"));
         }
         self.line(&format!(
-            "        if let Err(exit) = ctx.direct_result({ip}, Reg({}), value) {{ return exit; }}",
+            "        if let Err(exit) = ctx.direct_result_val({ip}, Reg({}), value) {{ return exit; }}",
             dst.0
         ));
         self.line(&format!("        {then}"));
@@ -700,32 +693,29 @@ impl<'a> Emitter<'a> {
         let expected = direct_lower::expected_body(target.0, self.context.unit_index);
         let mut setup = vec![
             format!(
-                "let Some(receiver) = ctx.direct_copy(Reg({})) else {{ break 'direct None }};",
+                "let Some(receiver) = ctx.direct_peek(Reg({})) else {{ break 'direct None }};",
                 site.receiver.0
             ),
             format!(
-                "let Some(g) = ctx.direct_method(f, MethodSiteId({site_index}), &receiver, {argc}, {expected}) else {{ direct::discard(receiver); break 'direct None }};"
+                "let Some(g) = ctx.direct_method(f, MethodSiteId({site_index}), receiver, {argc}, {expected}) else {{ break 'direct None }};"
             ),
         ];
         for (index, argument) in arguments.iter().enumerate().take(target.1.params) {
             setup.push(format!(
-                "let Some(a{index}) = ctx.direct_copy(Reg({})) else {{ direct::discard(receiver); break 'direct None }};",
+                "let Some(a{index}) = ctx.direct_peek(Reg({})) else {{ break 'direct None }};",
                 argument.register().0
             ));
         }
-        setup.push("let value =".to_owned());
         let mut finish = Vec::new();
         if site.receiver_taken {
             finish.push(format!("ctx.direct_consume(Reg({}));", site.receiver.0));
         }
         let then = self.goto(ip, site.after.0);
-        // The call text follows `let value =`; the receiver is let go after.
-        self.direct_attempt_with_tail(
+        self.direct_attempt(
             ip,
             target,
-            (&setup, ("Some(&receiver)", "DirectClass::NONE"), argc),
+            (&setup, ("receiver", "DirectClass::NONE"), argc),
             (&finish, dst, &then),
-            "direct::discard(receiver); value",
         );
     }
 
@@ -740,8 +730,8 @@ impl<'a> Emitter<'a> {
         tail: &str,
     ) {
         let (callee, shape) = target;
-        let args: Vec<(String, String)> = (0..argc.min(shape.params))
-            .map(|index| (format!("Some(a{index})"), format!("Some(&a{index})")))
+        let args: Vec<String> = (0..argc.min(shape.params))
+            .map(|index| format!("a{index}"))
             .collect();
         let call = direct_lower::call_expr(
             callee,
@@ -782,7 +772,7 @@ impl<'a> Emitter<'a> {
             self.line(&format!("        {line}"));
         }
         self.line(&format!(
-            "        if let Err(exit) = ctx.direct_result({ip}, Reg({}), value) {{ return exit; }}",
+            "        if let Err(exit) = ctx.direct_result_val({ip}, Reg({}), value) {{ return exit; }}",
             dst.0
         ));
         self.line(&format!("        {then}"));
@@ -814,7 +804,7 @@ impl<'a> Emitter<'a> {
         )];
         for index in 0..argc.min(shape.params) {
             setup.push(format!(
-                "let Some(a{index}) = ctx.direct_copy(Reg({})) else {{ break 'direct None }};",
+                "let Some(a{index}) = ctx.direct_peek(Reg({})) else {{ break 'direct None }};",
                 args.0 + index as u16
             ));
         }
@@ -830,7 +820,7 @@ impl<'a> Emitter<'a> {
         self.direct_attempt(
             ip,
             (callee, shape),
-            (&setup, ("None", "DirectClass::NONE"), argc),
+            (&setup, ("VmVal::UNDEF", "DirectClass::NONE"), argc),
             (&finish, dst, &then),
         );
         true
@@ -868,43 +858,67 @@ impl<'a> Emitter<'a> {
             "direct_static"
         };
         let mut setup = vec![
-            "let caller_this = ctx.direct_this();".to_owned(),
+            "let caller_this = ctx.direct_peek_this();".to_owned(),
             "let caller_called = ctx.direct_called();".to_owned(),
             format!(
-                "let Some((g, how, gc)) = ctx.{find}(f, {ip}, ({argc}, {expected}), caller_this.as_ref(), caller_called) else {{ if let Some(this) = caller_this {{ direct::discard(this); }} break 'direct None }};"
+                "let Some((g, how, gc)) = ctx.{find}(f, {ip}, ({argc}, {expected}), caller_this, caller_called) else {{ break 'direct None }};"
             ),
-            "let this = match how { DirectThis::None => { if let Some(this) = caller_this { direct::discard(this); } None } DirectThis::Caller => match caller_this { Some(this) => Some(this), None => break 'direct None } };".to_owned(),
+            "let this = match how { DirectThis::None => VmVal::UNDEF, DirectThis::Caller => if caller_this.is_defined() { caller_this } else { break 'direct None } };".to_owned(),
         ];
         let mut finish = Vec::new();
+        let mut owned_consts: Vec<usize> = Vec::new();
         for (index, at) in (ip + 1..call).enumerate() {
-            let value = match insts[at as usize] {
+            let (value, is_owned) = match insts[at as usize] {
                 I::SendLocal { local: src } | I::SendValue { src, .. } => {
-                    format!("ctx.direct_copy(Reg({}))", src.0)
+                    (format!("ctx.direct_peek(Reg({}))", src.0), false)
                 }
                 I::SendTake { src, .. } => {
                     finish.push(format!("ctx.direct_consume(Reg({}));", src.0));
-                    format!("ctx.direct_copy(Reg({}))", src.0)
+                    (format!("ctx.direct_peek(Reg({}))", src.0), false)
                 }
-                I::SendConst { constant } => {
-                    format!("ctx.direct_const(f, ConstId({}))", constant.0)
-                }
+                I::SendConst { constant } => (
+                    format!("ctx.direct_const(f, ConstId({}))", constant.0),
+                    true,
+                ),
                 _ => return,
             };
             if index < target.1.params {
+                let cleanup: String = owned_consts
+                    .iter()
+                    .map(|j| format!("ctx.direct_discard(a{j}); "))
+                    .collect();
                 setup.push(format!(
-                    "let Some(a{index}) = {value} else {{ if let Some(this) = this {{ direct::discard(this); }} break 'direct None }};"
+                    "let Some(a{index}) = {value} else {{ {cleanup}break 'direct None }};"
                 ));
+                if is_owned {
+                    owned_consts.push(index);
+                }
             }
         }
-        setup.push("let value =".to_owned());
         let then = self.goto(ip, call + 1);
-        self.direct_attempt_with_tail(
-            ip,
-            target,
-            (&setup, ("this.as_ref()", "gc"), argc),
-            (&finish, dst, &then),
-            "if let Some(this) = this { direct::discard(this); } value",
-        );
+        if owned_consts.is_empty() {
+            self.direct_attempt(
+                ip,
+                target,
+                (&setup, ("this", "gc"), argc),
+                (&finish, dst, &then),
+            );
+        } else {
+            setup.push("let value =".to_owned());
+            let mut tail = String::new();
+            for j in owned_consts {
+                let _ = write!(tail, "ctx.direct_discard(a{j}); ");
+            }
+            tail.push_str("value");
+            // The call text follows `let value =`; the receiver is let go after.
+            self.direct_attempt_with_tail(
+                ip,
+                target,
+                (&setup, ("this", "gc"), argc),
+                (&finish, dst, &then),
+                &tail,
+            );
+        }
     }
 
     #[allow(clippy::too_many_lines)]

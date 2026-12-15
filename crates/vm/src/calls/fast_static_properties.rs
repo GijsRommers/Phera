@@ -151,9 +151,11 @@ impl Machine<'_> {
             return None;
         }
         let base = position.frame.base();
-        let value = self.registers.slot_at(base + src.index())?.as_ref()?;
-        if !packed.accepts_write(crate::types::own_type(value))
-            || self.registers.slot_at(base + scratch.index())?.is_some()
+        let src_val = self.registers.val_at(base + src.index());
+        if src_val.is_undef()
+            || !packed.accepts_write(self.registers.heap.own_type(src_val))
+            || !self.registers.has_window(base + scratch.index(), 1)
+            || self.registers.val_at(base + scratch.index()).is_defined()
         {
             return None;
         }
@@ -165,7 +167,7 @@ impl Machine<'_> {
         if current.is_reference() {
             return None;
         }
-        *current = value.clone();
+        *current = self.registers.heap.to_value_defined(src_val);
         drop(current);
         self.registers
             .put(base + scratch.index(), Value::Reference(cell.clone()));
