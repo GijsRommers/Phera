@@ -223,13 +223,18 @@ fn namespaced_direct_native_calls_are_guarded() {
         .find(|f| f.name.ends_with('f'))
         .expect("f")
         .instructions;
-    // The arguments are locals: the native site reads them itself and
-    // checks the guard too.
-    let [Instruction::GuardedNativeSite { call, dst, .. }, ..] = code.as_ref() else {
-        panic!("expected guarded native site: {code:?}");
+    assert!(matches!(code[0], Instruction::GuardBuiltin { .. }));
+    let [Instruction::GuardBuiltin { call, .. }, ..] = code.as_ref() else {
+        panic!("expected guarded native call: {code:?}");
     };
-    let fast = &code[..call.index()];
-    let destination = *dst;
+    let fast = &code[1..call.index()];
+    let destination = fast
+        .iter()
+        .find_map(|instruction| match instruction {
+            Instruction::CallNativeDirect { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .expect("fast native call");
     assert!(matches!(fast.last(), Some(Instruction::Jump { target })
         if matches!(code[target.index()], Instruction::Return { src } if src == destination)));
     assert!(

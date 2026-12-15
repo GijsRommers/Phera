@@ -406,7 +406,7 @@ pub fn phera_aot_u1_f8<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
-            let Some(receiver) = ctx.direct_this() else { break 'direct None };
+            let Some(receiver) = ctx.direct_copy(Reg(1)) else { break 'direct None };
             let Some(g) = ctx.direct_method(f, MethodSiteId(0), &receiver, 0, phera_aot_u1_f5::<false>) else { direct::discard(receiver); break 'direct None };
             let value = fast_u1_f5::<G>(ctx, g, Some(&receiver), DirectClass::NONE, depth);
             direct::discard(receiver); value
@@ -442,7 +442,7 @@ pub fn phera_aot_u1_f8<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let direct = 'direct: {
-            let Some(receiver) = ctx.direct_this() else { break 'direct None };
+            let Some(receiver) = ctx.direct_copy(Reg(1)) else { break 'direct None };
             let Some(g) = ctx.direct_method(f, MethodSiteId(1), &receiver, 0, phera_aot_u1_f6::<false>) else { direct::discard(receiver); break 'direct None };
             let value = fast_u1_f6::<G>(ctx, g, Some(&receiver), DirectClass::NONE, depth);
             direct::discard(receiver); value
@@ -500,7 +500,7 @@ fn fast_u1_f8_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     { let value = direct::binary(BinaryOp::Concat, r0.as_ref()?, r1.as_ref()?)?; direct::set(&mut r0, value); }
     'b8: {
     if RESTARTS_U1_F5.off() { return None; }
-    { let receiver = this?; let g = ctx.direct_method(f, MethodSiteId(0), receiver, 0, phera_aot_u1_f5::<false>)?; let value = fast_u1_f5::<G>(ctx, g, Some(receiver), DirectClass::NONE, depth + 1)?; direct::set(&mut r2, value); }
+    { let receiver = r1.as_ref()?; let g = ctx.direct_method(f, MethodSiteId(0), receiver, 0, phera_aot_u1_f5::<false>)?; let value = fast_u1_f5::<G>(ctx, g, Some(receiver), DirectClass::NONE, depth + 1)?; direct::set(&mut r2, value); }
     break 'b8;
     }
     { let value = direct::binary(BinaryOp::Concat, r0.as_ref()?, r2.as_ref()?)?; direct::set(&mut r0, value); }
@@ -508,7 +508,7 @@ fn fast_u1_f8_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     { let value = direct::binary(BinaryOp::Concat, r0.as_ref()?, r1.as_ref()?)?; direct::set(&mut r0, value); }
     'b16: {
     if RESTARTS_U1_F6.off() { return None; }
-    { let receiver = this?; let g = ctx.direct_method(f, MethodSiteId(1), receiver, 0, phera_aot_u1_f6::<false>)?; let value = fast_u1_f6::<G>(ctx, g, Some(receiver), DirectClass::NONE, depth + 1)?; direct::set(&mut r2, value); }
+    { let receiver = r1.as_ref()?; let g = ctx.direct_method(f, MethodSiteId(1), receiver, 0, phera_aot_u1_f6::<false>)?; let value = fast_u1_f6::<G>(ctx, g, Some(receiver), DirectClass::NONE, depth + 1)?; direct::set(&mut r2, value); }
     break 'b16;
     }
     { let value = direct::binary(BinaryOp::Concat, r0.as_ref()?, r2.as_ref()?)?; direct::set(&mut r0, value); }

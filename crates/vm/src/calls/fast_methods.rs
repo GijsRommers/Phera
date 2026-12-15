@@ -2713,15 +2713,21 @@ type FoundParts = (PackedMethod, MethodExtra);
 
 /// The register slot of method site `site`'s receiver: its register, or
 /// for a site on `$this` the frame's `$this` (none in a function's frame).
+/// Computed branchlessly on `site.this` so alternating `$obj->m()` and
+/// `$this->m()` calls at `CallMethod` do not mispredict.
 #[inline(always)]
 pub(super) fn site_receiver(position: Position, site: &MethodSite) -> Option<usize> {
-    if site.this {
-        return match position.frame.kind() {
-            CallKind::Function => None,
-            _ => position.frame.base().checked_sub(1),
-        };
+    let base = position.frame.base();
+    let invalid = site.this & (matches!(position.frame.kind(), CallKind::Function) | (base == 0));
+    if invalid {
+        return None;
     }
-    Some(position.frame.base() + site.receiver.index())
+    let offset = if site.this {
+        usize::MAX
+    } else {
+        site.receiver.index()
+    };
+    Some(base.wrapping_add(offset))
 }
 
 /// Where the written-out sends of method site `site` start: after its

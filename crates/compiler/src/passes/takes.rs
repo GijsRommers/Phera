@@ -308,13 +308,6 @@ pub(crate) fn remove_nops(function: &mut Function) {
     for site in &mut function.method_sites {
         renumber(&mut site.after);
     }
-    for site in &mut function.native_sites {
-        renumber(&mut site.after);
-        if let Some(branch) = &mut site.branch {
-            renumber(&mut branch.taken);
-            renumber(&mut branch.otherwise);
-        }
-    }
     // `compact_nops` renumbers the instructions' own targets, the `try`
     // ranges, the `catch` and `finally` entries, and the lines.
     crate::passes::optimize::compact_nops(function);

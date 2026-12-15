@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 
 use phera_bytecode::{
     ArgumentLayout, BinaryOp, BuiltinUnary, CastKind, CompiledUnit, Constant, FetchMode, Function,
-    IncDec, Instruction, NativeArgument, PathBase, Reg, Step as PathStep, UnaryOp,
+    IncDec, Instruction, PathBase, Reg, Step as PathStep, UnaryOp,
 };
 
 use crate::index::{BodyRef, CallTargets};
@@ -397,25 +397,6 @@ pub(crate) fn analyze(
                     Edges::Restart
                 }
             }
-            // The same for a native site, whose arguments are copies of
-            // locals or literals (a reference to a local restarts).
-            I::CallNativeSite { site, .. } | I::GuardedNativeSite { site, .. } => {
-                let pure = function.native_sites.get(site.index()).is_some_and(|site| {
-                    unit.symbols
-                        .get(site.function.index())
-                        .is_some_and(|symbol| {
-                            phera_vm::native_aot::direct::is_pure_native(&symbol.name)
-                        })
-                        && function.native_arguments[site.argument_range()]
-                            .iter()
-                            .all(|argument| !matches!(argument, NativeArgument::Reference { .. }))
-                });
-                if pure {
-                    Edges::Next(vec![next])
-                } else {
-                    Edges::Restart
-                }
-            }
             I::BuiltinUnary { op, .. } | I::NamespacedBuiltin { op, .. }
                 if op != BuiltinUnary::Defined =>
             {
@@ -448,16 +429,6 @@ pub(crate) fn analyze(
             | I::BinaryIntBranchIf { target, .. }
             | I::InstanceOfBranch { target, .. }
             | I::InstanceOfBranchIf { target, .. } => Edges::Next(vec![next, target.0]),
-            I::BinaryConstBranch {
-                constant: id,
-                target,
-                ..
-            }
-            | I::BinaryConstBranchIf {
-                constant: id,
-                target,
-                ..
-            } if constant(id.index()) => Edges::Next(vec![next, target.0]),
             I::IterNext { end, .. } | I::IterNextKeyed { end, .. } => {
                 Edges::Next(vec![next, end.0])
             }
@@ -616,10 +587,7 @@ pub(crate) fn analyze(
             shape.jump_targets.insert(target as u32);
         }
         let at = ip as u32;
-        if !matches!(
-            inst,
-            I::BinaryIntBranchIf { .. } | I::BinaryBranchIf { .. } | I::BinaryConstBranchIf { .. }
-        ) {
+        if !matches!(inst, I::BinaryIntBranchIf { .. } | I::BinaryBranchIf { .. }) {
             continue;
         }
         let jumps = if let Some(switch) = switches::int_switch(function, at) {
@@ -1274,9 +1242,7 @@ impl DirectShape {
                         known = false;
                         break;
                     };
-                    if !site.this {
-                        mark(site.receiver);
-                    }
+                    mark(site.receiver);
                     for argument in function
                         .site_arguments
                         .get(site.argument_range())
@@ -2098,15 +2064,6 @@ impl Direct<'_> {
         format!("{}?", self.opt(reg))
     }
 
-    /// The receiver of method site `site`: its register, or `$this`.
-    fn receiver(&mut self, site: &phera_bytecode::MethodSite) -> String {
-        if site.this {
-            "this?".to_owned()
-        } else {
-            self.read(site.receiver)
-        }
-    }
-
     /// Writes the value of expression `value` into register `reg`.
     fn write(&mut self, reg: Reg, value: &str) {
         let local = self.reg_mut(reg);
@@ -2323,7 +2280,7 @@ impl Direct<'_> {
             return;
         };
         self.skip_off(callee);
-        let receiver = self.receiver(&site);
+        let receiver = self.read(site.receiver);
         let args: Vec<CallArg> = function
             .site_arguments
             .get(site.argument_range())
@@ -2352,7 +2309,7 @@ impl Direct<'_> {
     fn native_method(&mut self, ip: u32, site_id: usize) {
         let function = self.function;
         let site = function.method_sites[site_id];
-        let receiver = self.receiver(&site);
+        let receiver = self.read(site.receiver);
         let args: Vec<String> = function
             .site_arguments
             .get(site.argument_range())
@@ -2516,10 +2473,7 @@ impl Direct<'_> {
             self.fused = Some(test);
             return;
         }
-        if matches!(
-            inst,
-            I::BinaryIntBranchIf { .. } | I::BinaryBranchIf { .. } | I::BinaryConstBranchIf { .. }
-        ) {
+        if matches!(inst, I::BinaryIntBranchIf { .. } | I::BinaryBranchIf { .. }) {
             self.switch(ip);
         }
         if let Some(dst) = bool_def(inst)
@@ -2673,33 +2627,6 @@ impl Direct<'_> {
                 let goto = self.goto(ip, target.0);
                 self.line(&format!(
                     "if {not}direct::holds({}, {lhs}, {rhs})? {{ {goto} }}",
-                    fmt_binary_op(op)
-                ));
-            }
-            I::BinaryConstBranch {
-                op,
-                lhs,
-                constant,
-                target,
-                ..
-            }
-            | I::BinaryConstBranchIf {
-                op,
-                lhs,
-                constant,
-                target,
-                ..
-            } => {
-                let lhs = self.read(lhs);
-                let literal = self.constant(constant.index());
-                let not = if matches!(inst, I::BinaryConstBranch { .. }) {
-                    "!"
-                } else {
-                    ""
-                };
-                let goto = self.goto(ip, target.0);
-                self.line(&format!(
-                    "if {not}direct::holds({}, {lhs}, &{literal})? {{ {goto} }}",
                     fmt_binary_op(op)
                 ));
             }
@@ -2909,49 +2836,6 @@ impl Direct<'_> {
                     &format!(
                         "ctx.direct_native(f, SymbolId({}), &[{}])?",
                         function.0,
-                        values.join(", ")
-                    ),
-                );
-            }
-            I::CallNativeSite { site, dst } | I::GuardedNativeSite { site, dst, .. } => {
-                let Some(site) = self.function.native_sites.get(site.index()).copied() else {
-                    self.line("return None;");
-                    return;
-                };
-                // A guarded site's form runs only while the built-in stands,
-                // as after `GuardBuiltin`.
-                if matches!(inst, I::GuardedNativeSite { .. }) {
-                    self.line(&format!(
-                        "if !ctx.direct_builtin(f, {ip}) {{ return None; }}"
-                    ));
-                }
-                let function = self.function;
-                let values: Vec<String> = (0u16..)
-                    .zip(&function.native_arguments[site.argument_range()])
-                    .map(|(offset, argument)| match *argument {
-                        NativeArgument::InPlace => {
-                            let reg = self.reg_mut(Reg(site.args.0 + offset));
-                            format!("{reg}.take()")
-                        }
-                        NativeArgument::Local(local) => {
-                            let src = self.read(local);
-                            format!("Some(direct::copy({src}))")
-                        }
-                        NativeArgument::Null => "Some(Value::Null)".to_owned(),
-                        NativeArgument::Bool(value) => format!("Some(Value::Bool({value}))"),
-                        NativeArgument::Int(value) => format!("Some(Value::Int({value}i64))"),
-                        NativeArgument::Constant(constant) => {
-                            format!("Some({})", self.constant(constant.index()))
-                        }
-                        // The form restarts at such a site (see `analyze`).
-                        NativeArgument::Reference { .. } => "None".to_owned(),
-                    })
-                    .collect();
-                self.write(
-                    dst,
-                    &format!(
-                        "ctx.direct_native(f, SymbolId({}), &[{}])?",
-                        site.function.0,
                         values.join(", ")
                     ),
                 );

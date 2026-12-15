@@ -255,12 +255,6 @@ fn reaches_variables_by_name(unit: &CompiledUnit, function: &Function) -> bool {
                     .symbols
                     .get(function.index())
                     .is_some_and(scope_function),
-                Instruction::CallNativeSite { site, .. }
-                | Instruction::GuardedNativeSite { site, .. } => function
-                    .native_sites
-                    .get(site.index())
-                    .and_then(|site| unit.symbols.get(site.function.index()))
-                    .is_some_and(scope_function),
                 _ => false,
             })
 }

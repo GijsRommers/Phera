@@ -1,6 +1,6 @@
 //! A compiled function and the tables its instructions point into.
 
-use crate::{CallResult, Code, ConstId, NameId, PathId, Reg, SymbolId, Target, TypeId};
+use crate::{Code, NameId, Reg, Target, TypeId};
 
 /// The code of one PHP function, or of a file's top level.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -55,11 +55,6 @@ pub struct Function {
     /// The arguments of every method site, one site after another; a site
     /// names its run of them.
     pub site_arguments: Vec<SiteArgument>,
-    /// The built-in calls that `CallNativeSite` makes in one instruction.
-    pub native_sites: Vec<NativeSite>,
-    /// The arguments of every native site, one site after another; a site
-    /// names its run of them.
-    pub native_arguments: Vec<NativeArgument>,
 }
 
 /// `$order->total($tax, 2)` for `CallMethod`: the receiver, the method name
@@ -95,100 +90,6 @@ impl MethodSite {
         let first = self.first_argument as usize;
         first..first + self.arguments as usize
     }
-}
-
-/// `$char = mb_substr($format, $i, 1)` for `CallNativeSite`: a built-in
-/// called as `CallNativeDirect` calls it, with the arguments put into its
-/// argument registers by the instruction itself instead of a `Move` or a
-/// literal load each, and the caller going on at `after`.
-///
-/// ```text
-/// GuardBuiltin  App\mb_substr, call: general
-/// CallNativeSite native#0 -> $char        // site: mb_substr($format, $i, 1), after: done
-/// general:
-///     InitCall App\mb_substr; ...; Call r9; AssignTake $char, r9
-/// done:
-/// ```
-///
-/// An argument the site reads where it is (a local, a literal, a reference
-/// made to a local) was read by an instruction just before the call, with
-/// nothing between that a program could see, so reading it at the call is
-/// the same. Any other argument is computed into its register first, as for
-/// `CallNativeDirect` (`InPlace`). The arguments are put in order, then the
-/// call is made: an undefined local warns at the call, as its `Move` did.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NativeSite {
-    pub function: SymbolId,
-    /// The first of the call's `arguments` argument registers.
-    pub args: Reg,
-    /// The first of the site's entries in [`Function::native_arguments`].
-    pub first_argument: u32,
-    pub arguments: u16,
-    pub result: CallResult,
-    /// Where the caller goes on after the call: past the `Jump` over the
-    /// general call of a guarded built-in, and past the assignment of a
-    /// result the site writes into its variable itself.
-    pub after: Target,
-    /// The name `GuardedNativeSite` checks a namespaced function for
-    /// (`App\mb_substr`), as `GuardBuiltin` would.
-    pub guard: Option<SymbolId>,
-    /// The `JumpIf`/`JumpIfNot` at `after` that tests the result, when each
-    /// of its ways starts with the `Clear` of the result: a scalar result
-    /// may be tested and let go by the call itself.
-    pub branch: Option<SiteBranch>,
-}
-
-/// `if (str_contains($a, $b))`: where a native site whose result only
-/// decides a branch goes on.
-///
-/// ```text
-/// CallNativeSite native#0 -> r5        (branch: when false, taken @9, otherwise @4)
-/// 0002 JumpIfNot r5, @8
-/// 0003 Clear r5
-/// 0004 ...                             <- otherwise
-/// 0008 Clear r5
-/// 0009 ...                             <- taken
-/// ```
-///
-/// The `JumpIf`/`JumpIfNot` and both `Clear`s stay for every other way to
-/// them: the call's general handler and the general call of a guarded
-/// built-in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SiteBranch {
-    /// The truth value that takes the jump: `false` for `JumpIfNot`.
-    pub when: bool,
-    /// Past the `Clear` at the jump's target.
-    pub taken: Target,
-    /// Past the `Clear` after the jump.
-    pub otherwise: Target,
-}
-
-impl NativeSite {
-    /// Where the site's arguments are in [`Function::native_arguments`].
-    pub fn argument_range(&self) -> std::ops::Range<usize> {
-        let first = self.first_argument as usize;
-        first..first + self.arguments as usize
-    }
-}
-
-/// How a native site puts one argument into its register.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum NativeArgument {
-    /// Computed into the register by earlier instructions.
-    InPlace,
-    /// A copy of a named local's value, as `Move` makes it.
-    Local(Reg),
-    Null,
-    Bool(bool),
-    Int(i32),
-    /// `constants[constant]`, as `LoadConst` loads it.
-    Constant(ConstId),
-    /// For a by-reference parameter: the local made a PHP reference and
-    /// shared, as `MakeReference` of `path` (the local itself) does.
-    Reference {
-        local: Reg,
-        path: PathId,
-    },
 }
 
 /// One argument of a method site: what the general sequence would send.

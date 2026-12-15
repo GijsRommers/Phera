@@ -194,26 +194,6 @@ impl Machine<'_> {
                 haystack,
                 strict,
             } => self.in_literal_array::<GUARDED>(position, dst, (needle, haystack, strict)),
-            Instruction::CallNativeSite { site, dst } => {
-                self.call_native_site::<GUARDED>(position, site, dst)
-            }
-            Instruction::GuardedNativeSite { site, dst, .. } => {
-                self.guarded_native_site::<GUARDED>(position, site, dst)
-            }
-            Instruction::BinaryConstBranch {
-                op,
-                lhs,
-                constant,
-                target,
-                ..
-            } => self.binary_const_branch(position, (op, lhs, constant), target, false),
-            Instruction::BinaryConstBranchIf {
-                op,
-                lhs,
-                constant,
-                target,
-                ..
-            } => self.binary_const_branch(position, (op, lhs, constant), target, true),
             Instruction::Fetch {
                 dst,
                 path,
@@ -622,43 +602,6 @@ impl Machine<'_> {
             }
             ScalarStep::Complete | ScalarStep::Released => Step::Done(ip),
         }
-    }
-
-    /// `BinaryConstBranch` (`when` false) and `BinaryConstBranchIf` (`when`
-    /// true): the comparison of a register with a literal of the file, which
-    /// stays where it is. Whatever the value tier leaves to the VM goes to
-    /// its general handler, which loads the literal first.
-    #[inline(never)]
-    pub(super) fn binary_const_branch(
-        &mut self,
-        position: Position,
-        (op, lhs, constant): (phera_bytecode::BinaryOp, Reg, phera_bytecode::ConstId),
-        target: Target,
-        when: bool,
-    ) -> Step {
-        let code = self.code;
-        let Some(right) = code
-            .cache(position.frame.function)
-            .constants
-            .get(constant.index())
-        else {
-            return Step::Slow;
-        };
-        let Some(Some(left)) = self.registers.slot_at(position.frame.base() + lhs.index()) else {
-            return Step::Slow;
-        };
-        let Some(holds) = crate::fast_values::binary_condition(op, &left.deref(), right) else {
-            return Step::Slow;
-        };
-        if holds != when {
-            return Step::Done(position.ip);
-        }
-        // A jump back is a loop round, like one in the inner loop.
-        if target.index() < position.ip && self.spend_work() {
-            self.publish(target.index());
-            return Step::Yield;
-        }
-        Step::Done(target.index())
     }
 }
 

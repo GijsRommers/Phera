@@ -92,39 +92,4 @@ impl Vm {
         }
         Ok(())
     }
-
-    /// `GuardedNativeSite`: the guard of its site as `GuardBuiltin` checks
-    /// it, then, when the built-in stands, the site's call.
-    pub(crate) fn guarded_native_site(
-        &mut self,
-        site: phera_bytecode::NativeSiteId,
-        destination: phera_bytecode::Reg,
-        call: Target,
-    ) -> Result<Option<crate::calls::execution_loop::BatchExit>, NativeError> {
-        let frame = self
-            .current()
-            .ok_or_else(|| internal_error!("builtin guard frame"))?;
-        let function = frame.frame.function;
-        let ip = frame.ip();
-        let symbol = self
-            .code
-            .function(function)
-            .native_sites
-            .get(site.index())
-            .and_then(|site| site.guard)
-            .ok_or_else(|| internal_error!("native site guard"))?;
-        let result = self
-            .code
-            .builtin_resolution(function, ip)
-            .or_else(|| {
-                self.code
-                    .bind_builtin(&self.function_table, &self.registry, function, ip, symbol)
-            })
-            .ok_or_else(|| internal_error!("builtin guard symbol"))?;
-        if matches!(result, Resolution::Namespaced) {
-            self.jump(call)?;
-            return Ok(None);
-        }
-        self.call_native_site(site, destination)
-    }
 }

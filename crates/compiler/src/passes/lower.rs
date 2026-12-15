@@ -245,11 +245,8 @@ impl Tables<'_> {
                 | Instruction::JumpIfNull { target, .. }
                 | Instruction::JumpIfNotNull { target, .. }
                 | Instruction::GuardBuiltin { call: target, .. }
-                | Instruction::GuardedNativeSite { call: target, .. }
                 | Instruction::BinaryIntBranch { target, .. }
                 | Instruction::BinaryIntBranchIf { target, .. }
-                | Instruction::BinaryConstBranch { target, .. }
-                | Instruction::BinaryConstBranchIf { target, .. }
                 | Instruction::BinaryBranch { target, .. }
                 | Instruction::BinaryBranchIf { target, .. }
                 | Instruction::InstanceOfBranch { target, .. }
@@ -343,10 +340,6 @@ impl Tables<'_> {
         // Then the values only assigned to a variable are computed into it.
         crate::passes::direct_destinations::rewrite(&mut function);
         use_immediate_literals(&mut function, &self.unit.constants);
-        // A comparison with a literal reads the literal where it is.
-        crate::passes::binary_constants::rewrite(&mut function);
-        // Direct built-in calls read their local and literal arguments.
-        crate::passes::native_sites::rewrite(&mut function);
         // A binding uses the scratch register explicitly. A comparison branch
         // uses the last register implicitly on its VM fallback. Direct calls
         // can also name the end of the window, even for zero arguments.
@@ -357,8 +350,6 @@ impl Tables<'_> {
                     Instruction::BindReference { .. }
                         | Instruction::BinaryBranch { .. }
                         | Instruction::BinaryBranchIf { .. }
-                        | Instruction::BinaryConstBranch { .. }
-                        | Instruction::BinaryConstBranchIf { .. }
                 )
             })
         {

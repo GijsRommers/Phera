@@ -447,31 +447,9 @@ function gen(array $items): \Generator {
         let inst = Instruction::ClearSet { registers };
         let encoded = opcodes::encode_instruction(inst);
         assert_eq!(opcodes::decode_instruction(&encoded).unwrap(), inst);
-        let inst = Instruction::CallNativeSite {
-            site: phera_bytecode::NativeSiteId(5),
-            dst: Reg(9),
-        };
-        let encoded = opcodes::encode_instruction(inst);
-        assert_eq!(opcodes::decode_instruction(&encoded).unwrap(), inst);
-        let inst = Instruction::GuardedNativeSite {
-            site: phera_bytecode::NativeSiteId(2),
-            dst: Reg(3),
-            call: phera_bytecode::Target(99),
-        };
-        let encoded = opcodes::encode_instruction(inst);
-        assert_eq!(opcodes::decode_instruction(&encoded).unwrap(), inst);
-        let inst = Instruction::BinaryConstBranchIf {
-            op: phera_bytecode::BinaryOp::Identical,
-            lhs: Reg(4),
-            rhs: Reg(6),
-            constant: phera_bytecode::ConstId(70_000),
-            target: phera_bytecode::Target(123_456),
-        };
-        let encoded = opcodes::encode_instruction(inst);
-        assert_eq!(opcodes::decode_instruction(&encoded).unwrap(), inst);
         const EXPECTED_SCHEMA_DIGEST: [u8; 16] = [
-            0x25, 0x35, 0x0d, 0xd6, 0x0b, 0x96, 0x1d, 0x2c, 0x5f, 0x65, 0x5d, 0x47, 0x8c, 0x6a,
-            0x79, 0x7f,
+            0x1a, 0xb3, 0xe9, 0x36, 0xd0, 0xa2, 0x28, 0x12, 0x1a, 0x87, 0x01, 0xa1, 0x5e, 0x2d,
+            0x2a, 0x0e,
         ];
         assert_eq!(digest, EXPECTED_SCHEMA_DIGEST);
     }

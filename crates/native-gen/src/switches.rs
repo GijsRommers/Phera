@@ -102,9 +102,6 @@ pub(crate) fn string_switch<'a>(
     use Instruction as I;
     let insts = &function.instructions;
     let at = ip as usize;
-    if let I::BinaryConstBranchIf { .. } = insts[at] {
-        return literal_switch(unit, function, at);
-    }
     let I::BinaryBranchIf {
         op: BinaryOp::Equal,
         lhs: subject,
@@ -158,68 +155,6 @@ pub(crate) fn string_switch<'a>(
         temp,
         cases,
         default: switch_default(function, load),
-        last_load,
-    })
-}
-
-/// [`string_switch`] of a run of `BinaryConstBranchIf == $subject, 'case'`,
-/// which compare with their literals where they are: each comparison is its
-/// own case's "load".
-fn literal_switch<'a>(
-    unit: &'a CompiledUnit,
-    function: &Function,
-    at: usize,
-) -> Option<StrSwitch<'a>> {
-    use Instruction as I;
-    let insts = &function.instructions;
-    let I::BinaryConstBranchIf {
-        op: BinaryOp::Equal,
-        lhs: subject,
-        rhs: temp,
-        ..
-    } = insts[at]
-    else {
-        return None;
-    };
-    let case = |position: usize| match insts.get(position) {
-        Some(&I::BinaryConstBranchIf {
-            op: BinaryOp::Equal,
-            lhs,
-            rhs,
-            constant,
-            target,
-        }) if lhs == subject && rhs == temp => Some((constant, target.0)),
-        _ => None,
-    };
-    if subject == temp || (at > 0 && case(at - 1).is_some()) {
-        return None;
-    }
-    let mut cases: Vec<StrCase<'a>> = Vec::new();
-    let mut count = 0;
-    let mut last_load = (0, 0);
-    let mut position = at;
-    while let Some((constant, target)) = case(position) {
-        let bytes = case_string(unit, constant.index())?;
-        count += 1;
-        last_load = (position as u32, constant.0);
-        if !cases.iter().any(|case| case.bytes == bytes) {
-            cases.push(StrCase {
-                load_ip: position as u32,
-                constant: constant.0,
-                bytes,
-                target,
-            });
-        }
-        position += 1;
-    }
-    if count < MIN_SWITCH_CASES {
-        return None;
-    }
-    Some(StrSwitch {
-        subject,
-        temp,
-        cases,
-        default: switch_default(function, position),
         last_load,
     })
 }

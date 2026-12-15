@@ -201,8 +201,6 @@ fn match_new_span(function: &Function, insts: &[I], start: usize, limit: usize) 
             | I::BinaryBranchIf { .. }
             | I::BinaryIntBranch { .. }
             | I::BinaryIntBranchIf { .. }
-            | I::BinaryConstBranch { .. }
-            | I::BinaryConstBranchIf { .. }
             | I::IncLocalJump { .. }
             | I::CallMethod { .. }
             | I::CallDirect { .. }
@@ -301,10 +299,7 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
             op: BuiltinUnary::Strlen,
             ..
         } => true,
-        I::BinaryBranch { op, .. }
-        | I::BinaryBranchIf { op, .. }
-        | I::BinaryConstBranch { op, .. }
-        | I::BinaryConstBranchIf { op, .. } => cmp_code(op).is_some(),
+        I::BinaryBranch { op, .. } | I::BinaryBranchIf { op, .. } => cmp_code(op).is_some(),
         I::BinaryIntBranch { op, .. } | I::BinaryIntBranchIf { op, .. } => {
             branch_imm_op(op).is_some()
         }
@@ -845,46 +840,6 @@ fn lower_body(
                 ops.push(FastOp::new(Op::JumpIfNotNull, value.0 as u8, 0, 0, 0));
                 bc_ip.push(i as u32);
                 patch_jumps.push((op_pos, target.index(), JumpPatch::Imm));
-            }
-            // The literal's load and the comparison, as before they were
-            // one instruction; both resume the instruction on a deopt.
-            I::BinaryConstBranch {
-                op,
-                lhs,
-                rhs,
-                constant,
-                target,
-            }
-            | I::BinaryConstBranchIf {
-                op,
-                lhs,
-                rhs,
-                constant,
-                target,
-            } => {
-                if let Some(cmp) = cmp_code(op) {
-                    let when = matches!(inst, I::BinaryConstBranchIf { .. });
-                    ops.push(lower_load_const(
-                        rhs.0 as u8,
-                        constant.0,
-                        unit,
-                        &mut f64_consts,
-                    ));
-                    bc_ip.push(i as u32);
-                    let op_pos = ops.len();
-                    ops.push(FastOp::new(
-                        Op::BranchCmp,
-                        cmp | if when { 0x10 } else { 0 },
-                        lhs.0 as u8,
-                        rhs.0 as u8,
-                        0,
-                    ));
-                    bc_ip.push(i as u32);
-                    patch_jumps.push((op_pos, target.index(), JumpPatch::Imm));
-                } else {
-                    ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
-                    bc_ip.push(i as u32);
-                }
             }
             I::BinaryBranch {
                 op,
@@ -2761,8 +2716,6 @@ fn infer_float_hints(function: &Function, unit: &CompiledUnit) -> (Vec<bool>, Ve
                 | I::Fetch { dst, .. }
                 | I::CallDirect { dst, .. }
                 | I::CallNativeDirect { dst, .. }
-                | I::CallNativeSite { dst, .. }
-                | I::GuardedNativeSite { dst, .. }
                 | I::CallMethod { dst, .. }
                 | I::Call { dst, .. }
                 | I::BuiltinUnary { dst, .. } => {
@@ -3041,8 +2994,6 @@ fn jump_target(inst: I) -> Option<Target> {
         | I::BinaryBranchIf { target, .. }
         | I::BinaryIntBranch { target, .. }
         | I::BinaryIntBranchIf { target, .. }
-        | I::BinaryConstBranch { target, .. }
-        | I::BinaryConstBranchIf { target, .. }
         | I::InstanceOfBranch { target, .. }
         | I::InstanceOfBranchIf { target, .. }
         | I::FinallyCall { target, .. } => Some(target),
@@ -3051,7 +3002,7 @@ fn jump_target(inst: I) -> Option<Target> {
         | I::IterNext { end, .. }
         | I::IterNextKeyed { end, .. } => Some(end),
         I::ReceiveDefault { passed, .. } => Some(passed),
-        I::GuardBuiltin { call, .. } | I::GuardedNativeSite { call, .. } => Some(call),
+        I::GuardBuiltin { call, .. } => Some(call),
         _ => None,
     }
 }
@@ -3146,8 +3097,6 @@ fn inst_overwrites_reg(inst: I, reg: Reg) -> bool {
         | I::FetchThis { dst }
         | I::CallDirect { dst, .. }
         | I::CallNativeDirect { dst, .. }
-        | I::CallNativeSite { dst, .. }
-        | I::GuardedNativeSite { dst, .. }
         | I::CallMethod { dst, .. }
         | I::Call { dst, .. } => dst == reg,
         I::ClearSet { registers } => registers.contains(reg),
@@ -3228,9 +3177,7 @@ fn visit_reads(function: &Function, inst: I, read: &mut impl FnMut(Reg)) {
         }
         I::BinaryInt { lhs, .. }
         | I::BinaryIntBranch { lhs, .. }
-        | I::BinaryIntBranchIf { lhs, .. }
-        | I::BinaryConstBranch { lhs, .. }
-        | I::BinaryConstBranchIf { lhs, .. } => read(lhs),
+        | I::BinaryIntBranchIf { lhs, .. } => read(lhs),
         I::JumpIf { condition, .. } | I::JumpIfNot { condition, .. } => read(condition),
         I::JumpIfNull { value, .. } | I::JumpIfNotNull { value, .. } => read(value),
         I::ArrayPush { array, src }
@@ -3290,20 +3237,6 @@ fn visit_reads(function: &Function, inst: I, read: &mut impl FnMut(Reg)) {
         I::CallDirect { args, count, .. } | I::CallNativeDirect { args, count, .. } => {
             for offset in 0..count {
                 read(Reg(args.0 + offset));
-            }
-        }
-        I::CallNativeSite { site, .. } | I::GuardedNativeSite { site, .. } => {
-            if let Some(site) = function.native_sites.get(site.index()) {
-                for (offset, argument) in
-                    (0u16..).zip(&function.native_arguments[site.argument_range()])
-                {
-                    match *argument {
-                        phera_bytecode::NativeArgument::InPlace => read(Reg(site.args.0 + offset)),
-                        phera_bytecode::NativeArgument::Local(local)
-                        | phera_bytecode::NativeArgument::Reference { local, .. } => read(local),
-                        _ => {}
-                    }
-                }
             }
         }
         I::InitMethodCall { receiver, .. } => read(receiver),

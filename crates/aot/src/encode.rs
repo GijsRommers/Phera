@@ -12,9 +12,8 @@ use phera_bytecode::facts::{
 use phera_bytecode::{
     ArgumentLayout, ClassConstant, ClassDeclaration, ClassKind, CompiledUnit, Constant,
     ConstantKey, EnumBacking, EnumCase, Function, Handler, Initializer, MethodDeclaration,
-    NativeArgument, Parameter, Path as BcPath, PathBase, PropertyDeclaration, PropertyHook,
-    PropertyHooks, SiteArgument, Step, Symbol, TraitAdaptation, TraitUse, Type, Visibility,
-    reflection,
+    Parameter, Path as BcPath, PathBase, PropertyDeclaration, PropertyHook, PropertyHooks,
+    SiteArgument, Step, Symbol, TraitAdaptation, TraitUse, Type, Visibility, reflection,
 };
 use phera_source::{CompileDiagnostic, CompileDiagnosticKind, LineTable, Span};
 
@@ -513,54 +512,6 @@ fn encode_function(
             SiteArgument::Value(r) => {
                 write_u8(out, 1);
                 write_u16(out, r.0);
-            }
-        }
-    }
-
-    write_len(out, func.native_sites.len())?;
-    for site in &func.native_sites {
-        write_u32(out, site.function.0);
-        write_u16(out, site.args.0);
-        write_u32(out, site.first_argument);
-        write_u16(out, site.arguments);
-        write_u8(out, crate::opcodes::encode_call_result(site.result));
-        write_u32(out, site.after.0);
-        write_u32(out, site.guard.map_or(u32::MAX, |guard| guard.0));
-        match site.branch {
-            None => write_u8(out, 0),
-            Some(branch) => {
-                write_u8(out, 1 + u8::from(branch.when));
-                write_u32(out, branch.taken.0);
-                write_u32(out, branch.otherwise.0);
-            }
-        }
-    }
-
-    write_len(out, func.native_arguments.len())?;
-    for &argument in &func.native_arguments {
-        match argument {
-            NativeArgument::InPlace => write_u8(out, 0),
-            NativeArgument::Local(r) => {
-                write_u8(out, 1);
-                write_u16(out, r.0);
-            }
-            NativeArgument::Null => write_u8(out, 2),
-            NativeArgument::Bool(value) => {
-                write_u8(out, 3);
-                write_u8(out, u8::from(value));
-            }
-            NativeArgument::Int(value) => {
-                write_u8(out, 4);
-                write_u32(out, value as u32);
-            }
-            NativeArgument::Constant(c) => {
-                write_u8(out, 5);
-                write_u32(out, c.0);
-            }
-            NativeArgument::Reference { local, path } => {
-                write_u8(out, 6);
-                write_u16(out, local.0);
-                write_u32(out, path.0);
             }
         }
     }

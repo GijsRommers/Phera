@@ -121,9 +121,6 @@ pub(crate) fn target_mut(instruction: &mut Instruction) -> Option<&mut Target> {
     match instruction {
         Instruction::BinaryIntBranch { target, .. }
         | Instruction::BinaryIntBranchIf { target, .. }
-        | Instruction::BinaryConstBranch { target, .. }
-        | Instruction::BinaryConstBranchIf { target, .. }
-        | Instruction::GuardedNativeSite { call: target, .. }
         | Instruction::BinaryBranch { target, .. }
         | Instruction::BinaryBranchIf { target, .. }
         | Instruction::InstanceOfBranch { target, .. }

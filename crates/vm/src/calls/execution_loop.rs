@@ -396,14 +396,6 @@ impl Vm {
                     *work += 1;
                     self.call_native_direct(function, args, count, dst)
                 }
-                Instruction::CallNativeSite { site, dst } => {
-                    *work += 1;
-                    self.call_native_site(site, dst)
-                }
-                Instruction::GuardedNativeSite { site, dst, call } => {
-                    *work += 1;
-                    self.guarded_native_site(site, dst, call)
-                }
                 _ => {
                     // The VM's handlers need the description of a lean
                     // native record (see `calls::native_calls`).
@@ -1596,17 +1588,6 @@ impl<'a> Machine<'a> {
             | Instruction::ArrayKeyExists { .. } => {
                 self.value_step::<GUARDED>(instruction, position)
             }
-            // A native site stands for several instructions: it goes to its
-            // call directly, checking a guard already resolved to the
-            // built-in here (as the scalar loop checks `GuardBuiltin`).
-            Instruction::CallNativeSite { site, dst } => {
-                self.call_native_site::<GUARDED>(position, site, dst)
-            }
-            Instruction::GuardedNativeSite { site, dst, .. }
-                if facts.builtin_bound(position.ip) =>
-            {
-                self.call_native_site::<GUARDED>(position, site, dst)
-            }
             // Listed, so that the instructions further_step never takes do
             // not pay for a call to it on their way to the VM.
             Instruction::GuardBuiltin { .. }
@@ -1618,9 +1599,6 @@ impl<'a> Machine<'a> {
             | Instruction::MakeClosure { .. }
             | Instruction::Capture { .. }
             | Instruction::InLiteralArray { .. }
-            | Instruction::GuardedNativeSite { .. }
-            | Instruction::BinaryConstBranch { .. }
-            | Instruction::BinaryConstBranchIf { .. }
             | Instruction::AssignPath { .. }
             | Instruction::AssignPathFromLocal { .. }
             | Instruction::AssignOpPath { .. }

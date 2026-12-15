@@ -915,13 +915,11 @@ impl CodeTable {
             .skip((ip - 1) % FunctionFacts::GUARD_GROUPS)
             .step_by(FunctionFacts::GUARD_GROUPS)
             .all(|(index, op)| {
-                !matches!(
-                    op,
-                    Instruction::GuardBuiltin { .. } | Instruction::GuardedNativeSite { .. }
-                ) || matches!(
-                    cells.get(index + 1),
-                    Some(CachedSite::BuiltinGuard(Resolution::Builtin))
-                )
+                !matches!(op, Instruction::GuardBuiltin { .. })
+                    || matches!(
+                        cells.get(index + 1),
+                        Some(CachedSite::BuiltinGuard(Resolution::Builtin))
+                    )
             })
         {
             facts.bound_groups.set(facts.bound_groups.get() | bit);

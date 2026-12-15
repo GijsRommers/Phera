@@ -65,7 +65,6 @@ const BYTECODE_NAMES: &[(&str, &str)] = &[
     ("IterId", "IterId("),
     ("MethodSiteId", "MethodSiteId("),
     ("NameId", "NameId("),
-    ("NativeSiteId", "NativeSiteId("),
     ("PathId", "PathId("),
     ("Reg", "Reg("),
     ("StaticId", "StaticId("),
@@ -680,18 +679,6 @@ impl<'a> Emitter<'a> {
         self.stats.direct_calls += 1;
     }
 
-    /// Where native site `site` at `ip` may go on: its `after`, the general
-    /// call of a guarded built-in, and the ways of a branch it decides.
-    fn native_site_targets(&self, site: usize, ip: u32, call: Option<u32>) -> Vec<u32> {
-        let site = self.function.native_sites.get(site);
-        let mut targets = vec![site.map_or(ip + 1, |site| site.after.0)];
-        targets.extend(call);
-        if let Some(branch) = site.and_then(|site| site.branch) {
-            targets.extend([branch.taken.0, branch.otherwise.0]);
-        }
-        targets
-    }
-
     /// `CallMethod` of a method with a direct form: tried first.
     fn direct_method_call(&mut self, ip: u32, site_index: usize, dst: Reg) {
         let Some(target) = self.direct_callee(ip) else {
@@ -705,13 +692,11 @@ impl<'a> Emitter<'a> {
         };
         let argc = arguments.len();
         let expected = direct_lower::expected_body(target.0, self.context.unit_index);
-        let receiver = if site.this {
-            "ctx.direct_this()".to_owned()
-        } else {
-            format!("ctx.direct_copy(Reg({}))", site.receiver.0)
-        };
         let mut setup = vec![
-            format!("let Some(receiver) = {receiver} else {{ break 'direct None }};"),
+            format!(
+                "let Some(receiver) = ctx.direct_copy(Reg({})) else {{ break 'direct None }};",
+                site.receiver.0
+            ),
             format!(
                 "let Some(g) = ctx.direct_method(f, MethodSiteId({site_index}), &receiver, {argc}, {expected}) else {{ direct::discard(receiver); break 'direct None }};"
             ),
@@ -1113,37 +1098,6 @@ impl<'a> Emitter<'a> {
                 true,
                 target.0,
             ),
-            // The literal's load, then the comparison of `BinaryBranch`.
-            I::BinaryConstBranch {
-                op,
-                lhs,
-                rhs,
-                constant,
-                target,
-            }
-            | I::BinaryConstBranchIf {
-                op,
-                lhs,
-                rhs,
-                constant,
-                target,
-            } => {
-                self.plain(&format!(
-                    "ctx.load_const({ip}, Reg({}), ConstId({}))",
-                    rhs.0, constant.0
-                ));
-                self.conditional(
-                    ip,
-                    &format!(
-                        "ctx.compare_branch({ip}, {}, Reg({}), Reg({}))",
-                        fmt_binary_op(op),
-                        lhs.0,
-                        rhs.0
-                    ),
-                    matches!(inst, I::BinaryConstBranchIf { .. }),
-                    target.0,
-                )
-            }
             I::BinaryIntBranch {
                 op,
                 lhs,
@@ -1526,28 +1480,6 @@ impl<'a> Emitter<'a> {
                 dst.0,
                 fmt_call_result(result)
             )),
-            I::CallNativeSite { site, dst } => {
-                let targets = self.native_site_targets(site.index(), ip, None);
-                self.branching(
-                    ip,
-                    &format!(
-                        "ctx.call_native_site({ip}, NativeSiteId({}), Reg({}))",
-                        site.0, dst.0
-                    ),
-                    &targets,
-                )
-            }
-            I::GuardedNativeSite { site, dst, call } => {
-                let targets = self.native_site_targets(site.index(), ip, Some(call.0));
-                self.branching(
-                    ip,
-                    &format!(
-                        "ctx.guarded_native_site({ip}, NativeSiteId({}), Reg({}))",
-                        site.0, dst.0
-                    ),
-                    &targets,
-                )
-            }
             I::CallDirect {
                 function,
                 args,

@@ -1,9 +1,6 @@
 //! The instruction set.
 
-use crate::{
-    ConstId, FunctionId, IterId, NameId, NativeSiteId, PathId, Reg, StaticId, SymbolId, Target,
-    TypeId,
-};
+use crate::{ConstId, FunctionId, IterId, NameId, PathId, Reg, StaticId, SymbolId, Target, TypeId};
 
 /// The registers a [`Instruction::ClearSet`] empties: `first`, then each
 /// register `first + 1 + i` whose bit `i` is set in `others`. They are
@@ -207,26 +204,6 @@ pub enum Instruction {
         op: BinaryOp,
         lhs: Reg,
         rhs: Reg,
-        target: Target,
-    },
-    /// `BinaryBranch` of a register and a literal of the file (a string, a
-    /// float, a wide integer): `if ($char === '[')`. `rhs` is the temporary
-    /// the literal was loaded into, read nowhere after: the general handler
-    /// loads the literal there and compares as `BinaryBranch` does, while a
-    /// fast path compares with the literal where it is.
-    BinaryConstBranch {
-        op: BinaryOp,
-        lhs: Reg,
-        rhs: Reg,
-        constant: ConstId,
-        target: Target,
-    },
-    /// `BinaryConstBranch` jumping to `target` when the comparison is true.
-    BinaryConstBranchIf {
-        op: BinaryOp,
-        lhs: Reg,
-        rhs: Reg,
-        constant: ConstId,
         target: Target,
     },
     /// Compare a register to an integer literal and branch on the result,
@@ -565,23 +542,6 @@ pub enum Instruction {
         count: u16,
         dst: Reg,
         result: CallResult,
-    },
-    /// The built-in call that [`crate::NativeSite`] `site` of the running
-    /// function describes: its arguments put into their registers, then
-    /// called as `CallNativeDirect` calls it, `dst` receiving the result.
-    /// The caller goes on at the site's `after`.
-    CallNativeSite {
-        site: NativeSiteId,
-        dst: Reg,
-    },
-    /// `GuardBuiltin` of the site's `guard` and `CallNativeSite` in one:
-    /// when a namespaced function stands in for the built-in, the caller
-    /// goes on at `call`, the general call sequence; otherwise the site's
-    /// call is made.
-    GuardedNativeSite {
-        site: NativeSiteId,
-        dst: Reg,
-        call: Target,
     },
     /// Passes a place such as `$a['x']`, by reference or by value likewise.
     SendPath {

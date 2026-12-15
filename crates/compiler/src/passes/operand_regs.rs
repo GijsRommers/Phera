@@ -128,10 +128,6 @@ pub fn visit(
         I::BindDynamicGlobal { name } => ops!(w []; r [name]),
         I::Include { dst, path, .. } => ops!(w [dst]; r [path]),
         I::BinaryIntBranch { lhs, .. } | I::BinaryIntBranchIf { lhs, .. } => ops!(w []; r [lhs]),
-        // The general handler loads the literal into `rhs`.
-        I::BinaryConstBranch { lhs, rhs, .. } | I::BinaryConstBranchIf { lhs, rhs, .. } => {
-            ops!(w [rhs]; r [lhs])
-        }
         I::BinaryBranch { lhs, rhs, .. } | I::BinaryBranchIf { lhs, rhs, .. } => {
             ops!(w []; r [lhs, rhs])
         }
@@ -234,31 +230,6 @@ pub fn visit(
             write(dst);
             for offset in 0..count {
                 let register = Reg(args.0 + offset);
-                read(register);
-                write(register);
-            }
-        }
-        I::CallNativeSite { site, dst } | I::GuardedNativeSite { site, dst, .. } => {
-            let Some(site) = function.native_sites.get(site.index()) else {
-                return false;
-            };
-            write(dst);
-            for (offset, argument) in function
-                .native_arguments
-                .get(site.argument_range())
-                .unwrap_or_default()
-                .iter()
-                .enumerate()
-            {
-                match *argument {
-                    phera_bytecode::NativeArgument::Local(local) => read(local),
-                    phera_bytecode::NativeArgument::Reference { local, .. } => {
-                        read(local);
-                        write(local);
-                    }
-                    _ => {}
-                }
-                let register = Reg(site.args.0 + offset as u16);
                 read(register);
                 write(register);
             }

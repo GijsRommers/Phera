@@ -222,17 +222,6 @@ fn dead_after_from(
                     }
                     pending.push(target.index());
                 }
-                Instruction::BinaryConstBranch {
-                    lhs, rhs, target, ..
-                }
-                | Instruction::BinaryConstBranchIf {
-                    lhs, rhs, target, ..
-                } => {
-                    if lhs == register || rhs == register {
-                        return false;
-                    }
-                    pending.push(target.index());
-                }
                 Instruction::BinaryBranch {
                     lhs, rhs, target, ..
                 }

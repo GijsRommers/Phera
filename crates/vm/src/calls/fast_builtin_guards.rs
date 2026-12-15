@@ -40,19 +40,12 @@ impl crate::code_table::CodeTable {
         if matches!(result, Some(Resolution::Builtin)) {
             return Some(ip);
         }
-        let (symbol, call) = match self.instructions(function).get(ip - 1) {
-            Some(&Instruction::GuardBuiltin {
-                function: symbol,
-                call,
-            }) => (symbol, call),
-            Some(&Instruction::GuardedNativeSite { site, call, .. }) => (
-                self.function(function)
-                    .native_sites
-                    .get(site.index())?
-                    .guard?,
-                call,
-            ),
-            _ => return None,
+        let Some(&Instruction::GuardBuiltin {
+            function: symbol,
+            call,
+        }) = self.instructions(function).get(ip - 1)
+        else {
+            return None;
         };
         match result.or_else(|| self.bind_builtin(functions, registry, function, ip, symbol)) {
             Some(Resolution::Builtin) => Some(ip),

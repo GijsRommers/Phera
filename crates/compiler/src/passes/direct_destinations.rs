@@ -26,7 +26,7 @@
 
 use std::collections::HashSet;
 
-use phera_bytecode::{CaptureKind, Function, Instruction, PathBase, Reg};
+use phera_bytecode::{CaptureKind, Function, Handler, Instruction, PathBase, Reg, Target};
 
 use crate::passes::integer_operands::dead_after;
 
@@ -64,6 +64,68 @@ pub(crate) fn rewrite(function: &mut Function) {
     if changed {
         crate::passes::takes::remove_nops(function);
     }
+    retarget_guarded_natives(function, &plain);
+}
+
+/// A guarded built-in call whose fast path jumps straight to `AssignTake $x, tmp`
+/// writes `$x` directly and skips the assignment on the fast path; the general
+/// namespaced call still writes `tmp` and falls into `AssignTake`.
+fn retarget_guarded_natives(function: &mut Function, plain: &LocalSet) {
+    let locals = function.locals.len();
+    let entries = entries(function);
+    let len = function.instructions.len();
+    for call in 0..len.saturating_sub(1) {
+        let Instruction::CallNativeDirect {
+            function: native,
+            args,
+            count,
+            dst,
+            result,
+        } = function.instructions[call]
+        else {
+            continue;
+        };
+        let Instruction::Jump { target } = function.instructions[call + 1] else {
+            continue;
+        };
+        let after = target.index();
+        if after <= call + 1
+            || entries.contains(&(call + 1))
+            || dst.index() < locals
+            || function.lines.get(call) != function.lines.get(after)
+        {
+            continue;
+        }
+        let Some(&Instruction::AssignTake { local, src }) = function.instructions.get(after) else {
+            continue;
+        };
+        if src != dst
+            || local.index() >= locals
+            || !plain.contains(local)
+            || (args.index()..args.index() + usize::from(count)).contains(&local.index())
+            || !same_handlers(&function.handlers, call, after)
+        {
+            continue;
+        }
+        function.instructions[call] = Instruction::CallNativeDirect {
+            function: native,
+            args,
+            count,
+            dst: local,
+            result,
+        };
+        function.instructions[call + 1] = Instruction::Jump {
+            target: Target((after + 1) as u32),
+        };
+    }
+}
+
+fn same_handlers(handlers: &[Handler], a: usize, b: usize) -> bool {
+    handlers.iter().all(|h| {
+        let in_a = h.start.index() <= a && a < h.end.index();
+        let in_b = h.start.index() <= b && b < h.end.index();
+        in_a == in_b
+    })
 }
 
 /// The locals of `function` that can never hold a PHP reference, or `None`
@@ -179,12 +241,6 @@ fn entries(function: &Function) -> HashSet<usize> {
         );
     }
     entries.extend(function.method_sites.iter().map(|site| site.after.index()));
-    for site in &function.native_sites {
-        entries.insert(site.after.index());
-        if let Some(branch) = site.branch {
-            entries.extend([branch.taken.index(), branch.otherwise.index()]);
-        }
-    }
     entries
 }
 
@@ -246,6 +302,27 @@ fn retarget(
             op,
             dst: local,
             src,
+        },
+        I::NamespacedBuiltin { op, dst, src } if dst == temporary => I::NamespacedBuiltin {
+            op,
+            dst: local,
+            src,
+        },
+        I::BuiltinFrame { op, dst } if dst == temporary => I::BuiltinFrame { op, dst: local },
+        I::NewArray { dst, capacity } if dst == temporary => I::NewArray {
+            dst: local,
+            capacity,
+        },
+        I::InLiteralArray {
+            dst,
+            needle,
+            haystack,
+            strict,
+        } if dst == temporary => I::InLiteralArray {
+            dst: local,
+            needle,
+            haystack,
+            strict,
         },
         I::FetchIndex {
             dst,
@@ -317,4 +394,59 @@ fn retarget(
         _ => return None,
     };
     Some(retargeted)
+}
+
+#[cfg(test)]
+mod tests {
+    use phera_bytecode::{Instruction, Reg};
+
+    #[test]
+    fn guarded_native_call_writes_plain_local_and_skips_assign_take() {
+        let source =
+            "<?php namespace App; function f($s, $i) { $c = mb_substr($s, $i, 1); return $c; }";
+        let unit = crate::compile_bytes_with_natives(
+            source.as_bytes(),
+            "guarded.php",
+            &crate::NativeFunctions {
+                lookup: &|name| match name {
+                    "mb_substr" => Some(crate::NativeFunction::Direct {
+                        positional: 3,
+                        by_reference: 0,
+                    }),
+                    _ => None,
+                },
+                fold_string_call: &|_, _| None,
+            },
+        )
+        .expect("compiles");
+        let func = unit
+            .functions
+            .into_iter()
+            .find(|f| f.name == "App\\f")
+            .expect("App\\f");
+        let call_ip = func
+            .instructions
+            .iter()
+            .position(|i| matches!(i, Instruction::CallNativeDirect { .. }))
+            .expect("CallNativeDirect");
+        let Instruction::CallNativeDirect { dst, .. } = func.instructions[call_ip] else {
+            unreachable!();
+        };
+        // `$c` is local 2 (after `$s` = 0, `$i` = 1).
+        assert_eq!(dst, Reg(2));
+        let Instruction::Jump { target } = func.instructions[call_ip + 1] else {
+            panic!(
+                "expected Jump after CallNativeDirect: {:?}",
+                func.instructions
+            );
+        };
+        assert!(
+            matches!(
+                func.instructions[target.index()],
+                Instruction::Return { src } if src == Reg(2)
+            ),
+            "expected Jump to land past AssignTake on Return: {:?}",
+            func.instructions
+        );
+    }
 }
