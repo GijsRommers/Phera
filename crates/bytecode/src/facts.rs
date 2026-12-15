@@ -337,6 +337,11 @@ impl CallFlags {
     pub const RETURN_PROVEN: Self = Self(1 << 1);
     /// Target is a pure native function.
     pub const PURE_NATIVE: Self = Self(1 << 2);
+    /// Two consecutive records at this PC. Guard the resolved method
+    /// identity before using either target, and fall back on a miss.
+    pub const BIMORPHIC: Self = Self(1 << 3);
+    /// Requires normal method lookup (visibility, lazy objects and binding).
+    pub const METHOD_GUARD: Self = Self(1 << 4);
 
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -376,7 +381,20 @@ impl FunctionFlags {
     pub const DYNAMIC_SCOPE: Self = Self(1 << 0);
     pub const IS_GENERATOR: Self = Self(1 << 1);
     pub const FAST_CANDIDATE: Self = Self(1 << 2);
+    /// Tiny, straight-line leaf. Inlining still preserves parameter checks,
+    /// property initialization checks, exceptions and return coercions.
+    pub const INLINE_LEAF: Self = Self(1 << 4);
     pub const RETURN_PROVEN: Self = Self(1 << 3);
+
+    /// Assumptions shared by block types, the return summary and leaf tag.
+    /// The upper bits were reserved in the original one-byte image field.
+    pub const fn type_needs(self) -> Assumptions {
+        Assumptions(self.0 >> 5)
+    }
+
+    pub const fn with_type_needs(self, needs: Assumptions) -> Self {
+        Self(self.0 | (needs.0 << 5))
+    }
 
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -455,7 +473,7 @@ pub struct FunctionBuildFacts {
     pub block_starts: Box<[u32]>,
     /// Non-`UNKNOWN` register types at block entry: `(block_index, reg, ty)`, sorted.
     pub block_types: Box<[(u16, Reg, SoundType)]>,
-    /// Resolved calls sorted by instruction index `at`.
+    /// Resolved calls sorted by instruction index `at`. A bimorphic pair shares a PC.
     pub calls: Box<[ResolvedCall]>,
     /// Resolved property accesses sorted by instruction index `at`.
     pub props: Box<[ResolvedProp]>,

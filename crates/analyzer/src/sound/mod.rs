@@ -33,6 +33,7 @@ mod report;
 mod test_support;
 #[cfg(test)]
 mod tests;
+mod type_facts;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -185,7 +186,7 @@ where
         &declarations,
         audit.holds.contains(Assumptions::SEALED_NAMES),
     );
-    let unit_facts: Vec<UnitBuildFacts> = units
+    let mut unit_facts: Vec<UnitBuildFacts> = units
         .iter()
         .zip(&hierarchy.unit_classes)
         .enumerate()
@@ -209,7 +210,7 @@ where
     }
     classmap.sort();
 
-    let program_facts = ProgramFacts {
+    let mut program_facts = ProgramFacts {
         mode: config.mode,
         units: units
             .iter()
@@ -220,6 +221,7 @@ where
         descendants: hierarchy.descendants,
         audit,
     };
+    type_facts::populate(&units, &mut program_facts, &mut unit_facts);
     Ok(AnalyzedWorld {
         world: closed.world,
         units,

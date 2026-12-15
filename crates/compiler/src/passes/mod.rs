@@ -20,3 +20,4 @@ mod object_liveness;
 mod operand_regs;
 
 pub use operand_regs::visit as register_operands;
+pub(crate) mod word_lower;

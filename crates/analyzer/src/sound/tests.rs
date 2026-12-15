@@ -23,7 +23,7 @@ use phera_bytecode::{
     ClassId, CompiledUnit, ConstId, FunctionId, IncludeKind, Instruction, Reg, SymbolId,
 };
 
-use super::test_support::{class, function, named, symbol, text, unit_of};
+use super::test_support::{class, function, method, named, symbol, text, unit_of};
 use super::{
     AnalyzedWorld, BuildConfig, CompileFailure, audit_report_json, audit_report_text,
     close_and_analyze, discover_initial, strict_violations,
@@ -475,4 +475,215 @@ fn the_same_input_gives_the_same_reports() {
     assert_eq!(again.program_facts, analyzed.program_facts);
     assert_eq!(again.unit_facts, analyzed.unit_facts);
     assert_eq!(again.classmap, analyzed.classmap);
+}
+
+#[test]
+fn guarded_methods_slots_and_leaf_facts_follow_the_seal() {
+    use phera_bytecode::{Instruction as I, facts::*, *};
+    let (_dir, root) = project(&[("index.php", "")]);
+    let mut unit = unit_of(vec![I::Eval {
+        dst: Reg(1),
+        source: Reg(2),
+    }]);
+    unit.names = ["value", "Base", "get", "Child", "x"]
+        .map(String::from)
+        .into();
+    unit.symbols.push(symbol("Base", None));
+    unit.symbols.push(symbol("Child", None));
+    let mut base = class("Base", None);
+    base.methods.push(method(2, 0));
+    base.properties.push(PropertyDeclaration {
+        metadata: Default::default(),
+        name: NameId(0),
+        ty: Some(TypeId(0)),
+        default: None,
+        visibility: Visibility::Public,
+        set_visibility: None,
+        is_final: false,
+        promoted: false,
+        is_static: false,
+        is_readonly: false,
+        hooks: None,
+    });
+    let mut child = class("Child", Some(SymbolId(0)));
+    child.is_final = true;
+    child.methods.push(method(2, 1));
+    unit.classes = vec![base, child];
+    unit.types.push(Type {
+        mask: TypeMask::INT,
+        classes: vec![],
+        intersection: false,
+        display: "int".into(),
+    });
+    for nullable in [false, true] {
+        unit.types.push(Type {
+            mask: if nullable {
+                TypeMask::NULL
+            } else {
+                TypeMask::default()
+            },
+            classes: vec![NameId(1)],
+            intersection: false,
+            display: "Base".into(),
+        });
+    }
+    unit.functions.push(function(vec![
+        I::LoadInt {
+            dst: Reg(1),
+            value: 1,
+        },
+        I::Return { src: Reg(1) },
+    ]));
+    let mut getter = function(vec![
+        I::FetchProp {
+            dst: Reg(1),
+            object: Reg(0),
+            path: PathId(0),
+            mode: FetchMode::Read,
+            is_this: true,
+        },
+        I::Return { src: Reg(1) },
+    ]);
+    getter.paths.push(phera_bytecode::Path {
+        base: PathBase::This { scratch: Reg(0) },
+        steps: vec![Step::Property(NameId(0))],
+    });
+    unit.functions.push(getter);
+    for ty in [1, 2] {
+        let mut caller = function(vec![
+            I::InitMethodCall {
+                receiver: Reg(0),
+                method: NameId(2),
+            },
+            I::Call {
+                dst: Reg(1),
+                result: CallResult::Used,
+            },
+            I::Return { src: Reg(1) },
+        ]);
+        caller.locals.push(NameId(4));
+        caller.parameters.push(Parameter {
+            name: NameId(4),
+            ty: Some(TypeId(ty)),
+            by_reference: false,
+            variadic: false,
+            has_default: false,
+            default_display: None,
+        });
+        unit.functions.push(caller);
+    }
+    unit.functions.push(function(vec![
+        I::InstanceOfBranch {
+            src: Reg(0),
+            class: SymbolId(1),
+            target: Target(2),
+        },
+        I::Return { src: Reg(0) },
+        I::ReturnNull,
+    ]));
+    unit.functions.push(function(vec![
+        I::New { class: SymbolId(0) },
+        I::Call {
+            dst: Reg(0),
+            result: CallResult::Used,
+        },
+        I::Return { src: Reg(0) },
+    ]));
+    let mut cfg = config(&root, BuildMode::Strict);
+    let build = |cfg: &BuildConfig| {
+        close_and_analyze(
+            cfg,
+            discover_initial(cfg).unwrap(),
+            |_, _| Ok(unit.clone()),
+            hash,
+        )
+        .unwrap()
+    };
+    let world = build(&cfg);
+    let facts = &world.unit_facts[0].functions;
+    let needs = Assumptions::SEALED_NAMES.union(Assumptions::SEALED_HIERARCHY);
+    assert_eq!(facts[2].props[0].slot, 0);
+    assert_eq!(facts[2].props[0].needs, needs);
+    assert_eq!(facts[2].flags.type_needs(), needs);
+    assert_eq!(facts[2].returns, SoundType::INT);
+    assert!(facts[2].flags.contains(FunctionFlags::INLINE_LEAF));
+    assert_eq!(
+        facts[3].block_types[0].2,
+        SoundType::within_class(ClassRef(0))
+    );
+    assert_eq!(facts[3].calls.len(), 2);
+    assert!(
+        facts[3]
+            .calls
+            .iter()
+            .all(|c| c.flags.contains(CallFlags::BIMORPHIC) && c.needs == needs)
+    );
+    assert!(facts[4].calls.is_empty());
+    assert_eq!(
+        facts[5].returns,
+        SoundType::exact_class(ClassRef(1)).union(SoundType::NULL)
+    );
+    assert_eq!(facts[6].returns, SoundType::exact_class(ClassRef(0)));
+    cfg.allow.push(DynamicKind::Eval);
+    let open = build(&cfg);
+    assert_eq!(open.program_facts.audit.holds, Assumptions::NONE);
+    assert!(open.unit_facts[0].functions[2].props.is_empty());
+    assert!(open.unit_facts[0].functions[3].calls.is_empty());
+    assert!(open.unit_facts[0].functions[6].returns.is_unknown());
+}
+
+#[test]
+fn forward_join_overflow_and_builtin_results() {
+    use phera_bytecode::{Instruction as I, facts::*, *};
+    let (_dir, root) = project(&[("index.php", "")]);
+    let cfg = config(&root, BuildMode::Hybrid);
+    let mut u = unit_of(vec![]);
+    let r = Reg(1);
+    u.functions.push(function(vec![
+        I::JumpIf {
+            condition: Reg(0),
+            target: Target(3),
+        },
+        I::LoadInt { dst: r, value: 3 },
+        I::Jump { target: Target(4) },
+        I::LoadNull { dst: r },
+        I::Return { src: r },
+    ]));
+    u.functions.push(function(vec![
+        I::LoadInt { dst: r, value: 3 },
+        I::BinaryInt {
+            op: BinaryOp::Add,
+            dst: r,
+            lhs: r,
+            rhs: 1,
+        },
+        I::Return { src: r },
+    ]));
+    for op in [
+        BuiltinUnary::Strlen,
+        BuiltinUnary::Count,
+        BuiltinUnary::TypeCheck(TypeMask::STRING),
+    ] {
+        u.functions.push(function(vec![
+            I::BuiltinUnary {
+                op,
+                dst: r,
+                src: Reg(0),
+            },
+            I::Return { src: r },
+        ]));
+    }
+    let world = close_and_analyze(
+        &cfg,
+        discover_initial(&cfg).unwrap(),
+        |_, _| Ok(u.clone()),
+        hash,
+    )
+    .unwrap();
+    let facts = &world.unit_facts[0].functions;
+    assert_eq!(facts[1].returns, SoundType::INT.union(SoundType::NULL));
+    assert_eq!(facts[2].returns, SoundType::INT.union(SoundType::FLOAT));
+    assert_eq!(facts[3].returns, SoundType::INT);
+    assert_eq!(facts[4].returns, SoundType::INT);
+    assert_eq!(facts[5].returns, SoundType::BOOL);
 }
