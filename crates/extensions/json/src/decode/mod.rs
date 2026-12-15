@@ -15,6 +15,12 @@ use crate::{
 };
 use phera_extension_api::{Context, NativeError, NativeResult, PhpArray, Value, args};
 
+pub fn json_decode_assoc(bytes: &[u8]) -> Result<Value, Error> {
+    let mut flags = DecodeFlags::from_bits(0);
+    flags.associative = true;
+    parser::parse(bytes, 512, flags, Some(&mut Value::from))
+}
+
 /// `$associative`, when given, overrides `JSON_OBJECT_AS_ARRAY`.
 pub(crate) fn json_decode(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     decode_bytes(
@@ -35,6 +41,12 @@ pub(crate) fn decode_bytes(
     depth_argument: i64,
     flag_bits: i64,
 ) -> NativeResult {
+    if associative == Some(true) && depth_argument == 512 && flag_bits == 0 {
+        return match json_decode_assoc(bytes) {
+            Ok(value) => error::finish(context, Error::None, false, value),
+            Err(error) => error::finish(context, error, false, Value::Null),
+        };
+    }
     let mut flags = DecodeFlags::from_bits(flag_bits);
     if let Some(associative) = associative {
         flags.associative = associative;

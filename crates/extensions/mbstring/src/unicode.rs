@@ -137,13 +137,41 @@ fn table(case: Case) -> &'static [[u32; 3]] {
     })
 }
 
-fn map_one(point: u32, table: &[[u32; 3]], output: &mut Vec<u32>) {
-    match table.get(point as usize) {
-        None | Some([UNUSED, _, _]) => output.push(point),
-        Some(&[first, UNUSED, _]) => output.push(first),
-        Some(&[first, second, UNUSED]) => output.extend([first, second]),
-        Some(&mapped) => output.extend(mapped),
+fn mapped(point: u32, table: &[[u32; 3]]) -> impl Iterator<Item = u32> {
+    let mapping = match table.get(point as usize) {
+        None | Some([UNUSED, _, _]) => [point, UNUSED, UNUSED],
+        Some(&mapped) => mapped,
+    };
+    let length = if mapping[1] == UNUSED {
+        1
+    } else if mapping[2] == UNUSED {
+        2
+    } else {
+        3
+    };
+    mapping.into_iter().take(length)
+}
+
+pub(crate) fn case_utf8(
+    bytes: &[u8],
+    case: Case,
+    substitute: &crate::codec::Substitute,
+) -> Vec<u8> {
+    // Lowercase sigma needs lookahead and lookbehind through case-ignorable characters.
+    if case == Case::Lower && memchr::memmem::find(bytes, "Σ".as_bytes()).is_some() {
+        let points = crate::codec::decode(bytes, crate::encoding::Encoding::Utf8);
+        return crate::codec::encode_utf8(
+            convert(&points, case).into_iter(),
+            bytes.len(),
+            substitute,
+        );
     }
+    let table = table(case);
+    crate::codec::encode_utf8(
+        crate::codec::utf8_points(bytes).flat_map(|p| mapped(p, table)),
+        bytes.len(),
+        substitute,
+    )
 }
 
 pub fn convert(points: &[u32], case: Case) -> Vec<u32> {
@@ -157,7 +185,7 @@ pub fn convert(points: &[u32], case: Case) -> Vec<u32> {
         if point == CAPITAL_SIGMA && effective == Case::Lower && final_sigma(points, index) {
             output.push(FINAL_SIGMA);
         } else {
-            map_one(point, if in_word { inside } else { outside }, &mut output);
+            output.extend(mapped(point, if in_word { inside } else { outside }));
         }
         if title && point != crate::codec::BAD {
             let property = properties(point);

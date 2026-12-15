@@ -86,7 +86,7 @@ fn count_as(name: &str, context: &mut dyn Context, arguments: &[Value]) -> Nativ
     Ok(Value::Int(if mode == COUNT_RECURSIVE {
         count_recursive(array, context)
     } else {
-        array.len() as i64
+        crate::frameless::count(array)
     }))
 }
 

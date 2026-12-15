@@ -242,6 +242,12 @@ fn format_lean(
     source: Values,
 ) -> NativeResult {
     let values = format_values(arguments, source);
+    if let Some(result) = crate::frameless::sprintf(
+        args::bytes(arguments, 0),
+        values.iter().map(crate::frameless::FormatArg::from),
+    ) {
+        return Ok(Value::String(result));
+    }
     let mut formatter = Formatter::new(args::bytes(arguments, 0), &values)?;
     if formatter.advance(context, function, source)?.is_some() {
         return Err(NativeError::error(

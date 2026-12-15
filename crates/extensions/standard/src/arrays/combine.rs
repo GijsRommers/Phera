@@ -39,13 +39,35 @@ const ARRAY_MERGE: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_merge(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+    if let [Value::Array(a), Value::Array(b)] = arguments {
+        return merge_pair(a, b).map(Value::from);
+    }
+    merge((0..arguments.len()).map(|i| &**required_array(arguments, i))).map(Value::from)
+}
+
+pub fn merge_pair(
+    a: &PhpArray,
+    b: &PhpArray,
+) -> Result<PhpArray, phera_extension_api::NativeError> {
+    if a.is_list() && b.is_list() {
+        return Ok(PhpArray::from_values(
+            a.values().chain(b.values()).cloned(),
+            a.len() + b.len(),
+        ));
+    }
+    merge([a, b])
+}
+
+fn merge<'a>(
+    arrays: impl IntoIterator<Item = &'a PhpArray>,
+) -> Result<PhpArray, phera_extension_api::NativeError> {
     let mut result = PhpArray::new();
-    for index in 0..arguments.len() {
-        for (key, value) in required_array(arguments, index).iter() {
+    for array in arrays {
+        for (key, value) in array.iter() {
             append_entry(&mut result, key, value, IntegerKeys::Renumber)?;
         }
     }
-    Ok(Value::from(result))
+    Ok(result)
 }
 
 /// `array_replace(array $array, array ...$replacements): array`

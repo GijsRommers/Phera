@@ -59,6 +59,14 @@ fn substr_replace(
 }
 
 async fn replace_substrings(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+    if let [string, replacement, Value::Int(offset), tail @ ..] = arguments
+        && let (Some(string), Some(replacement)) =
+            (string.as_str_bytes(), replacement.as_str_bytes())
+        && matches!(tail, [] | [Value::Int(_) | Value::Null])
+    {
+        return replace_bytes(string, replacement, *offset, args::int(arguments, 3))
+            .map(Value::from);
+    }
     // Arrays aside, `$offset` and `$length` are prepared again as `int` and
     // `?int`, so coercion and errors are PHP's; only the type their messages
     // name needs `array|` added. A null offset is deprecated as PHP words it.
@@ -138,12 +146,24 @@ async fn replace_part(
         Some(length) => Some(to_int(length, context.diagnostics())?),
     };
     let replacement = stringify(context, nth(1).unwrap_or(&Value::Null)).await?;
+    replace_bytes(&string, &replacement, offset, length).map(Value::from)
+}
+
+pub fn replace_bytes(
+    string: &[u8],
+    replacement: &[u8],
+    offset: i64,
+    length: Option<i64>,
+) -> Result<phera_extension_api::PhpString, NativeError> {
     let range = clamped_range(string.len(), offset, length);
-    let mut result = buffer(string.len() - range.len() + replacement.len())?;
-    result.extend_from_slice(&string[..range.start]);
-    result.extend_from_slice(replacement.as_bytes());
-    result.extend_from_slice(&string[range.end..]);
-    Ok(Value::from(result))
+    let size = string.len() - range.len() + replacement.len();
+    super::check_size(size)?;
+    let mut result = phera_extension_api::value::StringBuilder::for_length(size)
+        .ok_or_else(|| NativeError::error("Could not allocate string"))?;
+    result.push(&string[..range.start]);
+    result.push(replacement);
+    result.push(&string[range.end..]);
+    Ok(result.finish())
 }
 
 /// `strtr(string $string, string $from, string $to): string` and
@@ -196,6 +216,15 @@ async fn translate(context: &mut dyn Context, arguments: &[Value]) -> NativeResu
             return Ok(string_val.clone());
         }
         return translate_pairs(context, string, pairs).await;
+    }
+    if let [string, from, to] = arguments
+        && let (Some(s), Some(from), Some(to)) = (
+            string.as_str_bytes(),
+            from.as_str_bytes(),
+            to.as_str_bytes(),
+        )
+    {
+        return Ok(translate_bytes(s, from, to));
     }
     let mut prepared = arguments.to_vec();
     let params = if prepared.len() == 2 {
@@ -283,15 +312,19 @@ pub(super) fn quiet_translate(
 }
 
 fn translate_bytes(string: &[u8], from: &[u8], to: &[u8]) -> Value {
+    Value::from(strtr_bytes(string, from, to))
+}
+
+pub fn strtr_bytes(string: &[u8], from: &[u8], to: &[u8]) -> phera_extension_api::PhpString {
     let mut table: [u8; 256] = std::array::from_fn(|byte| byte as u8);
     for (&from, &to) in from.iter().zip(to) {
         table[usize::from(from)] = to;
     }
-    let translated: Vec<u8> = string
-        .iter()
-        .map(|&byte| table[usize::from(byte)])
-        .collect();
-    Value::from(translated)
+    let mut result = phera_extension_api::PhpString::from(string);
+    for byte in result.make_mut_bytes() {
+        *byte = table[usize::from(*byte)];
+    }
+    result
 }
 
 async fn translate_pairs(

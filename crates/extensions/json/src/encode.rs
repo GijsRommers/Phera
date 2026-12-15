@@ -96,23 +96,46 @@ pub(crate) fn can_encode_sync(slots: &[Option<Value>]) -> bool {
 fn can_encode_sync_value(value: &Value, depth: usize, remaining: &mut usize) -> bool {
     match value {
         Value::Object(_) | Value::Reference(_) => false,
-        Value::Array(array) => {
-            if depth >= SYNC_MAX_DEPTH || array.len() > *remaining {
-                return false;
-            }
-            *remaining -= array.len();
-            for item in array.values() {
-                if !can_encode_sync_value(item, depth + 1, remaining) {
-                    return false;
-                }
-            }
-            true
-        }
+        Value::Array(array) => can_encode_array(array, depth, remaining),
         _ => true,
     }
 }
 
+fn can_encode_array(array: &PhpArray, depth: usize, remaining: &mut usize) -> bool {
+    if depth >= SYNC_MAX_DEPTH || array.len() > *remaining {
+        return false;
+    }
+    *remaining -= array.len();
+    array
+        .values()
+        .all(|item| can_encode_sync_value(item, depth + 1, remaining))
+}
+
+pub fn json_encode_array(array: &PhpArray) -> Option<Result<Vec<u8>, Error>> {
+    let mut remaining = SYNC_MAX_INSPECTED;
+    can_encode_array(array, 0, &mut remaining).then(|| encode_checked_array(array))
+}
+
+fn encode_checked_array(array: &PhpArray) -> Result<Vec<u8>, Error> {
+    let mut encoder = Encoder::with_options(0, 512, array_capacity(array));
+    encoder.encode_array_borrowed(array, 0);
+    if encoder.error == Error::None {
+        Ok(encoder.output)
+    } else {
+        Err(encoder.error)
+    }
+}
+
 pub(crate) fn encode_sync(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+    if let Some(Value::Array(array)) = arguments.first()
+        && args::int(arguments, 1).unwrap_or(0) == 0
+        && args::int(arguments, 2).unwrap_or(512) == 512
+    {
+        return match encode_checked_array(array) {
+            Ok(bytes) => error::finish(context, Error::None, false, Value::from(bytes)),
+            Err(error) => error::finish(context, error, false, Value::Bool(false)),
+        };
+    }
     let mut encoder = Encoder::new(arguments);
     if let Some(value) = arguments.first() {
         encoder.encode_value_borrowed(value, 0);
@@ -120,9 +143,13 @@ pub(crate) fn encode_sync(context: &mut dyn Context, arguments: &[Value]) -> Nat
     encoder.finish(context)
 }
 
+fn array_capacity(array: &PhpArray) -> usize {
+    array.len().saturating_mul(32).clamp(64, 65_536)
+}
+
 fn initial_capacity(value: Option<&Value>) -> usize {
     match value {
-        Some(Value::Array(array)) => array.len().saturating_mul(32).clamp(64, 65_536),
+        Some(Value::Array(array)) => array_capacity(array),
         Some(Value::Object(_)) => 128,
         Some(Value::String(bytes)) => bytes.len().saturating_add(2).clamp(32, 65_536),
         Some(Value::InternedStr(bytes)) => bytes.len().saturating_add(2).clamp(32, 65_536),
@@ -155,11 +182,17 @@ async fn complete_encoding(context: &mut dyn Context, mut encoder: Encoder) -> N
 
 impl Encoder {
     fn new(arguments: &[Value]) -> Self {
+        Self::with_options(
+            args::int(arguments, 1).unwrap_or(0),
+            args::int(arguments, 2).unwrap_or(512),
+            initial_capacity(arguments.first()),
+        )
+    }
+    fn with_options(flags: i64, depth: i64, capacity: usize) -> Self {
         Self {
-            flags: EncodeFlags::from_bits(args::int(arguments, 1).unwrap_or(0)),
-            // PHP keeps the depth in a C int.
-            depth: i64::from(args::int(arguments, 2).unwrap_or(512) as i32),
-            output: Vec::with_capacity(initial_capacity(arguments.first())),
+            flags: EncodeFlags::from_bits(flags),
+            depth: i64::from(depth as i32),
+            output: Vec::with_capacity(capacity),
             error: Error::None,
             halted: false,
             work: Stack::default(),

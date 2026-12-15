@@ -91,16 +91,56 @@ fn mb_strripos(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
 
 fn position(ctx: &mut dyn Context, a: &[Value], function: &str, search: Search) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 3, function)?;
-    let ascii = encoding == Encoding::Utf8 && both_ascii(a);
-    let haystack = searchable(args::bytes(a, 0), encoding, search.folded(), ascii);
-    let needle = searchable(args::bytes(a, 1), encoding, search.folded(), ascii);
     let offset = args::int(a, 2).unwrap_or(0);
+    let found = if encoding == Encoding::Utf8 && matches!(search, Search::First) {
+        mb_strpos_utf8(args::bytes(a, 0), args::bytes(a, 1), offset)?
+    } else {
+        position_bytes(
+            args::bytes(a, 0),
+            args::bytes(a, 1),
+            offset,
+            encoding,
+            search,
+            function,
+            encoding == Encoding::Utf8 && both_ascii(a),
+        )?
+    };
+    Ok(found.map_or(Value::Bool(false), |index| Value::Int(index as i64)))
+}
+
+pub fn mb_strpos_utf8(
+    haystack: &[u8],
+    needle: &[u8],
+    offset: i64,
+) -> Result<Option<usize>, NativeError> {
+    position_bytes(
+        haystack,
+        needle,
+        offset,
+        Encoding::Utf8,
+        Search::First,
+        "mb_strpos",
+        haystack.is_ascii() && needle.is_ascii(),
+    )
+}
+
+fn position_bytes(
+    haystack: &[u8],
+    needle: &[u8],
+    offset: i64,
+    encoding: Encoding,
+    search: Search,
+    function: &str,
+    ascii: bool,
+) -> Result<Option<usize>, NativeError> {
+    let haystack = searchable(haystack, encoding, search.folded(), ascii);
+    let needle = searchable(needle, encoding, search.folded(), ascii);
     let found = find(&haystack, &needle, offset, search.reverse(), ascii).ok_or_else(|| {
         NativeError::value_error(format!(
             "{function}(): Argument #3 ($offset) must be contained in argument #1 ($haystack)"
         ))
     })?;
-    Ok(found.map_or(Value::Bool(false), |index| Value::Int(index as i64)))
+    Ok(found)
 }
 
 const PORTION: &[Param] = &[

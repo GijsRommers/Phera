@@ -34,11 +34,24 @@ const ARRAY_SLICE: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_slice(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let array = required_array(arguments, 0);
-    let offset = args::int(arguments, 1).unwrap_or_default();
-    let range = clamped_range(array.len(), offset, args::int(arguments, 2));
-    let keys = IntegerKeys::preserve_if(args::bool(arguments, 3).unwrap_or(false));
-    let mut result = PhpArray::new();
+    slice(
+        required_array(arguments, 0),
+        args::int(arguments, 1).unwrap_or_default(),
+        args::int(arguments, 2),
+        args::bool(arguments, 3).unwrap_or(false),
+    )
+    .map(Value::from)
+}
+
+pub fn slice(
+    array: &PhpArray,
+    offset: i64,
+    length: Option<i64>,
+    preserve: bool,
+) -> Result<PhpArray, phera_extension_api::NativeError> {
+    let range = clamped_range(array.len(), offset, length);
+    let keys = IntegerKeys::preserve_if(preserve);
+    let mut result = PhpArray::with_capacity(range.len());
     if !range.is_empty()
         && let Some(position) = array.position_at(range.start)
     {
@@ -46,7 +59,7 @@ fn array_slice(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
             append_entry(&mut result, key, value, keys)?;
         }
     }
-    Ok(Value::from(result))
+    Ok(result)
 }
 
 /// `array_reverse(array $array, bool $preserve_keys = false): array`
@@ -65,14 +78,24 @@ const ARRAY_REVERSE: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_reverse(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let array = required_array(arguments, 0);
-    let keys = IntegerKeys::preserve_if(args::bool(arguments, 1).unwrap_or(false));
-    // PhpArray::iter() cannot run backwards, so the entries are collected
-    // first.
-    let entries: Vec<_> = array.iter().collect();
-    let mut result = PhpArray::new();
-    for (key, value) in entries.into_iter().rev() {
+    reverse(
+        required_array(arguments, 0),
+        args::bool(arguments, 1).unwrap_or(false),
+    )
+    .map(Value::from)
+}
+
+pub fn reverse(
+    array: &PhpArray,
+    preserve: bool,
+) -> Result<PhpArray, phera_extension_api::NativeError> {
+    let keys = IntegerKeys::preserve_if(preserve);
+    let mut result = PhpArray::with_capacity(array.len());
+    for (key, value) in (0..array.end_position())
+        .rev()
+        .filter_map(|pos| array.entry_at(pos))
+    {
         append_entry(&mut result, key, value, keys)?;
     }
-    Ok(Value::from(result))
+    Ok(result)
 }

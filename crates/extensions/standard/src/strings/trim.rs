@@ -8,9 +8,20 @@ use phera_extension_api::{Context, FunctionEntry, NativeResult, Param, ParamType
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[TRIM, LTRIM, RTRIM, CHOP];
 
-/// What the trim functions strip by default: space, `\n`, `\r`, `\t`, `\v`
-/// and NUL. Unlike C's `isspace`, PHP's list has no form feed.
-const DEFAULT_CHARACTERS: &[u8] = b" \n\r\t\x0b\0";
+/// One bit per possible byte, including non-ASCII ranges.
+#[derive(Clone, Copy)]
+pub struct CharMask([u64; 4]);
+impl CharMask {
+    /// PHP includes NUL and vertical tab but excludes form feed.
+    pub const WHITESPACE: Self =
+        Self([1 | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 13 | 1 << 32, 0, 0, 0]);
+    fn insert(&mut self, b: u8) {
+        self.0[usize::from(b >> 6)] |= 1 << (b & 63);
+    }
+    pub fn contains(&self, b: u8) -> bool {
+        self.0[usize::from(b >> 6)] & (1 << (b & 63)) != 0
+    }
+}
 
 /// The bytes a character list such as `"a..z\n"` names, as `php_charmask`
 /// in ext/standard/string.c reads it.
@@ -18,19 +29,24 @@ const DEFAULT_CHARACTERS: &[u8] = b" \n\r\t\x0b\0";
 /// `x..y` with `x <= y` is the range of bytes from `x` to `y`. Any other
 /// `..` warns (PHP tries to say what is wrong with it) and then counts as
 /// characters: `"z..a"` names `z`, `.` and `a`.
-pub(super) fn character_mask(
-    context: &mut dyn Context,
-    function: &str,
-    list: &[u8],
-) -> [bool; 256] {
-    let mut mask = [false; 256];
+pub(super) fn character_mask(context: &mut dyn Context, function: &str, list: &[u8]) -> CharMask {
+    charmask(list, |reason| {
+        context.warning(format!("{function}(): Invalid '..'-range{reason}"))
+    })
+}
+
+/// Report each malformed range in encounter order.
+pub fn charmask(list: &[u8], mut warn: impl FnMut(&'static str)) -> CharMask {
+    let mut mask = CharMask([0; 4]);
     let mut cursor = 0;
     while cursor < list.len() {
         let byte = list[cursor];
         if let &[_, b'.', b'.', last, ..] = &list[cursor..]
             && last >= byte
         {
-            mask[usize::from(byte)..=usize::from(last)].fill(true);
+            for b in byte..=last {
+                mask.insert(b);
+            }
             cursor += 4;
             continue;
         }
@@ -46,9 +62,9 @@ pub(super) fn character_mask(
             } else {
                 ""
             };
-            context.warning(format!("{function}(): Invalid '..'-range{reason}"));
+            warn(reason);
         } else {
-            mask[usize::from(byte)] = true;
+            mask.insert(byte);
         }
         cursor += 1;
     }
@@ -70,30 +86,16 @@ fn trim_with(
     side: Side,
 ) -> NativeResult {
     let original = args::bytes(arguments, 0);
-    let characters = args::bytes(arguments, 1);
-    let mask = if characters.len() > 1 {
-        Some(character_mask(context, function, characters))
+    let mask = if args::given(arguments, 1) {
+        character_mask(context, function, args::bytes(arguments, 1))
     } else {
-        None
+        CharMask::WHITESPACE
     };
-    let characters = if args::given(arguments, 1) {
-        characters
-    } else {
-        DEFAULT_CHARACTERS
+    let trimmed = match side {
+        Side::Left => crate::frameless::ltrim(original, mask),
+        Side::Right => crate::frameless::rtrim(original, mask),
+        Side::Both => crate::frameless::trim(original, mask),
     };
-    let keep = |byte: &u8| match &mask {
-        Some(mask) => !mask[usize::from(*byte)],
-        None => !characters.contains(byte),
-    };
-    let mut trimmed = original;
-    if side != Side::Right {
-        let start = trimmed.iter().position(keep).unwrap_or(trimmed.len());
-        trimmed = &trimmed[start..];
-    }
-    if side != Side::Left {
-        let end = trimmed.iter().rposition(keep).map_or(0, |last| last + 1);
-        trimmed = &trimmed[..end];
-    }
     Ok(if trimmed.len() == original.len() {
         arguments[0].clone()
     } else {

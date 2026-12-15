@@ -424,6 +424,18 @@ pub fn deprecate_transfer(
     encoding: Encoding,
     function: &str,
 ) {
+    // A non-transfer encoding breaks the warning suppression chain.
+    // Its name never needs to be retained or allocated.
+    let Some(transfer) = encoding.transfer() else {
+        if context
+            .state()
+            .slot::<Settings>()
+            .is_some_and(|s| s.last_encoding.is_some())
+        {
+            context.state().slot_or_default::<Settings>().last_encoding = None;
+        }
+        return;
+    };
     let previous = &mut context.state().slot_or_default::<Settings>().last_encoding;
     if previous
         .as_ref()
@@ -432,9 +444,6 @@ pub fn deprecate_transfer(
         return;
     }
     *previous = Some(name.into());
-    let Some(transfer) = encoding.transfer() else {
-        return;
-    };
     let message = match transfer {
         Transfer::Base64 => {
             "Handling Base64 via mbstring is deprecated; use base64_encode/base64_decode instead"

@@ -24,6 +24,11 @@ fn can_search_sync(slots: &[Option<Value>]) -> bool {
     let [Some(needle), Some(Value::Array(haystack)), ..] = slots else {
         return false;
     };
+    can_search_loose(needle, haystack)
+}
+
+/// Check before either loose search. Strict comparison never invokes PHP.
+pub fn can_search_loose(needle: &Value, haystack: &phera_extension_api::PhpArray) -> bool {
     if matches!(needle, Value::Object(_) | Value::Reference(_)) {
         return false;
     }
@@ -40,23 +45,55 @@ fn plainly_non_numeric(bytes: &[u8]) -> bool {
 }
 
 fn in_array_sync(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    let equality = Equality::from_strict_argument(arguments);
-    for value in required_array(arguments, 1).values() {
-        if equality.equal_sync(context, &arguments[0], value)? {
-            return Ok(Value::Bool(true));
+    contains(
+        &arguments[0],
+        required_array(arguments, 1),
+        args::bool(arguments, 2).unwrap_or(false),
+        context.diagnostics(),
+    )
+    .map(Value::Bool)
+}
+
+/// Loose comparison requires scalar-safe operands. Dispatch objects and recursive comparisons through the VM.
+pub fn contains(
+    needle: &Value,
+    array: &phera_extension_api::PhpArray,
+    strict: bool,
+    diagnostics: &mut dyn phera_extension_api::Diagnostics,
+) -> Result<bool, NativeError> {
+    let equality = Equality::from_strict(strict);
+    for value in array.values() {
+        if equality.equal_sync(diagnostics, needle, value)? {
+            return Ok(true);
         }
     }
-    Ok(Value::Bool(false))
+    Ok(false)
 }
 
 fn array_search_sync(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    let equality = Equality::from_strict_argument(arguments);
-    for (key, value) in required_array(arguments, 1).iter() {
-        if equality.equal_sync(context, &arguments[0], value)? {
-            return Ok(Value::from(key));
+    search(
+        &arguments[0],
+        required_array(arguments, 1),
+        args::bool(arguments, 2).unwrap_or(false),
+        context.diagnostics(),
+    )
+    .map(|key| key.map_or(Value::Bool(false), Value::from))
+}
+
+/// Loose comparison requires scalar-safe operands. Dispatch objects and recursive comparisons through the VM.
+pub fn search(
+    needle: &Value,
+    array: &phera_extension_api::PhpArray,
+    strict: bool,
+    diagnostics: &mut dyn phera_extension_api::Diagnostics,
+) -> Result<Option<phera_extension_api::ArrayKey>, NativeError> {
+    let equality = Equality::from_strict(strict);
+    for (key, value) in array.iter() {
+        if equality.equal_sync(diagnostics, needle, value)? {
+            return Ok(Some(key));
         }
     }
-    Ok(Value::Bool(false))
+    Ok(None)
 }
 
 /// How `in_array`, `array_search` and `array_keys` compare.
@@ -71,11 +108,10 @@ pub(super) enum Equality {
 impl Equality {
     /// From the `$strict` argument, which is the third in all three.
     pub(super) fn from_strict_argument(arguments: &[Value]) -> Self {
-        if args::bool(arguments, 2).unwrap_or(false) {
-            Self::Strict
-        } else {
-            Self::Loose
-        }
+        Self::from_strict(args::bool(arguments, 2).unwrap_or(false))
+    }
+    fn from_strict(strict: bool) -> Self {
+        if strict { Self::Strict } else { Self::Loose }
     }
 
     pub(super) async fn equal(
@@ -87,12 +123,12 @@ impl Equality {
         if matches!(self, Self::Loose) && super::ordering::needs_context_comparison(left, right) {
             return Ok(context.compare(left, right).await? == 0);
         }
-        self.equal_sync(context, left, right)
+        self.equal_sync(context.diagnostics(), left, right)
     }
 
     fn equal_sync(
         self,
-        context: &mut dyn Context,
+        diagnostics: &mut dyn phera_extension_api::Diagnostics,
         left: &Value,
         right: &Value,
     ) -> Result<bool, NativeError> {
@@ -108,7 +144,7 @@ impl Equality {
             Self::Loose => loose_equals,
         };
         Ok(matches!(
-            compare(left, right, context.diagnostics())?,
+            compare(left, right, diagnostics)?,
             Value::Bool(true)
         ))
     }

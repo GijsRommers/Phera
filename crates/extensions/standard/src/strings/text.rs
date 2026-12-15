@@ -212,15 +212,15 @@ fn str_word_count(context: &mut dyn Context, arguments: &[Value]) -> NativeResul
 }
 
 /// The words of `string` and the offsets where they start.
-fn words<'a>(string: &'a [u8], extra: &[bool; 256]) -> Vec<(usize, &'a [u8])> {
+fn words<'a>(string: &'a [u8], extra: &super::trim::CharMask) -> Vec<(usize, &'a [u8])> {
     let in_word =
-        |byte: u8| alphabetic(byte) || matches!(byte, b'\'' | b'-') || extra[usize::from(byte)];
+        |byte: u8| alphabetic(byte) || matches!(byte, b'\'' | b'-') || extra.contains(byte);
     let mut start = 0;
     let mut end = string.len();
-    if matches!(string[0], b'\'' | b'-') && !extra[usize::from(string[0])] {
+    if matches!(string[0], b'\'' | b'-') && !extra.contains(string[0]) {
         start = 1;
     }
-    if string[end - 1] == b'-' && !extra[usize::from(b'-')] {
+    if string[end - 1] == b'-' && !extra.contains(b'-') {
         end -= 1;
     }
     let mut words = Vec::new();

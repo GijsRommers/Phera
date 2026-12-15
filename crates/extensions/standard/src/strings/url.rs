@@ -34,7 +34,7 @@ const URLENCODE: FunctionEntry = FunctionEntry::lean(
 );
 
 fn urlencode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    encode(args::bytes(arguments, 0), Encoding::Form)
+    crate::frameless::urlencode(args::bytes(arguments, 0)).map(Value::from)
 }
 
 /// `rawurlencode(string $string): string`, for a URL path.
@@ -49,7 +49,7 @@ const RAWURLENCODE: FunctionEntry = FunctionEntry::lean(
 );
 
 fn rawurlencode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    encode(args::bytes(arguments, 0), Encoding::Raw)
+    crate::frameless::rawurlencode(args::bytes(arguments, 0)).map(Value::from)
 }
 
 /// `urldecode(string $string): string`
@@ -84,10 +84,13 @@ fn rawurldecode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     decode(args::bytes(arguments, 0), Encoding::Raw)
 }
 
-fn encode(string: &[u8], encoding: Encoding) -> NativeResult {
+pub(crate) fn encode(
+    string: &[u8],
+    encoding: Encoding,
+) -> Result<Vec<u8>, phera_extension_api::NativeError> {
     let mut result = buffer(string.len().saturating_mul(3))?;
     encode_into(&mut result, string, encoding);
-    Ok(Value::from(result))
+    Ok(result)
 }
 
 pub(crate) fn encode_into(result: &mut Vec<u8>, string: &[u8], encoding: Encoding) {

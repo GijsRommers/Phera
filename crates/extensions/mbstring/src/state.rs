@@ -11,7 +11,7 @@ use crate::encoding::Encoding;
 
 #[derive(Clone)]
 pub struct Settings {
-    /// The encoding name a function was last given, which decides whether
+    /// The previous transfer encoding name, which decides whether
     /// a transfer encoding is deprecated again.
     pub last_encoding: Option<String>,
     pub internal: Encoding,

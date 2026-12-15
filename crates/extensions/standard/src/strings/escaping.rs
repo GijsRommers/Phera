@@ -135,7 +135,7 @@ fn addcslashes(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let escape = character_mask(context, "addcslashes", args::bytes(arguments, 1));
     let mut result = buffer(string.len().saturating_mul(4))?;
     for &byte in string {
-        if !escape[usize::from(byte)] {
+        if !escape.contains(byte) {
             result.push(byte);
             continue;
         }

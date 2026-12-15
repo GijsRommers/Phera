@@ -104,6 +104,20 @@ fn join_sync(context: &mut dyn Context, arguments: &[Value], function: &str) -> 
     // Strings, integers, booleans and null have a length that is known
     // before any is written: the result is made at its size, once.
     // A short result is written straight into its string's inline buffer.
+    if let Some(joined) = join_scalars(separator, array)? {
+        return Ok(Value::from(joined));
+    }
+    let mut result = buffer(0)?;
+    for (index, value) in array.values().enumerate() {
+        append_scalar(context, &mut result, separator_at(separator, index), value)?;
+    }
+    Ok(Value::from(result))
+}
+
+pub fn join_scalars(
+    separator: &[u8],
+    array: &PhpArray,
+) -> Result<Option<phera_extension_api::PhpString>, NativeError> {
     if let Some(length) = joined_length(separator, array) {
         check_size(length)?;
         let mut result = StringBuilder::for_length(length)
@@ -120,13 +134,9 @@ fn join_sync(context: &mut dyn Context, arguments: &[Value], function: &str) -> 
                 _ => {}
             }
         }
-        return Ok(Value::from(result));
+        return Ok(Some(result.finish()));
     }
-    let mut result = buffer(0)?;
-    for (index, value) in array.values().enumerate() {
-        append_scalar(context, &mut result, separator_at(separator, index), value)?;
-    }
-    Ok(Value::from(result))
+    Ok(None)
 }
 
 async fn join_values(

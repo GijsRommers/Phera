@@ -54,7 +54,12 @@ const STRPOS: FunctionEntry = FunctionEntry::lean(
 );
 
 fn strpos(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    find_first(arguments, "strpos", CaseSensitivity::Sensitive)
+    crate::frameless::strpos(
+        args::bytes(arguments, 0),
+        args::bytes(arguments, 1),
+        args::int(arguments, 2).unwrap_or_default(),
+    )
+    .map(position_or_false)
 }
 
 /// `stripos()`, `strpos()` ignoring ASCII case.
@@ -73,17 +78,25 @@ const STRIPOS: FunctionEntry = FunctionEntry::lean(
 );
 
 fn stripos(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    find_first(arguments, "stripos", CaseSensitivity::Insensitive)
+    crate::frameless::stripos(
+        args::bytes(arguments, 0),
+        args::bytes(arguments, 1),
+        args::int(arguments, 2).unwrap_or_default(),
+    )
+    .map(position_or_false)
 }
 
-fn find_first(arguments: &[Value], function: &str, case: CaseSensitivity) -> NativeResult {
-    let haystack = args::bytes(arguments, 0);
-    let needle = args::bytes(arguments, 1);
-    let offset = args::int(arguments, 2).unwrap_or_default();
+pub(crate) fn find_first(
+    haystack: &[u8],
+    needle: &[u8],
+    offset: i64,
+    function: &str,
+    case: CaseSensitivity,
+) -> Result<Option<usize>, NativeError> {
     let start =
         contained_offset(haystack.len(), offset).ok_or_else(|| offset_not_contained(function))?;
     let found = case.find(&haystack[start..], needle);
-    Ok(position_or_false(found.map(|position| start + position)))
+    Ok(found.map(|position| start + position))
 }
 
 /// `strrpos(string $haystack, string $needle, int $offset = 0): int|false`,
@@ -107,7 +120,12 @@ const STRRPOS: FunctionEntry = FunctionEntry::lean(
 );
 
 fn strrpos(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    find_last(arguments, "strrpos", CaseSensitivity::Sensitive)
+    crate::frameless::strrpos(
+        args::bytes(arguments, 0),
+        args::bytes(arguments, 1),
+        args::int(arguments, 2).unwrap_or_default(),
+    )
+    .map(position_or_false)
 }
 
 /// `strripos()`, `strrpos()` ignoring ASCII case.
@@ -126,17 +144,25 @@ const STRRIPOS: FunctionEntry = FunctionEntry::lean(
 );
 
 fn strripos(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    find_last(arguments, "strripos", CaseSensitivity::Insensitive)
+    crate::frameless::strripos(
+        args::bytes(arguments, 0),
+        args::bytes(arguments, 1),
+        args::int(arguments, 2).unwrap_or_default(),
+    )
+    .map(position_or_false)
 }
 
-fn find_last(arguments: &[Value], function: &str, case: CaseSensitivity) -> NativeResult {
-    let haystack = args::bytes(arguments, 0);
-    let needle = args::bytes(arguments, 1);
-    let offset = args::int(arguments, 2).unwrap_or_default();
+pub(crate) fn find_last(
+    haystack: &[u8],
+    needle: &[u8],
+    offset: i64,
+    function: &str,
+    case: CaseSensitivity,
+) -> Result<Option<usize>, NativeError> {
     let position =
         contained_offset(haystack.len(), offset).ok_or_else(|| offset_not_contained(function))?;
     let Some(mut last) = haystack.len().checked_sub(needle.len()) else {
-        return Ok(Value::Bool(false));
+        return Ok(None);
     };
     let mut first = 0;
     if offset < 0 {
@@ -148,7 +174,7 @@ fn find_last(arguments: &[Value], function: &str, case: CaseSensitivity) -> Nati
         .get(first..last + needle.len())
         .and_then(|range| case.rfind(range, needle))
         .map(|start| first + start);
-    Ok(position_or_false(found))
+    Ok(found)
 }
 
 /// `str_contains(string $haystack, string $needle): bool`
@@ -167,8 +193,10 @@ const STR_CONTAINS: FunctionEntry = FunctionEntry::lean(
 );
 
 fn str_contains(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let found = find(args::bytes(arguments, 0), args::bytes(arguments, 1));
-    Ok(Value::Bool(found.is_some()))
+    Ok(Value::Bool(crate::frameless::str_contains(
+        args::bytes(arguments, 0),
+        args::bytes(arguments, 1),
+    )))
 }
 
 /// `str_starts_with(string $haystack, string $needle): bool`
@@ -186,8 +214,10 @@ const STR_STARTS_WITH: FunctionEntry = FunctionEntry::lean(
 );
 
 fn str_starts_with(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let haystack = args::bytes(arguments, 0);
-    Ok(Value::Bool(haystack.starts_with(args::bytes(arguments, 1))))
+    Ok(Value::Bool(crate::frameless::str_starts_with(
+        args::bytes(arguments, 0),
+        args::bytes(arguments, 1),
+    )))
 }
 
 /// `str_ends_with(string $haystack, string $needle): bool`
@@ -205,8 +235,10 @@ const STR_ENDS_WITH: FunctionEntry = FunctionEntry::lean(
 );
 
 fn str_ends_with(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let haystack = args::bytes(arguments, 0);
-    Ok(Value::Bool(haystack.ends_with(args::bytes(arguments, 1))))
+    Ok(Value::Bool(crate::frameless::str_ends_with(
+        args::bytes(arguments, 0),
+        args::bytes(arguments, 1),
+    )))
 }
 
 /// `substr_count(string $haystack, string $needle, int $offset = 0,

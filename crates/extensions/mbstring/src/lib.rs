@@ -19,6 +19,7 @@ mod conversion;
 mod cut;
 mod encoding;
 mod entities;
+pub mod frameless;
 mod iconv;
 mod ini;
 mod kana;
