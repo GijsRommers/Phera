@@ -75,11 +75,8 @@ impl Vm {
 
     /// Implements PHP IterEnd semantics outside the dispatch loop.
     pub(crate) fn end_iterator(&mut self, iterator: IterId) -> Result<(), NativeError> {
-        let state = self
-            .call_stack
-            .current_extras_mut()
-            .iterators
-            .remove(&iterator.0);
+        let state = self.call_stack.current_iterators_mut().remove(&iterator.0);
+        self.call_stack.settle_iterators();
         if let Some(mut state) = state {
             self.release_iterator_subject(&mut state)?;
         }

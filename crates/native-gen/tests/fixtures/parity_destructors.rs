@@ -128,6 +128,7 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     match ctx.new_object(43, SymbolId(5)) {
         Ok(44) => {}
         Ok(45) => { break 'b45; }
+        Ok(46) => { break 'b46; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
@@ -214,6 +215,7 @@ pub fn phera_aot_u0_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     match ctx.new_object(0, SymbolId(5)) {
         Ok(1) => {}
         Ok(2) => { break 'b2; }
+        Ok(3) => { break 'b3; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
@@ -261,6 +263,7 @@ pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     match ctx.new_object(0, SymbolId(5)) {
         Ok(1) => {}
         Ok(2) => { break 'b2; }
+        Ok(3) => { break 'b3; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
@@ -273,6 +276,7 @@ pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     match ctx.new_object(4, SymbolId(5)) {
         Ok(5) => {}
         Ok(6) => { break 'b6; }
+        Ok(7) => { break 'b7; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
@@ -296,11 +300,12 @@ pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
 
 // PHP: nested
 pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    'b18: {    'b16: {    'b13: {    'b12: {    'b7: {    'b2: {    'b1: {    'b0: {
+    'b18: {    'b16: {    'b13: {    'b12: {    'b7: {    'b3: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
         1 => break 'b1,
         2 => break 'b2,
+        3 => break 'b3,
         7 => break 'b7,
         12 => break 'b12,
         13 => break 'b13,
@@ -312,6 +317,7 @@ pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     match ctx.new_object(0, SymbolId(5)) {
         Ok(1) => {}
         Ok(2) => { break 'b2; }
+        Ok(3) => { break 'b3; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
@@ -319,6 +325,7 @@ pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     if let Err(exit) = ctx.load_const(1, Reg(2), ConstId(2)) { return exit; }
     }
     if let Err(exit) = ctx.load_const(2, Reg(3), ConstId(14)) { return exit; }
+    }
     if let Err(exit) = ctx.concat(3, Reg(2), Reg(2), Reg(3)) { return exit; }
     if let Err(exit) = ctx.concat(4, Reg(2), Reg(2), Reg(0)) { return exit; }
     if let Err(exit) = ctx.send_take(5, Reg(2)) { return exit; }
@@ -364,6 +371,7 @@ pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     match ctx.new_object(0, SymbolId(5)) {
         Ok(1) => {}
         Ok(2) => { break 'b2; }
+        Ok(3) => { break 'b3; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
@@ -376,6 +384,7 @@ pub fn phera_aot_u0_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     match ctx.new_object(4, SymbolId(4)) {
         Ok(5) => {}
         Ok(6) => { break 'b6; }
+        Ok(7) => { break 'b7; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }

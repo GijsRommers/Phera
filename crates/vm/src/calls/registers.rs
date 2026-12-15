@@ -61,12 +61,12 @@ impl Vm {
         let Some(frame) = self.current() else {
             return;
         };
-        if !frame.frame.has_extras() {
+        if !frame.frame.has_iterators() {
             return;
         }
         let slots = self.registers.window(frame.base(), frame.count());
         if let Some(Some(subject)) = slots.get(register.index()) {
-            let iterators = &mut self.call_stack.current_extras_mut().iterators;
+            let iterators = self.call_stack.current_iterators_mut();
             iterators.restart_for(subject, slots);
         }
     }

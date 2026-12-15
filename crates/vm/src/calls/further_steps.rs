@@ -538,14 +538,14 @@ impl Machine<'_> {
     /// scalar or a string: the value goes into the shared cell, as the
     /// VM's `Assign` writes it. Nothing is released that could run PHP
     /// code, no typed property constrains the reference, and no `foreach`
-    /// of the frame can be iterating it (the frame has no side table).
+    /// of the frame can be iterating it (the frame has none running).
     fn assign_through_reference<const GUARDED: bool>(
         &mut self,
         position: Position,
         local: Reg,
         source: Reg,
     ) -> Step {
-        if GUARDED || position.frame.has_extras() {
+        if GUARDED || position.frame.has_side_state() {
             return Step::Slow;
         }
         let slots = self.registers.tail_mut(position.frame.base());

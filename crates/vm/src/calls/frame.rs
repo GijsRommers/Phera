@@ -11,9 +11,12 @@
 //!
 //! `f`'s first argument is already in main's temporaries; when `g` returns, its
 //! result goes to main's r6 and `g`'s registers are emptied again. Pushing
-//! and popping a frame copies sixteen bytes. A frame that uses `foreach`,
+//! and popping a frame copies sixteen bytes. A frame that uses
 //! `$$name` or `func_get_args()` keeps that state in `FrameExtras` at its
-//! depth, and only such frames touch it. A static method frame whose called
+//! depth, and only such frames touch it. Running `foreach` loops are in a
+//! table of their own (`CallStack::iterators`), marked by their own bit for
+//! as long as one runs, so that a function that merely looped returns as
+//! plainly as any other. A static method frame whose called
 //! class differs from its declaring class keeps that class in a flat table
 //! beside the frames instead (`CallStack::called`). A method's `$this` and a closure
 //! are in its window (see `window_context`); `FrameView` reads a frame.
@@ -98,12 +101,16 @@ impl FrameFlags {
     /// such a frame needs no side-table entry and returns as plainly as
     /// any other.
     const CALLED: u16 = 1 << 7;
-    /// The top eight bits hold how many arguments the call passed, when it
+    /// The call stack may hold `foreach` loops of this frame, at the
+    /// frame's depth (see `CallStack::iterators`). Set when a loop starts
+    /// and taken back when the last one ends.
+    const ITERATORS: u16 = 1 << 8;
+    /// The top seven bits hold how many arguments the call passed, when it
     /// passed fewer than the function's parameters (at most 64, see
     /// `FunctionShape::Plain`), so that a call with defaults needs no
     /// side-table entry. All ones means "one per parameter".
-    const PASSED_SHIFT: u16 = 8;
-    const PASSED_UNKNOWN: u16 = 0xff;
+    const PASSED_SHIFT: u16 = 9;
+    const PASSED_UNKNOWN: u16 = 0x7f;
 
     #[inline]
     fn of_kind(kind: CallKind) -> u16 {
@@ -248,6 +255,37 @@ impl Frame {
 
     pub(crate) fn mark_extras(&mut self) {
         self.flags.0 |= FrameFlags::EXTRAS;
+    }
+
+    /// Whether the call stack may hold running `foreach` loops of this frame.
+    #[inline(always)]
+    pub(crate) fn has_iterators(&self) -> bool {
+        self.flags.0 & FrameFlags::ITERATORS != 0
+    }
+
+    /// Marks that the call stack may hold `foreach` loops of this frame.
+    #[inline(always)]
+    pub(crate) fn mark_iterators(&mut self) {
+        self.flags.0 |= FrameFlags::ITERATORS;
+    }
+
+    /// The frame's last running `foreach` ended.
+    #[inline(always)]
+    pub(crate) fn unmark_iterators(&mut self) {
+        self.flags.0 &= !FrameFlags::ITERATORS;
+    }
+
+    /// The frame's loops move to its side-table entry (a generator's frame
+    /// leaving the stack keeps them there).
+    pub(crate) fn iterators_to_extras(&mut self) {
+        self.flags.0 = (self.flags.0 & !FrameFlags::ITERATORS) | FrameFlags::EXTRAS;
+    }
+
+    /// Whether leaving this frame has anything to release but its
+    /// registers: a side-table entry or running `foreach` loops.
+    #[inline(always)]
+    pub(crate) fn has_side_state(&self) -> bool {
+        self.flags.0 & (FrameFlags::EXTRAS | FrameFlags::ITERATORS) != 0
     }
 
     /// Whether the call stack keeps a called class for this frame.

@@ -44,7 +44,7 @@ use phera_bytecode::{
     FinallyEntry, Function, IncDec, Instruction, Reg, UnaryOp,
 };
 
-use crate::cfg::partition_blocks;
+use crate::cfg::{argument_run_end, partition_blocks};
 use crate::direct_lower::{self, DirectSet};
 use crate::index::{BodyRef, CallTargets, ProjectIndex};
 use crate::switches;
@@ -512,6 +512,12 @@ impl<'a> Emitter<'a> {
         self.line("    Err(exit) => return exit,");
         self.line("}");
         Flow::Continues
+    }
+
+    /// Where the VM's step for the callee lookup at `ip` stops once it has
+    /// run the arguments that need no call of their own.
+    fn arguments_end(&self, ip: u32) -> u32 {
+        argument_run_end(&self.function.instructions, ip as usize) as u32
     }
 
     fn jump(&mut self, ip: u32, target: u32) -> Flow {
@@ -1285,7 +1291,7 @@ impl<'a> Emitter<'a> {
             I::New { class } => self.branching(
                 ip,
                 &format!("ctx.new_object({ip}, SymbolId({}))", class.0),
-                &[ip + 2],
+                &[ip + 2, self.arguments_end(ip)],
             ),
             I::Clone {
                 dst,
@@ -1402,12 +1408,12 @@ impl<'a> Emitter<'a> {
                     "ctx.init_method_call({ip}, Reg({}), NameId({}))",
                     receiver.0, method.0
                 ),
-                &[ip + 2],
+                &[ip + 2, self.arguments_end(ip)],
             ),
             I::InitCall { function } => self.branching(
                 ip,
                 &format!("ctx.init_call({ip}, SymbolId({}))", function.0),
-                &[ip + 2],
+                &[ip + 2, self.arguments_end(ip)],
             ),
             I::InitStaticCall {
                 class,
@@ -1423,13 +1429,13 @@ impl<'a> Emitter<'a> {
                         method.0,
                         fmt_class_binding(binding)
                     ),
-                    &[ip + 2, ip + 3],
+                    &[ip + 2, ip + 3, self.arguments_end(ip)],
                 )
             }
             I::InitDynamicCall { callee } => self.branching(
                 ip,
                 &format!("ctx.init_dynamic_call({ip}, Reg({}))", callee.0),
-                &[ip + 2, ip + 3],
+                &[ip + 2, ip + 3, self.arguments_end(ip)],
             ),
             I::StaticCall {
                 class,
@@ -1443,7 +1449,7 @@ impl<'a> Emitter<'a> {
                     method.0,
                     fmt_class_binding(binding)
                 ),
-                &[ip + 2, ip + 3],
+                &[ip + 2, ip + 3, self.arguments_end(ip)],
             ),
             I::SendValue { src, .. } => {
                 self.plain(&format!("ctx.send_value({ip}, Reg({}))", src.0))

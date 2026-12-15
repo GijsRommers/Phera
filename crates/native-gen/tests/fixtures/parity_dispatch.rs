@@ -2211,11 +2211,12 @@ pub fn phera_aot_u0_f13<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         if let Some(value) = value { return ctx.direct_entered(13, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
-    'b13: {    'b12: {    'b11: {    'b10: {    'b9: {    'b3: {    'b2: {    'b0: {
+    'b13: {    'b12: {    'b11: {    'b10: {    'b9: {    'b4: {    'b3: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
         2 => break 'b2,
         3 => break 'b3,
+        4 => break 'b4,
         9 => break 'b9,
         10 => break 'b10,
         11 => break 'b11,
@@ -2232,6 +2233,7 @@ pub fn phera_aot_u0_f13<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     match ctx.new_object(1, SymbolId(14)) {
         Ok(2) => {}
         Ok(3) => { break 'b3; }
+        Ok(4) => { break 'b4; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
@@ -2239,6 +2241,7 @@ pub fn phera_aot_u0_f13<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.load_const(2, Reg(1), ConstId(6)) { return exit; }
     }
     if let Err(exit) = ctx.load_const(3, Reg(2), ConstId(45)) { return exit; }
+    }
     if let Err(exit) = ctx.concat(4, Reg(1), Reg(1), Reg(2)) { return exit; }
     if let Err(exit) = ctx.move_reg(5, Reg(2), Reg(0)) { return exit; }
     if let Err(exit) = ctx.concat(6, Reg(1), Reg(1), Reg(2)) { return exit; }
@@ -2838,12 +2841,13 @@ fn fast_u0_f21_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 
 // PHP: Magic::run
 pub fn phera_aot_u0_f22<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    'b10: {    'b9: {    'b6: {    'b5: {    'b3: {    'b0: {
+    'b10: {    'b9: {    'b7: {    'b6: {    'b5: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
         3 => break 'b3,
         5 => break 'b5,
         6 => break 'b6,
+        7 => break 'b7,
         9 => break 'b9,
         10 => break 'b10,
         _ => return CompiledExit::Interpret { ip: resume },
@@ -2862,6 +2866,7 @@ pub fn phera_aot_u0_f22<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     match ctx.init_method_call(4, Reg(0), NameId(19)) {
         Ok(5) => {}
         Ok(6) => { break 'b6; }
+        Ok(7) => { break 'b7; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
@@ -2869,6 +2874,7 @@ pub fn phera_aot_u0_f22<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.send_value(5, Reg(1)) { return exit; }
     }
     if let Err(exit) = ctx.send_value(6, Reg(3)) { return exit; }
+    }
     if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 8 }; }
     if let Err(exit) = ctx.call_prepared(8, Reg(1)) { return exit; }
     }

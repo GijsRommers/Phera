@@ -198,7 +198,7 @@ impl Vm {
         class: Rc<Class>,
         binding: Binding,
     ) {
-        self.call_stack.current_extras_mut().iterators.insert(
+        self.call_stack.current_iterators_mut().insert(
             iterator.0,
             IteratorState {
                 snapshot: None,
@@ -222,11 +222,7 @@ impl Vm {
         destination: Reg,
         end: Target,
     ) -> Result<bool, NativeError> {
-        let iterator_state = self
-            .call_stack
-            .current_extras_mut()
-            .iterators
-            .get_mut(iterator.0);
+        let iterator_state = self.call_stack.current_iterators_mut().get_mut(iterator.0);
         let Some(mut cursor) = iterator_state.and_then(|state| state.property_hooks.take()) else {
             return Ok(false);
         };
@@ -308,12 +304,7 @@ impl Vm {
         if let Value::Reference(reference) = previous {
             self.release_property_reference(reference);
         }
-        if let Some(state) = self
-            .call_stack
-            .current_extras_mut()
-            .iterators
-            .get_mut(iterator.0)
-        {
+        if let Some(state) = self.call_stack.current_iterators_mut().get_mut(iterator.0) {
             state.property_hooks = Some(cursor);
         }
     }

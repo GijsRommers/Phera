@@ -208,7 +208,7 @@ impl Vm {
             if let Some(saved) = &mut restored.arguments.saved {
                 *saved = start + (*saved - old_start);
             }
-            *self.call_stack.current_extras_mut() = restored;
+            self.call_stack.attach_extras(restored);
         }
         while let Some((call, details)) = storage.calls.pop() {
             let destination = start + (call.base() - old_start);

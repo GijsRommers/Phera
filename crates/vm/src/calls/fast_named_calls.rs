@@ -65,16 +65,14 @@ impl Machine<'_> {
 
         match call {
             NamedCall::Php(function) => {
-                let position = if GUARDED {
-                    position
-                } else {
-                    self.path_operands(position)
-                };
-                if !GUARDED
-                    && let Some(step) =
-                        self.enter_positional(position, function, CallKind::Function, None, None)
-                {
-                    return step;
+                if !GUARDED {
+                    return self.enter_with_sends(
+                        position,
+                        function,
+                        CallKind::Function,
+                        None,
+                        None,
+                    );
                 }
                 push_php_call(
                     self.code,

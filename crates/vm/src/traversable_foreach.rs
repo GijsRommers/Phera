@@ -27,8 +27,7 @@ impl Vm {
     ) -> Result<bool, NativeError> {
         let generator = self
             .call_stack
-            .current_extras_mut()
-            .iterators
+            .current_iterators_mut()
             .get_mut(iterator.0)
             .filter(|state| state.started && state.traversal_mode == TraversalMode::Generator)
             .and_then(|state| state.traversal.as_deref()?.generator())
@@ -66,7 +65,7 @@ impl Vm {
         } else {
             TraversalMode::Value
         };
-        self.call_stack.current_extras_mut().iterators.insert(
+        self.call_stack.current_iterators_mut().insert(
             iterator.0,
             IteratorState {
                 snapshot: None,
@@ -97,8 +96,7 @@ impl Vm {
         }
         let mut state = self
             .call_stack
-            .current_extras_mut()
-            .iterators
+            .current_iterators_mut()
             .remove(&iterator.0)
             .ok_or_else(|| internal_error!("missing Traversable iterator"))?;
         let cursor = state
@@ -125,8 +123,7 @@ impl Vm {
         }
         state.started = true;
         self.call_stack
-            .current_extras_mut()
-            .iterators
+            .current_iterators_mut()
             .insert(iterator.0, state);
         Ok(())
     }

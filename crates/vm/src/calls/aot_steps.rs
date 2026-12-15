@@ -363,35 +363,28 @@ impl Machine<'_> {
         self.end_array_iteration::<G>(position, iter)
     }
 
-    /// `IterNext` over an array snapshot in a frame with a side table.
+    /// `IterNext` over an array snapshot in a frame with a loop running.
     #[inline(always)]
     pub(crate) fn aot_iter_next(
         &mut self,
         position: Position,
         (iter, value, end): (IterId, Reg, Target),
     ) -> Step {
-        if !position.frame.has_extras() {
+        if !position.frame.has_iterators() {
             return Step::Slow;
         }
-        let Some(extras) = self.stack.current_extras_present() else {
+        let Some(iterators) = self.stack.current_iterators_present() else {
             return Step::Slow;
         };
         let mut ip = position.ip;
         let slots = self.registers.tail_mut(position.frame.base());
-        match crate::iteration::snapshot_step(
-            iter,
-            value,
-            end,
-            &mut extras.iterators,
-            slots,
-            &mut ip,
-        ) {
+        match crate::iteration::snapshot_step(iter, value, end, iterators, slots, &mut ip) {
             true => Step::Done(ip),
             false => Step::Slow,
         }
     }
 
-    /// `IterNextKeyed` over an array snapshot in a frame with a side table,
+    /// `IterNextKeyed` over an array snapshot in a frame with a loop running,
     /// with the keyed-sum loop the interpreter recognises.
     #[inline(always)]
     pub(crate) fn aot_iter_next_keyed<const G: bool>(
@@ -399,7 +392,7 @@ impl Machine<'_> {
         position: Position,
         (iter, key, value, end): (IterId, Reg, Reg, Target),
     ) -> Step {
-        if !position.frame.has_extras() {
+        if !position.frame.has_iterators() {
             return Step::Slow;
         }
         let mut ip = position.ip;
@@ -408,18 +401,11 @@ impl Machine<'_> {
         {
             return step;
         }
-        let Some(extras) = self.stack.current_extras_present() else {
+        let Some(iterators) = self.stack.current_iterators_present() else {
             return Step::Slow;
         };
         let slots = self.registers.tail_mut(position.frame.base());
-        match crate::iteration::keyed_step(
-            iter,
-            (key, value),
-            end,
-            &mut extras.iterators,
-            slots,
-            &mut ip,
-        ) {
+        match crate::iteration::keyed_step(iter, (key, value), end, iterators, slots, &mut ip) {
             true => Step::Done(ip),
             false => Step::Slow,
         }
