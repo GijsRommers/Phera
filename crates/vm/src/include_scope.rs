@@ -57,7 +57,7 @@ impl Vm {
         self.registers.grow_to(base + count);
         self.push_php_frame(Frame::of_kind(function, kind, base, destination));
         if let Some(context) = context {
-            self.call_stack.current_extras_mut().called = Some(context.called.index);
+            self.call_stack.set_called(context.called.index);
         }
         for ScopeBinding {
             register,

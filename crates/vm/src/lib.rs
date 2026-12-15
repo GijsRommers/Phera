@@ -582,6 +582,7 @@ impl Vm {
             frame: *self.call_stack.at(depth)?,
             code: &self.code,
             extras: self.call_stack.extras(depth),
+            called: self.call_stack.called(depth),
             registers: &self.registers,
             classes: &self.classes,
         })
@@ -599,6 +600,7 @@ impl Vm {
                 frame: *frame,
                 code,
                 extras: stack.extras(depth),
+                called: stack.called(depth),
                 registers,
                 classes,
             })

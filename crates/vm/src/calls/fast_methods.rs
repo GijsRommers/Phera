@@ -1684,9 +1684,11 @@ impl Machine<'_> {
         let mut frame = Frame::of_kind(function, CallKind::Method, base, Some(dst))
             .with_fast_return(facts.is_fast_return());
         self.stack.push(frame);
-        if called.is_some() && called != facts.class() {
-            self.stack.current_extras_mut().called = called;
-            frame.mark_extras();
+        if let Some(called) = called
+            && Some(called) != facts.class()
+        {
+            self.stack.set_called(called);
+            frame.mark_called();
         }
         if self.spend_work() {
             Step::Yield
@@ -2038,17 +2040,27 @@ impl Machine<'_> {
     #[inline(always)]
     fn known_static_call(&self, position: Position) -> Option<StaticCallCache> {
         let (_, cache, facts) = self.code.function_parts(position.frame.function);
-        let site = cache.static_site(cache.site_position(facts, position.ip)?)?;
+        let at = cache.site_position(facts, position.ip)?;
         let scope = PropSite::scope_bits(self.caller_scope_index(position));
-        if site.scope & !StaticSite::LATE != scope {
-            return None;
+        let (last, before) = cache.static_sites_at(at)?;
+        if self.static_site_holds(&last, scope) {
+            return Some(last.call);
         }
-        if site.scope & StaticSite::LATE != 0
-            && self.current_context()?.called_index()? != site.call.called
-        {
-            return None;
-        }
-        Some(site.call)
+        let before = before?.get();
+        self.static_site_holds(&before, scope)
+            .then_some(before.call)
+    }
+
+    /// Whether a record of a static call holds here: made in the class
+    /// scope `scope` and, for `static::`, for the called class.
+    #[inline(always)]
+    fn static_site_holds(&self, site: &StaticSite, scope: u32) -> bool {
+        site.scope & !StaticSite::LATE == scope
+            && (site.scope & StaticSite::LATE == 0
+                || self
+                    .current_context()
+                    .and_then(|context| context.called_index())
+                    == Some(site.call.called))
     }
 
     #[cold]
@@ -2601,9 +2613,12 @@ impl Machine<'_> {
                 frame = frame.with_passed(0);
             }
             self.stack.push(frame);
-            if !has_this && called.is_some() && called != facts.class() {
-                self.stack.current_extras_mut().called = called;
-                frame.mark_extras();
+            if !has_this
+                && let Some(called) = called
+                && Some(called) != facts.class()
+            {
+                self.stack.set_called(called);
+                frame.mark_called();
             }
             if self.spend_work() {
                 return Step::Yield;
@@ -2662,7 +2677,7 @@ impl Machine<'_> {
             kind: frame.kind(),
             function: frame.function,
             base: frame.base(),
-            called: self.stack.extras(self.stack.depth() - 1).called,
+            called: self.stack.called(self.stack.depth() - 1),
             code: self.code,
             registers: self.registers,
             classes: self.classes,

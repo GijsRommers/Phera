@@ -179,8 +179,8 @@ impl Vm {
             self.code.record_hot_if_enabled(function);
         }
         self.call_stack.push(frame);
-        if call.called.is_some() {
-            self.call_stack.current_extras_mut().called = call.called;
+        if let Some(called) = call.called {
+            self.call_stack.set_called(called);
         }
         if let Some(arguments) = arguments {
             self.call_stack.current_extras_mut().arguments = arguments;

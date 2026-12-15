@@ -157,6 +157,7 @@ impl Machine<'_> {
                     frame: position.frame,
                     code: self.code,
                     extras: self.stack.current_extras(),
+                    called: self.stack.called(self.stack.depth().saturating_sub(1)),
                     registers: self.registers,
                     classes: self.classes,
                 };

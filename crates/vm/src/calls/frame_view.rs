@@ -30,6 +30,9 @@ pub(crate) struct FrameView<'a> {
     pub(crate) frame: Frame,
     pub(crate) code: &'a CodeTable,
     pub(crate) extras: &'a FrameExtras,
+    /// The frame's called class, when it is not the class that declares
+    /// its method (`CallStack::called`).
+    pub(crate) called: Option<crate::classes::ClassIndex>,
     pub(crate) registers: &'a Registers,
     pub(crate) classes: &'a ClassTable,
 }
@@ -104,7 +107,7 @@ impl<'a> FrameView<'a> {
             kind: self.frame.kind(),
             function: self.frame.function,
             base: self.base(),
-            called: self.extras.called,
+            called: self.called,
             code: self.code,
             registers: self.registers,
             classes: self.classes,
