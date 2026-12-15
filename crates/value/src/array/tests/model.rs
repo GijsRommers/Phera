@@ -37,7 +37,7 @@ impl Model {
         if let (ArrayKey::Int(index), Some(next)) = (key, self.next)
             && next == index.saturating_add(1)
         {
-            self.next = Some(index);
+            self.next = (index != i64::MIN).then_some(index);
         }
         Some(value)
     }

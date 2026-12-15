@@ -160,7 +160,10 @@ impl ClassDefinitions {
                         && property.visibility != phera_extension_api::Visibility::Private
                 });
                 let declaration = PropertyDefault {
-                    set_visibility: None,
+                    // Match the implicit protected(set) of public readonly PHP properties.
+                    set_visibility: (property.is_readonly
+                        && property.visibility == phera_extension_api::Visibility::Public)
+                        .then_some(Visibility::Protected),
                     is_final: false,
                     static_storage: None,
                     key,

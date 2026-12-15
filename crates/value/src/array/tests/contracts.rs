@@ -6,6 +6,22 @@ use crate::array::{ArrayKey, PhpArray};
 use crate::value::Value;
 use std::rc::Rc;
 
+#[test]
+fn repeated_list_map_transitions_keep_the_same_footprint() {
+    let mut array = PhpArray::from_iter([(k(0), vi(0))]);
+    let cycle = |array: &mut PhpArray| {
+        array.insert(ks("field"), vi(1));
+        array.remove(&ks("field"));
+        array.push(vi(2)).unwrap();
+        array.shift();
+        array.heap_bytes()
+    };
+    let bytes = cycle(&mut array);
+    for _ in 0..10 {
+        assert_eq!(cycle(&mut array), bytes);
+    }
+}
+
 fn int_keys(array: &PhpArray) -> Vec<i64> {
     array
         .keys()
