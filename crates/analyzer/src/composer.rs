@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub struct Autoload {
     pub vendor: PathBuf,
     pub files: Vec<PathBuf>,
-    pub classmap: BTreeMap<String, PathBuf>,
+    pub classmap: BTreeMap<Vec<u8>, PathBuf>,
     pub prefixes: BTreeMap<String, Vec<PathBuf>>,
 }
 
@@ -26,7 +26,7 @@ impl Autoload {
     }
 
     pub fn class_file(&self, name: &str, key: &str) -> Option<PathBuf> {
-        if let Some(path) = self.classmap.get(key) {
+        if let Some(path) = self.classmap.get(key.as_bytes()) {
             return Some(path.clone());
         }
         if name.contains(['/', '.']) {
