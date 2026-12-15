@@ -255,6 +255,15 @@ tzdb_data = "=0.2.7"
 # Release builds are what gets measured and deployed. Whole-program
 # optimisation lets the compiler inline across crates (the value type lives in
 # one crate, the interpreter loop in another); it costs build time, not run time.
+#
+# `panic` stays `"unwind"` here on purpose: `phera serve` runs its workers as
+# threads of one process and catches a panicking request with
+# `catch_unwind` (`crates/server/src/response_task.rs`, guarded by
+# `crates/server/tests/panic_recovery.rs`), and `panic = "abort"` would take
+# every worker down with the first panic. The `phera build` AOT binaries do
+# get `panic = "abort"` in their own generated `[profile.release]`
+# (`crates/native-gen/src/project.rs`), which drops the ~4 MiB of `.eh_frame`
+# and every landing pad from their hot VM code.
 [profile.release]
 lto = "fat"
 codegen-units = 1

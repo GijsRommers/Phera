@@ -213,6 +213,13 @@ pub fn render_cargo_toml(config: &CrateEmitConfig) -> String {
     if config.lto == NativeLto::Fat {
         let _ = writeln!(out, "codegen-units = 1");
     }
+    // A native AOT binary is a self-contained app, so a Rust panic aborts
+    // instead of unwinding: that keeps the ~4 MiB of `.eh_frame` and every
+    // unwind landing pad of `panic = "unwind"` out of the hot VM code.
+    // `phera serve` (the workspace release profile) keeps unwinding, so one
+    // panicking request cannot take its worker threads down; see
+    // `crates/server/tests/panic_recovery.rs`.
+    let _ = writeln!(out, "panic = \"abort\"");
     out
 }
 

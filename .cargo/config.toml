@@ -1,3 +1,18 @@
+# Leap 4 L1I code layout for Linux x86_64 builds in this workspace (release
+# `phera`, benchmarks, CI): LLVM's MachineFunctionSplitter moves the cold basic
+# blocks of hot functions (error paths, unwind pads) into `.text.unlikely`, and
+# every function is aligned to a 64-byte cache line, so hot code never shares
+# an L1I line with cold code. Scoped to Linux x86_64 (ELF) where LLVM MFS is
+# supported; macOS Mach-O / Windows builds stay untouched. The PGO passes in
+# `.github/scripts/build-pgo.sh` and the native builds of `phera build` add the
+# same flags to their own `RUSTFLAGS`, because an env `RUSTFLAGS` overrides
+# this config.
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))']
+rustflags = [
+    "-Cllvm-args=-split-machine-functions",
+    "-Cllvm-args=-align-all-functions=6",
+]
+
 # PHP's regex engine is built from the bundled PCRE2 source so the build does not depend on what is installed.
 [env]
 PCRE2_SYS_STATIC = "1"
