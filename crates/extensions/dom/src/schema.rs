@@ -223,7 +223,7 @@ struct Validation<'a> {
     defaults: Option<&'a mut Vec<(NodeId, Name, String)>>,
 }
 
-fn attr<'a>(arena: &'a Arena, node: NodeId, name: &str) -> Option<&'a str> {
+pub(crate) fn attr<'a>(arena: &'a Arena, node: NodeId, name: &str) -> Option<&'a str> {
     arena[node].attributes().iter().find_map(|&id| {
         let attr = &arena[id];
         (attr.name.namespace.is_none() && attr.name.local == name).then_some(attr.value.as_str())
