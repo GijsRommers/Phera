@@ -667,11 +667,20 @@ impl WordVm<'_> {
                 .flat_map(WordArray::iter)
                 .map(|(_, value)| self.trace_argument(value))
                 .collect();
+            // PHP prints class and function names as C strings: an anonymous
+            // class's declaration site after its NUL byte is not shown.
+            let c_text = |name: &str| {
+                let mut value = text(name);
+                if let Some(end) = value.find('\0') {
+                    value.truncate(end);
+                }
+                value
+            };
             lines.push(format!(
                 "#{index} {location}{}{}{}({})",
-                text("class"),
+                c_text("class"),
                 text("type"),
-                text("function"),
+                c_text("function"),
                 arguments.join(", ")
             ));
         }
