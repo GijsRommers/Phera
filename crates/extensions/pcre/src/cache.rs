@@ -15,6 +15,12 @@
 //! preg_match('/^\d+$/', $id);   // a literal: found by address
 //! preg_match($pattern, $id);    // built at run time: hashed and compared
 //! ```
+//!
+//! A pattern built at run time is often built again with the same bytes
+//! on the next call, as in `preg_match('/^' . self::UNITS . '/', $s)` in a
+//! loop. The last few such patterns are compared in front of the table
+//! ([`Recent`]), by length and then bytes, so that a repeat does not hash
+//! the whole pattern again.
 
 use crate::compile::{self, Compiled};
 use crate::errors::{self, Error};
@@ -31,12 +37,16 @@ const CAPACITY: usize = 4096;
 /// How many literal patterns the slots in front of the table remember.
 const LITERAL_SLOTS: usize = 8;
 
+/// How many recent run-time patterns are compared before the table.
+const RECENT_SLOTS: usize = 4;
+
 /// One compiled pattern, filed under the hash of its settings and bytes.
 /// The pattern bytes are stored once, here.
 struct Entry {
     hash: u64,
     settings: Settings,
-    pattern: Box<[u8]>,
+    /// Shared with [`Recent`], which then needs no copy of its own.
+    pattern: Rc<[u8]>,
     compiled: Rc<Compiled>,
     /// When it was added: the oldest go first when the cache is full.
     added: u64,
@@ -51,6 +61,16 @@ struct Cache {
     /// Seeded per worker, so that patterns built from request input cannot
     /// be chosen to collide.
     hasher: RandomState,
+    /// The run-time patterns found or added last, the newest at `next - 1`.
+    recent: [Option<Recent>; RECENT_SLOTS],
+    next: usize,
+}
+
+/// A run-time pattern found or added lately.
+struct Recent {
+    pattern: Rc<[u8]>,
+    settings: Settings,
+    compiled: Rc<Compiled>,
 }
 
 /// A literal pattern's compiled form under the settings it was compiled
@@ -82,6 +102,28 @@ impl Cache {
         settings.hash(&mut hasher);
         pattern.hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// The compiled pattern of a recent pattern with these bytes and
+    /// settings. A length differs for most other patterns, so most
+    /// comparisons stop before the bytes.
+    fn recent(&self, pattern: &[u8], settings: Settings) -> Option<Rc<Compiled>> {
+        self.recent.iter().flatten().find_map(|recent| {
+            (recent.pattern.len() == pattern.len()
+                && recent.settings == settings
+                && *recent.pattern == *pattern)
+                .then(|| recent.compiled.clone())
+        })
+    }
+
+    /// Remembers a pattern of the table as the newest recent one.
+    fn remember(&mut self, pattern: Rc<[u8]>, settings: Settings, compiled: Rc<Compiled>) {
+        self.recent[self.next] = Some(Recent {
+            pattern,
+            settings,
+            compiled,
+        });
+        self.next = (self.next + 1) % RECENT_SLOTS;
     }
 }
 
@@ -159,12 +201,22 @@ pub(crate) fn lookup_literal(
 /// The compiled pattern, or the text of the warning.
 pub(crate) fn lookup(pattern: &[u8], settings: Settings) -> Result<Rc<Compiled>, String> {
     let (hash, cached) = CACHE.with(|cache| {
-        let cache = cache.borrow();
+        let cache = &mut *cache.borrow_mut();
+        if let Some(compiled) = cache.recent(pattern, settings) {
+            return (0, Some(compiled));
+        }
         let hash = cache.hash(pattern, settings);
-        let found = cache.entries.find(hash, |entry| {
-            entry.hash == hash && entry.settings == settings && *entry.pattern == *pattern
+        let found = cache
+            .entries
+            .find(hash, |entry| {
+                entry.hash == hash && entry.settings == settings && *entry.pattern == *pattern
+            })
+            .map(|entry| (entry.pattern.clone(), entry.compiled.clone()));
+        let found = found.map(|(bytes, compiled)| {
+            cache.remember(bytes, settings, compiled.clone());
+            compiled
         });
-        (hash, found.map(|entry| entry.compiled.clone()))
+        (hash, found)
     });
     if let Some(compiled) = cached {
         return Ok(compiled);
@@ -177,18 +229,20 @@ pub(crate) fn lookup(pattern: &[u8], settings: Settings) -> Result<Rc<Compiled>,
             let oldest_kept = cache.added - (CAPACITY - CAPACITY / 8) as u64;
             cache.entries.retain(|entry| entry.added >= oldest_kept);
         }
+        let bytes: Rc<[u8]> = pattern.into();
         cache.entries.insert_unique(
             hash,
             Entry {
                 hash,
                 settings,
-                pattern: pattern.into(),
+                pattern: bytes.clone(),
                 compiled: compiled.clone(),
                 added: cache.added,
             },
             |entry| entry.hash,
         );
         cache.added += 1;
+        cache.remember(bytes, settings, compiled.clone());
     });
     Ok(compiled)
 }
@@ -214,6 +268,31 @@ mod tests {
         let other = lookup_literal(pattern, limited).unwrap();
         assert!(!std::rc::Rc::ptr_eq(&first, &other));
         assert!(lookup_literal(InternedStr::try_intern(b"/(/").unwrap(), limited).is_err());
+    }
+
+    #[test]
+    fn recent_run_time_patterns_are_found_before_the_table() {
+        CACHE.with(|cache| *cache.borrow_mut() = Default::default());
+        let built = |suffix: &str| format!("/^(recent|{suffix})/").into_bytes();
+        let first = lookup(&built("a"), Settings::default()).unwrap();
+        // The same bytes in another buffer, with patterns of other lengths
+        // and bytes of the same length in between.
+        lookup(&built("bb"), Settings::default()).unwrap();
+        lookup(&built("c"), Settings::default()).unwrap();
+        let again = lookup(&built("a"), Settings::default()).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&first, &again));
+        let limited = Settings {
+            backtrack: 1,
+            ..Settings::default()
+        };
+        let other = lookup(&built("a"), limited).unwrap();
+        assert!(!std::rc::Rc::ptr_eq(&first, &other));
+        // More patterns than recent slots: the table still has the first.
+        for index in 0..2 * super::RECENT_SLOTS {
+            lookup(&built(&format!("x{index}")), Settings::default()).unwrap();
+        }
+        let table = lookup(&built("a"), Settings::default()).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&first, &table));
     }
 
     #[test]
