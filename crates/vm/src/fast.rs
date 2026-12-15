@@ -371,21 +371,20 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: Slots + ?Sized>(
             let Some(arr) = heap.make_array_mut(&mut slot_val) else {
                 return ScalarStep::Fallback;
             };
-            if arr.push(value).is_err() {
-                // Note: if `local_val` was EMPTY_ARR and push failed (cannot happen on empty),
-                // slot_val wasn't written back yet.
-                if slot_val != local_val {
-                    heap.dec_ref(slot_val);
-                }
-                return ScalarStep::Fallback;
-            }
+            let pushed = arr.push(value).is_ok();
             if slot_val != local_val {
                 *slots.get_val_mut(local).expect("checked local") = slot_val;
                 if slot_val.is_rc() && !local_val.is_rc() {
                     set_rc_bit_slice(rc_bits, base + local_idx, true);
                 }
             }
-            ScalarStep::Complete
+            // Only after the separated array is in the register, which gave up
+            // its share of the old one: the general handler throws.
+            if pushed {
+                ScalarStep::Complete
+            } else {
+                ScalarStep::Fallback
+            }
         }
         Instruction::BinaryIntBranch {
             op,

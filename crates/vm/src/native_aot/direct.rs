@@ -1580,6 +1580,9 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     #[inline(never)]
     pub fn direct_unary(&mut self, op: UnaryOp, val: VmVal) -> Option<VmVal> {
         if op == UnaryOp::Not {
+            if val.as_f64().is_some_and(f64::is_nan) {
+                return None;
+            }
             return Some(VmVal::from_bool(!self.direct_truthy(val)));
         }
         if op == UnaryOp::Negate
@@ -1598,7 +1601,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         let heap = &mut self.machine.registers.heap;
         Some(match kind {
             CastKind::Bool => {
-                if val.is_obj_handle() || val.is_res_handle() || val.is_ref_handle() {
+                if val.is_obj_handle()
+                    || val.is_res_handle()
+                    || val.is_ref_handle()
+                    || val.as_f64().is_some_and(f64::is_nan)
+                {
                     return None;
                 }
                 VmVal::from_bool(heap.is_truthy(val))

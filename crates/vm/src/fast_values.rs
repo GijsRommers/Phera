@@ -420,8 +420,8 @@ pub(crate) fn unary_value<const GUARDED: bool>(
         if let Some(f) = val.as_f64()
             && f.is_nan()
         {
-            // `!NAN` is `false` without warning in PHP, matching `quiet_unary`.
-            return store_non_rc::<GUARDED, _>(slots, rc_bits, base, heap, dst, VmVal::FALSE);
+            // PHP 8.5 warns when a condition coerces NAN.
+            return ScalarStep::Fallback;
         }
         return store_non_rc::<GUARDED, _>(
             slots,
@@ -507,6 +507,27 @@ pub(crate) fn fetch_index_value<const GUARDED: bool>(
     store_val::<GUARDED, _>(slots, rc_bits, base, heap, dst, val)
 }
 
+/// The bytes of a string operand, readable while the heap changes: `shared`
+/// gets a second handle on a heap string, so no bytes are copied.
+#[inline(always)]
+fn detached_bytes<'a>(
+    val: VmVal,
+    heap: &VmHeap,
+    shared: &'a mut Option<PhpString>,
+    small: &'a mut [u8; 5],
+) -> Option<&'a [u8]> {
+    if let Some(interned) = val.as_interned() {
+        return Some(interned.as_bytes());
+    }
+    if val.is_small_str() {
+        let (bytes, len) = val.small_str_bytes();
+        *small = bytes;
+        return Some(&small[..len]);
+    }
+    let text = heap.as_php_string(val)?;
+    Some(shared.insert(text.clone()).as_bytes())
+}
+
 /// `$local .= $src` in-place for plain non-reference strings.
 #[inline(always)]
 pub(crate) fn assign_concat_plain(
@@ -524,11 +545,9 @@ pub(crate) fn assign_concat_plain(
     if !target_v.is_any_string() || !source_v.is_any_string() {
         return ScalarStep::Fallback;
     }
-    let mut rbuf = [0u8; 5];
-    let rb = heap
-        .str_bytes(source_v, &mut rbuf)
-        .expect("checked string")
-        .to_vec();
+    let (mut shared, mut rbuf) = (None, [0u8; 5]);
+    let rb = detached_bytes(source_v, heap, &mut shared, &mut rbuf).expect("checked string");
+    let right_empty = rb.is_empty();
     let mut lbuf = [0u8; 5];
     let left_empty = heap
         .str_bytes(target_v, &mut lbuf)
@@ -539,12 +558,12 @@ pub(crate) fn assign_concat_plain(
         let _ = store_val::<false, _>(slots, rc_bits, base, heap, local, source_v);
         return ScalarStep::Complete;
     }
-    if rb.is_empty() {
+    if right_empty {
         return ScalarStep::Complete;
     }
     let mut slot_val = target_v;
     let s = heap.make_string_mut(&mut slot_val).expect("checked string");
-    s.push_bytes(&rb);
+    s.push_bytes(rb);
     if slot_val != target_v {
         slots[local.index()] = slot_val;
         if slot_val.is_rc() && !target_v.is_rc() {
@@ -609,21 +628,11 @@ pub(crate) fn concat_in_place(
         return true;
     }
     // Extract the right-hand bytes without keeping a borrow on `heap`.
-    let mut rbuf = [0u8; 5];
+    let (mut shared, mut rbuf) = (None, [0u8; 5]);
     let digits;
-    let owned_more;
-    let more_slice: &[u8] = if let Some(intern) = op_v.as_interned() {
-        intern.as_bytes()
-    } else if op_v.is_small_str() {
-        let (bytes, len) = op_v.small_str_bytes();
-        rbuf = bytes;
-        &rbuf[..len]
-    } else if op_v.is_str_handle() {
-        owned_more = heap
-            .str_bytes(op_v, &mut rbuf)
-            .expect("checked str handle")
-            .to_vec();
-        &owned_more
+    let more_slice: &[u8] = if let Some(bytes) = detached_bytes(op_v, heap, &mut shared, &mut rbuf)
+    {
+        bytes
     } else if let Some(i) = heap.as_int(op_v) {
         digits = phera_value::integer_digits(i);
         &digits.0[digits.1..]
@@ -723,19 +732,19 @@ pub(crate) fn array_push(
     };
     let mut slot_val = arr_v;
     let arr = heap.make_array_mut(&mut slot_val).expect("checked array");
-    if arr.push(value).is_err() {
-        if slot_val != arr_v {
-            heap.dec_ref(slot_val);
-        }
-        return ScalarStep::Fallback;
-    }
+    let pushed = arr.push(value).is_ok();
     if slot_val != arr_v {
         slots[array.index()] = slot_val;
         if slot_val.is_rc() && !arr_v.is_rc() {
             set_rc_bit_slice(rc_bits, base + array.index(), true);
         }
     }
-    ScalarStep::Complete
+    // After the write-back: see `AppendLocal` in `crate::fast`.
+    if pushed {
+        ScalarStep::Complete
+    } else {
+        ScalarStep::Fallback
+    }
 }
 
 /// `array_key_exists($key, $array)` on `Value`s (kept for AOT/legacy callers).

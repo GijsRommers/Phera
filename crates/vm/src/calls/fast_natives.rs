@@ -549,20 +549,20 @@ pub(crate) fn eval_pure_native_vm(
             let (mut hb, mut nb) = ([0u8; 5], [0u8; 5]);
             let hs = heap.str_bytes(h, &mut hb)?;
             let ns = heap.str_bytes(n, &mut nb)?;
-            return Some(Value::Bool(
-                ns.is_empty() || hs.windows(ns.len()).any(|w| w == ns),
-            ));
+            return Some(Value::Bool(find_bytes(hs, ns).is_some()));
         }
         (PureNative::Ord, &[s]) => {
             let mut sb = [0u8; 5];
-            let bytes = heap.str_bytes(s, &mut sb)?;
-            return Some(Value::Int(i64::from(bytes.first().copied().unwrap_or(0))));
+            // PHP 8.5 emits a deprecation for empty or multi-byte strings.
+            let &[byte] = heap.str_bytes(s, &mut sb)? else {
+                return None;
+            };
+            return Some(Value::Int(i64::from(byte)));
         }
         (PureNative::Chr, &[c]) => {
-            let code = heap.as_int(c)?;
-            return Some(Value::InternedStr(phera_value::InternedStr::byte(
-                (code & 0xff) as u8,
-            )));
+            // PHP 8.5 emits a deprecation outside 0..=255.
+            let byte = u8::try_from(heap.as_int(c)?).ok()?;
+            return Some(Value::InternedStr(phera_value::InternedStr::byte(byte)));
         }
         _ => {}
     }

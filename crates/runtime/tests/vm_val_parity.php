@@ -65,15 +65,22 @@ echo "=== 2. IEEE-754 f64 ===\n";
 $neg0 = -0.0;
 $pos0 = 0.0;
 var_dump($neg0 === $pos0);
-var_dump(1.0 / $neg0);
-var_dump(1.0 / $pos0);
+var_dump(fdiv(1.0, $neg0));
+var_dump(fdiv(1.0, $pos0));
 echo "ser_neg0=", serialize($neg0), " ser_pos0=", serialize($pos0), "\n";
 $nan = NAN;
 $nan2 = acos(2.0);
 var_dump($nan === $nan, $nan !== $nan, $nan == $nan, $nan != $nan);
-var_dump($nan === $nan2, is_nan($nan), is_nan($nan2), (bool)$nan);
+var_dump($nan === $nan2, is_nan($nan), is_nan($nan2));
 var_dump(INF, -INF, INF === INF, -INF === -INF, INF === -INF, is_infinite(INF));
 echo "ser_nan=", serialize($nan), " ser_inf=", serialize(INF), " ser_ninf=", serialize(-INF), "\n";
+
+set_error_handler(function (int $level, string $message): bool {
+    echo "[$level] $message\n";
+    return true;
+});
+var_dump((bool)$nan);
+restore_error_handler();
 
 // --- 3. Exact __destruct() ordering ---
 echo "=== 3. __destruct() order ===\n";
@@ -176,12 +183,15 @@ $val = (1 << 47) - 50;
 bump($val);
 echo "bump_box=$val\n";
 
-// Reference cycles collected by gc_collect_cycles()
+// Reference cycles collected by gc_collect_cycles(). The order inside a cycle
+// is PHP's root-buffer order, which the collector does not reproduce, so only
+// the set of destroyed objects is compared.
 class Node {
+    public static array $destroyed = [];
     public ?Node $peer = null;
     public function __construct(public string $tag) {}
     public function __destruct() {
-        echo "cycle_dtor:{$this->tag}\n";
+        self::$destroyed[] = $this->tag;
     }
 }
 (function () {
@@ -191,6 +201,8 @@ class Node {
     $n2->peer = $n1;
 })();
 $collected = gc_collect_cycles();
+sort(Node::$destroyed);
+echo "cycle_dtors=", implode(',', Node::$destroyed), "\n";
 echo "gc_collected=", ($collected > 0 ? "yes" : "no"), "\n";
 
 // --- 5. Fibers, Generators, >64 registers frame teardown ---
@@ -224,8 +236,8 @@ $fiber = new Fiber(function (int $seed): int {
 });
 $suspended = $fiber->start(7);
 echo "fiber_susp=$suspended\n";
-$res = $fiber->resume(35);
-echo "fiber_res=$res\n";
+$fiber->resume(35);
+echo "fiber_res=", $fiber->getReturn(), "\n";
 
 // Wide frame with >70 live RC locals (exercises rc_bits overflow words beyond word 0)
 function wide_frame(): int {
@@ -252,4 +264,37 @@ function wide_frame(): int {
     return strlen($s0) + strlen($s64) + strlen($s69) + count($a_hi);
 }
 echo "wide=", wide_frame(), "\n";
+// --- 6. Fast paths that must hand back to the general handler ---
+echo "=== 6. Declined fast paths ===\n";
+// A failed append has already separated the shared array: the local must own
+// the separate copy, and the original must stay usable.
+function append_full(array $list, mixed $value): string {
+    try {
+        $list[] = $value;
+        return 'appended';
+    } catch (Error $e) {
+        return $e->getMessage() . ' ' . count($list);
+    }
+}
+$full = [PHP_INT_MAX => 'last'];
+for ($i = 0; $i < 3; $i++) {
+    echo append_full($full, 'next'), ' ', append_full($full, [$i]), "\n";
+}
+$full['still'] = 'usable';
+echo count($full), ' ', $full[PHP_INT_MAX], "\n";
+
+set_error_handler(function (int $level, string $message): bool {
+    echo "[$level] $message\n";
+    return true;
+});
+function bytes(string $text, int $code): string {
+    return ord($text) . ':' . bin2hex(chr($code));
+}
+echo bytes('a', 65), "\n";
+echo bytes('ab', 65), "\n";
+echo bytes('', 65), "\n";
+echo bytes('a', 300), "\n";
+echo bytes('a', -1), "\n";
+restore_error_handler();
+
 echo "ALL_DONE\n";
