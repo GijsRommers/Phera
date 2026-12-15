@@ -445,10 +445,19 @@ fn native_method(name: &str) -> Option<(&str, &str, &str)> {
     }
 }
 
-/// Anonymous class names contain a path and line number. Only the final
-/// separator belongs to the method, even when the path contains punctuation.
+/// Anonymous class names contain a path and line number, so scan from the right
+/// to find the method separator. Property hooks use `Class::$prop::get` /
+/// `Class::$prop::set`, whose method part includes `$prop::`.
 fn split_name<'a>(name: &'a str, separator: &str) -> Option<(&'a str, &'a str)> {
-    name.rsplit_once(separator)
+    let (left, right) = name.rsplit_once(separator)?;
+    if separator == "::"
+        && matches!(right, "get" | "set")
+        && let Some((class, prop)) = left.rsplit_once("::")
+        && prop.starts_with('$')
+    {
+        return Some((class, &name[class.len() + separator.len()..]));
+    }
+    Some((left, right))
 }
 
 /// A function, class or operator name in a trace. Interned: a program has
