@@ -10,6 +10,7 @@ mod html_file;
 pub(super) mod io;
 mod node_class;
 mod schema;
+mod xinclude;
 
 use phera_extension_api::{
     ClassEntry, ConstantValue as C, Context, MethodEntry as M, NativeError, NativeResult,
@@ -52,6 +53,8 @@ pub(super) fn register(registry: &mut Registry) {
                         construct,
                     ),
                     M::public("loadXML", &[SOURCE, OPTIONS], io::load_xml).tentative_return("bool"),
+                    M::public_async("xinclude", &[OPTIONS], xinclude::run)
+                        .tentative_return("int|false"),
                     M::public("loadHTML", &[SOURCE, OPTIONS], io::load_html)
                         .tentative_return("bool"),
                     M::public_async("load", &[FILE, OPTIONS], io::load_file)

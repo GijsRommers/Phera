@@ -149,7 +149,7 @@ pub(crate) fn local_path(directory: &Path, location: &str) -> Option<PathBuf> {
     Some(directory.join(location))
 }
 
-fn reference_path(directory: &Path, location: &str) -> Option<PathBuf> {
+pub(crate) fn reference_path(directory: &Path, location: &str) -> Option<PathBuf> {
     if location.is_empty() || location.contains('\0') {
         return None;
     }
@@ -165,7 +165,7 @@ fn file_path(url: url::Url) -> Option<PathBuf> {
     }
 }
 
-async fn read(path: &Path, remaining: usize) -> Result<Vec<u8>, Vec<ParseError>> {
+pub(crate) async fn read(path: &Path, remaining: usize) -> Result<Vec<u8>, Vec<ParseError>> {
     let file = tokio::fs::OpenOptions::new()
         .read(true)
         .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)

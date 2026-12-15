@@ -433,8 +433,17 @@ fn constants_match_php() {
     let registry = registry();
     let mut names: Vec<&str> = registry.constants().map(|(name, _)| name).collect();
     names.sort_unstable();
+    // Each interpreter names its own executable.
+    let binary = registry
+        .get_constant("PHP_BINARY")
+        .expect("PHP_BINARY")
+        .to_value();
+    assert_eq!(
+        binary,
+        Value::from(std::env::current_exe().unwrap().to_string_lossy().as_ref())
+    );
     // Phera reports its own version, and E_STRICT is deprecated to read.
-    names.retain(|name| !name.contains("VERSION") && *name != "E_STRICT");
+    names.retain(|name| !name.contains("VERSION") && !matches!(*name, "E_STRICT" | "PHP_BINARY"));
 
     let mut script = String::from("<?php\n");
     script.push_str(oracle::PHP_PREAMBLE);

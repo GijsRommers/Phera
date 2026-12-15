@@ -12,6 +12,11 @@ fn mark_matrix() {
             r"{^(?|/api/products/(\d+)(*:35)|/api/users/([^/]++)/posts(*:60))/?$}sDu",
             &["/api/products/12", "/api/users/ada/posts", "/missing"],
         ),
+        (
+            r"/(?|(a)\1(*:first)|(b)\1(*:second))/",
+            &["aa", "bb", "aabb", "ab"],
+        ),
+        (r"/a(*:one)(b)\1/", &["abb", "aba"]),
         ("/(?:a(*:x)|b(*:y))+/", &["ab", "ba", "aba", "bab"]),
         ("/a(*:one)(*:two)b/", &["ab", "xb"]),
         ("/(?=a(*:look))ab/", &["ab", "ba"]),
@@ -163,7 +168,6 @@ fn mark_matrix() {
 fn mark_differences() {
     let cases = [
         (r"/(?|(a)(*:1)|(b)(*:2))\1/", "bb", "2", None),
-        (r"/a(*:one)(b)\1/", "abb", "one", None),
         ("/(?=ab(*:ahead))a(*:after)b/", "ab", "after", Some("ahead")),
         (
             "/b(*:after)(?<=a(*:behind)b)/",
