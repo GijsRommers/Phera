@@ -29,9 +29,9 @@ use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::{Registers, WINDOW};
 use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
-use crate::fast::{
-    ScalarStep, array_index_step, assign_literal, scalar_step, scalar_step_with_reads,
-};
+#[cfg(not(feature = "word-vm"))]
+use crate::fast::scalar_step_with_reads;
+use crate::fast::{ScalarStep, array_index_step, assign_literal, scalar_step};
 use crate::unit_caches::{PropSite, SiteRecord};
 
 /// How many loop rounds or calls a script may run before it lets other tasks
@@ -790,14 +790,23 @@ impl<'a> Machine<'a> {
                     };
                     let previous = ip;
                     ip += 1;
+                    let receiver = || {
+                        if frame.kind() == CallKind::Function {
+                            return None;
+                        }
+                        let Some(Some(Value::Object(this))) = prefix.last() else {
+                            return None;
+                        };
+                        Some(Value::Object(this.clone()))
+                    };
+                    let literal = |constant: phera_bytecode::ConstId| {
+                        self.code.literals(facts).get(constant.index()).cloned()
+                    };
                     let step = 'scalar: {
                         #[cfg(feature = "word-vm")]
-                        {
+                        let instruction = {
                             let hosted = crate::word_vm::WordVm::hosted_step::<GUARDED>(
-                                current,
-                                slots,
-                                &mut ip,
-                                |constant| self.code.literals(facts).get(constant.index()).cloned(),
+                                current, slots, &mut ip, receiver, literal,
                             );
                             #[cfg(feature = "word-vm-stats")]
                             self.word_counts.record(matches!(
@@ -807,27 +816,30 @@ impl<'a> Machine<'a> {
                             if let Some(step) = hosted {
                                 break 'scalar step;
                             }
-                        }
-                        // Only a declined operation needs its full operands.
+                            &instructions[previous]
+                        };
                         #[cfg(feature = "word-vm")]
-                        let instruction = &instructions[previous];
+                        let legacy = match instruction {
+                            Instruction::GuardBuiltin { .. } | Instruction::FetchIndex { .. } => {
+                                ScalarStep::Fallback
+                            }
+                            _ => crate::word_vm::WordVm::remaining_scalar::<GUARDED>(
+                                instruction,
+                                slots,
+                                &mut ip,
+                            ),
+                        };
                         #[cfg(not(feature = "word-vm"))]
                         let instruction = current;
-                        match scalar_step_with_reads::<GUARDED, _>(
+                        #[cfg(not(feature = "word-vm"))]
+                        let legacy = scalar_step_with_reads::<GUARDED, _>(
                             instruction,
                             slots,
                             &mut ip,
-                            || {
-                                if frame.kind() == CallKind::Function {
-                                    return None;
-                                }
-                                let Some(Some(Value::Object(this))) = prefix.last() else {
-                                    return None;
-                                };
-                                Some(Value::Object(this.clone()))
-                            },
-                            |constant| self.code.literals(facts).get(constant.index()).cloned(),
-                        ) {
+                            receiver,
+                            literal,
+                        );
+                        match legacy {
                             ScalarStep::Fallback => match *instruction {
                                 // Stay in the scalar loop for a proven global binding.
                                 // The guard must run before any argument side effects.
