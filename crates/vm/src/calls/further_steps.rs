@@ -586,7 +586,8 @@ impl Machine<'_> {
     /// A simple instruction on values other than integers, on the running
     /// frame's registers. `Machine::step` calls it directly for the value
     /// operators, so that they pass one dispatch, not three.
-    #[inline(never)]
+    // Only inline the frame adapter. The operator match stays out of line.
+    #[inline(always)]
     pub(super) fn value_step<const GUARDED: bool>(
         &mut self,
         instruction: &Instruction,

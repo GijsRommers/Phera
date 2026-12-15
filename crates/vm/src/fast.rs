@@ -312,7 +312,35 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots
     slots: &mut S,
     ip: &mut usize,
 ) -> ScalarStep {
+    scalar_step_with_reads::<GUARDED, _>(instruction, slots, ip, || None, |_| None)
+}
+
+/// Read the receiver and literals in the scalar opcode match. Decoding them
+/// in a second match on every fallback adds another indirect branch to calls.
+#[inline(always)]
+pub(crate) fn scalar_step_with_reads<
+    const GUARDED: bool,
+    S: crate::calls::registers::Slots + ?Sized,
+>(
+    instruction: &Instruction,
+    slots: &mut S,
+    ip: &mut usize,
+    receiver: impl FnOnce() -> Option<Value>,
+    literal: impl FnOnce(phera_bytecode::ConstId) -> Option<Value>,
+) -> ScalarStep {
     match *instruction {
+        Instruction::FetchThis { dst } | Instruction::ThisOrNull { dst } => {
+            let Some(value) = receiver() else {
+                return ScalarStep::Fallback;
+            };
+            store::<GUARDED, _>(slots, dst, value)
+        }
+        Instruction::LoadConst { dst, constant } => {
+            let Some(value) = literal(constant) else {
+                return ScalarStep::Fallback;
+            };
+            store::<GUARDED, _>(slots, dst, value)
+        }
         Instruction::Nop => ScalarStep::Complete,
         Instruction::LoadInt { dst, value } => {
             store_integer::<GUARDED, _>(slots, dst, i64::from(value))

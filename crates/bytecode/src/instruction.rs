@@ -275,6 +275,19 @@ pub enum Instruction {
         value: Reg,
         target: Target,
     },
+    /// Read the current method receiver, failing outside instance context.
+    FetchThis {
+        dst: Reg,
+    },
+    /// Read $this without raising an error, for isset($this) and empty($this).
+    ThisOrNull {
+        dst: Reg,
+    },
+    /// `dst = constants[constant]`.
+    LoadConst {
+        dst: Reg,
+        constant: ConstId,
+    },
 
     // Machine::step dispatch, including its dedicated helpers.
     /// Specialized single-property read (`$obj->p` or `$this->p`) backed by a
@@ -322,19 +335,6 @@ pub enum Instruction {
         dst: Reg,
         path: PathId,
         mode: FetchMode,
-    },
-    /// Read the current method receiver, failing outside instance context.
-    FetchThis {
-        dst: Reg,
-    },
-    /// Read $this without raising an error, for isset($this) and empty($this).
-    ThisOrNull {
-        dst: Reg,
-    },
-    /// `dst = constants[constant]`.
-    LoadConst {
-        dst: Reg,
-        constant: ConstId,
     },
     /// `local = constants[constant]`: a literal assigned where it is read,
     /// in place of a `LoadConst` into a temporary and an `AssignTake` of it.
