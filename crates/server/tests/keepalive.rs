@@ -66,3 +66,53 @@ fn keepalive_sheds_with_connection_close_at_threshold() {
     drop(second);
     server.shutdown();
 }
+
+#[test]
+fn streamed_chunks_preserve_framing_and_handler_close() {
+    use phera_server::ResponseWriter;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    struct Stream;
+    impl HandlerFactory for Stream {
+        fn create(&self, _: usize) -> Rc<dyn Handler> {
+            Rc::new(Stream)
+        }
+    }
+    impl Handler for Stream {
+        fn handle(&self, _: Request) -> Pin<Box<dyn Future<Output = Response> + '_>> {
+            Box::pin(async {
+                let response = Response::new(200)
+                    .with_header("Connection", "keep-alive")
+                    .with_header("Date", "Sun, 06 Nov 1994 08:49:37 GMT")
+                    .with_header("cOnNeCtIoN", "foo, CLOSE")
+                    .with_header("Content-Length", "999");
+                let writer = ResponseWriter::take_current()
+                    .unwrap()
+                    .stream(response)
+                    .unwrap();
+                assert!(writer.write(b"abcdefghijk".to_vec()).await);
+                assert!(writer.write(b"xyz".to_vec()).await);
+                writer.finish();
+                Response::new(200)
+            })
+        }
+    }
+
+    let (server, addr) = common::start(Stream, 1, 64 * 1024);
+    let mut socket = TcpStream::connect(addr).unwrap();
+    socket
+        .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
+        .unwrap();
+    let mut wire = String::new();
+    socket.read_to_string(&mut wire).unwrap();
+    assert_eq!(
+        wire,
+        concat!(
+            "HTTP/1.1 200 OK\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\n",
+            "transfer-encoding: chunked\r\nconnection: close\r\n\r\n",
+            "b\r\nabcdefghijk\r\n3\r\nxyz\r\n0\r\n\r\n"
+        )
+    );
+    server.shutdown();
+}
