@@ -198,14 +198,18 @@ fn statement(
         12 => {
             let (array, val) = heap.array_pop(vars[at]);
             release(heap, val);
-            // `array_pop` and `array_shift` also reset the pointer.
-            vars[at] = heap.array_move_pointer(array, ValArray::reset_pointer);
+            // The PHP wrapper resets the pointer after a successful pop.
+            vars[at] = if val.is_undef() {
+                array
+            } else {
+                heap.array_move_pointer(array, ValArray::reset_pointer)
+            };
             format!("array_pop($v{at});")
         }
         13 => {
             let (array, val) = heap.array_shift(vars[at]);
             release(heap, val);
-            vars[at] = heap.array_move_pointer(array, ValArray::reset_pointer);
+            vars[at] = array;
             format!("array_shift($v{at});")
         }
         14..=15 => {
@@ -303,30 +307,10 @@ fn random_array_programs_print_what_php_prints() {
         let mut heap = ValHeap::new();
         let mut vars = [Val::EMPTY_ARR; VARIABLES];
         let mut bound = None;
-        let mut stood: [Option<String>; VARIABLES] = Default::default();
         script.push_str("$v0 = $v1 = $v2 = $v3 = []; unset($r);\n");
         for _ in 0..400 {
-            let mut resets = String::new();
-            let last = sources
-                .last()
-                .map_or("", |source: &String| source.split_once(": ").unwrap().1);
-            for (at, val) in vars.iter_mut().enumerate() {
-                // See `ValArray::pointer_is_past` for what differs: the
-                // pointer of a hash table, past its end or on an entry that
-                // was removed.
-                let array = heap.array(*val);
-                let current = array.current_position().map(|at| array.key_at(at));
-                let current = current.map(|key| show_key(&heap, key));
-                let past = !array.is_empty() && current.is_none();
-                let removed = last.starts_with(&format!("unset($v{at}[")) && stood[at] != current;
-                stood[at] = current;
-                if (past || removed) && !array.is_packed_in_php() {
-                    *val = heap.array_move_pointer(*val, ValArray::reset_pointer);
-                    let _ = write!(resets, "reset($v{at}); ");
-                }
-            }
             let source = statement(&mut random, &mut heap, &mut vars, &mut bound, dense);
-            let _ = writeln!(script, "{resets}{source}");
+            let _ = writeln!(script, "{source}");
             for (at, &val) in vars.iter().enumerate() {
                 let _ = writeln!(script, "state($v{at});");
                 expected.push(state(&heap, val));

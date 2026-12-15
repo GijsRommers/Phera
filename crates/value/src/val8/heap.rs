@@ -873,9 +873,8 @@ impl ValHeap {
         copy
     }
 
-    /// A copy of an array: its columns word for word, and one more reference
-    /// to everything in them. A `&` reference that only the array holds is
-    /// copied as its value, as PHP does.
+    /// A copy holds one more reference to each element. PHP copies a
+    /// reference held only by the array as its value.
     pub fn cow_clone(&mut self, source: u32) -> u32 {
         let copy = self.take_handle(ARRAYS);
         // Moved out, because the two arrays are in one slab.
@@ -1013,10 +1012,11 @@ impl ValHeap {
     /// `$array[$key] =& $reference`: stores the word itself, also over a
     /// reference. Consumes `reference`.
     pub fn array_put_ref(&mut self, array: Val, key: Key, reference: Val) -> Val {
+        let slot = self.writable(array);
+        let array = Val::array(slot as u32);
         let Some(position) = self.array_position(array, key) else {
             return self.array_set(array, key, reference);
         };
-        let slot = self.writable(array);
         let old = self.arrays[slot].replace_at(position, reference);
         let _ = self.release(old);
         Val::array(slot as u32)
@@ -1055,7 +1055,7 @@ impl ValHeap {
         }
     }
 
-    /// Where a key is. A copy of the array has it in the same place.
+    /// Look up positions after separating: a copy can compact holes.
     #[inline]
     fn array_position(&self, array: Val, key: Key) -> Option<usize> {
         let array = self.array(array);
@@ -1067,10 +1067,15 @@ impl ValHeap {
 
     /// `unset($array[$key])`.
     pub fn array_unset(&mut self, array: Val, key: Key) -> Val {
-        let Some(position) = self.array_position(array, key) else {
+        let Some(mut position) = self.array_position(array, key) else {
             return self.separate_if_seen(array);
         };
         let slot = self.writable(array);
+        if slot != array.handle() as usize {
+            position = self
+                .array_position(Val::array(slot as u32), key)
+                .expect("copy kept the key");
+        }
         let (key, val) = self.arrays[slot].remove_at(position);
         self.release_key(key);
         let _ = self.release(val);
@@ -1095,7 +1100,8 @@ impl ValHeap {
     }
 
     /// `array_pop`: the array, and the value the caller now owns, not
-    /// dereferenced, or [`Val::UNDEF`].
+    /// dereferenced, or [`Val::UNDEF`]. As with `PhpArray::pop`, the PHP
+    /// wrapper resets the pointer after removing an element.
     pub fn array_pop(&mut self, array: Val) -> (Val, Val) {
         self.take_entry(array, ValArray::pop)
     }
@@ -1132,12 +1138,13 @@ impl ValHeap {
     /// `&$array[$key]`: makes the element a reference, creating it as null,
     /// and answers the array and a reference the caller owns.
     pub fn array_bind_ref(&mut self, array: Val, key: Key) -> (Val, Val) {
+        let slot = self.writable(array);
+        let array = Val::array(slot as u32);
         let Some(position) = self.array_position(array, key) else {
             let reference = self.new_ref(Val::NULL);
             self.inc_ref(reference);
             return (self.array_set(array, key, reference), reference);
         };
-        let slot = self.writable(array);
         let held = self.arrays[slot].value_at(position);
         let reference = if held.is_ref() {
             held

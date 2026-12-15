@@ -8,10 +8,9 @@
 //!                          above 8: `index`, open addressing over positions
 //! ```
 //!
-//! The order, the holes and the internal pointer behave as in
-//! [`PhpArray`](crate::PhpArray), whose documentation explains why: `unset`
-//! leaves a hole, so that a running `foreach` keeps its position, and an
-//! append or a pop drops the holes once they outnumber the entries.
+//! PHP exposes slot numbers through the internal pointer. Keep interior
+//! holes in hash tables until PHP would rehash or copy the table. Packed
+//! keys can skip slots without storing them, even in the mixed layout.
 //!
 //! This type knows nothing of reference counts. A method that stores a value
 //! or a key takes over the caller's reference, and one that removes it gives
@@ -193,13 +192,10 @@ const HAS_RC: u32 = 1 << 2;
 /// As `HAS_RC`, for the keys.
 const HAS_RC_KEYS: u32 = 1 << 3;
 
-/// From this bit up: the binary logarithm of the size PHP's table would have
-/// while it is packed, or [`HASHED`] once it is not. It is here because it
-/// shows: `$a[$i] = $v` on a packed table sets the next key to `$i + 1` even
-/// when that is lower than it was, and on a hash table never lowers it.
+/// PHP's table size determines when inserts compact holes. Its packed
+/// tables can also lower the next integer key, unlike hash tables.
 const TABLE_SHIFT: u32 = 8;
-/// As a table size this is past every key but the negative ones.
-const HASHED: u32 = 63 << TABLE_SHIFT;
+const HASHED: u32 = 1 << 4;
 /// PHP's smallest table, 8 slots, which an empty array starts with.
 const FRESH: u32 = 3 << TABLE_SHIFT;
 
@@ -290,7 +286,7 @@ impl ValArray {
     /// Whether PHP would have this array as a packed table, which also allows
     /// gaps between ascending keys.
     pub fn is_packed_in_php(&self) -> bool {
-        self.flags < HASHED
+        self.flags & HASHED == 0
     }
     /// The key `$a[]` uses next, if an integer key was ever used.
     #[inline]
@@ -481,16 +477,21 @@ impl ValArray {
         self.flags |= u32::from(val.is_rc()) * HAS_RC;
     }
 
+    #[inline(always)]
+    fn table_size(&self) -> usize {
+        1 << (self.flags >> TABLE_SHIFT)
+    }
+
     /// Accounts for a new integer key, as `_zend_hash_index_add_or_update_i`
     /// does. Comes before the entry is added.
     #[inline(always)]
     fn note_int_key(&mut self, index: i64) {
-        if index as u64 >= 1 << (self.flags >> TABLE_SHIFT) {
+        if self.is_packed_in_php() && index as u64 >= self.table_size() as u64 {
             self.outgrow_table(index as u64);
         }
         if index >= self.next_int_key {
             self.next_int_key = index.saturating_add(1);
-        } else if self.flags < HASHED {
+        } else if self.is_packed_in_php() {
             self.note_late_key(index);
         }
     }
@@ -500,13 +501,13 @@ impl ValArray {
     #[cold]
     #[inline(never)]
     fn outgrow_table(&mut self, index: u64) {
-        if self.flags >= HASHED {
-            return;
-        }
-        let size = 1 << (self.flags >> TABLE_SHIFT);
+        let size = self.table_size() as u64;
         if index >> 1 < size && size >> 1 < u64::from(self.live_count) {
             self.flags += 1 << TABLE_SHIFT;
         } else {
+            if self.table_used() as u64 == size {
+                self.flags += 1 << TABLE_SHIFT;
+            }
             self.hash_table();
         }
     }
@@ -532,42 +533,35 @@ impl ValArray {
         }
     }
 
-    /// Whether there is no entry at or after the pointer. It is a number, in
-    /// PHP too: the entry that gets that position later is the current one
-    /// again. Right after the last entry is every hole there and
-    /// `vals.len()`; past that the pointer is still that much further off.
-    ///
-    /// Two things differ from PHP, both in hash tables that lost entries,
-    /// because PHP drops their holes when the table is full or copied and
-    /// `ValArray` when they are half of it: which later entry a pointer past
-    /// the end finds, and where the pointer of a copy is when it stood on an
-    /// entry that was removed. PHP keeps the old slot's number there, which
-    /// is some other entry by then; here it is the next entry.
+    /// A pointer past the end keeps its PHP slot number on rehash, even
+    /// when the new table has fewer slots. Later inserts can reach it.
     fn pointer_is_past(&self) -> bool {
-        self.pointer != 0 && self.live_from(self.pointer as usize).is_none()
+        self.pointer != 0 && self.pointer as usize >= self.vals.len()
     }
 
-    /// PHP's packed table becomes a hash table, which drops its holes. A
-    /// pointer past the end keeps its number, and so is further from it.
     #[cold]
     #[inline(never)]
     fn hash_table(&mut self) {
-        if !self.is_empty() && self.pointer_is_past() {
-            let holes = self.table_used() - i64::from(self.live_count);
-            self.pointer = self.pointer.max(self.vals.len() as u32) + holes as u32;
+        if self.pointer_is_past() {
+            self.pointer = self.table_used() as u32;
         }
         self.flags |= HASHED;
+        if self.holes() != 0 {
+            self.rehash();
+        }
     }
 
-    /// `index` skips some slots of PHP's packed table, so a pointer further
-    /// than its end gets that much closer. Comes before the entry is added.
+    /// As in zend_hash_do_fresize, both growing and reusing a full table
+    /// compact its entries. Grow only when there are few holes to reclaim.
     #[cold]
     #[inline(never)]
-    fn skip_to(&mut self, index: i64) {
-        let end = self.vals.len() as u32;
-        let added = index + 1 - self.table_used();
-        let left = i64::from(self.pointer - end) - added;
-        self.pointer = if left < 0 { end } else { end + 1 + left as u32 };
+    fn resize_hash(&mut self) {
+        if self.holes() <= self.len() >> 5 {
+            self.flags += 1 << TABLE_SHIFT;
+        }
+        if self.holes() != 0 {
+            self.rehash();
+        }
     }
 
     /// `$a[$index] = $val`. Gives back the old value, or [`Val::UNDEF`] for
@@ -597,7 +591,11 @@ impl ValArray {
     /// Appends an entry for an integer key that is not in the array.
     #[inline]
     pub(super) fn add_int(&mut self, index: i64, val: Val, place: Place) {
+        let old_keys = self.keys.len();
         self.note_int_key(index);
+        if !self.is_packed_in_php() && self.vals.len() == self.table_size() {
+            self.resize_hash();
+        }
         if self.is_packed() {
             if self.vals.is_empty() {
                 self.base = index;
@@ -606,36 +604,23 @@ impl ValArray {
             if self.packed_slot(index) == self.vals.len() as u64 {
                 return self.push_packed(val);
             }
-            if self.pointer as usize > self.vals.len() && self.flags < HASHED {
-                self.skip_to(index);
-            }
-            self.make_mixed(0);
-            let place = self.place_mixed_int(index);
-            return self.push_mixed(ArrayKey8::int(index), index as u64, val, place);
         }
-        if self.pointer as usize > self.vals.len() && self.flags < HASHED {
-            self.skip_to(index);
-        }
-        self.push_mixed(ArrayKey8::int(index), index as u64, val, place);
+        self.push_mixed(ArrayKey8::int(index), index as u64, val, place, old_keys);
     }
 
     /// Appends an entry for a string key that is not in the array. `key` is
     /// its stored form.
     pub(super) fn add_str(&mut self, key: ArrayKey8, hash: u64, val: Val, place: Place) {
         debug_assert!(key.as_str().is_some());
-        if self.flags < HASHED {
+        let old_keys = self.keys.len();
+        if self.is_packed_in_php() {
             self.hash_table();
         }
-        let mut place = place;
-        if self.is_packed() {
-            self.make_mixed(0);
-            if self.flags & INDEXED != 0 {
-                // No string key can be in it: this only finds the bucket.
-                place = self.place_mixed(hash, |_, _| false);
-            }
+        if self.vals.len() == self.table_size() {
+            self.resize_hash();
         }
         self.flags |= u32::from(key.is_rc()) * HAS_RC_KEYS;
-        self.push_mixed(key, hash, val, place);
+        self.push_mixed(key, hash, val, place, old_keys);
     }
 
     /// `$a[] = $val`. `None`, with nothing stored, when the key
@@ -663,10 +648,19 @@ impl ValArray {
         self.note_rc(val);
         self.vals.push(val);
         self.live_count += 1;
-        self.drop_holes_if_mostly();
     }
 
-    fn push_mixed(&mut self, key: ArrayKey8, hash: u64, val: Val, place: Place) {
+    fn push_mixed(&mut self, key: ArrayKey8, hash: u64, val: Val, place: Place, old_keys: usize) {
+        if self.is_packed() {
+            self.make_mixed(0);
+        }
+        // Compaction or materializing packed keys invalidates the bucket
+        // found by the caller. The key is still known to be absent.
+        let place = if self.flags & INDEXED != 0 && self.keys.len() != old_keys {
+            self.place_mixed(hash, |_, _| false)
+        } else {
+            place
+        };
         let position = self.vals.len();
         self.note_rc(val);
         self.vals.push(val);
@@ -687,28 +681,28 @@ impl ValArray {
         } else if position >= SCAN_LIMIT {
             self.build_index();
         }
-        self.drop_holes_if_mostly();
     }
 
-    /// Removes the entry at a live position, leaving a hole, and gives back
+    /// Removes a live entry, trimming any trailing holes, and gives back
     /// the stored key (a packed array has none) and the value.
     pub(super) fn remove_at(&mut self, position: usize) -> (Option<ArrayKey8>, Val) {
         let val = std::mem::replace(&mut self.vals[position], Val::UNDEF);
         debug_assert!(!val.is_undef());
         self.live_count -= 1;
-        if self.pointer as usize > self.vals.len() && self.live_from(position).is_none() {
-            // PHP pulls the pointer back to the end with the last entry.
-            self.pointer = self.vals.len() as u32;
+        let key = if self.is_packed() {
+            None
+        } else {
+            if self.flags & INDEXED != 0 {
+                self.unindex(position);
+            }
+            self.hashes[position] = 0;
+            Some(std::mem::replace(&mut self.keys[position], ArrayKey8::HOLE))
+        };
+        if position + 1 == self.vals.len() {
+            let end = self.last_position().map_or(0, |last| last + 1);
+            self.truncate(end);
         }
-        if self.is_packed() {
-            return (None, val);
-        }
-        if self.flags & INDEXED != 0 {
-            self.unindex(position);
-        }
-        self.hashes[position] = 0;
-        let key = std::mem::replace(&mut self.keys[position], ArrayKey8::HOLE);
-        (Some(key), val)
+        (key, val)
     }
 
     /// `array_pop`: the last entry's stored key and value. The next integer
@@ -720,42 +714,46 @@ impl ValArray {
             Key::Str(_) => None,
         };
         let (key, val) = self.remove_at(position);
-        // The slot goes, so that a list stays a list. Not for a reference:
-        // a `foreach` by reference may stand on it (see `PhpArray::pop`).
-        if !val.is_ref() {
-            self.truncate(position);
-        }
         if let Some(index) = index
             && self.next_int_key == index.saturating_add(1)
         {
             self.next_int_key = index;
         }
-        self.drop_holes_if_mostly();
         Some((key, val))
     }
 
-    /// `array_shift`: the first entry's stored key and value. The holes go,
-    /// and the integer keys are numbered again from 0.
+    /// `array_shift` renumbers integer keys. A hash table keeps its holes
+    /// when none of the remaining keys changes.
     pub(super) fn shift(&mut self) -> Option<(Option<ArrayKey8>, Val)> {
         let removed = self.remove_at(self.first_position()?);
         let mut next = 0;
-        if self.is_packed() {
+        if self.is_packed_in_php() {
             self.vals.retain(|val| !val.is_undef());
+            self.keys.clear();
+            self.hashes.clear();
+            self.flags &= !(MIXED | INDEXED);
             self.base = 0;
             next = self.vals.len() as i64;
         } else {
-            self.squeeze();
+            if self.is_packed() {
+                self.make_mixed(0);
+            }
+            let mut changed = false;
             for (key, hash) in self.keys.iter_mut().zip(&mut self.hashes) {
-                if key.as_str().is_none() {
+                if !key.is_hole() && key.as_str().is_none() {
+                    changed |= *hash != next as u64;
                     *key = ArrayKey8::int(next);
                     *hash = next as u64;
                     next += 1;
                 }
             }
-            self.settle();
+            if changed {
+                self.squeeze();
+                self.settle();
+            }
         }
         self.next_int_key = next;
-        self.pointer = 0;
+        self.reset_pointer();
         Some(removed)
     }
 
@@ -803,10 +801,10 @@ impl ValArray {
     /// Room for `capacity` entries, with keys when `mixed`.
     pub(super) fn reserve(&mut self, capacity: usize, mixed: bool) {
         let more = capacity.saturating_sub(self.vals.len());
+        debug_assert!(self.vals.is_empty());
+        self.flags = table_for(capacity);
         if mixed {
             self.flags |= HASHED;
-        } else if self.flags < table_for(capacity) {
-            self.flags = self.flags & ((1 << TABLE_SHIFT) - 1) | table_for(capacity);
         }
         if mixed && self.is_packed() {
             self.make_mixed(more);
@@ -863,21 +861,19 @@ impl ValArray {
         }
     }
 
-    #[inline(always)]
-    fn drop_holes_if_mostly(&mut self) {
-        if self.holes() > self.live_count as usize {
-            self.drop_holes();
+    /// A rehash moves a pointer on a hole to the next live entry.
+    /// A copy only remaps the pointer if its slot is live.
+    fn rehash(&mut self) {
+        if !self.pointer_is_past() {
+            self.pointer = self.vals[..self.pointer as usize]
+                .iter()
+                .filter(|val| !val.is_undef())
+                .count() as u32;
         }
+        self.compact();
     }
 
-    #[cold]
-    #[inline(never)]
-    fn drop_holes(&mut self) {
-        // The pointer stays on its entry, or as far past the last one.
-        let (slots, pointer) = (self.vals.len(), self.pointer as usize);
-        let before = &self.vals[..pointer.min(slots)];
-        let kept = before.iter().filter(|val| !val.is_undef()).count();
-        self.set_pointer(kept + pointer.saturating_sub(slots));
+    fn compact(&mut self) {
         if self.is_packed() {
             self.make_mixed(0);
         }
@@ -926,7 +922,7 @@ impl ValArray {
 
     // ----- Copying and freeing --------------------------------------------
 
-    /// Makes this empty array a word-for-word copy of `source`. The caller
+    /// Copies `source`, compacting holes in hash tables. The caller
     /// counts the references it now holds.
     pub(super) fn copy_from(&mut self, source: &Self) {
         debug_assert!(self.vals.is_empty() && self.keys.is_empty());
@@ -945,11 +941,18 @@ impl ValArray {
         } else {
             source.flags
         };
-        if source.is_packed() {
+        if !source.is_packed() {
+            self.keys.extend_from_slice(&source.keys);
+            self.hashes.extend_from_slice(&source.hashes);
+        }
+        if !source.is_packed_in_php() && source.holes() != 0 {
+            if source.value_at(source.pointer as usize).is_undef() {
+                self.compact();
+            } else {
+                self.rehash();
+            }
             return;
         }
-        self.keys.extend_from_slice(&source.keys);
-        self.hashes.extend_from_slice(&source.hashes);
         if source.flags & INDEXED != 0 {
             if self.index.len() == source.index.len() {
                 self.index.copy_from_slice(&source.index);
@@ -1057,9 +1060,10 @@ impl ValArray {
     /// A reference counts: whether the copy shares it or takes its value
     /// depends on who else holds it now.
     pub(super) fn copy_differs(&self) -> bool {
-        self.pointer_is_past()
+        !self.is_packed_in_php() && self.holes() != 0
+            || self.pointer_is_past()
             || self.has_rc() && self.vals.iter().any(|val| val.is_ref())
-            || self.is_empty() && self.flags >> TABLE_SHIFT != 3
+            || self.is_empty() && (!self.is_packed_in_php() || self.table_size() != 8)
     }
 
     /// Any position: past the last entry it means "past the end".

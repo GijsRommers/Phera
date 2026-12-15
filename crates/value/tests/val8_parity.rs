@@ -1341,3 +1341,63 @@ fn an_unset_of_a_missing_key_copies_an_array_with_references() {
     free(&mut heap, second);
     assert_nothing_lives(&mut heap);
 }
+
+#[test]
+fn rehash_keeps_the_number_of_a_pointer_past_the_end() {
+    let mut heap = ValHeap::new();
+    let mut array = Val::EMPTY_ARR;
+    for key in 20..28 {
+        array = heap.array_set_int(array, key, Val::NULL);
+    }
+    array = heap.array_unset(array, Key::Int(21));
+    array = heap.array_move_pointer(array, ValArray::step_back);
+    // The full table loses a hole. Key 28 occupies slot 7, but prev()
+    // left the pointer on slot 8.
+    array = heap.array_set_int(array, 28, Val::NULL);
+    assert_eq!(heap.array(array).current_position(), None);
+    array = heap.array_set_int(array, 29, Val::NULL);
+    let data = heap.array(array);
+    assert_eq!(
+        data.current_position().map(|at| data.key_at(at)),
+        Some(Key::Int(29))
+    );
+    free(&mut heap, array);
+    assert_nothing_lives(&mut heap);
+}
+
+#[test]
+fn copying_a_hash_table_remaps_live_slots_but_keeps_a_deleted_pointer() {
+    let mut heap = ValHeap::new();
+    let mut array = Val::EMPTY_ARR;
+    for key in 20..33 {
+        array = heap.array_set_int(array, key, Val::small(key as i32));
+    }
+    array = heap.array_move_pointer(array, ValArray::advance);
+    array = heap.array_move_pointer(array, ValArray::advance);
+    array = heap.array_unset(array, Key::Int(20));
+    array = heap.array_unset(array, Key::Int(22));
+    let current = |heap: &ValHeap, array: Val| {
+        let data = heap.array(array);
+        data.current_position().map(|at| data.key_at(at))
+    };
+    assert_eq!(current(&heap, array), Some(Key::Int(23)));
+    // PHP preserves slot 2 on the copy because the slot was deleted.
+    let copy = heap.retain(array);
+    let copy = heap.array_unset(copy, Key::Int(31));
+    assert_eq!(current(&heap, copy), Some(Key::Int(24)));
+    assert!(heap.array_get_int(copy, 31).is_undef());
+    assert_eq!(heap.array_get_int(copy, 32), Val::small(32));
+    let alias = heap.retain(array);
+    let (alias, reference) = heap.array_bind_ref(alias, Key::Int(32));
+    let _ = heap.set_ref(reference, Val::small(123));
+    assert_eq!(heap.deref(heap.array_get_int(alias, 32)), Val::small(123));
+    assert_eq!(heap.array_get_int(array, 32), Val::small(32));
+    let other = heap.retain(array);
+    let other = heap.array_put_ref(other, Key::Int(31), reference);
+    assert_eq!(heap.deref(heap.array_get_int(other, 31)), Val::small(123));
+    assert_eq!(heap.array_get_int(other, 32), Val::small(32));
+    for val in [copy, alias, other, array] {
+        free(&mut heap, val);
+    }
+    assert_nothing_lives(&mut heap);
+}
