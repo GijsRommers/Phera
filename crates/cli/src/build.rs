@@ -1142,14 +1142,6 @@ fn native_build_rustflags(pgo: Option<&str>) -> String {
     flags.join("\x1f")
 }
 
-/// The caller's rustc flags (`CARGO_ENCODED_RUSTFLAGS`, else `RUSTFLAGS`)
-/// followed by `extra`, in cargo's encoded form.
-fn encoded_rustflags(extra: &str) -> String {
-    let mut flags = rustflags_from_env();
-    flags.push(extra.to_owned());
-    flags.join("\x1f")
-}
-
 fn install_native_binary(source: &Path, destination: &Path) -> std::io::Result<()> {
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
@@ -1234,12 +1226,6 @@ mod tests {
             format!("-Cprofile-generate={}", generate.display())
         );
         assert!(generate.is_dir());
-    }
-
-    #[test]
-    fn appends_pgo_flag_to_encoded_rustflags() {
-        let flags = encoded_rustflags("-Cprofile-use=/p");
-        assert!(flags.ends_with("-Cprofile-use=/p"), "{flags}");
     }
 
     #[test]
