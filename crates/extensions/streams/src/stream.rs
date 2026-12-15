@@ -425,15 +425,19 @@ impl Stream {
         let Some(limit) = self.spill_limit else {
             return Ok(());
         };
-        let Backing::Memory(memory) = &mut self.backing else {
-            return Ok(());
-        };
         if self.position.saturating_add(additional) < limit {
             return Ok(());
         }
         if !self.writable {
             return Err(io::ErrorKind::Unsupported.into());
         }
+        self.spill_to_file()
+    }
+
+    pub(crate) fn spill_to_file(&mut self) -> io::Result<()> {
+        let Backing::Memory(memory) = &mut self.backing else {
+            return Ok(());
+        };
         let mut file = tempfile::tempfile()?;
         file.write_all(memory.get_ref())?;
         file.seek(SeekFrom::Start(memory.position()))?;

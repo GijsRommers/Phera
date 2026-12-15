@@ -42,6 +42,7 @@ impl Schema {
             ));
             return;
         }
+        let nilled = self.nilled(arena, node, element, state);
         let Some(ty) = self.type_of(element, "anyType") else {
             state.diagnostics.push(element_error(
                 arena,
@@ -57,9 +58,11 @@ impl Schema {
         if let Type::Declared(rule) = ty
             && self.is(rule, "complexType")
         {
-            self.validate_complex(arena, node, rule, state);
+            self.validate_complex(arena, node, rule, nilled, state);
         } else {
-            self.validate_text(arena, node, ty, state);
+            if !nilled {
+                self.validate_text(arena, node, ty, state);
+            }
             for &attribute in arena[node].attributes() {
                 if !metadata(&arena[attribute].name) {
                     invalid_attribute(arena, node, &arena[attribute].name, state);
@@ -86,14 +89,97 @@ impl Schema {
         }
     }
 
+    fn nilled(
+        &self,
+        arena: &Arena,
+        node: NodeId,
+        element: Rule,
+        state: &mut Validation<'_>,
+    ) -> bool {
+        let Some(attr) = arena[node]
+            .attributes()
+            .iter()
+            .map(|&id| &arena[id])
+            .find(|a| a.name.namespace.as_deref() == Some(super::XSI) && a.name.local == "nil")
+        else {
+            return false;
+        };
+        let nilled = match attr.value.trim_matches(xml_space) {
+            "true" | "1" => true,
+            "false" | "0" => false,
+            _ => {
+                let element = super::label(&arena[node].name);
+                let name = super::label(&attr.name);
+                state.diagnostics.push(super::issue(
+                    1824,
+                    arena[node].line,
+                    format!(
+                        "Element '{element}', attribute '{name}': '{}' is not a valid value of the atomic type 'xs:boolean'.",
+                        attr.value
+                    ),
+                ));
+                return false;
+            }
+        };
+        if !matches!(self.attr(element, "nillable"), Some("true" | "1")) {
+            state.diagnostics.push(element_error(
+                arena,
+                node,
+                1847,
+                "The element is not 'nillable'.",
+            ));
+            return false;
+        }
+        if nilled
+            && arena.children(node).any(|id| {
+                matches!(
+                    arena[id].kind,
+                    Kind::Element | Kind::Text | Kind::Cdata | Kind::EntityReference
+                )
+            })
+        {
+            state.diagnostics.push(element_error(
+                arena,
+                node,
+                1848,
+                "Neither character nor element content is allowed because the element is 'nilled'.",
+            ));
+        }
+        nilled
+    }
+
+    // Follow extensions from the derived type to the base, then match base particles first.
+    fn complex_owners(&self, mut rule: Rule) -> Option<Vec<Rule>> {
+        let mut owners = Vec::new();
+        for _ in 0..64 {
+            let Some(content) = self
+                .children(rule)
+                .find(|&child| self.is(child, "complexContent"))
+            else {
+                owners.push(rule);
+                owners.reverse();
+                return Some(owners);
+            };
+            let extension = self
+                .children(content)
+                .find(|&child| self.is(child, "extension"))?;
+            owners.push(extension);
+            rule = self.named(
+                Definition::Type,
+                self.qname(extension, self.attr(extension, "base")?),
+            )?;
+        }
+        None
+    }
+
     fn validate_complex(
         &self,
         arena: &Arena,
         node: NodeId,
         rule: Rule,
+        nilled: bool,
         state: &mut Validation<'_>,
     ) {
-        let mut attribute_owner = rule;
         if let Some(content) = self
             .children(rule)
             .find(|&child| self.is(child, "simpleContent"))
@@ -114,7 +200,9 @@ impl Schema {
                 .attr(extension, "base")
                 .and_then(|base| self.resolve_type(self.qname(extension, base)));
             if let Some(ty) = ty {
-                self.validate_text(arena, node, ty, state);
+                if !nilled {
+                    self.validate_text(arena, node, ty, state);
+                }
             } else {
                 state.diagnostics.push(element_error(
                     arena,
@@ -123,12 +211,9 @@ impl Schema {
                     "The base type was not found.",
                 ));
             }
-            attribute_owner = extension;
+            self.validate_attributes(arena, node, &[extension], state);
         } else {
-            if self
-                .children(rule)
-                .any(|child| self.is(child, "complexContent"))
-            {
+            let Some(owners) = self.complex_owners(rule) else {
                 state.diagnostics.push(element_error(
                     arena,
                     node,
@@ -136,8 +221,11 @@ impl Schema {
                     "Complex content derivation is unsupported.",
                 ));
                 return;
+            };
+            self.validate_attributes(arena, node, &owners, state);
+            if nilled {
+                return;
             }
-            self.validate_attributes(arena, node, attribute_owner, state);
             if !matches!(self.attr(rule, "mixed"), Some("true" | "1"))
                 && arena.children(node).any(|child| {
                     matches!(
@@ -149,8 +237,9 @@ impl Schema {
                 state.diagnostics.push(element_error(arena, node, 1843,
                     "Character content other than whitespace is not allowed because the content type is 'element-only'."));
             }
-            let rules: Vec<_> = self
-                .children(rule)
+            let rules: Vec<_> = owners
+                .iter()
+                .flat_map(|&owner| self.children(owner))
                 .filter(|&part| self.is_particle(part))
                 .collect();
             match self.match_content(arena, node, &rules, state.work) {
@@ -180,9 +269,7 @@ impl Schema {
                     "Schema validation limit exceeded.",
                 )),
             }
-            return;
         }
-        self.validate_attributes(arena, node, attribute_owner, state);
     }
 
     fn validate_text(&self, arena: &Arena, node: NodeId, ty: Type, state: &mut Validation<'_>) {

@@ -202,13 +202,35 @@ impl Schema {
                 .map(Child::Declared)
                 .or_else(|| (process == "lax").then_some(Child::Skip));
         }
-        let (namespace, local) = self.declared_name(rule, Definition::Element)?;
-        if name.local == local && name.namespace.as_deref().unwrap_or_default() == namespace {
-            self.declaration(rule, Definition::Element)
-                .map(Child::Declared)
-        } else {
-            None
+        let head = self.declaration(rule, Definition::Element)?;
+        let expected = self.declared_name(head, Definition::Element)?;
+        let actual = expanded(name);
+        if actual == expected {
+            return (!matches!(self.attr(head, "abstract"), Some("true" | "1")))
+                .then_some(Child::Declared(head));
         }
+        if self.attr(rule, "ref").is_none()
+            || self.attr(head, "block").is_some_and(|block| {
+                block
+                    .split_ascii_whitespace()
+                    .any(|token| matches!(token, "#all" | "substitution"))
+            })
+        {
+            return None;
+        }
+        let member = self.named(Definition::Element, actual)?;
+        if matches!(self.attr(member, "abstract"), Some("true" | "1")) {
+            return None;
+        }
+        let mut current = member;
+        for _ in 0..64 {
+            let group = self.qname(current, self.attr(current, "substitutionGroup")?);
+            if group == expected {
+                return Some(Child::Declared(member));
+            }
+            current = self.named(Definition::Element, group)?;
+        }
+        None
     }
 
     fn match_all(

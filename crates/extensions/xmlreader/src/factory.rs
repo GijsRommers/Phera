@@ -88,27 +88,30 @@ async fn uri(
             "XMLReader::{method}(): Argument #1 ($uri) must not contain any null bytes"
         )));
     }
-    let path_bytes = source.strip_prefix(b"file://").unwrap_or(source);
-    let path = phera_ext_streams::file_io::resolve(context, path_bytes);
-    let data = match &path {
-        Ok(path) => tokio::fs::read(path).await,
-        Err(error) => Err(std::io::Error::from(error.kind())),
-    };
-    let input = match data {
-        Ok(bytes) => state::Input::Bytes(bytes),
-        Err(_) => {
-            let function = format!("XMLReader::{method}");
-            if legacy {
-                context.warning(format!("{function}(): Unable to open source data"));
-                return Ok(Value::Bool(false));
-            }
-            return Err(NativeError::error("Unable to open source data"));
+    let opened = if phera_ext_streams::native::has_user_wrapper(context, source) {
+        match phera_ext_dom::shared::open_stream(context, source, "rb").await? {
+            Value::Resource(stream) => Some((state::Input::Stream(stream), label.to_string())),
+            _ => None,
+        }
+    } else {
+        let path_bytes = source.strip_prefix(b"file://").unwrap_or(source);
+        match phera_ext_streams::file_io::resolve(context, path_bytes) {
+            Ok(path) => tokio::fs::read(&path).await.ok().map(|bytes| {
+                (
+                    state::Input::Bytes(bytes),
+                    path.to_string_lossy().into_owned(),
+                )
+            }),
+            Err(_) => None,
         }
     };
-    let uri = path
-        .ok()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let Some((input, uri)) = opened else {
+        if legacy {
+            context.warning(format!("XMLReader::{method}(): Unable to open source data"));
+            return Ok(Value::Bool(false));
+        }
+        return Err(NativeError::error("Unable to open source data"));
+    };
     install(
         context,
         this,
