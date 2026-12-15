@@ -25,7 +25,6 @@ use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::lean_natives::LEAN_ARGUMENTS;
 use crate::calls::prepared_call::{CallFlags, PreparedCall};
 use crate::calls::sync_native::{LeanBody, NativeLink, PureNative, accepts_lean_window_vm};
-use crate::classes::Class;
 use crate::fast::{ScalarStep, store_non_rc, store_value};
 use crate::vm_heap::VmHeap;
 use crate::vm_val::VmVal;
@@ -157,18 +156,6 @@ impl Machine<'_> {
                 _ => None,
             },
             _ => None,
-        }
-    }
-
-    /// Only resolve classes already present in the request. A miss may
-    /// autoload a class or emit a warning through the general intrinsic.
-    pub(crate) fn loaded_class<'a>(&'a self, value: &'a Value) -> Option<&'a Class> {
-        match value {
-            Value::Object(object) => object.class.as_any().downcast_ref::<Class>(),
-            name => self
-                .classes
-                .get_ref(std::str::from_utf8(name.as_str_bytes()?).ok()?)
-                .map(Rc::as_ref),
         }
     }
 
@@ -405,7 +392,14 @@ impl Machine<'_> {
                     self.registers.truncate(call.start());
                     let base = position.frame.base();
                     let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
-                    return match store_value::<GUARDED, _>(slots, rc_bits, base, heap, destination, result) {
+                    return match store_value::<GUARDED, _>(
+                        slots,
+                        rc_bits,
+                        base,
+                        heap,
+                        destination,
+                        result,
+                    ) {
                         ScalarStep::Complete | ScalarStep::Released => {
                             if self.spend_work() {
                                 self.publish(position.ip);
@@ -444,7 +438,8 @@ impl Machine<'_> {
                 return Step::Slow;
             }
             if !needle_val.is_ref_handle()
-                && let Some(found) = literal_contains_vm(values, needle_val, &self.registers.heap, strict)
+                && let Some(found) =
+                    literal_contains_vm(values, needle_val, &self.registers.heap, strict)
             {
                 found
             } else {
@@ -458,7 +453,14 @@ impl Machine<'_> {
             }
         };
         let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
-        match store_non_rc::<GUARDED, _>(slots, rc_bits, base, heap, destination, VmVal::from_bool(found)) {
+        match store_non_rc::<GUARDED, _>(
+            slots,
+            rc_bits,
+            base,
+            heap,
+            destination,
+            VmVal::from_bool(found),
+        ) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
@@ -484,13 +486,19 @@ pub(crate) fn literal_contains_vm(
     }
     let mut sbuf = [0u8; 5];
     if let Some(bytes) = heap.str_bytes(needle, &mut sbuf) {
-        return Some(values.values().any(|value| {
-            value.as_str_bytes().is_some_and(|other| other == bytes)
-        }));
+        return Some(
+            values
+                .values()
+                .any(|value| value.as_str_bytes().is_some_and(|other| other == bytes)),
+        );
     }
     if strict {
         if let Some(i) = heap.as_int(needle) {
-            return Some(values.values().any(|value| matches!(value, Value::Int(v) if *v == i)));
+            return Some(
+                values
+                    .values()
+                    .any(|value| matches!(value, Value::Int(v) if *v == i)),
+            );
         }
         return Some(false);
     }
@@ -604,7 +612,7 @@ impl Machine<'_> {
     /// [`Self::call_native_direct`] computes it, or `None` (not linked in
     /// this request yet, not a pure built-in, arguments it leaves to the
     /// call).
-    /// Zero-copy `VmVal` version of [`Self::direct_pure_native`].
+    /// Run a pure native on borrowed register values.
     #[inline(never)]
     pub(crate) fn direct_pure_native_vm(
         &self,
@@ -618,21 +626,6 @@ impl Machine<'_> {
             return None;
         }
         eval_pure_native_vm(pure, values, &self.registers.heap)
-    }
-
-    #[inline(never)]
-    pub(crate) fn direct_pure_native(
-        &self,
-        function: crate::code_table::FunctionIndex,
-        symbol: SymbolId,
-        values: &[Option<Value>],
-    ) -> Option<Value> {
-        let link = self.code.cache(function).direct_native(symbol.index())?;
-        let pure = link.pure?;
-        if !link.takes(values.len()) {
-            return None;
-        }
-        eval_pure_native(pure, values)
     }
 }
 

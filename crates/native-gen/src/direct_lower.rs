@@ -2252,7 +2252,9 @@ impl Direct<'_> {
     fn literal(&self, inst: Instruction) -> Option<(Reg, String)> {
         match inst {
             Instruction::LoadInt { dst, value } => Some((dst, Self::int_literal(i64::from(value)))),
-            Instruction::LoadBool { dst, value } => Some((dst, format!("VmVal::from_bool({value})"))),
+            Instruction::LoadBool { dst, value } => {
+                Some((dst, format!("VmVal::from_bool({value})")))
+            }
             Instruction::LoadNull { dst } => Some((dst, "VmVal::NULL".to_owned())),
             Instruction::LoadConst { dst, constant } => {
                 Some((dst, self.constant(constant.index())))
@@ -2848,7 +2850,10 @@ impl Direct<'_> {
                 let src = self.read(src);
                 self.write(
                     dst,
-                    &format!("ctx.direct_builtin_unary({}, {src})?", fmt_builtin_unary(op)),
+                    &format!(
+                        "ctx.direct_builtin_unary({}, {src})?",
+                        fmt_builtin_unary(op)
+                    ),
                 );
             }
             I::FetchConstant { dst, constant } => {
@@ -2889,7 +2894,7 @@ impl Direct<'_> {
                 let src = self.read(src);
                 let (iterator, slot) = self.iterator(u32::from(iter.0));
                 self.line(&format!(
-                    "ctx.direct_iter_start(&mut {iterator}, &mut locals, &mut rc_mask, {slot}, {src})?;"
+                    "{{ let subject = {src}; ctx.direct_iter_start(&mut {iterator}, &mut locals, &mut rc_mask, {slot}, subject)?; }}"
                 ));
             }
             I::IterNext { iter, value, end } => {
@@ -3022,11 +3027,15 @@ impl Direct<'_> {
         let path_body = self.function.paths.get(path)?;
         let quiet = mode != FetchMode::Read;
         match (path_body.base, path_body.steps.as_slice()) {
-            (PathBase::This { .. }, []) => return Some("ctx.direct_dup(direct::read(this)?)".to_owned()),
+            (PathBase::This { .. }, []) => {
+                return Some("ctx.direct_dup(direct::read(this)?)".to_owned());
+            }
             (PathBase::Register(reg), []) => {
                 let local = self.raw(reg);
                 return Some(if quiet {
-                    format!("if {local}.is_defined() {{ ctx.direct_dup({local}) }} else {{ VmVal::NULL }}")
+                    format!(
+                        "if {local}.is_defined() {{ ctx.direct_dup({local}) }} else {{ VmVal::NULL }}"
+                    )
                 } else {
                     format!("ctx.direct_dup(direct::read({local})?)")
                 });
@@ -3100,9 +3109,7 @@ impl Direct<'_> {
             method,
             builtin,
         } = call;
-        let send_slots: Vec<usize> = (0..argc)
-            .map(|index| self.send_slot(init, index))
-            .collect();
+        let send_slots: Vec<usize> = (0..argc).map(|index| self.send_slot(init, index)).collect();
         let clears: String = send_slots
             .iter()
             .map(|slot| format!(" direct::clear_slot(ctx, &mut locals, &mut rc_mask, {slot});"))

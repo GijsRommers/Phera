@@ -533,11 +533,9 @@ impl<'a> Machine<'a> {
                     } => array_index_step::<false, _>(
                         dst, arr_reg, index, mode, slots, rc_bits, base, heap,
                     ),
-                    Instruction::ClearSet { registers } => {
-                        crate::fast::clear_set::<false, _>(
-                            registers, slots, rc_bits, base, heap, ip,
-                        )
-                    }
+                    Instruction::ClearSet { registers } => crate::fast::clear_set::<false, _>(
+                        registers, slots, rc_bits, base, heap, ip,
+                    ),
                     _ => ScalarStep::Fallback,
                 },
                 complete => complete,
@@ -1246,7 +1244,14 @@ impl<'a> Machine<'a> {
         let step = {
             let frame_base = frame.base();
             let (slots, rc_bits, heap) = self.registers.tail_parts_mut(frame_base);
-            match scalar_step::<GUARDED, _>(&instruction, slots, rc_bits, frame_base, heap, &mut next_ip) {
+            match scalar_step::<GUARDED, _>(
+                &instruction,
+                slots,
+                rc_bits,
+                frame_base,
+                heap,
+                &mut next_ip,
+            ) {
                 ScalarStep::Fallback => match instruction {
                     Instruction::FetchIndex {
                         dst,

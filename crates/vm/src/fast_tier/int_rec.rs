@@ -584,9 +584,9 @@ pub(crate) fn run_int_rec_entry(
     // Verify all entry parameters are `Value::Int` BEFORE mutating anything.
     let mut entry_args = [0i64; 4];
     for (p, slot) in entry_args.iter_mut().enumerate().take(param_count) {
-        match registers.int_at(entry_vm_base + p) {
-            Some(i) => *slot = i,
-            None => return None,
+        {
+            let i = registers.int_at(entry_vm_base + p)?;
+            *slot = i
         }
     }
 
@@ -1463,9 +1463,7 @@ pub(crate) fn resume_int_rec(
         return None;
     }
     let (top_parked, top_dst) = rec.parked_at(top_ip)?;
-    let Some(returned) = registers.int_at(top.base() + top_dst as usize) else {
-        return None;
-    };
+    let returned = registers.int_at(top.base() + top_dst as usize)?;
 
     // Walk down the waiting frames, innermost first: each must wait for
     // the call the frame above it is. A unary kernel keeps its frames in

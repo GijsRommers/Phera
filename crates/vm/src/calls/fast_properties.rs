@@ -275,8 +275,12 @@ impl Machine<'_> {
         }
         if let Some(s) = self.registers.heap.as_php_string(val) {
             let name = std::str::from_utf8(s.as_bytes()).ok()?;
-            return (!name.starts_with('\0'))
-                .then(|| (std::borrow::Cow::Borrowed(name), ArrayKey::String(s.clone())));
+            return (!name.starts_with('\0')).then(|| {
+                (
+                    std::borrow::Cow::Borrowed(name),
+                    ArrayKey::String(s.clone()),
+                )
+            });
         }
         None
     }

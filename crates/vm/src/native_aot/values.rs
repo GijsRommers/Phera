@@ -739,7 +739,8 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         src: Reg,
     ) -> Result<(), CompiledExit> {
         let val = self.val(src);
-        let Some(out) = crate::builtin_calls::builtin_vm_val(op, val, &mut self.machine.registers.heap)
+        let Some(out) =
+            crate::builtin_calls::builtin_vm_val(op, val, &mut self.machine.registers.heap)
         else {
             return Err(CompiledExit::Interpret { ip });
         };

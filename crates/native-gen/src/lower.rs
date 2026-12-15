@@ -351,7 +351,13 @@ fn lower_function(
             );
             args.push(format!("a{index}"));
         }
-        let call = direct_lower::call_expr(own, shape, context.unit_index, ("f", "this", "called"), &args);
+        let call = direct_lower::call_expr(
+            own,
+            shape,
+            context.unit_index,
+            ("f", "this", "called"),
+            &args,
+        );
         let _ = writeln!(out, "            {call}");
         let _ = writeln!(out, "        }};");
         let _ = writeln!(
@@ -864,9 +870,10 @@ impl<'a> Emitter<'a> {
                     finish.push(format!("ctx.direct_consume(Reg({}));", src.0));
                     (format!("ctx.direct_peek(Reg({}))", src.0), false)
                 }
-                I::SendConst { constant } => {
-                    (format!("ctx.direct_const(f, ConstId({}))", constant.0), true)
-                }
+                I::SendConst { constant } => (
+                    format!("ctx.direct_const(f, ConstId({}))", constant.0),
+                    true,
+                ),
                 _ => return,
             };
             if index < target.1.params {

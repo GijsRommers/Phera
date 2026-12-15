@@ -39,7 +39,14 @@ impl Machine<'_> {
         };
         let base = position.frame.base();
         let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
-        match store_non_rc::<GUARDED, _>(slots, rc_bits, base, heap, destination, VmVal::from_bool(answer)) {
+        match store_non_rc::<GUARDED, _>(
+            slots,
+            rc_bits,
+            base,
+            heap,
+            destination,
+            VmVal::from_bool(answer),
+        ) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }

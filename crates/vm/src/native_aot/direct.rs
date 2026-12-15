@@ -453,12 +453,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
 
     /// Writes the owned `VmVal` result of a direct call into `dst`.
     #[inline(never)]
-    pub fn direct_result_val(
-        &mut self,
-        ip: u32,
-        dst: Reg,
-        val: VmVal,
-    ) -> Result<(), CompiledExit> {
+    pub fn direct_result_val(&mut self, ip: u32, dst: Reg, val: VmVal) -> Result<(), CompiledExit> {
         self.put_vm(ip, dst, val)
     }
 
@@ -1160,7 +1155,12 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     }
 
     #[inline(never)]
-    pub fn direct_prop(&mut self, function: DirectFn, path: PathId, object: VmVal) -> Option<VmVal> {
+    pub fn direct_prop(
+        &mut self,
+        function: DirectFn,
+        path: PathId,
+        object: VmVal,
+    ) -> Option<VmVal> {
         let read = {
             let object = self.machine.registers.heap.as_object(object)?;
             let slot = self.direct_prop_slot(function, path, object)?.0;
@@ -1496,9 +1496,21 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     pub fn direct_binary(&mut self, op: BinaryOp, lhs: VmVal, rhs: VmVal) -> Option<VmVal> {
         if let (Some(left), Some(right)) = (lhs.as_i48(), rhs.as_i48()) {
             let out = match op {
-                BinaryOp::Add => self.machine.registers.heap.from_int(left.checked_add(right)?),
-                BinaryOp::Subtract => self.machine.registers.heap.from_int(left.checked_sub(right)?),
-                BinaryOp::Multiply => self.machine.registers.heap.from_int(left.checked_mul(right)?),
+                BinaryOp::Add => self
+                    .machine
+                    .registers
+                    .heap
+                    .from_int(left.checked_add(right)?),
+                BinaryOp::Subtract => self
+                    .machine
+                    .registers
+                    .heap
+                    .from_int(left.checked_sub(right)?),
+                BinaryOp::Multiply => self
+                    .machine
+                    .registers
+                    .heap
+                    .from_int(left.checked_mul(right)?),
                 BinaryOp::Less => VmVal::from_bool(left < right),
                 BinaryOp::LessEqual => VmVal::from_bool(left <= right),
                 BinaryOp::Greater => VmVal::from_bool(left > right),
@@ -1605,19 +1617,14 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             CastKind::Float => {
                 if val.is_float() {
                     val
-                } else if let Some(i) = heap.as_int(val) {
-                    VmVal::from_f64(i as f64)
                 } else {
-                    return None;
+                    let i = heap.as_int(val)?;
+                    VmVal::from_f64(i as f64)
                 }
             }
-            CastKind::String => {
-                if val.is_string() {
-                    heap.inc_ref(val);
-                    val
-                } else {
-                    return None;
-                }
+            CastKind::String if val.is_string() => {
+                heap.inc_ref(val);
+                val
             }
             _ => return None,
         })

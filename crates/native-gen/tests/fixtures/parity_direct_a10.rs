@@ -1025,7 +1025,7 @@ fn fast_u0_f18_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
     'b15: {
     if skip15 { skip15 = false; break 'b15; }
     { let value = ctx.direct_dup(direct::read(r2)?); direct::set_slot(ctx, &mut locals, &mut rc_mask, 3, value); }
-    ctx.direct_iter_start(&mut it9, &mut locals, &mut rc_mask, 4, direct::read(locals[3])?)?;
+    { let subject = direct::read(locals[3])?; ctx.direct_iter_start(&mut it9, &mut locals, &mut rc_mask, 4, subject)?; }
     'b12: {
     'l7: loop {
     if !ctx.direct_iter_next(&mut it9, &mut locals, &mut rc_mask, 4, 5)? { break 'b12; }
@@ -1485,7 +1485,7 @@ fn fast_u0_f21_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
     { let value = direct::take_slot(&mut locals, &mut rc_mask, 2)?; direct::set_slot(ctx, &mut locals, &mut rc_mask, 3, value); }
     direct::clear_slot(ctx, &mut locals, &mut rc_mask, 1);
     { let value = ctx.direct_dup(direct::read(locals[3])?); direct::set_slot(ctx, &mut locals, &mut rc_mask, 4, value); }
-    ctx.direct_iter_start(&mut it7, &mut locals, &mut rc_mask, 5, direct::read(locals[4])?)?;
+    { let subject = direct::read(locals[4])?; ctx.direct_iter_start(&mut it7, &mut locals, &mut rc_mask, 5, subject)?; }
     'b14: {
     'l10: loop {
     if !ctx.direct_iter_next(&mut it7, &mut locals, &mut rc_mask, 5, 6)? { break 'b14; }
@@ -2740,7 +2740,7 @@ fn fast_u0_f35_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
     'b16: {
     if skip16 { skip16 = false; break 'b16; }
     { let value = ctx.direct_dup(direct::read(r0)?); direct::set_slot(ctx, &mut locals, &mut rc_mask, 2, value); }
-    ctx.direct_iter_start(&mut it7, &mut locals, &mut rc_mask, 3, direct::read(locals[2])?)?;
+    { let subject = direct::read(locals[2])?; ctx.direct_iter_start(&mut it7, &mut locals, &mut rc_mask, 3, subject)?; }
     'b13: {
     'l5: loop {
     if !ctx.direct_iter_next(&mut it7, &mut locals, &mut rc_mask, 3, 4)? { break 'b13; }

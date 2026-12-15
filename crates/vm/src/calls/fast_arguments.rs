@@ -28,7 +28,9 @@ impl Machine<'_> {
     /// names, references, type coercion and arguments beyond the parameters.
     #[inline(never)]
     pub(super) fn send_array_spread(&mut self, position: Position, source: Reg) -> Step {
-        let val = self.registers.val_at(position.frame.base() + source.index());
+        let val = self
+            .registers
+            .val_at(position.frame.base() + source.index());
         if val.is_undef() {
             return Step::Slow;
         }

@@ -38,7 +38,8 @@ const CHUNK_MASK: usize = CHUNK_SIZE - 1;
 const NUM_CHUNKS: usize = (MAX_INTERNED_STRINGS + 257).div_ceil(CHUNK_SIZE);
 
 type InternChunk = Box<[OnceLock<&'static InternedStr>; CHUNK_SIZE]>;
-static INTERNED_SLOTS: [OnceLock<InternChunk>; NUM_CHUNKS] = [const { OnceLock::new() }; NUM_CHUNKS];
+static INTERNED_SLOTS: [OnceLock<InternChunk>; NUM_CHUNKS] =
+    [const { OnceLock::new() }; NUM_CHUNKS];
 
 /// Dense process-wide identifier for an [`InternedStr`].
 ///
@@ -64,7 +65,9 @@ impl InternId {
         let chunk = INTERNED_SLOTS[idx >> CHUNK_SHIFT]
             .get()
             .expect("invalid InternId chunk");
-        *chunk[idx & CHUNK_MASK].get().expect("invalid InternId slot")
+        chunk[idx & CHUNK_MASK]
+            .get()
+            .expect("invalid InternId slot")
     }
 
     /// Checked version of [`Self::resolve`].

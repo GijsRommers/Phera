@@ -75,7 +75,10 @@ impl Machine<'_> {
         Some(Step::Done(position.ip))
     }
 
-    /// Zero-copy `VmVal` version of [`Self::plain_class_answer`].
+    /// Class queries on an object, `spl_object_id($object)`, and
+    /// `class_uses` / `method_exists` of the name of a class the request
+    /// has already loaded: answers that no autoloader, conversion or
+    /// diagnostic can change. `None` for anything else.
     pub(crate) fn plain_class_answer_vm(
         &self,
         function: ClassFunction,
@@ -86,9 +89,7 @@ impl Machine<'_> {
         if let Some(object) = heap.as_object(first) {
             return Some(match (function, args.len()) {
                 (ClassFunction::ObjectId, 1) => Value::Int(object.id.into()),
-                (ClassFunction::GetClass, 1) => {
-                    self.classes.for_object(object)?.name_value.clone()
-                }
+                (ClassFunction::GetClass, 1) => self.classes.for_object(object)?.name_value.clone(),
                 (ClassFunction::GetParentClass, 1) => self
                     .classes
                     .for_object(object)?
@@ -194,131 +195,6 @@ impl Machine<'_> {
                 let method = std::str::from_utf8(heap.str_bytes(args[1], &mut buf1)?).ok()?;
                 let mut buffer = [0; 64];
                 let lower = crate::class_member_queries::lowercase_method(method, &mut buffer)?;
-                Some(Value::Bool(crate::class_member_queries::method_exists(
-                    class, false, lower,
-                )))
-            }
-            _ => None,
-        }
-    }
-
-    /// The answer of class query `function` to `args` whose first argument
-    /// is an object: it needs nothing but the class table.
-    pub(crate) fn object_class_answer(
-        &self,
-        function: ClassFunction,
-        args: &[Option<Value>],
-    ) -> Option<Value> {
-        Some(match (function, args) {
-            (ClassFunction::GetClass, [Some(Value::Object(object))]) => {
-                self.classes.for_object(object)?.name_value.clone()
-            }
-            (ClassFunction::GetParentClass, [Some(Value::Object(object))]) => self
-                .classes
-                .for_object(object)?
-                .parent
-                .as_ref()
-                .map_or(Value::Bool(false), |parent| parent.name_value.clone()),
-            (
-                ClassFunction::ClassParents
-                | ClassFunction::ClassImplements
-                | ClassFunction::ClassUses,
-                [Some(Value::Object(object))] | [Some(Value::Object(object)), Some(Value::Bool(_))],
-            ) => {
-                // `autoload` matters only for a class name.
-                let class = self.classes.for_object(object)?;
-                class_relations(function, &class)
-            }
-            (ClassFunction::MethodExists, [Some(Value::Object(object)), Some(name)]) => {
-                // Only a valid UTF-8 name, as in `Vm::member_answer`.
-                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-                let class = self.classes.for_object(object)?;
-                let mut buffer = [0; 64];
-                let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
-                Value::Bool(crate::class_member_queries::method_exists(
-                    &class, true, lower,
-                ))
-            }
-            (
-                ClassFunction::IsA | ClassFunction::IsSubclassOf,
-                [Some(Value::Object(object)), Some(target)],
-            )
-            | (
-                ClassFunction::IsA | ClassFunction::IsSubclassOf,
-                [
-                    Some(Value::Object(object)),
-                    Some(target),
-                    Some(Value::Bool(_)),
-                ],
-            ) => {
-                let query = match function {
-                    ClassFunction::IsA => RelationQuery::IsA,
-                    _ => RelationQuery::IsSubclassOf,
-                };
-                // `allow_string` matters only for a class name.
-                let target = std::str::from_utf8(target.as_str_bytes()?).ok()?;
-                let class = self.classes.for_object(object);
-                Value::Bool(relation_holds(self.classes, query, class, target))
-            }
-            _ => return None,
-        })
-    }
-
-    /// [`Self::object_class_answer`], `spl_object_id($object)`, and
-    /// `class_uses` / `method_exists` of the name of a class the request
-    /// has already loaded: answers that no autoloader, conversion or
-    /// diagnostic can change. `None` for anything else.
-    pub(crate) fn plain_class_answer(
-        &self,
-        function: ClassFunction,
-        args: &[Option<Value>],
-    ) -> Option<Value> {
-        match (function, args) {
-            (ClassFunction::ObjectId, [Some(Value::Object(object))]) => {
-                Some(Value::Int(object.id.into()))
-            }
-            (_, [Some(Value::Object(_)), ..]) => self.object_class_answer(function, args),
-            (
-                ClassFunction::ClassUses
-                | ClassFunction::ClassParents
-                | ClassFunction::ClassImplements,
-                [Some(name @ (Value::String(_) | Value::InternedStr(_)))]
-                | [
-                    Some(name @ (Value::String(_) | Value::InternedStr(_))),
-                    Some(Value::Bool(_)),
-                ],
-            ) => Some(class_relations(function, self.loaded_class(name)?)),
-            (
-                ClassFunction::ClassExists
-                | ClassFunction::InterfaceExists
-                | ClassFunction::TraitExists
-                | ClassFunction::EnumExists,
-                [Some(name)] | [Some(name), Some(Value::Bool(_))],
-            ) => {
-                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-                let Some(class) = self.classes.get_ref(name) else {
-                    return matches!(args, [_, Some(Value::Bool(false))])
-                        .then_some(Value::Bool(false));
-                };
-                use phera_bytecode::ClassKind;
-                Some(Value::Bool(match function {
-                    ClassFunction::ClassExists => class.kind.is_class(),
-                    ClassFunction::InterfaceExists => class.kind == ClassKind::Interface,
-                    ClassFunction::TraitExists => class.kind == ClassKind::Trait,
-                    _ => class.kind == ClassKind::Enum,
-                }))
-            }
-            (
-                ClassFunction::MethodExists,
-                [
-                    Some(class @ (Value::String(_) | Value::InternedStr(_))),
-                    Some(name),
-                ],
-            ) => {
-                let class = self.loaded_class(class)?;
-                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-                let mut buffer = [0; 64];
-                let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
                 Some(Value::Bool(crate::class_member_queries::method_exists(
                     class, false, lower,
                 )))

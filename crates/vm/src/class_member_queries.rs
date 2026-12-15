@@ -63,8 +63,7 @@ impl Vm {
         // Only a valid UTF-8 name takes this path, for the same reason as in
         // `class_queries`.
         let mut name_buf = [0u8; 5];
-        let name =
-            std::str::from_utf8(self.registers.heap.str_bytes(name, &mut name_buf)?).ok()?;
+        let name = std::str::from_utf8(self.registers.heap.str_bytes(name, &mut name_buf)?).ok()?;
         let is_object = first.is_obj_handle();
         let class = if let Some(object) = self.registers.heap.as_object(first) {
             // The general handler runs PHP code for these two shapes of

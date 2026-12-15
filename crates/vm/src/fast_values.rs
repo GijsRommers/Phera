@@ -172,9 +172,7 @@ pub(crate) fn value_step<const GUARDED: bool>(
         Instruction::ArraySet { array, key, src } => {
             array_set(slots, rc_bits, base, heap, array, key, src)
         }
-        Instruction::ArrayPush { array, src } => {
-            array_push(slots, rc_bits, base, heap, array, src)
-        }
+        Instruction::ArrayPush { array, src } => array_push(slots, rc_bits, base, heap, array, src),
         Instruction::ArrayKeyExists { dst, key, array } => {
             array_key_exists::<GUARDED>(slots, rc_bits, base, heap, dst, key, array)
         }
@@ -228,9 +226,7 @@ pub(crate) fn binary_value<const GUARDED: bool>(
     dst: Reg,
     (lhs, rhs): (Reg, Reg),
 ) -> ScalarStep {
-    if op == BinaryOp::Concat
-        && dst == lhs
-        && concat_in_place(slots, rc_bits, base, heap, lhs, rhs)
+    if op == BinaryOp::Concat && dst == lhs && concat_in_place(slots, rc_bits, base, heap, lhs, rhs)
     {
         return ScalarStep::Complete;
     }
@@ -294,19 +290,17 @@ fn concat_vm_vals(left_v: VmVal, right_v: VmVal, heap: &mut VmHeap) -> Option<Vm
     let rdigits;
     let lb: &[u8] = if let Some(b) = heap.str_bytes(left_v, &mut lbuf) {
         b
-    } else if let Some(i) = heap.as_int(left_v) {
+    } else {
+        let i = heap.as_int(left_v)?;
         ldigits = phera_value::integer_digits(i);
         &ldigits.0[ldigits.1..]
-    } else {
-        return None;
     };
     let rb: &[u8] = if let Some(b) = heap.str_bytes(right_v, &mut rbuf) {
         b
-    } else if let Some(i) = heap.as_int(right_v) {
+    } else {
+        let i = heap.as_int(right_v)?;
         rdigits = phera_value::integer_digits(i);
         &rdigits.0[rdigits.1..]
-    } else {
-        return None;
     };
     if lb.is_empty() && right_v.is_any_string() {
         heap.inc_ref(right_v);
@@ -353,6 +347,7 @@ pub(crate) fn binary_int_value<const GUARDED: bool>(
 
 /// `AssignOp` (`taking == false`) or `AssignOpTake`.
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn assign_op_value<const GUARDED: bool>(
     slots: &mut [VmVal],
     rc_bits: &mut [u64],
@@ -904,10 +899,9 @@ fn array_lookup_key_vm(
     } else if key_v.is_small_str() {
         let (buf, len) = key_v.small_str_bytes();
         array.get_str(&PhpString::from(&buf[..len]))
-    } else if let Some(s) = heap.as_php_string(key_v) {
-        array.get_str(s)
     } else {
-        return None;
+        let s = heap.as_php_string(key_v)?;
+        array.get_str(s)
     };
     match found {
         Some(value) => Some(crate::fast::duplicate(&value.deref())),

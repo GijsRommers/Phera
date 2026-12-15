@@ -113,14 +113,7 @@ impl Machine<'_> {
                     mode,
                     ..
                 } => array_index_step::<true, _>(
-                    dst,
-                    array_base,
-                    index,
-                    mode,
-                    slots,
-                    rc_bits,
-                    base,
-                    heap,
+                    dst, array_base, index, mode, slots, rc_bits, base, heap,
                 ),
                 Instruction::ClearSet { registers } => {
                     clear_set::<true, _>(registers, slots, rc_bits, base, heap, &mut ip)

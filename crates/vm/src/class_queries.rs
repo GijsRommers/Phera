@@ -91,9 +91,9 @@ impl Vm {
     ) -> Option<BatchExit> {
         let answer = self
             .plain_window(call, &[1, 2])
-            .and_then(|window| match window {
-                &[name] if name.is_defined() => self.exists_answer(kind, name, true),
-                &[name, flag] if name.is_defined() => {
+            .and_then(|window| match *window {
+                [name] if name.is_defined() => self.exists_answer(kind, name, true),
+                [name, flag] if name.is_defined() => {
                     let autoload = flag.as_bool()?;
                     self.exists_answer(kind, name, autoload)
                 }
@@ -213,9 +213,8 @@ impl Vm {
                     self.classes.for_object(object)
                 } else {
                     let mut buf = [0u8; 5];
-                    let name =
-                        std::str::from_utf8(self.registers.heap.str_bytes(first, &mut buf)?)
-                            .ok()?;
+                    let name = std::str::from_utf8(self.registers.heap.str_bytes(first, &mut buf)?)
+                        .ok()?;
                     match self.resolve_name(name, true) {
                         ResolvedName::Found(class) => Some(class),
                         // A name that resolves to no class makes the general

@@ -53,11 +53,11 @@ impl Vm {
     ) -> Option<BatchExit> {
         let answer = self
             .plain_window(call, &[2, 3])
-            .and_then(|window| match window {
-                &[first, target] if first.is_defined() && target.is_defined() => {
+            .and_then(|window| match *window {
+                [first, target] if first.is_defined() && target.is_defined() => {
                     self.relation_answer(query, first, target, query.default_allow_string())
                 }
-                &[first, target, flag] if first.is_defined() && target.is_defined() => {
+                [first, target, flag] if first.is_defined() && target.is_defined() => {
                     let allow_string = flag.as_bool()?;
                     self.relation_answer(query, first, target, allow_string)
                 }
@@ -87,8 +87,7 @@ impl Vm {
         } else {
             let mut first_buf = [0u8; 5];
             let name =
-                std::str::from_utf8(self.registers.heap.str_bytes(first, &mut first_buf)?)
-                    .ok()?;
+                std::str::from_utf8(self.registers.heap.str_bytes(first, &mut first_buf)?).ok()?;
             if !allow_string {
                 // Without allow_string a string first argument names no
                 // class, even one that is loaded.

@@ -62,18 +62,17 @@ impl Machine<'_> {
         let base = position.frame.base();
         let root_val = self.registers.val_at(base + root.index());
         let owned_ref;
-        let array: &phera_value::PhpArray = if let Some(array) = self.registers.heap.as_array(root_val)
-        {
-            array
-        } else if let Some(cell) = self.registers.heap.as_ref_cell(root_val) {
-            owned_ref = cell.try_borrow().ok()?;
-            let Value::Array(array) = &*owned_ref else {
-                return None;
+        let array: &phera_value::PhpArray =
+            if let Some(array) = self.registers.heap.as_array(root_val) {
+                array
+            } else {
+                let cell = self.registers.heap.as_ref_cell(root_val)?;
+                owned_ref = cell.try_borrow().ok()?;
+                let Value::Array(array) = &*owned_ref else {
+                    return None;
+                };
+                array
             };
-            array
-        } else {
-            return None;
-        };
         let mut keys = [None; MOST_KEYS];
         for (slot, step) in keys.iter_mut().zip(&body.steps) {
             let PathStep::Index(register) = *step else {

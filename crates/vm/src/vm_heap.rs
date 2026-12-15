@@ -159,6 +159,8 @@ impl Default for VmHeap {
     }
 }
 
+// `from_*` move a value into this heap, so they need it mutably.
+#[allow(clippy::wrong_self_convention)]
 impl VmHeap {
     pub fn new() -> Self {
         Self {
@@ -706,9 +708,9 @@ impl VmHeap {
                 !(b.is_empty() || b == b"0")
             }
             VmVal::TAG_ARR => !self.arrays.get(val.handle()).is_empty(),
-            VmVal::TAG_OBJ => phera_value::to_bool(&Value::Object(
-                self.objects.get(val.handle()).clone(),
-            )),
+            VmVal::TAG_OBJ => {
+                phera_value::to_bool(&Value::Object(self.objects.get(val.handle()).clone()))
+            }
             _ => match val.bits() & VmVal::SUB_MASK {
                 VmVal::TAG_REF => phera_value::to_bool(&self.refs.get(val.handle()).borrow()),
                 VmVal::TAG_RES => true,

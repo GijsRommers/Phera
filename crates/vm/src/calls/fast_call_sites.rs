@@ -389,9 +389,7 @@ impl Machine<'_> {
             let index = takes.trailing_zeros() as usize;
             takes &= takes - 1;
             if let I::SendTake { src, .. } = code[index] {
-                let taken = self
-                    .registers
-                    .take_val(position.frame.base() + src.index());
+                let taken = self.registers.take_val(position.frame.base() + src.index());
                 if arguments[index].is_undef() {
                     arguments[index] = taken;
                     if taken.is_rc() {

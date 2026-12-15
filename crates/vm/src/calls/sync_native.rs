@@ -14,7 +14,7 @@ use phera_value::Value;
 use super::call_state::CallTarget;
 use super::callback_binding::ArgumentBinding;
 use super::execution_loop::BatchExit;
-use super::native_signature::{exact_types, native_type, native_type_vm};
+use super::native_signature::{exact_types, native_type_vm};
 use super::pending::LinkedFunction;
 use super::prepared_call::PreparedCall;
 use crate::Vm;
@@ -288,25 +288,6 @@ impl NativeLink {
     }
 
     #[inline(always)]
-    pub(crate) fn accepts(&self, values: &[Option<Value>]) -> bool {
-        values
-            .iter()
-            .zip(self.masks)
-            .enumerate()
-            .all(|(index, (slot, mask))| match slot {
-                // The binder's own check: a variable being modified cannot
-                // be passed.
-                Some(Value::Reference(cell)) => {
-                    self.flags & (1 << index) != 0 && cell.try_borrow_mut().is_ok()
-                }
-                Some(value) => mask.intersects(native_type(value)),
-                None => false,
-            })
-            && (self.flags & Self::OBJECT_HANDLER == 0
-                || !matches!(values.first(), Some(Some(Value::Object(_)))))
-    }
-
-    #[inline(always)]
     pub(crate) fn accepts_vm(&self, values: &[VmVal], heap: &VmHeap) -> bool {
         values
             .iter()
@@ -340,22 +321,6 @@ impl NativeLink {
             let slice = buf.get_mut(..count)?;
             registers.materialize_window(base, count, slice);
             registry.sync_selector_at(self.id)?.select(slice)?
-        } else {
-            entry.handler.sync_body()?
-        };
-        Some((body, entry.name))
-    }
-
-    /// The synchronous body for these arguments, and the function's name.
-    #[inline]
-    pub(crate) fn select_body(
-        &self,
-        registry: &phera_extension_api::Registry,
-        values: &[Option<Value>],
-    ) -> Option<(SyncBody, &'static str)> {
-        let entry = registry.function_at(self.id)?;
-        let body = if self.selects() {
-            registry.sync_selector_at(self.id)?.select(values)?
         } else {
             entry.handler.sync_body()?
         };
@@ -818,7 +783,9 @@ impl Vm {
     }
 }
 
-/// Zero-conversion `VmVal` version of [`accepts_lean_window`].
+/// Whether the arguments in `slots` are what the parameters of `entry` take
+/// as they are (see [`accepts_with_references_vm`]), and none is an object
+/// that the function's object handler would take instead.
 #[inline]
 pub(crate) fn accepts_lean_window_vm(
     registry: &phera_extension_api::Registry,
@@ -863,71 +830,6 @@ fn accepts_with_references_vm(parameters: &[Param], slots: &[VmVal], heap: &VmHe
                 !parameter.by_ref
                     && !parameter.variadic
                     && exact_types(parameter).intersects(native_type_vm(val, heap))
-            }
-        })
-}
-
-/// Whether the arguments in `slots` are what the parameters of `entry` take
-/// as they are (see [`accepts_with_references`]), and none is an object
-/// that the function's object handler would take instead.
-#[inline]
-pub(crate) fn accepts_lean_window(
-    registry: &phera_extension_api::Registry,
-    entry: FunctionEntry,
-    slots: &[Option<Value>],
-) -> bool {
-    accepts_with_references(entry.params, slots)
-        && (!matches!(slots.first(), Some(Some(Value::Object(_))))
-            || registry.object_handler(entry.name).is_none())
-}
-
-/// What [`accepts`](super::native_signature::accepts) takes, and also a
-/// variable passed to a by-reference parameter, as in
-/// `preg_match($pattern, $subject, $matches)`: the send has made `$matches` a reference already (an undefined
-/// variable becomes a reference to null), and a parameter of any type takes
-/// it as it is, since the binder would convert nothing inside it. Every
-/// other argument must be of a type its parameter takes as it is.
-///
-/// The variadic parameter of a function without by-reference parameters
-/// (`array_merge(array ...$arrays)`) takes each argument past the others
-/// by the same rule, read as a plain parameter of its type, as
-/// `CallNativeDirect` passes them (see `NativeLink`).
-fn accepts_with_references(parameters: &[Param], slots: &[Option<Value>]) -> bool {
-    let variadic = parameters
-        .last()
-        .filter(|last| last.variadic && parameters.iter().all(|parameter| !parameter.by_ref))
-        .map(|last| {
-            let mut parameter = *last;
-            parameter.variadic = false;
-            parameter
-        });
-    let fixed = match variadic {
-        Some(_) => &parameters[..parameters.len() - 1],
-        None => parameters,
-    };
-    (slots.len() <= fixed.len() || variadic.is_some())
-        && fixed
-            .get(slots.len()..)
-            .is_none_or(|rest| rest.iter().all(|parameter| parameter.optional))
-        && slots.iter().enumerate().all(|(index, slot)| {
-            let Some(parameter) = fixed.get(index).or(variadic.as_ref()) else {
-                return false;
-            };
-            match slot {
-                Some(Value::Reference(cell)) => {
-                    parameter.by_ref
-                    && !parameter.variadic
-                    && matches!(parameter.ty, ParamType::Mixed | ParamType::Untyped)
-                    // The binder's own check: a variable being modified
-                    // cannot be passed.
-                    && cell.try_borrow_mut().is_ok()
-                }
-                Some(value) => {
-                    !parameter.by_ref
-                        && !parameter.variadic
-                        && exact_types(parameter).intersects(native_type(value))
-                }
-                None => false,
             }
         })
 }

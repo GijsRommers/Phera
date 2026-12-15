@@ -128,9 +128,7 @@ impl Machine<'_> {
                     let value = heap.to_value_defined(val);
                     if !self.code.function(function).parameters[index]
                         .ty
-                        .is_some_and(|declared| {
-                            self.class_type_matches(function, declared, &value)
-                        })
+                        .is_some_and(|declared| self.class_type_matches(function, declared, &value))
                     {
                         return Step::Slow;
                     }
@@ -225,10 +223,11 @@ impl Machine<'_> {
                     return Step::Slow;
                 }
                 let accepted = match (source, facts.return_mask) {
-                    (Some(source), mask) => self.registers.take_non_ref_val_if(
-                        frame.base() + source.index(),
-                        |val, heap| mask.is_none_or(|mask| return_fits_vm(mask, val, heap)),
-                    ),
+                    (Some(source), mask) => self
+                        .registers
+                        .take_non_ref_val_if(frame.base() + source.index(), |val, heap| {
+                            mask.is_none_or(|mask| return_fits_vm(mask, val, heap))
+                        }),
                     (None, mask) => mask
                         .is_none_or(|mask| return_fits_vm(mask, VmVal::NULL, &self.registers.heap))
                         .then_some(VmVal::NULL),
@@ -700,7 +699,9 @@ impl Machine<'_> {
     /// type accepts the value as it is: write it into the window directly on `VmVal`.
     #[inline(never)]
     pub(super) fn send(&mut self, position: Position, source: Reg) -> Step {
-        let val = self.registers.val_at(position.frame.base() + source.index());
+        let val = self
+            .registers
+            .val_at(position.frame.base() + source.index());
         if val.is_undef() {
             return Step::Slow;
         }
@@ -1108,9 +1109,7 @@ impl Machine<'_> {
     ) -> Option<Value> {
         let facts = self.code.facts(function);
         let (handler, mask) = self.parent_reader(function)?;
-        let Some(this) = self.registers.object_at(call.start()) else {
-            return None;
-        };
+        let this = self.registers.object_at(call.start())?;
         if (self.classes.has_lazy_objects && this.lazy().is_some())
             || !this
                 .class

@@ -73,7 +73,10 @@ impl Vm {
         let subject = self.registers.val_at(base + register.index());
         if subject.is_defined() {
             let iterators = &mut self.call_stack.current_extras_mut().iterators;
-            let (slots, heap) = (self.registers.window_vals(base, count), &self.registers.heap);
+            let (slots, heap) = (
+                self.registers.window_vals(base, count),
+                &self.registers.heap,
+            );
             iterators.restart_for_vm(subject, slots, heap);
         }
     }
@@ -81,13 +84,10 @@ impl Vm {
     /// Assignment updates the shared cell when a local already holds a PHP reference.
     #[inline]
     pub(crate) fn assign_local(&mut self, register: Reg, value: Value) -> Result<(), NativeError> {
-        if let Some(reference) = self
-            .current()
-            .and_then(|frame| {
-                let val = frame.val_at(&self.registers, register);
-                self.registers.heap.as_ref_cell(val).cloned()
-            })
-        {
+        if let Some(reference) = self.current().and_then(|frame| {
+            let val = frame.val_at(&self.registers, register);
+            self.registers.heap.as_ref_cell(val).cloned()
+        }) {
             let value = self.check_reference_assignment(&reference, value)?;
             *reference
                 .try_borrow_mut()
@@ -497,7 +497,10 @@ impl Registers {
     /// Borrow the current frame's tail (`slots[base..]`), `rc_bits`, and `heap`
     /// simultaneously.
     #[inline(always)]
-    pub(crate) fn tail_parts_mut(&mut self, base: usize) -> (&mut [VmVal], &mut [u64], &mut VmHeap) {
+    pub(crate) fn tail_parts_mut(
+        &mut self,
+        base: usize,
+    ) -> (&mut [VmVal], &mut [u64], &mut VmHeap) {
         (&mut self.slots[base..], &mut self.rc_bits, &mut self.heap)
     }
 
@@ -520,47 +523,6 @@ impl Registers {
         }
         let val = self.take_val(index);
         self.heap.take_value(val)
-    }
-
-    /// Take a defined non-reference `Value` out of `index`.
-    #[inline(always)]
-    pub(crate) fn take_non_ref(&mut self, index: usize) -> Option<Value> {
-        let val = self.take_non_ref_val(index)?;
-        self.heap.take_value(val)
-    }
-
-    /// Validate and take a defined non-reference `Value`.
-    #[inline(always)]
-    pub(crate) fn take_non_ref_if(
-        &mut self,
-        index: usize,
-        accepts: impl FnOnce(&Value) -> bool,
-    ) -> Option<Value> {
-        let val = *self.slots.get(index)?;
-        if val.is_undef() || val.is_ref_handle() {
-            return None;
-        }
-        let value = self.heap.to_value_defined(val);
-        if !accepts(&value) {
-            return None;
-        }
-        self.clear_val(index);
-        Some(value)
-    }
-
-    /// Exchange what a slot holds with `value`.
-    #[inline(always)]
-    pub(crate) fn swap_value(&mut self, index: usize, value: &mut Option<Value>) {
-        if index >= self.slots.len() {
-            return;
-        }
-        let old_val = self.take_val(index);
-        let old = self.heap.take_value(old_val);
-        if let Some(new_val) = value.take() {
-            let v = self.heap.from_value(new_val);
-            self.write_val_empty(index, v);
-        }
-        *value = old;
     }
 
     /// Store a `Value` in `index`, releasing what it held.
@@ -686,13 +648,7 @@ fn clear_rc_range(rc_bits: &mut [u64], lo: usize, hi: usize) {
 /// Decrements all RC handles in `slots[lo..hi]` in exact rising index order
 /// using `tzcnt`/`blsr` on `rc_bits`, clearing their bits in `rc_bits`.
 #[inline(always)]
-fn drain_rc_range(
-    slots: &[VmVal],
-    rc_bits: &mut [u64],
-    heap: &mut VmHeap,
-    lo: usize,
-    hi: usize,
-) {
+fn drain_rc_range(slots: &[VmVal], rc_bits: &mut [u64], heap: &mut VmHeap, lo: usize, hi: usize) {
     if lo >= hi {
         return;
     }
@@ -721,7 +677,9 @@ fn drain_rc_range(
         }
         return;
     }
-    drain_rc_range_multi(slots, rc_bits, heap, first_word, last_word, lo_shift, hi_rem);
+    drain_rc_range_multi(
+        slots, rc_bits, heap, first_word, last_word, lo_shift, hi_rem,
+    );
 }
 
 #[cold]
@@ -746,11 +704,10 @@ fn drain_rc_range_multi(
             heap.dec_ref_rc(slots[word_base + bit]);
         }
     }
-    for w in (first_word + 1)..last_word {
-        let mut active = rc_bits[w];
+    for (offset, word) in rc_bits[first_word + 1..last_word].iter_mut().enumerate() {
+        let mut active = std::mem::take(word);
         if active != 0 {
-            rc_bits[w] = 0;
-            let word_base = w << 6;
+            let word_base = (first_word + 1 + offset) << 6;
             while active != 0 {
                 let bit = active.trailing_zeros() as usize;
                 active &= active - 1;
@@ -903,7 +860,10 @@ mod tests {
         let mut regs = Registers::new();
         regs.grow_to(140);
         for i in [0, 1, 63, 64, 65, 127, 128, 135] {
-            regs.put(i, Value::Array(Rc::new(PhpArray::from_values([Value::Int(i as i64)], 1))));
+            regs.put(
+                i,
+                Value::Array(Rc::new(PhpArray::from_values([Value::Int(i as i64)], 1))),
+            );
         }
         regs.assert_rc_bits_consistent();
         assert_eq!(regs.heap.live_count(), 8);

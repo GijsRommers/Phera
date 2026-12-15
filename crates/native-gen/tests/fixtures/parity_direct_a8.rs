@@ -1655,7 +1655,7 @@ fn fast_u0_f10_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
     let res = (|| -> Option<VmVal> {
     { let value = VmVal::from_i48_unchecked(0i64); direct::set_slot(ctx, &mut locals, &mut rc_mask, 0, value); }
     { let value = ctx.direct_dup(direct::read(r0)?); direct::set_slot(ctx, &mut locals, &mut rc_mask, 1, value); }
-    ctx.direct_iter_start(&mut it5, &mut locals, &mut rc_mask, 2, direct::read(locals[1])?)?;
+    { let subject = direct::read(locals[1])?; ctx.direct_iter_start(&mut it5, &mut locals, &mut rc_mask, 2, subject)?; }
     'b6: {
     'l3: loop {
     if !ctx.direct_iter_next(&mut it5, &mut locals, &mut rc_mask, 2, 3)? { break 'b6; }
@@ -1752,7 +1752,7 @@ fn fast_u0_f11_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
     let mut it5 = Iter::new();
     let res = (|| -> Option<VmVal> {
     { let value = ctx.direct_dup(direct::read(r0)?); direct::set_slot(ctx, &mut locals, &mut rc_mask, 0, value); }
-    ctx.direct_iter_start(&mut it5, &mut locals, &mut rc_mask, 1, direct::read(locals[0])?)?;
+    { let subject = direct::read(locals[0])?; ctx.direct_iter_start(&mut it5, &mut locals, &mut rc_mask, 1, subject)?; }
     'b7: {
     'l2: loop {
     if !ctx.direct_iter_next_keyed(&mut it5, &mut locals, &mut rc_mask, 1, 2, 3)? { break 'b7; }
@@ -7320,7 +7320,7 @@ fn fast_u0_f59_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
     { let value = ctx.direct_const(f, ConstId(60))?; direct::set_slot(ctx, &mut locals, &mut rc_mask, 0, value); }
     { let value = ctx.direct_dup(direct::read(locals[0])?); direct::set_slot(ctx, &mut locals, &mut rc_mask, 1, value); }
     { let value = ctx.direct_dup(direct::read(r2)?); direct::set_slot(ctx, &mut locals, &mut rc_mask, 2, value); }
-    ctx.direct_iter_start(&mut it8, &mut locals, &mut rc_mask, 3, direct::read(locals[2])?)?;
+    { let subject = direct::read(locals[2])?; ctx.direct_iter_start(&mut it8, &mut locals, &mut rc_mask, 3, subject)?; }
     'b13: {
     'l4: loop {
     if !ctx.direct_iter_next_keyed(&mut it8, &mut locals, &mut rc_mask, 3, 4, 5)? { break 'b13; }

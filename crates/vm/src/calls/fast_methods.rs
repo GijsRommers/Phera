@@ -76,27 +76,27 @@ impl Machine<'_> {
         let name_val = self.registers.val_at(base + method.index());
         let mut small_buf = [0u8; 5];
         let name_owned;
-        let name: &str = if let Some(bytes) = self.registers.heap.str_bytes(name_val, &mut small_buf)
-        {
-            let Ok(s) = std::str::from_utf8(bytes) else {
+        let name: &str =
+            if let Some(bytes) = self.registers.heap.str_bytes(name_val, &mut small_buf) {
+                let Ok(s) = std::str::from_utf8(bytes) else {
+                    return Step::Slow;
+                };
+                s
+            } else if let Some(cell) = self.registers.heap.as_ref_cell(name_val) {
+                let Ok(borrowed) = cell.try_borrow() else {
+                    return Step::Slow;
+                };
+                let Some(s) = borrowed
+                    .as_str_bytes()
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                else {
+                    return Step::Slow;
+                };
+                name_owned = s.to_owned();
+                &name_owned
+            } else {
                 return Step::Slow;
             };
-            s
-        } else if let Some(cell) = self.registers.heap.as_ref_cell(name_val) {
-            let Ok(borrowed) = cell.try_borrow() else {
-                return Step::Slow;
-            };
-            let Some(s) = borrowed
-                .as_str_bytes()
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            else {
-                return Step::Slow;
-            };
-            name_owned = s.to_owned();
-            &name_owned
-        } else {
-            return Step::Slow;
-        };
         let mut buffer = [0; 64];
         let Some(lower) = crate::class_member_queries::lowercase_method(name, &mut buffer) else {
             return Step::Slow;
@@ -744,7 +744,8 @@ impl Machine<'_> {
                 if site.receiver_taken {
                     self.registers.clear_val(receiver);
                 }
-                self.registers.write_val(base + destination.index(), arg_val);
+                self.registers
+                    .write_val(base + destination.index(), arg_val);
                 self.code.record_hot_if_enabled(function);
                 *work += 1;
                 if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
@@ -1407,7 +1408,10 @@ impl Machine<'_> {
         };
         let base = position.frame.base();
         for (index, argument) in arguments.iter().enumerate() {
-            let accepted = match self.registers.read_value_deref(base + argument.register().index()) {
+            let accepted = match self
+                .registers
+                .read_value_deref(base + argument.register().index())
+            {
                 Some(value) => self.other_accepts(call.callee, index, &value),
                 None => false,
             };
@@ -1417,7 +1421,9 @@ impl Machine<'_> {
         }
         // All passed: each goes where `send` would put it, by value.
         for (index, argument) in arguments.iter().enumerate() {
-            let Some(value) = self.registers.read_value_deref(base + argument.register().index())
+            let Some(value) = self
+                .registers
+                .read_value_deref(base + argument.register().index())
             else {
                 return Step::Done(sends.ip);
             };
@@ -1729,7 +1735,9 @@ impl Machine<'_> {
         } else {
             let mut values = Vec::with_capacity(arguments.len());
             for argument in arguments {
-                let Some(value) = self.registers.read_value(base + argument.register().index())
+                let Some(value) = self
+                    .registers
+                    .read_value(base + argument.register().index())
                 else {
                     return Step::Done(position.ip);
                 };
@@ -1993,7 +2001,11 @@ impl Machine<'_> {
                 StaticCallMode::Instance => {
                     // Check `$this` exists; if this is a 0-arg leaf constant call,
                     // elide the frame AND skip cloning/dropping `$this`.
-                    if self.registers.object_at(position.frame.base() - 1).is_none() {
+                    if self
+                        .registers
+                        .object_at(position.frame.base() - 1)
+                        .is_none()
+                    {
                         return Step::Slow;
                     }
                     if !GUARDED
@@ -2445,10 +2457,9 @@ impl Machine<'_> {
                         } else if val.is_small_str() {
                             let (buf, len) = val.small_str_bytes();
                             ArrayKey::String(phera_value::PhpString::from(&buf[..len]))
-                        } else if let Some(s) = self.registers.heap.as_php_string(val) {
-                            ArrayKey::String(s.clone())
                         } else {
-                            return None;
+                            let s = self.registers.heap.as_php_string(val)?;
+                            ArrayKey::String(s.clone())
                         }
                     }
                 };

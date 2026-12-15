@@ -309,10 +309,7 @@ impl Vm {
                 self.read_local(source)
             } else {
                 self.current()
-                    .and_then(|frame| {
-                        self.registers
-                            .read_value(frame.base() + source.index())
-                    })
+                    .and_then(|frame| self.registers.read_value(frame.base() + source.index()))
                     .unwrap_or_default()
             };
             let reference_return = matches!(kind, DispatchedReturn::Reference(_))

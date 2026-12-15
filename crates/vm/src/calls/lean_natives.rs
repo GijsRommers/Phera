@@ -204,7 +204,8 @@ impl Machine<'_> {
         let result = match body {
             LeanBody::Window(window_body) => {
                 let mut buf = [const { None }; LEAN_ARGUMENTS];
-                self.registers.materialize_window(base, count, &mut buf[..count]);
+                self.registers
+                    .materialize_window(base, count, &mut buf[..count]);
                 let mut env = loop_env!(self, position);
                 let result = window_body(&mut env, &buf[..count]);
                 (result, env.pending)

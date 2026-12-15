@@ -75,7 +75,7 @@ fn fast_u0_f1_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     let mut it4 = Iter::new();
     let res = (|| -> Option<VmVal> {
     { let value = ctx.direct_dup(direct::read(r0)?); direct::set_slot(ctx, &mut locals, &mut rc_mask, 0, value); }
-    ctx.direct_iter_start(&mut it4, &mut locals, &mut rc_mask, 1, direct::read(locals[0])?)?;
+    { let subject = direct::read(locals[0])?; ctx.direct_iter_start(&mut it4, &mut locals, &mut rc_mask, 1, subject)?; }
     'b5: {
     if !ctx.direct_iter_next_keyed(&mut it4, &mut locals, &mut rc_mask, 1, 2, 3)? { break 'b5; }
     return Some(direct::take_slot(&mut locals, &mut rc_mask, 2)?);

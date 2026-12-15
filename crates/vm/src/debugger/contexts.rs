@@ -85,9 +85,7 @@ impl Vm {
                         if SUPERGLOBALS.contains(&name.as_str()) {
                             return None;
                         }
-                        let value = self
-                            .registers
-                            .read_value(frame.base() + register.index());
+                        let value = self.registers.read_value(frame.base() + register.index());
                         Some(Property::new(format!("${name}"), value))
                     })
                     .collect();

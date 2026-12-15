@@ -42,9 +42,13 @@ impl Machine<'_> {
             };
         }
         let slots = &self.registers.slots[frame_base..];
-        let Some(val) =
-            crate::fast_values::array_element_vm(slots, &mut self.registers.heap, base, index, mode)
-        else {
+        let Some(val) = crate::fast_values::array_element_vm(
+            slots,
+            &mut self.registers.heap,
+            base,
+            index,
+            mode,
+        ) else {
             return Step::Slow;
         };
         let Some(value) = self.registers.heap.take_value(val) else {

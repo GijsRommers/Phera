@@ -482,13 +482,30 @@ mod tests {
     fn i48_boundaries_are_exact() {
         let min_i48 = -(1i64 << 47);
         let max_i48 = (1i64 << 47) - 1;
-        for &v in &[0i64, 1, -1, 42, -42, i32::MIN as i64, i32::MAX as i64, min_i48, max_i48] {
+        for &v in &[
+            0i64,
+            1,
+            -1,
+            42,
+            -42,
+            i32::MIN as i64,
+            i32::MAX as i64,
+            min_i48,
+            max_i48,
+        ] {
             let enc = VmVal::from_i48(v).expect("fits in i48");
             assert!(!enc.is_rc());
             assert!(!enc.is_float());
             assert_eq!(enc.as_i48(), Some(v));
         }
-        for &v in &[min_i48 - 1, max_i48 + 1, i64::MIN, i64::MAX, 1i64 << 50, -(1i64 << 50)] {
+        for &v in &[
+            min_i48 - 1,
+            max_i48 + 1,
+            i64::MIN,
+            i64::MAX,
+            1i64 << 50,
+            -(1i64 << 50),
+        ] {
             assert_eq!(VmVal::from_i48(v), None);
         }
     }
@@ -499,7 +516,10 @@ mod tests {
         assert!(neg_zero.is_float());
         assert!(!neg_zero.is_rc());
         assert_eq!(neg_zero.as_f64().unwrap().to_bits(), (-0.0f64).to_bits());
-        assert_eq!(neg_zero.fast_scalar_identical(VmVal::from_f64(0.0)), Some(true));
+        assert_eq!(
+            neg_zero.fast_scalar_identical(VmVal::from_f64(0.0)),
+            Some(true)
+        );
 
         let pos_inf = VmVal::from_f64(f64::INFINITY);
         let neg_inf = VmVal::from_f64(f64::NEG_INFINITY);
@@ -525,7 +545,10 @@ mod tests {
             assert!(v.is_small_str());
             let (buf, len) = v.small_str_bytes();
             assert_eq!(&buf[..len], bytes);
-            assert_eq!(v.small_str_is_truthy(), !(bytes.is_empty() || bytes == b"0"));
+            assert_eq!(
+                v.small_str_is_truthy(),
+                !(bytes.is_empty() || bytes == b"0")
+            );
         }
         assert_eq!(VmVal::from_small_str(b"123456"), None);
 
@@ -543,7 +566,7 @@ mod tests {
         assert!(!VmVal::TRUE.is_rc());
         assert!(!VmVal::EMPTY_ARR.is_rc());
         assert!(!VmVal::from_i32(7).is_rc());
-        assert!(!VmVal::from_f64(3.14).is_rc());
+        assert!(!VmVal::from_f64(2.5).is_rc());
 
         assert!(VmVal::str_handle(0).is_rc());
         assert!(!VmVal::str_handle(0).may_queue_destructor());

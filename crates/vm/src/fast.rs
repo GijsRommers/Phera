@@ -241,6 +241,7 @@ fn integer_bits(operator: BinaryOp, left: i64, right: i64) -> Option<i64> {
 
 /// A binary operator on two integers: arithmetic gives an integer, a
 /// comparison gives a boolean. Anything else falls back.
+#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn integer_binary<const GUARDED: bool, S: Slots + ?Sized>(
     slots: &mut S,
@@ -683,7 +684,8 @@ fn binary_branch_step<const WHEN: bool, S: Slots + ?Sized>(
     }
     if left_v.is_float()
         && right_v.is_float()
-        && let Some(condition) = float_condition(op, left_v.f64_unchecked(), right_v.f64_unchecked())
+        && let Some(condition) =
+            float_condition(op, left_v.f64_unchecked(), right_v.f64_unchecked())
     {
         if condition == WHEN {
             *ip = target.index();
@@ -748,6 +750,7 @@ pub(crate) fn assign_literal<const GUARDED: bool, S: Slots + ?Sized>(
 }
 
 /// Fast integer-key array index read directly on `VmVal` + `VmHeap`.
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(crate) fn array_index_step<const GUARDED: bool, S: Slots + ?Sized>(
     destination: Reg,
@@ -781,7 +784,14 @@ pub(crate) fn array_index_step<const GUARDED: bool, S: Slots + ?Sized>(
         };
     };
     if let Value::Int(integer) = value {
-        return store_integer::<GUARDED, _>(slots, rc_bits, frame_base, heap, destination, *integer);
+        return store_integer::<GUARDED, _>(
+            slots,
+            rc_bits,
+            frame_base,
+            heap,
+            destination,
+            *integer,
+        );
     }
     let cloned = duplicate(&value.deref());
     let val = heap.from_value(cloned);

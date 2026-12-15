@@ -76,12 +76,10 @@ impl Vm {
         let value = if value_missing {
             Value::Null
         } else {
-            let src = self
-                .current()
-                .and_then(|frame| {
-                    let v = frame.val_at(&self.registers, source);
-                    self.registers.heap.to_value(v)
-                });
+            let src = self.current().and_then(|frame| {
+                let v = frame.val_at(&self.registers, source);
+                self.registers.heap.to_value(v)
+            });
             array_element_value(src.as_ref(), mode)
         };
         self.store_array_element(register, Some(key), value, mode)

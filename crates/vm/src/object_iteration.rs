@@ -40,14 +40,12 @@ impl Vm {
                     self.set_iteration_target(key, Value::from(name))?;
                 }
                 drop(properties);
-                let previous = self
-                    .current()
-                    .and_then(|frame| {
-                        self.registers
-                            .heap
-                            .as_ref_cell(frame.val_at(&self.registers, destination))
-                            .cloned()
-                    });
+                let previous = self.current().and_then(|frame| {
+                    self.registers
+                        .heap
+                        .as_ref_cell(frame.val_at(&self.registers, destination))
+                        .cloned()
+                });
                 self.set_iteration_target(destination, reference)?;
                 if let Some(reference) = previous {
                     self.release_property_reference(reference);
