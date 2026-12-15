@@ -1,13 +1,19 @@
 //! PHP name resolution: `namespace App; use Vendor\Thing as T; new T;`.
 //! Class aliases are case insensitive; constant aliases retain their case.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use phera_ast::{Name, NameKind, Statement, StatementKind, UseItem, UseKind};
 
 #[derive(Clone, Debug, Default)]
 pub struct Names {
     pub namespace: String,
+    // Nested scopes share the immutable aliases of their namespace block.
+    imports: Arc<Imports>,
+}
+
+#[derive(Debug, Default)]
+struct Imports {
     classes: BTreeMap<String, String>,
     functions: BTreeMap<String, String>,
     constants: BTreeMap<String, String>,
@@ -15,24 +21,24 @@ pub struct Names {
 
 impl Names {
     pub fn for_block(namespace: String, statements: &[Statement]) -> Self {
-        let mut names = Self {
-            namespace,
-            ..Self::default()
-        };
+        let mut imports = Imports::default();
         for statement in statements {
             if let StatementKind::Use(items) = &statement.kind {
                 for item in items {
                     let map = match item.kind {
-                        UseKind::Class => &mut names.classes,
-                        UseKind::Function => &mut names.functions,
-                        UseKind::Constant => &mut names.constants,
+                        UseKind::Class => &mut imports.classes,
+                        UseKind::Function => &mut imports.functions,
+                        UseKind::Constant => &mut imports.constants,
                     };
                     let key = import_case(item.kind, alias(item));
                     map.insert(key, item.name.text.clone());
                 }
             }
         }
-        names
+        Self {
+            namespace,
+            imports: Arc::new(imports),
+        }
     }
 
     pub fn declaration(&self, name: &str) -> String {
@@ -52,9 +58,9 @@ impl Names {
         };
         let tail = name.text.split_once('\\').map_or("", |(_, tail)| tail);
         let map = match import_kind {
-            UseKind::Class => &self.classes,
-            UseKind::Function => &self.functions,
-            UseKind::Constant => &self.constants,
+            UseKind::Class => &self.imports.classes,
+            UseKind::Function => &self.imports.functions,
+            UseKind::Constant => &self.imports.constants,
         };
         if let Some(imported) = map.get(&key) {
             return vec![if tail.is_empty() {

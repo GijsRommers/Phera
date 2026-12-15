@@ -9,7 +9,7 @@ mod platform;
 mod scan;
 mod static_map;
 
-use crate::{InstallPaths, Options, Package, Project, project::strings};
+use crate::{InstallPaths, Lock, Options, Package, Project, project::strings};
 use anyhow::{Result, bail};
 use md5::{Digest, Md5};
 use serde_json::Value;
@@ -27,6 +27,7 @@ pub(super) struct Maps {
 
 pub(crate) fn generate(
     project: &Project,
+    lock: &Lock,
     packages: &[Package],
     options: &Options,
     paths: &InstallPaths,
@@ -57,20 +58,17 @@ pub(crate) fn generate(
         if std::ptr::eq(*package, &root) && !options.no_dev {
             autoloads.push(package.field("autoload-dev"));
         }
-        let mut exclusions = Vec::new();
         for autoload in &autoloads {
-            exclusions.extend(
-                strings(&autoload["exclude-from-classmap"])
-                    .iter()
-                    .map(|text| (*text).to_owned()),
-            );
+            global_exclusions.extend(scan::patterns(
+                &base,
+                &strings(&autoload["exclude-from-classmap"]),
+            )?);
         }
-        global_exclusions.extend(scan::patterns(&base, &exclusions)?);
         for autoload in autoloads {
             collect_mappings(autoload, &base, &mut maps)?;
             for path in strings(&autoload["classmap"]) {
                 let path = legacy_path(package, &base, path);
-                scans.push(scan::Source::new(&base, &path, &exclusions, None)?);
+                scans.push(scan::Source::new(&base, &path, None)?);
             }
             if options.optimize
                 || project.config_bool("optimize-autoloader")
@@ -83,7 +81,6 @@ pub(crate) fn generate(
                                 scans.push(scan::Source::new(
                                     &base,
                                     path,
-                                    &exclusions,
                                     Some((prefix.clone(), psr4)),
                                 )?);
                             }
@@ -93,11 +90,13 @@ pub(crate) fn generate(
             }
         }
     }
-    for source in &mut scans {
-        source.exclusions.extend(global_exclusions.iter().cloned());
-    }
     let store = crate::store::Store::open(options.cache_dir.as_deref())?;
-    maps.classes = scan::classes(&scans, &vendor, &store.directory.join("autoload"))?;
+    maps.classes = scan::classes(
+        &scans,
+        &global_exclusions,
+        &vendor,
+        &store.directory.join("autoload"),
+    )?;
     maps.classes.insert(
         b"Composer\\InstalledVersions".to_vec(),
         vendor.join("composer/InstalledVersions.php"),
@@ -132,7 +131,7 @@ pub(crate) fn generate(
             }
         }
     }
-    emit::write(project, &maps, options)
+    emit::write(project, lock, &maps, options)
 }
 
 fn legacy_path(package: &Package, base: &Path, path: &str) -> String {

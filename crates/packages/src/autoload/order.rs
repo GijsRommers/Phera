@@ -3,30 +3,54 @@
 //! If `app` needs `framework` which needs `polyfill`, polyfill files load first.
 
 use crate::Package;
-use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn packages(packages: &[Package]) -> Vec<&Package> {
-    let mut users: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for package in packages {
+    // Lock::packages returns name-sorted entries. Keep only edges to installed
+    // packages (platform requirements and virtual names have no files here).
+    let mut users = vec![Vec::new(); packages.len()];
+    for (id, package) in packages.iter().enumerate() {
         if let Some(requires) = package.field("require").as_object() {
             for name in requires.keys() {
-                users.entry(name).or_default().push(&package.name);
+                if let Ok(dep) = packages.binary_search_by(|p| p.name.cmp(name)) {
+                    users[dep].push(id);
+                }
             }
         }
     }
-    let mut weights = BTreeMap::new();
-    let mut computing = BTreeSet::new();
-    for package in packages {
-        weight(&package.name, &users, &mut weights, &mut computing);
-    }
-    let mut ordered: Vec<_> = packages.iter().collect();
-    ordered.sort_by(|left, right| {
-        weights
-            .get(left.name.as_str())
-            .cmp(&weights.get(right.name.as_str()))
-            .then_with(|| natural_compare(&left.name, &right.name))
+    let weights = weights(&users);
+    let mut ordered: Vec<_> = (0..packages.len()).collect();
+    ordered.sort_by(|&left, &right| {
+        weights[left]
+            .cmp(&weights[right])
+            .then_with(|| natural_compare(&packages[left].name, &packages[right].name))
     });
-    ordered
+    ordered.into_iter().map(|id| &packages[id]).collect()
+}
+
+fn weights(users: &[Vec<usize>]) -> Vec<i64> {
+    // Finish nodes in depth-first order without recursing on lockfile input.
+    // Back edges see the initial zero weight, as in Composer's cycle guard.
+    let mut weights = vec![0i64; users.len()];
+    let mut seen = vec![0u64; users.len().div_ceil(64)];
+    let mut stack = Vec::new();
+    for root in 0..users.len() {
+        stack.push((root, false));
+        while let Some((id, finish)) = stack.pop() {
+            if finish {
+                weights[id] = users[id].iter().fold(0i64, |sum, &user| {
+                    sum.saturating_add(weights[user]).saturating_sub(1)
+                });
+                continue;
+            }
+            let bit = 1u64 << (id % 64);
+            if seen[id / 64] & bit == 0 {
+                seen[id / 64] |= bit;
+                stack.push((id, true));
+                stack.extend(users[id].iter().rev().map(|&user| (user, false)));
+            }
+        }
+    }
+    weights
 }
 
 fn natural_compare(left: &str, right: &str) -> std::cmp::Ordering {
@@ -66,31 +90,21 @@ fn natural_compare(left: &str, right: &str) -> std::cmp::Ordering {
     left.len().cmp(&right.len())
 }
 
-fn weight<'a>(
-    name: &'a str,
-    users: &BTreeMap<&str, Vec<&'a str>>,
-    weights: &mut BTreeMap<&'a str, i64>,
-    computing: &mut BTreeSet<&'a str>,
-) -> i64 {
-    if let Some(weight) = weights.get(name) {
-        return *weight;
-    }
-    if !computing.insert(name) {
-        return 0;
-    }
-    let mut value = 0;
-    if let Some(dependents) = users.get(name) {
-        for dependent in dependents {
-            value -= 1 - weight(dependent, users, weights, computing);
-        }
-    }
-    computing.remove(name);
-    weights.insert(name, value);
-    value
-}
-
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dependency_weights_handle_cycles_shared_users_and_deep_chains() {
+        assert_eq!(
+            super::weights(&[vec![1, 2], vec![0, 2], vec![]]),
+            [-4, -2, 0]
+        );
+        let mut chain: Vec<_> = (1..20_000).map(|id| vec![id]).collect();
+        chain.push(vec![]);
+        assert_eq!(super::weights(&chain)[0], -19_999);
+        let dense: Vec<_> = (0..70).map(|id| (id + 1..70).collect()).collect();
+        assert_eq!(super::weights(&dense)[0], i64::MIN);
+    }
+
     #[test]
     fn composer_natural_name_order_breaks_dependency_weight_ties() {
         // Observed from PHP 8.5.12 strnatcasecmp, used by Composer PackageSorter.

@@ -13,28 +13,23 @@ use std::path::{Path, PathBuf};
 
 pub(super) struct Source {
     directory: PathBuf,
-    pub(super) exclusions: Vec<Regex>,
     psr: Option<(String, bool)>,
 }
 
 impl Source {
-    pub(super) fn new(
-        base: &Path,
-        path: &str,
-        exclusions: &[String],
-        psr: Option<(String, bool)>,
-    ) -> Result<Self> {
-        let exclusions = patterns(base, exclusions)?;
+    pub(super) fn new(base: &Path, path: &str, psr: Option<(String, bool)>) -> Result<Self> {
         let directory = base.join(crate::paths::relative(path)?);
         Ok(Self {
             directory: directory.canonicalize().unwrap_or(directory),
-            exclusions,
             psr,
         })
     }
 }
 
-pub(super) fn patterns(base: &Path, exclusions: &[String]) -> Result<Vec<Regex>> {
+pub(super) fn patterns(base: &Path, exclusions: &[&str]) -> Result<Vec<Regex>> {
+    if exclusions.is_empty() {
+        return Ok(Vec::new());
+    }
     let base = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
     exclusions
         .iter()
@@ -54,6 +49,7 @@ pub(super) fn patterns(base: &Path, exclusions: &[String]) -> Result<Vec<Regex>>
 
 pub(super) fn classes(
     sources: &[Source],
+    exclusions: &[Regex],
     vendor: &Path,
     cache: &Path,
 ) -> Result<BTreeMap<Vec<u8>, PathBuf>> {
@@ -77,11 +73,8 @@ pub(super) fn classes(
                 ) {
                     continue;
                 }
-                if source
-                    .exclusions
-                    .iter()
-                    .any(|pattern| pattern.is_match(&entry.path().to_string_lossy()))
-                {
+                let text = entry.path().to_string_lossy();
+                if exclusions.iter().any(|pattern| pattern.is_match(&text)) {
                     continue;
                 }
                 files.push((entry.into_path(), source));
@@ -105,7 +98,7 @@ pub(super) fn classes(
             let cached: Option<Vec<Vec<u8>>> = fs::read(&cache_file)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-            let names = if let Some(names) = cached {
+            let mut names = if let Some(names) = cached {
                 names
             } else {
                 let names = super::declarations::names(&text).with_context(|| {
@@ -116,17 +109,17 @@ pub(super) fn classes(
                 record.persist(&cache_file)?;
                 names
             };
-            Ok(names
-                .into_iter()
-                .filter(|name| compliant(name, path, source))
-                .map(|name| (name, path.clone()))
-                .collect::<Vec<_>>())
+            names.retain(|name| compliant(name, path, source));
+            Ok(names)
         })
         .collect::<Result<_>>()?;
     let mut classes = BTreeMap::new();
-    for declarations in discovered {
-        for (name, path) in declarations {
-            classes.entry(name).or_insert(path);
+    for ((path, _), mut names) in files.into_iter().zip(discovered) {
+        if let Some(last) = names.pop() {
+            for name in names {
+                classes.entry(name).or_insert_with(|| path.clone());
+            }
+            classes.entry(last).or_insert(path);
         }
     }
     Ok(classes)
@@ -153,5 +146,7 @@ fn compliant(name: &[u8], path: &Path, source: &Source) -> bool {
             format!("{}/{class}", namespace.replace('\\', "/"))
         }
     };
-    source.directory.join(format!("{relative}.php")) == path
+    // The walker already restricted the extension to php, inc or hh.
+    path.strip_prefix(&source.directory)
+        .is_ok_and(|file| file.with_extension("") == Path::new(&relative))
 }

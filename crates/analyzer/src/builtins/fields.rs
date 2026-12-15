@@ -52,18 +52,18 @@ pub fn flags(m: Modifiers) -> String {
 }
 
 pub fn modifiers(text: &str) -> Modifiers {
-    let parts: Vec<_> = text.split(',').collect();
+    let mut parts = text.split(',');
     Modifiers {
-        visibility: Some(match parts.first().copied() {
+        visibility: Some(match parts.next() {
             Some("1") => Visibility::Protected,
             Some("2") => Visibility::Private,
             _ => Visibility::Public,
         }),
-        is_static: parts.get(1) == Some(&"true"),
-        is_abstract: parts.get(2) == Some(&"true"),
-        is_final: parts.get(3) == Some(&"true"),
-        is_readonly: parts.get(4) == Some(&"true"),
-        set_visibility: match parts.get(5).copied() {
+        is_static: parts.next() == Some("true"),
+        is_abstract: parts.next() == Some("true"),
+        is_final: parts.next() == Some("true"),
+        is_readonly: parts.next() == Some("true"),
+        set_visibility: match parts.next() {
             Some("0") => Some(Visibility::Public),
             Some("1") => Some(Visibility::Protected),
             Some("2") => Some(Visibility::Private),

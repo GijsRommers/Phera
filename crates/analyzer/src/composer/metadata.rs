@@ -36,6 +36,8 @@ pub fn load(root: &Path) -> Result<Autoload, String> {
     read_map(&composer.join("autoload_psr4.php"), false, |items| {
         for item in items {
             let (prefix, value) = entry(item)?;
+            let prefix =
+                std::str::from_utf8(prefix).map_err(|_| "expected a UTF-8 PSR-4 prefix")?;
             if !prefix.is_empty() && !prefix.ends_with('\\') {
                 return Err("expected a PSR-4 namespace prefix ending in a backslash");
             }
@@ -65,7 +67,7 @@ pub fn load(root: &Path) -> Result<Autoload, String> {
     if loader.is_file() {
         autoload
             .classmap
-            .entry("composer\\autoload\\classloader".into())
+            .entry(b"composer\\autoload\\classloader".to_vec())
             .or_insert(loader);
     }
     Ok(autoload)
@@ -82,7 +84,7 @@ fn read_map(
         Err(error) if optional && error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("{label}: {error}")),
     };
-    let program = phera_parser::parse_on_current_stack(&String::from_utf8_lossy(&source))
+    let program = phera_parser::parse_bytes_on_current_stack(&source)
         .map_err(|error| format!("{label}: {}", error.message))?;
     let [vendor, base, returned] = program.statements.as_slice() else {
         return Err(format!(
@@ -91,12 +93,14 @@ fn read_map(
     };
     let valid_vendor = assignment(&vendor.kind, "vendorDir")
         .and_then(dirname_argument)
-        .and_then(dirname_argument)
-        .is_some_and(|file| {
-            matches!(
-                file.kind,
-                ExpressionKind::MagicConstant(MagicConstant::File)
-            )
+        .is_some_and(|dir| {
+            matches!(dir.kind, ExpressionKind::MagicConstant(MagicConstant::Dir))
+                || dirname_argument(dir).is_some_and(|file| {
+                    matches!(
+                        file.kind,
+                        ExpressionKind::MagicConstant(MagicConstant::File)
+                    )
+                })
         });
     let valid_base = assignment(&base.kind, "baseDir")
         .and_then(dirname_argument)
@@ -154,18 +158,18 @@ fn named_variable(expression: &Expression) -> Option<&str> {
     }
 }
 
-fn entry(item: &ArrayItem) -> Result<(&str, &Expression), &'static str> {
+fn entry(item: &ArrayItem) -> Result<(&[u8], &Expression), &'static str> {
     if item.spread || item.by_reference {
         return Err("expected a literal-keyed entry");
     }
-    let key = item.key.as_ref().and_then(literal_string);
+    let key = item.key.as_ref().and_then(literal_bytes);
     key.map(|key| (key, &item.value))
         .ok_or("expected a literal string key")
 }
 
-fn literal_string(expression: &Expression) -> Option<&str> {
+fn literal_bytes(expression: &Expression) -> Option<&[u8]> {
     if let ExpressionKind::Literal(Literal::String(bytes)) = &expression.kind {
-        return std::str::from_utf8(bytes).ok();
+        return Some(bytes);
     }
     None
 }
@@ -177,7 +181,8 @@ fn path(value: &Expression, root: &Path, vendor: &Path) -> Result<PathBuf, &'sta
             left,
             right,
         } => {
-            let suffix = literal_string(right)
+            let suffix = literal_bytes(right)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
                 .and_then(|s| s.strip_prefix('/'))
                 .ok_or("expected a literal path suffix starting with /")?;
             (left.as_ref(), suffix)
@@ -192,4 +197,54 @@ fn path(value: &Expression, root: &Path, vendor: &Path) -> Result<PathBuf, &'sta
     // Composer concatenates the slash text even when the suffix starts with
     // another slash. Path::join would interpret that as an absolute path.
     Ok(base.join(suffix.trim_start_matches('/')))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn classmap_preserves_binary_names_in_both_literal_forms() {
+        let dir = tempfile::tempdir().unwrap();
+        let maps = dir.path().join("vendor/composer");
+        std::fs::create_dir_all(&maps).unwrap();
+        let header = "<?php $vendorDir = dirname(__DIR__); $baseDir = dirname($vendorDir); return ";
+        std::fs::write(maps.join("autoload_psr4.php"), format!("{header}[];")).unwrap();
+        for key in [br#""\xa9""#.as_slice(), b"'\xa9'"] {
+            let map = [
+                header.as_bytes(),
+                b"[",
+                key,
+                b" => $vendorDir . '/ValueWrapper.php'];",
+            ]
+            .concat();
+            std::fs::write(maps.join("autoload_classmap.php"), map).unwrap();
+            let autoload = super::load(dir.path()).unwrap();
+            assert_eq!(
+                autoload.classmap[b"\xa9".as_slice()],
+                dir.path().join("vendor/ValueWrapper.php")
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_both_composer_directory_headers_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("autoload_classmap.php");
+        for (expr, valid) in [
+            ("dirname(__DIR__)", true),
+            ("dirname(dirname(__FILE__))", true),
+            ("dirname(__FILE__)", false),
+            ("dirname(getcwd())", false),
+        ] {
+            std::fs::write(
+                &file,
+                format!("<?php $vendorDir = {expr}; $baseDir = dirname($vendorDir); return [];"),
+            )
+            .unwrap();
+            assert_eq!(
+                super::read_map(&file, false, |_| Ok(())).is_ok(),
+                valid,
+                "{expr}"
+            );
+        }
+    }
 }

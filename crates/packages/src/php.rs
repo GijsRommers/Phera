@@ -44,16 +44,22 @@ pub(crate) fn quote_bytes(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn relative(from: &Path, to: &Path) -> String {
-    let from: Vec<_> = from.components().collect();
-    let to: Vec<_> = to.components().collect();
-    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
-    let mut parts = vec!["..".to_owned(); from.len() - shared];
-    parts.extend(
-        to[shared..]
-            .iter()
-            .map(|part| part.as_os_str().to_string_lossy().into_owned()),
-    );
-    parts.join("/")
+    let mut from = from.components().peekable();
+    let mut to = to.components().peekable();
+    while from.peek().is_some() && from.peek() == to.peek() {
+        from.next();
+        to.next();
+    }
+    let mut result = String::new();
+    for _ in from {
+        result.push_str("../");
+    }
+    for part in to {
+        result.push_str(&part.as_os_str().to_string_lossy());
+        result.push('/');
+    }
+    result.pop();
+    result
 }
 
 pub(crate) fn path(path: &Path, vendor: &Path, root: &Path) -> String {

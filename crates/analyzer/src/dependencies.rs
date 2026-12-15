@@ -25,12 +25,8 @@ impl Dependencies {
                 .collect(),
             ..Self::default()
         };
-        if let Some(autoload) = &dependencies.autoload {
-            dependencies.seen_files = checked
-                .iter()
-                .filter_map(|p| p.canonicalize().ok())
-                .collect();
-            for path in autoload.files.clone() {
+        if let Some(autoload) = &mut dependencies.autoload {
+            for path in std::mem::take(&mut autoload.files) {
                 dependencies.load_file(index, &path)?;
             }
         }
