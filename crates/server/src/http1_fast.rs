@@ -11,6 +11,7 @@
 use std::cell::{Cell, RefCell};
 use std::future::{Future, poll_fn};
 use std::io::{self, IoSlice};
+use std::mem::MaybeUninit;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -270,7 +271,8 @@ pub(crate) async fn serve_connection(
 ) {
     let _active = ActiveConnectionGuard::enter(worker.clone());
     let mut first_request = true;
-    let mut pending: Option<Vec<u8>> = None;
+    let mut buf = Vec::new();
+    let mut offset = 0;
 
     // Pin ONE shutdown waiter per connection so keep-alive requests never pay
     // per-request `watch::changed` subscribe/unsubscribe overhead.
@@ -286,10 +288,8 @@ pub(crate) async fn serve_connection(
         // Step 1: Acquire non-empty request bytes. Try an immediate non-blocking
         // read first; when no bytes are ready, release the scratch buffer BEFORE
         // parking on `stream.readable()` so idle sockets hold zero heap buffers.
-        let mut buf = if let Some(leftover) = pending.take() {
-            leftover
-        } else {
-            loop {
+        if buf.is_empty() {
+            buf = loop {
                 let mut scratch_buf = worker.scratch.take_read_buf();
                 match stream.try_read_buf(&mut scratch_buf) {
                     Ok(0) => {
@@ -322,15 +322,15 @@ pub(crate) async fn serve_connection(
                         return;
                     }
                 }
-            }
-        };
+            };
+        }
 
         let mut head_started: Option<Instant> = None;
 
         // Step 2 + 3 + 4: Parse the HTTP/1.x request head (or sniff HTTP/2
         // preface), finish reading any fragmented head or partial fixed-length
         // body via boxed cold helpers, construct `Request`, and return the
-        // scratch read buffer BEFORE awaiting the PHP handler.
+        // scratch before awaiting the handler unless it holds pipelined bytes.
         let (meta, answer_fut) = loop {
             if first_request && starts_like_h2_preface(&buf) {
                 if buf.len() >= H2_PREFACE.len() {
@@ -368,18 +368,13 @@ pub(crate) async fn serve_connection(
                 BadRequest,
             }
             let action = match parse_fast_request(
-                &buf,
+                &buf[offset..],
                 worker.limits.max_body_bytes,
                 peer,
                 worker.local_addr,
             ) {
                 ParseResult::Ready(ready) => {
                     let meta = ready.meta;
-                    let total_needed = meta.head_len + meta.content_length;
-                    if buf.len() > total_needed {
-                        pending = Some(buf[total_needed..].to_vec());
-                    }
-                    worker.scratch.return_read_buf(buf);
                     let fut = answer(
                         worker.handler.clone(),
                         ready.request,
@@ -393,6 +388,13 @@ pub(crate) async fn serve_connection(
                 ParseResult::FallbackToHyper => HeadAction::FallbackToHyper,
                 ParseResult::BadRequest => HeadAction::BadRequest,
             };
+
+            // Only fragmented requests and Hyper need the unread prefix at zero.
+            // A complete pipeline advances a cursor without copying its suffix.
+            if offset != 0 {
+                buf.drain(..offset);
+                offset = 0;
+            }
 
             match action {
                 HeadAction::NeedBody(meta) => {
@@ -410,12 +412,7 @@ pub(crate) async fn serve_connection(
                         worker.scratch.return_read_buf(buf);
                         return;
                     }
-                    let total_needed = meta.head_len + meta.content_length;
                     let request = build_request(&buf, meta, peer, worker.local_addr);
-                    if buf.len() > total_needed {
-                        pending = Some(buf[total_needed..].to_vec());
-                    }
-                    worker.scratch.return_read_buf(buf);
                     let fut = answer(
                         worker.handler.clone(),
                         request,
@@ -472,6 +469,11 @@ pub(crate) async fn serve_connection(
             }
         };
 
+        offset += meta.head_len + meta.content_length;
+        if offset == buf.len() {
+            worker.scratch.return_read_buf(std::mem::take(&mut buf));
+            offset = 0;
+        }
         first_request = false;
 
         let is_head = meta.is_head;
@@ -487,7 +489,7 @@ pub(crate) async fn serve_connection(
         // `biased;` polls `answer_fut` first so synchronous handlers never even
         // poll `wait_peer_closed`; async handlers observe a client disconnect
         // promptly and detach cleanly via `ResponseTask::drop`.
-        let watch_disconnect = pending.is_none();
+        let watch_disconnect = buf.is_empty();
         let mut response = tokio::select! {
             biased;
             response = answer_fut => response,
@@ -503,23 +505,20 @@ pub(crate) async fn serve_connection(
             .limits
             .keepalive_shed_at
             .is_some_and(|threshold| worker.active_connections.get() >= threshold);
-        let handler_closed = response.headers.iter().any(|(name, value)| {
-            name.eq_ignore_ascii_case("connection") && contains_token_ascii_ci(value, b"close")
-        });
-        let keep_alive = client_keep_alive && !handler_closed && !shedding && !*shutdown.borrow();
+        let keep_alive = client_keep_alive && !shedding && !*shutdown.borrow();
 
         // Step 7: Serialize and write the HTTP/1.1 response directly.
-        let write_ok = write_response(
+        let reuse = write_response(
             &mut stream,
             response,
             is_head,
             version,
             keep_alive,
-            pending.is_none(),
+            watch_disconnect,
             &worker.scratch,
         )
         .await;
-        if !write_ok || !keep_alive {
+        if !reuse {
             let _ = stream.shutdown().await;
             return;
         }
@@ -656,11 +655,7 @@ fn build_request_from_parsed(
         Some((p, q)) => (p.to_owned(), q.to_owned()),
         None => (target_str.to_owned(), String::new()),
     };
-    let target = if query.is_empty() && target_str.len() == path.len() {
-        path.clone()
-    } else {
-        target_str.to_owned()
-    };
+    let target = target_str.to_owned();
     let mut headers = Vec::with_capacity(raw_headers.len());
     for header in raw_headers {
         let lower = header.name.to_ascii_lowercase();
@@ -691,9 +686,9 @@ fn parse_fast_request(
     peer: SocketAddr,
     local_addr: SocketAddr,
 ) -> ParseResult {
-    let mut raw_headers = [httparse::EMPTY_HEADER; MAX_FAST_HEADERS];
-    let mut req = httparse::Request::new(&mut raw_headers);
-    let head_len = match req.parse(buf) {
+    let mut raw_headers = [MaybeUninit::uninit(); MAX_FAST_HEADERS];
+    let mut req = httparse::Request::new(&mut []);
+    let head_len = match req.parse_with_uninit_headers(buf, &mut raw_headers) {
         Ok(httparse::Status::Complete(len)) => len,
         Ok(httparse::Status::Partial) => return ParseResult::Partial,
         Err(httparse::Error::TooManyHeaders) => return ParseResult::FallbackToHyper,
@@ -726,7 +721,6 @@ fn parse_fast_request(
 
     for header in req.headers.iter() {
         let name = header.name;
-        let value = trim_ows(header.value);
         if name.eq_ignore_ascii_case("transfer-encoding")
             || name.eq_ignore_ascii_case("upgrade")
             || name.eq_ignore_ascii_case("expect")
@@ -739,7 +733,7 @@ fn parse_fast_request(
             }
             has_host = true;
         } else if name.eq_ignore_ascii_case("content-length") {
-            let Ok(text) = std::str::from_utf8(value) else {
+            let Ok(text) = std::str::from_utf8(trim_ows(header.value)) else {
                 return ParseResult::BadRequest;
             };
             let Ok(parsed_len) = text.parse::<usize>() else {
@@ -752,14 +746,14 @@ fn parse_fast_request(
             }
             content_length = Some(parsed_len);
         } else if name.eq_ignore_ascii_case("connection") {
-            if contains_token_ascii_ci(value, b"close") {
-                connection_close = true;
-            }
-            if contains_token_ascii_ci(value, b"keep-alive") {
-                connection_keep_alive = true;
-            }
-            if contains_token_ascii_ci(value, b"upgrade") {
-                return ParseResult::FallbackToHyper;
+            for token in header.value.split(|&b| b == b',').map(trim_ows) {
+                if token.eq_ignore_ascii_case(b"close") {
+                    connection_close = true;
+                } else if token.eq_ignore_ascii_case(b"keep-alive") {
+                    connection_keep_alive = true;
+                } else if token.eq_ignore_ascii_case(b"upgrade") {
+                    return ParseResult::FallbackToHyper;
+                }
             }
         }
     }
@@ -799,9 +793,9 @@ fn parse_fast_request(
 }
 
 fn build_request(buf: &[u8], meta: HeadMeta, peer: SocketAddr, local_addr: SocketAddr) -> Request {
-    let mut raw_headers = [httparse::EMPTY_HEADER; MAX_FAST_HEADERS];
-    let mut req = httparse::Request::new(&mut raw_headers);
-    let _ = req.parse(&buf[..meta.head_len]);
+    let mut raw_headers = [MaybeUninit::uninit(); MAX_FAST_HEADERS];
+    let mut req = httparse::Request::new(&mut []);
+    let _ = req.parse_with_uninit_headers(&buf[..meta.head_len], &mut raw_headers);
     let method_str = req.method.unwrap_or("GET");
     let target_str = req.path.unwrap_or("/");
     build_request_from_parsed(
@@ -909,7 +903,7 @@ fn write_status_and_headers(
     headers: &[(String, Vec<u8>)],
     framing: HeadFraming,
     scratch: &WorkerScratch,
-) {
+) -> bool {
     let status = if (100..=999).contains(&status) {
         status
     } else {
@@ -926,27 +920,44 @@ fn write_status_and_headers(
     }
     out.extend_from_slice(b"\r\n");
 
-    let mut has_date = false;
-    let mut has_connection = false;
-    for (name, value) in headers {
-        if !valid_header_name(name) || !valid_header_value(value) {
-            continue;
-        }
-        if !is_switching_protocols
-            && (name.eq_ignore_ascii_case("content-length")
-                || name.eq_ignore_ascii_case("transfer-encoding"))
-        {
-            continue;
-        }
-        if name.eq_ignore_ascii_case("date") {
-            has_date = true;
-        } else if name.eq_ignore_ascii_case("connection") {
-            if !framing.keep_alive {
-                // We will emit a clean `connection: close` below.
+    const DATE: u64 = 1;
+    const CONNECTION: u64 = 2;
+    const CHECKED_CLOSE: u64 = 4;
+    let mut seen = 0;
+    let mut keep_alive = framing.keep_alive;
+    for (index, (name, value)) in headers.iter().enumerate() {
+        // Standard names are already valid tokens. Only Connection can
+        // change reuse, and a later close suppresses every Connection line.
+        let flag = match name.len() {
+            4 if name.eq_ignore_ascii_case("date") => DATE,
+            10 if name.eq_ignore_ascii_case("connection") => {
+                if seen & CHECKED_CLOSE == 0 && keep_alive {
+                    seen |= CHECKED_CLOSE;
+                    keep_alive = !contains_token_ascii_ci(value, b"close")
+                        && !headers[index + 1..].iter().any(|(key, val)| {
+                            key.eq_ignore_ascii_case("connection")
+                                && contains_token_ascii_ci(val, b"close")
+                        });
+                }
+                if !keep_alive {
+                    continue;
+                }
+                CONNECTION
+            }
+            12 if name.eq_ignore_ascii_case("content-type") => 0,
+            14 if !is_switching_protocols && name.eq_ignore_ascii_case("content-length") => {
                 continue;
             }
-            has_connection = true;
+            17 if !is_switching_protocols && name.eq_ignore_ascii_case("transfer-encoding") => {
+                continue;
+            }
+            _ if valid_header_name(name) => 0,
+            _ => continue,
+        };
+        if !valid_header_value(value) {
+            continue;
         }
+        seen |= flag;
         out.extend_from_slice(name.as_bytes());
         out.extend_from_slice(b": ");
         out.extend_from_slice(value);
@@ -961,16 +972,17 @@ fn write_status_and_headers(
         out.extend_from_slice(b"\r\n");
     }
 
-    if !framing.keep_alive {
+    if !keep_alive {
         out.extend_from_slice(b"connection: close\r\n");
-    } else if framing.version == HttpVersion::Http10 && !has_connection {
+    } else if framing.version == HttpVersion::Http10 && seen & CONNECTION == 0 {
         out.extend_from_slice(b"connection: keep-alive\r\n");
     }
 
-    if !has_date {
+    if seen & DATE == 0 {
         scratch.write_date_header(out);
     }
     out.extend_from_slice(b"\r\n");
+    keep_alive
 }
 
 async fn write_all_fast(stream: &mut TcpStream, bytes: &[u8]) -> bool {
@@ -985,6 +997,21 @@ async fn write_all_fast(stream: &mut TcpStream, bytes: &[u8]) -> bool {
                 }
                 return true;
             }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Keep framing and payload separate without a syscall per slice. Advance
+/// across slice boundaries on short writes, including inside the chunk size.
+#[cold]
+async fn write_parts(stream: &mut TcpStream, mut parts: &mut [IoSlice<'_>]) -> bool {
+    while !parts.is_empty() {
+        match stream.write_vectored(parts).await {
+            Ok(0) => return false,
+            Ok(n) => IoSlice::advance_slices(&mut parts, n),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => return false,
         }
@@ -1042,6 +1069,7 @@ fn write_response<'a>(
 
     // Serialize `Body::Bytes` synchronously before creating the async future so
     // `Response` never occupies space in `serve_connection`'s idle future.
+    let mut reuse = keep_alive;
     let prepared = match response.body {
         Body::Bytes(body_bytes) => {
             let content_length = if bodyless_status {
@@ -1054,7 +1082,7 @@ fn write_response<'a>(
                 Some(body_bytes.len() as u64)
             };
             let mut out = scratch.take_write_buf();
-            write_status_and_headers(
+            reuse = write_status_and_headers(
                 &mut out,
                 status,
                 &response.headers,
@@ -1094,13 +1122,12 @@ fn write_response<'a>(
             PreparedWrite::Single(stream, out) => {
                 let ok = write_all_fast(stream, &out).await;
                 scratch.return_write_buf(out);
-                ok
+                ok && reuse
             }
-            PreparedWrite::HeadAndBody(stream, out, body_bytes) => {
-                let ok =
-                    write_all_fast(stream, &out).await && write_all_fast(stream, &body_bytes).await;
+            PreparedWrite::HeadAndBody(stream, out, body) => {
+                let ok = write_parts(stream, &mut [IoSlice::new(&out), IoSlice::new(&body)]).await;
                 scratch.return_write_buf(out);
-                ok
+                ok && reuse
             }
             PreparedWrite::Cold(fut) => fut.await,
         }
@@ -1127,7 +1154,7 @@ fn write_non_bytes_response<'a>(
             Body::File(slice) => {
                 let content_length = (!bodyless_status).then_some(slice.length);
                 let mut out = scratch.take_write_buf();
-                write_status_and_headers(
+                let reuse = write_status_and_headers(
                     &mut out,
                     status,
                     &headers,
@@ -1145,7 +1172,7 @@ fn write_non_bytes_response<'a>(
                     return false;
                 }
                 if omit_body || slice.length == 0 {
-                    return true;
+                    return reuse;
                 }
                 let mut file = File::from_std(slice.file);
                 let mut remaining = slice.length;
@@ -1162,12 +1189,12 @@ fn write_non_bytes_response<'a>(
                     }
                     remaining -= read as u64;
                 }
-                true
+                reuse
             }
             Body::Stream(mut stream_body) => {
                 let chunked = !omit_body && version == HttpVersion::Http11;
                 let mut out = scratch.take_write_buf();
-                write_status_and_headers(
+                let reuse = write_status_and_headers(
                     &mut out,
                     status,
                     &headers,
@@ -1185,7 +1212,7 @@ fn write_non_bytes_response<'a>(
                     return false;
                 }
                 if omit_body {
-                    return true;
+                    return reuse;
                 }
                 loop {
                     let next = if watch_disconnect {
@@ -1207,10 +1234,21 @@ fn write_non_bytes_response<'a>(
                         continue;
                     }
                     if chunked {
-                        let header = format!("{:x}\r\n", bytes.len());
-                        if stream.write_all(header.as_bytes()).await.is_err()
-                            || stream.write_all(&bytes).await.is_err()
-                            || stream.write_all(b"\r\n").await.is_err()
+                        use std::io::Write;
+                        let mut header = [0; 2 * size_of::<usize>() + 2];
+                        let mut tail = &mut header[..];
+                        write!(tail, "{:x}\r\n", bytes.len())
+                            .expect("space for hex length and CRLF");
+                        let len = 2 * size_of::<usize>() + 2 - tail.len();
+                        if !write_parts(
+                            stream,
+                            &mut [
+                                IoSlice::new(&header[..len]),
+                                IoSlice::new(&bytes),
+                                IoSlice::new(b"\r\n"),
+                            ],
+                        )
+                        .await
                         {
                             return false;
                         }
@@ -1219,7 +1257,7 @@ fn write_non_bytes_response<'a>(
                     }
                 }
                 if chunked {
-                    stream.write_all(b"0\r\n\r\n").await.is_ok()
+                    stream.write_all(b"0\r\n\r\n").await.is_ok() && reuse
                 } else {
                     false
                 }
