@@ -86,9 +86,14 @@ else
 fi
 
 base_rustflags="${RUSTFLAGS:-}"
+# Leap 4 L1I code layout on top of any caller flags: split the cold basic
+# blocks of hot functions into `.text.unlikely` and align functions to 64 B.
+# Repeated here because an env `RUSTFLAGS` overrides the `[build] rustflags`
+# in `.cargo/config.toml`, and both PGO passes must lay code out alike.
+layout_flags="-Cllvm-args=-split-machine-functions -Cllvm-args=-align-all-functions=6"
 
 echo "==> [1/4] Building PGO-instrumented phera (thin LTO link, full crate instrumentation)"
-RUSTFLAGS="${base_rustflags:+$base_rustflags }-Cprofile-generate=$prof_dir" \
+RUSTFLAGS="${base_rustflags:+$base_rustflags }$layout_flags -Cprofile-generate=$prof_dir" \
     cargo rustc ${locked_args[@]+"${locked_args[@]}"} --release -p phera-cli --bin phera ${target_args[@]+"${target_args[@]}"} -- -Clto=thin
 
 if [[ ! -x "$binary" ]]; then
@@ -295,7 +300,7 @@ echo "==> [3/4] Merging ${#profraw_files[@]} profile files with $llvm_profdata"
 "$llvm_profdata" show --topn=5 "$prof_data"
 
 echo "==> [4/4] Building final fat-LTO PGO release binary"
-RUSTFLAGS="${base_rustflags:+$base_rustflags }-Cprofile-use=$prof_data" \
+RUSTFLAGS="${base_rustflags:+$base_rustflags }$layout_flags -Cprofile-use=$prof_data" \
     cargo build ${locked_args[@]+"${locked_args[@]}"} --release -p phera-cli --bin phera ${target_args[@]+"${target_args[@]}"}
 
 echo "==> Built PGO release binary: $binary"
