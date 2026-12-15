@@ -21,16 +21,9 @@ pub fn date_parse(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 }
 pub fn strtotime(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let input = args::bytes(arguments, 0);
-    if input.is_empty() {
-        return Ok(Value::Bool(false));
-    }
-    let parsed = parse(input);
-    if !parsed.parsed.errors.is_empty() {
-        return Ok(Value::Bool(false));
-    }
     let base = args::int(arguments, 1).unwrap_or_else(crate::functions::now);
     Ok(
-        apply::timestamp(&parsed, base, &crate::zone::current(context))
+        crate::frameless::strtotime(input, base, &crate::zone::current(context))
             .map_or(Value::Bool(false), Value::Int),
     )
 }

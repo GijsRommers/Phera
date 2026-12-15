@@ -59,16 +59,16 @@ pub(crate) fn register(registry: &mut Registry) {
                 )
                 .static_()
                 .returning("static"),
-                MethodEntry::public("isPublic", &[], |_, o, _| flags(o, 1))
-                    .with_direct(|o, a| direct_flags(o, a, 1)),
-                MethodEntry::public("isProtected", &[], |_, o, _| flags(o, 2))
-                    .with_direct(|o, a| direct_flags(o, a, 2)),
-                MethodEntry::public("isPrivate", &[], |_, o, _| flags(o, 4))
-                    .with_direct(|o, a| direct_flags(o, a, 4)),
-                MethodEntry::public("isFinal", &[], |_, o, _| flags(o, 32))
-                    .with_direct(|o, a| direct_flags(o, a, 32)),
-                MethodEntry::public("isAbstract", &[], |_, o, _| flags(o, 64))
-                    .with_direct(|o, a| direct_flags(o, a, 64)),
+                MethodEntry::public("isPublic", &[], |_, o, _| flags(o, crate::frameless::is_public))
+                    .with_direct(|o, a| direct_flags(o, a, crate::frameless::is_public)),
+                MethodEntry::public("isProtected", &[], |_, o, _| flags(o, |m| m.modifiers & 2 != 0))
+                    .with_direct(|o, a| direct_flags(o, a, |m| m.modifiers & 2 != 0)),
+                MethodEntry::public("isPrivate", &[], |_, o, _| flags(o, |m| m.modifiers & 4 != 0))
+                    .with_direct(|o, a| direct_flags(o, a, |m| m.modifiers & 4 != 0)),
+                MethodEntry::public("isFinal", &[], |_, o, _| flags(o, |m| m.modifiers & 32 != 0))
+                    .with_direct(|o, a| direct_flags(o, a, |m| m.modifiers & 32 != 0)),
+                MethodEntry::public("isAbstract", &[], |_, o, _| flags(o, crate::frameless::method_is_abstract))
+                    .with_direct(|o, a| direct_flags(o, a, crate::frameless::method_is_abstract)),
                 MethodEntry::public("isConstructor", &[], |_, o, _| {
                     data(o, |f| {
                         Value::Bool(f.name.eq_ignore_ascii_case("__construct"))
@@ -269,9 +269,9 @@ pub(crate) fn split_method(
         })
 }
 
-fn flags(this: Option<&Rc<Object>>, flag: i64) -> NativeResult {
+fn flags(this: Option<&Rc<Object>>, test: fn(&MemberInfo) -> bool) -> NativeResult {
     inspect(this, |function: &Rc<FunctionInfo>| {
-        Ok(Value::Bool(method(function)?.modifiers & flag != 0))
+        Ok(Value::Bool(test(method(function)?)))
     })?
 }
 
@@ -288,10 +288,12 @@ fn direct_member(
     Some(read(function.member.as_ref()?))
 }
 
-fn direct_flags(object: &Object, arguments: &[Option<Value>], flag: i64) -> Option<Value> {
-    direct_member(object, arguments, |member| {
-        Value::Bool(member.modifiers & flag != 0)
-    })
+fn direct_flags(
+    object: &Object,
+    arguments: &[Option<Value>],
+    test: fn(&MemberInfo) -> bool,
+) -> Option<Value> {
+    direct_member(object, arguments, |member| Value::Bool(test(member)))
 }
 
 fn declaring(

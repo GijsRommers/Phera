@@ -5,26 +5,25 @@ use crate::{calendar::Civil, zone::Zone};
 
 pub fn local_timestamp(zone: &Zone, civil: Civil, daylight: Option<bool>) -> i64 {
     let wall = crate::normalize::timestamp(civil);
+    if zone.name() == "UTC" {
+        return wall;
+    }
     let preferred = zone.offset(wall);
     let guess = wall.wrapping_sub(i64::from(preferred.seconds));
-    let mut candidates = Vec::new();
+    let mut first = None;
     for shift in [0, -172800, 172800] {
         let offset = zone.offset(guess.wrapping_add(shift));
         let timestamp = wall.wrapping_sub(i64::from(offset.seconds));
         let actual = zone.offset(timestamp);
-        if actual.seconds == offset.seconds && !candidates.contains(&timestamp) {
-            candidates.push(timestamp);
+        if actual.seconds == offset.seconds {
+            if daylight.is_none_or(|dst| dst == actual.daylight) {
+                return timestamp;
+            }
+            first.get_or_insert(timestamp);
         }
     }
-    if let Some(daylight) = daylight
-        && let Some(timestamp) = candidates
-            .iter()
-            .find(|timestamp| zone.offset(**timestamp).daylight == daylight)
-    {
-        return *timestamp;
-    }
-    if let Some(timestamp) = candidates.first() {
-        return *timestamp;
+    if let Some(timestamp) = first {
+        return timestamp;
     }
     // A gap has no matching instant. Interpret it using the preceding offset,
     // preserving elapsed minutes instead of snapping to the transition.

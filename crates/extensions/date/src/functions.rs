@@ -4,9 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use phera_extension_api::{ArrayKey, Context, NativeResult, PhpArray, Value, args};
 
-use crate::calendar::{Civil, month_days};
+use crate::calendar::month_days;
 use crate::format::{DAYS, DateFormat, MONTHS};
-use crate::{resolve, zone};
+use crate::{frameless, zone};
 
 pub fn now() -> i64 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
@@ -27,12 +27,12 @@ pub fn gmdate(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 
 fn formatted(context: &mut dyn Context, arguments: &[Value], gmt: bool) -> NativeResult {
     let timestamp = args::int(arguments, 1).unwrap_or_else(now);
-    let zone = if gmt {
-        zone::Zone::default()
+    let format = args::bytes(arguments, 0);
+    Ok(if gmt {
+        frameless::gmdate(format, timestamp)
     } else {
-        zone::current(context)
-    };
-    Ok(DateFormat::new(timestamp, &zone, gmt).render(args::bytes(arguments, 0)))
+        frameless::date(format, timestamp, &zone::current(context))
+    })
 }
 
 pub fn idate(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
@@ -149,25 +149,9 @@ fn make_time(context: &mut dyn Context, arguments: &[Value], gmt: bool) -> Nativ
     } else {
         zone::current(context)
     };
-    let (current, offset) = zone.local(now());
-    let year = args::int(arguments, 5)
-        .map(|year| match year {
-            0..=69 => year + 2000,
-            70..=100 => year + 1900,
-            _ => year,
-        })
-        .unwrap_or(current.year);
-    let civil = Civil {
-        year,
-        month: args::int(arguments, 3).unwrap_or(current.month),
-        day: args::int(arguments, 4).unwrap_or(current.day),
-        hour: args::int(arguments, 0).unwrap_or_default(),
-        minute: args::int(arguments, 1).unwrap_or(current.minute),
-        second: args::int(arguments, 2).unwrap_or(current.second),
-    };
-    Ok(Value::Int(resolve::local_timestamp(
+    Ok(Value::Int(frameless::mktime(
         &zone,
-        civil,
-        Some(offset.daylight),
+        now(),
+        std::array::from_fn(|i| args::int(arguments, i)),
     )))
 }

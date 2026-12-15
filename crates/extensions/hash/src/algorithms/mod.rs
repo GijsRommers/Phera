@@ -196,13 +196,10 @@ impl Algorithm {
         }
         // Sorted by key once, so that every call is a binary search over
         // integers.
-        static BY_KEY: LazyLock<Vec<(u128, Algorithm)>> = LazyLock::new(|| {
-            let mut sorted: Vec<_> = ALGORITHMS
-                .iter()
-                .map(|&(name, algorithm)| {
-                    (key(name.as_bytes()).expect("names are short"), algorithm)
-                })
-                .collect();
+        static BY_KEY: LazyLock<[(u128, Algorithm); ALGORITHMS.len()]> = LazyLock::new(|| {
+            let mut sorted = ALGORITHMS.map(|(name, algorithm)| {
+                (key(name.as_bytes()).expect("names are short"), algorithm)
+            });
             sorted.sort_unstable_by_key(|&(key, _)| key);
             sorted
         });

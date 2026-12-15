@@ -5,6 +5,8 @@
 //! foreach ($items as $key => $value) {}
 //! ```
 
+pub mod frameless;
+
 use phera_extension_api::{
     ArrayKey, Context, Extension, NativeError, Object, PhpArray, Registry, Value,
 };

@@ -164,7 +164,9 @@ pub(super) fn count(context: &mut dyn Context, this: This<'_>, _: &[Value]) -> N
 pub(super) fn get_hash(_: &mut dyn Context, _: This<'_>, args: &[Value]) -> NativeResult {
     let object =
         args::object(args, 0).ok_or_else(|| NativeError::error("Missing object to hash"))?;
-    Ok(Value::from(object.handle_hash()))
+    Ok(Value::from_bytes(&crate::frameless::spl_object_hash(
+        object,
+    )))
 }
 
 pub(super) fn clone_storage(original: &Rc<Object>, copy: &Object) -> Result<(), NativeError> {
