@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use crate::errors::DbError;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Parameter {
     Position(usize),
     Name(String),
@@ -55,6 +55,7 @@ pub struct Sql {
     pub source: String,
     pub parameters: Vec<Parameter>,
     edits: Vec<Edit>,
+    binding_count: usize,
     string_mode: Option<Syntax>,
     escaped_questions: bool,
     unterminated_with_marker: bool,
@@ -76,6 +77,7 @@ impl Sql {
             source,
             parameters: Vec::new(),
             edits: Vec::new(),
+            binding_count: 0,
             string_mode: None,
             escaped_questions: false,
             unterminated_with_marker: false,
@@ -161,7 +163,27 @@ impl Sql {
         {
             return Err(DbError::parameter("mixed named and positional parameters"));
         }
+        let params = &sql.parameters;
+        sql.binding_count = if !matches!(params.first(), Some(Parameter::Name(_))) {
+            params.len()
+        } else if params.len() <= 16 {
+            params
+                .iter()
+                .enumerate()
+                .filter(|(index, param)| !params[..*index].contains(param))
+                .count()
+        } else {
+            params
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+        };
         Ok(sql)
+    }
+
+    /// Repeated named placeholders share a binding in emulated statements.
+    pub fn binding_count(&self) -> usize {
+        self.binding_count
     }
 
     /// Backslashes immediately before a quote can change placeholder visibility

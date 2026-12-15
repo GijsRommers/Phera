@@ -58,6 +58,15 @@ impl RowBuffer {
         self.rows == 0
     }
 
+    /// Reuse short results without pinning a prior large fetchAll allocation
+    /// for the entire lifetime of a worker's prepared statement.
+    pub fn reset_for_execute(&mut self) {
+        self.clear();
+        if self.cells.capacity() > 64 * 1024 / size_of::<Value>() {
+            self.cells = Vec::new();
+        }
+    }
+
     pub fn clear(&mut self) {
         self.cells.clear();
         self.rows = 0;

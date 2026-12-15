@@ -153,7 +153,8 @@ pub const L_POP: MethodEntry = MethodEntry::public_async(
         Param::new("count", ParamType::Int).optional(),
     ],
     command!(Collections, "lpop", "LPOP"),
-);
+)
+.with_ready(ready_command!(Collections, "lpop", "LPOP"));
 
 /// `$redis->lPos(string $key, mixed $value, ?array $options = null)`
 pub const L_POS: MethodEntry = MethodEntry::public_async(
@@ -276,7 +277,8 @@ pub const R_POP: MethodEntry = MethodEntry::public_async(
         Param::new("count", ParamType::Int).optional(),
     ],
     command!(Collections, "rpop", "RPOP"),
-);
+)
+.with_ready(ready_command!(Collections, "rpop", "RPOP"));
 
 /// `$redis->rpoplpush(string $srckey, string $dstkey)`
 pub const RPOPLPUSH: MethodEntry = MethodEntry::public_async(

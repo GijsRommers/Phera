@@ -17,7 +17,9 @@ pub use wire::Notification;
 #[cfg(test)]
 mod tls_tests;
 
+use std::borrow::Cow;
 use std::cell::Cell;
+use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
@@ -26,7 +28,7 @@ use postgres_protocol::message::backend::Message;
 
 use super::{Execution, Prepared, RowBuffer, Rows, connection_error};
 use crate::errors::DbError;
-use crate::parameters::{BoundValue, literal, quote};
+use crate::parameters::{BoundValue, push_literal, quote};
 use crate::placeholders::{Sql, Syntax};
 
 pub struct Postgres {
@@ -42,6 +44,7 @@ pub struct Postgres {
 pub struct Statement(Rc<PdoStatement>);
 
 struct PdoStatement {
+    query: String,
     name: String,
     parsed: Cell<bool>,
     owner: Arc<()>,
@@ -52,9 +55,16 @@ struct OpenStatement {
     owner: Weak<()>,
 }
 
+fn native_query_text(sql: &Sql) -> String {
+    sql.render_into(|i, output| {
+        let _ = write!(output, "${}", i + 1);
+    })
+}
+
 impl Statement {
-    fn new(number: u64) -> Self {
+    fn new(number: u64, sql: &Sql) -> Self {
         Self(Rc::new(PdoStatement {
+            query: native_query_text(sql),
             name: format!("pdo_stmt_{number:08x}"),
             parsed: Cell::new(false),
             owner: Arc::new(()),
@@ -95,8 +105,8 @@ impl Postgres {
         self.run_unprepared("SELECT 1").await.map(|_| ())
     }
 
-    pub fn prepare(&self, number: u64) -> Statement {
-        Statement::new(number)
+    pub fn prepare(&self, number: u64, sql: &Sql) -> Statement {
+        Statement::new(number, sql)
     }
 
     /// Release connections with long-lived PDO handles from retaining every
@@ -125,33 +135,34 @@ impl Postgres {
         let owner = options.postgres_stream.as_ref();
         if matches!(prepared, Prepared::Emulated) {
             let query = if parameters.is_empty() {
-                sql.unbound_sql().into_owned()
+                sql.unbound_sql()
             } else {
                 sql.check_emulation()?;
                 let backslash_strings = self.backslash_strings();
                 sql.check_string_mode(Syntax::Postgres { backslash_strings })?;
-                let literals: Vec<_> = parameters
-                    .iter()
-                    .map(|value| match value {
-                        BoundValue::String(bytes) => quote_string(bytes, backslash_strings),
-                        value => literal(value, false),
-                    })
-                    .collect();
-                sql.render(|index| literals[index].clone())
+                Cow::Owned(sql.render_into(|index, output| match &parameters[index] {
+                    BoundValue::String(bytes) if backslash_strings && bytes.contains(&b'\\') => {
+                        output.push_str(&quote_string(bytes, true));
+                    }
+                    value => push_literal(output, value, false),
+                }))
             };
             self.client.simple(&query).await?;
             return self.read_pdo(query, owner, None).await;
         }
-        let query = sql.render(|i| format!("${}", i + 1));
         let temporary;
         let statement = match prepared {
             Prepared::Postgres { statement, .. } => Some(&*statement.0),
             Prepared::PostgresDeferred { number } => {
-                temporary = Statement::new(*number);
+                temporary = Statement::new(*number, sql);
                 Some(&*temporary.0)
             }
             Prepared::PostgresUnnamed => None,
             _ => return Err(connection_error("Mismatched database driver")),
+        };
+        let query = match statement {
+            Some(statement) => Cow::Borrowed(statement.query.as_str()),
+            None => Cow::Owned(native_query_text(sql)),
         };
         let first = statement.is_none_or(|statement| !statement.parsed.get());
         let close = if first {
@@ -161,14 +172,14 @@ impl Postgres {
         };
         let name = statement.map_or("", |statement| statement.name.as_str());
         self.client
-            .extended(name, first.then_some(query.as_str()), parameters, &close)
+            .extended(name, first.then_some(query.as_ref()), parameters, &close)
             .await?;
         self.read_pdo(query, owner, statement).await
     }
 
     async fn read_pdo(
         &mut self,
-        query: String,
+        query: Cow<'_, str>,
         owner: Option<&Arc<()>>,
         statement: Option<&PdoStatement>,
     ) -> Result<Rows, DbError> {
@@ -187,8 +198,12 @@ impl Postgres {
                 }
                 Message::DataRow(body) => {
                     if let Some(owner) = owner {
-                        self.lazy =
-                            Some(lazy::Active::new(owner, rows.columns.clone(), query, body));
+                        self.lazy = Some(lazy::Active::new(
+                            owner,
+                            rows.columns.clone(),
+                            query.into_owned(),
+                            body,
+                        ));
                         rows.affected = 1;
                         rows.has_pending_rows = true;
                         return Ok(rows);

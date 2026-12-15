@@ -36,7 +36,7 @@ pub fn ordered<'a>(
             return Err(DbError::parameter(&detail));
         }
     }
-    let mut ordered = Vec::new();
+    let mut ordered = Vec::with_capacity(bindings.len());
     for (index, parameter) in sql.parameters.iter().enumerate() {
         let binding = match parameter {
             Parameter::Name(name) => bindings.get(name),
@@ -61,7 +61,13 @@ pub fn ordered<'a>(
 }
 
 pub fn valid_key(sql: &Sql, key: &str) -> bool {
-    sql.parameters.iter().enumerate().any(|(index, parameter)| {
-        key == index.to_string() || matches!(parameter, Parameter::Name(name) if *name == key)
-    })
+    if let Ok(index) = key.parse::<usize>()
+        && index < sql.parameters.len()
+        && (key == "0" || matches!(key.as_bytes().first(), Some(b'1'..=b'9')))
+    {
+        return true;
+    }
+    sql.parameters
+        .iter()
+        .any(|parameter| matches!(parameter, Parameter::Name(name) if name == key))
 }

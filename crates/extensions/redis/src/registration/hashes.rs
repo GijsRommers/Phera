@@ -35,7 +35,8 @@ pub const H_GET: MethodEntry = MethodEntry::public_async(
         Param::new("member", ParamType::String),
     ],
     command!(Collections, "hget", "HGET"),
-);
+)
+.with_ready(ready_command!(Collections, "hget", "HGET"));
 
 /// `$redis->hGetAll(string $key)`
 pub const H_GET_ALL: MethodEntry = MethodEntry::public_async(
