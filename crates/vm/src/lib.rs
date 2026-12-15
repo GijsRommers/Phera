@@ -280,7 +280,7 @@ pub struct Vm {
     /// on (see [`instruction_count_requested`]).
     pub count_instructions: bool,
     /// Windowed dispatches and instructions completed by the hosted word VM.
-    #[cfg(feature = "word-vm")]
+    #[cfg(feature = "word-vm-stats")]
     word_counts: word_vm::WordCounts,
     registry: Arc<Registry>,
     /// All PHP output emitted during this request.
@@ -408,7 +408,7 @@ impl Vm {
             closing_generator: None,
             executed_instructions: 0,
             count_instructions: instruction_count_requested(),
-            #[cfg(feature = "word-vm")]
+            #[cfg(feature = "word-vm-stats")]
             word_counts: Default::default(),
             registry: native.registry.clone(),
             output: vec![],

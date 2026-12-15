@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [features]
 word-vm = ["phera-vm/word-vm"]
+word-vm-stats = ["word-vm", "phera-vm/word-vm-stats"]
 
 [dependencies]
 phera-packages.workspace = true

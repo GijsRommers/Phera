@@ -528,14 +528,14 @@ impl<'p> WordVm<'p> {
 
 /// Per-request coverage of compact dispatch. Debugger, AOT, fast-tier and
 /// instruction-counting loops are deliberately outside these totals.
-#[cfg(feature = "word-vm")]
+#[cfg(feature = "word-vm-stats")]
 #[derive(Default)]
 pub(crate) struct WordCounts {
     windowed: u64,
     completed: u64,
 }
 
-#[cfg(feature = "word-vm")]
+#[cfg(feature = "word-vm-stats")]
 impl WordCounts {
     #[inline(always)]
     pub(crate) fn record(&mut self, completed: bool) {

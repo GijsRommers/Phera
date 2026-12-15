@@ -178,7 +178,7 @@ impl Vm {
                 closing_generator: None,
                 executed_instructions: 0,
                 count_instructions: self.count_instructions,
-                #[cfg(feature = "word-vm")]
+                #[cfg(feature = "word-vm-stats")]
                 word_counts: Default::default(),
                 registry: self.registry.clone(),
                 output: Vec::new(),

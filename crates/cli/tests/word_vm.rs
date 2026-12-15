@@ -40,6 +40,10 @@ try {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert_eq!(output.stdout, b"loaded\n1 42\n");
+    if !cfg!(feature = "word-vm-stats") {
+        assert!(stderr.is_empty(), "{stderr}");
+        return;
+    }
     let (windowed, completed) = stderr
         .trim()
         .strip_prefix("word-vm windowed=")

@@ -190,7 +190,7 @@ pub(crate) struct Machine<'a> {
     /// Whether lean native calls run here (see [`Machine::runs_lean`]).
     pub(super) lean: bool,
     pub(super) count_instructions: bool,
-    #[cfg(feature = "word-vm")]
+    #[cfg(feature = "word-vm-stats")]
     word_counts: &'a mut crate::word_vm::WordCounts,
 }
 
@@ -311,7 +311,7 @@ impl Vm {
                 state: &mut self.state,
                 ini_overrides: &self.ini_overrides,
                 lean,
-                #[cfg(feature = "word-vm")]
+                #[cfg(feature = "word-vm-stats")]
                 word_counts: &mut self.word_counts,
                 count_instructions,
             };
@@ -779,7 +779,11 @@ impl<'a> Machine<'a> {
                     return LoopExit::Invalid;
                 };
                 loop {
-                    let Some(instruction) = instructions.get(ip) else {
+                    #[cfg(feature = "word-vm")]
+                    let stream = words;
+                    #[cfg(not(feature = "word-vm"))]
+                    let stream = instructions;
+                    let Some(current) = stream.get(ip) else {
                         self.work = work;
                         self.publish(ip);
                         return LoopExit::Invalid;
@@ -790,11 +794,12 @@ impl<'a> Machine<'a> {
                         #[cfg(feature = "word-vm")]
                         {
                             let hosted = crate::word_vm::WordVm::hosted_step::<GUARDED>(
-                                words[previous],
+                                current,
                                 slots,
                                 &mut ip,
                                 |constant| self.code.literals(facts).get(constant.index()).cloned(),
                             );
+                            #[cfg(feature = "word-vm-stats")]
                             self.word_counts.record(matches!(
                                 hosted,
                                 Some(ScalarStep::Complete | ScalarStep::Released)
@@ -803,6 +808,11 @@ impl<'a> Machine<'a> {
                                 break 'scalar step;
                             }
                         }
+                        // Only a declined operation needs its full operands.
+                        #[cfg(feature = "word-vm")]
+                        let instruction = &instructions[previous];
+                        #[cfg(not(feature = "word-vm"))]
+                        let instruction = current;
                         match scalar_step_with_reads::<GUARDED, _>(
                             instruction,
                             slots,
@@ -848,7 +858,7 @@ impl<'a> Machine<'a> {
                         }
                     };
                     if step == ScalarStep::Fallback {
-                        break instruction;
+                        break &instructions[previous];
                     }
                     // Only the guarded loop's writes answer `Released`: freeing
                     // what a register held may have queued a destructor.

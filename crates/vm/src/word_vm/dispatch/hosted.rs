@@ -29,11 +29,15 @@ impl WordVm<'_> {
     /// scalar handler to try, `Fallback` goes directly to the host step.
     #[inline(always)]
     pub(crate) fn hosted_step<const GUARDED: bool>(
-        op: WordOp,
+        op: &WordOp,
         regs: &mut Window,
         ip: &mut usize,
         literal: impl FnOnce(ConstId) -> Option<Value>,
     ) -> Option<ScalarStep> {
+        const CALL_METHOD: u8 = W::CallMethod as u8;
+        const CALL_NATIVE_DIRECT: u8 = W::CallNativeDirect as u8;
+        const CHECK_TYPE: u8 = W::CheckType as u8;
+        const RETURN_CHECKED: u8 = W::ReturnChecked as u8;
         let dst = Reg(u16::from(op.a));
         let a = usize::from(op.a);
         let b = usize::from(op.b);
@@ -118,11 +122,11 @@ impl WordVm<'_> {
             }
             // These have no scalar handler. Go straight to the request's
             // call, property or return logic without a second scalar dispatch.
-            CALL | CALL_DIRECT | INIT_CALL | INIT_METHOD_CALL | INIT_STATIC_CALL
-            | INIT_DYNAMIC_CALL | SEND_LOCAL | SEND_VALUE | SEND_TAKE | SEND_CONST | SEND_PATH
-            | RETURN | RETURN_NULL | FETCH | FETCH_PROP | ASSIGN_PROP | NEW | NEW_ARRAY
-            | ARRAY_SET | ARRAY_PUSH | ASSIGN_PATH | RECEIVE_DEFAULT | ITER_START | ITER_NEXT
-            | ITER_NEXT_KEYED | ITER_END | ECHO => {
+            CALL_METHOD | CALL_NATIVE_DIRECT | CHECK_TYPE | RETURN_CHECKED | CALL | CALL_DIRECT
+            | INIT_CALL | INIT_METHOD_CALL | INIT_STATIC_CALL | INIT_DYNAMIC_CALL | SEND_LOCAL
+            | SEND_VALUE | SEND_TAKE | SEND_CONST | SEND_PATH | RETURN | RETURN_NULL | FETCH
+            | FETCH_PROP | ASSIGN_PROP | NEW | NEW_ARRAY | ARRAY_SET | ARRAY_PUSH | ASSIGN_PATH
+            | RECEIVE_DEFAULT | ITER_START | ITER_NEXT | ITER_NEXT_KEYED | ITER_END | ECHO => {
                 return Some(ScalarStep::Fallback);
             }
             _ => return None,
@@ -152,11 +156,11 @@ mod tests {
         let max = (1_i64 << 47) - 1;
         regs[0] = Some(Value::Int(max - 1));
         assert!(matches!(
-            WordVm::hosted_step::<false>(op, &mut regs, &mut ip, |_| None),
+            WordVm::hosted_step::<false>(&op, &mut regs, &mut ip, |_| None),
             Some(ScalarStep::Complete)
         ));
         assert!(matches!(regs[0], Some(Value::Int(n)) if n == max));
-        assert!(WordVm::hosted_step::<false>(op, &mut regs, &mut ip, |_| None).is_none());
+        assert!(WordVm::hosted_step::<false>(&op, &mut regs, &mut ip, |_| None).is_none());
         assert!(matches!(regs[0], Some(Value::Int(n)) if n == max));
         assert_eq!(ip, 7);
     }
@@ -172,11 +176,11 @@ mod tests {
             },
             &mut Vec::new(),
         );
-        assert!(WordVm::hosted_step::<true>(op, &mut regs, &mut ip, |_| None).is_none());
+        assert!(WordVm::hosted_step::<true>(&op, &mut regs, &mut ip, |_| None).is_none());
         assert_eq!(ip, 91);
         regs[255] = Some(Value::Bool(false));
         assert!(matches!(
-            WordVm::hosted_step::<true>(op, &mut regs, &mut ip, |_| None),
+            WordVm::hosted_step::<true>(&op, &mut regs, &mut ip, |_| None),
             Some(ScalarStep::Complete)
         ));
         assert_eq!(ip, 42);

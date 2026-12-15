@@ -125,12 +125,21 @@ checkout, substituting the application's public directory.
 
 ```sh
 cargo build --release -p phera-cli --features word-vm
-PHERA_WORD_VM_STATS=1 target/release/phera serve --workers 1 --preload /path/to/app/public
+target/release/phera serve --workers 1 --preload /path/to/app/public
 ```
 
-The feature also applies to CLI scripts. The environment variable only
-prints counts to stderr. Leave it unset for timing runs. Use a standard
-build without the feature to return to the original dispatch loop.
+The feature also applies to CLI scripts. Use a standard build without
+the feature to return to the original dispatch loop.
+
+For coverage, use a separate diagnostic build. The `word-vm-stats` feature
+enables `word-vm` and adds per-instruction counters. Set the environment
+variable to print them to stderr. The regular `word-vm` build used for
+timings removes both the counters and the reporting code.
+
+```sh
+cargo build -p phera-cli --features word-vm-stats
+PHERA_WORD_VM_STATS=1 target/debug/phera serve --workers 1 --preload /path/to/app/public
+```
 
 The compiled file shares a compact view across requests. Each 8-byte
 instruction keeps its source position, including jump targets and the
