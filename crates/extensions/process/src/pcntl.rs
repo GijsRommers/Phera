@@ -6,15 +6,8 @@ use phera_extension_api::{
     ConstantValue, Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray,
     Registry, Value, args, prepare_single_argument_with,
 };
-use std::sync::LazyLock;
 
 pub fn register_cli(registry: &mut Registry) {
-    static BINARY: LazyLock<String> = LazyLock::new(|| {
-        std::env::current_exe()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    });
-    registry.constant("PHP_BINARY", BINARY.as_str());
     register_signals(registry);
     register_status(registry);
     registry.function(FunctionEntry::sync(
