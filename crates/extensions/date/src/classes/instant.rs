@@ -12,7 +12,7 @@ pub const IMMUTABLE: &str = "DateTimeImmutable";
 pub const INTERFACE: &str = "DateTimeInterface";
 
 #[derive(Clone, Debug)]
-pub(super) struct Instant {
+pub(crate) struct Instant {
     pub timestamp: i64,
     pub micros: i64,
     zone: ZoneKind,
@@ -86,7 +86,7 @@ impl Instant {
         Self::borrow(object).map(|date| date.clone())
     }
 
-    pub(super) fn borrow(object: &Object) -> Result<Ref<'_, Self>, NativeError> {
+    pub(crate) fn borrow(object: &Object) -> Result<Ref<'_, Self>, NativeError> {
         Ref::filter_map(object.native.borrow(), |state| {
             state.as_ref()?.downcast_ref::<Self>()
         })
@@ -125,7 +125,7 @@ impl Instant {
         Ok(value)
     }
 
-    pub(super) fn civil(&self) -> Civil {
+    pub(crate) fn civil(&self) -> Civil {
         let c = self.civil;
         Civil {
             year: c.year,
@@ -137,7 +137,7 @@ impl Instant {
         }
     }
 
-    pub(super) fn format(&self) -> DateFormat<'_> {
+    pub(crate) fn format(&self) -> DateFormat<'_> {
         DateFormat {
             civil: self.civil(),
             offset: Cow::Borrowed(&self.offset),

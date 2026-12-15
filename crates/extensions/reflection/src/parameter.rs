@@ -21,11 +21,17 @@ pub(crate) struct ReflectedParameter {
 
 impl ReflectedParameter {
     fn info(&self) -> Result<&ParameterInfo, phera_extension_api::NativeError> {
-        self.function
-            .parameters
-            .get(self.position)
-            .ok_or_else(|| exception("The parameter specified by its offset could not be found"))
+        parameter_info(&self.function, self.position)
     }
+}
+
+fn parameter_info(
+    function: &FunctionInfo,
+    position: usize,
+) -> Result<&ParameterInfo, phera_extension_api::NativeError> {
+    crate::frameless::get_parameters(function)
+        .get(position)
+        .ok_or_else(|| exception("The parameter specified by its offset could not be found"))
 }
 
 pub(crate) fn register(registry: &mut Registry) {
@@ -45,42 +51,34 @@ pub(crate) fn register(registry: &mut Registry) {
                     construct,
                 ),
                 MethodEntry::public("getName", &[], |_, o, _| {
-                    data(o, |p| Value::from(p.name.as_str()))
+                    data(o, |p| Value::from(crate::frameless::parameter_name(p)))
                 })
-                .with_direct(|o, a| direct(o, a, |p| Value::from(p.name.as_str()))),
+                .with_direct(|o, a| {
+                    direct(o, a, |p| Value::from(crate::frameless::parameter_name(p)))
+                }),
                 MethodEntry::public("getPosition", &[], |_, o, _| {
                     data(o, |p| Value::Int(p.position as i64))
                 })
                 .with_direct(|o, a| direct(o, a, |p| Value::Int(p.position as i64))),
                 MethodEntry::public("hasType", &[], |_, o, _| {
-                    data(o, |p| Value::Bool(p.declared_type.is_some()))
+                    data(o, |p| Value::Bool(crate::frameless::has_type(p)))
                 })
-                .with_direct(|o, a| direct(o, a, |p| Value::Bool(p.declared_type.is_some()))),
+                .with_direct(|o, a| direct(o, a, |p| Value::Bool(crate::frameless::has_type(p)))),
                 MethodEntry::public("getType", &[], |c, o, _| {
                     crate::types::make(c, parameter(o)?.info()?.declared_type.as_deref())
                 }),
                 MethodEntry::public("allowsNull", &[], |_, o, _| {
-                    data(o, |p| {
-                        Value::Bool(
-                            p.declared_type
-                                .as_deref()
-                                .is_none_or(crate::types::allows_null),
-                        )
-                    })
+                    data(o, |p| Value::Bool(crate::frameless::allows_null(p)))
                 })
                 .with_direct(|o, a| {
-                    direct(o, a, |p| {
-                        Value::Bool(
-                            p.declared_type
-                                .as_deref()
-                                .is_none_or(crate::types::allows_null),
-                        )
-                    })
+                    direct(o, a, |p| Value::Bool(crate::frameless::allows_null(p)))
                 }),
                 MethodEntry::public("isOptional", &[], |_, o, _| {
-                    data(o, |p| Value::Bool(p.optional))
+                    data(o, |p| Value::Bool(crate::frameless::is_optional(p)))
                 })
-                .with_direct(|o, a| direct(o, a, |p| Value::Bool(p.optional))),
+                .with_direct(|o, a| {
+                    direct(o, a, |p| Value::Bool(crate::frameless::is_optional(p)))
+                }),
                 MethodEntry::public("isVariadic", &[], |_, o, _| {
                     data(o, |p| Value::Bool(p.variadic))
                 })
@@ -98,9 +96,15 @@ pub(crate) fn register(registry: &mut Registry) {
                 })
                 .with_direct(|o, a| direct(o, a, |p| Value::Bool(p.promoted))),
                 MethodEntry::public("isDefaultValueAvailable", &[], |_, o, _| {
-                    data(o, |p| Value::Bool(p.default.is_some()))
+                    data(o, |p| {
+                        Value::Bool(crate::frameless::is_default_value_available(p))
+                    })
                 })
-                .with_direct(|o, a| direct(o, a, |p| Value::Bool(p.default.is_some()))),
+                .with_direct(|o, a| {
+                    direct(o, a, |p| {
+                        Value::Bool(crate::frameless::is_default_value_available(p))
+                    })
+                }),
                 MethodEntry::public_async("getDefaultValue", &[], default_value),
                 MethodEntry::public("isDefaultValueConstant", &[], |_, o, _| {
                     inspect(o, |parameter: &ReflectedParameter| {
@@ -212,18 +216,21 @@ fn direct_is_default_value_constant(object: &Object, arguments: &[Option<Value>]
 
 pub(crate) fn make(
     context: &mut dyn Context,
-    function: Rc<FunctionInfo>,
+    function: &Rc<FunctionInfo>,
     position: usize,
 ) -> NativeResult {
-    let value = ReflectedParameter { function, position };
-    let name = value.info()?.name.clone();
+    let value = ReflectedParameter {
+        function: function.clone(),
+        position,
+    };
+    let name = crate::frameless::parameter_name(parameter_info(function, position)?);
     let closure = match &value.function.target {
         FunctionTarget::Closure(closure) | FunctionTarget::ClosureInvoke(closure) => {
             closure.upgrade()
         }
         _ => None,
     };
-    let reflected = allocate(context, "ReflectionParameter", Some(&name), value)?;
+    let reflected = allocate(context, "ReflectionParameter", Some(name), value)?;
     if let (Some(closure), Value::Object(object)) = (closure, &reflected) {
         crate::keep(object, Value::Object(closure));
     }

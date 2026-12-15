@@ -6,7 +6,7 @@ use super::{This, datetime_factory, instant::Instant, make, receiver, state, zon
 use crate::{calendar::Civil, parse, parse_format::result::ParsedZone};
 
 pub fn format(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
-    format_object(receiver(this)?, args::bytes(arguments, 0))
+    crate::frameless::datetime_format(receiver(this)?, args::bytes(arguments, 0))
 }
 
 pub(super) fn direct_format(
@@ -17,12 +17,7 @@ pub(super) fn direct_format(
         return None;
     };
     let format = format.as_str_bytes()?;
-    format_object(object, format).ok()
-}
-
-fn format_object(object: &phera_extension_api::Object, format: &[u8]) -> NativeResult {
-    let date = Instant::borrow(object)?;
-    Ok(date.format().render(format))
+    crate::frameless::datetime_format(object, format).ok()
 }
 
 /// `getTimestamp()` run by a method site on its receiver: an object whose
@@ -33,7 +28,7 @@ pub(super) fn direct_timestamp(
     arguments: &[Option<Value>],
 ) -> Option<Value> {
     let [] = arguments else { return None };
-    Some(Value::Int(Instant::read(object).ok()?.timestamp))
+    Some(Value::Int(crate::frameless::timestamp(object).ok()?))
 }
 
 /// `getMicrosecond()` run by a method site (see [`direct_timestamp`]).
@@ -42,7 +37,7 @@ pub(super) fn direct_micros(
     arguments: &[Option<Value>],
 ) -> Option<Value> {
     let [] = arguments else { return None };
-    Some(Value::Int(Instant::read(object).ok()?.micros))
+    Some(Value::Int(Instant::borrow(object).ok()?.micros))
 }
 
 /// `getOffset()` run by a method site (see [`direct_timestamp`]).
@@ -51,12 +46,12 @@ pub(super) fn direct_offset(
     arguments: &[Option<Value>],
 ) -> Option<Value> {
     let [] = arguments else { return None };
-    let date = Instant::read(object).ok()?;
+    let date = Instant::borrow(object).ok()?;
     Some(Value::Int(i64::from(date.offset.seconds)))
 }
 
 pub fn timestamp(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    Ok(Value::Int(Instant::borrow(receiver(this)?)?.timestamp))
+    Ok(Value::Int(crate::frameless::timestamp(receiver(this)?)?))
 }
 
 pub fn micros(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {

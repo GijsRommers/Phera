@@ -507,7 +507,7 @@ fn keep_closure_skips_fresh_objects_and_clears_on_rebind() {
     // Freshly allocated parameter for a non-closure function never creates RETAINED.
     let mut context = TestContext::default();
     let function = sample_function_info("resolve", None, false, vec![sample_parameter("id", 0)]);
-    let Value::Object(param) = crate::parameter::make(&mut context, function, 0).unwrap() else {
+    let Value::Object(param) = crate::parameter::make(&mut context, &function, 0).unwrap() else {
         panic!("expected ReflectionParameter");
     };
     assert!(!param.has(&retained_key));
@@ -818,4 +818,20 @@ fn class_members_lookup_uses_linked_method_target() {
         &context.targets[2],
         FunctionTarget::LinkedMethod { class: 42, name } if name == "make"
     ));
+}
+
+#[test]
+fn frameless_nullable_variadic_has_no_default() {
+    use crate::frameless::*;
+    let mut p = sample_parameter("args", 0);
+    p.declared_type = Some("int|string|null".into());
+    p.optional = true;
+    p.variadic = true;
+    let f = sample_function_info("run", None, false, vec![p]);
+    let [p] = get_parameters(&f) else {
+        panic!("expected one parameter")
+    };
+    assert_eq!(parameter_name(p), "args");
+    assert!(has_type(p) && allows_null(p) && is_optional(p));
+    assert!(!is_default_value_available(p));
 }
