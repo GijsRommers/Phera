@@ -2,14 +2,16 @@
 
 use std::rc::Rc;
 
-use icu_casemap::CaseMapper;
+use icu_casemap::{CaseMapper, TitlecaseMapper};
 use icu_experimental::transliterate::Transliterator;
-use icu_locale::LanguageIdentifier;
+use icu_locale::subtags::Language;
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use icu_properties::{
     CodePointMapData, PropertyParser,
     props::{GeneralCategory, GeneralCategoryGroup, Script},
 };
+use icu_segmenter::WordSegmenter;
+use writeable::Writeable;
 
 const SCRIPTS: &[(Script, &str, &str)] = &[
     (Script::Arabic, "Arabic", "arab"),
@@ -53,6 +55,7 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("Russian", "ru"),
     ("Serbian", "sr"),
     ("Ukrainian", "uk"),
+    ("Uzbek", "uz"),
 ];
 
 type ScriptTransforms = Vec<(Script, Rc<Transliterator>)>;
@@ -61,8 +64,9 @@ type ScriptTransforms = Vec<(Script, Rc<Transliterator>)>;
 pub enum Step {
     Rule(Rc<Transliterator>),
     Scripts(Rc<ScriptTransforms>),
-    Lower,
-    Upper,
+    Lower(Language),
+    Upper(Language),
+    Title(Language),
     Nfc,
     Nfd,
     Nfkc,
@@ -88,8 +92,9 @@ impl Step {
         }
         let id = id.strip_prefix("any-").unwrap_or(&id);
         Some(match id {
-            "lower" | "lower()" => Self::Lower,
-            "upper" | "upper()" => Self::Upper,
+            "lower" | "lower()" => Self::Lower(Language::UNKNOWN),
+            "upper" | "upper()" => Self::Upper(Language::UNKNOWN),
+            "title" | "title()" => Self::Title(Language::UNKNOWN),
             "nfc" => Self::Nfc,
             "nfd" => Self::Nfd,
             "nfkc" => Self::Nfkc,
@@ -110,6 +115,16 @@ impl Step {
             "halfwidth-fullwidth" => Self::Rule(compiled("und-t-d0-fwidth")?),
             _ => {
                 let (name, target) = id.split_once('-')?;
+                // ICU registers only these language-specific case transforms.
+                if matches!(name, "az" | "el" | "lt" | "tr" | "nl") {
+                    let locale = name.parse().ok()?;
+                    return match target {
+                        "lower" if name != "nl" => Some(Self::Lower(locale)),
+                        "upper" if name != "nl" => Some(Self::Upper(locale)),
+                        "title" => Some(Self::Title(locale)),
+                        _ => None,
+                    };
+                }
                 if target == "latin/bgn" {
                     Self::Rule(bgn(name)?)
                 } else {
@@ -137,12 +152,29 @@ impl Step {
         match self {
             Self::Rule(rule) => rule.transliterate(input),
             Self::Scripts(rules) => script_runs(&input, rules),
-            Self::Lower => CaseMapper::new()
-                .lowercase_to_string(&input, &LanguageIdentifier::UNKNOWN)
+            Self::Lower(locale) => CaseMapper::new()
+                .lowercase_to_string(&input, &(*locale).into())
                 .into_owned(),
-            Self::Upper => CaseMapper::new()
-                .uppercase_to_string(&input, &LanguageIdentifier::UNKNOWN)
+            Self::Upper(locale) => CaseMapper::new()
+                .uppercase_to_string(&input, &(*locale).into())
                 .into_owned(),
+            Self::Title(locale) => {
+                let mapper = TitlecaseMapper::new();
+                let locale = (*locale).into();
+                let mut output = String::with_capacity(input.len());
+                let mut start = 0;
+                for end in WordSegmenter::new_dictionary(Default::default())
+                    .segment_str(&input)
+                    .skip(1)
+                {
+                    mapper
+                        .titlecase_segment(&input[start..end], &locale, Default::default())
+                        .write_to(&mut output)
+                        .expect("writing to a String is infallible");
+                    start = end;
+                }
+                output
+            }
             Self::Nfc => ComposingNormalizer::new_nfc()
                 .normalize(&input)
                 .into_owned(),
@@ -176,6 +208,9 @@ fn bgn(name: &str) -> Option<Rc<Transliterator>> {
     let (_, language) = LANGUAGES
         .iter()
         .find(|(key, _)| name.eq_ignore_ascii_case(key))?;
+    if *language == "uz" {
+        return compiled("uz-t-uz-cyrl-m0-bgn");
+    }
     compiled(&format!("{language}-Latn-t-{language}-m0-bgn"))
 }
 
@@ -229,6 +264,8 @@ pub fn ids() -> impl Iterator<Item = String> {
         "Latin-ASCII",
         "Lower",
         "Upper",
+        "Any-Title",
+        "nl-Title",
         "NFC",
         "NFD",
         "NFKC",
@@ -239,6 +276,11 @@ pub fn ids() -> impl Iterator<Item = String> {
     ]
     .into_iter()
     .map(str::to_owned)
+    .chain(
+        ["az", "el", "lt", "tr"]
+            .into_iter()
+            .flat_map(|lang| ["Lower", "Upper", "Title"].map(|case| format!("{lang}-{case}"))),
+    )
     .chain(SCRIPTS.iter().map(|(_, name, _)| format!("{name}-Latin")))
     .chain(SCRIPTS.iter().map(|(_, name, _)| format!("Latin-{name}")))
     .chain(
