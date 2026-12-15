@@ -86,7 +86,7 @@ fn install_locked(
     binaries::write(&project, &packages, &paths)?;
     plugins::before_autoload(&project, options, &packages)?;
     runner.event(&project, options, "pre-autoload-dump")?;
-    autoload::generate(&project, &packages, options, &paths)
+    autoload::generate(&project, &lock, &packages, options, &paths)
         .context("Could not generate autoload files; correct the reported PHP file and retry.")?;
     plugins::post_autoload(&project, options, &packages)?;
     runner.event(&project, options, "post-autoload-dump")?;
@@ -189,10 +189,14 @@ pub fn dump_autoload(directory: &Path, options: &Options) -> Result<()> {
     let mut project = Project::read(directory)?;
     let lock = Lock::read(directory)?;
     let mut options = options.clone();
+    // Skip package metadata when reading the installed dev mode.
+    #[derive(serde::Deserialize)]
+    struct Installed {
+        dev: bool,
+    }
     let installed = project.vendor_dir()?.join("composer/installed.json");
     if let Ok(bytes) = fs::read(installed)
-        && let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes)
-        && record["dev"] == false
+        && let Ok(Installed { dev: false }) = serde_json::from_slice(&bytes)
     {
         options.no_dev = true;
     }
@@ -201,7 +205,7 @@ pub fn dump_autoload(directory: &Path, options: &Options) -> Result<()> {
     plugins::prepare(&mut project, &lock, &options, &packages)?;
     let paths = InstallPaths::new(&project, &options, &packages)?;
     runner.event(&project, &options, "pre-autoload-dump")?;
-    autoload::generate(&project, &packages, &options, &paths)?;
+    autoload::generate(&project, &lock, &packages, &options, &paths)?;
     plugins::post_autoload(&project, &options, &packages)?;
     runner.event(&project, &options, "post-autoload-dump")
 }

@@ -64,23 +64,18 @@ pub type ClientResult<T> = Result<T, ClientError>;
 #[derive(Clone, Debug)]
 pub struct WireCmd {
     pub argc: u32,
-    pub body: Vec<u8>,
+    body: SmallVec<[u8; 96]>,
 }
 
 impl WireCmd {
     pub fn new(verb: &str) -> Self {
-        let mut cmd = Self {
-            argc: 0,
-            body: Vec::with_capacity(verb.len() + 16),
-        };
-        cmd.arg_bytes(verb.as_bytes());
-        cmd
+        Self::with_capacity(0, verb)
     }
 
     pub fn with_capacity(body_cap: usize, verb: &str) -> Self {
         let mut cmd = Self {
             argc: 0,
-            body: Vec::with_capacity(body_cap + verb.len() + 16),
+            body: SmallVec::with_capacity(body_cap + verb.len() + 16),
         };
         cmd.arg_bytes(verb.as_bytes());
         cmd
@@ -88,22 +83,21 @@ impl WireCmd {
 
     #[inline]
     pub fn arg_bytes(&mut self, bytes: &[u8]) -> &mut Self {
-        write_bulk(&mut self.body, bytes);
-        self.argc += 1;
-        self
+        self.arg_pair(&[], bytes)
     }
 
     #[inline]
     pub fn arg_pair(&mut self, first: &[u8], second: &[u8]) -> &mut Self {
-        write_bulk_pair(&mut self.body, first, second);
+        let body = &mut self.body;
+        body.reserve(first.len() + second.len() + 8);
+        encode_bulk(first, second, |part| body.extend_from_slice(part));
         self.argc += 1;
         self
     }
 
     #[inline]
     pub fn arg<A: WireArg>(&mut self, value: A) -> &mut Self {
-        value.write_wire(&mut self.body);
-        self.argc += 1;
+        value.write_wire(self);
         self
     }
 
@@ -116,80 +110,80 @@ impl WireCmd {
 
 /// Anything that can be encoded as one RESP2 bulk argument without heap traffic.
 pub trait WireArg {
-    fn write_wire(self, out: &mut Vec<u8>);
+    fn write_wire(self, out: &mut WireCmd);
 }
 
 impl WireArg for &[u8] {
     #[inline]
-    fn write_wire(self, out: &mut Vec<u8>) {
-        write_bulk(out, self);
+    fn write_wire(self, out: &mut WireCmd) {
+        out.arg_bytes(self);
     }
 }
 
 impl WireArg for &Vec<u8> {
     #[inline]
-    fn write_wire(self, out: &mut Vec<u8>) {
-        write_bulk(out, self);
+    fn write_wire(self, out: &mut WireCmd) {
+        out.arg_bytes(self);
     }
 }
 
 impl WireArg for Vec<u8> {
     #[inline]
-    fn write_wire(self, out: &mut Vec<u8>) {
-        write_bulk(out, &self);
+    fn write_wire(self, out: &mut WireCmd) {
+        out.arg_bytes(&self);
     }
 }
 
 impl WireArg for &str {
     #[inline]
-    fn write_wire(self, out: &mut Vec<u8>) {
-        write_bulk(out, self.as_bytes());
+    fn write_wire(self, out: &mut WireCmd) {
+        out.arg_bytes(self.as_bytes());
     }
 }
 
 impl WireArg for &String {
     #[inline]
-    fn write_wire(self, out: &mut Vec<u8>) {
-        write_bulk(out, self.as_bytes());
+    fn write_wire(self, out: &mut WireCmd) {
+        out.arg_bytes(self.as_bytes());
     }
 }
 
 impl WireArg for String {
     #[inline]
-    fn write_wire(self, out: &mut Vec<u8>) {
-        write_bulk(out, self.as_bytes());
+    fn write_wire(self, out: &mut WireCmd) {
+        out.arg_bytes(self.as_bytes());
     }
 }
 
 impl WireArg for i32 {
     #[inline]
-    fn write_wire(self, out: &mut Vec<u8>) {
+    fn write_wire(self, out: &mut WireCmd) {
         let mut buf = itoa::Buffer::new();
-        write_bulk(out, buf.format(self).as_bytes());
+        out.arg_bytes(buf.format(self).as_bytes());
     }
 }
 
 impl WireArg for i64 {
     #[inline]
-    fn write_wire(self, out: &mut Vec<u8>) {
+    fn write_wire(self, out: &mut WireCmd) {
         let mut buf = itoa::Buffer::new();
-        write_bulk(out, buf.format(self).as_bytes());
+        out.arg_bytes(buf.format(self).as_bytes());
     }
 }
 
 impl WireArg for u64 {
     #[inline]
-    fn write_wire(self, out: &mut Vec<u8>) {
+    fn write_wire(self, out: &mut WireCmd) {
         let mut buf = itoa::Buffer::new();
-        write_bulk(out, buf.format(self).as_bytes());
+        out.arg_bytes(buf.format(self).as_bytes());
     }
 }
 
 impl WireArg for usize {
     #[inline]
-    fn write_wire(self, out: &mut Vec<u8>) {
+    fn write_wire(self, out: &mut WireCmd) {
         let mut buf = itoa::Buffer::new();
-        write_bulk(out, buf.format(self).as_bytes());
+        out.arg_bytes(buf.format(self).as_bytes());
     }
 }
 
@@ -203,28 +197,24 @@ pub fn write_array_header(out: &mut Vec<u8>, argc: u32) {
 
 #[inline]
 pub fn write_bulk(out: &mut Vec<u8>, bytes: &[u8]) {
-    let mut buf = itoa::Buffer::new();
-    let len_str = buf.format(bytes.len()).as_bytes();
-    out.reserve(1 + len_str.len() + 2 + bytes.len() + 2);
-    out.push(b'$');
-    out.extend_from_slice(len_str);
-    out.extend_from_slice(b"\r\n");
-    out.extend_from_slice(bytes);
-    out.extend_from_slice(b"\r\n");
+    write_bulk_pair(out, &[], bytes);
 }
 
 #[inline]
 pub fn write_bulk_pair(out: &mut Vec<u8>, first: &[u8], second: &[u8]) {
-    let total = first.len() + second.len();
+    out.reserve(first.len() + second.len() + 8);
+    encode_bulk(first, second, |part| out.extend_from_slice(part));
+}
+
+#[inline]
+fn encode_bulk(first: &[u8], second: &[u8], mut append: impl FnMut(&[u8])) {
     let mut buf = itoa::Buffer::new();
-    let len_str = buf.format(total).as_bytes();
-    out.reserve(1 + len_str.len() + 2 + total + 2);
-    out.push(b'$');
-    out.extend_from_slice(len_str);
-    out.extend_from_slice(b"\r\n");
-    out.extend_from_slice(first);
-    out.extend_from_slice(second);
-    out.extend_from_slice(b"\r\n");
+    append(b"$");
+    append(buf.format(first.len() + second.len()).as_bytes());
+    append(b"\r\n");
+    append(first);
+    append(second);
+    append(b"\r\n");
 }
 
 /// Encodes a 2-argument command (`GET`, `HGETALL`, etc.) directly into `out`.
@@ -261,7 +251,7 @@ pub fn write_cmd_incr(out: &mut Vec<u8>, verb: &[u8], prefix: &[u8], key: &[u8],
     } else {
         write_bulk_pair(out, prefix, key);
     }
-    by.write_wire(out);
+    write_bulk(out, itoa::Buffer::new().format(by).as_bytes());
 }
 
 /// General RESP2/RESP3 value used for async shapes (`Serializer::Json`, streams,
@@ -2232,6 +2222,22 @@ mod tests {
             self.data.set_position((pos + take) as u64);
             Poll::Ready(Ok(()))
         }
+    }
+
+    #[test]
+    fn short_command_stays_inline_and_spills_without_changing_binary_arguments() {
+        let mut cmd = WireCmd::new("BRPOP");
+        cmd.arg_pair(b"ns:", b"a\0b").arg(1_i64);
+        assert!(!cmd.body.spilled());
+        let mut wire = Vec::new();
+        cmd.write_into(&mut wire);
+        assert_eq!(wire, b"*3\r\n$5\r\nBRPOP\r\n$6\r\nns:a\0b\r\n$1\r\n1\r\n");
+        cmd.arg_bytes(&[0xff; 128]);
+        assert!(cmd.body.spilled());
+        wire.clear();
+        cmd.write_into(&mut wire);
+        assert!(wire.starts_with(b"*4\r\n$5\r\nBRPOP\r\n$6\r\nns:a\0b\r\n$1\r\n1\r\n$128\r\n"));
+        assert!(wire.ends_with(&[&[0xff; 128][..], b"\r\n"].concat()));
     }
 
     #[tokio::test]

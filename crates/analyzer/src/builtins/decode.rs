@@ -9,23 +9,34 @@ use std::collections::BTreeMap;
 pub fn decode(data: &str) -> Index {
     let mut index = Index::default();
     for line in data.lines().filter(|l| !l.starts_with('#')) {
-        let f: Vec<_> = line.split('\t').collect();
+        // Class records are the widest row in the generated stub format.
+        let mut row = [""; 10];
+        let mut fields = line.split('\t');
+        let mut len = 0;
+        for (slot, field) in row.iter_mut().zip(&mut fields) {
+            *slot = field;
+            len += 1;
+        }
+        if fields.next().is_some() {
+            continue;
+        }
+        let f = &row[..len];
         if f.len() < 2 {
             continue;
         }
         let name = f[1];
         match f[0] {
             "C" if f.len() == 10 => {
-                index.classes.insert(name.into(), class(&f));
+                index.classes.insert(name.into(), class(f));
             }
             "F" if f.len() == 8 => {
-                index.functions.insert(name.into(), signature(&f));
+                index.functions.insert(name.into(), signature(f));
             }
             "M" if f.len() == 8 => {
                 if let Some((class, method)) = name.split_once("::")
                     && let Some(class) = index.classes.get_mut(class)
                 {
-                    class.methods.insert(method.into(), signature(&f));
+                    class.methods.insert(method.into(), signature(f));
                 }
             }
             "P" if f.len() == 5 => {
@@ -48,11 +59,11 @@ pub fn decode(data: &str) -> Index {
                 if let Some((class, name)) = name.split_once("::")
                     && let Some(class) = index.classes.get_mut(class)
                 {
-                    class.constants.insert(name.into(), constant(&f));
+                    class.constants.insert(name.into(), constant(f));
                 }
             }
             "G" if f.len() == 5 => {
-                index.constants.insert(name.into(), constant(&f));
+                index.constants.insert(name.into(), constant(f));
             }
             _ => {}
         }
@@ -91,8 +102,15 @@ fn signature(f: &[&str]) -> Signature {
         .split(',')
         .filter(|p| !p.is_empty())
         .filter_map(|p| {
-            let p: Vec<_> = p.split(':').collect();
-            (p.len() == 5).then(|| ParameterInfo {
+            let mut fields = p.split(':');
+            let p = [
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+            ];
+            fields.next().is_none().then(|| ParameterInfo {
                 name: p[0].into(),
                 ty: decode_type(p[1]),
                 optional: p[2] == "true",

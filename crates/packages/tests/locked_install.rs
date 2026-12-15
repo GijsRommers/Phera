@@ -63,6 +63,9 @@ fn installs_relocatable_composer_autoloader_and_protects_store() {
         "acme/base",
         &[
             ("src/Thing.php", "<?php namespace Acme; class Thing {}"),
+            ("more/Extra.inc", "<?php namespace Acme; class Extra {}"),
+            ("more/Another.hh", "<?php namespace Acme; class Another {}"),
+            ("more/Skip.inc", "<?php namespace Acme; class Skip {}"),
             ("legacy/Legacy/Item.php", "<?php class Legacy_Item {}"),
             ("include/Loose.php", "<?php return 'include path';"),
             (
@@ -77,9 +80,9 @@ fn installs_relocatable_composer_autoloader_and_protects_store() {
             ),
         ],
     );
-    dependency["autoload"] = json!({"psr-4": {"Acme\\": "src/"},
+    dependency["autoload"] = json!({"psr-4": {"Acme\\": ["src/", "more/"]},
         "psr-0": {"Legacy_": "legacy/"}, "classmap": ["map/"],
-        "exclude-from-classmap": ["/map/excluded.php"], "files": ["files.php"]});
+        "exclude-from-classmap": ["/map/excluded.php", "/more/Skip.inc"], "files": ["files.php"]});
     dependency["bin"] = json!(["bin/tool"]);
     dependency["include-path"] = json!(["include"]);
     let mut consumer = archive(
@@ -114,7 +117,7 @@ fn installs_relocatable_composer_autoloader_and_protects_store() {
     };
     install(root, &options).unwrap();
     let probe = r#"$loader = require 'vendor/autoload.php';
-        foreach (['Acme\\Thing', 'Legacy_Item', 'Shapes\\Shape', 'Shapes\\T', 'Shapes\\E',
+        foreach (['Acme\\Thing', 'Acme\\Extra', 'Acme\\Another', 'Acme\\Skip', 'Legacy_Item', 'Shapes\\Shape', 'Shapes\\T', 'Shapes\\E',
             'Dev', 'RootDev', 'Excluded', 'Missing'] as $name) {
             echo $name, ':', (int)(false !== $loader->findFile($name)), "\n";
         }
@@ -123,7 +126,7 @@ fn installs_relocatable_composer_autoloader_and_protects_store() {
         echo (int)class_exists(chr(0xa9)), "\n";
         echo Composer\InstalledVersions::getPrettyVersion('acme/base'), "\n";
         echo (int)Composer\InstalledVersions::isInstalled('acme/dev', false);"#;
-    let expected = "Acme\\Thing:1\nLegacy_Item:1\nShapes\\Shape:1\nShapes\\T:1\nShapes\\E:1\n\
+    let expected = "Acme\\Thing:1\nAcme\\Extra:1\nAcme\\Another:1\nAcme\\Skip:0\nLegacy_Item:1\nShapes\\Shape:1\nShapes\\T:1\nShapes\\E:1\n\
         Dev:1\nRootDev:1\nExcluded:0\nMissing:0\nbase,consumer,root\ninclude path\n1\n1.0.0\n0";
     assert_eq!(php(root, probe), expected);
     assert_eq!(php(root, "include 'vendor/bin/tool';"), "bin");

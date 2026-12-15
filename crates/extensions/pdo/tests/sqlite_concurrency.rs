@@ -29,11 +29,13 @@ fn wal_database(directory: &Path) -> String {
         ),
     )
     .expect("PHP 8.5 oracle");
+    // Server::get_all retries a reset connection even when SQLite already
+    // committed the write. Give each logical request a stable primary key.
     std::fs::write(
         directory.join("index.php"),
         format!(
             "<?php $p=new PDO('sqlite:{database}');$p->setAttribute(PDO::ATTR_TIMEOUT,10);\
-             $p->exec('INSERT INTO a(v) VALUES(42)');\
+             $id=(int)$_GET['id'];$p->exec(\"INSERT OR REPLACE INTO a(id,v) VALUES($id,$id)\");\
              $s=$p->prepare('SELECT v FROM a WHERE id=?');\
              $s->execute([$p->lastInsertId()]);echo $s->fetchColumn();"
         ),
@@ -58,9 +60,13 @@ fn sqlite_wal_concurrency_and_worker_responsiveness() {
             "php" => Server::start_php(&php, &directory, 2),
             _ => Server::start(phera.as_ref(), &directory, 2, &[]),
         };
-        let responses = server.get_all((0..200).map(|_| "/index.php".to_owned()));
-        for response in &responses {
-            assert_eq!(body(response), "42", "{runtime}: {response}");
+        let responses = server.get_all((1..=200).map(|id| format!("/index.php?id={id}")));
+        for (index, response) in responses.iter().enumerate() {
+            assert_eq!(
+                body(response),
+                (index + 1).to_string(),
+                "{runtime}: {response}"
+            );
         }
         let rows = run_php(
             "sqlite-wal-count",

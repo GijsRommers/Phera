@@ -2,6 +2,7 @@
 
 use crate::drivers::{Column, Prepared, RowBuffer, Rows};
 use crate::errors::{DbError, ErrorState};
+use crate::metadata::Metadata;
 use crate::parameters::Bindings;
 use crate::statement::Statement;
 use phera_extension_api::{ArrayKey, Context, NativeResult, PhpArray, Value};
@@ -98,38 +99,47 @@ pub async fn execute(
     match handle.execute(bindings).await {
         Ok(execution) => {
             let mut statement = state.borrow_mut();
-            let columns: Vec<_> = execution
-                .description
-                .columns
-                .iter()
-                .enumerate()
-                .map(|(index, column)| Column {
-                    name: column.name.clone(),
-                    metadata: crate::metadata::Metadata::Sqlite(
-                        column.clone(),
-                        execution
-                            .first
-                            .as_ref()
-                            .and_then(|row| row.get(index))
-                            .map_or(kind::NULL, Cell::kind),
-                    ),
+            // SQLite may reprepare SELECT * after a schema change. Reuse
+            // metadata only when the complete column descriptions still match.
+            let columns = &execution.description.columns;
+            let previous = &statement.rows.columns;
+            if previous.len() != columns.len()
+                || !previous.iter().zip(columns.iter()).all(|(old, new)| {
+                    matches!(&old.metadata, Metadata::Sqlite(col, _) if col.name == new.name
+                    && col.declared == new.declared && col.table == new.table)
                 })
-                .collect();
-            let affected = if execution.first.is_some() {
-                statement.rows.affected
+            {
+                let affected = statement.rows.affected;
+                statement.set_rows(Rows {
+                    columns: columns
+                        .iter()
+                        .map(|column| Column {
+                            name: column.name.clone(),
+                            metadata: Metadata::Sqlite(column.clone(), kind::NULL),
+                        })
+                        .collect(),
+                    values: RowBuffer::with_capacity(columns.len(), 1),
+                    affected,
+                    has_pending_rows: false,
+                });
             } else {
-                execution.changes
-            };
-            let mut values = RowBuffer::with_capacity(columns.len(), 1);
-            if let Some(row) = execution.first {
-                values.push(row.into_iter().map(value));
+                statement.rows.values.reset_for_execute();
+                statement.cursor = 0;
             }
-            statement.set_rows(Rows {
-                columns,
-                values,
-                affected,
-                has_pending_rows: false,
-            });
+            for (index, column) in statement.rows.columns.iter_mut().enumerate() {
+                if let Metadata::Sqlite(_, kind) = &mut column.metadata {
+                    *kind = execution
+                        .first
+                        .as_ref()
+                        .and_then(|row| row.get(index))
+                        .map_or(kind::NULL, Cell::kind);
+                }
+            }
+            if let Some(row) = execution.first {
+                statement.rows.values.push(row.into_iter().map(value));
+            } else {
+                statement.rows.affected = execution.changes;
+            }
             statement.sqlite_executed = true;
             statement.error = ErrorState::Success;
             Ok(Value::Bool(true))

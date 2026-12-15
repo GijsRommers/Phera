@@ -9,7 +9,7 @@ use md5::{Digest, Md5};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub(super) fn write(project: &Project, maps: &Maps, options: &Options) -> Result<()> {
+pub(super) fn write(project: &Project, lock: &Lock, maps: &Maps, options: &Options) -> Result<()> {
     let vendor = project.vendor_dir()?;
     let composer = vendor.join("composer");
     fs::write(
@@ -73,12 +73,12 @@ pub(super) fn write(project: &Project, maps: &Maps, options: &Options) -> Result
         code.push_str(");\n");
         fs::write(composer.join(filename), code)?;
     }
-    let suffix = loader_suffix(project, &vendor)?;
+    let suffix = loader_suffix(project, lock, &vendor)?;
     let static_code = super::static_map::render(maps, &vendor, &project.directory, &suffix);
     fs::write(composer.join("autoload_static.php"), static_code)?;
     let authoritative = options.authoritative(project);
     let include_paths = write_include_paths(project, &vendor, &maps.include_paths)?;
-    let check_platform = if super::platform::write(project, options)? {
+    let check_platform = if super::platform::write(project, lock, options)? {
         "        require __DIR__ . '/platform_check.php';\n\n"
     } else {
         ""
@@ -136,7 +136,7 @@ pub(super) fn remove_optional(path: &Path) -> Result<()> {
     }
 }
 
-fn loader_suffix(project: &Project, vendor: &Path) -> Result<String> {
+fn loader_suffix(project: &Project, lock: &Lock, vendor: &Path) -> Result<String> {
     let valid = |text: &str| {
         !text.is_empty()
             && text
@@ -159,13 +159,13 @@ fn loader_suffix(project: &Project, vendor: &Path) -> Result<String> {
     {
         return Ok(suffix.to_owned());
     }
-    let hash = Lock::read(&project.directory)?.content_hash;
+    let hash = &lock.content_hash;
     if !hash.is_empty()
         && hash
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
     {
-        return Ok(hash);
+        return Ok(hash.clone());
     }
     Ok(base16ct::lower::encode_string(&Md5::digest(fs::read(
         project.directory.join("composer.lock"),

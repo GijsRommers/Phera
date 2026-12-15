@@ -85,6 +85,14 @@ impl Key {
         }
     }
 
+    fn matches_database(&self, database: &Database) -> bool {
+        self.driver == database.driver
+            && self.fields["host"] == database.host
+            && self.fields["port"] == database.port
+            && self.fields["dbname"] == database.database
+            && self.fields.get("unix_socket") == database.socket.as_ref()
+    }
+
     fn database(&self) -> Database {
         let field = |name| self.fields.get(name).cloned().unwrap_or_default();
         Database {
@@ -133,16 +141,19 @@ impl Pool {
             .map_err(DbError::general)
     }
 
-    fn admission(&self, database: Database, size: usize) -> Arc<Admission> {
+    fn admission(&self, key: &Key, size: usize) -> Arc<Admission> {
         let mut databases = self
             .databases
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, admission)) = databases.iter().find(|(key, _)| *key == database) {
+        if let Some((_, admission)) = databases
+            .iter()
+            .find(|(database, _)| key.matches_database(database))
+        {
             return admission.clone();
         }
         let admission = Arc::new(Admission::new(size));
-        databases.push((database, admission.clone()));
+        databases.push((key.database(), admission.clone()));
         admission
     }
 
@@ -159,7 +170,7 @@ impl Pool {
             return Ok(Lease::new(Socket::new(connect.await?, None), None));
         }
         let key = Key::new(dsn, username, password, policy);
-        let worker = Worker::current(self.admission(key.database(), options.size), options);
+        let worker = Worker::current(self.admission(&key, options.size), options);
         timeout(options.wait, worker.lend(Arc::new(key), connect))
             .await
             .map_err(|_| {

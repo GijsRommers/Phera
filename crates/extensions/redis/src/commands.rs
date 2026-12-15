@@ -164,6 +164,14 @@ impl Command {
     #[inline]
     pub fn can_encode_direct(self, args: &[Value], options: &Options) -> Option<Shape> {
         match self.family {
+            Family::Collections if self.name == "hget" && args.len() == 2 => {
+                args[0].as_str_bytes()?;
+                args[1].as_str_bytes()?;
+                Some(Shape::Value)
+            }
+            Family::Collections if matches!(self.name, "lpop" | "rpop") && args.len() == 1 => {
+                args[0].as_str_bytes().map(|_| Shape::Value)
+            }
             Family::Get => args.first()?.as_str_bytes().map(|_| Shape::Value),
             Family::Hgetall => args.first()?.as_str_bytes().map(|_| Shape::Pairs),
             Family::Set
@@ -187,9 +195,15 @@ impl Command {
     #[inline]
     pub fn encode_direct_into(self, args: &[Value], prefix: &[u8], out: &mut Vec<u8>) {
         match self.family {
-            Family::Get => {
+            Family::Collections if self.name == "hget" => {
+                write_array_header(out, 3);
+                write_bulk(out, b"HGET");
+                write_bulk_pair(out, prefix, args[0].as_str_bytes().unwrap_or_default());
+                write_bulk(out, args[1].as_str_bytes().unwrap_or_default());
+            }
+            Family::Get | Family::Collections => {
                 let key = args[0].as_str_bytes().unwrap_or_default();
-                write_cmd_key(out, b"GET", prefix, key);
+                write_cmd_key(out, self.verb.as_bytes(), prefix, key);
             }
             Family::Hgetall => {
                 let key = args[0].as_str_bytes().unwrap_or_default();

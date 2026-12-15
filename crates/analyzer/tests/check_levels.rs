@@ -465,3 +465,41 @@ fn internal_methods_respect_root_namespaces_and_levels() {
         }
     }
 }
+
+#[test]
+fn php85_pipe_uses_callable_return_type_in_hook_and_method() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pipe.php");
+    std::fs::write(
+        &file,
+        r#"<?php
+#[Attribute]
+final class Label {}
+final class Example {
+    #[Label]
+    public private(set) string $name = " hi " {
+        set => $value |> trim(...);
+    }
+    public function length(): int {
+        return $this->name |> strlen(...);
+    }
+}
+function wrong(): string {
+    return "abc" |> strlen(...);
+}
+"#,
+    )
+    .unwrap();
+    let report = check(&Options {
+        level: 8,
+        paths: vec![file.display().to_string()],
+        ..Options::default()
+    })
+    .unwrap();
+    let findings: Vec<_> = report
+        .diagnostics
+        .iter()
+        .map(|d| (d.line, d.identifier.as_str()))
+        .collect();
+    assert_eq!(findings, [(14, "return.type")], "{:?}", report.diagnostics);
+}

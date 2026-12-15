@@ -14,22 +14,49 @@ impl Schema {
         &self,
         arena: &Arena,
         node: NodeId,
-        owner: Rule,
+        owners: &[Rule],
         state: &mut Validation<'_>,
     ) {
         let mut declared = std::collections::HashSet::new();
-        let wildcard = self
-            .children(owner)
-            .find(|&rule| self.is(rule, "anyAttribute"));
-        for rule in self.children(owner) {
-            if self.is(rule, "attributeGroup") {
+        let mut wildcard = None;
+        // Expand groups in declaration order without recursing on the Rust stack.
+        let mut pending = owners
+            .iter()
+            .rev()
+            .map(|&owner| self.children(owner))
+            .collect::<Vec<_>>();
+        while let Some(children) = pending.last_mut() {
+            let Some(rule) = children.next() else {
+                pending.pop();
+                continue;
+            };
+            if *state.work == 0 || pending.len() > 128 {
                 state.diagnostics.push(element_error(
                     arena,
                     node,
                     1871,
-                    "Attribute groups are unsupported.",
+                    "Schema validation limit exceeded.",
                 ));
                 return;
+            }
+            *state.work -= 1;
+            if self.is(rule, "attributeGroup") {
+                let Some(group) = self.attr(rule, "ref").and_then(|name| {
+                    self.named(Definition::AttributeGroup, self.qname(rule, name))
+                }) else {
+                    state.diagnostics.push(element_error(
+                        arena,
+                        node,
+                        1871,
+                        "The attribute group was not found.",
+                    ));
+                    return;
+                };
+                pending.push(self.children(group));
+                continue;
+            }
+            if self.is(rule, "anyAttribute") {
+                wildcard = Some(rule);
             }
             if !self.is(rule, "attribute") {
                 continue;
@@ -157,7 +184,7 @@ pub(super) fn metadata(name: &Name) -> bool {
         Some(XMLNS) => true,
         Some(XSI) => matches!(
             name.local.as_str(),
-            "schemaLocation" | "noNamespaceSchemaLocation"
+            "schemaLocation" | "noNamespaceSchemaLocation" | "nil"
         ),
         _ => false,
     }

@@ -49,20 +49,30 @@ pub(crate) async fn open_gzip(
         context.warning(format!("{function}(): gzopen failed"));
         return Ok(None);
     }
-    let filename = match Target::parse(filename) {
-        Target::File(filename) => filename,
+    let resolved = match Target::parse(filename) {
+        Target::File(filename) => {
+            let include = options
+                .include_path
+                .then(|| (context.include_path(), context.script_path()));
+            let directory = directory(context);
+            let found = include.and_then(|(include, script)| {
+                search(directory, filename, &include, script.as_deref())
+            });
+            Some(found.map_or_else(|| directory.resolve(path(filename)), Ok))
+        }
+        // zlib needs a descriptor, so a temp stream would spill immediately.
+        Target::Php(name)
+            if name
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"temp")) =>
+        {
+            None
+        }
         _ => {
             context.warning(format!("{function}(): gzopen failed"));
             return Ok(None);
         }
     };
-    let include = options
-        .include_path
-        .then(|| (context.include_path(), context.script_path()));
-    let directory = directory(context);
-    let found = include
-        .and_then(|(include, script)| search(directory, filename, &include, script.as_deref()));
-    let resolved = found.map_or_else(|| directory.resolve(path(filename)), Ok);
     let mask = files(context).mask;
     let level = options.level.unwrap_or_else(|| {
         mode.iter()
@@ -72,7 +82,10 @@ pub(crate) async fn open_gzip(
     });
     let opened = IoPolicy::Blocking
         .run(move || {
-            let file = parsed.open(&resolved?, mask)?;
+            let file = match resolved {
+                Some(path) => parsed.open(&path?, mask)?,
+                None => tempfile::tempfile()?,
+            };
             if parsed.readable() {
                 Gzip::reader(file)
             } else {

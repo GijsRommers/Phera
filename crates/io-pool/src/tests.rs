@@ -156,3 +156,38 @@ async fn an_unpooled_connection_is_closed_not_reset() {
     assert_eq!(counts.closed.load(Ordering::SeqCst), 1);
     assert_eq!(counts.resets.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn concurrent_borrowers_interleave_and_return_every_lease() {
+    let mut options = pool(4).options().unwrap();
+    options.wait = Duration::from_secs(5);
+    let pool = Arc::new(Pool::with_options(&RUNTIME, options));
+    let counts = Arc::new(Counts::default());
+    let mut tasks = tokio::task::JoinSet::new();
+    let barrier = Arc::new(tokio::sync::Barrier::new(4));
+    for _ in 0..256 {
+        let pool = pool.clone();
+        let counts = counts.clone();
+        let barrier = barrier.clone();
+        tasks.spawn(async move {
+            let lease = pool.acquire("key", open(&counts)).await.unwrap();
+            // Blocking this executor during checkout would prevent the other
+            // three borrowers from reaching the barrier.
+            barrier.wait().await;
+            let original = id(&lease).await;
+            for _ in 1..5 {
+                assert_eq!(id(&lease).await, original);
+            }
+        });
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(result) = tasks.join_next().await {
+            result.unwrap();
+        }
+        returned(&pool).await;
+    })
+    .await
+    .unwrap();
+    assert_eq!(counts.opened.load(Ordering::SeqCst), 4);
+    assert_eq!(counts.resets.load(Ordering::SeqCst), 256);
+}
