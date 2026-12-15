@@ -103,8 +103,13 @@ pub fn measure(module: &Aot2Module) -> Measured {
         path,
         &["--crate-name", "bodies", "--emit=obj,asm", "bodies.rs"],
     );
+    let nm_args: &[&str] = if cfg!(target_os = "macos") {
+        &["-n", "bodies.o"]
+    } else {
+        &["-S", "-n", "bodies.o"]
+    };
     let nm = Command::new("nm")
-        .args(["-n", "bodies.o"])
+        .args(nm_args)
         .current_dir(path)
         .output()
         .expect("run nm");
