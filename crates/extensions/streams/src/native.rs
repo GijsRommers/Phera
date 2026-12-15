@@ -448,3 +448,8 @@ pub async fn write_path(
         }
     }
 }
+
+/// Whether PHP has a user-space wrapper for this path.
+pub fn has_user_wrapper(context: &mut dyn Context, path: &[u8]) -> bool {
+    crate::user_wrappers::locate(context, path).is_some()
+}

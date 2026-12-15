@@ -47,6 +47,12 @@ pub(crate) fn register(registry: &mut Registry) {
     let major = version.next().unwrap_or_default();
     let minor = version.next().unwrap_or_default();
     let release = version.next().unwrap_or_default();
+    static BINARY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        std::env::current_exe()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+    registry.constant("PHP_BINARY", BINARY.as_str());
     registry.constant("PHP_VERSION", phera_extension_api::PHP_VERSION);
     registry.constant("PHP_MAJOR_VERSION", major);
     registry.constant("PHP_MINOR_VERSION", minor);

@@ -14,7 +14,8 @@ use phera_extension_api::{
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use crate::resource::with_stream;
+use crate::io_policy::IoPolicy;
+use crate::resource::{operate, with_stream};
 use crate::stream::Wrapper;
 
 pub fn register(registry: &mut Registry) {
@@ -60,12 +61,27 @@ fn select(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, N
                 } else {
                     resource.clone()
                 };
-                let socket = with_stream(&descriptor_resource, |stream| match &stream.backing {
-                    crate::stream::Backing::Socket(socket) => Some(socket.clone()),
-                    _ => None,
-                })
-                .ok()
-                .flatten();
+                let Ok((socket, spill)) =
+                    with_stream(&descriptor_resource, |stream| match &stream.backing {
+                        crate::stream::Backing::Socket(socket) => (Some(socket.clone()), false),
+                        crate::stream::Backing::Memory(_) if stream.wrapper == Wrapper::Temp => {
+                            (None, true)
+                        }
+                        _ => (None, false),
+                    })
+                else {
+                    continue;
+                };
+                if spill {
+                    // A failed spill leaves the stream in memory. Report the usual
+                    // descriptor warning below, just as for other uncastable streams.
+                    let _ = operate(
+                        &descriptor_resource,
+                        IoPolicy::Blocking,
+                        crate::stream::Stream::spill_to_file,
+                    )
+                    .await?;
+                }
                 let connection = if let Some(socket) = socket {
                     socket.connect().await.ok()
                 } else {

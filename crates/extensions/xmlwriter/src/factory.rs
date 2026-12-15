@@ -164,13 +164,8 @@ async fn uri(
             "{function}(): Argument #1 ($uri) must not {requirement}"
         )));
     }
-    if name.starts_with(b"php://") {
-        let stream = context
-            .call(
-                &Value::from("fopen"),
-                vec![Value::from(name.to_vec()), Value::from("wb")],
-            )
-            .await?;
+    if name.starts_with(b"php://") || phera_ext_streams::native::has_user_wrapper(context, name) {
+        let stream = phera_ext_dom::shared::open_stream(context, name, "wb").await?;
         return Ok(match stream {
             Value::Resource(resource) => Some(Target::Stream(resource)),
             _ => None,

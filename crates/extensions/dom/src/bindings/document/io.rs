@@ -119,6 +119,17 @@ fn install(
     Ok(Value::Bool(true))
 }
 
+pub(super) fn xml_options(flags: i64, previous: &Settings) -> xml::Options {
+    xml::Options {
+        substitute_entities: previous.substitute_entities || (flags & 2) != 0,
+        strip_blanks: !previous.preserve_whitespace || (flags & 256) != 0,
+        merge_cdata: (flags & 16384) != 0,
+        default_attributes: (flags & 8) != 0,
+        recover: previous.recover || (flags & 1) != 0,
+        huge: (flags & 524288) != 0,
+    }
+}
+
 fn parse(
     context: &mut dyn Context,
     bytes: &[u8],
@@ -126,20 +137,9 @@ fn parse(
     previous: &Settings,
 ) -> Option<Document> {
     let flags = input.flags;
-    let strip_blanks = !previous.preserve_whitespace || (flags & 256) != 0;
     match input.format {
         Format::Xml => {
-            let parsed = xml::parse(
-                bytes,
-                xml::Options {
-                    substitute_entities: previous.substitute_entities || (flags & 2) != 0,
-                    strip_blanks,
-                    merge_cdata: (flags & 16384) != 0,
-                    default_attributes: (flags & 8) != 0,
-                    recover: previous.recover || (flags & 1) != 0,
-                    huge: (flags & 524288) != 0,
-                },
-            );
+            let parsed = xml::parse(bytes, xml_options(flags, previous));
             libxml::publish(
                 context,
                 input.function,
@@ -154,7 +154,7 @@ fn parse(
             html::Options {
                 omit_implied: (flags & 8192) != 0,
                 omit_default_doctype: (flags & 4) != 0,
-                strip_blanks,
+                strip_blanks: !previous.preserve_whitespace || (flags & 256) != 0,
             },
         )),
     }

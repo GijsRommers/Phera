@@ -5,6 +5,8 @@
 //! // $m = [0 => 'b', 1 => 'b', 'MARK' => 'second']
 //! ```
 
+use std::fmt::Write;
+
 use crate::pattern::Options;
 use crate::transform::{self, Mode, Source};
 
@@ -36,6 +38,9 @@ pub(crate) fn insert(
     let mut scopes = Vec::new();
     let mut cursor = 0;
     let mut copied = 0;
+    // Map original capture numbers to probe numbers in the current branch.
+    // A reference after a branch reset may have several targets.
+    let mut captures = vec![None];
     let mut numeric_reference = false;
     let directives = &source.text[..startup];
     let newline = Newline::from_startup(directives, options.utf || directives.contains("(*UTF"));
@@ -45,8 +50,20 @@ pub(crate) fn insert(
         match tail {
             [b'\\', b'Q', ..] => cursor += quote_end(tail),
             [b'\\', escaped, rest @ ..] => {
-                numeric_reference |=
-                    matches!(escaped, b'1'..=b'9') || (*escaped == b'g' && numeric(rest));
+                if matches!(escaped, b'1'..=b'9') {
+                    let digits = tail[1..].iter().take_while(|b| b.is_ascii_digit()).count();
+                    let group = body[cursor + 1..cursor + 1 + digits]
+                        .parse::<usize>()
+                        .ok()?;
+                    let target = captures.get(group).copied().flatten()?;
+                    probe.body.push_str(&body[copied..cursor]);
+                    write!(probe.body, r"\g{{{target}}}").ok()?;
+                    cursor += 1 + digits;
+                    copied = cursor;
+                    continue;
+                } else if *escaped == b'g' && numeric(rest) {
+                    numeric_reference = true;
+                }
                 cursor += if *escaped == b'c' { 3 } else { 2 };
             }
             [b'[', ..] => cursor += class_end(tail, mode.extended_more),
@@ -72,22 +89,29 @@ pub(crate) fn insert(
                         copied = end;
                     } else if is_group_verb(kind) {
                         // These verbs open groups and their bodies are pattern syntax.
-                        scopes.push(mode);
+                        scopes.push((mode, None));
                         cursor += kind.len() + 3;
                         continue;
                     }
                 }
                 cursor = end;
             }
+            [b'|', ..] => {
+                if let Some((_, Some((start, end)))) = scopes.last_mut() {
+                    *end = captures.len().max(*end);
+                    captures.truncate(*start);
+                }
+                cursor += 1;
+            }
             [b'(', b'?', b'|', ..] => {
-                scopes.push(mode);
+                scopes.push((mode, Some((captures.len(), 0))));
                 probe.body.push_str(&body[copied..cursor]);
                 probe.body.push_str("(?:");
                 cursor += 3;
                 copied = cursor;
             }
             [b'(', b'?', b'(', condition @ ..] => {
-                scopes.push(mode);
+                scopes.push((mode, None));
                 if condition.starts_with(b"?") {
                     // An assertion condition is itself a group, with its own body.
                     cursor += 2;
@@ -102,25 +126,34 @@ pub(crate) fn insert(
             [b'(', ..] => {
                 if let Some(inline) = transform::inline_options(tail, mode) {
                     if inline.scoped {
-                        scopes.push(mode);
+                        scopes.push((mode, None));
                     }
                     mode = inline.mode;
                     cursor += inline.length;
                     continue;
                 }
-                scopes.push(mode);
+                scopes.push((mode, None));
                 if let Some(special) = tail.strip_prefix(b"(?") {
                     numeric_reference |= numeric(special);
                     if named_capture(special) {
                         probe.groups += 1;
+                        captures.push(Some(probe.groups));
                     }
                 } else if !mode.no_auto_capture {
                     probe.groups += 1;
+                    captures.push(Some(probe.groups));
                 }
                 cursor += 1;
             }
             [b')', ..] => {
-                if let Some(outer) = scopes.pop() {
+                if let Some((outer, reset)) = scopes.pop() {
+                    if let Some((start, end)) = reset
+                        && end != 0
+                    {
+                        let length = end.max(captures.len());
+                        captures.truncate(start);
+                        captures.resize(length, None);
+                    }
                     mode = outer;
                 }
                 cursor += 1;

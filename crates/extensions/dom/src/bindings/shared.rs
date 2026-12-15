@@ -13,6 +13,7 @@ use phera_extension_api::{Context, NativeResult, Object, value::Fork};
 use crate::document::{Document, ParseError};
 use crate::tree::{Arena, Kind, NodeId};
 
+pub use super::libxml::open_stream;
 use super::{Location, libxml, location};
 
 /// A pinned arena index whose descendants remain available after DOM removes it.
