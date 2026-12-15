@@ -67,6 +67,8 @@ impl Vm {
         sent: &Value,
         result: impl FnOnce(&Generator) -> T,
     ) -> Option<Result<T, NativeError>> {
+        // The regular driver publishes the resumed frame so a connected IDE
+        // can stop before the generator's next source line.
         if self.debugger.is_some() || self.pending_callbacks || self.generator_releases_pending() {
             return None;
         }
@@ -92,7 +94,11 @@ impl Vm {
         }
     }
 
+    /// The cached delegate can be shared. It qualifies only while it still has
+    /// a local yield; finishing or delegating again requires the iterative driver.
     fn run_in_place(&mut self, generator: &mut Generator, sent: &Value) -> Option<()> {
+        // While a destructor is due somewhere, a simple instruction may
+        // release its object: the regular driver, whose loop looks, runs.
         if generator.reference || self.object_ids.has_due() {
             return None;
         }

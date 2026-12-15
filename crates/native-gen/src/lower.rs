@@ -904,6 +904,7 @@ impl<'a> Emitter<'a> {
                 let _ = write!(tail, "ctx.direct_discard(a{j}); ");
             }
             tail.push_str("value");
+            // The call text follows `let value =`; the receiver is let go after.
             self.direct_attempt_with_tail(
                 ip,
                 target,

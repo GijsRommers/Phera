@@ -307,6 +307,7 @@ impl NativeLink {
                 || !values.first().is_some_and(|v| v.is_obj_handle()))
     }
 
+    /// The synchronous body for these arguments, and the function's name.
     #[inline]
     pub(crate) fn select_body_vm(
         &self,
@@ -798,6 +799,18 @@ pub(crate) fn accepts_lean_window_vm(
             || registry.object_handler(entry.name).is_none())
 }
 
+/// What [`accepts`](super::native_signature::accepts) takes, and also a
+/// variable passed to a by-reference parameter, as in
+/// `preg_match($pattern, $subject, $matches)`: the send has made `$matches` a
+/// reference already (an undefined
+/// variable becomes a reference to null), and a parameter of any type takes
+/// it as it is, since the binder would convert nothing inside it. Every
+/// other argument must be of a type its parameter takes as it is.
+///
+/// The variadic parameter of a function without by-reference parameters
+/// (`array_merge(array ...$arrays)`) takes each argument past the others
+/// by the same rule, read as a plain parameter of its type, as
+/// `CallNativeDirect` passes them (see `NativeLink`).
 fn accepts_with_references_vm(parameters: &[Param], slots: &[VmVal], heap: &VmHeap) -> bool {
     let variadic = parameters
         .last()

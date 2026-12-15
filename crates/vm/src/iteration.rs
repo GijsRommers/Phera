@@ -346,6 +346,11 @@ pub(crate) fn snapshot_step(
     true
 }
 
+/// `IterNextKeyed` of a by-value loop, as `Vm::iter_next` makes it: the
+/// next entry of the array the loop iterates over (its value, then its
+/// key, as PHP writes them), or the next of an object's own cursor; `false`
+/// with nothing changed when the general handler must run, as for
+/// [`snapshot_step`].
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn keyed_step(
@@ -448,6 +453,10 @@ pub(crate) fn keyed_add_loop_step(
     if state.source.is_some() {
         return KeyedAddStep::Fallback;
     }
+    // A fresh loop starts at the first entry. One that a bulk run left at
+    // its budget goes on after the entry it stands on, whose body has run.
+    // Any other started loop stays on the general path, which already met
+    // an entry the bulk run cannot add.
     let from = match (state.started, state.position) {
         (false, _) => 0,
         (true, Some(position)) if state.bulk_resume => position + 1,

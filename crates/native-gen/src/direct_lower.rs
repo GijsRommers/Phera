@@ -2220,10 +2220,13 @@ impl Direct<'_> {
         if self.shape.layout.entries.get(&from) == Some(&target)
             && !self.shape.layout.doomed(target)
         {
+            // Into the loop below at its test (see `Layout::entries`).
             format!("skip{target} = true;")
         } else if target != from + 1 && self.shape.layout.doomed(target) {
+            // Every path from there restarts: restart here.
             "return None;".to_owned()
         } else if target == from + 1 {
+            // The planner treats this edge as fallthrough and gives it no label.
             String::new()
         } else if target <= from {
             let head = self.function.instructions[target as usize];
@@ -2323,6 +2326,8 @@ impl Direct<'_> {
         (text, after)
     }
 
+    /// A callee whose form turned itself off restarts the caller before
+    /// it looks anything up or copies an argument.
     fn skip_off(&mut self, callee: BodyRef) {
         if self.set.get(callee).is_some() {
             let restarts = restarts_path(callee, self.unit_index);
@@ -2395,6 +2400,11 @@ impl Direct<'_> {
         }
     }
 
+    /// Before the first comparison of a `switch` over literal cases, the
+    /// `match` the canonical body has too (see [`crate::switches`]). With a
+    /// default the `match` takes every integer (or string) subject and any
+    /// other restarts, so the comparisons below it are dead code; without
+    /// one they stay for the subjects it does not take.
     fn switch(&mut self, ip: u32) {
         if !self.shape.switches.contains_key(&ip) {
             return;
@@ -2425,6 +2435,8 @@ impl Direct<'_> {
         let subject = self.raw(switch.subject);
         let temp = switch.temp;
         let mut arms = Vec::new();
+        // The first case's load already ran; another case leaves its own
+        // constant in the case register, as the comparisons would.
         for (arm, case) in switch.cases.iter().enumerate() {
             let goto = self.goto(ip, case.target);
             let bytes = fmt_byte_string(case.bytes);
@@ -2483,6 +2495,8 @@ impl Direct<'_> {
         self.line("}");
     }
 
+    /// The Rust `bool` of an instruction that computes one (see
+    /// [`bool_def`]), restarting where the instruction would.
     fn bool_expr(&mut self, inst: Instruction) -> Option<String> {
         use Instruction as I;
         Some(match inst {
@@ -2751,6 +2765,7 @@ impl Direct<'_> {
             I::InstanceOfBranch { src, class, target }
             | I::InstanceOfBranchIf { src, class, target } => {
                 let src = self.read(src);
+                // `InstanceOfBranch` jumps when the answer is false.
                 let not = if matches!(inst, I::InstanceOfBranch { .. }) {
                     "!"
                 } else {
@@ -2775,6 +2790,7 @@ impl Direct<'_> {
                 ));
             }
             I::Return { src } => {
+                // A borrowed parameter is returned as a copy.
                 if self.is_borrowed(src) {
                     let read = self.read(src);
                     self.returning(&format!("ctx.direct_dup({read})"));
@@ -2996,6 +3012,7 @@ impl Direct<'_> {
                 Some((local, key)) => self.array_write(local, "direct_assign_index", &[key, src]),
                 None => self.line("return None;"),
             },
+            // Never reached: `analyze` makes such instructions restarts.
             _ => self.line("return None;"),
         }
     }
@@ -3023,6 +3040,9 @@ impl Direct<'_> {
         }
     }
 
+    /// The value that `path` reads in `mode`, as an expression (restarting
+    /// where the read would warn or call PHP code); `None` for a path the
+    /// form does not read.
     fn path_value(&mut self, path: usize, mode: FetchMode) -> Option<String> {
         let path_body = self.function.paths.get(path)?;
         let quiet = mode != FetchMode::Read;
@@ -3030,6 +3050,7 @@ impl Direct<'_> {
             (PathBase::This { .. }, []) => {
                 return Some("ctx.direct_dup(direct::read(this)?)".to_owned());
             }
+            // `$local ?? ...`: an unset variable is null, silently.
             (PathBase::Register(reg), []) => {
                 let local = self.raw(reg);
                 return Some(if quiet {

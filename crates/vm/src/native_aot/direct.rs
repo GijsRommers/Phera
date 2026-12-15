@@ -117,17 +117,20 @@ impl Restarts {
         Self(AtomicU32::new(0))
     }
 
+    /// Whether the form has turned itself off.
     #[inline(always)]
     pub fn off(&self) -> bool {
         self.0.load(Ordering::Relaxed) >= Self::LIMIT
     }
 
+    /// Turns the form off at once (it recursed past the depth bound).
     #[cold]
     #[inline(never)]
     pub fn give_up(&self) {
         self.0.store(Self::LIMIT, Ordering::Relaxed);
     }
 
+    /// Counts one call of the form: `done` when it finished, else a restart.
     #[inline(always)]
     pub fn tally(&self, done: bool) {
         let count = self.0.load(Ordering::Relaxed);
@@ -156,6 +159,7 @@ pub struct DirectFn(FunctionIndex);
 pub struct DirectClass(ClassIndex);
 
 impl DirectClass {
+    /// No stored called class: `$this`'s class, else the class scope.
     pub const NONE: Self = Self(ClassIndex::INVALID);
 
     fn stored(index: Option<ClassIndex>) -> Self {
@@ -167,6 +171,7 @@ impl DirectClass {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirectThis {
     None,
+    /// An instance method called on the caller's `$this`.
     Caller,
 }
 
@@ -395,11 +400,15 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     // Entering a direct body from a canonical one (zero RC, zero Lent!)
     // -------------------------------------------------------------------------
 
+    /// The function whose canonical body is running.
     #[inline(always)]
     pub fn direct_here(&self) -> DirectFn {
         DirectFn(self.frame.function)
     }
 
+    /// The called class of the running canonical frame when it stores one
+    /// (a static method called on a subclass), for the direct form it
+    /// enters with.
     #[inline(always)]
     pub fn direct_called(&self) -> DirectClass {
         if self.frame.kind() == CallKind::Function {
@@ -412,6 +421,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         )
     }
 
+    /// The nesting depth a direct call made from this canonical body runs at.
     #[inline(always)]
     pub fn direct_depth(&self) -> u32 {
         self.depth
@@ -486,6 +496,10 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     // Calls between direct bodies
     // -------------------------------------------------------------------------
 
+    /// Whether a direct call at nesting `depth` may go ahead: only outside
+    /// the guarded loop, with room on the Rust stack and below the request's
+    /// frame limit. Each direct call counts as work, so that a long run of
+    /// them still hands over to other tasks soon after.
     #[inline(always)]
     pub fn direct_room(&mut self, depth: u32) -> bool {
         self.machine.work += 1;
@@ -493,6 +507,12 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             && self.machine.stack.depth() + (depth as usize) < self.machine.frame_limit
     }
 
+    /// Whether `function` runs the canonical body `expected`: a direct call
+    /// may then run the direct body generated next to it. A function of
+    /// another build, a subclass's override or anything else has another
+    /// body (or none), and the call goes the canonical way. So does a call
+    /// of a function Tier 2 runs (recursion such as `fib`): its typed loop
+    /// beats the direct form, and the canonical call leaves it to Tier 2.
     #[inline(always)]
     fn runs_body(&self, function: FunctionIndex, expected: CompiledBody<false>) -> bool {
         let code = &self.machine.code;
@@ -502,6 +522,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         })
     }
 
+    /// The method that method site `site` of `caller` calls on `receiver`
+    /// with `argc` arguments, when the site's record says (for the
+    /// receiver's class and the caller's scope) that it is a plain PHP
+    /// method whose canonical body is `expected`. Anything else — no record
+    /// yet, `__call`, a native method, too few arguments — is `None`.
     #[inline(always)]
     pub fn direct_method(
         &self,
@@ -539,6 +564,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(DirectFn(function))
     }
 
+    /// The method that `$receiver->name(...)` prepared by `InitMethodCall`
+    /// in `caller` calls with `argc` arguments, when it is a plain PHP
+    /// method the caller may call whose canonical body is `expected`
+    /// (anything else — `__call`, a native method, a lazy object, too few
+    /// arguments — is `None`).
     #[inline(never)]
     pub fn direct_method_named(
         &self,
@@ -561,6 +591,10 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(DirectFn(function))
     }
 
+    /// The method that the static call (`InitStaticCall`) at `ip` of
+    /// `caller` calls, by the file's record of that site for the caller's
+    /// scope, when its canonical body is `expected`; how it gets `$this`,
+    /// and its called class. `this` and `called` are the caller's.
     #[inline(always)]
     pub fn direct_static(
         &self,
@@ -571,6 +605,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         called: DirectClass,
     ) -> Option<(DirectFn, DirectThis, DirectClass)> {
         let (_, cache, facts) = self.machine.code.function_parts(caller.0);
+        // A `static::` record (late binding) never matches a plain scope.
         let scope = PropSite::scope_bits(facts.class());
         let (last, before) = cache.static_sites_at(cache.site_position(facts, ip as usize + 1)?)?;
         let site = match before {
@@ -581,6 +616,9 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         self.static_target(caller, site.call, (argc, expected), this, called)
     }
 
+    /// [`Self::direct_static`] of a `static::` call (late static binding):
+    /// the file's record of the site holds for the caller's scope and the
+    /// called class it was made for, which must be the caller's.
     #[inline(always)]
     pub fn direct_late_static(
         &self,
@@ -623,6 +661,8 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
                 DirectThis::None,
                 DirectClass(call.called),
             ),
+            // `self::f()` / `parent::f()` of a static method passes the
+            // caller's called class on.
             StaticCallMode::Forward => {
                 let forwarded = self
                     .called_class(caller, this, called)
@@ -637,6 +677,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         })
     }
 
+    /// The PHP function that the `InitCall` of `symbol` at `ip` of `caller`
+    /// calls, by the file's record of that name (and, for an unqualified
+    /// name in a namespace, of that site), when its canonical body is
+    /// `expected` and `argc` arguments are enough. A name not linked yet,
+    /// a native function or a site that bound another function: `None`.
     #[inline(always)]
     pub fn direct_named(
         &self,
@@ -665,6 +710,14 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(DirectFn(function))
     }
 
+    /// A call by name of a built-in that only reads (`class_uses($class)`,
+    /// `method_exists($object, 'name')`, `spl_object_id($this)`, or a pure
+    /// one such as `is_null($value)` reached through a namespace's
+    /// fallback): its value, when the file's record of the name (and, for
+    /// an unqualified name in a namespace, of the site of the `InitCall` at
+    /// `ip`) links that built-in and it answers `args` from the class
+    /// table or the values alone. A name not linked yet, a PHP function, a
+    /// class to autoload, a conversion or a diagnostic: `None`.
     #[inline(never)]
     pub fn direct_named_native(
         &mut self,
@@ -695,6 +748,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             NamedTarget::Native(id, _) => {
                 let entry = self.machine.registry.function_at(id)?;
                 let pure = crate::calls::sync_native::PureNative::for_name(entry.name)?;
+                // Only by-value parameters, as the pure built-ins have.
                 if args.len() > entry.params.len()
                     || entry.params[..args.len()]
                         .iter()
@@ -733,6 +787,13 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(self.machine.registers.heap.from_value(value))
     }
 
+    /// `$receiver->name(...)` at method site `site` of `function`, when
+    /// the receiver's class has the public native instance method `name`
+    /// itself and its direct handler only reads and takes `args` as they
+    /// are (`$cache->offsetExists($model)` on a `WeakMap`,
+    /// `$date->format('Y')` on a `DateTime`): the handler's value. A PHP
+    /// method, `__call`, a lazy object, a conversion or a handler that
+    /// declines restarts.
     #[inline(never)]
     pub fn direct_native_method(
         &mut self,
@@ -788,6 +849,12 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(self.machine.registers.heap.from_value(out))
     }
 
+    /// `parent::format($f)` or `self::name()` of a native method on `$this`
+    /// (`class` and `method` are symbols of `function`'s file): the value
+    /// of the method's direct handler, when the method is a public instance
+    /// method whose handler only reads (`MethodEntry::direct_reads_only`)
+    /// and takes `args` as they are. Anything else, and a handler that
+    /// declines, restarts.
     #[inline(never)]
     pub fn direct_parent_native(
         &mut self,
@@ -818,6 +885,8 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(self.machine.registers.heap.from_value(out))
     }
 
+    /// Function `function` of the caller's file (a `CallDirect`), when its
+    /// canonical body is `expected` and `argc` arguments are enough.
     #[inline(always)]
     pub fn direct_function(
         &self,
@@ -947,6 +1016,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     // Constants, classes, statics, properties, pure natives
     // -------------------------------------------------------------------------
 
+    /// Unit constant `constant` of `function`'s file.
     #[inline(never)]
     pub fn direct_const(&mut self, function: DirectFn, constant: ConstId) -> Option<VmVal> {
         let value = self
@@ -958,11 +1028,15 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(self.machine.registers.heap.from_value_ref(value))
     }
 
+    /// The class scope (`self::`) of `function`.
     #[inline(always)]
     fn scope_class(&self, function: DirectFn) -> Option<ClassIndex> {
         self.machine.code.facts(function.0).class()
     }
 
+    /// The called class (`static::`) of a direct form running as
+    /// `function` with `this` and `called`: the stored one, else the class
+    /// of `$this`, else the class scope.
     #[inline(always)]
     fn called_class(
         &self,
@@ -983,6 +1057,10 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         self.scope_class(function)
     }
 
+    /// Whether the `GuardBuiltin` at `ip` of `function` found the global
+    /// built-in when its site first ran: the built-in's own instruction
+    /// follows. A site that has not run yet, or that found a function of
+    /// the namespace, restarts (the canonical call fills the site).
     #[inline(always)]
     pub fn direct_builtin(&self, function: DirectFn, ip: u32) -> bool {
         self.machine
@@ -997,6 +1075,9 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             )
     }
 
+    /// `$value instanceof Name` (symbol `class` of `function`'s file), for
+    /// a resolved name: no autoloading, as in PHP; a name no class of the
+    /// request has answers `false`.
     #[inline(never)]
     pub fn direct_instance_of(
         &self,
@@ -1015,6 +1096,8 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             .direct_instance_of(function.0, class, &value, (scope, called))
     }
 
+    /// `SOME_CONSTANT` (symbol `constant` of `function`'s file) that this
+    /// site read before, while no constant has been defined since.
     #[inline(never)]
     pub fn direct_constant(&mut self, function: DirectFn, constant: SymbolId) -> Option<VmVal> {
         let value = self
@@ -1025,6 +1108,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(self.machine.registers.heap.from_value(value))
     }
 
+    /// `Foo::class`, `self::class`, `static::class`, `parent::class`.
     #[inline(never)]
     pub fn direct_class_name(
         &mut self,
@@ -1040,6 +1124,8 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(self.machine.registers.heap.from_value(value))
     }
 
+    /// `Foo::BAR` (and `self::`, `parent::`, `static::`) when the constant
+    /// is ready: evaluated, visible, not deprecated.
     #[inline(never)]
     pub fn direct_class_constant(
         &mut self,
@@ -1055,6 +1141,9 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(self.machine.registers.heap.from_value(value))
     }
 
+    /// `static::BAR`, `$class::BAR`, `$object::BAR` and `$object::class`,
+    /// with the class value `class` already computed: a ready constant of
+    /// a declared class.
     #[inline(never)]
     pub fn direct_class_constant_of(
         &mut self,
@@ -1075,6 +1164,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(self.machine.registers.heap.from_value(value))
     }
 
+    /// `Foo::$bar[$k1]...` (and `self::`, `parent::`, `static::`) that
+    /// `path` of `function` names, with the keys already evaluated: a read
+    /// (`quiet == false`) gives an element that is there; a quiet read
+    /// (`??`, `isset`, `empty`) null for a missing one. A property not
+    /// declared, not visible or not initialized yet restarts.
     #[inline(never)]
     pub fn direct_static_prop(
         &mut self,
@@ -1107,12 +1201,19 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(self.machine.registers.heap.from_value(value))
     }
 
+    /// `BindStatic` (`static $formats = [...];`) of a static variable that
+    /// already has a value: a copy of it. The function's first run, which
+    /// computes the initial value, restarts. Only a static whose local the
+    /// form never writes is read this way (`phera-native-gen` checks).
     #[inline(never)]
     pub fn direct_static_var(&mut self, function: DirectFn, variable: StaticId) -> Option<VmVal> {
         let value = self.machine.direct_static_value(function.0, variable)?;
         Some(self.machine.registers.heap.from_value(value))
     }
 
+    /// `CallNativeDirect` of a pure built-in (`str_contains`, `substr`,
+    /// `in_array`, `implode`...) with `args`, when the built-in answers
+    /// them without a diagnostic or a conversion.
     #[inline(always)]
     pub fn direct_native(
         &mut self,
@@ -1126,6 +1227,8 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(self.machine.registers.heap.from_value(value))
     }
 
+    /// `in_array($needle, [...literal...], $strict)` against unit constant
+    /// `haystack` of `function`'s file.
     #[inline(never)]
     pub fn direct_in_literal(
         &self,
@@ -1154,6 +1257,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         )
     }
 
+    /// The single property that `path` of `function` names, read from
+    /// `object` through the path's property site: a declared property that
+    /// the function's scope reads directly and that holds a value. An
+    /// uninitialized or unset property, a hook, `__get`, a lazy object or a
+    /// site not filled yet for this class: `None`.
     #[inline(never)]
     pub fn direct_prop(
         &mut self,
@@ -1174,6 +1282,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         }
     }
 
+    /// The elements `$object->property[$k1][$k2]...` that `path` of
+    /// `function` names, with the keys already evaluated. A read
+    /// (`quiet == false`) gives an element that is there; a quiet read
+    /// (`??`, `isset`, `empty`) gives null for a missing one, as the
+    /// interpreter's fast read does.
     #[inline(never)]
     pub fn direct_elements(
         &mut self,
@@ -1198,6 +1311,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some(self.machine.registers.heap.from_value(value))
     }
 
+    /// The slot and flags of the property site of `path` for `object`.
     #[inline(always)]
     fn direct_prop_slot(
         &self,
@@ -1220,6 +1334,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         Some((site.slot as usize, site.scope_flags))
     }
 
+    /// [`Self::direct_prop_slot`] for an object the site does not describe
+    /// (an empty site, a subclass redeclaring the property, receivers of
+    /// several classes): the site is filled for the object's class, as the
+    /// canonical code fills it, and used when it says the property is a
+    /// plain readable one.
     #[cold]
     #[inline(never)]
     fn direct_prop_resolve(
@@ -1245,6 +1364,16 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     // Property writes (`PropWrite` is `Copy` and borrows `value`!)
     // -------------------------------------------------------------------------
 
+    /// The write of `value` into the single property that `path` of
+    /// `function` names on `object`, checked and not yet made: a declared
+    /// property this scope may write plainly (no hook, not readonly, no
+    /// asymmetric visibility), through the path's property site, whose
+    /// type takes `value` as it is (an `int` for a `float` property becomes
+    /// that float), in a slot that holds no PHP reference and is filled or
+    /// may be. That is exactly what the interpreter's `AssignProp` writes
+    /// in place; anything else is `None` and the form restarts with
+    /// nothing written. [`Self::direct_commit_prop`] then makes the write, which cannot
+    /// fail: so a form can check several writes before it makes any.
     #[inline(never)]
     pub fn direct_prop_write(
         &self,
@@ -1312,6 +1441,9 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         })
     }
 
+    /// Whether the class-typed property of `site` on `object` takes object
+    /// `value` by its class (`private ?WrapperClock $clock`), as the typed
+    /// loop checks it.
     #[inline(never)]
     fn class_typed_accepts_vm(
         &self,
@@ -1338,6 +1470,9 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         )
     }
 
+    /// [`Self::direct_prop_write`] for an object the site does not describe:
+    /// the site is filled for the object's class, as the canonical code
+    /// fills it, and used when it says the property is plainly writable.
     #[cold]
     #[inline(never)]
     fn direct_prop_write_resolve(
@@ -1364,6 +1499,8 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         debug_assert!(res.is_ok(), "a checked property write failed");
     }
 
+    /// `$object->property = $value` in one step: [`Self::direct_prop_write`],
+    /// then [`Self::direct_commit_prop`].
     #[inline(always)]
     pub fn direct_assign_prop(
         &self,
@@ -1931,6 +2068,7 @@ impl Iter {
 const _: () = assert!(!std::mem::needs_drop::<Iter>());
 const _: () = assert!(!std::mem::needs_drop::<PropWrite>());
 
+/// `$value[$k1][$k2]...` of an array, for integer and string keys.
 #[inline(never)]
 fn elements_vm(root: &Value, keys: &[VmVal], heap: &VmHeap, quiet: bool) -> Option<Value> {
     let mut current = root;
@@ -1952,6 +2090,8 @@ fn elements_vm(root: &Value, keys: &[VmVal], heap: &VmHeap, quiet: bool) -> Opti
     Some(current.clone())
 }
 
+/// The element of `array` at an integer or string `key` (`Some(None)`
+/// when there is none); `None` for any other kind of key.
 #[inline(always)]
 fn lookup_vm<'a>(array: &'a PhpArray, key: VmVal, heap: &VmHeap) -> Option<Option<&'a Value>> {
     if let Some(integer) = heap.as_int(key) {

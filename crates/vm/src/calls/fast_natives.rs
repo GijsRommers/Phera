@@ -132,6 +132,9 @@ impl Machine<'_> {
                 .map(Value::from)
             }
             CallTarget::Native(id) => match self.registry.function_at(id)?.name {
+                // Empty searches still validate the callable. Only a
+                // Closure is known callable without running PHP or loading
+                // a class. A non-empty search needs the callback loop.
                 name @ ("array_find" | "array_find_key" | "array_any" | "array_all") => {
                     let &[input_v, cb_v] = window else {
                         return None;
@@ -200,6 +203,10 @@ impl Machine<'_> {
         }
     }
 
+    /// `CallNativeDirect` of a lean native function (see
+    /// `calls::lean_natives`) on arguments its parameters take as they are.
+    /// Part of [`Self::call_native_direct`], the one step out of the loop
+    /// for both kinds of linked native.
     #[inline(always)]
     fn lean_direct(
         &mut self,
@@ -237,6 +244,8 @@ impl Machine<'_> {
         )
     }
 
+    /// The body a selecting native function chooses for these arguments,
+    /// or the step that a quiet selector's own call made (`Err`).
     #[inline(never)]
     fn select_lean_body(
         &mut self,
@@ -264,6 +273,8 @@ impl Machine<'_> {
         }
     }
 
+    /// `Call` of a lean native function prepared by `InitCall` on arguments
+    /// its parameters take as they are (see `Vm::call_lean_native`).
     #[inline(never)]
     fn lean_prepared(
         &mut self,

@@ -809,6 +809,10 @@ pub(crate) fn array_key_exists<const GUARDED: bool>(
     store_non_rc::<GUARDED, _>(slots, rc_bits, base, heap, dst, VmVal::from_bool(found))
 }
 
+/// `JumpIfNull` (`when_null`) or `JumpIfNotNull`. An unset register falls
+/// back: the general handler reads it as null, warning when it is a named
+/// local, as in PHP for `$undef === null` (a `??` always tests a register a
+/// quiet read filled).
 #[inline(always)]
 fn jump_on_null(
     slots: &[VmVal],
@@ -942,6 +946,8 @@ pub(crate) fn plain_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<
                 return Some(Value::Bool(equal));
             }
         }
+        // Strings and integers convert without a diagnostic or the
+        // `precision` setting; anything else goes through `quiet_binary`.
         BinaryOp::Concat
             if matches!(
                 left,
@@ -958,6 +964,8 @@ pub(crate) fn plain_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<
     numeric_or_quiet_binary(op, left, right)
 }
 
+/// An integer or float operator, or else the general operator with a
+/// silent sink.
 #[inline(always)]
 fn numeric_or_quiet_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
     if let Some(value) = crate::operators::fast_numeric_binary(op, left, right) {
@@ -966,7 +974,10 @@ fn numeric_or_quiet_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<
     quiet_binary(op, left, right)
 }
 
+/// A binary operator on two plain values, if it raises nothing.
 pub(crate) fn quiet_binary(operator: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
+    // Identity runs no PHP code on any operands: objects are compared by
+    // identity, arrays element by element with `===`.
     let identity = matches!(operator, BinaryOp::Identical | BinaryOp::NotIdentical);
     if !identity && (!is_plain(left) || !is_plain(right)) {
         return None;
@@ -976,6 +987,8 @@ pub(crate) fn quiet_binary(operator: BinaryOp, left: &Value, right: &Value) -> O
     sink.quiet().then_some(value)
 }
 
+/// A unary operator on a plain value, if it raises nothing. `!` takes an
+/// array too: it only asks whether the array is empty.
 pub(crate) fn quiet_unary(operator: UnaryOp, value: &Value) -> Option<Value> {
     if operator == UnaryOp::Not && matches!(value, Value::Array(_)) {
         return Some(Value::Bool(!to_bool(value)));
@@ -988,6 +1001,8 @@ pub(crate) fn quiet_unary(operator: UnaryOp, value: &Value) -> Option<Value> {
     sink.quiet().then_some(value)
 }
 
+/// A diagnostics sink that only remembers whether anything was raised, or
+/// whether the answer depended on the `precision` setting.
 #[derive(Default)]
 struct Silent {
     raised: Cell<bool>,
@@ -1037,6 +1052,8 @@ fn string_comparison(op: BinaryOp, left: &Value, right: &Value) -> Option<bool> 
     Some((left == right) == equal)
 }
 
+/// Whether a string could be numeric: a numeric string starts with
+/// whitespace, a sign, a dot or a digit. An empty string is not numeric.
 #[inline(always)]
 fn may_be_numeric(bytes: &[u8]) -> bool {
     matches!(
@@ -1045,6 +1062,7 @@ fn may_be_numeric(bytes: &[u8]) -> bool {
     )
 }
 
+/// Run a comparison in the value tier and jump when its truthiness equals `when`.
 #[inline(always)]
 fn branch_on_binary_vm(
     op: BinaryOp,

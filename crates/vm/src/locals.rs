@@ -29,6 +29,11 @@ impl Vm {
         Ok(())
     }
 
+    /// Runs a `ClearSet` outside the dispatch loop, as its `Clear`s one after
+    /// another. A release that leaves a destructor due stops it there, with
+    /// the frame back on this instruction: the destructor runs first, as it
+    /// would between two `Clear`s, and the instruction then starts again,
+    /// finding the registers it has cleared already empty.
     pub(crate) fn clear_set(&mut self, registers: RegisterSet) -> Result<(), NativeError> {
         let last = registers.last();
         for register in registers.iter() {

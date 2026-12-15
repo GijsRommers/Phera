@@ -336,6 +336,9 @@ pub(crate) fn scalar_step<const GUARDED: bool, S: Slots + ?Sized>(
             let copy = heap.duplicate_deref(val);
             store_val::<GUARDED, _>(slots, rc_bits, base, heap, local, copy)
         }
+        // A temporary read once moves into the local: no copy now, and no
+        // release by a `Clear` later. A reference in either takes the
+        // general path, as `Assign` does.
         Instruction::AssignTake { local, src } => {
             let (Some(dst_old), Some(val)) = (slots.get_val(local), slots.get_val(src)) else {
                 return ScalarStep::Fallback;
@@ -596,6 +599,7 @@ pub(crate) fn clear_set<const GUARDED: bool, S: Slots + ?Sized>(
             return step;
         }
         let offset = others.trailing_zeros() as u16;
+        // Drops the lowest set bit.
         others &= others - 1;
         register = Reg(registers.first.0 + 1 + offset);
     }
@@ -641,6 +645,9 @@ fn float_condition(operator: BinaryOp, left: f64, right: f64) -> Option<bool> {
     })
 }
 
+/// Compare a register to an integer literal and branch. `WHEN` selects the
+/// `BinaryIntBranch`/`BinaryIntBranchIf` pair, so each arm compiles like the
+/// plain false case.
 #[inline(always)]
 fn binary_int_branch_step<const WHEN: bool, S: Slots + ?Sized>(
     slots: &S,
@@ -661,6 +668,7 @@ fn binary_int_branch_step<const WHEN: bool, S: Slots + ?Sized>(
     ScalarStep::Fallback
 }
 
+/// Compare two registers and branch on the result.
 #[inline(always)]
 fn binary_branch_step<const WHEN: bool, S: Slots + ?Sized>(
     slots: &S,
@@ -691,6 +699,9 @@ fn binary_branch_step<const WHEN: bool, S: Slots + ?Sized>(
         }
         return ScalarStep::Complete;
     }
+    // An identity test where at least one side owns no heap value
+    // runs no PHP code, so the answer is decided here. An unset
+    // register fell back above: the general handler warns for it.
     if matches!(op, BinaryOp::Identical | BinaryOp::NotIdentical)
         && let Some(same) = left_v.fast_scalar_identical(right_v)
     {

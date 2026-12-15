@@ -307,6 +307,8 @@ impl Machine<'_> {
                         break;
                     }
                     if matches!(send, I::SendTake { .. }) {
+                        // Validate before consuming any temporary. A later
+                        // path can use it in the root or any index.
                         if code[index + 1..count].iter().any(|next| match next {
                             I::SendLocal { local: other }
                             | I::SendValue { src: other, .. }
@@ -412,6 +414,8 @@ impl Machine<'_> {
         }
         let start = self.registers.len();
         let base = start + kind.prefix();
+        // The entire newly grown window is empty. Transfer ownership in
+        // one slice operation without per-argument replacement checks.
         self.registers
             .grow_to(base + super::pending::php_window(self.code, function));
         if let Some(this) = receiver {

@@ -521,6 +521,8 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             IncDec::PostIncrement | IncDec::PostDecrement => old,
             IncDec::PreIncrement | IncDec::PreDecrement => new,
         };
+        // The variable has changed, so this store must not fall back. The
+        // result goes to a temporary that never holds an object.
         match self.put_int(ip, dst, result) {
             Err(CompiledExit::Interpret { .. }) => Ok(()),
             other => other,
