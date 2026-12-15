@@ -31,8 +31,8 @@ fn cast_to_string_vm(val: VmVal, heap: &mut VmHeap) -> Option<VmVal> {
         });
     }
     if let Some(i) = heap.as_int(val) {
-        let v = phera_value::integer_string(i);
-        return Some(heap.from_value(Value::String(v)));
+        let digits = phera_value::integer_digits(i);
+        return Some(heap.from_bytes(&digits.0[digits.1..]));
     }
     None
 }
