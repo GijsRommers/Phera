@@ -11,6 +11,7 @@ use crate::calls::execution_loop::{Machine, Position};
 pub(super) enum FastKey<'a> {
     Int(i64),
     Interned(&'static InternedStr),
+    Small([u8; 5], u8),
     Str(&'a PhpString),
 }
 
@@ -22,6 +23,7 @@ impl FastKey<'_> {
         match self {
             Self::Int(integer) => array.get_int(integer),
             Self::Interned(string) => array.get_interned(string),
+            Self::Small(buf, len) => array.get_str_bytes(&buf[..len as usize]),
             Self::Str(string) => array.get_str(string),
         }
     }
@@ -31,27 +33,43 @@ impl Machine<'_> {
     /// An integer or string key in a register, borrowed without cloning [`PhpString`].
     #[inline]
     pub(super) fn array_key_ref(&self, position: Position, register: Reg) -> Option<FastKey<'_>> {
-        match self
+        let val = self
             .registers
-            .window(position.frame.base() + register.index(), 1)
-        {
-            [Some(Value::Int(integer))] => Some(FastKey::Int(*integer)),
-            [Some(Value::InternedStr(string))] => Some(FastKey::Interned(string)),
-            [Some(Value::String(string))] => Some(FastKey::Str(string)),
-            _ => None,
+            .val_at(position.frame.base() + register.index());
+        if let Some(integer) = self.registers.heap.as_int(val) {
+            return Some(FastKey::Int(integer));
         }
+        if val.is_interned() {
+            return Some(FastKey::Interned(val.intern_id().resolve()));
+        }
+        if val.is_small_str() {
+            let (buf, len) = val.small_str_bytes();
+            return Some(FastKey::Small(buf, len as u8));
+        }
+        if let Some(string) = self.registers.heap.as_php_string(val) {
+            return Some(FastKey::Str(string));
+        }
+        None
     }
 
     /// An integer or string key in a register, as PHP converts it.
     pub(super) fn array_key(&self, position: Position, register: Reg) -> Option<ArrayKey> {
-        match self
+        let val = self
             .registers
-            .window(position.frame.base() + register.index(), 1)
-        {
-            [Some(Value::Int(integer))] => Some(ArrayKey::Int(*integer)),
-            [Some(Value::InternedStr(string))] => Some(string.to_array_key()),
-            [Some(Value::String(string))] => Some(ArrayKey::from_string(string.clone())),
-            _ => None,
+            .val_at(position.frame.base() + register.index());
+        if let Some(integer) = self.registers.heap.as_int(val) {
+            return Some(ArrayKey::Int(integer));
         }
+        if val.is_interned() {
+            return Some(val.intern_id().resolve().to_array_key());
+        }
+        if val.is_small_str() {
+            let (buf, len) = val.small_str_bytes();
+            return Some(ArrayKey::from_string(PhpString::from(&buf[..len])));
+        }
+        if let Some(string) = self.registers.heap.as_php_string(val) {
+            return Some(ArrayKey::from_string(string.clone()));
+        }
+        None
     }
 }

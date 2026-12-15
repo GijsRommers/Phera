@@ -22,8 +22,8 @@ impl Vm {
         let slots = view.slots();
         (0..view.call.sent as usize).any(|index| {
             let ty = parameters.receiving(index).and_then(|parameter| parameters.ty(parameter));
-            let value = self.registers.window(slots.slot(index), 1)[0].as_ref();
-            matches!((ty, value), (Some(ty), Some(value)) if self.needs_string_coercion(value, ty, crate::types::TypeChecking::Coerce))
+            let value = self.registers.read_value(slots.slot(index));
+            matches!((ty, value.as_ref()), (Some(ty), Some(value)) if self.needs_string_coercion(value, ty, crate::types::TypeChecking::Coerce))
         })
     }
 
@@ -60,7 +60,7 @@ impl Vm {
                 break;
             };
             let slot = slots.slot(index);
-            let Some(value) = self.registers.window(slot, 1)[0].clone() else {
+            let Some(value) = self.registers.read_value(slot) else {
                 if !self.code.function(function).parameters[parameter].has_default {
                     return Ok(());
                 }

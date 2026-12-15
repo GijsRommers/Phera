@@ -24,7 +24,7 @@ use phera_value::{ArrayKey, InternedStr, PhpArray, PhpString, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::element_writes::{MOST_KEYS, Target, writable_creating, write_creating};
-use crate::fast::{duplicate, store};
+use crate::fast::{duplicate, store_value};
 
 /// The keys of a write, read from their registers, and whether it appends
 /// after them (`[]`).
@@ -53,12 +53,11 @@ impl Machine<'_> {
         let base = position.frame.base();
         // The result register is checked first: once the element is
         // written, the value must be stored.
-        if result.is_some_and(|result| self.registers.window(base + result.index(), 1).is_empty()) {
+        if result.is_some_and(|result| !self.registers.has_window(base + result.index(), 1)) {
             return Step::Slow;
         }
-        let value = match self.registers.window(base + source.index(), 1) {
-            [Some(value)] => duplicate(&value.deref()),
-            _ => return Step::Slow,
+        let Some(value) = self.registers.read_value_deref(base + source.index()) else {
+            return Step::Slow;
         };
         let Some(path_body) = self
             .code
@@ -73,36 +72,67 @@ impl Machine<'_> {
             // Single-index `$arr[$k] = $v` (including reference-wrapped `&$arr`):
             // one lookup, no double value clone, no redundant `writable_creating` pass.
             (PathBase::Register(root), [PathStep::Index(key_reg)]) => {
-                let Some(key) = read_index_key(self.registers.window(base + key_reg.index(), 1))
-                else {
+                let key_val = self.registers.val_at(base + key_reg.index());
+                let Some(key) = read_index_key_vm(key_val, &self.registers.heap) else {
                     return Step::Slow;
                 };
-                match self.registers.window_mut(base + root.index(), 1) {
-                    [Some(Value::Array(array))] => write_single_index(array, key, value),
-                    [Some(Value::Reference(cell))] => match cell.try_borrow_mut() {
+                let slot = base + root.index();
+                let root_val = self.registers.val_at(slot);
+                if root_val.is_arr_handle() || root_val.is_empty_arr() {
+                    let mut v = root_val;
+                    if let Some(array) = self.registers.heap.make_array_rc_mut(&mut v) {
+                        let res = write_single_index(array, key, value);
+                        if v != root_val {
+                            self.registers.slots[slot] = v;
+                            if v.is_rc() && !root_val.is_rc() {
+                                self.registers.set_rc_bit(slot, true);
+                            }
+                        }
+                        res
+                    } else {
+                        (false, None)
+                    }
+                } else if let Some(cell) = self.registers.heap.as_ref_cell(root_val) {
+                    match cell.try_borrow_mut() {
                         Ok(mut borrowed) => match &mut *borrowed {
                             Value::Array(array) => write_single_index(array, key, value),
                             _ => (false, None),
                         },
                         Err(_) => (false, None),
-                    },
-                    _ => (false, None),
+                    }
+                } else {
+                    (false, None)
                 }
             }
             (PathBase::Register(root), [PathStep::Index(_) | PathStep::Append, ..]) => {
                 let Some(keys) = self.write_keys(position, &path_body.steps) else {
                     return Step::Slow;
                 };
-                match self.registers.window_mut(base + root.index(), 1) {
-                    [Some(Value::Array(array))]
-                        if writable_creating(array, keys.as_slice(), keys.target) =>
-                    {
-                        match write_creating(array, keys.as_slice(), keys.target, value) {
-                            Some(old) => (true, old),
-                            None => (false, None),
+                let slot = base + root.index();
+                let root_val = self.registers.val_at(slot);
+                if root_val.is_arr_handle() || root_val.is_empty_arr() {
+                    let mut v = root_val;
+                    if let Some(array) = self.registers.heap.make_array_rc_mut(&mut v) {
+                        let res = if writable_creating(array, keys.as_slice(), keys.target) {
+                            match write_creating(array, keys.as_slice(), keys.target, value) {
+                                Some(old) => (true, old),
+                                None => (false, None),
+                            }
+                        } else {
+                            (false, None)
+                        };
+                        if v != root_val {
+                            self.registers.slots[slot] = v;
+                            if v.is_rc() && !root_val.is_rc() {
+                                self.registers.set_rc_bit(slot, true);
+                            }
                         }
+                        res
+                    } else {
+                        (false, None)
                     }
-                    _ => (false, None),
+                } else {
+                    (false, None)
                 }
             }
             (base_path, steps)
@@ -122,7 +152,8 @@ impl Machine<'_> {
             return Step::Slow;
         }
         if let (Some(result), Some(result_value)) = (result, result_value) {
-            let _ = store::<GUARDED, _>(self.registers.tail_mut(base), result, result_value);
+            let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+            let _ = store_value::<GUARDED, _>(slots, rc_bits, base, heap, result, result_value);
         }
         Step::Done(position.ip)
     }
@@ -152,19 +183,35 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let base = position.frame.base();
-        let Some(key) = read_index_key(self.registers.window(base + key_reg.index(), 1)) else {
+        let key_val = self.registers.val_at(base + key_reg.index());
+        let Some(key) = read_index_key_vm(key_val, &self.registers.heap) else {
             return Step::Slow;
         };
-        let (handled, removed) = match self.registers.window_mut(base + root.index(), 1) {
-            [Some(Value::Array(array))] => remove_single_index(array, key),
-            [Some(Value::Reference(cell))] => match cell.try_borrow_mut() {
+        let slot = base + root.index();
+        let root_val = self.registers.val_at(slot);
+        let (handled, removed) = if root_val.is_empty_arr() {
+            (true, None)
+        } else if root_val.is_arr_handle() {
+            let mut v = root_val;
+            if let Some(array) = self.registers.heap.make_array_rc_mut(&mut v) {
+                let res = remove_single_index(array, key);
+                if v != root_val {
+                    self.registers.slots[slot] = v;
+                }
+                res
+            } else {
+                (false, None)
+            }
+        } else if let Some(cell) = self.registers.heap.as_ref_cell(root_val) {
+            match cell.try_borrow_mut() {
                 Ok(mut borrowed) => match &mut *borrowed {
                     Value::Array(array) => remove_single_index(array, key),
                     _ => (false, None),
                 },
                 Err(_) => (false, None),
-            },
-            _ => (false, None),
+            }
+        } else {
+            (false, None)
         };
         drop(removed);
         if handled {
@@ -239,16 +286,30 @@ pub(crate) fn write_local_index(
 }
 
 #[inline(always)]
-fn read_index_key(window: &[Option<Value>]) -> Option<IndexKey> {
-    let [Some(value)] = window else {
-        return None;
-    };
-    match &*value.deref() {
-        Value::Int(integer) => Some(IndexKey::Int(*integer)),
-        Value::InternedStr(string) => Some(IndexKey::Interned(string)),
-        Value::String(string) => Some(IndexKey::String(string.clone())),
-        _ => None,
+fn read_index_key_vm(val: crate::vm_val::VmVal, heap: &crate::vm_heap::VmHeap) -> Option<IndexKey> {
+    if let Some(i) = heap.as_int(val) {
+        return Some(IndexKey::Int(i));
     }
+    if val.is_interned() {
+        return Some(IndexKey::Interned(val.intern_id().resolve()));
+    }
+    if val.is_small_str() {
+        let (buf, len) = val.small_str_bytes();
+        return Some(IndexKey::String(PhpString::from(&buf[..len])));
+    }
+    if let Some(s) = heap.as_php_string(val) {
+        return Some(IndexKey::String(s.clone()));
+    }
+    if let Some(cell) = heap.as_ref_cell(val) {
+        let borrowed = cell.try_borrow().ok()?;
+        return match &*borrowed {
+            Value::Int(integer) => Some(IndexKey::Int(*integer)),
+            Value::InternedStr(string) => Some(IndexKey::Interned(string)),
+            Value::String(string) => Some(IndexKey::String(string.clone())),
+            _ => None,
+        };
+    }
+    None
 }
 
 #[inline(always)]

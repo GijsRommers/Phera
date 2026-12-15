@@ -38,7 +38,7 @@ impl Vm {
                 break;
             }
             let has_default = parameter.has_default;
-            let value = self.registers.window(slots.slot(index), 1)[0].clone();
+            let value = self.registers.read_value(slots.slot(index));
             let Some(value) = value else {
                 if has_default {
                     continue;
@@ -63,8 +63,9 @@ impl Vm {
         let mut values = PhpArray::new();
         let mut failure = None;
         for offset in index..call.sent as usize {
-            let value = self.registers.window(slots.slot(offset), 1)[0]
-                .clone()
+            let value = self
+                .registers
+                .read_value(slots.slot(offset))
                 .unwrap_or_default();
             let checked = if call.flags.contains(CallFlags::DEFERRED_CHECKS) {
                 self.check_window_argument((entry, call), index, offset, value.clone())
@@ -205,8 +206,9 @@ impl Vm {
             let base = self.registers.len();
             self.registers.grow_to(base + counted);
             for index in 0..counted {
-                let value = self.registers.window(slots.slot(index), 1)[0].clone();
-                self.registers.window_mut(base + index, 1)[0] = value;
+                let val = self.registers.val_at(slots.slot(index));
+                self.registers.heap.inc_ref(val);
+                self.registers.write_val_empty(base + index, val);
             }
             facts.saved = Some(base);
         }

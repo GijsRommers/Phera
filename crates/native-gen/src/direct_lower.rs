@@ -1,23 +1,27 @@
-//! The direct form of small PHP functions: Rust locals, Rust arguments,
-//! a Rust return value (see `phera_vm::native_aot::direct`).
+//! The direct form of small PHP functions: `Copy` 8-byte `VmVal` locals,
+//! borrowed `VmVal` arguments, and a single bitset epilogue (see
+//! `phera_vm::native_aot::direct`).
 //!
 //! ```text
-//! pub fn fast_u0_f3<const G: bool>(ctx, f: DirectFn, this: Option<&Value>,
+//! pub fn fast_u0_f3<const G: bool>(ctx, f: DirectFn, this: VmVal,
 //!                                  called: DirectClass, depth: u32,
-//!                                  a0: Option<Value>) -> Option<Value> {
-//!     let mut r0: Option<Value> = a0;          // $key, a Rust local
-//!     let mut r4: Option<Value> = None;
-//!     let mut it0 = Iter::new();               // a `foreach` over an array
-//!     'b6: {
-//!         // block 0
-//!         let v = ctx.direct_elements(f, PathId(0), this?, &[r3.as_ref()?], true)?;
-//!         direct::set(&mut r4, v);
-//!         if !direct::type_check(TypeMask(32), r4.as_ref()?)? { break 'b6; }
-//!         'l9: loop { ... continue 'l9; }
-//!         return None;                         // `new Foo` here: a restart
-//!     }
-//!     // block 6
-//!     return Some(r1.take()?);
+//!                                  a0: VmVal) -> Option<VmVal> {
+//!     let mut locals: [VmVal; 2] = [VmVal::UNDEF; 2];
+//!     let mut rc_mask: u64 = 0;
+//!     let mut r0: VmVal = a0;                  // borrowed read-only param
+//!     let mut it0 = Iter::new();               // Copy foreach cursor
+//!     let _res: Option<VmVal> = (|| -> Option<VmVal> {
+//!         'b6: {
+//!             let v = ctx.direct_elements(f, PathId(0), this, &[r0], true)?;
+//!             direct::set_slot(ctx, &mut locals, &mut rc_mask, 0, v);
+//!             if !ctx.direct_type_check(TypeMask(32), locals[0])? { break 'b6; }
+//!             'l9: loop { ... continue 'l9; }
+//!             return None;                     // `new Foo` here: a restart
+//!         }
+//!         return Some(direct::take_slot(&mut locals, &mut rc_mask, 1)?);
+//!     })();
+//!     if !DirectMask::is_zero(rc_mask) { ctx.direct_release(&locals, rc_mask); }
+//!     _res
 //! }
 //! ```
 //!
@@ -1659,28 +1663,23 @@ fn tail_safe(unit: &CompiledUnit, function: &Function, start: u32, kept: u64) ->
 }
 
 /// The text of the call of `callee`'s direct form from a canonical body of
-/// unit `from`: each argument is a pair of expressions, an `Option<Value>`
-/// for a parameter the callee owns and an `Option<&Value>` for one it
-/// borrows; `this` is an `Option<&Value>` expression, `called` a
-/// `DirectClass` one.
+/// unit `from`: every argument and `this` is a borrowed `VmVal` expression
+/// (`VmVal::UNDEF` when absent).
 pub(crate) fn call_expr(
     callee: BodyRef,
     shape: &DirectShape,
     from: usize,
     (function, this, called): (&str, &str, &str),
-    args: &[(String, String)],
+    args: &[String],
 ) -> String {
     let fast = item_path(callee.unit, from, &fast_name(callee.unit, callee.ordinal));
     let mut text = format!("{fast}::<G>(ctx, {function}, {this}, {called}, depth");
     for index in 0..shape.params {
         match args.get(index) {
-            Some((_, borrowed)) if shape.borrows(index) => {
-                let _ = write!(text, ", {borrowed}");
+            Some(arg) => {
+                let _ = write!(text, ", {arg}");
             }
-            Some((owned, _)) => {
-                let _ = write!(text, ", {owned}");
-            }
-            None => text.push_str(", None"),
+            None => text.push_str(", VmVal::UNDEF"),
         }
     }
     text.push(')');
@@ -1778,14 +1777,26 @@ fn write_direct(
         function,
         shape,
         set,
-        used: vec![0; (function.registers as usize).div_ceil(64) + 1],
-        slots: Vec::new(),
+        reg_slots: HashMap::new(),
+        send_slots: HashMap::new(),
+        iter_slots: HashMap::new(),
+        next_slot: 0,
         iterators: BTreeSet::new(),
         fused: None,
         budgeted: false,
         borrowed: if probe { all_params } else { shape.borrowed },
         changed: 0,
     };
+    if !probe {
+        // Assign dense local slots for mutable parameters first so the prologue
+        // and body share the exact same slot indices.
+        for index in 0..shape.params {
+            if !shape.borrows(index) {
+                let slot = emitter.alloc_slot();
+                emitter.reg_slots.insert(index, slot);
+            }
+        }
+    }
     let insts = &function.instructions;
     // Scope events: closings (innermost first) and openings (outermost
     // first) before each position.
@@ -1886,16 +1897,11 @@ fn write_direct(
     let mut params = String::new();
     let mut args = String::new();
     for index in 0..shape.params {
-        let ty = if shape.borrows(index) {
-            "Option<&Value>"
-        } else {
-            "Option<Value>"
-        };
-        let _ = write!(params, ", a{index}: {ty}");
+        let _ = write!(params, ", a{index}: VmVal");
         let _ = write!(args, ", a{index}");
     }
     let signature = format!(
-        "<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32{params}) -> Option<Value>"
+        "<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: VmVal, called: DirectClass, depth: u32{params}) -> Option<VmVal>"
     );
     let _ = writeln!(
         out,
@@ -1929,36 +1935,28 @@ fn write_direct(
     let _ = writeln!(out, "#[inline(always)]");
     let _ = writeln!(out, "fn {fast}_body{signature} {{");
     if shape.guard_this {
-        // Code after a write reads `$this`: check it is there before
-        // anything is written.
-        let _ = writeln!(out, "    if this.is_none() {{ return None; }}");
+        let _ = writeln!(out, "    if this.is_undef() {{ return None; }}");
     }
     for (index, parameter) in function.parameters.iter().enumerate() {
         if shape.borrows(index) {
-            let _ = writeln!(out, "    let mut r{index}: Option<&Value> = a{index};");
+            let _ = writeln!(out, "    let mut r{index}: VmVal = a{index};");
             if parameter.ty.is_some() {
                 let _ = writeln!(
                     out,
-                    "    if let Some(value) = r{index} {{ if !ctx.direct_param_ref(f, {index}, value) {{ return None; }} }}"
+                    "    if r{index}.is_defined() && !ctx.direct_param_ref(f, {index}, r{index}) {{ return None; }}"
                 );
             }
-            continue;
-        }
-        let _ = writeln!(out, "    let mut r{index}: Option<Value> = a{index};");
-        if parameter.ty.is_some() {
-            let _ = writeln!(
-                out,
-                "    if let Some(value) = r{index}.as_mut() {{ if !ctx.direct_param(f, {index}, value) {{ return None; }} }}"
-            );
         }
     }
-    for register in shape.params..function.registers as usize {
-        if bit(&emitter.used, register) {
-            let _ = writeln!(out, "    let mut r{register}: Option<Value> = None;");
+    let total_slots = emitter.next_slot;
+    if total_slots > 0 {
+        let _ = writeln!(out, "    let mut locals = [VmVal::UNDEF; {total_slots}];");
+        if total_slots <= 64 {
+            let _ = writeln!(out, "    let mut rc_mask: u64 = 0;");
+        } else {
+            let words = total_slots.div_ceil(64);
+            let _ = writeln!(out, "    let mut rc_mask = [0u64; {words}];");
         }
-    }
-    for (init, index) in &emitter.slots {
-        let _ = writeln!(out, "    let mut s{init}_{index}: Option<Value> = None;");
     }
     for iterator in &emitter.iterators {
         let _ = writeln!(out, "    let mut it{iterator} = Iter::new();");
@@ -1969,27 +1967,49 @@ fn write_direct(
     for test in layout.entries.values().collect::<BTreeSet<_>>() {
         let _ = writeln!(out, "    let mut skip{test} = false;");
     }
-    out.push_str(&emitter.out);
+    if total_slots > 0 {
+        let _ = writeln!(out, "    let res = (|| -> Option<VmVal> {{");
+        for (index, parameter) in function.parameters.iter().enumerate() {
+            if !shape.borrows(index) {
+                let slot = emitter.reg_slots[&index];
+                let _ = writeln!(
+                    out,
+                    "    if a{index}.is_defined() {{ let v = ctx.direct_dup(a{index}); direct::set_slot(ctx, &mut locals, &mut rc_mask, {slot}, v); }}"
+                );
+                if parameter.ty.is_some() {
+                    let _ = writeln!(
+                        out,
+                        "    if !ctx.direct_param_slot(f, {index}, &mut locals, &mut rc_mask, {slot}) {{ return None; }}"
+                    );
+                }
+            }
+        }
+        out.push_str(&emitter.out);
+        let _ = writeln!(out, "    }})();");
+        let _ = writeln!(
+            out,
+            "    if !DirectMask::is_zero(rc_mask) {{ ctx.direct_release(&locals, rc_mask); }}"
+        );
+        let _ = writeln!(out, "    res");
+    } else {
+        out.push_str(&emitter.out);
+    }
     let _ = writeln!(out, "}}\n");
     0
 }
 
-/// One argument of a call between direct forms.
+/// One argument of a call between direct forms (always borrowed `VmVal`!).
 struct CallArg {
-    /// The `Value` passed to a parameter the callee owns.
-    owned: String,
-    /// The `&Value` lent to a parameter the callee borrows.
-    borrowed: String,
-    /// What lets go of a lent temporary after the call.
+    /// Expression evaluating to a borrowed `VmVal` (restarts via `?` if unset).
+    val: String,
+    /// Optional cleanup to run after the callee returns `Some(_)`.
     release: Option<String>,
 }
 
 impl CallArg {
-    /// A register the caller keeps: copied, or lent.
     fn read(read: String) -> Self {
         Self {
-            owned: format!("direct::copy({read})"),
-            borrowed: read,
+            val: read,
             release: None,
         }
     }
@@ -2003,17 +2023,20 @@ struct Direct<'a> {
     function: &'a Function,
     shape: &'a DirectShape,
     set: &'a DirectSet,
-    /// Bitset of the registers the code mentions.
-    used: Vec<u64>,
-    /// The argument slots of static calls: `(InitStaticCall, argument)`.
-    slots: Vec<(u32, usize)>,
+    /// Dense slot index inside `locals: [VmVal; K]` for each owned register.
+    reg_slots: HashMap<usize, usize>,
+    /// Dense slot index inside `locals: [VmVal; K]` for each `(init, arg_idx)` send slot.
+    send_slots: HashMap<(u32, usize), usize>,
+    /// Dense slot index inside `locals: [VmVal; K]` for each `foreach` iterator array snapshot.
+    iter_slots: HashMap<u32, usize>,
+    next_slot: usize,
     /// The `foreach` iterators the code mentions.
     iterators: BTreeSet<u32>,
     /// The boolean of a fused instruction, for the branch that follows it.
     fused: Option<String>,
     /// Whether a loop other than a `foreach` spends the loop budget.
     budgeted: bool,
-    /// The parameters held as `Option<&Value>` (bitset).
+    /// The parameters held as borrowed `VmVal` in `r{i}` (bitset).
     borrowed: u64,
     /// The parameters the code writes, takes or changes (bitset).
     changed: u64,
@@ -2026,68 +2049,102 @@ impl Direct<'_> {
         self.out.push('\n');
     }
 
-    /// The local of register `reg`.
-    fn reg(&mut self, reg: Reg) -> String {
-        set_bit(&mut self.used, reg.index());
-        format!("r{}", reg.index())
+    fn alloc_slot(&mut self) -> usize {
+        let s = self.next_slot;
+        self.next_slot += 1;
+        s
     }
 
-    /// Whether register `reg` is a borrowed parameter (`Option<&Value>`).
+    /// Whether register `reg` is a borrowed parameter (`r{i}: VmVal`).
     fn is_borrowed(&self, reg: Reg) -> bool {
         reg.index() < self.shape.params
             && reg.index() < 64
             && self.borrowed & (1 << reg.index()) != 0
     }
 
-    /// The local of register `reg`, for code that writes, takes or changes
-    /// it (an owned `Option<Value>`).
-    fn reg_mut(&mut self, reg: Reg) -> String {
+    /// Dense slot index in `locals` for an owned register `reg` (also records
+    /// mutation of parameter registers during probing).
+    fn slot_mut(&mut self, reg: Reg) -> usize {
         if reg.index() < self.shape.params && reg.index() < 64 {
             self.changed |= 1 << reg.index();
         }
-        self.reg(reg)
-    }
-
-    /// Register `reg` as an `Option<&Value>`.
-    fn opt(&mut self, reg: Reg) -> String {
-        let local = self.reg(reg);
-        if self.is_borrowed(reg) {
-            local
+        let key = reg.index();
+        if let Some(&s) = self.reg_slots.get(&key) {
+            s
         } else {
-            format!("{local}.as_ref()")
+            let s = self.alloc_slot();
+            self.reg_slots.insert(key, s);
+            s
         }
     }
 
-    /// The value register `reg` holds, borrowed (restart when unset: PHP
-    /// would warn).
-    fn read(&mut self, reg: Reg) -> String {
-        format!("{}?", self.opt(reg))
+    /// Expression giving the raw `VmVal` (possibly `UNDEF`) held by `reg`.
+    fn raw(&mut self, reg: Reg) -> String {
+        if self.is_borrowed(reg) {
+            format!("r{}", reg.index())
+        } else {
+            let key = reg.index();
+            let slot = if let Some(&s) = self.reg_slots.get(&key) {
+                s
+            } else {
+                let s = self.alloc_slot();
+                self.reg_slots.insert(key, s);
+                s
+            };
+            format!("locals[{slot}]")
+        }
     }
 
-    /// Writes the value of expression `value` into register `reg`.
+    /// The defined `VmVal` register `reg` holds (restarts via `?` when `UNDEF`).
+    fn read(&mut self, reg: Reg) -> String {
+        let r = self.raw(reg);
+        format!("direct::read({r})?")
+    }
+
+    /// Writes an owned `VmVal` expression into register `reg`.
     fn write(&mut self, reg: Reg, value: &str) {
-        let local = self.reg_mut(reg);
+        let slot = self.slot_mut(reg);
         self.line(&format!(
-            "{{ let value = {value}; direct::set(&mut {local}, value); }}"
+            "{{ let value = {value}; direct::set_slot(ctx, &mut locals, &mut rc_mask, {slot}, value); }}"
         ));
     }
 
     /// Empties register `reg`.
     fn clear(&mut self, reg: Reg) {
         if self.is_borrowed(reg) {
-            let local = self.reg(reg);
-            self.line(&format!("{local} = None;"));
+            self.line(&format!("r{} = VmVal::UNDEF;", reg.index()));
         } else {
-            let local = self.reg_mut(reg);
-            self.line(&format!("direct::clear(&mut {local});"));
+            let slot = self.slot_mut(reg);
+            self.line(&format!(
+                "direct::clear_slot(ctx, &mut locals, &mut rc_mask, {slot});"
+            ));
         }
     }
 
-    /// A run of property writes (see [`DirectShape::writes`]): each is
-    /// checked, then all are made, then the clears of the run and the
-    /// results of the writes follow in order. Nothing after a run can
-    /// restart (see [`tail_safe`]), and a check that fails restarts before
-    /// any write.
+    /// Dense slot index for static-call send slot `(init, index)`.
+    fn send_slot(&mut self, init: u32, index: usize) -> usize {
+        if let Some(&s) = self.send_slots.get(&(init, index)) {
+            s
+        } else {
+            let s = self.alloc_slot();
+            self.send_slots.insert((init, index), s);
+            s
+        }
+    }
+
+    /// Dense slot index for `foreach` iterator `iter`'s array snapshot.
+    fn iter_slot(&mut self, iter: u32) -> usize {
+        self.iterators.insert(iter);
+        if let Some(&s) = self.iter_slots.get(&iter) {
+            s
+        } else {
+            let s = self.alloc_slot();
+            self.iter_slots.insert(iter, s);
+            s
+        }
+    }
+
+    /// A run of property writes (see [`DirectShape::writes`]).
     fn write_run(&mut self, run: &[u32]) {
         let function = self.function;
         let mut object = String::new();
@@ -2100,7 +2157,7 @@ impl Direct<'_> {
             if object.is_empty() {
                 object = match write.object {
                     Some(reg) => self.read(reg),
-                    None => "this?".to_owned(),
+                    None => "direct::read(this)?".to_owned(),
                 };
             }
             let path = match inst {
@@ -2127,7 +2184,7 @@ impl Direct<'_> {
                 );
             }
             for index in 0..values.len() {
-                let _ = write!(text, " direct::commit_prop(object, w{index});");
+                let _ = write!(text, " ctx.direct_commit_prop(object, w{index});");
             }
         }
         self.line(&text);
@@ -2139,8 +2196,10 @@ impl Direct<'_> {
                     if let Some(dst) = write.dst
                         && !cleared_next(function, at + 1, dst)
                     {
-                        let dst = self.reg_mut(dst);
-                        self.line(&format!("direct::set(&mut {dst}, direct::copy(v{index}));"));
+                        let dst_slot = self.slot_mut(dst);
+                        self.line(&format!(
+                            "{{ let v = ctx.direct_dup(v{index}); direct::set_slot(ctx, &mut locals, &mut rc_mask, {dst_slot}, v); }}"
+                        ));
                     }
                     index += 1;
                 }
@@ -2151,25 +2210,20 @@ impl Direct<'_> {
     }
 
     /// The iterator local of `foreach` iterator `iter`.
-    fn iterator(&mut self, iter: u32) -> String {
-        self.iterators.insert(iter);
-        format!("it{iter}")
+    fn iterator(&mut self, iter: u32) -> (String, usize) {
+        let slot = self.iter_slot(iter);
+        (format!("it{iter}"), slot)
     }
 
-    /// The jump from `from` to `target`: out of a block, or back to the
-    /// head of a loop (a round of a loop other than a `foreach` spends one
-    /// unit of the budget, and the form restarts once it has none left).
+    /// The jump from `from` to `target`.
     fn goto(&mut self, from: u32, target: u32) -> String {
         if self.shape.layout.entries.get(&from) == Some(&target)
             && !self.shape.layout.doomed(target)
         {
-            // Into the loop below at its test (see `Layout::entries`).
             format!("skip{target} = true;")
         } else if target != from + 1 && self.shape.layout.doomed(target) {
-            // Every path from there restarts: restart here.
             "return None;".to_owned()
         } else if target == from + 1 {
-            // The planner treats this edge as fallthrough and gives it no label.
             String::new()
         } else if target <= from {
             let head = self.function.instructions[target as usize];
@@ -2184,12 +2238,22 @@ impl Direct<'_> {
         }
     }
 
-    /// The register and value of an instruction that loads a literal.
+    /// Formats an `i64` literal as a compile-time `VmVal` (for `i48`) or
+    /// `direct::int(ctx, ...)` outside `i48`.
+    fn int_literal(value: i64) -> String {
+        if phera_vm::native_aot::direct::VmVal::try_from_i48(value).is_some() {
+            format!("VmVal::from_i48_unchecked({value}i64)")
+        } else {
+            format!("direct::int(ctx, {value}i64)")
+        }
+    }
+
+    /// The register and owned `VmVal` expression of an instruction that loads a literal.
     fn literal(&self, inst: Instruction) -> Option<(Reg, String)> {
         match inst {
-            Instruction::LoadInt { dst, value } => Some((dst, format!("Value::Int({value}i64)"))),
-            Instruction::LoadBool { dst, value } => Some((dst, format!("Value::Bool({value})"))),
-            Instruction::LoadNull { dst } => Some((dst, "Value::Null".to_owned())),
+            Instruction::LoadInt { dst, value } => Some((dst, Self::int_literal(i64::from(value)))),
+            Instruction::LoadBool { dst, value } => Some((dst, format!("VmVal::from_bool({value})"))),
+            Instruction::LoadNull { dst } => Some((dst, "VmVal::NULL".to_owned())),
             Instruction::LoadConst { dst, constant } => {
                 Some((dst, self.constant(constant.index())))
             }
@@ -2199,11 +2263,11 @@ impl Direct<'_> {
 
     fn constant(&self, id: usize) -> String {
         match self.unit.constants.get(id) {
-            Some(Constant::Null) => "Value::Null".to_owned(),
-            Some(Constant::Bool(value)) => format!("Value::Bool({value})"),
-            Some(Constant::Int(value)) => format!("Value::Int({value}i64)"),
+            Some(Constant::Null) => "VmVal::NULL".to_owned(),
+            Some(Constant::Bool(value)) => format!("VmVal::from_bool({value})"),
+            Some(Constant::Int(value)) => Self::int_literal(*value),
             Some(Constant::Float(value)) => {
-                format!("Value::Float(f64::from_bits({:#x}))", value.to_bits())
+                format!("VmVal::from_f64(f64::from_bits({:#x}))", value.to_bits())
             }
             _ => format!("ctx.direct_const(f, ConstId({id}))?"),
         }
@@ -2212,18 +2276,15 @@ impl Direct<'_> {
     fn returning(&mut self, value: &str) {
         if self.function.return_type.is_some() {
             self.line(&format!(
-                "{{ let mut value = {value}; if !ctx.direct_return(f, &mut value) {{ return None; }} return Some(value); }}"
+                "{{ let mut value = {value}; if !ctx.direct_return(f, &mut value) {{ ctx.direct_discard(value); return None; }} return Some(value); }}"
             ));
         } else {
             self.line(&format!("return Some({value});"));
         }
     }
 
-    /// The call of `callee`'s direct form with `this`, `called` and
-    /// arguments, and the code to run after it returns: each argument is
-    /// lent to a parameter the callee borrows (a temporary lent that way is
-    /// let go of after the call, as the callee would have) and moved or
-    /// copied into any other.
+    /// The call of `callee`'s direct form with borrowed `this`, `called` and
+    /// borrowed `VmVal` arguments, plus any post-call clears of taken temporaries.
     fn call(
         &self,
         callee: BodyRef,
@@ -2231,7 +2292,7 @@ impl Direct<'_> {
         args: &[CallArg],
     ) -> (String, String) {
         let Some(shape) = self.set.get(callee) else {
-            return ("None::<Value>?".to_owned(), String::new());
+            return ("None::<VmVal>?".to_owned(), String::new());
         };
         let fast = item_path(
             callee.unit,
@@ -2242,24 +2303,24 @@ impl Direct<'_> {
         let mut after = String::new();
         for index in 0..shape.params {
             match args.get(index) {
-                Some(arg) if shape.borrows(index) => {
-                    let _ = write!(text, ", Some({})", arg.borrowed);
+                Some(arg) => {
+                    let _ = write!(text, ", {}", arg.val);
                     if let Some(clear) = &arg.release {
                         let _ = write!(after, " {clear}");
                     }
                 }
-                Some(arg) => {
-                    let _ = write!(text, ", Some({})", arg.owned);
-                }
-                None => text.push_str(", None"),
+                None => text.push_str(", VmVal::UNDEF"),
+            }
+        }
+        for arg in args.iter().skip(shape.params) {
+            if let Some(clear) = &arg.release {
+                let _ = write!(after, " {clear}");
             }
         }
         text.push_str(")?");
         (text, after)
     }
 
-    /// A callee whose form turned itself off restarts the caller before
-    /// it looks anything up or copies an argument.
     fn skip_off(&mut self, callee: BodyRef) {
         if self.set.get(callee).is_some() {
             let restarts = restarts_path(callee, self.unit_index);
@@ -2290,14 +2351,14 @@ impl Direct<'_> {
             .collect();
         let argc = args.len();
         let expected = expected_body(callee, self.unit_index);
-        let (call, after) = self.call(callee, ("Some(receiver)", "DirectClass::NONE"), &args);
+        let (call, after) = self.call(callee, ("receiver", "DirectClass::NONE"), &args);
         let dst = match function.instructions[ip as usize] {
             Instruction::CallMethod { dst, .. } => dst,
             _ => return,
         };
-        let dst = self.reg_mut(dst);
+        let dst_slot = self.slot_mut(dst);
         self.line(&format!(
-            "{{ let receiver = {receiver}; let g = ctx.direct_method(f, MethodSiteId({site_id}), receiver, {argc}, {expected})?; let value = {call};{after} direct::set(&mut {dst}, value); }}"
+            "{{ let receiver = {receiver}; let g = ctx.direct_method(f, MethodSiteId({site_id}), receiver, {argc}, {expected})?; let value = {call};{after} direct::set_slot(ctx, &mut locals, &mut rc_mask, {dst_slot}, value); }}"
         ));
         if site.after.0 != ip + 1 {
             let goto = self.goto(ip, site.after.0);
@@ -2315,18 +2376,15 @@ impl Direct<'_> {
             .get(site.argument_range())
             .unwrap_or_default()
             .iter()
-            .map(|argument| {
-                let read = self.read(argument.register());
-                format!("Some(direct::copy({read}))")
-            })
+            .map(|argument| self.read(argument.register()))
             .collect();
         let dst = match function.instructions[ip as usize] {
             Instruction::CallMethod { dst, .. } => dst,
             _ => return,
         };
-        let dst = self.reg_mut(dst);
+        let dst_slot = self.slot_mut(dst);
         self.line(&format!(
-            "{{ let value = ctx.direct_native_method(f, MethodSiteId({site_id}), {receiver}, &[{}])?; direct::set(&mut {dst}, value); }}",
+            "{{ let value = ctx.direct_native_method(f, MethodSiteId({site_id}), {receiver}, &[{}])?; direct::set_slot(ctx, &mut locals, &mut rc_mask, {dst_slot}, value); }}",
             args.join(", ")
         ));
         if site.after.0 != ip + 1 {
@@ -2335,18 +2393,13 @@ impl Direct<'_> {
         }
     }
 
-    /// Before the first comparison of a `switch` over literal cases, the
-    /// `match` the canonical body has too (see [`crate::switches`]). With a
-    /// default the `match` takes every integer (or string) subject and any
-    /// other restarts, so the comparisons below it are dead code; without
-    /// one they stay for the subjects it does not take.
     fn switch(&mut self, ip: u32) {
         if !self.shape.switches.contains_key(&ip) {
             return;
         }
         if let Some(switch) = switches::int_switch(self.function, ip) {
-            let subject = self.opt(switch.subject);
-            self.line(&format!("match direct::switch_int({subject}) {{"));
+            let subject = self.raw(switch.subject);
+            self.line(&format!("match ctx.direct_switch_int({subject}) {{"));
             for (value, target) in switch.cases {
                 let goto = self.goto(ip, target);
                 self.line(&format!("    Some({value}) => {{ {goto} }}"));
@@ -2354,8 +2407,6 @@ impl Direct<'_> {
             if let Some(default) = switch.default {
                 let goto = self.goto(ip, default);
                 self.line(&format!("    Some(_) => {{ {goto} }}"));
-                // Any other subject restarts: the comparisons below never
-                // run and leave the generated code.
                 self.line("    None => return None,");
             } else {
                 self.line("    _ => {}");
@@ -2369,40 +2420,67 @@ impl Direct<'_> {
         else {
             return;
         };
-        let subject = self.opt(switch.subject);
+        let subject = self.raw(switch.subject);
         let temp = switch.temp;
-        self.line(&format!("match direct::switch_str({subject}) {{"));
-        // The first case's load already ran; another case leaves its own
-        // constant in the case register, as the comparisons would.
+        let mut arms = Vec::new();
         for (arm, case) in switch.cases.iter().enumerate() {
             let goto = self.goto(ip, case.target);
             let bytes = fmt_byte_string(case.bytes);
             if arm == 0 {
-                self.line(&format!("    Some({bytes}) => {{ {goto} }}"));
+                arms.push((bytes, None, goto));
             } else {
                 let value = self.constant(case.constant as usize);
-                let local = self.reg_mut(temp);
-                self.line(&format!(
-                    "    Some({bytes}) => {{ direct::set(&mut {local}, {value}); {goto} }}"
-                ));
+                arms.push((bytes, Some(value), goto));
             }
         }
-        if let Some(default) = switch.default {
+        let default_arm = switch.default.map(|default| {
             let value = self.constant(switch.last_load.1 as usize);
-            let local = self.reg_mut(temp);
             let goto = self.goto(ip, default);
-            self.line(&format!(
-                "    Some(_) => {{ direct::set(&mut {local}, {value}); {goto} }}"
-            ));
+            (value, goto)
+        });
+        let temp_slot = if arms.iter().any(|(_, v, _)| v.is_some()) || default_arm.is_some() {
+            Some(self.slot_mut(temp))
+        } else {
+            None
+        };
+        // Materialize matched arm index first so the mutable borrow of `ctx`
+        // for `direct_switch_str` ends before any `ctx.direct_const` / `set_slot`.
+        self.line(&format!(
+            "let _sw = match ctx.direct_switch_str({subject}) {{"
+        ));
+        for (idx, (bytes, _, _)) in arms.iter().enumerate() {
+            self.line(&format!("    Some({bytes}) => {idx}u32,"));
+        }
+        if default_arm.is_some() {
+            let def_idx = arms.len();
+            self.line(&format!("    Some(_) => {def_idx}u32,"));
             self.line("    None => return None,");
         } else {
-            self.line("    _ => {}");
+            self.line("    _ => u32::MAX,");
         }
+        self.line("};");
+        self.line("match _sw {");
+        for (idx, (_, value, goto)) in arms.into_iter().enumerate() {
+            if let (Some(value), Some(slot)) = (value, temp_slot) {
+                self.line(&format!(
+                    "    {idx} => {{ let v = {value}; direct::set_slot(ctx, &mut locals, &mut rc_mask, {slot}, v); {goto} }}"
+                ));
+            } else {
+                self.line(&format!("    {idx} => {{ {goto} }}"));
+            }
+        }
+        if let (Some((value, goto)), Some(slot)) = (default_arm, temp_slot) {
+            let def_idx = self.function.instructions.len(); // unused; use exact count below
+            let _ = def_idx;
+            let count = switch.cases.len();
+            self.line(&format!(
+                "    {count} => {{ let v = {value}; direct::set_slot(ctx, &mut locals, &mut rc_mask, {slot}, v); {goto} }}"
+            ));
+        }
+        self.line("    _ => {}");
         self.line("}");
     }
 
-    /// The Rust `bool` of an instruction that computes one (see
-    /// [`bool_def`]), restarting where the instruction would.
     fn bool_expr(&mut self, inst: Instruction) -> Option<String> {
         use Instruction as I;
         Some(match inst {
@@ -2417,7 +2495,7 @@ impl Direct<'_> {
                 ..
             } => {
                 let src = self.read(src);
-                format!("direct::type_check(TypeMask({}), {src})?", mask.0)
+                format!("ctx.direct_type_check(TypeMask({}), {src})?", mask.0)
             }
             I::InstanceOf { src, class, .. } => {
                 let src = self.read(src);
@@ -2428,7 +2506,7 @@ impl Direct<'_> {
             }
             I::ArrayKeyExists { key, array, .. } => {
                 let (key, array) = (self.read(key), self.read(array));
-                format!("direct::key_exists({key}, {array})?")
+                format!("ctx.direct_key_exists({key}, {array})?")
             }
             I::InLiteralArray {
                 needle,
@@ -2448,16 +2526,16 @@ impl Direct<'_> {
                 ..
             } => {
                 let src = self.read(src);
-                format!("!direct::truthy({src})")
+                format!("!ctx.direct_truthy({src})")
             }
             I::Binary { op, lhs, rhs, .. } if is_comparison(op) => {
                 let (lhs, rhs) = (self.read(lhs), self.read(rhs));
-                format!("direct::holds({}, {lhs}, {rhs})?", fmt_binary_op(op))
+                format!("ctx.direct_holds({}, {lhs}, {rhs})?", fmt_binary_op(op))
             }
             I::BinaryInt { op, lhs, rhs, .. } if is_comparison(op) => {
                 let lhs = self.read(lhs);
                 format!(
-                    "direct::holds({}, {lhs}, &Value::Int({rhs}i64))?",
+                    "ctx.direct_holds({}, {lhs}, VmVal::from_i48_unchecked({rhs}i64))?",
                     fmt_binary_op(op)
                 )
             }
@@ -2479,14 +2557,14 @@ impl Direct<'_> {
         if let Some(dst) = bool_def(inst)
             && let Some(test) = self.bool_expr(inst)
         {
-            self.write(dst, &format!("Value::Bool({test})"));
+            self.write(dst, &format!("VmVal::from_bool({test})"));
             return;
         }
         match inst {
             I::Nop => {}
-            I::LoadInt { dst, value } => self.write(dst, &format!("Value::Int({value}i64)")),
-            I::LoadBool { dst, value } => self.write(dst, &format!("Value::Bool({value})")),
-            I::LoadNull { dst } => self.write(dst, "Value::Null"),
+            I::LoadInt { dst, value } => self.write(dst, &Self::int_literal(i64::from(value))),
+            I::LoadBool { dst, value } => self.write(dst, &format!("VmVal::from_bool({value})")),
+            I::LoadNull { dst } => self.write(dst, "VmVal::NULL"),
             I::LoadConst { dst, constant } => {
                 let value = self.constant(constant.index());
                 self.write(dst, &value);
@@ -2497,15 +2575,18 @@ impl Direct<'_> {
             }
             I::Move { dst, src } => {
                 let src = self.read(src);
-                self.write(dst, &format!("direct::copy({src})"));
+                self.write(dst, &format!("ctx.direct_dup({src})"));
             }
             I::Assign { local, src } => {
                 let src = self.read(src);
-                self.write(local, &format!("direct::copy({src})"));
+                self.write(local, &format!("ctx.direct_dup({src})"));
             }
             I::AssignTake { local, src } => {
-                let src = self.reg_mut(src);
-                self.write(local, &format!("direct::take(&mut {src})?"));
+                let src_slot = self.slot_mut(src);
+                self.write(
+                    local,
+                    &format!("direct::take_slot(&mut locals, &mut rc_mask, {src_slot})?"),
+                );
             }
             I::ClearSet { registers } => {
                 for reg in registers.iter() {
@@ -2517,7 +2598,7 @@ impl Direct<'_> {
                 let (lhs, rhs) = (self.read(lhs), self.read(rhs));
                 self.write(
                     dst,
-                    &format!("direct::binary({}, {lhs}, {rhs})?", fmt_binary_op(op)),
+                    &format!("ctx.direct_binary({}, {lhs}, {rhs})?", fmt_binary_op(op)),
                 );
             }
             I::BinaryInt { op, dst, lhs, rhs } => {
@@ -2525,7 +2606,7 @@ impl Direct<'_> {
                 self.write(
                     dst,
                     &format!(
-                        "direct::binary({}, {lhs}, &Value::Int({rhs}i64))?",
+                        "ctx.direct_binary({}, {lhs}, VmVal::from_i48_unchecked({rhs}i64))?",
                         fmt_binary_op(op)
                     ),
                 );
@@ -2534,30 +2615,39 @@ impl Direct<'_> {
                 let (lhs, rhs) = (self.read(local), self.read(src));
                 self.write(
                     local,
-                    &format!("direct::binary({}, {lhs}, {rhs})?", fmt_binary_op(op)),
+                    &format!("ctx.direct_binary({}, {lhs}, {rhs})?", fmt_binary_op(op)),
                 );
             }
             I::AssignOpTake { op, local, src } => {
                 let (lhs, rhs) = (self.read(local), self.read(src));
                 self.write(
                     local,
-                    &format!("direct::binary({}, {lhs}, {rhs})?", fmt_binary_op(op)),
+                    &format!("ctx.direct_binary({}, {lhs}, {rhs})?", fmt_binary_op(op)),
                 );
                 self.clear(src);
             }
             I::Unary { op, dst, src } => {
                 let src = self.read(src);
-                self.write(dst, &format!("direct::unary({}, {src})?", fmt_unary_op(op)));
+                self.write(
+                    dst,
+                    &format!("ctx.direct_unary({}, {src})?", fmt_unary_op(op)),
+                );
             }
             I::Cast { to, dst, src } => {
                 let src = self.read(src);
-                self.write(dst, &format!("direct::cast({}, {src})?", fmt_cast_kind(to)));
-            }
-            I::IncDecLocal { mode, dst, local } => {
-                let local = self.reg_mut(local);
                 self.write(
                     dst,
-                    &format!("direct::inc_dec({}, &mut {local})?", fmt_inc_dec(mode)),
+                    &format!("ctx.direct_cast({}, {src})?", fmt_cast_kind(to)),
+                );
+            }
+            I::IncDecLocal { mode, dst, local } => {
+                let local_slot = self.slot_mut(local);
+                self.write(
+                    dst,
+                    &format!(
+                        "ctx.direct_inc_dec({}, &mut locals, &mut rc_mask, {local_slot})?",
+                        fmt_inc_dec(mode)
+                    ),
                 );
             }
             I::IncLocalJump {
@@ -2565,8 +2655,10 @@ impl Direct<'_> {
                 delta,
                 target,
             } => {
-                let local = self.reg_mut(local);
-                self.line(&format!("direct::step(&mut {local}, {delta})?;"));
+                let local_slot = self.slot_mut(local);
+                self.line(&format!(
+                    "ctx.direct_step(&mut locals, &mut rc_mask, {local_slot}, {delta})?;"
+                ));
                 let goto = self.goto(ip, target.0);
                 if !goto.is_empty() {
                     self.line(&goto);
@@ -2583,7 +2675,7 @@ impl Direct<'_> {
                     Some(test) => test,
                     None => {
                         let condition = self.read(condition);
-                        format!("direct::truthy({condition})")
+                        format!("ctx.direct_truthy({condition})")
                     }
                 };
                 let test = if matches!(inst, I::JumpIfNot { .. }) {
@@ -2626,7 +2718,7 @@ impl Direct<'_> {
                 };
                 let goto = self.goto(ip, target.0);
                 self.line(&format!(
-                    "if {not}direct::holds({}, {lhs}, {rhs})? {{ {goto} }}",
+                    "if {not}ctx.direct_holds({}, {lhs}, {rhs})? {{ {goto} }}",
                     fmt_binary_op(op)
                 ));
             }
@@ -2650,14 +2742,13 @@ impl Direct<'_> {
                 };
                 let goto = self.goto(ip, target.0);
                 self.line(&format!(
-                    "if {not}direct::holds({}, {lhs}, &Value::Int({rhs}i64))? {{ {goto} }}",
+                    "if {not}ctx.direct_holds({}, {lhs}, VmVal::from_i48_unchecked({rhs}i64))? {{ {goto} }}",
                     fmt_binary_op(op)
                 ));
             }
             I::InstanceOfBranch { src, class, target }
             | I::InstanceOfBranchIf { src, class, target } => {
                 let src = self.read(src);
-                // `InstanceOfBranch` jumps when the answer is false.
                 let not = if matches!(inst, I::InstanceOfBranch { .. }) {
                     "!"
                 } else {
@@ -2670,25 +2761,26 @@ impl Direct<'_> {
                 ));
             }
             I::ReceiveDefault { param, passed } => {
-                let param = self.reg(param);
+                let param = self.raw(param);
                 let goto = self.goto(ip, passed.0);
-                self.line(&format!("if {param}.is_some() {{ {goto} }}"));
+                self.line(&format!("if {param}.is_defined() {{ {goto} }}"));
             }
             I::CheckType { local, ty } => {
-                let local = self.reg_mut(local);
+                let local_slot = self.slot_mut(local);
                 self.line(&format!(
-                    "if !ctx.direct_check_type(f, TypeId({}), {local}.as_mut()?) {{ return None; }}",
+                    "if !ctx.direct_check_type_slot(f, TypeId({}), &mut locals, &mut rc_mask, {local_slot}) {{ return None; }}",
                     ty.0
                 ));
             }
             I::Return { src } => {
-                // A borrowed parameter is returned as a copy.
                 if self.is_borrowed(src) {
                     let read = self.read(src);
-                    self.returning(&format!("direct::copy({read})"));
+                    self.returning(&format!("ctx.direct_dup({read})"));
                 } else {
-                    let src = self.reg_mut(src);
-                    self.returning(&format!("direct::take(&mut {src})?"));
+                    let src_slot = self.slot_mut(src);
+                    self.returning(&format!(
+                        "direct::take_slot(&mut locals, &mut rc_mask, {src_slot})?"
+                    ));
                 }
             }
             I::BindStatic {
@@ -2705,10 +2797,13 @@ impl Direct<'_> {
                     self.line(&goto);
                 }
             }
-            I::ReturnNull => self.returning("Value::Null"),
-            I::FetchThis { dst } => self.write(dst, "direct::copy(this?)"),
+            I::ReturnNull => self.returning("VmVal::NULL"),
+            I::FetchThis { dst } => self.write(dst, "ctx.direct_dup(direct::read(this)?)"),
             I::ThisOrNull { dst } => {
-                self.write(dst, "this.map_or(Value::Null, direct::copy)");
+                self.write(
+                    dst,
+                    "if this.is_defined() { ctx.direct_dup(this) } else { VmVal::NULL }",
+                );
             }
             I::FetchProp {
                 dst,
@@ -2718,7 +2813,7 @@ impl Direct<'_> {
                 ..
             } => {
                 let object = if is_this {
-                    "this?".to_owned()
+                    "direct::read(this)?".to_owned()
                 } else {
                     self.read(object)
                 };
@@ -2738,7 +2833,10 @@ impl Direct<'_> {
                 let (base, index) = (self.read(base), self.read(index));
                 self.write(
                     dst,
-                    &format!("direct::index({base}, {index}, {})?", fmt_fetch_mode(mode)),
+                    &format!(
+                        "ctx.direct_index({base}, {index}, {})?",
+                        fmt_fetch_mode(mode)
+                    ),
                 );
             }
             I::GuardBuiltin { .. } => {
@@ -2750,7 +2848,7 @@ impl Direct<'_> {
                 let src = self.read(src);
                 self.write(
                     dst,
-                    &format!("direct::builtin({}, {src})?", fmt_builtin_unary(op)),
+                    &format!("ctx.direct_builtin_unary({}, {src})?", fmt_builtin_unary(op)),
                 );
             }
             I::FetchConstant { dst, constant } => {
@@ -2789,15 +2887,17 @@ impl Direct<'_> {
             }
             I::IterStart { iter, src, .. } => {
                 let src = self.read(src);
-                let iterator = self.iterator(u32::from(iter.0));
-                self.line(&format!("direct::iter_start(&mut {iterator}, {src})?;"));
+                let (iterator, slot) = self.iterator(u32::from(iter.0));
+                self.line(&format!(
+                    "ctx.direct_iter_start(&mut {iterator}, &mut locals, &mut rc_mask, {slot}, {src})?;"
+                ));
             }
             I::IterNext { iter, value, end } => {
-                let iterator = self.iterator(u32::from(iter.0));
-                let value = self.reg_mut(value);
+                let (iterator, slot) = self.iterator(u32::from(iter.0));
+                let val_slot = self.slot_mut(value);
                 let goto = self.goto(ip, end.0);
                 self.line(&format!(
-                    "if !direct::iter_next(&mut {iterator}, &mut {value})? {{ {goto} }}"
+                    "if !ctx.direct_iter_next(&mut {iterator}, &mut locals, &mut rc_mask, {slot}, {val_slot})? {{ {goto} }}"
                 ));
             }
             I::IterNextKeyed {
@@ -2806,16 +2906,18 @@ impl Direct<'_> {
                 value,
                 end,
             } => {
-                let iterator = self.iterator(u32::from(iter.0));
-                let (key, value) = (self.reg_mut(key), self.reg_mut(value));
+                let (iterator, slot) = self.iterator(u32::from(iter.0));
+                let (key_slot, val_slot) = (self.slot_mut(key), self.slot_mut(value));
                 let goto = self.goto(ip, end.0);
                 self.line(&format!(
-                    "if !direct::iter_next_keyed(&mut {iterator}, &mut {key}, &mut {value})? {{ {goto} }}"
+                    "if !ctx.direct_iter_next_keyed(&mut {iterator}, &mut locals, &mut rc_mask, {slot}, {key_slot}, {val_slot})? {{ {goto} }}"
                 ));
             }
             I::IterEnd { iter } => {
-                let iterator = self.iterator(u32::from(iter.0));
-                self.line(&format!("direct::iter_end(&mut {iterator});"));
+                let (_, slot) = self.iterator(u32::from(iter.0));
+                self.line(&format!(
+                    "ctx.direct_iter_end(&mut locals, &mut rc_mask, {slot});"
+                ));
             }
             I::CallNativeDirect {
                 function,
@@ -2824,21 +2926,25 @@ impl Direct<'_> {
                 dst,
                 ..
             } => {
-                // The call owns its argument temporaries, as in the VM.
-                let values: Vec<String> = (0..count)
-                    .map(|offset| {
-                        let reg = self.reg_mut(Reg(args.0 + offset));
-                        format!("{reg}.take()")
+                let arg_slots: Vec<usize> = (0..count)
+                    .map(|offset| self.slot_mut(Reg(args.0 + offset)))
+                    .collect();
+                let values: Vec<String> = arg_slots
+                    .iter()
+                    .map(|slot| format!("locals[{slot}]"))
+                    .collect();
+                let clears: String = arg_slots
+                    .iter()
+                    .map(|slot| {
+                        format!(" direct::clear_slot(ctx, &mut locals, &mut rc_mask, {slot});")
                     })
                     .collect();
-                self.write(
-                    dst,
-                    &format!(
-                        "ctx.direct_native(f, SymbolId({}), &[{}])?",
-                        function.0,
-                        values.join(", ")
-                    ),
-                );
+                let dst_slot = self.slot_mut(dst);
+                self.line(&format!(
+                    "{{ let value = ctx.direct_native(f, SymbolId({}), &[{}])?;{clears} direct::set_slot(ctx, &mut locals, &mut rc_mask, {dst_slot}, value); }}",
+                    function.0,
+                    values.join(", ")
+                ));
             }
             I::CallDirect {
                 function,
@@ -2855,11 +2961,14 @@ impl Direct<'_> {
             },
             I::SendLocal { local: src } | I::SendValue { src, .. } => {
                 let src = self.read(src);
-                self.send(ip, &format!("direct::copy({src})"));
+                self.send(ip, &format!("ctx.direct_dup({src})"));
             }
             I::SendTake { src, .. } => {
-                let src = self.reg_mut(src);
-                self.send(ip, &format!("direct::take(&mut {src})?"));
+                let src_slot = self.slot_mut(src);
+                self.send(
+                    ip,
+                    &format!("direct::take_slot(&mut locals, &mut rc_mask, {src_slot})?"),
+                );
             }
             I::SendConst { constant } => {
                 let value = self.constant(constant.index());
@@ -2867,39 +2976,37 @@ impl Direct<'_> {
             }
             I::Call { dst, .. } => self.call_static(ip, dst),
             I::NewArray { dst, capacity } => {
-                self.write(dst, &format!("direct::new_array({capacity})"));
+                if capacity == 0 {
+                    self.write(dst, "VmVal::EMPTY_ARR");
+                } else {
+                    self.write(dst, &format!("ctx.direct_new_array({capacity})"));
+                }
             }
             I::ArraySet { array, key, src } => {
-                self.array_write(array, "array_set", &[key, src]);
+                self.array_write(array, "direct_array_set", &[key, src]);
             }
-            I::ArrayPush { array, src } => self.array_write(array, "array_push", &[src]),
-            I::AppendLocal { local, src } => self.array_write(local, "append", &[src]),
+            I::ArrayPush { array, src } => self.array_write(array, "direct_array_push", &[src]),
+            I::AppendLocal { local, src } => self.array_write(local, "direct_append", &[src]),
             I::AssignPath { path, src } => match local_index_path(self.function, path.index()) {
-                Some((local, key)) => self.array_write(local, "assign_index", &[key, src]),
+                Some((local, key)) => self.array_write(local, "direct_assign_index", &[key, src]),
                 None => self.line("return None;"),
             },
-            // Never reached: `analyze` makes such instructions restarts.
             _ => self.line("return None;"),
         }
     }
 
-    /// `direct::{helper}(&mut array, operands...)?` of an array local: an
-    /// operand that is the array itself (`$a[] = $a`) is copied first.
+    /// `ctx.{helper}(&mut locals, &mut rc_mask, slot, operands...)?` of an array local.
     fn array_write(&mut self, array: Reg, helper: &str, operands: &[Reg]) {
         let mut binds = String::new();
         let mut values = Vec::with_capacity(operands.len());
         for (index, &operand) in operands.iter().enumerate() {
             let read = self.read(operand);
-            if operand == array {
-                let _ = write!(binds, " let v{index} = direct::copy({read});");
-                values.push(format!("&v{index}"));
-            } else {
-                values.push(read);
-            }
+            let _ = write!(binds, " let v{index} = {read};");
+            values.push(format!("v{index}"));
         }
-        let array = self.reg_mut(array);
+        let slot = self.slot_mut(array);
         self.line(&format!(
-            "{{{binds} direct::{helper}(&mut {array}, {})?; }}",
+            "{{{binds} ctx.{helper}(&mut locals, &mut rc_mask, {slot}, {})?; }}",
             values.join(", ")
         ));
     }
@@ -2911,21 +3018,17 @@ impl Direct<'_> {
         }
     }
 
-    /// The value that `path` reads in `mode`, as an expression (restarting
-    /// where the read would warn or call PHP code); `None` for a path the
-    /// form does not read.
     fn path_value(&mut self, path: usize, mode: FetchMode) -> Option<String> {
         let path_body = self.function.paths.get(path)?;
         let quiet = mode != FetchMode::Read;
         match (path_body.base, path_body.steps.as_slice()) {
-            (PathBase::This { .. }, []) => return Some("direct::copy(this?)".to_owned()),
-            // `$local ?? ...`: an unset variable is null, silently.
+            (PathBase::This { .. }, []) => return Some("ctx.direct_dup(direct::read(this)?)".to_owned()),
             (PathBase::Register(reg), []) => {
-                let local = self.opt(reg);
+                let local = self.raw(reg);
                 return Some(if quiet {
-                    format!("{local}.map_or(Value::Null, direct::copy)")
+                    format!("if {local}.is_defined() {{ ctx.direct_dup({local}) }} else {{ VmVal::NULL }}")
                 } else {
-                    format!("direct::copy({local}?)")
+                    format!("ctx.direct_dup(direct::read({local})?)")
                 });
             }
             _ => {}
@@ -2940,7 +3043,7 @@ impl Direct<'_> {
             .map(|reg| self.read(reg))
             .collect();
         let base = match path_body.base {
-            PathBase::This { .. } => "this?".to_owned(),
+            PathBase::This { .. } => "direct::read(this)?".to_owned(),
             PathBase::Register(reg) => self.read(reg),
             PathBase::NamedStaticProperty { .. } => {
                 return Some(format!(
@@ -2960,11 +3063,14 @@ impl Direct<'_> {
             ),
             _ => {
                 let mode = fmt_fetch_mode(mode);
-                let mut value = format!("direct::index({base}, {}, {mode})?", keys.first()?);
-                for key in &keys[1..] {
-                    value = format!("direct::index(&{value}, {key}, {mode})?");
+                if keys.len() == 1 {
+                    format!("ctx.direct_index({base}, {}, {mode})?", keys[0])
+                } else {
+                    format!(
+                        "ctx.direct_index_chain({base}, &[{}], {mode})?",
+                        keys.join(", ")
+                    )
                 }
-                value
             }
         })
     }
@@ -2974,10 +3080,10 @@ impl Direct<'_> {
             self.line("return None;");
             return;
         };
-        if !self.slots.contains(&(init, index)) {
-            self.slots.push((init, index));
-        }
-        self.line(&format!("s{init}_{index} = Some({value});"));
+        let slot = self.send_slot(init, index);
+        self.line(&format!(
+            "{{ let value = {value}; direct::set_slot(ctx, &mut locals, &mut rc_mask, {slot}, value); }}"
+        ));
     }
 
     fn call_static(&mut self, ip: u32, dst: Reg) {
@@ -2994,34 +3100,33 @@ impl Direct<'_> {
             method,
             builtin,
         } = call;
+        let send_slots: Vec<usize> = (0..argc)
+            .map(|index| self.send_slot(init, index))
+            .collect();
+        let clears: String = send_slots
+            .iter()
+            .map(|slot| format!(" direct::clear_slot(ctx, &mut locals, &mut rc_mask, {slot});"))
+            .collect();
         if builtin && let Some(symbol) = named {
-            let args: Vec<String> = (0..argc)
-                .map(|index| {
-                    if !self.slots.contains(&(init, index)) {
-                        self.slots.push((init, index));
-                    }
-                    format!("s{init}_{index}.take()")
-                })
+            let args: Vec<String> = send_slots
+                .iter()
+                .map(|slot| format!("locals[{slot}]"))
                 .collect();
-            let dst = self.reg_mut(dst);
+            let dst_slot = self.slot_mut(dst);
             self.line(&format!(
-                "{{ let value = ctx.direct_named_native(f, (SymbolId({symbol}), {init}), &[{}])?; direct::set(&mut {dst}, value); }}",
+                "{{ let value = ctx.direct_named_native(f, (SymbolId({symbol}), {init}), &[{}])?;{clears} direct::set_slot(ctx, &mut locals, &mut rc_mask, {dst_slot}, value); }}",
                 args.join(", ")
             ));
             return;
         }
         if let Some((class, method)) = native {
-            let args: Vec<String> = (0..argc)
-                .map(|index| {
-                    if !self.slots.contains(&(init, index)) {
-                        self.slots.push((init, index));
-                    }
-                    format!("s{init}_{index}.take()")
-                })
+            let args: Vec<String> = send_slots
+                .iter()
+                .map(|slot| format!("locals[{slot}]"))
                 .collect();
-            let dst = self.reg_mut(dst);
+            let dst_slot = self.slot_mut(dst);
             self.line(&format!(
-                "{{ let value = ctx.direct_parent_native(f, (SymbolId({class}), SymbolId({method})), this, &[{}])?; direct::set(&mut {dst}, value); }}",
+                "{{ let value = ctx.direct_parent_native(f, (SymbolId({class}), SymbolId({method})), this, &[{}])?;{clears} direct::set_slot(ctx, &mut locals, &mut rc_mask, {dst_slot}, value); }}",
                 args.join(", ")
             ));
             return;
@@ -3031,34 +3136,30 @@ impl Direct<'_> {
             return;
         };
         self.skip_off(callee);
-        let args: Vec<CallArg> = (0..argc)
-            .map(|index| {
-                if !self.slots.contains(&(init, index)) {
-                    self.slots.push((init, index));
-                }
-                let slot = format!("s{init}_{index}");
-                CallArg {
-                    owned: format!("{slot}.take()?"),
-                    borrowed: format!("{slot}.as_ref()?"),
-                    release: Some(format!("direct::clear(&mut {slot});")),
-                }
+        let args: Vec<CallArg> = send_slots
+            .iter()
+            .map(|&slot| CallArg {
+                val: format!("direct::read(locals[{slot}])?"),
+                release: Some(format!(
+                    "direct::clear_slot(ctx, &mut locals, &mut rc_mask, {slot});"
+                )),
             })
             .collect();
         let expected = expected_body(callee, self.unit_index);
         if let Some((receiver, name)) = method {
             let receiver = self.read(receiver);
-            let (call, after) = self.call(callee, ("Some(receiver)", "DirectClass::NONE"), &args);
-            let dst = self.reg_mut(dst);
+            let (call, after) = self.call(callee, ("receiver", "DirectClass::NONE"), &args);
+            let dst_slot = self.slot_mut(dst);
             self.line(&format!(
-                "{{ let receiver = {receiver}; let g = ctx.direct_method_named(f, NameId({name}), receiver, {argc}, {expected})?; let value = {call};{after} direct::set(&mut {dst}, value); }}"
+                "{{ let receiver = {receiver}; let g = ctx.direct_method_named(f, NameId({name}), receiver, {argc}, {expected})?; let value = {call};{after} direct::set_slot(ctx, &mut locals, &mut rc_mask, {dst_slot}, value); }}"
             ));
             return;
         }
-        let dst = self.reg_mut(dst);
+        let dst_slot = self.slot_mut(dst);
         if let Some(symbol) = named {
-            let (call, after) = self.call(callee, ("None", "DirectClass::NONE"), &args);
+            let (call, after) = self.call(callee, ("VmVal::UNDEF", "DirectClass::NONE"), &args);
             self.line(&format!(
-                "{{ let g = ctx.direct_named(f, (SymbolId({symbol}), {init}), ({argc}, {expected}))?; let value = {call};{after} direct::set(&mut {dst}, value); }}"
+                "{{ let g = ctx.direct_named(f, (SymbolId({symbol}), {init}), ({argc}, {expected}))?; let value = {call};{after} direct::set_slot(ctx, &mut locals, &mut rc_mask, {dst_slot}, value); }}"
             ));
             return;
         }
@@ -3069,7 +3170,7 @@ impl Direct<'_> {
             "direct_static"
         };
         self.line(&format!(
-            "{{ let (g, how, gc) = ctx.{find}(f, {init}, ({argc}, {expected}), this, called)?; let this = match how {{ DirectThis::None => None, DirectThis::Caller => Some(this?) }}; let value = {call};{after} direct::set(&mut {dst}, value); }}"
+            "{{ let (g, how, gc) = ctx.{find}(f, {init}, ({argc}, {expected}), this, called)?; let this = match how {{ DirectThis::None => VmVal::UNDEF, DirectThis::Caller => direct::read(this)? }}; let value = {call};{after} direct::set_slot(ctx, &mut locals, &mut rc_mask, {dst_slot}, value); }}"
         ));
     }
 
@@ -3091,20 +3192,21 @@ impl Direct<'_> {
                     CallArg::read(self.read(reg))
                 } else {
                     let read = self.read(reg);
-                    let local = self.reg_mut(reg);
+                    let slot = self.slot_mut(reg);
                     CallArg {
-                        owned: format!("direct::take(&mut {local})?"),
-                        borrowed: read,
-                        release: Some(format!("direct::clear(&mut {local});")),
+                        val: read,
+                        release: Some(format!(
+                            "direct::clear_slot(ctx, &mut locals, &mut rc_mask, {slot});"
+                        )),
                     }
                 }
             })
             .collect();
         let expected = expected_body(callee, self.unit_index);
-        let (call, after) = self.call(callee, ("None", "DirectClass::NONE"), &values);
-        let dst = self.reg_mut(dst);
+        let (call, after) = self.call(callee, ("VmVal::UNDEF", "DirectClass::NONE"), &values);
+        let dst_slot = self.slot_mut(dst);
         self.line(&format!(
-            "{{ let g = ctx.direct_function(f, FunctionId({function}), {count}, {expected})?; let value = {call};{after} direct::set(&mut {dst}, value); }}"
+            "{{ let g = ctx.direct_function(f, FunctionId({function}), {count}, {expected})?; let value = {call};{after} direct::set_slot(ctx, &mut locals, &mut rc_mask, {dst_slot}, value); }}"
         ));
     }
 }

@@ -173,7 +173,13 @@ impl Vm {
             return Ok(None);
         }
         let sent = call.sent as usize;
-        let window = self.registers.window(call.base(), sent);
+        if sent > 4 {
+            return Ok(None);
+        }
+        let mut window_buf: [Option<Value>; 4] = [const { None }; 4];
+        self.registers
+            .materialize_window(call.base(), sent, &mut window_buf[..sent]);
+        let window = &window_buf[..sent];
         let name = entry.map(|entry| entry.name);
         let mut sort = None;
         let (kind, callback, input, second, carry) = match (name, window) {
@@ -266,8 +272,8 @@ impl Vm {
         // The call is taken over: its arguments move to the callback site
         // that puts the built-in in traces while its callbacks run.
         let mut arguments = self.call_stack.native_arguments();
-        for slot in self.registers.window_mut(call.base(), sent) {
-            arguments.push(slot.take().unwrap_or_default());
+        for i in 0..sent {
+            arguments.push(self.registers.take(call.base() + i));
         }
         self.call_stack.pop_call()?;
         self.registers.truncate(call.start());
@@ -442,8 +448,8 @@ impl Vm {
         // Take over the prepared call and push the array_map trace site.
         let sent = call.sent as usize;
         let mut call_args = self.call_stack.native_arguments();
-        for slot in self.registers.window_mut(call.base(), sent) {
-            call_args.push(slot.take().unwrap_or_default());
+        for i in 0..sent {
+            call_args.push(self.registers.take(call.base() + i));
         }
         self.call_stack.pop_call()?;
         self.registers.truncate(call.start());

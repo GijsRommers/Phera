@@ -324,6 +324,7 @@ impl Machine<'_> {
         }
         let callee = plain_magic_get(self.code, class)?;
         let (name, key) = self.dynamic_prop_name(position, *reg)?;
+        let name = name.as_ref();
         let scope = self.caller_scope(position).map(|scope| scope.name.as_str());
         if class.instance_property_named(name, scope).is_some()
             || class
@@ -404,8 +405,16 @@ impl Machine<'_> {
                 return self.enter_magic_get(position, destination, path);
             }
             // No `__isset`: the property is not set, and empty.
-            let slots = self.registers.tail_mut(position.frame.base());
-            return match crate::fast::store::<GUARDED, _>(slots, destination, Value::Null) {
+            let base = position.frame.base();
+            let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+            return match crate::fast::store_non_rc::<GUARDED, _>(
+                slots,
+                rc_bits,
+                base,
+                heap,
+                destination,
+                crate::vm_val::VmVal::NULL,
+            ) {
                 crate::fast::ScalarStep::Fallback => None,
                 _ => Some(Step::Done(position.ip)),
             };
@@ -469,8 +478,7 @@ impl Machine<'_> {
         source: Reg,
     ) -> Step {
         let base = position.frame.base();
-        let [Some(Value::Object(original))] = self.registers.window(base + source.index(), 1)
-        else {
+        let Some(original) = self.registers.object_at(base + source.index()) else {
             return Step::Slow;
         };
         if (self.classes.has_lazy_objects && original.lazy().is_some())

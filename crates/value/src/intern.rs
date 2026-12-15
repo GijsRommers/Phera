@@ -29,11 +29,59 @@ const MAX_INTERNED_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum length of a single string eligible for interning.
 const MAX_SINGLE_INTERN_LEN: usize = 4_096;
 
+/// Lock-free O(1) lookup table backing [`InternId::resolve`].
+/// 129 chunks * 1024 slots = 132,096 slots, comfortably covering
+/// `MAX_INTERNED_STRINGS` plus the 257 canonical empty/single-byte strings.
+const CHUNK_SHIFT: usize = 10;
+const CHUNK_SIZE: usize = 1 << CHUNK_SHIFT;
+const CHUNK_MASK: usize = CHUNK_SIZE - 1;
+const NUM_CHUNKS: usize = (MAX_INTERNED_STRINGS + 257).div_ceil(CHUNK_SIZE);
+
+type InternChunk = Box<[OnceLock<&'static InternedStr>; CHUNK_SIZE]>;
+static INTERNED_SLOTS: [OnceLock<InternChunk>; NUM_CHUNKS] = [const { OnceLock::new() }; NUM_CHUNKS];
+
+/// Dense process-wide identifier for an [`InternedStr`].
+///
+/// Fits in 32 bits so NaN-boxed `VmVal` can reference interned strings with
+/// zero refcounting and O(1) equality (`id_a == id_b`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct InternId(pub u32);
+
+impl InternId {
+    /// Identifier of the canonical empty interned string `""`.
+    pub const EMPTY: Self = Self(0);
+
+    #[inline(always)]
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    /// Resolves this dense identifier back to its canonical `&'static InternedStr`
+    /// in O(1) without locking.
+    #[inline(always)]
+    pub fn resolve(self) -> &'static InternedStr {
+        let idx = self.0 as usize;
+        let chunk = INTERNED_SLOTS[idx >> CHUNK_SHIFT]
+            .get()
+            .expect("invalid InternId chunk");
+        *chunk[idx & CHUNK_MASK].get().expect("invalid InternId slot")
+    }
+
+    /// Checked version of [`Self::resolve`].
+    #[inline]
+    pub fn try_resolve(self) -> Option<&'static InternedStr> {
+        let idx = self.0 as usize;
+        let chunk = INTERNED_SLOTS.get(idx >> CHUNK_SHIFT)?.get()?;
+        chunk[idx & CHUNK_MASK].get().copied()
+    }
+}
+
 /// An immutable, deduplicated PHP byte string with pre-computed metadata.
 pub struct InternedStr {
     hash: u64,
     numeric: i64,
     bytes: &'static [u8],
+    id: InternId,
     is_numeric: bool,
     truthy: bool,
     text: TextKind,
@@ -88,8 +136,9 @@ impl InternedStr {
     pub fn empty() -> &'static InternedStr {
         static EMPTY: OnceLock<&'static InternedStr> = OnceLock::new();
         EMPTY.get_or_init(|| {
-            let mut table = interner().lock().expect("interner poisoned");
-            table.intern_unchecked(hash_str_bytes(b""), b"")
+            let table = interner().lock().expect("interner poisoned");
+            debug_assert!(!table.entries.is_empty());
+            InternId::EMPTY.resolve()
         })
     }
 
@@ -109,6 +158,11 @@ impl InternedStr {
                 }
             })
         })[usize::from(byte)]
+    }
+
+    #[inline(always)]
+    pub fn id(&self) -> InternId {
+        self.id
     }
 
     #[inline(always)]
@@ -391,14 +445,20 @@ impl fmt::Display for StrRef<'_> {
 struct InternTable {
     entries: HashTable<&'static InternedStr>,
     total_bytes: usize,
+    next_id: u32,
 }
 
 impl InternTable {
     fn new() -> Self {
-        Self {
+        let mut table = Self {
             entries: HashTable::with_capacity(4_096),
             total_bytes: 0,
-        }
+            next_id: 0,
+        };
+        // Reserve InternId(0) for the canonical empty string.
+        let empty = table.intern_unchecked(hash_str_bytes(b""), b"");
+        debug_assert_eq!(empty.id(), InternId::EMPTY);
+        table
     }
 
     /// Adds `bytes`, which hash to `hash` and are not in the table yet.
@@ -410,14 +470,21 @@ impl InternTable {
         };
         let numeric = numeric_string_key(leaked_bytes);
         let truthy = !(leaked_bytes.is_empty() || leaked_bytes == b"0");
+        let id = InternId(self.next_id);
+        self.next_id += 1;
         let entry: &'static InternedStr = Box::leak(Box::new(InternedStr {
             hash,
             numeric: numeric.unwrap_or(0),
             bytes: leaked_bytes,
+            id,
             is_numeric: numeric.is_some(),
             truthy,
             text: TextKind::of(leaked_bytes),
         }));
+        let idx = id.0 as usize;
+        let chunk = INTERNED_SLOTS[idx >> CHUNK_SHIFT]
+            .get_or_init(|| Box::new(std::array::from_fn(|_| OnceLock::new())));
+        let _ = chunk[idx & CHUNK_MASK].set(entry);
         self.total_bytes += leaked_bytes.len();
         self.entries.insert_unique(hash, entry, |other| other.hash);
         entry
@@ -565,5 +632,26 @@ mod tests {
         .unwrap();
         let seen_here = InternedStr::try_intern(b"phera_intern_made_elsewhere").unwrap();
         assert_eq!(seen_here as *const InternedStr as usize, only_there);
+    }
+
+    #[test]
+    fn intern_ids_round_trip_and_deduplicate() {
+        let empty = InternedStr::empty();
+        assert_eq!(empty.id(), InternId::EMPTY);
+        assert!(std::ptr::eq(InternId::EMPTY.resolve(), empty));
+
+        let a = InternedStr::try_intern(b"phera_intern_id_alpha").unwrap();
+        let b = InternedStr::try_intern(b"phera_intern_id_alpha").unwrap();
+        let c = InternedStr::try_intern(b"phera_intern_id_beta").unwrap();
+        assert_eq!(a.id(), b.id());
+        assert_ne!(a.id(), c.id());
+        assert!(std::ptr::eq(a.id().resolve(), a));
+        assert!(std::ptr::eq(c.id().resolve(), c));
+        assert_eq!(InternId::try_resolve(a.id()), Some(a));
+
+        for byte in 0..=255u8 {
+            let s = InternedStr::byte(byte);
+            assert!(std::ptr::eq(s.id().resolve(), s));
+        }
     }
 }

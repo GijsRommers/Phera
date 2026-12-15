@@ -24,7 +24,8 @@ use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 
-use crate::fast::{ScalarStep, store, store_integer};
+use crate::fast::{ScalarStep, store_non_rc, store_val};
+use crate::vm_val::VmVal;
 
 impl Machine<'_> {
     /// Resume argument processing after a computed argument. A rejected
@@ -88,19 +89,42 @@ impl Machine<'_> {
             };
             let step = match instruction {
                 Instruction::LoadInt { dst, value } => {
-                    let slots = self.registers.tail_mut(position.frame.base());
+                    let base = position.frame.base();
+                    let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
                     scalar(
-                        store_integer::<GUARDED, _>(slots, dst, i64::from(value)),
+                        store_non_rc::<GUARDED, _>(
+                            slots,
+                            rc_bits,
+                            base,
+                            heap,
+                            dst,
+                            VmVal::from_i32(value),
+                        ),
                         at,
                     )
                 }
                 Instruction::LoadNull { dst } => {
-                    let slots = self.registers.tail_mut(position.frame.base());
-                    scalar(store::<GUARDED, _>(slots, dst, Value::Null), at)
+                    let base = position.frame.base();
+                    let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+                    scalar(
+                        store_non_rc::<GUARDED, _>(slots, rc_bits, base, heap, dst, VmVal::NULL),
+                        at,
+                    )
                 }
                 Instruction::LoadBool { dst, value } => {
-                    let slots = self.registers.tail_mut(position.frame.base());
-                    scalar(store::<GUARDED, _>(slots, dst, Value::Bool(value)), at)
+                    let base = position.frame.base();
+                    let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+                    scalar(
+                        store_non_rc::<GUARDED, _>(
+                            slots,
+                            rc_bits,
+                            base,
+                            heap,
+                            dst,
+                            VmVal::from_bool(value),
+                        ),
+                        at,
+                    )
                 }
                 Instruction::LoadConst { dst, constant } => self.load_constant(at, dst, constant),
                 Instruction::SendLocal { local } => match self.send(at, local) {
@@ -170,18 +194,27 @@ impl Machine<'_> {
             ] => 2,
             _ => return position,
         };
-        let slots = self.registers.tail_mut(position.frame.base());
+        let base = position.frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
         for instruction in &tail[..operands] {
             let result = match *instruction {
-                I::LoadInt { dst, value } => {
-                    store_integer::<false, _>(slots, dst, i64::from(value))
-                }
+                I::LoadInt { dst, value } => store_non_rc::<false, _>(
+                    slots,
+                    rc_bits,
+                    base,
+                    heap,
+                    dst,
+                    VmVal::from_i32(value),
+                ),
                 I::Move { dst, src } => {
-                    let Some(Some(value)) = slots.get(src.index()) else {
+                    let Some(&val) = slots.get(src.index()) else {
                         break;
                     };
-                    let value = crate::fast::duplicate(&value.deref());
-                    store::<false, _>(slots, dst, value)
+                    if val.is_undef() {
+                        break;
+                    }
+                    let copy = heap.duplicate_deref(val);
+                    store_val::<false, _>(slots, rc_bits, base, heap, dst, copy)
                 }
                 _ => break,
             };
@@ -231,16 +264,12 @@ impl Machine<'_> {
         {
             return None;
         }
-        // Do not initialize and drop six Value slots on a small call.
-        if count <= 2 {
-            return self.enter_window::<2>(position, function, kind, receiver, called, count, dst);
-        }
-        self.enter_window::<6>(position, function, kind, receiver, called, count, dst)
+        self.enter_window(position, function, kind, receiver, called, count, dst)
     }
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn enter_window<const N: usize>(
+    fn enter_window(
         &mut self,
         position: Position,
         function: crate::code_table::FunctionIndex,
@@ -256,24 +285,28 @@ impl Machine<'_> {
         let caller = position.frame.function;
         let code = self.code.instructions(caller).get(position.ip..)?;
         let facts = self.code.facts(function);
-        let mut arguments = [const { None }; N];
+        let mut arguments = [VmVal::UNDEF; 6];
+        // Bit `i` is set if `arguments[i]` holds an owned RC handle we allocated/bumped.
+        let mut owned_rc = 0u8;
         let mut takes = 0u8;
+        let mut ok = true;
+
         for (index, send) in code[..count].iter().enumerate() {
             if !facts.takes_value(index) {
-                return None;
+                ok = false;
+                break;
             }
-            let mut value = match *send {
+            let mut val = match *send {
                 I::SendLocal { local: src }
                 | I::SendValue { src, .. }
                 | I::SendTake { src, .. } => {
                     let slot = position.frame.base() + src.index();
-                    let value = self.registers.slot_at(slot)?.as_ref()?;
-                    if value.is_reference() {
-                        return None;
+                    let v = self.registers.val_at(slot);
+                    if v.is_undef() || v.is_ref_handle() {
+                        ok = false;
+                        break;
                     }
                     if matches!(send, I::SendTake { .. }) {
-                        // Validate before consuming any temporary. A later
-                        // path can use it in the root or any index.
                         if code[index + 1..count].iter().any(|next| match next {
                             I::SendLocal { local: other }
                             | I::SendValue { src: other, .. }
@@ -281,44 +314,73 @@ impl Machine<'_> {
                             I::SendConst { .. } => false,
                             _ => true,
                         }) {
-                            return None;
+                            ok = false;
+                            break;
                         }
                         takes |= 1 << index;
                         if !facts.is_typed(index)
                             || self.code.parameter_masks(function)[index]
-                                .intersects(crate::types::own_type(value))
+                                .intersects(self.registers.heap.own_type(v))
                         {
-                            // Defer the move until every send has passed validation.
-                            // Coercions below still need an independent copy.
+                            // Defer moving from caller slot until all sends validate.
                             continue;
                         }
                     }
-                    crate::fast::duplicate(value)
+                    self.registers.heap.inc_ref(v);
+                    v
                 }
-                I::SendConst { constant } => self
-                    .code
-                    .cache(caller)
-                    .constants
-                    .get(constant.index())?
-                    .clone(),
-                I::SendPath { path } => self.path_value(
-                    Position {
-                        ip: position.ip + index + 1,
-                        ..position
-                    },
-                    path,
-                )?,
-                _ => return None,
+                I::SendConst { constant } => {
+                    let Some(literal) = self.code.cache(caller).constants.get(constant.index())
+                    else {
+                        ok = false;
+                        break;
+                    };
+                    self.registers.heap.from_value_ref(literal)
+                }
+                I::SendPath { path } => {
+                    let Some(v) = self.path_value(
+                        Position {
+                            ip: position.ip + index + 1,
+                            ..position
+                        },
+                        path,
+                    ) else {
+                        ok = false;
+                        break;
+                    };
+                    self.registers.heap.from_value(v)
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
             };
             if facts.is_typed(index)
                 && !self.code.parameter_masks(function)[index]
-                    .intersects(crate::types::own_type(&value))
-                && !self.accepts_on_second_look(function, index, &mut value)
+                    .intersects(self.registers.heap.own_type(val))
             {
-                return None;
+                let mut value = self.registers.heap.take_value(val).unwrap_or_default();
+                if !self.accepts_on_second_look(function, index, &mut value) {
+                    ok = false;
+                    break;
+                }
+                val = self.registers.heap.from_value(value);
             }
-            arguments[index] = Some(value);
+            arguments[index] = val;
+            if val.is_rc() {
+                owned_rc |= 1 << index;
+            }
         }
+
+        if !ok {
+            while owned_rc != 0 {
+                let i = owned_rc.trailing_zeros() as usize;
+                owned_rc &= owned_rc - 1;
+                self.registers.heap.dec_ref_rc(arguments[i]);
+            }
+            return None;
+        }
+
         let after = Position {
             ip: position.ip + count + 1,
             ..position
@@ -327,17 +389,27 @@ impl Machine<'_> {
             let index = takes.trailing_zeros() as usize;
             takes &= takes - 1;
             if let I::SendTake { src, .. } = code[index] {
-                let value = self
+                let taken = self
                     .registers
-                    .take_defined(position.frame.base() + src.index());
-                if arguments[index].is_none() {
-                    arguments[index] = value;
+                    .take_val(position.frame.base() + src.index());
+                if arguments[index].is_undef() {
+                    arguments[index] = taken;
+                    if taken.is_rc() {
+                        owned_rc |= 1 << index;
+                    }
+                } else {
+                    self.registers.heap.dec_ref(taken);
                 }
             }
         }
         if facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF != 0
             && let Some(value) = self.direct_leaf_value(function, facts, &arguments[..count])
         {
+            while owned_rc != 0 {
+                let i = owned_rc.trailing_zeros() as usize;
+                owned_rc &= owned_rc - 1;
+                self.registers.heap.dec_ref_rc(arguments[i]);
+            }
             return Some(self.finish_leaf(after, dst, value, function));
         }
         let start = self.registers.len();
@@ -347,11 +419,9 @@ impl Machine<'_> {
         if let Some(this) = receiver {
             self.registers.put_empty(start, this.clone());
         }
-        // The entire newly grown window is empty. Transfer ownership in
-        // one slice operation without per-argument replacement checks.
-        self.registers
-            .window_mut(base, count)
-            .swap_with_slice(&mut arguments[..count]);
+        for (i, &arg) in arguments[..count].iter().enumerate() {
+            self.registers.write_val_empty(base + i, arg);
+        }
         self.publish(after.ip);
         let mut frame = Frame::of_kind(function, kind, base, Some(dst))
             .with_fast_return(facts.is_fast_return());

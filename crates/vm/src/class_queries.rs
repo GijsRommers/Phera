@@ -36,6 +36,7 @@ use crate::bundled_classes::is_bundled_class_name;
 use crate::calls::execution_loop::BatchExit;
 use crate::calls::prepared_call::PreparedCall;
 use crate::classes::Class;
+use crate::vm_val::VmVal;
 
 /// Which entry kind a `*_exists` call asks for, made by the routing arm in
 /// `calls::sync_native`.
@@ -91,9 +92,10 @@ impl Vm {
         let answer = self
             .plain_window(call, &[1, 2])
             .and_then(|window| match window {
-                [Some(name)] => self.exists_answer(kind, name, true),
-                [Some(name), Some(Value::Bool(autoload))] => {
-                    self.exists_answer(kind, name, *autoload)
+                &[name] if name.is_defined() => self.exists_answer(kind, name, true),
+                &[name, flag] if name.is_defined() => {
+                    let autoload = flag.as_bool()?;
+                    self.exists_answer(kind, name, autoload)
                 }
                 _ => None,
             });
@@ -113,7 +115,7 @@ impl Vm {
         let answer = self
             .plain_window(call, &[1])
             .and_then(|window| match window {
-                [Some(first)] => self.class_name_answer(query, first),
+                &[first] if first.is_defined() => self.class_name_answer(query, first),
                 _ => None,
             });
         self.finish_query(answer, call, destination)
@@ -130,10 +132,12 @@ impl Vm {
         let answer = self
             .plain_window(call, &[1])
             .and_then(|window| match window {
-                [Some(name)] => {
+                &[name] if name.is_defined() => {
                     // Only a valid UTF-8 name takes this path; the general
                     // handler lossy-converts other bytes first.
-                    let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+                    let mut buf = [0u8; 5];
+                    let name =
+                        std::str::from_utf8(self.registers.heap.str_bytes(name, &mut buf)?).ok()?;
                     Some(self.exists(name.strip_prefix('\\').unwrap_or(name)))
                 }
                 _ => None,
@@ -143,11 +147,7 @@ impl Vm {
 
     /// The argument window of a plain positional call with one of `counts`
     /// arguments and no named arguments, when the call has that shape.
-    pub(crate) fn plain_window(
-        &self,
-        call: PreparedCall,
-        counts: &[usize],
-    ) -> Option<&[Option<Value>]> {
+    pub(crate) fn plain_window(&self, call: PreparedCall, counts: &[usize]) -> Option<&[VmVal]> {
         let count = call.sent as usize;
         if !call.is_plain()
             || !counts.contains(&count)
@@ -159,7 +159,7 @@ impl Vm {
         {
             return None;
         }
-        let window = self.registers.window(call.base(), count);
+        let window = self.registers.window_vals(call.base(), count);
         (window.len() == count).then_some(window)
     }
 
@@ -184,10 +184,11 @@ impl Vm {
 
     /// The answer for a `*_exists` call whose first argument is `name`:
     /// `Some(answer)` when no PHP code can change it, `None` to fall back.
-    fn exists_answer(&self, kind: ExistsKind, name: &Value, autoload: bool) -> Option<bool> {
+    fn exists_answer(&self, kind: ExistsKind, name: VmVal, autoload: bool) -> Option<bool> {
         // The general handler lossy-converts bytes that are not UTF-8 before
         // looking the name up; only a valid name takes this path.
-        let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+        let mut buf = [0u8; 5];
+        let name = std::str::from_utf8(self.registers.heap.str_bytes(name, &mut buf)?).ok()?;
         match self.resolve_name(name, autoload) {
             ResolvedName::Found(class) => Some(kind.answers(class.kind)),
             ResolvedName::Absent => Some(false),
@@ -197,29 +198,29 @@ impl Vm {
 
     /// The answer for `get_class` / `get_parent_class` with one argument:
     /// `Some(answer)` when no PHP code can change it, `None` to fall back.
-    fn class_name_answer(&self, query: ClassNameQuery, first: &Value) -> Option<Value> {
+    fn class_name_answer(&self, query: ClassNameQuery, first: VmVal) -> Option<Value> {
         match query {
             ClassNameQuery::GetClass => {
                 // The parameter is `object`, so only an object arrives plainly;
                 // the class name is the object's own, ready-made as the class's
                 // `name_value`, and a lazy object stays uninitialized, as in
                 // the general handler.
-                let Value::Object(object) = first else {
-                    return None;
-                };
+                let object = self.registers.heap.as_object(first)?;
                 Some(self.classes.for_object(object)?.name_value.clone())
             }
             ClassNameQuery::GetParentClass => {
-                let class = match first {
-                    Value::Object(object) => self.classes.for_object(object),
-                    name => {
-                        let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-                        match self.resolve_name(name, true) {
-                            ResolvedName::Found(class) => Some(class),
-                            // A name that resolves to no class makes the general
-                            // handler raise its TypeError.
-                            ResolvedName::Absent | ResolvedName::Fallback => return None,
-                        }
+                let class = if let Some(object) = self.registers.heap.as_object(first) {
+                    self.classes.for_object(object)
+                } else {
+                    let mut buf = [0u8; 5];
+                    let name =
+                        std::str::from_utf8(self.registers.heap.str_bytes(first, &mut buf)?)
+                            .ok()?;
+                    match self.resolve_name(name, true) {
+                        ResolvedName::Found(class) => Some(class),
+                        // A name that resolves to no class makes the general
+                        // handler raise its TypeError.
+                        ResolvedName::Absent | ResolvedName::Fallback => return None,
                     }
                 };
                 let class = class?;

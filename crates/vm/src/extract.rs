@@ -99,8 +99,8 @@ impl Vm {
                 return SymbolStatus::Defined;
             }
             match register.and_then(|register| frame.slots(&self.registers).get(register.index())) {
-                Some(Some(_)) => SymbolStatus::Defined,
-                Some(None) => SymbolStatus::Undefined,
+                Some(v) if v.is_defined() => SymbolStatus::Defined,
+                Some(_) => SymbolStatus::Undefined,
                 None => SymbolStatus::Missing,
             }
         })

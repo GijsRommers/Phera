@@ -501,36 +501,42 @@ impl<'a> Machine<'a> {
         base: usize,
         ip: &mut usize,
     ) -> ScalarStep {
-        let slots = self.registers.tail_mut(base);
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
         if guarded {
-            match scalar_step::<true, _>(instruction, slots, ip) {
+            match scalar_step::<true, _>(instruction, slots, rc_bits, base, heap, ip) {
                 ScalarStep::Fallback => match *instruction {
                     Instruction::FetchIndex {
                         dst,
-                        base,
+                        base: arr_reg,
                         index,
                         mode,
                         ..
-                    } => array_index_step::<true, _>(dst, base, index, mode, slots),
+                    } => array_index_step::<true, _>(
+                        dst, arr_reg, index, mode, slots, rc_bits, base, heap,
+                    ),
                     Instruction::ClearSet { registers } => {
-                        crate::fast::clear_set::<true, _>(registers, slots, ip)
+                        crate::fast::clear_set::<true, _>(registers, slots, rc_bits, base, heap, ip)
                     }
                     _ => ScalarStep::Fallback,
                 },
                 complete => complete,
             }
         } else {
-            match scalar_step::<false, _>(instruction, slots, ip) {
+            match scalar_step::<false, _>(instruction, slots, rc_bits, base, heap, ip) {
                 ScalarStep::Fallback => match *instruction {
                     Instruction::FetchIndex {
                         dst,
-                        base,
+                        base: arr_reg,
                         index,
                         mode,
                         ..
-                    } => array_index_step::<false, _>(dst, base, index, mode, slots),
+                    } => array_index_step::<false, _>(
+                        dst, arr_reg, index, mode, slots, rc_bits, base, heap,
+                    ),
                     Instruction::ClearSet { registers } => {
-                        crate::fast::clear_set::<false, _>(registers, slots, ip)
+                        crate::fast::clear_set::<false, _>(
+                            registers, slots, rc_bits, base, heap, ip,
+                        )
                     }
                     _ => ScalarStep::Fallback,
                 },
@@ -765,7 +771,9 @@ impl<'a> Machine<'a> {
                     }
                 }
             } else {
-                let Some(slots) = self.registers.window_at(frame.base()) else {
+                let frame_base = frame.base();
+                let Some((slots, rc_bits, heap)) = self.registers.window_parts_mut(frame_base)
+                else {
                     self.work = work;
                     self.publish(ip);
                     return LoopExit::Invalid;
@@ -778,7 +786,14 @@ impl<'a> Machine<'a> {
                     };
                     let previous = ip;
                     ip += 1;
-                    let step = match scalar_step::<GUARDED, _>(instruction, slots, &mut ip) {
+                    let step = match scalar_step::<GUARDED, _>(
+                        instruction,
+                        slots,
+                        rc_bits,
+                        frame_base,
+                        heap,
+                        &mut ip,
+                    ) {
                         ScalarStep::Fallback => match *instruction {
                             // Stay in the scalar loop for a proven global binding.
                             // The guard must run before any argument side effects.
@@ -802,7 +817,9 @@ impl<'a> Machine<'a> {
                                 index,
                                 mode,
                                 ..
-                            } => array_index_step::<GUARDED, _>(dst, base, index, mode, slots),
+                            } => array_index_step::<GUARDED, _>(
+                                dst, base, index, mode, slots, rc_bits, frame_base, heap,
+                            ),
                             _ => ScalarStep::Fallback,
                         },
                         complete => complete,
@@ -922,8 +939,10 @@ impl<'a> Machine<'a> {
                     return Step::Slow;
                 };
                 let iterators = &mut extras.iterators;
-                let slots = self.registers.tail_mut(base);
-                match crate::iteration::snapshot_step(iter, value, end, iterators, slots, &mut ip) {
+                let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+                match crate::iteration::snapshot_step(
+                    iter, value, end, iterators, slots, rc_bits, base, heap, &mut ip,
+                ) {
                     true => Step::Done(ip),
                     false => Step::Slow,
                 }
@@ -944,13 +963,16 @@ impl<'a> Machine<'a> {
                     return Step::Slow;
                 };
                 let iterators = &mut extras.iterators;
-                let slots = self.registers.tail_mut(base);
+                let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
                 match crate::iteration::keyed_step(
                     iter,
                     (key, value),
                     end,
                     iterators,
                     slots,
+                    rc_bits,
+                    base,
+                    heap,
                     &mut ip,
                 ) {
                     true => Step::Done(ip),
@@ -1073,8 +1095,10 @@ impl<'a> Machine<'a> {
                     .get(constant.index());
                 match literal {
                     Some(literal) => {
-                        let slots = self.registers.tail_mut(base);
-                        match assign_literal::<GUARDED, _>(slots, local, literal) {
+                        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+                        match assign_literal::<GUARDED, _>(
+                            slots, rc_bits, base, heap, local, literal,
+                        ) {
                             ScalarStep::Fallback => Step::Slow,
                             _ => Step::Done(position.ip),
                         }
@@ -1220,8 +1244,9 @@ impl<'a> Machine<'a> {
             self.executed += 1;
         }
         let step = {
-            let slots = self.registers.tail_mut(frame.base());
-            match scalar_step::<GUARDED, _>(&instruction, slots, &mut next_ip) {
+            let frame_base = frame.base();
+            let (slots, rc_bits, heap) = self.registers.tail_parts_mut(frame_base);
+            match scalar_step::<GUARDED, _>(&instruction, slots, rc_bits, frame_base, heap, &mut next_ip) {
                 ScalarStep::Fallback => match instruction {
                     Instruction::FetchIndex {
                         dst,
@@ -1229,7 +1254,9 @@ impl<'a> Machine<'a> {
                         index,
                         mode,
                         ..
-                    } => array_index_step::<GUARDED, _>(dst, base, index, mode, slots),
+                    } => array_index_step::<GUARDED, _>(
+                        dst, base, index, mode, slots, rc_bits, frame_base, heap,
+                    ),
                     _ => ScalarStep::Fallback,
                 },
                 complete => complete,
@@ -1638,7 +1665,8 @@ impl<'a> Machine<'a> {
         let budget = YIELD_AFTER_STEPS.saturating_sub(self.work).max(1);
         let extras = self.stack.current_extras_present()?;
         let iterators = &mut extras.iterators;
-        let slots = self.registers.tail_mut(position.frame.base());
+        let base = position.frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
         match crate::iteration::keyed_add_loop_step(
             iter,
             (key, value),
@@ -1649,6 +1677,9 @@ impl<'a> Machine<'a> {
             iter_ip,
             iterators,
             slots,
+            rc_bits,
+            base,
+            heap,
             ip,
             budget,
         ) {

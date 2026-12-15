@@ -17,8 +17,6 @@ use phera_bytecode::{
     IterId, MethodSiteId, NameId, PathId, Reg, StaticId, SymbolId, Target, TypeId,
 };
 
-use phera_value::Value;
-
 use super::{CompiledBody, CompiledExit, Entered, NativeAotCtx};
 use crate::calls::execution_loop::Step;
 use crate::calls::prepared_call::CallKind;
@@ -34,13 +32,13 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     #[inline(never)]
     pub fn fetch_this(&mut self, ip: u32, dst: Reg) -> Result<(), CompiledExit> {
         if self.frame.kind() != CallKind::Function
-            && let Some(Some(Value::Object(object))) = self
-                .base
-                .checked_sub(1)
-                .and_then(|below| self.machine.registers.slot_at(below))
+            && let Some(below) = self.base.checked_sub(1)
         {
-            let this = Value::Object(object.clone());
-            return self.put(ip, dst, this);
+            let this = self.machine.registers.val_at(below);
+            if this.is_obj_handle() {
+                self.machine.registers.heap.inc_ref_rc(this);
+                return self.put_vm(ip, dst, this);
+            }
         }
         let step = self.machine.fetch_this(self.position(ip), dst);
         self.finish_plain(ip, step)

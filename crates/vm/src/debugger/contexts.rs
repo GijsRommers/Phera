@@ -85,11 +85,9 @@ impl Vm {
                         if SUPERGLOBALS.contains(&name.as_str()) {
                             return None;
                         }
-                        let value = frame
-                            .slots(&self.registers)
-                            .get(register.index())
-                            .cloned()
-                            .flatten();
+                        let value = self
+                            .registers
+                            .read_value(frame.base() + register.index());
                         Some(Property::new(format!("${name}"), value))
                     })
                     .collect();
@@ -106,7 +104,7 @@ impl Vm {
                 SUPERGLOBALS
                     .iter()
                     .filter_map(|name| {
-                        let value = self.request_global_value(name)?.clone();
+                        let value = self.request_global_value(name)?;
                         Some(
                             Property::new(format!("${name}"), Some(value))
                                 .with_facet("superglobal"),
@@ -132,7 +130,7 @@ impl Vm {
         let end = full.find(['[', '-', ':']).unwrap_or(full.len());
         let root = full.get(..end)?;
         let value = self.request_global_value(root.strip_prefix('$')?)?;
-        Some(Property::new(root.to_owned(), Some(value.clone())))
+        Some(Property::new(root.to_owned(), Some(value)))
     }
 
     async fn debug_property_set(
@@ -182,15 +180,7 @@ impl Vm {
             return self.assign_local(register, value).is_ok();
         }
         let position = view.base() + register.index();
-        let reference = self
-            .registers
-            .window(position, 1)
-            .first()
-            .and_then(Option::as_ref)
-            .and_then(|value| match value {
-                Value::Reference(reference) => Some(reference.clone()),
-                _ => None,
-            });
+        let reference = self.registers.ref_cell_at(position).cloned();
         if let Some(reference) = reference {
             let Ok(value) = self.check_reference_assignment(&reference, value) else {
                 return false;
@@ -199,8 +189,8 @@ impl Vm {
                 return false;
             };
             *cell = value;
-        } else if let Some(slot) = self.registers.window_mut(position, 1).first_mut() {
-            *slot = Some(value);
+        } else if self.registers.has_window(position, 1) {
+            self.registers.put(position, value);
         } else {
             return false;
         }

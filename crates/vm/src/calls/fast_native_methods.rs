@@ -109,18 +109,19 @@ impl Machine<'_> {
         let Some(receiver) = super::fast_methods::site_receiver(position, site) else {
             return declined;
         };
-        let Some([Some(Value::Object(object))]) = self.registers.window(receiver, 1).get(..) else {
+        let Some(object) = self.registers.object_at(receiver) else {
             return declined;
         };
         if self.classes.has_lazy_objects && object.lazy().is_some() {
             return declined;
         }
         let value = match sent {
-            [argument] => run_direct(
-                direct,
-                object,
-                self.registers.window(base + argument.register().index(), 1),
-            ),
+            [argument] => {
+                let arg = [self
+                    .registers
+                    .read_value(base + argument.register().index())];
+                run_direct(direct, object, &arg)
+            }
             _ => {
                 let object = object.clone();
                 self.lend_to_direct(base, sent, &object, direct)
@@ -136,8 +137,8 @@ impl Machine<'_> {
         Step::Done(site.after.index())
     }
 
-    /// [`Machine::call_site_direct`] for several arguments, lent out of
-    /// their registers and put back.
+    /// [`Machine::call_site_direct`] for several arguments, materialized on
+    /// the stack without disturbing the caller's registers.
     fn lend_to_direct(
         &mut self,
         base: usize,
@@ -147,17 +148,11 @@ impl Machine<'_> {
     ) -> Option<Value> {
         let mut arguments: [Option<Value>; DIRECT_SITE_ARGUMENTS] = [None, None, None];
         for (slot, argument) in arguments.iter_mut().zip(sent) {
-            self.registers
-                .swap_value(base + argument.register().index(), slot);
+            *slot = self
+                .registers
+                .read_value(base + argument.register().index());
         }
-        let value = run_direct(direct, object, &arguments[..sent.len()]);
-        // Back in the reverse order, so that a variable lent twice (the
-        // second time as nothing) ends up where it was.
-        for (slot, argument) in arguments.iter_mut().zip(sent).rev() {
-            self.registers
-                .swap_value(base + argument.register().index(), slot);
-        }
-        value
+        run_direct(direct, object, &arguments[..sent.len()])
     }
 
     #[inline(never)]
@@ -205,8 +200,8 @@ impl Machine<'_> {
         if sent < required || sent > entry.params.len() {
             return Step::Slow;
         }
-        let operands = self.registers.window(call.base(), call.sent as usize);
-        if operands.len() != sent {
+        let raw_operands = self.registers.window_vals(call.base(), sent);
+        if raw_operands.len() != sent {
             return Step::Slow;
         }
         let answer = if let Some(handler) = entry.quiet {
@@ -217,12 +212,24 @@ impl Machine<'_> {
                     .receiver
                     .as_ref()
                     .is_some_and(|o| o.lazy().is_some())
-                || operands
+                || raw_operands
                     .iter()
-                    .any(|slot| slot.as_ref().is_none_or(Value::is_reference))
+                    .any(|v| v.is_undef() || v.is_ref_handle())
             {
                 return Step::Slow;
             }
+            let mut stack_buf: [Option<Value>; 8] = [const { None }; 8];
+            let mut heap_buf: Vec<Option<Value>>;
+            let operands: &[Option<Value>] = if sent <= 8 {
+                self.registers
+                    .materialize_window(call.base(), sent, &mut stack_buf[..sent]);
+                &stack_buf[..sent]
+            } else {
+                heap_buf = vec![None; sent];
+                self.registers
+                    .materialize_window(call.base(), sent, &mut heap_buf);
+                &heap_buf
+            };
             let ini = crate::ini::IniView::new(
                 self.registry,
                 self.ini_overrides,
@@ -247,6 +254,18 @@ impl Machine<'_> {
         } else {
             let (Some(direct), Some(receiver)) = (entry.direct, context.receiver.as_deref()) else {
                 return Step::Slow;
+            };
+            let mut stack_buf: [Option<Value>; 8] = [const { None }; 8];
+            let mut heap_buf: Vec<Option<Value>>;
+            let operands: &[Option<Value>] = if sent <= 8 {
+                self.registers
+                    .materialize_window(call.base(), sent, &mut stack_buf[..sent]);
+                &stack_buf[..sent]
+            } else {
+                heap_buf = vec![None; sent];
+                self.registers
+                    .materialize_window(call.base(), sent, &mut heap_buf);
+                &heap_buf
             };
             if !super::native_signature::accepts_direct(entry.params, operands) {
                 return Step::Slow;
@@ -303,14 +322,24 @@ impl Machine<'_> {
             classes: self.classes,
             reflection: self.reflection,
         };
-        let result = handler(&mut env, self.registers.window(base, count))?;
+        let mut stack_buf: [Option<Value>; 8] = [const { None }; 8];
+        let mut heap_buf: Vec<Option<Value>>;
+        let operands: &[Option<Value>] = if count <= 8 {
+            self.registers
+                .materialize_window(base, count, &mut stack_buf[..count]);
+            &stack_buf[..count]
+        } else {
+            heap_buf = vec![None; count];
+            self.registers
+                .materialize_window(base, count, &mut heap_buf);
+            &heap_buf
+        };
+        let result = handler(&mut env, operands)?;
         if let Some(start) = prepared {
             self.stack.pop_plain();
             self.registers.truncate(start);
         } else {
-            for slot in self.registers.window_mut(base, count) {
-                drop(slot.take());
-            }
+            self.registers.clear_arguments(base, count);
         }
         self.registers
             .put(position.frame.base() + destination.index(), result);

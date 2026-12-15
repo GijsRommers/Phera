@@ -1799,11 +1799,9 @@ pub(crate) fn run_fast(
     let mut cur_is_constructor = false;
     let mut cur_this_borrowed = false;
     let mut cur_this_slot: u32 = if cur_kind == CallKind::Method {
-        match registers.slot_at(entry_vm_base - 1) {
-            Some(Some(Value::Object(this))) => {
-                fast_stack.alloc_heap(Value::Object(Rc::clone(this)))
-            }
-            _ => u32::MAX,
+        match registers.object_at(entry_vm_base - 1) {
+            Some(this) => fast_stack.alloc_heap(Value::Object(Rc::clone(this))),
+            None => u32::MAX,
         }
     } else {
         u32::MAX

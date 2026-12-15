@@ -44,7 +44,9 @@ impl Vm {
         let answer = self
             .plain_window(call, &[2])
             .and_then(|window| match window {
-                [Some(first), Some(name)] => self.member_answer(query, first, name),
+                &[first, name] if first.is_defined() && name.is_defined() => {
+                    self.member_answer(query, first, name)
+                }
                 _ => None,
             });
         self.finish_query(answer.map(Value::Bool), call, destination)
@@ -52,30 +54,37 @@ impl Vm {
 
     /// The answer for a `method_exists` / `property_exists` call whose
     /// arguments are `first` (an object or a class name) and `name`.
-    fn member_answer(&self, query: MemberQuery, first: &Value, name: &Value) -> Option<bool> {
+    fn member_answer(
+        &self,
+        query: MemberQuery,
+        first: crate::vm_val::VmVal,
+        name: crate::vm_val::VmVal,
+    ) -> Option<bool> {
         // Only a valid UTF-8 name takes this path, for the same reason as in
         // `class_queries`.
-        let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-        let class = match first {
-            Value::Object(object) => {
-                // The general handler runs PHP code for these two shapes of
-                // `property_exists`: a lazy object may need its initializer,
-                // and a native class answers for properties in its own state.
-                if matches!(query, MemberQuery::Property)
-                    && (object.lazy().is_some()
-                        || crate::properties::native_property_access(object).is_some())
-                {
-                    return None;
-                }
-                self.classes.for_object(object)
+        let mut name_buf = [0u8; 5];
+        let name =
+            std::str::from_utf8(self.registers.heap.str_bytes(name, &mut name_buf)?).ok()?;
+        let is_object = first.is_obj_handle();
+        let class = if let Some(object) = self.registers.heap.as_object(first) {
+            // The general handler runs PHP code for these two shapes of
+            // `property_exists`: a lazy object may need its initializer,
+            // and a native class answers for properties in its own state.
+            if matches!(query, MemberQuery::Property)
+                && (object.lazy().is_some()
+                    || crate::properties::native_property_access(object).is_some())
+            {
+                return None;
             }
-            class_name => {
-                let class_name = std::str::from_utf8(class_name.as_str_bytes()?).ok()?;
-                match self.resolve_name(class_name, true) {
-                    ResolvedName::Found(class) => Some(class),
-                    ResolvedName::Absent => None,
-                    ResolvedName::Fallback => return None,
-                }
+            self.classes.for_object(object)
+        } else {
+            let mut cls_buf = [0u8; 5];
+            let class_name =
+                std::str::from_utf8(self.registers.heap.str_bytes(first, &mut cls_buf)?).ok()?;
+            match self.resolve_name(class_name, true) {
+                ResolvedName::Found(class) => Some(class),
+                ResolvedName::Absent => None,
+                ResolvedName::Fallback => return None,
             }
         };
         let Some(class) = class else {
@@ -84,14 +93,18 @@ impl Vm {
         Some(match query {
             MemberQuery::Property => {
                 class.name != phera_extension_api::serialization::INCOMPLETE_CLASS
-                    && self.class_property_exists(first, &class, name)
+                    && self.class_property_exists(
+                        &self.registers.heap.to_value_defined(first),
+                        &class,
+                        name,
+                    )
             }
             MemberQuery::Method => {
                 // The method table is keyed by lowercase names; a name that
                 // does not fit the buffer falls back to the general handler.
                 let mut buffer = [0u8; 64];
                 let lower = lowercase_method(name, &mut buffer)?;
-                method_exists(&class, first.is_object(), lower)
+                method_exists(&class, is_object, lower)
             }
         })
     }

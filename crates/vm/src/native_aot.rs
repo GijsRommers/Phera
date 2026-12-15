@@ -403,6 +403,9 @@ pub struct NativeAotCtx<'a, 'b, const G: bool> {
     stack_depth: usize,
     /// How many compiled bodies run below this one on the Rust stack.
     depth: u32,
+    /// Scratch buffer for `switch_str` / `direct_switch_str` when matching a
+    /// 2..=5 byte inline `SmallStr` without heap allocation.
+    small_buf: [u8; 5],
 }
 
 impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
@@ -415,6 +418,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
             base: frame.base(),
             stack_depth,
             depth,
+            small_buf: [0; 5],
         }
     }
 
@@ -509,37 +513,28 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
     // Reading registers (hand-written bodies)
     // -------------------------------------------------------------------------
 
-    /// Borrows the value stored in register `reg`, or `None` if undefined.
+    /// Reads the value stored in register `reg`, or `None` if undefined.
     #[inline(always)]
-    pub fn get_reg(&self, reg: Reg) -> Option<&Value> {
-        self.slot(reg).and_then(Option::as_ref)
+    pub fn get_reg(&self, reg: Reg) -> Option<Value> {
+        self.machine.registers.read_value(self.base + reg.index())
     }
 
     /// Reads an integer directly from `reg`, or `None` if not a plain `Value::Int`.
     #[inline(always)]
     pub fn get_int(&self, reg: Reg) -> Option<i64> {
-        match self.get_reg(reg) {
-            Some(Value::Int(v)) => Some(*v),
-            _ => None,
-        }
+        self.machine.registers.int_at(self.base + reg.index())
     }
 
     /// Reads a float directly from `reg`, or `None` if not a plain `Value::Float`.
     #[inline(always)]
     pub fn get_float(&self, reg: Reg) -> Option<f64> {
-        match self.get_reg(reg) {
-            Some(Value::Float(v)) => Some(*v),
-            _ => None,
-        }
+        self.val(reg).as_f64()
     }
 
     /// Reads a boolean directly from `reg`, or `None` if not a plain `Value::Bool`.
     #[inline(always)]
     pub fn get_bool(&self, reg: Reg) -> Option<bool> {
-        match self.get_reg(reg) {
-            Some(Value::Bool(v)) => Some(*v),
-            _ => None,
-        }
+        self.val(reg).as_bool()
     }
 
     /// Takes the value out of register `reg`, leaving it undefined (`None`).
@@ -548,10 +543,10 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
         self.machine.registers.take_defined(self.base + reg.index())
     }
 
-    /// The slot of register `reg` in this frame's window.
+    /// The raw `VmVal` of register `reg` in this frame's window (`UNDEF` if out of bounds).
     #[inline(always)]
-    fn slot(&self, reg: Reg) -> Option<&Option<Value>> {
-        self.machine.registers.slot_at(self.base + reg.index())
+    pub(super) fn val(&self, reg: Reg) -> crate::vm_val::VmVal {
+        self.machine.registers.val_at(self.base + reg.index())
     }
 
     // -------------------------------------------------------------------------
@@ -726,6 +721,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
             base: next.frame.base(),
             stack_depth: self.stack_depth + 1,
             depth: self.depth + 1,
+            small_buf: [0; 5],
         };
         callee(&mut ctx, next.frame.base(), next.ip as u32)
     }

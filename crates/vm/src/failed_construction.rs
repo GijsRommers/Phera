@@ -12,8 +12,6 @@
 //! the object as already destructed (`zend_object_store_ctor_failed`), so
 //! releasing it runs no destructor.
 
-use phera_value::Value;
-
 use crate::Vm;
 use crate::calls::frame::Frame;
 use crate::calls::prepared_call::{CallKind, PreparedCallee};
@@ -41,7 +39,7 @@ impl Vm {
     }
 
     fn mark_unconstructed(&mut self, register: usize) {
-        if let [Some(Value::Object(object))] = self.registers.window(register, 1) {
+        if let Some(object) = self.registers.object_at(register) {
             object.mark_destructed();
         }
     }

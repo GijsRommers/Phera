@@ -300,9 +300,11 @@ impl Vm {
     /// Reference-binding instructions need the slot itself, before dereferencing.
     pub(crate) fn raw_local(&self, source: Reg) -> phera_value::Value {
         self.current()
-            .and_then(|frame| frame.slots(&self.registers).get(source.index()))
-            .and_then(Option::as_ref)
-            .cloned()
+            .and_then(|frame| {
+                self.registers
+                    .heap
+                    .to_value(frame.val_at(&self.registers, source))
+            })
             .unwrap_or_default()
     }
 }

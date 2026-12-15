@@ -226,3 +226,92 @@ pub(crate) fn builtin_value(operation: BuiltinUnary, value: &Value) -> Option<Va
         _ => None,
     }
 }
+
+/// Fast `VmVal`-native unary builtins (`strlen`, `count`, `is_*`, `gettype`,
+/// `spl_object_id`, `get_class`, `strtolower`) with zero `Value` conversion.
+#[inline]
+pub(crate) fn builtin_vm_val(
+    operation: BuiltinUnary,
+    val: crate::vm_val::VmVal,
+    heap: &mut crate::vm_heap::VmHeap,
+) -> Option<crate::vm_val::VmVal> {
+    use crate::vm_val::VmVal;
+    use BuiltinUnary as B;
+    if val.is_undef() || val.is_ref_handle() {
+        return None;
+    }
+    match operation {
+        B::Strlen => {
+            let len = if let Some(s) = val.as_interned() {
+                s.len()
+            } else if val.is_small_str() {
+                val.small_str_len()
+            } else if val.is_str_handle() {
+                heap.strings.get(val.handle()).len()
+            } else {
+                return None;
+            };
+            Some(heap.alloc_int(len as i64))
+        }
+        B::Count | B::Sizeof => {
+            if val.is_empty_arr() {
+                Some(VmVal::from_i32(0))
+            } else if val.is_arr_handle() {
+                let len = heap.arrays.get(val.handle()).len() as i64;
+                Some(heap.alloc_int(len))
+            } else {
+                None
+            }
+        }
+        B::TypeCheck(mask) => Some(VmVal::from_bool(mask.intersects(heap.own_type(val)))),
+        B::IsResource => Some(VmVal::from_bool(
+            val.is_res_handle() && !heap.res.get(val.handle()).is_closed(),
+        )),
+        B::GetType => {
+            let name: &'static [u8] = if val.is_float() {
+                b"double"
+            } else if val.is_null() {
+                b"NULL"
+            } else if val.is_bool() {
+                b"boolean"
+            } else if val.is_any_int() {
+                b"integer"
+            } else if val.is_any_string() {
+                b"string"
+            } else if val.is_any_array() {
+                b"array"
+            } else if val.is_obj_handle() {
+                b"object"
+            } else if val.is_res_handle() {
+                if heap.res.get(val.handle()).is_closed() {
+                    b"resource (closed)"
+                } else {
+                    b"resource"
+                }
+            } else {
+                return None;
+            };
+            Some(heap.from_bytes(name))
+        }
+        B::ObjectId => {
+            let obj = heap.as_object(val)?;
+            Some(heap.alloc_int(obj.id.into()))
+        }
+        B::GetClass => {
+            let name = heap.as_object(val)?.class.name().as_bytes().to_vec();
+            Some(heap.from_vec(name))
+        }
+        B::StrToLower => {
+            let mut small_buf = [0u8; 5];
+            let bytes = heap.str_bytes(val, &mut small_buf)?;
+            if bytes.iter().any(u8::is_ascii_uppercase) {
+                let lower = bytes.to_ascii_lowercase();
+                Some(heap.alloc_str(phera_value::PhpString::from(lower)))
+            } else {
+                heap.inc_ref(val);
+                Some(val)
+            }
+        }
+        _ => None,
+    }
+}

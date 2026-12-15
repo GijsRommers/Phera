@@ -18,7 +18,6 @@
 //! array let go of at the end could leave a destructor due.
 
 use phera_bytecode::{IterId, Reg};
-use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::{IteratorState, TraversalMode};
@@ -33,7 +32,7 @@ impl Machine<'_> {
         source: Reg,
     ) -> Step {
         let slot = position.frame.base() + source.index();
-        let [Some(Value::Array(array))] = self.registers.window(slot, 1) else {
+        let Some(array) = self.registers.array_rc_at(slot) else {
             return Step::Slow;
         };
         let array = array.clone();

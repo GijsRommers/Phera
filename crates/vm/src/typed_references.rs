@@ -72,8 +72,10 @@ impl Vm {
         else {
             return false;
         };
-        let Some(Some(Value::Reference(reference))) =
-            frame.slots(&self.registers).get(local.index())
+        let Some(reference) = self
+            .registers
+            .heap
+            .as_ref_cell(frame.val_at(&self.registers, local))
         else {
             return false;
         };

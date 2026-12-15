@@ -17,7 +17,7 @@ use phera_bytecode::{Reg, SymbolId};
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::fast::{ScalarStep, store};
+use crate::fast::{ScalarStep, store_value};
 
 impl Machine<'_> {
     /// `FetchClassName`, as `Vm::class_symbol_value` gives it.
@@ -30,8 +30,9 @@ impl Machine<'_> {
         let Some(name) = self.class_name(position, symbol) else {
             return Step::Slow;
         };
-        let slots = self.registers.tail_mut(position.frame.base());
-        match store::<GUARDED, _>(slots, destination, name) {
+        let base = position.frame.base();
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        match store_value::<GUARDED, _>(slots, rc_bits, base, heap, destination, name) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }

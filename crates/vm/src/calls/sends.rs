@@ -76,8 +76,7 @@ impl Vm {
                 // Not `get`, which reads through a reference.
                 let held = self
                     .current()
-                    .and_then(|frame| frame.slots(&self.registers).get(source.index()).cloned())
-                    .flatten()
+                    .and_then(|frame| self.registers.read_value(frame.base() + source.index()))
                     .unwrap_or_default();
                 match held {
                     reference @ Value::Reference(_) => reference,
@@ -217,11 +216,7 @@ impl Vm {
             true => view
                 .named
                 .is_some_and(|named| named.extra.iter().any(|(_, key)| key == name)),
-            false => self
-                .registers
-                .window(slot, 1)
-                .first()
-                .is_some_and(Option::is_some),
+            false => self.registers.val_at(slot).is_defined(),
         };
         if duplicate {
             return Err(NativeError::error(format!(

@@ -203,6 +203,8 @@ mod types;
 mod unit_caches;
 mod unpacking;
 mod unsupported_items;
+pub(crate) mod vm_heap;
+pub mod vm_val;
 mod web_output;
 mod websocket;
 mod worker_code;
@@ -514,7 +516,11 @@ impl Vm {
         for (index, name) in unit.main.locals.iter().enumerate() {
             if let Some(name) = unit.names.get(name.index()) {
                 self.globals.declare(name);
-                self.registers.window_mut(index, 1)[0] = self.globals.take(name);
+                if let Some(val) = self.globals.take(name) {
+                    self.registers.put(index, val);
+                } else {
+                    self.registers.clear_val(index);
+                }
             }
         }
         self.publish_declaration_warnings(unit);
@@ -606,14 +612,17 @@ impl Vm {
             })
     }
 
-    /// Read an operator operand without creating another PHP value owner.
+    /// Read an operator operand (dereferencing any PHP reference).
     #[inline]
-    fn operand(&self, register: Reg) -> phera_value::ValueRef<'_> {
-        self.current()
-            .and_then(|frame| frame.slots(&self.registers).get(register.index()))
-            .and_then(Option::as_ref)
-            .unwrap_or(&Value::Null)
-            .deref()
+    fn operand(&self, register: Reg) -> OperandRef {
+        OperandRef(
+            self.current()
+                .and_then(|frame| {
+                    let val = frame.val_at(&self.registers, register);
+                    self.registers.heap.to_value_deref(val)
+                })
+                .unwrap_or(Value::Null),
+        )
     }
 
     #[inline]
@@ -623,27 +632,50 @@ impl Vm {
             .unwrap_or_default()
     }
 
-    /// A register of the running frame, for writing.
+    /// Run `f` with mutable access to the current frame's slot at `register`
+    /// as `&mut Option<Value>`, preserving exact unique-owner COW semantics.
     #[inline]
-    fn current_slot_mut(&mut self, register: Reg) -> Option<&mut Option<Value>> {
+    fn with_current_slot_mut<R>(
+        &mut self,
+        register: Reg,
+        f: impl FnOnce(&mut Option<Value>) -> R,
+    ) -> Option<R> {
         let frame = self.current()?;
         let (base, count) = (frame.base(), frame.count());
-        self.registers
-            .window_mut(base, count)
-            .get_mut(register.index())
+        let idx = register.index();
+        if idx >= count || !self.registers.has_window(base + idx, 1) {
+            return None;
+        }
+        let abs = base + idx;
+        let mut slot = self.registers.take_defined(abs);
+        let result = f(&mut slot);
+        if let Some(val) = slot {
+            self.registers.put_empty(abs, val);
+        }
+        Some(result)
     }
 
     #[inline]
     fn set(&mut self, register: Reg, value: Value) {
         if let Some(frame) = self.current() {
             let (base, count) = (frame.base(), frame.count());
-            if let Some(slot) = self
-                .registers
-                .window_mut(base, count)
-                .get_mut(register.index())
-            {
-                *slot = Some(value)
+            let idx = register.index();
+            if idx < count && self.registers.has_window(base + idx, 1) {
+                self.registers.put(base + idx, value);
             }
         }
+    }
+}
+
+/// Owned `Deref<Target = Value>` wrapper returned by [`Vm::operand`].
+/// Intentionally does not implement `Clone` so `.clone()` derefs to `Value::clone`.
+pub(crate) struct OperandRef(Value);
+
+impl std::ops::Deref for OperandRef {
+    type Target = Value;
+
+    #[inline(always)]
+    fn deref(&self) -> &Value {
+        &self.0
     }
 }

@@ -56,12 +56,12 @@ impl Vm {
         }
         let sent = call.sent as usize;
         let mut arguments = self.call_stack.native_arguments();
-        for slot in self.registers.window(call.base(), sent) {
-            let Some(value) = slot else {
+        for i in 0..sent {
+            let Some(value) = self.registers.read_value(call.base() + i) else {
                 self.call_stack.recycle_native_arguments(arguments);
                 return Ok(None);
             };
-            arguments.push(value.clone());
+            arguments.push(value);
         }
         let Some(state) = plan(&arguments) else {
             self.call_stack.recycle_native_arguments(arguments);

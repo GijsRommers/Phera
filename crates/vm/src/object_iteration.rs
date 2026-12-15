@@ -42,11 +42,14 @@ impl Vm {
                 drop(properties);
                 let previous = self
                     .current()
-                    .and_then(|frame| frame.slots(&self.registers).get(destination.index()))
-                    .cloned()
-                    .flatten();
+                    .and_then(|frame| {
+                        self.registers
+                            .heap
+                            .as_ref_cell(frame.val_at(&self.registers, destination))
+                            .cloned()
+                    });
                 self.set_iteration_target(destination, reference)?;
-                if let Some(Value::Reference(reference)) = previous {
+                if let Some(reference) = previous {
                     self.release_property_reference(reference);
                 }
                 return Ok(());

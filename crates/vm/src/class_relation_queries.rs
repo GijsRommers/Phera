@@ -54,11 +54,12 @@ impl Vm {
         let answer = self
             .plain_window(call, &[2, 3])
             .and_then(|window| match window {
-                [Some(first), Some(target)] => {
+                &[first, target] if first.is_defined() && target.is_defined() => {
                     self.relation_answer(query, first, target, query.default_allow_string())
                 }
-                [Some(first), Some(target), Some(Value::Bool(allow_string))] => {
-                    self.relation_answer(query, first, target, *allow_string)
+                &[first, target, flag] if first.is_defined() && target.is_defined() => {
+                    let allow_string = flag.as_bool()?;
+                    self.relation_answer(query, first, target, allow_string)
                 }
                 _ => None,
             });
@@ -71,28 +72,32 @@ impl Vm {
     fn relation_answer(
         &self,
         query: RelationQuery,
-        first: &Value,
-        target: &Value,
+        first: crate::vm_val::VmVal,
+        target: crate::vm_val::VmVal,
         allow_string: bool,
     ) -> Option<bool> {
         // Only a valid UTF-8 target takes this path, for the same reason as
         // in `exists_answer`.
-        let target = std::str::from_utf8(target.as_str_bytes()?).ok()?;
-        let class = match first {
+        let mut target_buf = [0u8; 5];
+        let target =
+            std::str::from_utf8(self.registers.heap.str_bytes(target, &mut target_buf)?).ok()?;
+        let class = if let Some(object) = self.registers.heap.as_object(first) {
             // An object's class is known; PHP never autoloads it.
-            Value::Object(object) => self.classes.for_object(object),
-            name => {
-                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-                if !allow_string {
-                    // Without allow_string a string first argument names no
-                    // class, even one that is loaded.
-                    None
-                } else {
-                    match self.resolve_name(name, true) {
-                        ResolvedName::Found(class) => Some(class),
-                        ResolvedName::Absent => None,
-                        ResolvedName::Fallback => return None,
-                    }
+            self.classes.for_object(object)
+        } else {
+            let mut first_buf = [0u8; 5];
+            let name =
+                std::str::from_utf8(self.registers.heap.str_bytes(first, &mut first_buf)?)
+                    .ok()?;
+            if !allow_string {
+                // Without allow_string a string first argument names no
+                // class, even one that is loaded.
+                None
+            } else {
+                match self.resolve_name(name, true) {
+                    ResolvedName::Found(class) => Some(class),
+                    ResolvedName::Absent => None,
+                    ResolvedName::Fallback => return None,
                 }
             }
         };

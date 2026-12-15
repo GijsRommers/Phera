@@ -60,11 +60,18 @@ impl Machine<'_> {
             return None;
         }
         let base = position.frame.base();
-        let [Some(root)] = self.registers.window(base + root.index(), 1) else {
-            return None;
-        };
-        let root = root.try_deref().ok()?;
-        let Value::Array(array) = &*root else {
+        let root_val = self.registers.val_at(base + root.index());
+        let owned_ref;
+        let array: &phera_value::PhpArray = if let Some(array) = self.registers.heap.as_array(root_val)
+        {
+            array
+        } else if let Some(cell) = self.registers.heap.as_ref_cell(root_val) {
+            owned_ref = cell.try_borrow().ok()?;
+            let Value::Array(array) = &*owned_ref else {
+                return None;
+            };
+            array
+        } else {
             return None;
         };
         let mut keys = [None; MOST_KEYS];
@@ -75,7 +82,7 @@ impl Machine<'_> {
             *slot = Some(self.array_key_ref(position, register)?);
         }
         let (last, levels) = keys[..body.steps.len()].split_last()?;
-        let mut current = &**array;
+        let mut current = array;
         for key in levels {
             current = match (*key)?.get(current) {
                 Some(Value::Array(inner)) => inner,

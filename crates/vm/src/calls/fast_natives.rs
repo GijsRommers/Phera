@@ -24,9 +24,11 @@ use crate::calls::call_state::CallTarget;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::lean_natives::LEAN_ARGUMENTS;
 use crate::calls::prepared_call::{CallFlags, PreparedCall};
-use crate::calls::sync_native::{LeanBody, NativeLink, PureNative, accepts_lean_window};
+use crate::calls::sync_native::{LeanBody, NativeLink, PureNative, accepts_lean_window_vm};
 use crate::classes::Class;
-use crate::fast::{ScalarStep, store};
+use crate::fast::{ScalarStep, store_non_rc, store_value};
+use crate::vm_heap::VmHeap;
+use crate::vm_val::VmVal;
 
 const DEFAULT_TRIM_BYTES: &[u8] = b" \n\r\t\x0b\0";
 
@@ -95,7 +97,8 @@ impl Machine<'_> {
             return None;
         }
         let count = call.sent as usize;
-        let window = self.registers.window(call.base(), count);
+        let window = self.registers.window_vals(call.base(), count);
+        let heap = &self.registers.heap;
         match self.stack.top_callee()?.target {
             CallTarget::Intrinsic(crate::intrinsics::Intrinsic::ArrayMap)
                 if self.runs_lean()
@@ -103,7 +106,12 @@ impl Machine<'_> {
                     && self.stack.depth() < self.frame_limit
                     && !self.ids.has_due() =>
             {
-                let [Some(Value::Object(callback)), Some(Value::Array(input))] = window else {
+                let &[cb_v, input_v] = window else {
+                    return None;
+                };
+                let (Some(callback), Some(input)) =
+                    (heap.as_object(cb_v), heap.as_array_rc(input_v))
+                else {
                     return None;
                 };
                 if input.len() > super::execution_loop::YIELD_AFTER_STEPS {
@@ -125,11 +133,13 @@ impl Machine<'_> {
                 .map(Value::from)
             }
             CallTarget::Native(id) => match self.registry.function_at(id)?.name {
-                // Empty searches still validate the callable. Only a
-                // Closure is known callable without running PHP or loading
-                // a class. A non-empty search needs the callback loop.
                 name @ ("array_find" | "array_find_key" | "array_any" | "array_all") => {
-                    let [Some(Value::Array(input)), Some(Value::Object(callback))] = window else {
+                    let &[input_v, cb_v] = window else {
+                        return None;
+                    };
+                    let (Some(input), Some(callback)) =
+                        (heap.as_array(input_v), heap.as_object(cb_v))
+                    else {
                         return None;
                     };
                     if !input.is_empty() || callback.class.name() != "Closure" {
@@ -141,9 +151,9 @@ impl Machine<'_> {
                         _ => Value::Null,
                     })
                 }
-                "array_keys" => eval_pure_native(PureNative::ArrayKeys, window),
-                "in_array" => eval_pure_native(PureNative::InArray, window),
-                "is_numeric" => eval_pure_native(PureNative::IsNumeric, window),
+                "array_keys" => eval_pure_native_vm(PureNative::ArrayKeys, window, heap),
+                "in_array" => eval_pure_native_vm(PureNative::InArray, window, heap),
+                "is_numeric" => eval_pure_native_vm(PureNative::IsNumeric, window, heap),
                 _ => None,
             },
             _ => None,
@@ -184,33 +194,25 @@ impl Machine<'_> {
         let Some(pure) = link.pure else {
             return self.lean_direct(position, link, (arg_base, count), destination);
         };
-        let values = self.registers.window(arg_base, count);
+        let values = self.registers.window_vals(arg_base, count);
         if values.len() != count {
             return Step::Slow;
         }
-        let Some(result) = eval_pure_native(pure, values) else {
+        let Some(result) = eval_pure_native_vm(pure, values, &self.registers.heap) else {
             return Step::Slow;
         };
-        if self
-            .registers
-            .window(base + destination.index(), 1)
-            .is_empty()
-        {
+        if !self.registers.has_window(base + destination.index(), 1) {
             return Step::Slow;
         }
         // `CallNativeDirect` owns and clears its dedicated argument temporaries.
         self.registers.clear_arguments(arg_base, count);
-        let slots = self.registers.tail_mut(base);
-        match store::<GUARDED, _>(slots, destination, result) {
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        match store_value::<GUARDED, _>(slots, rc_bits, base, heap, destination, result) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
     }
 
-    /// `CallNativeDirect` of a lean native function (see
-    /// `calls::lean_natives`) on arguments its parameters take as they are.
-    /// Part of [`Self::call_native_direct`], the one step out of the loop
-    /// for both kinds of linked native.
     #[inline(always)]
     fn lean_direct(
         &mut self,
@@ -222,8 +224,8 @@ impl Machine<'_> {
         if (link.lean.is_none() && !link.selects()) || !self.runs_lean() {
             return Step::Slow;
         }
-        let values = self.registers.window(arg_base, count);
-        if values.len() != count || !link.accepts(values) {
+        let values = self.registers.window_vals(arg_base, count);
+        if values.len() != count || !link.accepts_vm(values, &self.registers.heap) {
             return Step::Slow;
         }
         let body = match link.lean {
@@ -233,10 +235,9 @@ impl Machine<'_> {
                 Err(step) => return step,
             },
         };
-        if self
+        if !self
             .registers
-            .window(position.frame.base() + destination.index(), 1)
-            .is_empty()
+            .has_window(position.frame.base() + destination.index(), 1)
         {
             return Step::Slow;
         }
@@ -249,8 +250,6 @@ impl Machine<'_> {
         )
     }
 
-    /// The body a selecting native function chooses for these arguments,
-    /// or the step that a quiet selector's own call made (`Err`).
     #[inline(never)]
     fn select_lean_body(
         &mut self,
@@ -263,16 +262,21 @@ impl Machine<'_> {
             Some(phera_extension_api::Selector::Quiet(handler, _)) => Err(self
                 .quiet_function(position, destination, arg_base, count, None, handler)
                 .unwrap_or(Step::Slow)),
-            Some(selector) => match selector.select(self.registers.window(arg_base, count)) {
-                Some(SyncBody::Lean(body)) => Ok(LeanBody::of(self.registry, link.id, body)),
-                _ => Err(Step::Slow),
-            },
+            Some(selector) => {
+                let mut buf = [const { None }; LEAN_ARGUMENTS];
+                let Some(slice) = buf.get_mut(..count) else {
+                    return Err(Step::Slow);
+                };
+                self.registers.materialize_window(arg_base, count, slice);
+                match selector.select(slice) {
+                    Some(SyncBody::Lean(body)) => Ok(LeanBody::of(self.registry, link.id, body)),
+                    _ => Err(Step::Slow),
+                }
+            }
             None => Err(Step::Slow),
         }
     }
 
-    /// `Call` of a lean native function prepared by `InitCall` on arguments
-    /// its parameters take as they are (see `Vm::call_lean_native`).
     #[inline(never)]
     fn lean_prepared(
         &mut self,
@@ -292,13 +296,12 @@ impl Machine<'_> {
         {
             return None;
         }
-        let values = self.registers.window(call.base(), count);
+        let values = self.registers.window_vals(call.base(), count);
         if values.len() != count
-            || !accepts_lean_window(self.registry, *entry, values)
-            || self
+            || !accepts_lean_window_vm(self.registry, *entry, values, &self.registers.heap)
+            || !self
                 .registers
-                .window(position.frame.base() + destination.index(), 1)
-                .is_empty()
+                .has_window(position.frame.base() + destination.index(), 1)
         {
             return None;
         }
@@ -315,10 +318,15 @@ impl Machine<'_> {
                         handler,
                     );
                 }
-                selector => match selector.select(values)? {
-                    SyncBody::Lean(body) => LeanBody::of(self.registry, id, body),
-                    SyncBody::Full(_) => return None,
-                },
+                selector => {
+                    let mut buf = [const { None }; LEAN_ARGUMENTS];
+                    self.registers
+                        .materialize_window(call.base(), count, &mut buf[..count]);
+                    match selector.select(&buf[..count])? {
+                        SyncBody::Lean(body) => LeanBody::of(self.registry, id, body),
+                        SyncBody::Full(_) => return None,
+                    }
+                }
             },
             _ => return None,
         };
@@ -368,33 +376,36 @@ impl Machine<'_> {
             let count = call.sent as usize;
             let max = entry.max_args().unwrap_or(usize::MAX);
             if count >= entry.min_args() && count <= max {
-                let values = self.registers.window(call.base(), count);
+                let values = self.registers.window_vals(call.base(), count);
                 let result = if values.len() != count {
                     None
                 } else {
                     match pure {
                         PreparedPure::Strlen => match values {
-                            [Some(Value::String(string))] => {
-                                Some(Value::Int(string.as_bytes().len() as i64))
-                            }
-                            [Some(Value::InternedStr(string))] => {
-                                Some(Value::Int(string.as_bytes().len() as i64))
+                            &[v] => {
+                                let mut sbuf = [0u8; 5];
+                                self.registers
+                                    .heap
+                                    .str_bytes(v, &mut sbuf)
+                                    .map(|b| Value::Int(b.len() as i64))
                             }
                             _ => None,
                         },
-                        PreparedPure::Pure(pure) => eval_pure_native(pure, values),
+                        PreparedPure::Pure(pure) => {
+                            eval_pure_native_vm(pure, values, &self.registers.heap)
+                        }
                     }
                 };
                 if let Some(result) = result
-                    && !self
+                    && self
                         .registers
-                        .window(position.frame.base() + destination.index(), 1)
-                        .is_empty()
+                        .has_window(position.frame.base() + destination.index(), 1)
                 {
                     self.stack.pop_plain();
                     self.registers.truncate(call.start());
-                    let slots = self.registers.tail_mut(position.frame.base());
-                    return match store::<GUARDED, _>(slots, destination, result) {
+                    let base = position.frame.base();
+                    let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+                    return match store_value::<GUARDED, _>(slots, rc_bits, base, heap, destination, result) {
                         ScalarStep::Complete | ScalarStep::Released => {
                             if self.spend_work() {
                                 self.publish(position.ip);
@@ -428,20 +439,135 @@ impl Machine<'_> {
             else {
                 return Step::Slow;
             };
-            let [Some(needle_slot)] = self.registers.window(base + needle.index(), 1) else {
+            let needle_val = self.registers.val_at(base + needle.index());
+            if needle_val.is_undef() {
                 return Step::Slow;
-            };
-            let needle_val = needle_slot.deref();
-            match literal_contains(values, &needle_val, strict) {
-                Some(found) => found,
-                None => return Step::Slow,
+            }
+            if !needle_val.is_ref_handle()
+                && let Some(found) = literal_contains_vm(values, needle_val, &self.registers.heap, strict)
+            {
+                found
+            } else {
+                let Some(v) = self.registers.heap.to_value_deref(needle_val) else {
+                    return Step::Slow;
+                };
+                match literal_contains(values, &v, strict) {
+                    Some(found) => found,
+                    None => return Step::Slow,
+                }
             }
         };
-        let slots = self.registers.tail_mut(base);
-        match store::<GUARDED, _>(slots, destination, Value::Bool(found)) {
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        match store_non_rc::<GUARDED, _>(slots, rc_bits, base, heap, destination, VmVal::from_bool(found)) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
         }
+    }
+}
+
+/// Zero-conversion `VmVal` version of [`literal_contains`].
+#[inline]
+pub(crate) fn literal_contains_vm(
+    values: &PhpArray,
+    needle: VmVal,
+    heap: &VmHeap,
+    strict: bool,
+) -> Option<bool> {
+    if let Some(s) = needle.as_interned() {
+        return Some(values.values().any(|value| match value {
+            Value::InternedStr(other) => {
+                std::ptr::eq(*other, s) || other.as_bytes() == s.as_bytes()
+            }
+            Value::String(other) => other.as_bytes() == s.as_bytes(),
+            _ => false,
+        }));
+    }
+    let mut sbuf = [0u8; 5];
+    if let Some(bytes) = heap.str_bytes(needle, &mut sbuf) {
+        return Some(values.values().any(|value| {
+            value.as_str_bytes().is_some_and(|other| other == bytes)
+        }));
+    }
+    if strict {
+        if let Some(i) = heap.as_int(needle) {
+            return Some(values.values().any(|value| matches!(value, Value::Int(v) if *v == i)));
+        }
+        return Some(false);
+    }
+    None
+}
+
+/// Evaluates a `PureNative` built-in directly on `&[VmVal]` + `&VmHeap` for the
+/// hottest type/string/array checks, falling back to a stack-allocated
+/// `[Option<Value>; LEAN_ARGUMENTS]` bridge for complex array/string ops.
+#[inline]
+pub(crate) fn eval_pure_native_vm(
+    pure: PureNative,
+    values: &[VmVal],
+    heap: &VmHeap,
+) -> Option<Value> {
+    match (pure, values) {
+        (PureNative::IsNull, &[v]) if v.is_defined() && !v.is_ref_handle() => {
+            return Some(Value::Bool(v.is_null()));
+        }
+        (PureNative::IsBool, &[v]) if v.is_defined() && !v.is_ref_handle() => {
+            return Some(Value::Bool(v.is_bool()));
+        }
+        (PureNative::IsInt, &[v]) if v.is_defined() && !v.is_ref_handle() => {
+            return Some(Value::Bool(v.is_any_int()));
+        }
+        (PureNative::IsFloat, &[v]) if v.is_defined() && !v.is_ref_handle() => {
+            return Some(Value::Bool(v.is_float()));
+        }
+        (PureNative::IsString, &[v]) if v.is_defined() && !v.is_ref_handle() => {
+            return Some(Value::Bool(v.is_any_string()));
+        }
+        (PureNative::IsArray, &[v]) if v.is_defined() && !v.is_ref_handle() => {
+            return Some(Value::Bool(v.is_any_array()));
+        }
+        (PureNative::StrStartsWith, &[h, n]) => {
+            let (mut hb, mut nb) = ([0u8; 5], [0u8; 5]);
+            let hs = heap.str_bytes(h, &mut hb)?;
+            let ns = heap.str_bytes(n, &mut nb)?;
+            return Some(Value::Bool(hs.starts_with(ns)));
+        }
+        (PureNative::StrEndsWith, &[h, n]) => {
+            let (mut hb, mut nb) = ([0u8; 5], [0u8; 5]);
+            let hs = heap.str_bytes(h, &mut hb)?;
+            let ns = heap.str_bytes(n, &mut nb)?;
+            return Some(Value::Bool(hs.ends_with(ns)));
+        }
+        (PureNative::StrContains, &[h, n]) => {
+            let (mut hb, mut nb) = ([0u8; 5], [0u8; 5]);
+            let hs = heap.str_bytes(h, &mut hb)?;
+            let ns = heap.str_bytes(n, &mut nb)?;
+            return Some(Value::Bool(
+                ns.is_empty() || hs.windows(ns.len()).any(|w| w == ns),
+            ));
+        }
+        (PureNative::Ord, &[s]) => {
+            let mut sb = [0u8; 5];
+            let bytes = heap.str_bytes(s, &mut sb)?;
+            return Some(Value::Int(i64::from(bytes.first().copied().unwrap_or(0))));
+        }
+        (PureNative::Chr, &[c]) => {
+            let code = heap.as_int(c)?;
+            return Some(Value::InternedStr(phera_value::InternedStr::byte(
+                (code & 0xff) as u8,
+            )));
+        }
+        _ => {}
+    }
+    let count = values.len();
+    if count <= LEAN_ARGUMENTS {
+        let mut buf = [const { None }; LEAN_ARGUMENTS];
+        for (dst, &val) in buf[..count].iter_mut().zip(values.iter()) {
+            *dst = heap.to_value(val);
+        }
+        eval_pure_native(pure, &buf[..count])
+    } else {
+        let buf: Vec<Option<Value>> = values.iter().map(|&v| heap.to_value(v)).collect();
+        eval_pure_native(pure, &buf)
     }
 }
 
@@ -478,6 +604,22 @@ impl Machine<'_> {
     /// [`Self::call_native_direct`] computes it, or `None` (not linked in
     /// this request yet, not a pure built-in, arguments it leaves to the
     /// call).
+    /// Zero-copy `VmVal` version of [`Self::direct_pure_native`].
+    #[inline(never)]
+    pub(crate) fn direct_pure_native_vm(
+        &self,
+        function: crate::code_table::FunctionIndex,
+        symbol: SymbolId,
+        values: &[crate::vm_val::VmVal],
+    ) -> Option<Value> {
+        let link = self.code.cache(function).direct_native(symbol.index())?;
+        let pure = link.pure?;
+        if !link.takes(values.len()) {
+            return None;
+        }
+        eval_pure_native_vm(pure, values, &self.registers.heap)
+    }
+
     #[inline(never)]
     pub(crate) fn direct_pure_native(
         &self,

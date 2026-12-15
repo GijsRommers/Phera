@@ -11,7 +11,7 @@
 //! [`Step::Slow`] without having changed anything, so that `Vm::execute`
 //! runs the instruction with every PHP rule.
 
-use phera_bytecode::{FunctionId, Instruction, Reg};
+use phera_bytecode::{FunctionId, Reg};
 use phera_value::Value;
 
 use crate::calls::call_state::CallTarget;
@@ -22,6 +22,8 @@ use crate::calls::frame_extras::IssetEntry;
 use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCallee};
 use crate::code_table::{FunctionIndex, FunctionShape};
 use crate::function_facts::FunctionFacts;
+use crate::vm_heap::VmHeap;
+use crate::vm_val::VmVal;
 
 impl Machine<'_> {
     /// `CallDirect` to a plain function with valid arguments: move (or copy,
@@ -61,21 +63,14 @@ impl Machine<'_> {
             && facts.typed_parameters() == 0
             && facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF == 0
         {
-            let value = if by_copy {
-                match self.registers.window(from, 1) {
-                    [Some(Value::Int(integer))] => Value::Int(*integer),
-                    [Some(value)] if !value.is_reference() => crate::fast::duplicate(value),
-                    _ => return Step::Slow,
-                }
-            } else {
-                match self.registers.window(from, 1) {
-                    [Some(value)] if !value.is_reference() => Value::Null,
-                    _ => return Step::Slow,
-                }
-            };
+            let val = self.registers.val_at(from);
+            if val.is_undef() || val.is_ref_handle() {
+                return Step::Slow;
+            }
             self.registers.grow_to(base + size);
             if by_copy {
-                self.registers.put_empty(base, value);
+                self.registers.heap.inc_ref(val);
+                self.registers.write_val_empty(base, val);
             } else {
                 self.registers.move_slot(from, base);
             }
@@ -111,36 +106,34 @@ impl Machine<'_> {
         destination: Reg,
         work: &mut usize,
     ) -> Step {
-        let arguments = self.registers.window(from, count);
+        let arguments = self.registers.window_vals(from, count);
         let mut typed = facts.typed_parameters();
         if typed == 0 {
-            for argument in arguments {
-                let Some(value) = argument else {
-                    return Step::Slow;
-                };
-                if value.is_reference() {
+            for &val in arguments {
+                if val.is_undef() || val.is_ref_handle() {
                     return Step::Slow;
                 }
             }
         } else {
-            for (index, (argument, mask)) in arguments
+            let heap = &self.registers.heap;
+            for (index, (&val, mask)) in arguments
                 .iter()
                 .zip(self.code.parameter_masks(function).iter())
                 .enumerate()
             {
-                let Some(value) = argument else {
+                if val.is_undef() || val.is_ref_handle() {
                     return Step::Slow;
-                };
-                if value.is_reference()
-                    || (typed & 1 != 0
-                        && !mask.intersects(crate::types::own_type(value))
-                        && !self.code.function(function).parameters[index]
-                            .ty
-                            .is_some_and(|declared| {
-                                self.class_type_matches(function, declared, value)
-                            }))
-                {
-                    return Step::Slow;
+                }
+                if typed & 1 != 0 && !mask.intersects(heap.own_type(val)) {
+                    let value = heap.to_value_defined(val);
+                    if !self.code.function(function).parameters[index]
+                        .ty
+                        .is_some_and(|declared| {
+                            self.class_type_matches(function, declared, &value)
+                        })
+                    {
+                        return Step::Slow;
+                    }
                 }
                 typed >>= 1;
             }
@@ -155,9 +148,7 @@ impl Machine<'_> {
             }
         {
             if !by_copy {
-                for slot in self.registers.window_mut(from, count) {
-                    *slot = None;
-                }
+                self.registers.clear_arguments(from, count);
             }
             self.work = *work;
             let step = self.finish_leaf(caller, destination, value, function);
@@ -214,49 +205,71 @@ impl Machine<'_> {
             let Some(caller) = self.stack.caller().copied() else {
                 return Step::Slow;
             };
-            let value = if frame.is_fast_return() {
+            let val = if frame.is_fast_return() {
                 match source {
                     Some(source) => {
-                        match self.registers.take_non_ref(frame.base() + source.index()) {
-                            Some(value) => value,
+                        match self
+                            .registers
+                            .take_non_ref_val(frame.base() + source.index())
+                        {
+                            Some(val) => val,
                             None => {
                                 return self.leave_plain_general::<GUARDED>(frame, Some(source));
                             }
                         }
                     }
-                    None => Value::Null,
+                    None => VmVal::NULL,
                 }
             } else {
                 if facts.local().is_none() {
                     return Step::Slow;
                 }
                 let accepted = match (source, facts.return_mask) {
-                    (Some(source), mask) => self
-                        .registers
-                        .take_non_ref_if(frame.base() + source.index(), |value| {
-                            mask.is_none_or(|mask| return_fits(mask, value))
-                        }),
+                    (Some(source), mask) => self.registers.take_non_ref_val_if(
+                        frame.base() + source.index(),
+                        |val, heap| mask.is_none_or(|mask| return_fits_vm(mask, val, heap)),
+                    ),
                     (None, mask) => mask
-                        .is_none_or(|mask| return_fits(mask, &Value::Null))
-                        .then_some(Value::Null),
+                        .is_none_or(|mask| return_fits_vm(mask, VmVal::NULL, &self.registers.heap))
+                        .then_some(VmVal::NULL),
                 };
-                let Some(value) = accepted else {
+                let Some(val) = accepted else {
                     return self.leave_plain_general::<GUARDED>(frame, source);
                 };
-                value
+                val
             };
             // The registers go in PHP's order below; only an unused
             // temporary result that is the last handle on its value is freed
             // before them, the slower way out.
             if GUARDED
-                && frees_on_drop(&value)
+                && self.registers.heap.would_free_on_drop(val)
                 && self.discards_result(frame, caller, source, destination)
             {
+                let value = self.registers.heap.take_value(val).unwrap_or_default();
                 return self.leave_in_order(frame, caller, (source, destination), value);
             }
-            return self.finish_plain_return(frame, caller, destination, value);
+            return self.finish_plain_return_vm(frame, caller, destination, val);
         }
         self.leave_plain_general::<GUARDED>(frame, source)
+    }
+
+    #[inline(always)]
+    pub(super) fn finish_plain_return_vm(
+        &mut self,
+        frame: Frame,
+        caller: Frame,
+        destination: Reg,
+        val: VmVal,
+    ) -> Step {
+        let start = frame.base() - frame.kind().prefix();
+        self.stack.pop_for_return();
+        self.registers.release_returned(start, frame.base());
+        self.registers
+            .write_val(caller.base() + destination.index(), val);
+        Step::Switched(Position {
+            frame: caller,
+            ip: caller.ip(),
+        })
     }
 
     #[inline(always)]
@@ -267,15 +280,8 @@ impl Machine<'_> {
         destination: Reg,
         value: Value,
     ) -> Step {
-        let start = frame.base() - frame.kind().prefix();
-        self.stack.pop_for_return();
-        self.registers.release_returned(start, frame.base());
-        self.registers
-            .put_fast(caller.base() + destination.index(), value);
-        Step::Switched(Position {
-            frame: caller,
-            ip: caller.ip(),
-        })
+        let val = self.registers.heap.from_value(value);
+        self.finish_plain_return_vm(frame, caller, destination, val)
     }
 
     #[inline(never)]
@@ -309,43 +315,55 @@ impl Machine<'_> {
         let Some(caller) = self.stack.caller().copied() else {
             return Step::Slow;
         };
-        let value = match source {
-            Some(source) => match self.registers.window(frame.base() + source.index(), 1) {
-                // Return by value from a reference (often a static local).
-                // Keep the cell in the frame and release it with its peers.
-                [Some(value @ Value::Reference(_))]
+        let val = match source {
+            Some(source) => {
+                let v = self.registers.val_at(frame.base() + source.index());
+                if v.is_ref_handle() {
                     if !GUARDED
                         && kind != CallKind::Constructor
                         && (!frame.has_extras()
                             || self.stack.current_extras().plain_return_can_release())
-                        && !self.code.function(frame.function).returns_reference =>
-                {
-                    let Ok(result) = value.try_deref().map(|value| value.clone()) else {
-                        return Step::Slow;
-                    };
-                    if facts
-                        .return_mask
-                        .is_some_and(|mask| !return_fits(mask, &result))
+                        && !self.code.function(frame.function).returns_reference
                     {
-                        return Step::Slow;
+                        let Ok(result) = self
+                            .registers
+                            .heap
+                            .refs
+                            .get(v.handle())
+                            .try_borrow()
+                            .map(|value| value.clone())
+                        else {
+                            return Step::Slow;
+                        };
+                        if facts
+                            .return_mask
+                            .is_some_and(|mask| !return_fits(mask, &result))
+                        {
+                            return Step::Slow;
+                        }
+                        return self.finish_plain_return(frame, caller, destination, result);
                     }
-                    return self.finish_plain_return(frame, caller, destination, result);
+                    return Step::Slow;
                 }
-                [Some(value)] if !value.is_reference() => value,
-                _ => return Step::Slow,
-            },
-            None => &Value::Null,
+                if v.is_undef() {
+                    return Step::Slow;
+                }
+                v
+            }
+            None => VmVal::NULL,
         };
         if let Some(mask) = facts.return_mask
-            && !return_fits(mask, value)
-            && !self
+            && !return_fits_vm(mask, val, &self.registers.heap)
+        {
+            let value = self.registers.heap.to_value_defined(val);
+            if !self
                 .code
                 .function(frame.function)
                 .return_type
                 .is_some_and(|declared| {
                     let called = if kind == CallKind::Method {
-                        match self.registers.slot_at(frame.base() - 1) {
-                            Some(Some(Value::Object(this))) => this
+                        match self.registers.object_at(frame.base() - 1) {
+                            Some(this) => this
                                 .class
                                 .as_any()
                                 .downcast_ref::<crate::classes::Class>()
@@ -360,12 +378,13 @@ impl Machine<'_> {
                         self.classes,
                         frame.function,
                         declared,
-                        value,
+                        &value,
                         called,
                     )
                 })
-        {
-            return Step::Slow;
+            {
+                return Step::Slow;
+            }
         }
         // A `__get` the loop entered drops its guard; a `__clone` it
         // entered gives the copy (`$this`) as its result, an `__isset` a
@@ -501,27 +520,40 @@ impl Machine<'_> {
             return Step::Slow;
         }
         let kind = frame.kind();
-        let value = match (kind, source) {
-            (CallKind::Constructor, _) => match self.registers.window(frame.base() - 1, 1) {
-                [Some(value)] => value,
-                _ => return Step::Slow,
-            },
-            (_, Some(source)) => match self.registers.window(frame.base() + source.index(), 1) {
-                [Some(value)] if !value.is_reference() => value,
-                _ => return Step::Slow,
-            },
-            (_, None) => &Value::Null,
+        let val = match (kind, source) {
+            (CallKind::Constructor, _) => {
+                let v = self.registers.val_at(frame.base() - 1);
+                if v.is_undef() {
+                    return Step::Slow;
+                }
+                v
+            }
+            (_, Some(source)) => {
+                let v = self.registers.val_at(frame.base() + source.index());
+                if v.is_undef() || v.is_ref_handle() {
+                    return Step::Slow;
+                }
+                v
+            }
+            (_, None) => VmVal::NULL,
         };
         if kind != CallKind::Constructor
             && let Some(mask) = facts.return_mask
-            && !return_fits(mask, value)
-            && !function
-                .return_type
-                .is_some_and(|declared| self.class_type_matches(frame.function, declared, value))
+            && !return_fits_vm(mask, val, &self.registers.heap)
         {
-            return Step::Slow;
+            let value = self.registers.heap.to_value_defined(val);
+            if !function
+                .return_type
+                .is_some_and(|declared| self.class_type_matches(frame.function, declared, &value))
+            {
+                return Step::Slow;
+            }
         }
-        let value = value.clone();
+        let value = match (kind, source) {
+            (CallKind::Constructor, _) => self.registers.take(frame.base() - 1),
+            (_, Some(source)) => self.registers.take(frame.base() + source.index()),
+            (_, None) => Value::Null,
+        };
         self.stack.pop_for_return();
         self.registers.release_frame(frame.start(), frame.base());
         self.stack.handed_back = Some(super::execution_loop::HandedBack::Native(value));
@@ -553,20 +585,26 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        let value = match source {
-            Some(source) => match self.registers.window(frame.base() + source.index(), 1) {
-                [Some(value)] if !value.is_reference() => value,
-                _ => return Step::Slow,
-            },
-            None => &Value::Null,
+        let val = match source {
+            Some(source) => {
+                let v = self.registers.val_at(frame.base() + source.index());
+                if v.is_undef() || v.is_ref_handle() {
+                    return Step::Slow;
+                }
+                v
+            }
+            None => VmVal::NULL,
         };
         if let Some(mask) = facts.return_mask
-            && !return_fits(mask, value)
-            && !function
-                .return_type
-                .is_some_and(|declared| self.class_type_matches(frame.function, declared, value))
+            && !return_fits_vm(mask, val, &self.registers.heap)
         {
-            return Step::Slow;
+            let value = self.registers.heap.to_value_defined(val);
+            if !function
+                .return_type
+                .is_some_and(|declared| self.class_type_matches(frame.function, declared, &value))
+            {
+                return Step::Slow;
+            }
         }
         let mut value = match source {
             Some(source) => self.registers.take(frame.base() + source.index()),
@@ -606,18 +644,21 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        let value = match source {
-            None => &Value::Null,
-            Some(source) => match self.registers.window(frame.base() + source.index(), 1) {
-                [Some(value)] if !value.is_reference() => value,
-                _ => return Step::Slow,
-            },
+        let val = match source {
+            None => VmVal::NULL,
+            Some(source) => {
+                let v = self.registers.val_at(frame.base() + source.index());
+                if v.is_undef() || v.is_ref_handle() {
+                    return Step::Slow;
+                }
+                v
+            }
         };
         if self
             .code
             .facts(frame.function)
             .return_mask
-            .is_some_and(|mask| !return_fits(mask, value))
+            .is_some_and(|mask| !return_fits_vm(mask, val, &self.registers.heap))
         {
             return Step::Slow;
         }
@@ -654,64 +695,84 @@ impl Machine<'_> {
     }
 }
 
-impl crate::Vm {
-    /// A simple instruction that fell back only because the register it
-    /// writes holds an array or an object: do it here, with the old value
-    /// taken out and dropped (see `crate::fast`). Kept out of the machine
-    /// loop, whose code a call here would slow down even where unused.
-    #[inline(never)]
-    pub(crate) fn release_and_store(&mut self, instruction: Instruction) -> bool {
-        let Some(frame) = self.call_stack.current().copied() else {
-            return false;
-        };
-        let slots = self.registers.tail_mut(frame.base());
-        match crate::fast::releasing_step(instruction, slots) {
-            Some(released) => {
-                drop(released);
-                true
-            }
-            None => false,
-        }
-    }
-}
-
 impl Machine<'_> {
     /// `SendValue` or `SendLocal` to a by-value parameter whose declared
-    /// type accepts the value as it is: write it into the window.
+    /// type accepts the value as it is: write it into the window directly on `VmVal`.
     #[inline(never)]
     pub(super) fn send(&mut self, position: Position, source: Reg) -> Step {
-        let value = match self
-            .registers
-            .window(position.frame.base() + source.index(), 1)
+        let val = self.registers.val_at(position.frame.base() + source.index());
+        if val.is_undef() {
+            return Step::Slow;
+        }
+        if !val.is_ref_handle()
+            && let Some(call) = self.stack.last_call().copied()
+            && let PreparedCallee::Php(function) = call.callee
+            && !call.flags.contains(CallFlags::SIDE_ENTRIES)
         {
-            [Some(value)] => value.deref().clone(),
-            _ => return Step::Slow,
+            let index = call.sent as usize;
+            if self.accepts_argument_vm(function, index, val) {
+                self.registers.heap.inc_ref(val);
+                self.registers.write_val_empty(call.base() + index, val);
+                if let Some(call) = self.stack.last_call_mut() {
+                    call.mark_sent(index, true);
+                }
+                return Step::Done(position.ip);
+            }
+        }
+        let Some(value) = self.registers.heap.to_value_deref(val) else {
+            return Step::Slow;
         };
         self.send_owned(position, value).unwrap_or(Step::Slow)
     }
 
     /// `SendTake`: a temporary read once, moved into the callee's window.
-    /// A reference, or a call on the general path, gets it back.
+    /// Zero RC traffic when moving directly into a matching PHP parameter!
     #[inline(never)]
     pub(super) fn send_take(&mut self, position: Position, source: Reg) -> Step {
         let slot = position.frame.base() + source.index();
-        match self.registers.take_defined(slot) {
-            Some(value) if !matches!(value, Value::Reference(_)) => {
-                match self.send_owned(position, value) {
-                    Ok(step) => step,
-                    Err(value) => {
-                        self.registers.put(slot, value);
-                        Step::Slow
-                    }
+        let val = self.registers.val_at(slot);
+        if val.is_undef() || val.is_ref_handle() {
+            return Step::Slow;
+        }
+        if let Some(call) = self.stack.last_call().copied()
+            && let PreparedCallee::Php(function) = call.callee
+            && !call.flags.contains(CallFlags::SIDE_ENTRIES)
+        {
+            let index = call.sent as usize;
+            if self.accepts_argument_vm(function, index, val) {
+                self.registers.move_slot(slot, call.base() + index);
+                if let Some(call) = self.stack.last_call_mut() {
+                    call.mark_sent(index, true);
                 }
+                return Step::Done(position.ip);
             }
-            other => {
-                if let Some(value) = other {
-                    self.registers.put(slot, value);
-                }
+        }
+        let Some(value) = self.registers.take_defined(slot) else {
+            return Step::Slow;
+        };
+        match self.send_owned(position, value) {
+            Ok(step) => step,
+            Err(value) => {
+                self.registers.put(slot, value);
                 Step::Slow
             }
         }
+    }
+
+    #[inline(always)]
+    pub(crate) fn accepts_argument_vm(
+        &self,
+        function: FunctionIndex,
+        index: usize,
+        val: VmVal,
+    ) -> bool {
+        let facts = self.code.facts(function);
+        if !facts.takes_value(index) {
+            return false;
+        }
+        !facts.is_typed(index)
+            || self.code.parameter_masks(function)[index]
+                .intersects(self.registers.heap.own_type(val))
     }
 
     /// Sends `value` as [`Self::send`] does, or gives it back untouched
@@ -1001,13 +1062,13 @@ impl Machine<'_> {
                     self.direct_leaf_value(
                         function,
                         facts,
-                        self.registers.window(call.base(), sent),
+                        self.registers.window_vals(call.base(), sent),
                     )
                 }
                 crate::function_facts::FunctionLeaf::ReturnBinary(..) => {
-                    let args = self.registers.window(call.base(), sent);
+                    let args = self.registers.window_vals(call.base(), sent);
                     super::fast_leaf::BinaryLeaf::of(facts)
-                        .and_then(|leaf| leaf.evaluate(|i| args.get(i)?.as_ref(), &[]))
+                        .and_then(|leaf| leaf.evaluate_vm(args, &self.registers.heap, &[]))
                 }
                 _ => None,
             };
@@ -1047,7 +1108,7 @@ impl Machine<'_> {
     ) -> Option<Value> {
         let facts = self.code.facts(function);
         let (handler, mask) = self.parent_reader(function)?;
-        let [Some(Value::Object(this))] = self.registers.window(call.start(), 1) else {
+        let Some(this) = self.registers.object_at(call.start()) else {
             return None;
         };
         if (self.classes.has_lazy_objects && this.lazy().is_some())
@@ -1059,14 +1120,12 @@ impl Machine<'_> {
         {
             return None;
         }
-        let args = self.registers.window(call.base(), 1);
-        let [Some(arg)] = args else {
-            return None;
-        };
-        if !mask.intersects(super::native_signature::native_type(arg)) {
+        let arg = self.registers.read_value(call.base())?;
+        if !mask.intersects(super::native_signature::native_type(&arg)) {
             return None;
         }
-        let value = handler(this, args)?;
+        let args = [Some(arg)];
+        let value = handler(this, &args)?;
         facts
             .return_mask
             .is_none_or(|mask| return_fits(mask, &value))
@@ -1097,6 +1156,13 @@ impl Machine<'_> {
 pub(crate) fn return_fits(mask: phera_bytecode::TypeMask, value: &Value) -> bool {
     mask.intersects(crate::types::own_type(value))
         || (mask.intersects(phera_bytecode::TypeMask::VOID) && value.is_null())
+}
+
+/// Zero-conversion `VmVal` version of [`return_fits`].
+#[inline(always)]
+pub(crate) fn return_fits_vm(mask: phera_bytecode::TypeMask, val: VmVal, heap: &VmHeap) -> bool {
+    mask.intersects(heap.own_type(val))
+        || (mask.intersects(phera_bytecode::TypeMask::VOID) && val.is_null())
 }
 
 /// What a returning frame's result becomes in the caller.

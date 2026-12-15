@@ -83,12 +83,13 @@ impl Iterators {
     }
 
     /// A whole-subject assignment restarts live iterators sharing that reference cell.
-    pub(crate) fn restart_for(
+    pub(crate) fn restart_for_vm(
         &mut self,
-        subject: &phera_value::Value,
-        slots: &[Option<phera_value::Value>],
+        subject: crate::vm_val::VmVal,
+        slots: &[crate::vm_val::VmVal],
+        heap: &crate::vm_heap::VmHeap,
     ) {
-        let phera_value::Value::Reference(subject) = subject else {
+        let Some(subject_cell) = heap.as_ref_cell(subject) else {
             return;
         };
         for state in self.slots.iter_mut().flatten() {
@@ -98,9 +99,9 @@ impl Iterators {
             let Ok(phera_bytecode::PathBase::Register(register)) = source.base() else {
                 continue;
             };
-            if let Some(Some(phera_value::Value::Reference(reference))) =
-                slots.get(register.index())
-                && std::rc::Rc::ptr_eq(subject, reference)
+            if let Some(&slot_val) = slots.get(register.index())
+                && let Some(reference) = heap.as_ref_cell(slot_val)
+                && std::rc::Rc::ptr_eq(subject_cell, reference)
             {
                 state.started = false;
                 state.position = None;

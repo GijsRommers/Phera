@@ -112,8 +112,11 @@ impl Vm {
         // single-step access on a plain `Value::Array` (never an `ArrayAccess` object).
         if second.is_none()
             && let Some(frame) = self.current()
-            && let Some(Some(slot)) = frame.slots(&self.registers).get(register.index())
-            && matches!(slot, Value::Array(_))
+            && self
+                .registers
+                .heap
+                .as_array(frame.val_at(&self.registers, register))
+                .is_some()
         {
             return Ok(false);
         }
@@ -157,9 +160,11 @@ impl Vm {
             Instruction::BindReference { src, .. } => {
                 let value = self
                     .current()
-                    .and_then(|frame| frame.slots(&self.registers).get(src.index()))
-                    .and_then(Option::as_ref)
-                    .cloned()
+                    .and_then(|frame| {
+                        self.registers
+                            .heap
+                            .to_value(frame.val_at(&self.registers, src))
+                    })
                     .unwrap_or_default();
                 (Write::Bind(value), None)
             }

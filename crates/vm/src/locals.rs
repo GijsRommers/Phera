@@ -17,26 +17,24 @@ impl Vm {
 
     /// Implements PHP Clear semantics outside the dispatch loop.
     pub(crate) fn clear_local(&mut self, register: Reg) -> Result<(), NativeError> {
-        if let Some(slot) = self.current_slot_mut(register) {
-            let previous = slot.take();
-            if let Some(phera_value::Value::Reference(reference)) = previous {
-                self.release_property_reference(reference);
+        if let Some(frame) = self.current() {
+            let idx = register.index();
+            if idx < frame.count() {
+                let previous = self.registers.take_defined(frame.base() + idx);
+                if let Some(phera_value::Value::Reference(reference)) = previous {
+                    self.release_property_reference(reference);
+                }
             }
         }
         Ok(())
     }
 
-    /// Runs a `ClearSet` outside the dispatch loop, as its `Clear`s one after
-    /// another. A release that leaves a destructor due stops it there, with
-    /// the frame back on this instruction: the destructor runs first, as it
-    /// would between two `Clear`s, and the instruction then starts again,
-    /// finding the registers it has cleared already empty.
     pub(crate) fn clear_set(&mut self, registers: RegisterSet) -> Result<(), NativeError> {
         let last = registers.last();
         for register in registers.iter() {
             let held = self
-                .current_slot_mut(register)
-                .is_some_and(|slot| slot.is_some());
+                .current()
+                .is_some_and(|frame| frame.val_at(&self.registers, register).is_defined());
             self.clear_local(register)?;
             if held && register != last && self.destructors_due() {
                 if let Some(frame) = self.call_stack.current_mut() {

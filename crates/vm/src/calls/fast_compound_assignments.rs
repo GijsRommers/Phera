@@ -29,7 +29,7 @@ use std::rc::Rc;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::fast_properties::write_slot_direct;
 use crate::element_writes::{Target, writable, write};
-use crate::fast::{duplicate, store};
+use crate::fast::{duplicate, store_value};
 use crate::fast_values::quiet_binary;
 use crate::operators::fast_numeric_binary;
 
@@ -53,12 +53,11 @@ impl Machine<'_> {
         if operator == BinaryOp::Concat {
             return Step::Slow;
         }
-        let right = match self
+        let Some(right) = self
             .registers
-            .window(position.frame.base() + source.index(), 1)
-        {
-            [Some(value)] => duplicate(&value.deref()),
-            _ => return Step::Slow,
+            .read_value_deref(position.frame.base() + source.index())
+        else {
+            return Step::Slow;
         };
         self.update_place(position, destination, path, |left| {
             let value = fast_numeric_binary(operator, left, &right)
@@ -110,11 +109,7 @@ impl Machine<'_> {
     ) -> Step {
         let base = position.frame.base();
         // Once the place has changed, the result must be stored.
-        if self
-            .registers
-            .window(base + destination.index(), 1)
-            .is_empty()
-        {
+        if !self.registers.has_window(base + destination.index(), 1) {
             return Step::Slow;
         }
         let Some(path_body) = self
@@ -144,7 +139,8 @@ impl Machine<'_> {
         };
         // Outside the guarded loop, into a register checked above, a store
         // completes.
-        let _ = store::<false, _>(self.registers.tail_mut(base), destination, result);
+        let (slots, rc_bits, heap) = self.registers.tail_parts_mut(base);
+        let _ = store_value::<false, _>(slots, rc_bits, base, heap, destination, result);
         Step::Done(position.ip)
     }
 
@@ -192,38 +188,51 @@ impl Machine<'_> {
         // `ArrayKey` clone, no redundant `writable()` re-walk, and supports
         // reference-wrapped arrays (`&$arr`).
         if let [PathStep::Index(key_reg)] = steps {
-            let key = read_fast_key(
-                self.registers
-                    .window(position.frame.base() + key_reg.index(), 1),
-            )?;
+            let key_val = self
+                .registers
+                .val_at(position.frame.base() + key_reg.index());
+            let key = read_fast_key_vm(key_val, &self.registers.heap)?;
             let slot = position.frame.base() + root.index();
-            return match self.registers.window_mut(slot, 1) {
-                [Some(Value::Array(array))] => update_single_array(array, key, update),
-                [Some(Value::Reference(cell))] => {
-                    let mut borrowed = cell.try_borrow_mut().ok()?;
-                    match &mut *borrowed {
-                        Value::Array(array) => update_single_array(array, key, update),
-                        _ => None,
-                    }
+            let root_val = self.registers.val_at(slot);
+            if root_val.is_arr_handle() {
+                let mut v = root_val;
+                let array = self.registers.heap.make_array_rc_mut(&mut v)?;
+                let res = update_single_array(array, key, update);
+                if v != root_val {
+                    self.registers.slots[slot] = v;
                 }
-                _ => None,
-            };
+                return res;
+            }
+            if let Some(cell) = self.registers.heap.as_ref_cell(root_val) {
+                let mut borrowed = cell.try_borrow_mut().ok()?;
+                return match &mut *borrowed {
+                    Value::Array(array) => update_single_array(array, key, update),
+                    _ => None,
+                };
+            }
+            return None;
         }
         let keys = self.write_keys(position, steps)?;
         let slot = position.frame.base() + root.index();
-        let [Some(Value::Array(array))] = self.registers.window_mut(slot, 1) else {
-            return None;
-        };
-        if matches!(keys.target, Target::Append) {
+        let root_val = self.registers.val_at(slot);
+        if !root_val.is_arr_handle() || matches!(keys.target, Target::Append) {
             return None;
         }
-        let Update { stored, result } = update(element(array, keys.as_slice())?)?;
-        if !writable(array, keys.as_slice(), Target::Last) {
-            return None;
+        let mut v = root_val;
+        let array = self.registers.heap.make_array_rc_mut(&mut v)?;
+        let res = (|| {
+            let Update { stored, result } = update(element(array, keys.as_slice())?)?;
+            if !writable(array, keys.as_slice(), Target::Last) {
+                return None;
+            }
+            let old = write(array, keys.as_slice(), Target::Last, stored)?;
+            drop(old);
+            Some(result)
+        })();
+        if v != root_val {
+            self.registers.slots[slot] = v;
         }
-        let old = write(array, keys.as_slice(), Target::Last, stored)?;
-        drop(old);
-        Some(result)
+        res
     }
 
     /// `$this->property[$key]... op= $value`: direct flat [`PropertyTable`]
@@ -272,16 +281,30 @@ enum FastKey {
 }
 
 #[inline(always)]
-fn read_fast_key(window: &[Option<Value>]) -> Option<FastKey> {
-    let [Some(value)] = window else {
-        return None;
-    };
-    match &*value.deref() {
-        Value::Int(integer) => Some(FastKey::Int(*integer)),
-        Value::InternedStr(string) => Some(FastKey::Interned(string)),
-        Value::String(string) => Some(FastKey::String(string.clone())),
-        _ => None,
+fn read_fast_key_vm(val: crate::vm_val::VmVal, heap: &crate::vm_heap::VmHeap) -> Option<FastKey> {
+    if let Some(i) = heap.as_int(val) {
+        return Some(FastKey::Int(i));
     }
+    if val.is_interned() {
+        return Some(FastKey::Interned(val.intern_id().resolve()));
+    }
+    if val.is_small_str() {
+        let (buf, len) = val.small_str_bytes();
+        return Some(FastKey::String(PhpString::from(&buf[..len])));
+    }
+    if let Some(s) = heap.as_php_string(val) {
+        return Some(FastKey::String(s.clone()));
+    }
+    if let Some(cell) = heap.as_ref_cell(val) {
+        let borrowed = cell.try_borrow().ok()?;
+        return match &*borrowed {
+            Value::Int(integer) => Some(FastKey::Int(*integer)),
+            Value::InternedStr(string) => Some(FastKey::Interned(string)),
+            Value::String(string) => Some(FastKey::String(string.clone())),
+            _ => None,
+        };
+    }
+    None
 }
 
 #[inline(always)]

@@ -37,18 +37,20 @@ impl Vm {
         mode: ArrayWrite,
     ) -> Result<bool, NativeError> {
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
-        let slots = diagnostics
+        let frame = diagnostics
             .vm
             .current()
-            .ok_or_else(|| internal_error!("array frame"))?
-            .slots(&diagnostics.vm.registers);
-        let value = slots.get(source.index()).and_then(Option::as_ref);
-        let key_value = key.and_then(|key| slots.get(key.index()).and_then(Option::as_ref));
+            .ok_or_else(|| internal_error!("array frame"))?;
+        let value_v = frame.val_at(&diagnostics.vm.registers, source);
+        let key_v = key.map(|k| frame.val_at(&diagnostics.vm.registers, k));
+        let value = diagnostics.vm.registers.heap.to_value(value_v);
+        let key_value = key_v.and_then(|kv| diagnostics.vm.registers.heap.to_value(kv));
         if key.is_some() && (value.is_none() || key_value.is_none()) {
             return Ok(false);
         }
-        let value = array_element_value(value, mode);
+        let value = array_element_value(value.as_ref(), mode);
         let key = key_value
+            .as_ref()
             .map(|key| ArrayKey::from_value_diag(&key.deref(), &mut diagnostics.buffer))
             .transpose()?;
         drop(diagnostics);
@@ -74,12 +76,13 @@ impl Vm {
         let value = if value_missing {
             Value::Null
         } else {
-            array_element_value(
-                self.current()
-                    .and_then(|frame| frame.slots(&self.registers).get(source.index()))
-                    .and_then(Option::as_ref),
-                mode,
-            )
+            let src = self
+                .current()
+                .and_then(|frame| {
+                    let v = frame.val_at(&self.registers, source);
+                    self.registers.heap.to_value(v)
+                });
+            array_element_value(src.as_ref(), mode)
         };
         self.store_array_element(register, Some(key), value, mode)
     }
@@ -95,9 +98,12 @@ impl Vm {
         if let Value::Reference(reference) = &value {
             self.state.track_cycle_reference(reference);
         }
-        let mut target = self
-            .current_slot_mut(register)
-            .and_then(Option::take)
+        let slot_idx = self.current().and_then(|frame| {
+            let idx = register.index();
+            (idx < frame.count()).then_some(frame.base() + idx)
+        });
+        let mut target = slot_idx
+            .and_then(|i| self.registers.take_defined(i))
             .unwrap_or_default();
         let Value::Array(array) = &mut target else {
             return Err(internal_error!("array"));

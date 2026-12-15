@@ -44,7 +44,7 @@ impl Vm {
             return fallback;
         };
         let count = call.sent as usize;
-        let slots = self.registers.window(call.base(), count);
+        let raw_slots = self.registers.window_vals(call.base(), count);
         if context.invocation == Invocation::Constructor
             || matches!(method.declaring.as_str(), "Exception" | "Error")
             || (self.classes.has_lazy_objects
@@ -56,9 +56,14 @@ impl Vm {
             || !call.is_plain()
             || named.is_some_and(|named| named.next.is_some())
             || count > 4
-            || slots.len() != count
-            || !super::native_signature::accepts(entry.params, slots)
+            || raw_slots.len() != count
         {
+            return fallback;
+        }
+        let mut mat: [Option<Value>; 4] = [const { None }; 4];
+        self.registers
+            .materialize_window(call.base(), count, &mut mat[..count]);
+        if !super::native_signature::accepts(entry.params, &mat[..count]) {
             return fallback;
         }
         let (_, details) = self.call_stack.pop_call()?;
@@ -160,7 +165,7 @@ impl Vm {
             return fallback;
         };
         let count = call.sent as usize;
-        let slots = self.registers.window(call.base(), count);
+        let raw_slots = self.registers.window_vals(call.base(), count);
         let Some(receiver) = context.receiver.as_ref() else {
             return fallback;
         };
@@ -168,9 +173,14 @@ impl Vm {
             || named.is_some_and(|named| !named.is_empty())
             || (self.classes.has_lazy_objects && receiver.lazy().is_some())
             || count > 2
-            || slots.len() != count
-            || !super::native_signature::accepts_ready(entry.params, slots)
+            || raw_slots.len() != count
         {
+            return fallback;
+        }
+        let mut mat: [Option<Value>; 2] = [const { None }; 2];
+        self.registers
+            .materialize_window(call.base(), count, &mut mat[..count]);
+        if !super::native_signature::accepts_ready(entry.params, &mat[..count]) {
             return fallback;
         }
         let mut arguments = [const { Value::Null }; 2];

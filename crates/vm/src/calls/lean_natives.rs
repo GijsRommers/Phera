@@ -162,9 +162,7 @@ fn take_arguments(
     count: usize,
 ) -> [Value; LEAN_ARGUMENTS] {
     let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
-    for (out, slot) in arguments.iter_mut().zip(registers.window_mut(base, count)) {
-        *out = slot.take().unwrap_or_default();
-    }
+    registers.take_window_values(base, count, &mut arguments[..count]);
     arguments
 }
 
@@ -205,19 +203,30 @@ impl Machine<'_> {
     ) -> Step {
         let result = match body {
             LeanBody::Window(window_body) => {
+                let mut buf = [const { None }; LEAN_ARGUMENTS];
+                self.registers.materialize_window(base, count, &mut buf[..count]);
                 let mut env = loop_env!(self, position);
-                let result = window_body(&mut env, self.registers.window(base, count));
+                let result = window_body(&mut env, &buf[..count]);
                 (result, env.pending)
             }
-            LeanBody::Slice(body) => match self.registers.window(base, count) {
-                [] => {
+            LeanBody::Slice(body) => match count {
+                0 => {
                     let mut env = loop_env!(self, position);
                     (body(&mut env, &[]), env.pending)
                 }
-                // A single initialized slot is already a contiguous Value slice.
-                [Some(value)] => {
+                1 => {
+                    let val = self.registers.val_at(base);
+                    let Some(arg) = self.registers.heap.to_value(val) else {
+                        return self.run_lean_owned(
+                            position,
+                            (body, id),
+                            (base, count),
+                            prepared,
+                            destination,
+                        );
+                    };
                     let mut env = loop_env!(self, position);
-                    (body(&mut env, std::slice::from_ref(value)), env.pending)
+                    (body(&mut env, std::slice::from_ref(&arg)), env.pending)
                 }
                 _ => {
                     return self.run_lean_owned(

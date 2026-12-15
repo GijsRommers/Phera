@@ -161,6 +161,15 @@ pub(crate) fn native_type(value: &Value) -> TypeMask {
     }
 }
 
+#[inline(always)]
+pub(crate) fn native_type_vm(val: crate::vm_val::VmVal, heap: &crate::vm_heap::VmHeap) -> TypeMask {
+    if val.is_res_handle() {
+        RESOURCE
+    } else {
+        heap.own_type(val)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

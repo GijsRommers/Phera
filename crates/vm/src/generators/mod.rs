@@ -11,7 +11,7 @@ pub(crate) mod class;
 pub(crate) mod cleanup;
 mod delegation;
 mod execution;
-mod in_place;
+pub(crate) mod in_place;
 mod operations;
 mod reflection;
 mod resume;
@@ -277,8 +277,11 @@ impl Vm {
         let value = value.map_or(Value::Null, |source| {
             if by_reference {
                 let value = self
-                    .current_slot_mut(source)
-                    .and_then(|slot| slot.clone())
+                    .current()
+                    .and_then(|frame| {
+                        let v = frame.val_at(&self.registers, source);
+                        self.registers.heap.to_value(v)
+                    })
                     .unwrap_or_default();
                 if !value.is_reference() {
                     self.diagnostic(
@@ -302,12 +305,11 @@ impl Vm {
 
     /// Consumed operands may be scratch registers or named locals after optimization.
     pub(crate) fn discard_generator_temporary(&mut self, register: Reg) {
-        if self
-            .current()
-            .is_some_and(|frame| register.index() >= frame.function().locals.len())
-            && let Some(slot) = self.current_slot_mut(register)
+        if let Some(frame) = self.current()
+            && register.index() >= frame.function().locals.len()
+            && register.index() < frame.count()
         {
-            *slot = None;
+            self.registers.clear_val(frame.base() + register.index());
         }
     }
 

@@ -300,12 +300,16 @@ impl Vm {
 /// through by the general handler, so the step leaves before the iterator
 /// advances; any other old value is replaced, as `Assign` replaces it.
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn snapshot_step(
     iterator: IterId,
     destination: Reg,
     end: Target,
     iterators: &mut crate::iterators::Iterators,
-    slots: &mut [Option<Value>],
+    slots: &mut [crate::vm_val::VmVal],
+    rc_bits: &mut [u64],
+    base: usize,
+    heap: &mut crate::vm_heap::VmHeap,
     ip: &mut usize,
 ) -> bool {
     if holds_reference(slots, destination) {
@@ -319,11 +323,8 @@ pub(crate) fn snapshot_step(
     }
     let Some(array) = &state.snapshot else {
         return state.traversal_mode == frame::TraversalMode::Value
-            && native_step(state, None, destination, slots);
+            && native_step(state, None, destination, slots, rc_bits, base, heap);
     };
-    // Plain matches rather than `Option` combinators: this runs on every
-    // round of a `foreach`, and a closure is a separate function that the
-    // compiler need not inline.
     let position = match (state.started, state.position) {
         (true, Some(position)) => array.next_position(position),
         (true, None) => None,
@@ -338,25 +339,24 @@ pub(crate) fn snapshot_step(
     match entry {
         Some((_, value)) => {
             let value = crate::fast::duplicate(&value.deref());
-            put(slots, destination, value);
+            put(slots, rc_bits, base, heap, destination, value);
         }
         None => *ip = end.index(),
     }
     true
 }
 
-/// `IterNextKeyed` of a by-value loop, as `Vm::iter_next` makes it: the
-/// next entry of the array the loop iterates over (its value, then its
-/// key, as PHP writes them), or the next of an object's own cursor; `false`
-/// with nothing changed when the general handler must run, as for
-/// [`snapshot_step`].
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn keyed_step(
     iterator: IterId,
     (key, destination): (Reg, Reg),
     end: Target,
     iterators: &mut crate::iterators::Iterators,
-    slots: &mut [Option<Value>],
+    slots: &mut [crate::vm_val::VmVal],
+    rc_bits: &mut [u64],
+    base: usize,
+    heap: &mut crate::vm_heap::VmHeap,
     ip: &mut usize,
 ) -> bool {
     if holds_reference(slots, destination) || holds_reference(slots, key) {
@@ -370,7 +370,7 @@ pub(crate) fn keyed_step(
     }
     let Some(array) = &state.snapshot else {
         return state.traversal_mode == frame::TraversalMode::Value
-            && native_step(state, Some(key), destination, slots);
+            && native_step(state, Some(key), destination, slots, rc_bits, base, heap);
     };
     let position = match (state.started, state.position) {
         (true, Some(position)) => array.next_position(position),
@@ -391,8 +391,8 @@ pub(crate) fn keyed_step(
                 ArrayKey::String(string) => Value::String(string.clone()),
             };
             let value = crate::fast::duplicate(&value.deref());
-            put(slots, destination, value);
-            put(slots, key, element_key);
+            put(slots, rc_bits, base, heap, destination, value);
+            put(slots, rc_bits, base, heap, key, element_key);
         }
         None => *ip = end.index(),
     }
@@ -426,7 +426,10 @@ pub(crate) fn keyed_add_loop_step(
     clear_expr_dst: bool,
     iter_next_ip: usize,
     iterators: &mut crate::iterators::Iterators,
-    slots: &mut [Option<Value>],
+    slots: &mut [crate::vm_val::VmVal],
+    rc_bits: &mut [u64],
+    base: usize,
+    heap: &mut crate::vm_heap::VmHeap,
     ip: &mut usize,
     budget: usize,
 ) -> KeyedAddStep {
@@ -445,10 +448,6 @@ pub(crate) fn keyed_add_loop_step(
     if state.source.is_some() {
         return KeyedAddStep::Fallback;
     }
-    // A fresh loop starts at the first entry. One that a bulk run left at
-    // its budget goes on after the entry it stands on, whose body has run.
-    // Any other started loop stays on the general path, which already met
-    // an entry the bulk run cannot add.
     let from = match (state.started, state.position) {
         (false, _) => 0,
         (true, Some(position)) if state.bulk_resume => position + 1,
@@ -458,15 +457,32 @@ pub(crate) fn keyed_add_loop_step(
     let Some(src_rc) = state.snapshot.clone() else {
         return KeyedAddStep::Fallback;
     };
-    let Some(Some(Value::Array(dst_rc))) = slots.get_mut(dst_arr.index()) else {
+    let Some(&dst_v) = slots.get(dst_arr.index()) else {
         return KeyedAddStep::Fallback;
     };
-    let outcome = std::rc::Rc::make_mut(dst_rc).add_matching_map_entries_from(
+    if !dst_v.is_any_array() {
+        return KeyedAddStep::Fallback;
+    }
+    let mut slot_val = dst_v;
+    let Some(dst_mut) = heap.make_array_mut(&mut slot_val) else {
+        return KeyedAddStep::Fallback;
+    };
+    let outcome = dst_mut.add_matching_map_entries_from(
         &src_rc,
         from,
         budget.max(1).saturating_mul(BULK_ADDS_PER_WORK),
     );
-    let write_last = |slots: &mut [Option<Value>], last_pos: usize, last_sum: i64| {
+    if slot_val != dst_v {
+        slots[dst_arr.index()] = slot_val;
+        if slot_val.is_rc() && !dst_v.is_rc() {
+            crate::calls::registers::set_rc_bit_slice(rc_bits, base + dst_arr.index(), true);
+        }
+    }
+    let write_last = |slots: &mut [crate::vm_val::VmVal],
+                      rc_bits: &mut [u64],
+                      heap: &mut crate::vm_heap::VmHeap,
+                      last_pos: usize,
+                      last_sum: i64| {
         if let Some((element_key, val)) = src_rc.entry_at(last_pos) {
             let element_key = match element_key {
                 ArrayKey::Int(integer) => Value::Int(integer),
@@ -474,21 +490,28 @@ pub(crate) fn keyed_add_loop_step(
                 ArrayKey::String(string) => Value::String(string.clone()),
             };
             let val = crate::fast::duplicate(&val.deref());
-            put(slots, value, val);
-            put(slots, key, element_key);
+            put(slots, rc_bits, base, heap, value, val);
+            put(slots, rc_bits, base, heap, key, element_key);
         }
         if clear_expr_dst {
-            if let Some(slot) = slots.get_mut(expr_dst.index()) {
-                *slot = None;
-            }
+            let _ = crate::fast::store_non_rc::<false, _>(
+                slots,
+                rc_bits,
+                base,
+                heap,
+                expr_dst,
+                crate::vm_val::VmVal::UNDEF,
+            );
         } else {
-            put(slots, expr_dst, Value::Int(last_sum));
+            let _ = crate::fast::store_integer::<false, _>(
+                slots, rc_bits, base, heap, expr_dst, last_sum,
+            );
         }
     };
     match outcome {
         phera_value::MapAddOutcome::Done { last, count } => {
             if let Some((last_pos, last_sum)) = last {
-                write_last(slots, last_pos, last_sum);
+                write_last(slots, rc_bits, heap, last_pos, last_sum);
             }
             state.started = true;
             state.position = None;
@@ -500,7 +523,7 @@ pub(crate) fn keyed_add_loop_step(
             count,
             yielded,
         } => {
-            write_last(slots, last_pos, last_sum);
+            write_last(slots, rc_bits, heap, last_pos, last_sum);
             state.started = true;
             state.position = Some(last_pos);
             state.bulk_resume = yielded;
@@ -517,11 +540,15 @@ pub(crate) fn keyed_add_loop_step(
 
 /// Consume a combined entry from a by-value cursor on the ordinary path:
 /// the value, then the key.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn native_step(
     state: &mut frame::IteratorState,
     key: Option<Reg>,
     destination: Reg,
-    slots: &mut [Option<Value>],
+    slots: &mut [crate::vm_val::VmVal],
+    rc_bits: &mut [u64],
+    base: usize,
+    heap: &mut crate::vm_heap::VmHeap,
 ) -> bool {
     let Some((value, index)) = state
         .traversal
@@ -531,26 +558,32 @@ pub(crate) fn native_step(
         return false;
     };
     state.started = true;
-    put(slots, destination, owned_value(value));
+    put(slots, rc_bits, base, heap, destination, owned_value(value));
     if let Some((key, index)) = key.zip(index) {
-        put(slots, key, owned_value(index));
+        put(slots, rc_bits, base, heap, key, owned_value(index));
     }
     true
 }
 
-/// Whether `register` holds a PHP reference, which an iteration entry is
-/// written through rather than replacing it.
+/// Whether `register` holds a PHP reference.
 #[inline(always)]
-fn holds_reference(slots: &[Option<Value>], register: Reg) -> bool {
-    matches!(slots.get(register.index()), Some(Some(Value::Reference(_))))
+fn holds_reference(slots: &[crate::vm_val::VmVal], register: Reg) -> bool {
+    slots
+        .get(register.index())
+        .is_some_and(|v| v.is_ref_handle())
 }
 
 /// Store one iteration entry over whatever the register held.
 #[inline(always)]
-fn put(slots: &mut [Option<Value>], register: Reg, value: Value) {
-    if let Some(slot) = slots.get_mut(register.index()) {
-        *slot = Some(value);
-    }
+fn put(
+    slots: &mut [crate::vm_val::VmVal],
+    rc_bits: &mut [u64],
+    base: usize,
+    heap: &mut crate::vm_heap::VmHeap,
+    register: Reg,
+    value: Value,
+) {
+    let _ = crate::fast::store_value::<false, _>(slots, rc_bits, base, heap, register, value);
 }
 
 fn owned_value(value: Value) -> Value {

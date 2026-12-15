@@ -18,7 +18,7 @@
 
 use std::rc::Rc;
 
-use phera_value::{Object, Value};
+use phera_value::Object;
 
 use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::Registers;
@@ -121,11 +121,9 @@ impl<'a> WindowContext<'a> {
 }
 
 /// The object in register `slot`, if it holds one.
+#[inline(always)]
 fn object_in(registers: &Registers, slot: usize) -> Option<&Rc<Object>> {
-    match registers.window(slot, 1) {
-        [Some(Value::Object(object))] => Some(object),
-        _ => None,
-    }
+    registers.object_at(slot)
 }
 
 /// Read the class context a closure object was created or bound with.

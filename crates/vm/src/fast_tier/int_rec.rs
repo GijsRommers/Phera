@@ -584,9 +584,9 @@ pub(crate) fn run_int_rec_entry(
     // Verify all entry parameters are `Value::Int` BEFORE mutating anything.
     let mut entry_args = [0i64; 4];
     for (p, slot) in entry_args.iter_mut().enumerate().take(param_count) {
-        match registers.window(entry_vm_base + p, 1) {
-            [Some(Value::Int(i))] => *slot = *i,
-            _ => return None,
+        match registers.int_at(entry_vm_base + p) {
+            Some(i) => *slot = i,
+            None => return None,
         }
     }
 
@@ -1413,10 +1413,7 @@ impl IntRecFunc {
         base: usize,
         parked: Parked,
     ) -> Option<(i64, i64)> {
-        let int = |reg: u8| match registers.window(base + reg as usize, 1) {
-            [Some(Value::Int(value))] => Some(*value),
-            _ => None,
-        };
+        let int = |reg: u8| registers.int_at(base + reg as usize);
         match (self.kernel, parked) {
             (RecKernel::UnaryBinOp(_), Parked::First) => Some((int(0)?, 0)),
             (RecKernel::UnaryBinOp(k), Parked::Second) => Some((int(0)?, int(k.call1_dst)?)),
@@ -1466,9 +1463,8 @@ pub(crate) fn resume_int_rec(
         return None;
     }
     let (top_parked, top_dst) = rec.parked_at(top_ip)?;
-    let returned = match registers.window(top.base() + top_dst as usize, 1) {
-        [Some(Value::Int(value))] => *value,
-        _ => return None,
+    let Some(returned) = registers.int_at(top.base() + top_dst as usize) else {
+        return None;
     };
 
     // Walk down the waiting frames, innermost first: each must wait for

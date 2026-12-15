@@ -14,10 +14,12 @@ use phera_value::Value;
 use super::call_state::CallTarget;
 use super::callback_binding::ArgumentBinding;
 use super::execution_loop::BatchExit;
-use super::native_signature::{exact_types, native_type};
+use super::native_signature::{exact_types, native_type, native_type_vm};
 use super::pending::LinkedFunction;
 use super::prepared_call::PreparedCall;
 use crate::Vm;
+use crate::vm_heap::VmHeap;
+use crate::vm_val::VmVal;
 
 /// Pure, side-effect-free built-ins that the interpreter loop can answer
 /// inline on exact-typed arguments without exiting to `Vm::execute`.
@@ -304,6 +306,46 @@ impl NativeLink {
                 || !matches!(values.first(), Some(Some(Value::Object(_)))))
     }
 
+    #[inline(always)]
+    pub(crate) fn accepts_vm(&self, values: &[VmVal], heap: &VmHeap) -> bool {
+        values
+            .iter()
+            .zip(self.masks)
+            .enumerate()
+            .all(|(index, (&val, mask))| {
+                if val.is_undef() {
+                    false
+                } else if val.is_ref_handle() {
+                    self.flags & (1 << index) != 0
+                        && heap.refs.get(val.handle()).try_borrow_mut().is_ok()
+                } else {
+                    mask.intersects(native_type_vm(val, heap))
+                }
+            })
+            && (self.flags & Self::OBJECT_HANDLER == 0
+                || !values.first().is_some_and(|v| v.is_obj_handle()))
+    }
+
+    #[inline]
+    pub(crate) fn select_body_vm(
+        &self,
+        registry: &phera_extension_api::Registry,
+        registers: &super::registers::Registers,
+        base: usize,
+        count: usize,
+    ) -> Option<(SyncBody, &'static str)> {
+        let entry = registry.function_at(self.id)?;
+        let body = if self.selects() {
+            let mut buf = [const { None }; 8];
+            let slice = buf.get_mut(..count)?;
+            registers.materialize_window(base, count, slice);
+            registry.sync_selector_at(self.id)?.select(slice)?
+        } else {
+            entry.handler.sync_body()?
+        };
+        Some((body, entry.name))
+    }
+
     /// The synchronous body for these arguments, and the function's name.
     #[inline]
     pub(crate) fn select_body(
@@ -339,12 +381,13 @@ impl Vm {
         let count = usize::from(count);
         let cache = self.code.cache(frame.function);
         let link = cache.direct_native(symbol.index());
-        let values = self.registers.window(base, count);
+        let values = self.registers.window_vals(base, count);
         if let Some(link) = link
             && link.takes(count)
             && values.len() == count
-            && link.accepts(values)
-            && let Some((handler, name)) = link.select_body(&self.registry, values)
+            && link.accepts_vm(values, &self.registers.heap)
+            && let Some((handler, name)) =
+                link.select_body_vm(&self.registry, &self.registers, base, count)
         {
             if count == 1 {
                 let argument = self.registers.take(base);
@@ -460,8 +503,8 @@ impl Vm {
                 .call_stack
                 .top_named()
                 .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty);
-        let id = match self.registers.window(call.base(), 1) {
-            [Some(Value::Object(object))] if plain => object.id,
+        let id = match self.registers.object_at(call.base()) {
+            Some(object) if plain => object.id,
             _ => return Some(BatchExit::NativeCall(destination)),
         };
         if self.call_stack.pop_call().is_err() {
@@ -583,8 +626,8 @@ impl Vm {
         // to the reusable native buffer so the handler can borrow the whole VM.
         let mut arguments = self.call_stack.native_arguments();
         arguments.reserve(count);
-        for slot in self.registers.window_mut(call.base(), count) {
-            if let Some(value) = slot.take() {
+        for offset in 0..count {
+            if let Some(value) = self.registers.take_defined(call.base() + offset) {
                 arguments.push(value);
             }
         }
@@ -657,7 +700,19 @@ impl Vm {
         }
         match select {
             None => entry.handler.sync_body(),
-            Some(select) => select.select(self.registers.window(call.base(), count)),
+            Some(select) => {
+                if count <= 8 {
+                    let mut buf = [const { None }; 8];
+                    self.registers
+                        .materialize_window(call.base(), count, &mut buf[..count]);
+                    select.select(&buf[..count])
+                } else {
+                    let mut buf = vec![None; count];
+                    self.registers
+                        .materialize_window(call.base(), count, &mut buf);
+                    select.select(&buf)
+                }
+            }
         }
     }
 
@@ -666,8 +721,9 @@ impl Vm {
     /// nothing.
     #[inline]
     fn accepts_native_window(&self, entry: FunctionEntry, base: usize, count: usize) -> bool {
-        let slots = self.registers.window(base, count);
-        slots.len() == count && accepts_lean_window(&self.registry, entry, slots)
+        let slots = self.registers.window_vals(base, count);
+        slots.len() == count
+            && accepts_lean_window_vm(&self.registry, entry, slots, &self.registers.heap)
     }
 
     pub(crate) fn invoke_sync_function(
@@ -709,12 +765,11 @@ impl Vm {
                 if self.output_writer.buffers.pending.is_some() {
                     self.output_writer.chunk_caller = Some(name);
                 }
-                if let Some(frame) = self.call_stack.current()
-                    && let [slot] = self
-                        .registers
-                        .window_mut(frame.base() + destination.index(), 1)
-                {
-                    *slot = Some(value);
+                if let Some(frame) = self.call_stack.current() {
+                    let idx = frame.base() + destination.index();
+                    if self.registers.has_window(idx, 1) {
+                        self.registers.put(idx, value);
+                    }
                 }
                 Ok(None)
             }
@@ -761,6 +816,55 @@ impl Vm {
             Err(error)
         }
     }
+}
+
+/// Zero-conversion `VmVal` version of [`accepts_lean_window`].
+#[inline]
+pub(crate) fn accepts_lean_window_vm(
+    registry: &phera_extension_api::Registry,
+    entry: FunctionEntry,
+    slots: &[VmVal],
+    heap: &VmHeap,
+) -> bool {
+    accepts_with_references_vm(entry.params, slots, heap)
+        && (!slots.first().is_some_and(|v| v.is_obj_handle())
+            || registry.object_handler(entry.name).is_none())
+}
+
+fn accepts_with_references_vm(parameters: &[Param], slots: &[VmVal], heap: &VmHeap) -> bool {
+    let variadic = parameters
+        .last()
+        .filter(|last| last.variadic && parameters.iter().all(|parameter| !parameter.by_ref))
+        .map(|last| {
+            let mut parameter = *last;
+            parameter.variadic = false;
+            parameter
+        });
+    let fixed = match variadic {
+        Some(_) => &parameters[..parameters.len() - 1],
+        None => parameters,
+    };
+    (slots.len() <= fixed.len() || variadic.is_some())
+        && fixed
+            .get(slots.len()..)
+            .is_none_or(|rest| rest.iter().all(|parameter| parameter.optional))
+        && slots.iter().enumerate().all(|(index, &val)| {
+            let Some(parameter) = fixed.get(index).or(variadic.as_ref()) else {
+                return false;
+            };
+            if val.is_undef() {
+                false
+            } else if val.is_ref_handle() {
+                parameter.by_ref
+                    && !parameter.variadic
+                    && matches!(parameter.ty, ParamType::Mixed | ParamType::Untyped)
+                    && heap.refs.get(val.handle()).try_borrow_mut().is_ok()
+            } else {
+                !parameter.by_ref
+                    && !parameter.variadic
+                    && exact_types(parameter).intersects(native_type_vm(val, heap))
+            }
+        })
 }
 
 /// Whether the arguments in `slots` are what the parameters of `entry` take

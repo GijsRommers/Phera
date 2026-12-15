@@ -164,11 +164,7 @@ pub(crate) fn display_key(key: &ArrayKey) -> String {
 impl Vm {
     /// Read a root slot without evaluating array keys, retaining undefined-variable warnings.
     pub(crate) fn read_root(&mut self, register: Reg, missing: Missing) -> Value {
-        let slot = self
-            .current()
-            .and_then(|frame| frame.slots(&self.registers).get(register.0 as usize))
-            .and_then(Option::as_ref)
-            .map(|value| value.deref().clone());
+        let slot = self.read_defined_local(register);
         match slot {
             Some(value) => value,
             None => {
