@@ -259,12 +259,8 @@ impl Machine<'_> {
                 .quiet_function(position, destination, arg_base, count, None, handler)
                 .unwrap_or(Step::Slow)),
             Some(selector) => {
-                let mut buf = [const { None }; LEAN_ARGUMENTS];
-                let Some(slice) = buf.get_mut(..count) else {
-                    return Err(Step::Slow);
-                };
-                self.registers.materialize_window(arg_base, count, slice);
-                match selector.select(slice) {
+                let operands = self.registers.copy_operands(arg_base, count);
+                match selector.select(&operands) {
                     Some(SyncBody::Lean(body)) => Ok(LeanBody::of(self.registry, link.id, body)),
                     _ => Err(Step::Slow),
                 }
@@ -317,10 +313,8 @@ impl Machine<'_> {
                     );
                 }
                 selector => {
-                    let mut buf = [const { None }; LEAN_ARGUMENTS];
-                    self.registers
-                        .materialize_window(call.base(), count, &mut buf[..count]);
-                    match selector.select(&buf[..count])? {
+                    let operands = self.registers.copy_operands(call.base(), count);
+                    match selector.select(&operands)? {
                         SyncBody::Lean(body) => LeanBody::of(self.registry, id, body),
                         SyncBody::Full(_) => return None,
                     }
@@ -577,17 +571,9 @@ pub(crate) fn eval_pure_native_vm(
         }
         _ => {}
     }
-    let count = values.len();
-    if count <= LEAN_ARGUMENTS {
-        let mut buf = [const { None }; LEAN_ARGUMENTS];
-        for (dst, &val) in buf[..count].iter_mut().zip(values.iter()) {
-            *dst = heap.to_value(val);
-        }
-        eval_pure_native(pure, &buf[..count])
-    } else {
-        let buf: Vec<Option<Value>> = values.iter().map(|&v| heap.to_value(v)).collect();
-        eval_pure_native(pure, &buf)
-    }
+    let operands: super::registers::Operands =
+        values.iter().map(|&value| heap.to_value(value)).collect();
+    eval_pure_native(pure, &operands)
 }
 
 /// Whether the literal array `values` (`in_array($x, [...])`) holds

@@ -166,6 +166,17 @@ fn take_arguments(
     arguments
 }
 
+/// The arguments of a call that raised something, for its [`LeanReplay`].
+#[cold]
+#[inline(never)]
+fn owned_arguments(operands: impl IntoIterator<Item = Option<Value>>) -> [Value; LEAN_ARGUMENTS] {
+    let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
+    for (argument, operand) in arguments.iter_mut().zip(operands) {
+        *argument = operand.unwrap_or_default();
+    }
+    arguments
+}
+
 /// The environment of a lean call the loop makes from `$position`: the
 /// calling file's `strict_types` is a bit of the caller's facts. A macro,
 /// not a method, so that it borrows only the fields it reads, beside the
@@ -203,12 +214,22 @@ impl Machine<'_> {
     ) -> Step {
         let result = match body {
             LeanBody::Window(window_body) => {
-                let mut buf = [const { None }; LEAN_ARGUMENTS];
-                self.registers
-                    .materialize_window(base, count, &mut buf[..count]);
+                let operands = self.registers.take_operands(base, count);
                 let mut env = loop_env!(self, position);
-                let result = window_body(&mut env, &buf[..count]);
-                (result, env.pending)
+                let result = window_body(&mut env, &operands);
+                let raised = env.pending;
+                if raised.is_some() || result.is_err() {
+                    return self.hand_back_lean(
+                        position,
+                        id,
+                        (base, count),
+                        (prepared, Some(owned_arguments(operands))),
+                        (result, raised),
+                        destination,
+                    );
+                }
+                drop(operands);
+                (result, raised)
             }
             LeanBody::Slice(body) => match count {
                 0 => {
@@ -216,18 +237,22 @@ impl Machine<'_> {
                     (body(&mut env, &[]), env.pending)
                 }
                 1 => {
-                    let val = self.registers.val_at(base);
-                    let Some(arg) = self.registers.heap.to_value(val) else {
-                        return self.run_lean_owned(
+                    let argument = self.registers.take(base);
+                    let mut env = loop_env!(self, position);
+                    let result = body(&mut env, std::slice::from_ref(&argument));
+                    let raised = env.pending;
+                    if raised.is_some() || result.is_err() {
+                        return self.hand_back_lean(
                             position,
-                            (body, id),
+                            id,
                             (base, count),
-                            prepared,
+                            (prepared, Some(owned_arguments([Some(argument)]))),
+                            (result, raised),
                             destination,
                         );
-                    };
-                    let mut env = loop_env!(self, position);
-                    (body(&mut env, std::slice::from_ref(&arg)), env.pending)
+                    }
+                    drop(argument);
+                    (result, raised)
                 }
                 _ => {
                     return self.run_lean_owned(
@@ -242,9 +267,9 @@ impl Machine<'_> {
         };
         match result {
             (Ok(value), None) => {
-                match prepared {
-                    Some(start) => self.registers.release_prepared(start, base + count),
-                    None => self.registers.clear_arguments(base, count),
+                // The arguments have left their registers.
+                if let Some(start) = prepared {
+                    self.registers.release_prepared(start, base);
                 }
                 // The caller checked the destination. Both loops finish this
                 // instruction; the guarded loop observes any queued destructor.

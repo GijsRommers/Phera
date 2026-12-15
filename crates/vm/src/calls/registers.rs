@@ -564,13 +564,38 @@ impl Registers {
         self.heap.to_value_deref(self.val_at(index))
     }
 
-    /// Materialize a small register window into a caller-supplied stack array of
-    /// `Option<Value>` (for extension `WindowFn` / `Selector` / `DirectMethod`).
-    #[inline]
-    pub(crate) fn materialize_window(&self, base: usize, count: usize, out: &mut [Option<Value>]) {
-        let vals = self.window_vals(base, count);
-        for (dst, &val) in out.iter_mut().zip(vals.iter()) {
-            *dst = self.heap.to_value(val);
+    /// The arguments in a register window, for a native function's selector:
+    /// the registers keep them.
+    #[inline(never)]
+    pub(crate) fn copy_operands(&self, base: usize, count: usize) -> Operands {
+        self.window_vals(base, count)
+            .iter()
+            .map(|&val| self.heap.to_value(val))
+            .collect()
+    }
+
+    /// Move the arguments of a native function out of their registers. A
+    /// function that declines them gets them back by
+    /// [`Self::return_operands`].
+    #[inline(never)]
+    pub(crate) fn take_operands(&mut self, base: usize, count: usize) -> Operands {
+        let end = (base + count).min(self.slots.len());
+        let operands = self.slots[base..end]
+            .iter_mut()
+            .map(|slot| self.heap.take_value(std::mem::take(slot)))
+            .collect();
+        clear_rc_range(&mut self.rc_bits, base, end);
+        operands
+    }
+
+    /// Put back what [`Self::take_operands`] moved out of `base`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn return_operands(&mut self, base: usize, operands: Operands) {
+        for (offset, operand) in operands.into_iter().enumerate() {
+            if let Some(value) = operand {
+                self.put(base + offset, value);
+            }
         }
     }
 
@@ -737,6 +762,10 @@ fn drain_rc_range_multi(
         }
     }
 }
+
+/// The arguments of one native call as extensions take them. They rarely
+/// outgrow the inline buffer.
+pub(crate) type Operands = smallvec::SmallVec<[Option<Value>; 8]>;
 
 /// How many registers a frame's window has: a register is named by a `u16`,
 /// and code that uses at most this many runs on a window indexed by the

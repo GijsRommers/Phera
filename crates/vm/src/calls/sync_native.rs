@@ -298,7 +298,9 @@ impl NativeLink {
                     false
                 } else if val.is_ref_handle() {
                     self.flags & (1 << index) != 0
-                        && heap.refs.get(val.handle()).try_borrow_mut().is_ok()
+                        && heap
+                            .as_ref_cell(val)
+                            .is_some_and(|cell| cell.try_borrow_mut().is_ok())
                 } else {
                     mask.intersects(native_type_vm(val, heap))
                 }
@@ -318,10 +320,8 @@ impl NativeLink {
     ) -> Option<(SyncBody, &'static str)> {
         let entry = registry.function_at(self.id)?;
         let body = if self.selects() {
-            let mut buf = [const { None }; 8];
-            let slice = buf.get_mut(..count)?;
-            registers.materialize_window(base, count, slice);
-            registry.sync_selector_at(self.id)?.select(slice)?
+            let operands = registers.copy_operands(base, count);
+            registry.sync_selector_at(self.id)?.select(&operands)?
         } else {
             entry.handler.sync_body()?
         };
@@ -667,17 +667,8 @@ impl Vm {
         match select {
             None => entry.handler.sync_body(),
             Some(select) => {
-                if count <= 8 {
-                    let mut buf = [const { None }; 8];
-                    self.registers
-                        .materialize_window(call.base(), count, &mut buf[..count]);
-                    select.select(&buf[..count])
-                } else {
-                    let mut buf = vec![None; count];
-                    self.registers
-                        .materialize_window(call.base(), count, &mut buf);
-                    select.select(&buf)
-                }
+                let operands = self.registers.copy_operands(call.base(), count);
+                select.select(&operands)
             }
         }
     }
@@ -838,7 +829,9 @@ fn accepts_with_references_vm(parameters: &[Param], slots: &[VmVal], heap: &VmHe
                 parameter.by_ref
                     && !parameter.variadic
                     && matches!(parameter.ty, ParamType::Mixed | ParamType::Untyped)
-                    && heap.refs.get(val.handle()).try_borrow_mut().is_ok()
+                    && heap
+                        .as_ref_cell(val)
+                        .is_some_and(|cell| cell.try_borrow_mut().is_ok())
             } else {
                 !parameter.by_ref
                     && !parameter.variadic

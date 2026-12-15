@@ -204,6 +204,7 @@ impl Machine<'_> {
         if raw_operands.len() != sent {
             return Step::Slow;
         }
+        let operands;
         let answer = if let Some(handler) = entry.quiet {
             if !self.runs_lean()
                 || entry.preparation.is_some()
@@ -218,18 +219,7 @@ impl Machine<'_> {
             {
                 return Step::Slow;
             }
-            let mut stack_buf: [Option<Value>; 8] = [const { None }; 8];
-            let mut heap_buf: Vec<Option<Value>>;
-            let operands: &[Option<Value>] = if sent <= 8 {
-                self.registers
-                    .materialize_window(call.base(), sent, &mut stack_buf[..sent]);
-                &stack_buf[..sent]
-            } else {
-                heap_buf = vec![None; sent];
-                self.registers
-                    .materialize_window(call.base(), sent, &mut heap_buf);
-                &heap_buf
-            };
+            operands = self.registers.take_operands(call.base(), sent);
             let ini = crate::ini::IniView::new(
                 self.registry,
                 self.ini_overrides,
@@ -249,30 +239,25 @@ impl Machine<'_> {
                 &mut env,
                 context.receiver.as_ref(),
                 &context.called.name,
-                operands,
+                &operands,
             )
         } else {
             let (Some(direct), Some(receiver)) = (entry.direct, context.receiver.as_deref()) else {
                 return Step::Slow;
             };
-            let mut stack_buf: [Option<Value>; 8] = [const { None }; 8];
-            let mut heap_buf: Vec<Option<Value>>;
-            let operands: &[Option<Value>] = if sent <= 8 {
-                self.registers
-                    .materialize_window(call.base(), sent, &mut stack_buf[..sent]);
-                &stack_buf[..sent]
-            } else {
-                heap_buf = vec![None; sent];
-                self.registers
-                    .materialize_window(call.base(), sent, &mut heap_buf);
-                &heap_buf
-            };
-            if !super::native_signature::accepts_direct(entry.params, operands) {
+            let values = self.registers.window_vals(call.base(), sent);
+            if !super::native_signature::accepts_direct_vm(
+                entry.params,
+                values,
+                &self.registers.heap,
+            ) {
                 return Step::Slow;
             }
-            direct(receiver, operands)
+            operands = self.registers.take_operands(call.base(), sent);
+            direct(receiver, &operands)
         };
         let Some(mut value) = answer else {
+            self.registers.return_operands(call.base(), operands);
             return Step::Slow;
         };
         if context.invocation == crate::classes::Invocation::Constructor {
@@ -286,6 +271,7 @@ impl Machine<'_> {
         }
         self.stack.pop_plain();
         self.registers.truncate(call.start());
+        drop(operands);
         self.registers
             .put(position.frame.base() + destination.index(), value);
         if self.spend_work() {
@@ -322,25 +308,16 @@ impl Machine<'_> {
             classes: self.classes,
             reflection: self.reflection,
         };
-        let mut stack_buf: [Option<Value>; 8] = [const { None }; 8];
-        let mut heap_buf: Vec<Option<Value>>;
-        let operands: &[Option<Value>] = if count <= 8 {
-            self.registers
-                .materialize_window(base, count, &mut stack_buf[..count]);
-            &stack_buf[..count]
-        } else {
-            heap_buf = vec![None; count];
-            self.registers
-                .materialize_window(base, count, &mut heap_buf);
-            &heap_buf
+        let operands = self.registers.take_operands(base, count);
+        let Some(result) = handler(&mut env, &operands) else {
+            self.registers.return_operands(base, operands);
+            return None;
         };
-        let result = handler(&mut env, operands)?;
         if let Some(start) = prepared {
             self.stack.pop_plain();
             self.registers.truncate(start);
-        } else {
-            self.registers.clear_arguments(base, count);
         }
+        drop(operands);
         self.registers
             .put(position.frame.base() + destination.index(), result);
         Some(Step::Done(position.ip))

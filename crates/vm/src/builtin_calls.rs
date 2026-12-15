@@ -246,26 +246,19 @@ pub(crate) fn builtin_vm_val(
                 s.len()
             } else if val.is_small_str() {
                 val.small_str_len()
-            } else if val.is_str_handle() {
-                heap.strings.get(val.handle()).len()
             } else {
-                return None;
+                heap.as_php_string(val)?.len()
             };
             Some(heap.alloc_int(len as i64))
         }
         B::Count | B::Sizeof => {
-            if val.is_empty_arr() {
-                Some(VmVal::from_i32(0))
-            } else if val.is_arr_handle() {
-                let len = heap.arrays.get(val.handle()).len() as i64;
-                Some(heap.alloc_int(len))
-            } else {
-                None
-            }
+            let len = heap.as_array(val)?.len() as i64;
+            Some(heap.alloc_int(len))
         }
         B::TypeCheck(mask) => Some(VmVal::from_bool(mask.intersects(heap.own_type(val)))),
         B::IsResource => Some(VmVal::from_bool(
-            val.is_res_handle() && !heap.res.get(val.handle()).is_closed(),
+            heap.as_resource(val)
+                .is_some_and(|resource| !resource.is_closed()),
         )),
         B::GetType => {
             let name: &'static [u8] = if val.is_float() {
@@ -282,8 +275,8 @@ pub(crate) fn builtin_vm_val(
                 b"array"
             } else if val.is_obj_handle() {
                 b"object"
-            } else if val.is_res_handle() {
-                if heap.res.get(val.handle()).is_closed() {
+            } else if let Some(resource) = heap.as_resource(val) {
+                if resource.is_closed() {
                     b"resource (closed)"
                 } else {
                     b"resource"

@@ -5,6 +5,9 @@ use phera_bytecode::TypeMask;
 use phera_extension_api::{MethodEntry, Param, ParamType};
 use phera_value::Value;
 
+use crate::vm_heap::VmHeap;
+use crate::vm_val::VmVal;
+
 /// The most arguments a method site runs a direct handler with.
 pub(crate) const DIRECT_SITE_ARGUMENTS: usize = 3;
 
@@ -76,43 +79,61 @@ fn direct_types(parameter: &Param) -> TypeMask {
 
 /// These argument types are accepted as supplied. A zero mask reserves class,
 /// callable and by-reference checks for the normal binder.
-pub(super) fn accepts(parameters: &[Param], slots: &[Option<Value>]) -> bool {
-    accepts_with(parameters, slots, exact_types)
+pub(super) fn accepts_vm(parameters: &[Param], slots: &[VmVal], heap: &VmHeap) -> bool {
+    accepts_with(parameters, slots, exact_types, |&slot| {
+        slot_type(slot, heap)
+    })
+}
+
+/// [`accepts_vm`] for arguments that are not in registers.
+pub(super) fn accepts(parameters: &[Param], values: &[&Value]) -> bool {
+    accepts_with(parameters, values, exact_types, |value| {
+        (!value.is_reference()).then(|| native_type(value))
+    })
 }
 
 /// For `new ReflectionFunction($closure)`, check the Closure arm without coercion.
-pub(super) fn accepts_ready(parameters: &[Param], slots: &[Option<Value>]) -> bool {
-    if let ([parameter], [Some(Value::Object(object))]) = (parameters, slots)
+pub(super) fn accepts_ready_vm(parameters: &[Param], slots: &[VmVal], heap: &VmHeap) -> bool {
+    if let ([parameter], &[slot]) = (parameters, slots)
         && matches!(parameter.ty, ParamType::ClosureOrString)
+        && let Some(object) = heap.as_object(slot)
     {
         return !parameter.by_ref && !parameter.variadic && object.class.name() == "Closure";
     }
-    accepts(parameters, slots)
+    accepts_vm(parameters, slots, heap)
 }
 
-/// [`accepts`] for a direct method, which checks a reflected object's
+/// [`accepts_vm`] for a direct method, which checks a reflected object's
 /// class itself (and declines one of another class): a `ReflectedObject`
 /// parameter takes any object here.
-pub(crate) fn accepts_direct(parameters: &[Param], slots: &[Option<Value>]) -> bool {
-    accepts_with(parameters, slots, direct_types)
+pub(crate) fn accepts_direct_vm(parameters: &[Param], slots: &[VmVal], heap: &VmHeap) -> bool {
+    accepts_with(parameters, slots, direct_types, |&slot| {
+        slot_type(slot, heap)
+    })
 }
 
-fn accepts_with(
+/// The type of a register an argument is in; `None` if nothing was sent or
+/// it is a reference.
+#[inline(always)]
+fn slot_type(slot: VmVal, heap: &VmHeap) -> Option<TypeMask> {
+    (slot.is_defined() && !slot.is_ref_handle()).then(|| native_type_vm(slot, heap))
+}
+
+#[inline(always)]
+fn accepts_with<S>(
     parameters: &[Param],
-    slots: &[Option<Value>],
+    slots: &[S],
     types: impl Fn(&Param) -> TypeMask,
+    given: impl Fn(&S) -> Option<TypeMask>,
 ) -> bool {
     slots.len() <= parameters.len()
         && parameters[slots.len()..]
             .iter()
             .all(|parameter| parameter.optional)
         && parameters.iter().zip(slots).all(|(parameter, slot)| {
-            slot.as_ref().is_some_and(|value| {
-                !value.is_reference()
-                    && !parameter.by_ref
-                    && !parameter.variadic
-                    && types(parameter).intersects(native_type(value))
-            })
+            !parameter.by_ref
+                && !parameter.variadic
+                && given(slot).is_some_and(|given| types(parameter).intersects(given))
         })
 }
 
@@ -162,7 +183,7 @@ pub(crate) fn native_type(value: &Value) -> TypeMask {
 }
 
 #[inline(always)]
-pub(crate) fn native_type_vm(val: crate::vm_val::VmVal, heap: &crate::vm_heap::VmHeap) -> TypeMask {
+pub(crate) fn native_type_vm(val: VmVal, heap: &VmHeap) -> TypeMask {
     if val.is_res_handle() {
         RESOURCE
     } else {

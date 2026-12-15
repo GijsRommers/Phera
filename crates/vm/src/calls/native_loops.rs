@@ -176,10 +176,8 @@ impl Vm {
         if sent > 4 {
             return Ok(None);
         }
-        let mut window_buf: [Option<Value>; 4] = [const { None }; 4];
-        self.registers
-            .materialize_window(call.base(), sent, &mut window_buf[..sent]);
-        let window = &window_buf[..sent];
+        let window_buf = self.registers.copy_operands(call.base(), sent);
+        let window = window_buf.as_slice();
         let name = entry.map(|entry| entry.name);
         let mut sort = None;
         let (kind, callback, input, second, carry) = match (name, window) {
@@ -415,10 +413,7 @@ impl Vm {
                 for (_, value) in first.iter() {
                     if value.is_reference()
                         || matches!(value, Value::Object(_))
-                        || !crate::calls::native_signature::accepts(
-                            entry.params,
-                            &[Some(value.clone())],
-                        )
+                        || !crate::calls::native_signature::accepts(entry.params, &[value])
                     {
                         return Ok(None);
                     }
@@ -435,10 +430,7 @@ impl Vm {
                         || b.is_reference()
                         || matches!(a, Value::Object(_))
                         || matches!(b, Value::Object(_))
-                        || !crate::calls::native_signature::accepts(
-                            entry.params,
-                            &[Some(a.clone()), Some(b.clone())],
-                        )
+                        || !crate::calls::native_signature::accepts(entry.params, &[a, b])
                     {
                         return Ok(None);
                     }

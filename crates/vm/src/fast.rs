@@ -580,12 +580,9 @@ pub(crate) fn scalar_step_with_reads<'c, const GUARDED: bool, S: Slots + ?Sized>
             if val.is_undef() {
                 return ScalarStep::Fallback;
             }
-            let is_null = if val.is_null() {
-                true
-            } else if val.is_ref_handle() {
-                heap.refs.get(val.handle()).borrow().is_null()
-            } else {
-                false
+            let is_null = match heap.as_ref_cell(val) {
+                Some(cell) => cell.borrow().is_null(),
+                None => val.is_null(),
             };
             if is_null == matches!(instruction, Instruction::JumpIfNull { .. }) {
                 *ip = target.index();

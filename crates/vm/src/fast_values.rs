@@ -75,7 +75,7 @@ fn cast_to_int_vm(val: VmVal, heap: &mut VmHeap) -> Option<VmVal> {
     }
     if val.is_arr_handle() {
         return Some(VmVal::from_i32(i32::from(
-            !heap.arrays.get(val.handle()).is_empty(),
+            heap.as_array(val).is_some_and(|array| !array.is_empty()),
         )));
     }
     let value = heap.to_value_defined(val);
@@ -860,12 +860,9 @@ fn jump_on_null(
     if val.is_undef() {
         return ScalarStep::Fallback;
     }
-    let is_null = if val.is_null() {
-        true
-    } else if val.is_ref_handle() {
-        heap.refs.get(val.handle()).borrow().is_null()
-    } else {
-        false
+    let is_null = match heap.as_ref_cell(val) {
+        Some(cell) => cell.borrow().is_null(),
+        None => val.is_null(),
     };
     if is_null == when_null {
         *ip = target.index();
@@ -896,8 +893,8 @@ pub(crate) fn array_element_vm(
         let found = array_lookup_key_vm(arr, key_v, heap, quiet)?;
         return Some(heap.from_value(found));
     }
-    if base_v.is_ref_handle() {
-        let cell = heap.refs.get(base_v.handle()).clone();
+    if let Some(cell) = heap.as_ref_cell(base_v) {
+        let cell = cell.clone();
         let borrowed = cell.try_borrow().ok()?;
         let found = match &*borrowed {
             Value::Array(arr) => array_lookup_key_vm(arr, key_v, heap, quiet)?,

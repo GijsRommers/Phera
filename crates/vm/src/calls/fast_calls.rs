@@ -388,10 +388,10 @@ impl Machine<'_> {
                         let Ok(result) = self
                             .registers
                             .heap
-                            .refs
-                            .get(v.handle())
-                            .try_borrow()
-                            .map(|value| value.clone())
+                            .as_ref_cell(v)
+                            .map_or(Ok(Value::Null), |cell| {
+                                cell.try_borrow().map(|value| value.clone())
+                            })
                         else {
                             return Step::Slow;
                         };

@@ -21,10 +21,10 @@ use phera_value::InternedStr;
 /// - `0xFFFA_0000_xxxx_xxxx`: immortal `InternId(u32)` (`INTERNED`)
 /// - `0xFFFB_0lll_xxxx_xxxx`: inline 0..=5-byte dynamic string (`SMALLSTR`)
 /// - Refcounted handles (`bits >= 0xFFFC_0000_0000_0000`, single `>=` test!):
-///   - `0xFFFC_0000_xxxx_xxxx`: `VmHeap::strings` handle (`STR`)
-///   - `0xFFFD_0000_xxxx_xxxx`: `VmHeap::arrays` handle (`ARR`)
-///   - `0xFFFE_d000_xxxx_xxxx`: `VmHeap::objects` handle (`OBJ`, bit 47 = `HAS_DTOR`)
-///   - `0xFFFF_tttt_xxxx_xxxx`: special slab handles (`SUB_REF`, `SUB_RES`, `SUB_BOXED_INT`)
+///   - `0xFFFC_0000_xxxx_xxxx`: handle on a string (`STR`)
+///   - `0xFFFD_0000_xxxx_xxxx`: handle on an array (`ARR`)
+///   - `0xFFFE_d000_xxxx_xxxx`: handle on an object (`OBJ`, bit 47 = `HAS_DTOR`)
+///   - `0xFFFF_tttt_xxxx_xxxx`: other handles (`SUB_REF`, `SUB_RES`, `SUB_BOXED_INT`)
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct VmVal(u64);
@@ -109,6 +109,12 @@ impl VmVal {
     #[inline(always)]
     pub const fn may_queue_destructor(self) -> bool {
         self.0 >= Self::TAG_ARR && self.0 < Self::TAG_BOXED_INT
+    }
+
+    /// The same kind of refcounted value under another handle.
+    #[inline(always)]
+    pub(crate) const fn with_handle(self, handle: u32) -> Self {
+        Self((self.0 & !0xFFFF_FFFF) | handle as u64)
     }
 
     /// Whether this slot is uninitialized (`None` in the old `Option<Value>`).

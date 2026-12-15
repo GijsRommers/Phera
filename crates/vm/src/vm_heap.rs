@@ -1,9 +1,15 @@
-//! Request-local disjoint typed slabs (`VmHeap`) backing `VmVal(u64)`.
+//! The request's refcounted register values (`VmHeap`), which `VmVal`
+//! handles name.
 //!
-//! Structure-of-Arrays (`rc: Vec<u32>`, `data: Vec<Option<T>>`, `free: Vec<u32>`)
-//! keeps hot refcounts packed 16 per 64-byte cache line and allows Rust's borrow
-//! checker to borrow registers, strings, arrays, objects, and refs simultaneously
-//! in 100% safe Rust.
+//! One slab for every kind of value: a dense `rc: Vec<u32>` (16 counts per
+//! cache line) next to the cells. A handle's count sits at the same index
+//! whatever it names, so copying or releasing a register is one add on one
+//! array, with no dispatch on the kind. The tag bits of the [`VmVal`] say
+//! which `Value` variant its cell holds.
+//!
+//! The paths that allocate, free, convert or separate are functions of their
+//! own: they are called from hundreds of places in the interpreter loop and
+//! in generated code, which must stay dense in the instruction cache.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -13,142 +19,14 @@ use phera_value::{Destruction, InternedStr, Object, PhpArray, PhpString, Resourc
 
 use crate::vm_val::VmVal;
 
-/// Structure-of-Arrays slab with hot `rc: Vec<u32>` separated from cold payloads
-/// and an O(1) LIFO free-list for zero-allocator-traffic handle reuse.
-pub struct TypedSlab<T> {
-    pub rc: Vec<u32>,
-    pub data: Vec<Option<T>>,
-    pub free: Vec<u32>,
-}
-
-impl<T> Default for TypedSlab<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<T> TypedSlab<T> {
-    #[inline]
-    pub fn new() -> Self {
-        Self {
-            rc: Vec::new(),
-            data: Vec::new(),
-            free: Vec::new(),
-        }
-    }
-
-    #[inline(always)]
-    pub fn alloc(&mut self, value: T) -> u32 {
-        if let Some(idx) = self.free.pop() {
-            let i = idx as usize;
-            self.rc[i] = 1;
-            self.data[i] = Some(value);
-            idx
-        } else {
-            self.alloc_grow(value)
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn alloc_grow(&mut self, value: T) -> u32 {
-        let idx = self.data.len() as u32;
-        self.rc.push(1);
-        self.data.push(Some(value));
-        idx
-    }
-
-    #[inline(always)]
-    pub fn inc_ref(&mut self, idx: u32) {
-        self.rc[idx as usize] += 1;
-    }
-
-    /// Decrements the handle's refcount, freeing and recycling the slot when it
-    /// hits zero. Returns `true` if the slot was freed.
-    #[inline(always)]
-    pub fn dec_ref(&mut self, idx: u32) -> bool {
-        let i = idx as usize;
-        let next = self.rc[i] - 1;
-        self.rc[i] = next;
-        if next == 0 {
-            self.free_slot(idx);
-            true
-        } else {
-            false
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn free_slot(&mut self, idx: u32) {
-        let i = idx as usize;
-        let dropped = self.data[i].take();
-        self.free.push(idx);
-        drop(dropped);
-    }
-
-    #[inline(always)]
-    pub fn get(&self, idx: u32) -> &T {
-        self.data[idx as usize]
-            .as_ref()
-            .expect("live VmHeap slab slot")
-    }
-
-    #[inline(always)]
-    pub fn get_mut(&mut self, idx: u32) -> &mut T {
-        self.data[idx as usize]
-            .as_mut()
-            .expect("live VmHeap slab slot")
-    }
-
-    #[inline(always)]
-    pub fn refcount(&self, idx: u32) -> u32 {
-        self.rc[idx as usize]
-    }
-
-    /// Consumes one handle reference: moves `T` directly out of the slab with
-    /// zero cloning when `rc == 1`, or clones `T` and decrements `rc` otherwise.
-    #[inline(always)]
-    pub fn take_or_clone(&mut self, idx: u32) -> T
-    where
-        T: Clone,
-    {
-        let i = idx as usize;
-        let next = self.rc[i] - 1;
-        self.rc[i] = next;
-        if next == 0 {
-            self.free.push(idx);
-            self.data[i].take().expect("live VmHeap slab slot")
-        } else {
-            self.data[i]
-                .as_ref()
-                .expect("live VmHeap slab slot")
-                .clone()
-        }
-    }
-
-    /// Number of currently live handles in this slab.
-    #[inline]
-    pub fn live_count(&self) -> usize {
-        self.data.len() - self.free.len()
-    }
-
-    #[cfg(debug_assertions)]
-    pub fn heap_bytes(&self) -> usize {
-        self.rc.capacity() * std::mem::size_of::<u32>()
-            + self.data.capacity() * std::mem::size_of::<Option<T>>()
-            + self.free.capacity() * std::mem::size_of::<u32>()
-    }
-}
-
-/// Request-local disjoint slabs backing all refcounted `VmVal` handles.
+/// The slab behind every refcounted `VmVal` handle of a request.
 pub struct VmHeap {
-    pub strings: TypedSlab<PhpString>,
-    pub arrays: TypedSlab<Rc<PhpArray>>,
-    pub objects: TypedSlab<Rc<Object>>,
-    pub refs: TypedSlab<Rc<RefCell<Value>>>,
-    pub res: TypedSlab<Rc<Resource>>,
-    pub boxed_i: TypedSlab<i64>,
+    /// Registers (and other owners of a `VmVal`) per handle.
+    rc: Vec<u32>,
+    /// What each handle names; `Value::Null` in a free cell.
+    cells: Vec<Value>,
+    /// Free handles, the last one freed first.
+    free: Vec<u32>,
     /// Shared pristine empty array (`VmVal::EMPTY_ARR`) for zero-cost borrows.
     empty_array: Rc<PhpArray>,
 }
@@ -159,45 +37,55 @@ impl Default for VmHeap {
     }
 }
 
+/// A cell that does not hold what the tag of its handle says.
+#[cold]
+#[inline(never)]
+fn wrong_cell() -> ! {
+    unreachable!("the heap cell does not match its handle's tag")
+}
+
 // `from_*` move a value into this heap, so they need it mutably.
 #[allow(clippy::wrong_self_convention)]
 impl VmHeap {
     pub fn new() -> Self {
         Self {
-            strings: TypedSlab::new(),
-            arrays: TypedSlab::new(),
-            objects: TypedSlab::new(),
-            refs: TypedSlab::new(),
-            res: TypedSlab::new(),
-            boxed_i: TypedSlab::new(),
+            rc: Vec::new(),
+            cells: Vec::new(),
+            free: Vec::new(),
             empty_array: PhpArray::empty_rc(),
         }
     }
 
-    /// Total live RC handles across all slabs (must be `0` after request teardown).
+    /// How many handles are live (`0` once a request has ended).
     #[inline]
     pub fn live_count(&self) -> usize {
-        self.strings.live_count()
-            + self.arrays.live_count()
-            + self.objects.live_count()
-            + self.refs.live_count()
-            + self.res.live_count()
-            + self.boxed_i.live_count()
+        self.cells.len() - self.free.len()
     }
 
     #[cfg(debug_assertions)]
     pub fn heap_bytes(&self) -> usize {
-        self.strings.heap_bytes()
-            + self.arrays.heap_bytes()
-            + self.objects.heap_bytes()
-            + self.refs.heap_bytes()
-            + self.res.heap_bytes()
-            + self.boxed_i.heap_bytes()
+        self.rc.capacity() * std::mem::size_of::<u32>()
+            + self.cells.capacity() * std::mem::size_of::<Value>()
+            + self.free.capacity() * std::mem::size_of::<u32>()
     }
 
     // -------------------------------------------------------------------------
     // Allocation helpers
     // -------------------------------------------------------------------------
+
+    /// A handle with one owner on `value`, which is of a refcounted kind.
+    #[inline(never)]
+    fn alloc(&mut self, value: Value) -> u32 {
+        let Some(handle) = self.free.pop() else {
+            let handle = self.cells.len() as u32;
+            self.rc.push(1);
+            self.cells.push(value);
+            return handle;
+        };
+        self.rc[handle as usize] = 1;
+        self.cells[handle as usize] = value;
+        handle
+    }
 
     #[inline(always)]
     pub fn alloc_int(&mut self, value: i64) -> VmVal {
@@ -215,74 +103,71 @@ impl VmHeap {
     #[cold]
     #[inline(never)]
     pub fn alloc_boxed_int(&mut self, value: i64) -> VmVal {
-        VmVal::boxed_int_handle(self.boxed_i.alloc(value))
+        VmVal::boxed_int_handle(self.alloc(Value::Int(value)))
     }
 
-    #[inline(always)]
+    #[inline]
     pub fn alloc_str(&mut self, value: PhpString) -> VmVal {
-        if let Some(small) = VmVal::from_small_str(value.as_bytes()) {
-            return small;
+        match VmVal::from_small_str(value.as_bytes()) {
+            Some(small) => small,
+            None => VmVal::str_handle(self.alloc(Value::String(value))),
         }
-        VmVal::str_handle(self.strings.alloc(value))
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub fn from_bytes(&mut self, bytes: &[u8]) -> VmVal {
         match bytes {
             [] => VmVal::from_interned(InternedStr::empty()),
             [b] => VmVal::from_interned(InternedStr::byte(*b)),
             _ => match VmVal::from_small_str(bytes) {
                 Some(small) => small,
-                None => VmVal::str_handle(self.strings.alloc(PhpString::from(bytes))),
+                None => VmVal::str_handle(self.alloc(Value::String(PhpString::from(bytes)))),
             },
         }
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub fn from_vec(&mut self, bytes: Vec<u8>) -> VmVal {
-        match bytes.as_slice() {
-            [] => VmVal::from_interned(InternedStr::empty()),
-            [b] => VmVal::from_interned(InternedStr::byte(*b)),
-            slice => match VmVal::from_small_str(slice) {
-                Some(small) => small,
-                None => VmVal::str_handle(self.strings.alloc(PhpString::from(bytes))),
-            },
+        if bytes.len() <= 5 {
+            return self.from_bytes(&bytes);
         }
+        VmVal::str_handle(self.alloc(Value::String(PhpString::from(bytes))))
     }
 
-    #[inline(always)]
+    #[inline]
     pub fn alloc_arr(&mut self, value: Rc<PhpArray>) -> VmVal {
         if value.is_shared_empty() {
             VmVal::EMPTY_ARR
         } else {
-            VmVal::arr_handle(self.arrays.alloc(value))
+            VmVal::arr_handle(self.alloc(Value::Array(value)))
         }
     }
 
-    #[inline(always)]
-    pub fn alloc_array(&mut self, value: Rc<PhpArray>) -> VmVal {
-        self.alloc_arr(value)
-    }
-
-    #[inline(always)]
+    #[inline]
     pub fn alloc_obj(&mut self, value: Rc<Object>) -> VmVal {
         let has_dtor = value.destruction() == Destruction::Due;
-        VmVal::obj_handle(self.objects.alloc(value), has_dtor)
+        VmVal::obj_handle(self.alloc(Value::Object(value)), has_dtor)
     }
 
-    #[inline(always)]
+    #[inline]
     pub fn alloc_ref(&mut self, value: Rc<RefCell<Value>>) -> VmVal {
-        VmVal::ref_handle(self.refs.alloc(value))
+        VmVal::ref_handle(self.alloc(Value::Reference(value)))
     }
 
-    #[inline(always)]
+    #[inline]
     pub fn alloc_res(&mut self, value: Rc<Resource>) -> VmVal {
-        VmVal::res_handle(self.res.alloc(value))
+        VmVal::res_handle(self.alloc(Value::Resource(value)))
     }
 
     // -------------------------------------------------------------------------
     // Reference counting
     // -------------------------------------------------------------------------
+
+    /// How many owners the handle of refcounted `val` has.
+    #[inline(always)]
+    pub fn refcount(&self, val: VmVal) -> u32 {
+        self.rc[val.handle() as usize]
+    }
 
     #[inline(always)]
     pub fn inc_ref(&mut self, val: VmVal) {
@@ -291,20 +176,9 @@ impl VmHeap {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn inc_ref_rc(&mut self, val: VmVal) {
-        let handle = val.handle();
-        match val.bits() & VmVal::TAG_MASK {
-            VmVal::TAG_STR => self.strings.inc_ref(handle),
-            VmVal::TAG_ARR => self.arrays.inc_ref(handle),
-            VmVal::TAG_OBJ => self.objects.inc_ref(handle),
-            _ => match val.bits() & VmVal::SUB_MASK {
-                VmVal::TAG_REF => self.refs.inc_ref(handle),
-                VmVal::TAG_RES => self.res.inc_ref(handle),
-                VmVal::TAG_BOXED_INT => self.boxed_i.inc_ref(handle),
-                _ => unreachable!("invalid VmVal RC tag"),
-            },
-        }
+        self.rc[val.handle() as usize] += 1;
     }
 
     /// Decrements `val`'s refcount if it is refcounted.
@@ -312,68 +186,55 @@ impl VmHeap {
     /// `REF`, `RES`) reached `rc == 0` and was dropped.
     #[inline(always)]
     pub fn dec_ref(&mut self, val: VmVal) -> bool {
-        if val.is_rc() {
-            self.dec_ref_rc(val)
-        } else {
-            false
-        }
+        val.is_rc() && self.dec_ref_rc(val)
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn dec_ref_rc(&mut self, val: VmVal) -> bool {
-        let handle = val.handle();
-        match val.bits() & VmVal::TAG_MASK {
-            VmVal::TAG_STR => {
-                self.strings.dec_ref(handle);
-                false
-            }
-            VmVal::TAG_ARR => self.arrays.dec_ref(handle),
-            VmVal::TAG_OBJ => self.objects.dec_ref(handle),
-            _ => match val.bits() & VmVal::SUB_MASK {
-                VmVal::TAG_REF => self.refs.dec_ref(handle),
-                VmVal::TAG_RES => self.res.dec_ref(handle),
-                VmVal::TAG_BOXED_INT => {
-                    self.boxed_i.dec_ref(handle);
-                    false
-                }
-                _ => unreachable!("invalid VmVal RC tag"),
-            },
+        let count = &mut self.rc[val.handle() as usize];
+        *count -= 1;
+        if *count == 0 {
+            self.free_cell(val);
+            return val.may_queue_destructor();
         }
+        false
+    }
+
+    /// Drops what `val`, which has no owner left, names.
+    #[inline(never)]
+    fn free_cell(&mut self, val: VmVal) {
+        let handle = val.handle();
+        let dropped = std::mem::replace(&mut self.cells[handle as usize], Value::Null);
+        self.free.push(handle);
+        drop(dropped);
     }
 
     /// Whether dropping this `VmVal` would drop the last owner of an array,
     /// object, resource, or reference (matching `fast::frees_on_drop`).
     #[inline]
     pub fn would_free_on_drop(&self, val: VmVal) -> bool {
-        if !val.may_queue_destructor() {
-            return false;
-        }
-        let handle = val.handle();
-        match val.bits() & VmVal::TAG_MASK {
-            VmVal::TAG_ARR => {
-                self.arrays.refcount(handle) == 1 && Rc::strong_count(self.arrays.get(handle)) == 1
-            }
-            VmVal::TAG_OBJ => {
-                self.objects.refcount(handle) == 1
-                    && Rc::strong_count(self.objects.get(handle)) == 1
-            }
-            _ => match val.bits() & VmVal::SUB_MASK {
-                VmVal::TAG_REF => {
-                    self.refs.refcount(handle) == 1 && Rc::strong_count(self.refs.get(handle)) == 1
-                }
-                VmVal::TAG_RES => {
-                    self.res.refcount(handle) == 1 && Rc::strong_count(self.res.get(handle)) == 1
-                }
+        val.may_queue_destructor()
+            && self.refcount(val) == 1
+            && match self.cell(val) {
+                Value::Array(array) => Rc::strong_count(array) == 1,
+                Value::Object(object) => Rc::strong_count(object) == 1,
+                Value::Reference(cell) => Rc::strong_count(cell) == 1,
+                Value::Resource(resource) => Rc::strong_count(resource) == 1,
                 _ => false,
-            },
-        }
+            }
     }
 
     // -------------------------------------------------------------------------
     // Value boundary adapters (Phase 1 bridge to phera_value::Value)
     // -------------------------------------------------------------------------
 
+    /// What refcounted `val` names.
     #[inline(always)]
+    fn cell(&self, val: VmVal) -> &Value {
+        &self.cells[val.handle() as usize]
+    }
+
+    #[inline(never)]
     pub fn from_value(&mut self, value: Value) -> VmVal {
         match value {
             Value::Null => VmVal::NULL,
@@ -389,7 +250,7 @@ impl VmHeap {
         }
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub fn from_value_ref(&mut self, value: &Value) -> VmVal {
         match value {
             Value::Null => VmVal::NULL,
@@ -397,20 +258,11 @@ impl VmHeap {
             Value::Int(i) => self.alloc_int(*i),
             Value::Float(f) => VmVal::from_f64(*f),
             Value::InternedStr(s) => VmVal::from_interned(s),
-            Value::String(s) => {
-                if let Some(small) = VmVal::from_small_str(s.as_bytes()) {
-                    small
-                } else {
-                    VmVal::str_handle(self.strings.alloc(s.clone()))
-                }
-            }
-            Value::Array(a) => {
-                if a.is_shared_empty() {
-                    VmVal::EMPTY_ARR
-                } else {
-                    VmVal::arr_handle(self.arrays.alloc(a.clone()))
-                }
-            }
+            Value::String(s) => match VmVal::from_small_str(s.as_bytes()) {
+                Some(small) => small,
+                None => VmVal::str_handle(self.alloc(Value::String(s.clone()))),
+            },
+            Value::Array(a) => self.alloc_arr(a.clone()),
             Value::Object(o) => self.alloc_obj(o.clone()),
             Value::Resource(r) => self.alloc_res(r.clone()),
             Value::Reference(r) => self.alloc_ref(r.clone()),
@@ -419,7 +271,7 @@ impl VmHeap {
 
     /// Converts a `VmVal` into an owned `Value` without consuming `val`'s RC.
     /// Returns `None` for `VmVal::UNDEF`.
-    #[inline(always)]
+    #[inline]
     pub fn to_value(&self, val: VmVal) -> Option<Value> {
         if val.is_undef() {
             return None;
@@ -427,75 +279,60 @@ impl VmHeap {
         Some(self.to_value_defined(val))
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub fn to_value_defined(&self, val: VmVal) -> Value {
+        if val.is_rc() {
+            return crate::fast::duplicate(self.cell(val));
+        }
+        self.unboxed_value(val)
+    }
+
+    /// The `Value` of a `val` that names no cell (null for an unset one).
+    #[inline(always)]
+    fn unboxed_value(&self, val: VmVal) -> Value {
         if val.is_float() {
             return Value::Float(val.f64_unchecked());
         }
         match val.bits() & VmVal::TAG_MASK {
-            VmVal::TAG_BASE => match val.bits() {
-                x if x == VmVal::NULL.bits() => Value::Null,
-                x if x == VmVal::FALSE.bits() => Value::Bool(false),
-                x if x == VmVal::TRUE.bits() => Value::Bool(true),
-                x if x == VmVal::EMPTY_ARR.bits() => Value::Array(self.empty_array.clone()),
-                _ => Value::Null,
-            },
             VmVal::TAG_INT48 => Value::Int(((val.bits() as i64) << 16) >> 16),
             VmVal::TAG_INTERNED => Value::InternedStr(val.intern_id().resolve()),
             VmVal::TAG_SMALLSTR => {
                 let (buf, len) = val.small_str_bytes();
                 Value::String(PhpString::from(&buf[..len]))
             }
-            VmVal::TAG_STR => Value::String(self.strings.get(val.handle()).clone()),
-            VmVal::TAG_ARR => Value::Array(self.arrays.get(val.handle()).clone()),
-            VmVal::TAG_OBJ => Value::Object(self.objects.get(val.handle()).clone()),
-            _ => match val.bits() & VmVal::SUB_MASK {
-                VmVal::TAG_REF => Value::Reference(self.refs.get(val.handle()).clone()),
-                VmVal::TAG_RES => Value::Resource(self.res.get(val.handle()).clone()),
-                VmVal::TAG_BOXED_INT => Value::Int(*self.boxed_i.get(val.handle())),
+            _ => match val {
+                VmVal::FALSE => Value::Bool(false),
+                VmVal::TRUE => Value::Bool(true),
+                VmVal::EMPTY_ARR => Value::Array(self.empty_array.clone()),
                 _ => Value::Null,
             },
         }
     }
 
     /// Converts a `VmVal` into an owned `Value`, following any PHP reference.
-    #[inline(always)]
+    #[inline]
     pub fn to_value_deref(&self, val: VmVal) -> Option<Value> {
-        if val.is_undef() {
-            return None;
-        }
-        if val.is_ref_handle() {
-            Some(self.refs.get(val.handle()).borrow().clone())
-        } else {
-            Some(self.to_value_defined(val))
+        match self.as_ref_cell(val) {
+            Some(cell) => Some(cell.borrow().clone()),
+            None => self.to_value(val),
         }
     }
 
     /// Consumes one RC reference of `val` and returns the owned `Value` (moving
     /// out of the slab with zero `Rc::clone` when `rc == 1`).
-    #[inline(always)]
+    #[inline(never)]
     pub fn take_value(&mut self, val: VmVal) -> Option<Value> {
-        if val.is_undef() {
-            return None;
-        }
         if !val.is_rc() {
-            return Some(self.to_value_defined(val));
+            return val.is_defined().then(|| self.unboxed_value(val));
         }
         let handle = val.handle();
-        Some(match val.bits() & VmVal::TAG_MASK {
-            VmVal::TAG_STR => Value::String(self.strings.take_or_clone(handle)),
-            VmVal::TAG_ARR => Value::Array(self.arrays.take_or_clone(handle)),
-            VmVal::TAG_OBJ => Value::Object(self.objects.take_or_clone(handle)),
-            _ => match val.bits() & VmVal::SUB_MASK {
-                VmVal::TAG_REF => Value::Reference(self.refs.take_or_clone(handle)),
-                VmVal::TAG_RES => Value::Resource(self.res.take_or_clone(handle)),
-                VmVal::TAG_BOXED_INT => {
-                    let i = *self.boxed_i.get(handle);
-                    self.boxed_i.dec_ref(handle);
-                    Value::Int(i)
-                }
-                _ => unreachable!("invalid VmVal RC tag"),
-            },
+        let count = &mut self.rc[handle as usize];
+        *count -= 1;
+        Some(if *count == 0 {
+            self.free.push(handle);
+            std::mem::replace(&mut self.cells[handle as usize], Value::Null)
+        } else {
+            crate::fast::duplicate(self.cell(val))
         })
     }
 
@@ -507,12 +344,16 @@ impl VmHeap {
             return val;
         }
         if val.is_ref_handle() {
-            let inner = self.refs.get(val.handle()).borrow().clone();
-            self.from_value(inner)
-        } else {
-            self.inc_ref_rc(val);
-            val
+            return self.duplicate_target(val);
         }
+        self.inc_ref_rc(val);
+        val
+    }
+
+    #[inline(never)]
+    fn duplicate_target(&mut self, val: VmVal) -> VmVal {
+        let target = self.to_value_deref(val).unwrap_or_default();
+        self.from_value(target)
     }
 
     // -------------------------------------------------------------------------
@@ -524,27 +365,33 @@ impl VmHeap {
         if let Some(i) = val.as_i48() {
             Some(i)
         } else if val.is_boxed_int_handle() {
-            Some(*self.boxed_i.get(val.handle()))
+            Some(self.boxed_int(val))
         } else {
             None
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn boxed_int(&self, val: VmVal) -> i64 {
+        match self.cell(val) {
+            Value::Int(integer) => *integer,
+            _ => wrong_cell(),
         }
     }
 
     #[inline(always)]
     pub fn as_array(&self, val: VmVal) -> Option<&PhpArray> {
-        if val.is_arr_handle() {
-            Some(self.arrays.get(val.handle()))
-        } else if val.is_empty_arr() {
-            Some(&self.empty_array)
-        } else {
-            None
-        }
+        self.as_array_rc(val).map(Rc::as_ref)
     }
 
     #[inline(always)]
     pub fn as_array_rc(&self, val: VmVal) -> Option<&Rc<PhpArray>> {
         if val.is_arr_handle() {
-            Some(self.arrays.get(val.handle()))
+            match self.cell(val) {
+                Value::Array(array) => Some(array),
+                _ => wrong_cell(),
+            }
         } else if val.is_empty_arr() {
             Some(&self.empty_array)
         } else {
@@ -554,43 +401,51 @@ impl VmHeap {
 
     #[inline(always)]
     pub fn as_object(&self, val: VmVal) -> Option<&Rc<Object>> {
-        if val.is_obj_handle() {
-            Some(self.objects.get(val.handle()))
-        } else {
-            None
+        if !val.is_obj_handle() {
+            return None;
+        }
+        match self.cell(val) {
+            Value::Object(object) => Some(object),
+            _ => wrong_cell(),
         }
     }
 
     #[inline(always)]
     pub fn as_ref_cell(&self, val: VmVal) -> Option<&Rc<RefCell<Value>>> {
-        if val.is_ref_handle() {
-            Some(self.refs.get(val.handle()))
-        } else {
-            None
+        if !val.is_ref_handle() {
+            return None;
+        }
+        match self.cell(val) {
+            Value::Reference(cell) => Some(cell),
+            _ => wrong_cell(),
         }
     }
 
     #[inline(always)]
     pub fn as_resource(&self, val: VmVal) -> Option<&Rc<Resource>> {
-        if val.is_res_handle() {
-            Some(self.res.get(val.handle()))
-        } else {
-            None
+        if !val.is_res_handle() {
+            return None;
+        }
+        match self.cell(val) {
+            Value::Resource(resource) => Some(resource),
+            _ => wrong_cell(),
         }
     }
 
     #[inline(always)]
     pub fn as_php_string(&self, val: VmVal) -> Option<&PhpString> {
-        if val.is_str_handle() {
-            Some(self.strings.get(val.handle()))
-        } else {
-            None
+        if !val.is_str_handle() {
+            return None;
+        }
+        match self.cell(val) {
+            Value::String(string) => Some(string),
+            _ => wrong_cell(),
         }
     }
 
     /// Borrows the byte slice of any string `VmVal` (`INTERNED`, `SMALLSTR`, or
     /// `STR`) without heap allocation.
-    #[inline(always)]
+    #[inline]
     pub fn str_bytes<'a>(&'a self, val: VmVal, small_buf: &'a mut [u8; 5]) -> Option<&'a [u8]> {
         match val.bits() & VmVal::TAG_MASK {
             VmVal::TAG_INTERNED => Some(val.intern_id().resolve().as_bytes()),
@@ -599,7 +454,7 @@ impl VmHeap {
                 *small_buf = buf;
                 Some(&small_buf[..len])
             }
-            VmVal::TAG_STR => Some(self.strings.get(val.handle()).as_bytes()),
+            VmVal::TAG_STR => self.as_php_string(val).map(PhpString::as_bytes),
             _ => None,
         }
     }
@@ -607,6 +462,7 @@ impl VmHeap {
     /// `left === right` without dereferencing cells or descending into two
     /// different arrays; `None` for those and for an unset register. The
     /// counterpart of [`phera_value::try_identical_leaf`].
+    #[inline(never)]
     pub fn identical_leaf(&self, left: VmVal, right: VmVal) -> Option<bool> {
         if left.is_undef() || right.is_undef() || left.is_ref_handle() || right.is_ref_handle() {
             return None;
@@ -641,151 +497,125 @@ impl VmHeap {
                 _ => None,
             };
         }
-        if left.is_res_handle() && right.is_res_handle() {
-            return Some(Rc::ptr_eq(
-                self.res.get(left.handle()),
-                self.res.get(right.handle()),
-            ));
+        if let (Some(left), Some(right)) = (self.as_resource(left), self.as_resource(right)) {
+            return Some(Rc::ptr_eq(left, right));
         }
         Some(false)
     }
 
+    /// Gives `*val` a handle of its own when others own its handle too. The
+    /// cell of the new handle shares what the old one holds, so a writer
+    /// still separates from it (`Rc::make_mut`) only when it writes.
+    #[cold]
+    #[inline(never)]
+    fn separate(&mut self, val: &mut VmVal) {
+        let shared = crate::fast::duplicate(self.cell(*val));
+        // Not the last owner, so this frees nothing.
+        self.rc[val.handle() as usize] -= 1;
+        *val = val.with_handle(self.alloc(shared));
+    }
+
     /// Prepares `*val` for mutation through `&mut Rc<PhpArray>` with exact COW
-    /// semantics. If slab `rc > 1`, separates the slab slot by O(1) `Rc::clone`
+    /// semantics. If the handle is shared, it separates by O(1) `Rc::clone`
     /// (preserving inner `Rc::strong_count` so `Rc::make_mut` performs COW only
     /// when a write actually occurs). Caller must update `rc_bits` if `*val`
-    /// transitions from `EMPTY_ARR` to `TAG_ARR`.
-    #[inline(always)]
+    /// transitions from `EMPTY_ARR` to `TAG_ARR`, and must write `*val` back
+    /// in any case: it may name another handle now.
+    #[inline(never)]
     pub fn make_array_rc_mut(&mut self, val: &mut VmVal) -> Option<&mut Rc<PhpArray>> {
         if val.is_arr_handle() {
-            let h = val.handle();
-            if self.arrays.refcount(h) == 1 {
-                Some(self.arrays.get_mut(h))
-            } else {
-                let rc = self.arrays.get(h).clone();
-                let h2 = self.arrays.alloc(rc);
-                self.arrays.dec_ref(h);
-                *val = VmVal::arr_handle(h2);
-                Some(self.arrays.get_mut(h2))
+            if self.refcount(*val) != 1 {
+                self.separate(val);
             }
         } else if val.is_empty_arr() {
-            let h = self.arrays.alloc(self.empty_array.clone());
-            *val = VmVal::arr_handle(h);
-            Some(self.arrays.get_mut(h))
+            let empty = self.empty_array.clone();
+            *val = VmVal::arr_handle(self.alloc(Value::Array(empty)));
         } else {
-            None
+            return None;
+        }
+        match &mut self.cells[val.handle() as usize] {
+            Value::Array(array) => Some(array),
+            _ => wrong_cell(),
         }
     }
 
     /// Prepares `*val` for in-place array mutation with exact PHP COW semantics
-    /// (both slab `rc` and inner `Rc::strong_count`).
+    /// (both the handle's count and inner `Rc::strong_count`).
     ///
     /// NOTE: If `*val` transitions from `EMPTY_ARR` to `TAG_ARR`, the caller
-    /// MUST update `rc_bits` for the owning slot!
-    #[inline(always)]
+    /// MUST update `rc_bits` for the owning slot, and it must write `*val`
+    /// back in any case!
+    #[inline]
     pub fn make_array_mut(&mut self, val: &mut VmVal) -> Option<&mut PhpArray> {
-        if val.is_arr_handle() {
-            let h = val.handle();
-            if self.arrays.refcount(h) == 1 {
-                Some(Rc::make_mut(self.arrays.get_mut(h)))
-            } else {
-                let cloned = (**self.arrays.get(h)).clone();
-                let h2 = self.arrays.alloc(Rc::new(cloned));
-                self.arrays.dec_ref(h);
-                *val = VmVal::arr_handle(h2);
-                Some(Rc::make_mut(self.arrays.get_mut(h2)))
-            }
-        } else if val.is_empty_arr() {
-            let h = self.arrays.alloc(Rc::new(PhpArray::new()));
-            *val = VmVal::arr_handle(h);
-            Some(Rc::make_mut(self.arrays.get_mut(h)))
-        } else {
-            None
-        }
+        self.make_array_rc_mut(val).map(Rc::make_mut)
     }
 
     /// Prepares `*val` for in-place `PhpString` mutation with exact PHP COW
-    /// semantics. Caller must update `rc_bits` if `*val` becomes `TAG_STR`.
-    #[inline(always)]
+    /// semantics. Caller must update `rc_bits` if `*val` becomes `TAG_STR`,
+    /// and must write `*val` back in any case.
+    #[inline(never)]
     pub fn make_string_mut(&mut self, val: &mut VmVal) -> Option<&mut PhpString> {
         match val.bits() & VmVal::TAG_MASK {
             VmVal::TAG_STR => {
-                let h = val.handle();
-                if self.strings.refcount(h) == 1 {
-                    Some(self.strings.get_mut(h))
-                } else {
-                    let cloned = self.strings.get(h).clone();
-                    let h2 = self.strings.alloc(cloned);
-                    self.strings.dec_ref(h);
-                    *val = VmVal::str_handle(h2);
-                    Some(self.strings.get_mut(h2))
+                if self.refcount(*val) != 1 {
+                    self.separate(val);
                 }
             }
-            VmVal::TAG_INTERNED => {
-                let s = PhpString::from(val.intern_id().resolve().as_bytes());
-                let h = self.strings.alloc(s);
-                *val = VmVal::str_handle(h);
-                Some(self.strings.get_mut(h))
+            VmVal::TAG_INTERNED | VmVal::TAG_SMALLSTR => {
+                let mut small = [0; 5];
+                let string = PhpString::from(self.str_bytes(*val, &mut small)?);
+                *val = VmVal::str_handle(self.alloc(Value::String(string)));
             }
-            VmVal::TAG_SMALLSTR => {
-                let (buf, len) = val.small_str_bytes();
-                let s = PhpString::from(&buf[..len]);
-                let h = self.strings.alloc(s);
-                *val = VmVal::str_handle(h);
-                Some(self.strings.get_mut(h))
-            }
-            _ => None,
+            _ => return None,
+        }
+        match &mut self.cells[val.handle() as usize] {
+            Value::String(string) => Some(string),
+            _ => wrong_cell(),
         }
     }
 
     /// Exact PHP truthiness without constructing a temporary `Value`.
     #[inline(always)]
     pub fn is_truthy(&self, val: VmVal) -> bool {
+        if let Some(boolean) = val.as_bool() {
+            return boolean;
+        }
+        self.converted_truth(val)
+    }
+
+    #[inline(never)]
+    fn converted_truth(&self, val: VmVal) -> bool {
+        if val.is_rc() {
+            return phera_value::to_bool(self.cell(val));
+        }
         if val.is_float() {
             return val.f64_unchecked() != 0.0;
         }
         match val.bits() & VmVal::TAG_MASK {
-            VmVal::TAG_BASE => val.bits() == VmVal::TRUE.bits(),
             VmVal::TAG_INT48 => (val.bits() & VmVal::PAYLOAD_MASK) != 0,
             VmVal::TAG_INTERNED => val.intern_id().resolve().is_truthy(),
             VmVal::TAG_SMALLSTR => val.small_str_is_truthy(),
-            VmVal::TAG_STR => {
-                let b = self.strings.get(val.handle()).as_bytes();
-                !(b.is_empty() || b == b"0")
-            }
-            VmVal::TAG_ARR => !self.arrays.get(val.handle()).is_empty(),
-            VmVal::TAG_OBJ => {
-                phera_value::to_bool(&Value::Object(self.objects.get(val.handle()).clone()))
-            }
-            _ => match val.bits() & VmVal::SUB_MASK {
-                VmVal::TAG_REF => phera_value::to_bool(&self.refs.get(val.handle()).borrow()),
-                VmVal::TAG_RES => true,
-                VmVal::TAG_BOXED_INT => *self.boxed_i.get(val.handle()) != 0,
-                _ => false,
-            },
+            _ => val == VmVal::TRUE,
         }
     }
 
     /// Exact PHP `TypeMask` for a non-reference `VmVal`, matching `crate::types::own_type`.
-    #[inline(always)]
+    #[inline]
     pub fn own_type(&self, val: VmVal) -> TypeMask {
         if val.is_float() {
             return TypeMask::FLOAT;
         }
         match val.bits() & VmVal::TAG_MASK {
-            VmVal::TAG_BASE => match val.bits() {
-                x if x == VmVal::NULL.bits() => TypeMask::NULL,
-                x if x == VmVal::FALSE.bits() => TypeMask::FALSE,
-                x if x == VmVal::TRUE.bits() => TypeMask::TRUE,
-                x if x == VmVal::EMPTY_ARR.bits() => TypeMask::ARRAY,
-                _ => TypeMask::default(),
-            },
             VmVal::TAG_INT48 => TypeMask::INT,
             VmVal::TAG_INTERNED | VmVal::TAG_SMALLSTR | VmVal::TAG_STR => TypeMask::STRING,
             VmVal::TAG_ARR => TypeMask::ARRAY,
             VmVal::TAG_OBJ => TypeMask::OBJECT,
-            _ => match val.bits() & VmVal::SUB_MASK {
-                VmVal::TAG_BOXED_INT => TypeMask::INT,
+            _ => match val {
+                VmVal::NULL => TypeMask::NULL,
+                VmVal::FALSE => TypeMask::FALSE,
+                VmVal::TRUE => TypeMask::TRUE,
+                VmVal::EMPTY_ARR => TypeMask::ARRAY,
+                _ if val.is_boxed_int_handle() => TypeMask::INT,
                 _ => TypeMask::default(),
             },
         }
@@ -826,7 +656,7 @@ mod tests {
         assert_eq!(heap.live_count(), 1);
 
         heap.inc_ref(v);
-        assert_eq!(heap.boxed_i.refcount(v.handle()), 2);
+        assert_eq!(heap.refcount(v), 2);
         heap.dec_ref(v);
         assert_eq!(heap.live_count(), 1);
         heap.dec_ref(v);
@@ -843,7 +673,7 @@ mod tests {
 
         let b = a;
         heap.inc_ref(b);
-        assert_eq!(heap.arrays.refcount(a.handle()), 2);
+        assert_eq!(heap.refcount(a), 2);
 
         // Mutating `a` must separate from `b` even though inner Rc::strong_count == 1.
         let arr_a = heap.make_array_mut(&mut a).unwrap();

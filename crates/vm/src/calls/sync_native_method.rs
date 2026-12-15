@@ -60,10 +60,7 @@ impl Vm {
         {
             return fallback;
         }
-        let mut mat: [Option<Value>; 4] = [const { None }; 4];
-        self.registers
-            .materialize_window(call.base(), count, &mut mat[..count]);
-        if !super::native_signature::accepts(entry.params, &mat[..count]) {
+        if !super::native_signature::accepts_vm(entry.params, raw_slots, &self.registers.heap) {
             return fallback;
         }
         let (_, details) = self.call_stack.pop_call()?;
@@ -177,10 +174,8 @@ impl Vm {
         {
             return fallback;
         }
-        let mut mat: [Option<Value>; 2] = [const { None }; 2];
-        self.registers
-            .materialize_window(call.base(), count, &mut mat[..count]);
-        if !super::native_signature::accepts_ready(entry.params, &mat[..count]) {
+        if !super::native_signature::accepts_ready_vm(entry.params, raw_slots, &self.registers.heap)
+        {
             return fallback;
         }
         let mut arguments = [const { Value::Null }; 2];

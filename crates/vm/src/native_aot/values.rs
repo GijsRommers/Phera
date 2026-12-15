@@ -657,7 +657,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             return self.put_vm(ip, dst, VmVal::EMPTY_ARR);
         }
         let array = Rc::new(PhpArray::with_capacity(capacity as usize));
-        let val = self.machine.registers.heap.alloc_array(array);
+        let val = self.machine.registers.heap.alloc_arr(array);
         self.put_vm(ip, dst, val)
     }
 

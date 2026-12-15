@@ -838,14 +838,14 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         {
             return None;
         }
-        let mut mat: [Option<Value>; 6] = [const { None }; 6];
-        for (dst, &v) in mat[..args.len()].iter_mut().zip(args) {
-            *dst = self.machine.registers.heap.to_value(v);
-        }
-        if !crate::calls::native_signature::accepts_direct(entry.params, &mat[..args.len()]) {
+        let heap = &self.machine.registers.heap;
+        if !crate::calls::native_signature::accepts_direct_vm(entry.params, args, heap) {
             return None;
         }
-        let out = direct(object, &mat[..args.len()])?;
+        let operands: crate::calls::registers::Operands =
+            args.iter().map(|&value| heap.to_value(value)).collect();
+        let out = direct(object, &operands)?;
+        drop(operands);
         Some(self.machine.registers.heap.from_value(out))
     }
 
@@ -874,14 +874,14 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             .machine
             .relative_native_reader(function.0, class, method)?;
         let direct = entry.direct?;
-        let mut mat: [Option<Value>; 6] = [const { None }; 6];
-        for (dst, &v) in mat[..args.len()].iter_mut().zip(args) {
-            *dst = self.machine.registers.heap.to_value(v);
-        }
-        if !crate::calls::native_signature::accepts_direct(entry.params, &mat[..args.len()]) {
+        let heap = &self.machine.registers.heap;
+        if !crate::calls::native_signature::accepts_direct_vm(entry.params, args, heap) {
             return None;
         }
-        let out = direct(object, &mat[..args.len()])?;
+        let operands: crate::calls::registers::Operands =
+            args.iter().map(|&value| heap.to_value(value)).collect();
+        let out = direct(object, &operands)?;
+        drop(operands);
         Some(self.machine.registers.heap.from_value(out))
     }
 
@@ -1526,7 +1526,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             self.machine
                 .registers
                 .heap
-                .alloc_array(Rc::new(PhpArray::with_capacity(capacity as usize)))
+                .alloc_arr(Rc::new(PhpArray::with_capacity(capacity as usize)))
         }
     }
 
