@@ -1072,13 +1072,15 @@ fn build_native_crate(
         .arg(&manifest_path)
         .arg("--target-dir")
         .arg(&target_dir);
-    // Every native build gets the Leap 4 code-layout flags on top of the
-    // caller's own rustflags, plus any PGO profile flag. An env
-    // `CARGO_ENCODED_RUSTFLAGS` overrides the `[build] rustflags` of any
-    // `.cargo/config.toml`, so the generated crate is always laid out like a
-    // PGO build of `phera` itself.
-    command.env("CARGO_ENCODED_RUSTFLAGS", native_build_rustflags(pgo));
-    command.env_remove("RUSTFLAGS");
+    // On Linux x86_64 (ELF), every native build gets the Leap 4 code-layout
+    // flags on top of the caller's own rustflags, plus any PGO profile flag.
+    // An env `CARGO_ENCODED_RUSTFLAGS` overrides `.cargo/config.toml`, so the
+    // generated crate is always laid out like a PGO build of `phera` itself.
+    let encoded_flags = native_build_rustflags(pgo);
+    if !encoded_flags.is_empty() {
+        command.env("CARGO_ENCODED_RUSTFLAGS", encoded_flags);
+        command.env_remove("RUSTFLAGS");
+    }
     let status = command
         .status()
         .map_err(|e| format!("failed to invoke cargo: {e}"))?;
@@ -1105,15 +1107,19 @@ fn build_native_crate(
     })
 }
 
-/// LLVM code-layout flags for every `phera build` native binary: split the
-/// cold basic blocks of hot functions into `.text.unlikely`
+/// LLVM code-layout flags for `phera build` native binaries on Linux x86_64
+/// (ELF): split the cold basic blocks of hot functions into `.text.unlikely`
 /// (`-split-machine-functions`) and align each function to a 64-byte cache
 /// line (`-align-all-functions=6`), so hot VM code never shares an L1I line
 /// with cold code. Plain `-Cllvm-args`, accepted by stable rustc.
-const NATIVE_LAYOUT_FLAGS: [&str; 2] = [
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const NATIVE_LAYOUT_FLAGS: &[&str] = &[
     "-Cllvm-args=-split-machine-functions",
     "-Cllvm-args=-align-all-functions=6",
 ];
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+const NATIVE_LAYOUT_FLAGS: &[&str] = &[];
 
 /// The caller's rustc flags (`CARGO_ENCODED_RUSTFLAGS`, else `RUSTFLAGS`).
 fn rustflags_from_env() -> Vec<String> {
@@ -1230,13 +1236,18 @@ mod tests {
 
     #[test]
     fn native_build_rustflags_have_layout_then_pgo_flags() {
-        // The layout flags must appear in order, with the PGO flag last, no
-        // matter which rustflags the test binary itself was built with.
+        // On targets with layout flags (Linux x86_64), the layout flags must
+        // appear in order, with the PGO flag last, no matter which rustflags
+        // the test binary itself was built with.
         let layout = NATIVE_LAYOUT_FLAGS.join("\x1f");
         let flags = native_build_rustflags(Some("-Cprofile-use=/p"));
-        assert!(flags.contains(&layout), "{flags}");
-        assert!(flags.ends_with("\x1f-Cprofile-use=/p"), "{flags}");
-        let flags = native_build_rustflags(None);
-        assert!(flags.ends_with(&layout), "{flags}");
+        if layout.is_empty() {
+            assert!(flags.ends_with("-Cprofile-use=/p"), "{flags}");
+        } else {
+            assert!(flags.contains(&layout), "{flags}");
+            assert!(flags.ends_with("\x1f-Cprofile-use=/p"), "{flags}");
+            let flags = native_build_rustflags(None);
+            assert!(flags.ends_with(&layout), "{flags}");
+        }
     }
 }
