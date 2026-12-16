@@ -67,6 +67,24 @@ fn dispatch(
         return ExitCode::FAILURE;
     }
 
+    let bodies = std::env::var_os("PHERA_AOT2_STATISTICS")
+        .and(registry.registry.as_ref())
+        .and_then(|registry| registry.aot2().cloned());
+    if let Some(bodies) = &bodies {
+        bodies.record_leaves();
+    }
+    let code = run_command(command, registry, embedded);
+    if let Some(bodies) = bodies {
+        eprint!("{}", bodies.report());
+    }
+    code
+}
+
+fn run_command(
+    command: Result<Command, String>,
+    registry: LinkedRegistry,
+    embedded: Option<&'static [u8]>,
+) -> ExitCode {
     match command {
         Ok(Command::Run(options)) => run::script(options, registry, embedded),
         Ok(Command::Build(options)) => build::run(*options),

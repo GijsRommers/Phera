@@ -48,7 +48,7 @@ use crate::calls::frame_extras::IssetEntry;
 use crate::calls::prepared_call::CallKind;
 use crate::classes::class::ClassOrigin;
 use crate::classes::property_facts::PropertyFacts;
-use crate::classes::{Class, Method, MethodBody};
+use crate::classes::{Class, ClassTable, Method, MethodBody};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 use crate::magic_properties::{PropertyGuard, PropertyHook};
 use crate::unit_caches::{PropSite, SiteRecord};
@@ -125,6 +125,68 @@ fn plain_magic_clone(code: &CodeTable, class: &Class) -> Option<Option<FunctionI
         return None;
     }
     Some(Some(function))
+}
+
+/// A copy of `original`, where that needs no PHP code but the `__clone` it
+/// answers, which `allows` has agreed to. `None` leaves the clone, and any
+/// error, to the VM.
+#[inline]
+pub(crate) fn copy_plain(
+    (code, classes, unset_typed_properties): (
+        &CodeTable,
+        &mut ClassTable,
+        &foldhash::HashMap<u32, crate::magic_properties::UnsetProperties>,
+    ),
+    original: &Rc<Object>,
+    allows: impl FnOnce(Option<FunctionIndex>) -> bool,
+) -> Option<(Rc<Object>, Option<FunctionIndex>)> {
+    if (classes.has_lazy_objects && original.lazy().is_some())
+        || crate::magic_properties::has_unset_properties(unset_typed_properties, original)
+    {
+        return None;
+    }
+    let class = classes.for_object(original)?;
+    if class.kind != ClassKind::Class
+        || class.is_throwable
+        || class.origin == ClassOrigin::Closure
+        || class
+            .magic
+            .as_ref()
+            .is_some_and(|magic| magic.destruct.is_some())
+    {
+        return None;
+    }
+    // The native state: copied by a plain function, or none to copy
+    // (`stdClass`); the VM refuses a native object that holds state its
+    // class cannot copy.
+    let policy = class.hooks.as_ref().and_then(|hooks| hooks.clone);
+    match policy {
+        Some(NativeClone::Copy(_) | NativeClone::CopyWithHandle(_)) => {}
+        None if !class.has_native_layout
+            || matches!(
+                crate::reference_holders::has_extension_state(original),
+                Ok(false)
+            ) => {}
+        _ => return None,
+    }
+    let hook = plain_magic_clone(code, &class)?;
+    if !allows(hook) {
+        return None;
+    }
+    // A reference among the properties is detached or tracked by the VM.
+    let copied = original.with_properties(|properties| {
+        (!properties.values().any(Value::is_reference)).then(|| properties.clone())
+    })??;
+    let original = original.clone();
+    let cloned = classes.allocate_with_properties(class, copied);
+    let copy = match policy {
+        Some(NativeClone::Copy(copy)) => copy(&original, &cloned),
+        Some(NativeClone::CopyWithHandle(copy)) => copy(&original, &cloned),
+        _ => Ok(()),
+    };
+    // After an error the VM clones again and throws it; no destructor runs
+    // for this copy, and its id goes back to be taken again.
+    copy.is_ok().then_some((cloned, hook))
 }
 
 impl Machine<'_> {
@@ -473,65 +535,11 @@ impl Machine<'_> {
         else {
             return Step::Slow;
         };
-        if (self.classes.has_lazy_objects && original.lazy().is_some())
-            || crate::magic_properties::has_unset_properties(self.unset_typed_properties, original)
-        {
-            return Step::Slow;
-        }
-        let Some(class) = self.classes.for_object(original) else {
+        let vm = (self.code, &mut *self.classes, self.unset_typed_properties);
+        let fits = |hook: Option<_>| hook.is_none() || self.stack.depth() < self.frame_limit;
+        let Some((cloned, hook)) = copy_plain(vm, original, fits) else {
             return Step::Slow;
         };
-        if class.kind != ClassKind::Class
-            || class.is_throwable
-            || class.origin == ClassOrigin::Closure
-            || class
-                .magic
-                .as_ref()
-                .is_some_and(|magic| magic.destruct.is_some())
-        {
-            return Step::Slow;
-        }
-        // The native state: copied by a plain function, or none to copy
-        // (`stdClass`); the VM refuses a native object that holds state its
-        // class cannot copy.
-        let policy = class.hooks.as_ref().and_then(|hooks| hooks.clone);
-        match policy {
-            Some(NativeClone::Copy(_) | NativeClone::CopyWithHandle(_)) => {}
-            None if !class.has_native_layout
-                || matches!(
-                    crate::reference_holders::has_extension_state(original),
-                    Ok(false)
-                ) => {}
-            _ => return Step::Slow,
-        }
-        let Some(hook) = plain_magic_clone(self.code, &class) else {
-            return Step::Slow;
-        };
-        if hook.is_some() && self.stack.depth() >= self.frame_limit {
-            return Step::Slow;
-        }
-        // A reference among the properties is detached or tracked by the VM.
-        let Some(copied) = original.with_properties(|properties| {
-            (!properties.values().any(Value::is_reference)).then(|| properties.clone())
-        }) else {
-            return Step::Slow;
-        };
-        let Some(copied) = copied else {
-            return Step::Slow;
-        };
-        let original = original.clone();
-        let cloned = self.classes.allocate_with_properties(class, copied);
-        let copy = match policy {
-            Some(NativeClone::Copy(copy)) => copy(&original, &cloned),
-            Some(NativeClone::CopyWithHandle(copy)) => copy(&original, &cloned),
-            _ => Ok(()),
-        };
-        drop(original);
-        if copy.is_err() {
-            // The VM clones again and throws the error; no destructor runs
-            // for this copy, and its id goes back to be taken again.
-            return Step::Slow;
-        }
         let Some(callee) = hook else {
             self.registers
                 .put_fast(base + destination.index(), Value::Object(cloned));

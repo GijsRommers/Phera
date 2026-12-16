@@ -35,7 +35,7 @@ use phera_value::{ArrayKey, Object, SlotRead, Value};
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::prepared_call::CallKind;
 use crate::classes::property_table::PackedProp;
-use crate::classes::{Class, ClassIndex};
+use crate::classes::{Class, ClassIndex, ClassTable};
 use crate::code_table::FunctionIndex;
 use crate::fast::{ScalarStep, duplicate, frees_on_drop, store, store_integer};
 use crate::unit_caches::{PropSite, SiteRecord};
@@ -219,32 +219,8 @@ impl Machine<'_> {
             return None;
         }
         let (name_str, array_key) = self.dynamic_prop_name(position, name_reg)?;
-        let class = object.class.as_any().downcast_ref::<Class>()?;
-        let table = class.property_table();
-        if table.has_native_props() {
-            return None;
-        }
-        let scope = self.caller_scope_index(position);
-        let scope_name = scope.map(|s| self.classes.class(s).name.as_str());
-        if let Some(slot_idx) = class.instance_property_named(name_str, scope_name) {
-            let packed = table.by_slot(slot_idx)?;
-            if !packed.visible_to(scope, self.classes) || !packed.is_plain_readable() {
-                return None;
-            }
-            let found = object.with_properties(|properties| {
-                properties.layout()?;
-                Some(properties.slot(packed.slot()).map(|v| v.deref().clone()))
-            })??;
-            return match found {
-                Some(value) => Some(value),
-                None if quiet && table.quiet_null_when_missing() => Some(Value::Null),
-                None => None,
-            };
-        }
-        if !table.allows_dynamic_read() {
-            return None;
-        }
-        read_dynamic_key(object, &array_key, quiet)
+        let reader = (&*self.classes, self.caller_scope_index(position));
+        read_computed_property(reader, object, (name_str, &array_key), quiet)
     }
 
     /// Borrow the UTF-8 name and non-normalized string [`ArrayKey`] from a
@@ -1271,8 +1247,6 @@ impl Machine<'_> {
         self.write_packed_prop(object, table, packed, scope, value)
     }
 
-    /// Apply visibility, type, and readonly checks for a resolved [`PackedProp`]
-    /// and move `value` directly into `object`'s property slot (zero second clone).
     #[inline(always)]
     fn write_packed_prop(
         &self,
@@ -1282,48 +1256,11 @@ impl Machine<'_> {
         scope: Option<ClassIndex>,
         value: &mut Option<Value>,
     ) -> bool {
-        if !packed.is_direct_assignable() {
-            return false;
-        }
-        if packed.has_set_visibility() && !packed.set_visible_to(scope, self.classes) {
-            return false;
-        }
-        let Some(current) = value.as_mut() else {
-            return false;
+        let writer = PropertyWriter {
+            classes: self.classes,
+            states: self.class_states,
         };
-        let mut widened_float = None;
-        let type_ok = if packed.allows_type(crate::types::own_type(current)) {
-            true
-        } else if let Value::Int(integer) = *current
-            && packed.allows_type(TypeMask::FLOAT)
-        {
-            let float = Value::Float(integer as f64);
-            *current = float.clone();
-            widened_float = Some(float);
-            true
-        } else if packed.has_class_type()
-            && let Value::Object(val_obj) = current
-            && let Some(val_class) = val_obj.class.as_any().downcast_ref::<Class>()
-            && table.allows_object_class(packed.slot(), val_class, self.classes)
-        {
-            true
-        } else {
-            false
-        };
-        if !type_ok {
-            return false;
-        }
-        let ok = if packed.is_readonly() {
-            table.fills_missing_directly()
-                && !self.class_states.clone_scopes.covers(object)
-                && write_readonly_init_direct(object, packed.slot(), value)
-        } else {
-            write_slot_direct(object, packed.slot(), value, table.fills_missing_directly())
-        };
-        if ok && let Some(float) = widened_float {
-            *value = Some(float);
-        }
-        ok
+        writer.write(object, (table, packed), scope, value)
     }
 
     /// Cold fallback for writing an undeclared dynamic property on `stdClass`
@@ -1588,11 +1525,150 @@ impl Machine<'_> {
     }
 }
 
+/// What assigning a declared property takes.
+pub(crate) struct PropertyWriter<'a> {
+    pub(crate) classes: &'a crate::classes::ClassTable,
+    pub(crate) states: &'a crate::classes::class_state::ClassStates,
+}
+
+impl PropertyWriter<'_> {
+    /// Assigns the declared property `key` as code in `scope` does, when
+    /// that takes no conversion, hook or error.
+    pub(crate) fn write_declared(
+        self,
+        object: &Object,
+        key: phera_bytecode::name_keys::PropKey,
+        scope: Option<ClassIndex>,
+        value: &mut Option<Value>,
+    ) -> bool {
+        let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
+            return false;
+        };
+        let table = class.property_table();
+        table
+            .resolve_declared(key, scope)
+            .filter(|packed| packed.visible_to(scope, self.classes))
+            .is_some_and(|packed| self.write(object, (table, packed), scope, value))
+    }
+
+    /// Apply visibility, type, and readonly checks for a resolved [`PackedProp`]
+    /// and move `value` directly into `object`'s property slot (zero second clone).
+    #[inline(always)]
+    fn write(
+        &self,
+        object: &Object,
+        (table, packed): (&crate::classes::property_table::PropertyTable, PackedProp),
+        scope: Option<ClassIndex>,
+        value: &mut Option<Value>,
+    ) -> bool {
+        if !packed.is_direct_assignable() {
+            return false;
+        }
+        if packed.has_set_visibility() && !packed.set_visible_to(scope, self.classes) {
+            return false;
+        }
+        let Some(current) = value.as_mut() else {
+            return false;
+        };
+        let mut widened_float = None;
+        let type_ok = if packed.allows_type(crate::types::own_type(current)) {
+            true
+        } else if let Value::Int(integer) = *current
+            && packed.allows_type(TypeMask::FLOAT)
+        {
+            let float = Value::Float(integer as f64);
+            *current = float.clone();
+            widened_float = Some(float);
+            true
+        } else if packed.has_class_type()
+            && let Value::Object(val_obj) = current
+            && let Some(val_class) = val_obj.class.as_any().downcast_ref::<Class>()
+            && table.allows_object_class(packed.slot(), val_class, self.classes)
+        {
+            true
+        } else {
+            false
+        };
+        if !type_ok {
+            return false;
+        }
+        let ok = if packed.is_readonly() {
+            table.fills_missing_directly()
+                && !self.states.clone_scopes.covers(object)
+                && write_readonly_init_direct(object, packed.slot(), value)
+        } else {
+            write_slot_direct(object, packed.slot(), value, table.fills_missing_directly())
+        };
+        if ok && let Some(float) = widened_float {
+            *value = Some(float);
+        }
+        ok
+    }
+}
+
+/// A property no class declares, of an object without `__get`.
+#[cold]
+#[inline(never)]
+pub(crate) fn read_dynamic_property(
+    code: &crate::code_table::CodeTable,
+    (function, name): (crate::code_table::FunctionIndex, NameId),
+    object: &Object,
+    table: &crate::classes::property_table::PropertyTable,
+    quiet: bool,
+) -> Option<Value> {
+    if !table.allows_dynamic_read()
+        || code
+            .unit(function)
+            .names
+            .get(name.index())?
+            .starts_with('\0')
+    {
+        return None;
+    }
+    let key = code.cache(function).names.get(name.index())?;
+    read_dynamic_key(object, &key.key, quiet)
+}
+
+/// `$object->{$name}` of an object that is not lazy, read by `scope`. `None`
+/// for anything but a plain read.
+pub(crate) fn read_computed_property(
+    (classes, scope): (&ClassTable, Option<ClassIndex>),
+    object: &Object,
+    (name, key): (&str, &ArrayKey),
+    quiet: bool,
+) -> Option<Value> {
+    let class = object.class.as_any().downcast_ref::<Class>()?;
+    let table = class.property_table();
+    if table.has_native_props() {
+        return None;
+    }
+    let scope_name = scope.map(|scope| classes.class(scope).name.as_str());
+    let Some(slot) = class.instance_property_named(name, scope_name) else {
+        if !table.allows_dynamic_read() {
+            return None;
+        }
+        return read_dynamic_key(object, key, quiet);
+    };
+    let packed = table.by_slot(slot)?;
+    if !packed.visible_to(scope, classes) || !packed.is_plain_readable() {
+        return None;
+    }
+    let found = object.with_properties(|properties| {
+        properties.layout()?;
+        Some(properties.slot(packed.slot()).map(|v| v.deref().clone()))
+    })??;
+    match found {
+        Some(value) => Some(value),
+        None if quiet && table.quiet_null_when_missing() => Some(Value::Null),
+        None => None,
+    }
+}
+
 /// Moves `value` into a declared property's slot, or says `false` so that
 /// the general path does it: for a reference in the slot, and for an empty
 /// slot unless `fill_missing` (see `PropertyTable::fills_missing_directly`).
 #[inline(always)]
-pub(super) fn write_slot_direct(
+pub(crate) fn write_slot_direct(
     object: &Object,
     slot: usize,
     value: &mut Option<Value>,

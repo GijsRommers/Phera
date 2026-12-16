@@ -86,6 +86,9 @@ pub struct CompiledBodyPair {
     /// code costs, so `Machine::run` does not enter it (see
     /// [`Self::entered_at`]); native callers still run it in place.
     pub leaf: bool,
+    /// An AOT 2.0 body ([`crate::aot2`]), which works on registers of its
+    /// own: the loop leaves to the VM, which runs it.
+    pub hosted: bool,
 }
 
 impl CompiledBodyPair {
@@ -99,8 +102,19 @@ impl CompiledBodyPair {
             defers_to_fast_tier: false,
             direct: None,
             leaf: false,
+            hosted: false,
         }
     }
+
+    /// Stands for an AOT 2.0 body.
+    pub(crate) const HOSTED: Self = Self {
+        unguarded: hand_over,
+        guarded: None,
+        defers_to_fast_tier: false,
+        direct: None,
+        leaf: false,
+        hosted: true,
+    };
 
     /// The unguarded body of a function lowered from bytecode, which leaves
     /// the functions Tier 2 runs to Tier 2, and the guarded loop to the
@@ -112,6 +126,7 @@ impl CompiledBodyPair {
             defers_to_fast_tier: true,
             direct: None,
             leaf: false,
+            hosted: false,
         }
     }
 
@@ -127,6 +142,7 @@ impl CompiledBodyPair {
             defers_to_fast_tier: true,
             direct: None,
             leaf: false,
+            hosted: false,
         }
     }
 
@@ -176,7 +192,7 @@ impl CompiledBodyPair {
             return self.guarded.is_some();
         }
         match self.direct {
-            None => true,
+            None => !self.hosted || ip == 0,
             Some(restarts) => ip == 0 && !restarts.off(),
         }
     }
@@ -223,6 +239,11 @@ impl CompiledBodyPair {
             (self.unguarded)(&mut ctx, base, resume)
         }
     }
+}
+
+/// The loop never calls the body of a hosted function.
+fn hand_over(_: &mut NativeAotCtx<'_, '_, false>, _: usize, resume: u32) -> CompiledExit {
+    CompiledExit::InterpretFrame { ip: resume }
 }
 
 /// Control-flow exit returned by a [`CompiledBody`] to `Machine::run`.
@@ -288,6 +309,7 @@ pub struct NativeAotRegistry {
     abi: NativeAbi,
     by_unit: HashMap<[u8; 16], Box<[CompiledFnEntry]>>,
     total_functions: usize,
+    aot2: Option<std::sync::Arc<crate::aot2::Aot2Program>>,
 }
 
 impl NativeAotRegistry {
@@ -297,6 +319,7 @@ impl NativeAotRegistry {
             abi,
             by_unit: HashMap::new(),
             total_functions: 0,
+            aot2: None,
         }
     }
 
@@ -324,6 +347,7 @@ impl NativeAotRegistry {
             abi,
             by_unit,
             total_functions,
+            aot2: None,
         }
     }
 
@@ -355,6 +379,17 @@ impl NativeAotRegistry {
     ) -> Self {
         self.register(unit_source_hash, ordinal, body);
         self
+    }
+
+    /// Adds the AOT 2.0 bodies of the same build.
+    pub fn with_aot2(mut self, tables: crate::aot2::ProgramTables) -> Self {
+        self.aot2 = Some(std::sync::Arc::new(crate::aot2::Aot2Program::new(tables)));
+        self
+    }
+
+    /// The AOT 2.0 bodies of the build.
+    pub fn aot2(&self) -> Option<&std::sync::Arc<crate::aot2::Aot2Program>> {
+        self.aot2.as_ref()
     }
 
     /// The runtime ABI hashes this registry was generated against.
@@ -687,7 +722,8 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
             return None;
         }
         let body = self.machine.code.compiled_body(next.frame.function)?;
-        if !body.runs_at::<G>(next.ip)
+        if body.hosted
+            || !body.runs_at::<G>(next.ip)
             || (!G && body.yields_to_fast_tier(self.machine.code.facts(next.frame.function)))
         {
             return None;

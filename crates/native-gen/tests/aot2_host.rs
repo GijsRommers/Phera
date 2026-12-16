@@ -1,0 +1,160 @@
+//! Runs AOT 2.0 code in the VM and checks it against the interpreter and PHP
+//! 8.5.
+//!
+//! `aot2_codegen` hosts generated code in a small machine that counts every
+//! reference. Here the host is the real one, so these scripts are about what
+//! only it does: instructions left to the interpreter, calls the build could
+//! not resolve, frames for whoever looks at the stack, and declarations that
+//! turn compiled code off.
+//!
+//! When the generator or the bytecode changes, regenerate the code with
+//! `PHERA_BLESS=1 cargo test -p phera-native-gen --test aot2_host` and review
+//! the diff.
+
+#[allow(dead_code)] // `aot2_codegen` uses the rest.
+#[path = "aot2/program.rs"]
+mod program;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use phera_aot::ImageTarget;
+use phera_bytecode::facts::{BuildMode, SoundMask};
+use phera_extension_api::testing::oracle::{find_php, php_version_id};
+use phera_native_gen::aot2::emit::{Build, Emitted, emit};
+use phera_native_gen::aot2::{Native, budget};
+use phera_runtime::Runtime;
+use phera_runtime::image::{native_abi, native_facts, native_inventory};
+use phera_vm::aot2::ProgramTables;
+use phera_vm::native_aot::NativeAotRegistry;
+
+use program::Program;
+
+macro_rules! code {
+    ($name:ident, $path:literal) => {
+        #[allow(clippy::all, unused)]
+        #[path = $path]
+        mod $name;
+    };
+}
+code!(arithmetic, "fixtures/aot2_host/arithmetic.rs");
+code!(bridge, "fixtures/aot2_host/bridge.rs");
+code!(clone, "fixtures/aot2_host/clone.rs");
+code!(dynamic, "fixtures/aot2_host/dynamic.rs");
+code!(namespaces, "fixtures/aot2_host/namespaces.rs");
+code!(world, "fixtures/aot2_host/world.rs");
+
+fn fixture(file: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/aot2_host")
+        .join(file)
+}
+
+/// What `phera build --aot2-all` makes of a script.
+fn generate(name: &str) -> Emitted {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let script = directory.path().join("index.php");
+    std::fs::copy(fixture(&format!("{name}.php")), script).expect("copy script");
+    let world = Program::load(directory.path(), BuildMode::Hybrid).world;
+    let mut unit = phera_bytecode::CompiledUnit::clone(&world.units[0].unit);
+    unit.facts = Some(Arc::new(world.unit_facts[0].clone()));
+    let native = |native: phera_vm::aot2::NativeFacts| Native {
+        name: native.name,
+        frameless: native.frameless,
+        references: native.references,
+        returns: SoundMask(native.returns.0),
+    };
+    let module = emit(&Build {
+        units: &[&unit],
+        facts: &world.program_facts,
+        natives: native_facts(ImageTarget::Cli)
+            .into_iter()
+            .map(native)
+            .collect(),
+        builtins: &native_inventory(ImageTarget::Cli).functions,
+        hot: None,
+        budget: 4 * budget::DEFAULT_BUDGET,
+        kernels: vec![Vec::new()],
+        everything: true,
+    });
+    module.expect("bodies")
+}
+
+fn run(script: &Path, tables: Option<ProgramTables>) -> (i32, String) {
+    let mut runtime = Runtime::new();
+    if let Some(tables) = tables {
+        let registry = NativeAotRegistry::new(native_abi()).with_aot2(tables);
+        runtime = runtime
+            .try_with_native_registry(Arc::new(registry))
+            .expect("matching runtime ABI hash");
+    }
+    let result = runtime
+        .run_file_blocking(script, &[], None)
+        .expect("run the script in Phera");
+    let output = String::from_utf8_lossy(&result.output).into_owned();
+    (result.status, output)
+}
+
+fn run_php85(script: &Path) -> Option<String> {
+    let php = find_php()?;
+    php_version_id().filter(|id| (80_500..80_600).contains(id))?;
+    let output = Command::new(php)
+        .arg("-n")
+        .arg(script)
+        .env_clear()
+        .output()
+        .expect("run PHP 8.5");
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The committed code is current, and does what the interpreter and PHP do.
+fn check(name: &str, tables: ProgramTables) {
+    let source = generate(name).source;
+    let path = fixture(&format!("{name}.rs"));
+    if std::env::var_os("PHERA_BLESS").is_some() {
+        std::fs::write(&path, &source).expect("write fixture");
+    }
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        committed == source,
+        "{} is stale: run this test with PHERA_BLESS=1",
+        path.display()
+    );
+    let script = fixture(&format!("{name}.php"));
+    let interpreted = run(&script, None);
+    assert_eq!(run(&script, Some(tables)), interpreted, "{name}");
+    if let Some(php) = run_php85(&script) {
+        assert_eq!(interpreted.1, php, "{name}: PHP 8.5 differs");
+    }
+}
+
+#[test]
+fn untyped_arithmetic_keeps_every_representation() {
+    check("arithmetic", arithmetic::TABLES);
+}
+
+#[test]
+fn what_has_no_compiled_form_runs_in_the_interpreter() {
+    check("bridge", bridge::TABLES);
+}
+
+#[test]
+fn clones_run_their_hook_and_spreads_fill_defaults() {
+    check("clone", clone::TABLES);
+}
+
+#[test]
+fn members_are_found_by_name() {
+    check("dynamic", dynamic::TABLES);
+}
+
+#[test]
+fn declarations_the_build_did_not_see_turn_compiled_code_off() {
+    check("world", world::TABLES);
+}
+
+#[test]
+fn calls_in_a_namespace_keep_the_function_they_found() {
+    check("namespaces", namespaces::TABLES);
+}

@@ -1,6 +1,7 @@
 //! Closed-world discovery, whole-program audit, and native or bytecode AOT builds.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
@@ -14,8 +15,13 @@ use phera_aot::{
     AotImage, FileFlags, ImageClassEntry, ImageFileEntry, ImageInput, ImageManifest, ImageTarget,
     blake2b_128, encode_image, write_encoded_image,
 };
-use phera_bytecode::facts::{BuildMode, DynamicKind};
-use phera_native_gen::{CrateEmitConfig, HotFilter, NativeBodies, NativeLto, emit_crate};
+use phera_bytecode::facts::{BuildMode, DynamicKind, SoundMask};
+use phera_native_gen::aot2::Native;
+use phera_native_gen::aot2::emit::{Build, emit};
+use phera_native_gen::{
+    CrateEmitConfig, HotFilter, NativeBodies, NativeLto, emit_crate, hot_entries,
+};
+use phera_vm::aot2::{Kernel, kernel_functions};
 
 pub(crate) const HELP: &str = "\
 Usage:
@@ -39,6 +45,11 @@ Options:
                                           calling one, or only those with a direct form; auto keeps
                                           all while the compiled functions are small (8192 bytecode
                                           instructions), else only direct forms
+  --aot2-budget BYTES                     machine code the compact whole-program bodies of the
+                                          hottest functions may take together (default: 57344;
+                                          0 compiles none)
+  --aot2-all                              also compile the functions whose whole-program bodies are
+                                          expected to be slower than what they replace
   --pgo-generate DIR                      instrument the native executable for LLVM PGO; running it
                                           writes .profraw files into DIR
   --pgo-use FILE                          compile the native executable with LLVM PGO profile data
@@ -93,6 +104,10 @@ pub(crate) struct BuildOptions {
     pub emit_rust_only: bool,
     pub emit_guarded: bool,
     pub native_bodies: Option<NativeBodies>,
+    /// For the AOT 2.0 bodies, in bytes.
+    pub aot2_budget: Option<u32>,
+    /// Not only the bodies that are expected to gain something.
+    pub aot2_all: bool,
     pub hot_filter: Option<PathBuf>,
     pub native_lto: Option<NativeLto>,
     pub pgo: Option<Pgo>,
@@ -170,6 +185,8 @@ impl BuildOptions {
             emit_rust_only: false,
             emit_guarded: false,
             native_bodies: None,
+            aot2_budget: None,
+            aot2_all: false,
             hot_filter: None,
             native_lto: None,
             pgo: None,
@@ -200,6 +217,15 @@ impl BuildOptions {
                         )
                     })?);
                 }
+                "--aot2-budget" => {
+                    let value = arguments
+                        .next()
+                        .ok_or("--aot2-budget needs a number of bytes.")?;
+                    options.aot2_budget = Some(value.parse().map_err(|_| {
+                        format!("Invalid --aot2-budget `{value}`. Expected a number of bytes.")
+                    })?);
+                }
+                "--aot2-all" => options.aot2_all = true,
                 "--hot" => {
                     let value = arguments.next().ok_or("--hot needs a JSON file path.")?;
                     options.hot_filter = Some(PathBuf::from(value));
@@ -318,6 +344,8 @@ impl BuildOptions {
                 (options.emit_rust_only, "--emit-rust-only"),
                 (options.emit_guarded, "--emit-guarded"),
                 (options.native_bodies.is_some(), "--native-bodies"),
+                (options.aot2_budget.is_some(), "--aot2-budget"),
+                (options.aot2_all, "--aot2-all"),
                 (options.hot_filter.is_some(), "--hot"),
                 (options.native_lto.is_some(), "--lto/--native-lto"),
                 (options.pgo.is_some(), "--pgo-generate/--pgo-use"),
@@ -556,8 +584,16 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
                 .join(dir),
             None => project_root.join("var/phera/native"),
         };
-        let hot_filter = match &options.hot_filter {
-            Some(path) => HotFilter::from_json_file(path)?,
+        let hot = match &options.hot_filter {
+            Some(path) => Some(
+                fs::read_to_string(path)
+                    .map_err(|error| format!("cannot read `{}`: {error}", path.display()))
+                    .and_then(|text| hot_entries(&text))?,
+            ),
+            None => None,
+        };
+        let mut hot_filter = match &hot {
+            Some(entries) => HotFilter::Only(entries.iter().map(|entry| entry.at).collect()),
             None => HotFilter::All,
         };
         let workspace_root = find_phera_workspace_root()?;
@@ -568,18 +604,75 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         if let Some(bodies) = options.native_bodies {
             emit_cfg.bodies = bodies;
         }
-        let unit_refs: Vec<_> = input
+        let unit_arcs: Vec<_> = input
             .files
             .iter()
             .filter_map(|file| match primary_target {
                 ImageTarget::Cli => file.unit_cli,
                 ImageTarget::Web => file.unit_web,
             })
-            .map(|id| input.units[id as usize].as_ref())
+            .map(|id| &input.units[id as usize])
             .collect();
+        let unit_refs: Vec<_> = unit_arcs.iter().map(|unit| unit.as_ref()).collect();
         // Keep the generated sources and their matching image together
         // through compilation when another build uses the same crate directory.
         let _crate_lock = lock_build_directory(&native_out, ".phera-generate.lock")?;
+        let budget = options
+            .aot2_budget
+            .unwrap_or(phera_native_gen::aot2::budget::DEFAULT_BUDGET);
+        // Tier 2 recurses on integers faster than compiled code, which would
+        // only keep the function from it.
+        let kernels: Vec<_> = unit_arcs
+            .iter()
+            .map(|unit| kernel_functions(unit))
+            .collect();
+        let recursive: BTreeSet<_> = unit_arcs
+            .iter()
+            .zip(&kernels)
+            .filter_map(|(unit, found)| Some((unit.source_hash?, found)))
+            .flat_map(|(hash, found)| {
+                let recursive = found.iter().filter(|(_, kind)| *kind == Kernel::Recursion);
+                recursive.map(move |(at, _)| (hash, 1 + *at as u32))
+            })
+            .collect();
+        if !recursive.is_empty() {
+            hot_filter = HotFilter::Except(Box::new(hot_filter), recursive);
+        }
+        // The program-wide tables number the units of one target.
+        if budget != 0
+            && effective_target != BuildTarget::Both
+            && let Some(facts) = &input.program_facts
+            && let Some(aot2) = emit(&Build {
+                units: &unit_refs,
+                facts,
+                natives: aot2_natives(primary_target),
+                builtins: &phera_runtime::image::native_inventory(primary_target).functions,
+                hot: hot.as_ref().map(|entries| {
+                    let calls = entries.iter().map(|entry| (entry.at, entry.calls));
+                    calls.collect()
+                }),
+                budget,
+                kernels: kernels
+                    .iter()
+                    .map(|found| found.iter().map(|&(at, _)| at).collect())
+                    .collect(),
+                everything: options.aot2_all,
+            })
+        {
+            eprintln!(
+                "Compiled {} functions into whole-program bodies ({} bytes charged with their helpers, {} functions unsuitable)",
+                aot2.module.bodies.len(),
+                aot2.module.selection.total(),
+                aot2.module.skipped.len()
+            );
+            if std::env::var_os("PHERA_AOT2_STATISTICS").is_some() {
+                for (work, name, reason) in aot2.missing.iter().take(400) {
+                    eprintln!("aot2: no body {work:>10} {name}: {reason}");
+                }
+            }
+            hot_filter = HotFilter::Except(Box::new(hot_filter), aot2.compiled);
+            emit_cfg.aot2 = Some(aot2.source);
+        }
         let generated = emit_crate(
             &native_out,
             &emit_cfg,
@@ -640,6 +733,18 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         started.elapsed().as_millis()
     );
     Ok(ExitCode::SUCCESS)
+}
+
+fn aot2_natives(target: ImageTarget) -> Vec<Native> {
+    phera_runtime::image::native_facts(target)
+        .into_iter()
+        .map(|native| Native {
+            name: native.name,
+            frameless: native.frameless,
+            references: native.references,
+            returns: SoundMask(native.returns.0),
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]

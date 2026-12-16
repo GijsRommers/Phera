@@ -399,7 +399,8 @@ echo middle(10);
     // adds the guarded one.
     assert!(generated.mod_rs.contains("CompiledBodyPair::lowered("));
     assert!(generated.mod_rs.contains("::<false>") && !generated.mod_rs.contains("::<true>"));
-    let guarded = phera_native_gen::render_generated_mod(native_abi(), &generated.units, true);
+    let guarded =
+        phera_native_gen::render_generated_mod(native_abi(), &generated.units, true, false);
     assert!(guarded.contains("CompiledBodyPair::lowered_with_guarded("));
     assert!(guarded.contains("::<false>") && guarded.contains("::<true>"));
 }

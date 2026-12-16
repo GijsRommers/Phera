@@ -260,6 +260,76 @@ pub(crate) struct FastFunction {
     pub(crate) is_empty_return_null: bool,
 }
 
+/// What Tier 2 has for a function beyond its ordinary instructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kernel {
+    /// A loop over numbers or list elements.
+    Loop,
+    /// Recursion on integers.
+    Recursion,
+}
+
+/// The functions of a file that the interpreter has a [`Kernel`] for, by their
+/// place in `unit.functions`. For a build, which then compiles one only if it
+/// does better.
+pub fn kernel_functions(unit: &Arc<phera_bytecode::CompiledUnit>) -> Vec<(usize, Kernel)> {
+    use crate::function_facts::FastCandidate;
+    let mut code = None;
+    let mut tier_two = |index: usize| {
+        let (code, first) = code.get_or_insert_with(|| {
+            let mut code = crate::code_table::CodeTable::default();
+            let first = code.load(unit);
+            (code, first)
+        });
+        let (fast, _) = lower::lower_function(code, code.declared(*first, index), true)?;
+        let whole_loop = |op: &FastOp| {
+            matches!(
+                op.op,
+                Op::ArrAddFromArr
+                    | Op::ArrAddFromArrLoop
+                    | Op::Arr2DMulAddLoop
+                    | Op::Arr2DSetInt
+                    | Op::ArrUnsetStepLoop
+                    | Op::ArrSetRegStepLoop
+            )
+        };
+        let recursion = fast.int_rec.as_ref();
+        if recursion.is_some_and(|rec| rec.kernel != int_rec::RecKernel::General) {
+            return Some(Kernel::Recursion);
+        }
+        let loops = !fast.scalar_loops.is_empty()
+            || !fast.list_loops.is_empty()
+            || fast.ops.iter().any(whole_loop);
+        loops.then_some(Kernel::Loop)
+    };
+    let kernel = |(index, function): (usize, &phera_bytecode::Function)| {
+        let candidate = lower::classify_fast_candidate(function, Some(index as u32));
+        let found = match candidate {
+            FastCandidate::None => None,
+            _ => tier_two(index),
+        };
+        let found = found.or_else(|| adds_by_key(function).then_some(Kernel::Loop));
+        Some((index, found?))
+    };
+    unit.functions
+        .iter()
+        .enumerate()
+        .filter_map(kernel)
+        .collect()
+}
+
+/// `foreach ($from as $key => $value) { $sum[$key] += $value; }`.
+fn adds_by_key(function: &phera_bytecode::Function) -> bool {
+    let matches_at = |(at, instruction): (usize, &phera_bytecode::Instruction)| match *instruction {
+        phera_bytecode::Instruction::IterNextKeyed { key, value, .. } => {
+            crate::calls::execution_loop::match_keyed_add_loop_fn(function, at, key, value)
+                .is_some()
+        }
+        _ => false,
+    };
+    function.instructions.iter().enumerate().any(matches_at)
+}
+
 /// Cached compilation status of a `FunctionIndex` inside `CodeTable`.
 #[derive(Clone)]
 pub(crate) enum FastEntry {

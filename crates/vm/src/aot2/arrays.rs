@@ -1,0 +1,472 @@
+//! Array elements as compiled code reads and writes them.
+//!
+//! ```php
+//! $rows[$id]['name'] = $name;     // write_dims: [$id, 'name']
+//! $list[] = $value;               // array_push
+//! ```
+//!
+//! A write is checked first, without touching anything, and then done in
+//! place when the body holds the only reference. Whatever PHP converts,
+//! warns about or reads through a reference is declined.
+
+use std::rc::Rc;
+
+use phera_bytecode::FetchMode;
+use phera_value::{ArrayKey, PhpArray, Value};
+
+use super::abi::{Aot2Res, Aot2Val};
+use super::heap::Heap;
+
+/// An element by a key that needs no conversion.
+#[inline(always)]
+pub(super) fn element<'a>(array: &'a PhpArray, key: &Value) -> Option<&'a Value> {
+    match key {
+        Value::Int(index) => array.get_int(*index),
+        Value::InternedStr(string) => array.get_interned(string),
+        Value::String(string) => array.get_str(string),
+        _ => None,
+    }
+}
+
+#[inline(always)]
+pub(super) fn is_key(value: Aot2Val) -> bool {
+    value.is_int48() || value.is_string()
+}
+
+fn array_key(heap: &Heap, word: Aot2Val) -> ArrayKey {
+    match heap.export(word) {
+        Value::Int(index) => ArrayKey::Int(index),
+        Value::InternedStr(string) => string.to_array_key(),
+        Value::String(string) => ArrayKey::from_string(string),
+        _ => ArrayKey::Int(0),
+    }
+}
+
+/// Whether `array[keys...]` can be assigned without a diagnostic, a
+/// reference or an object on the way. `None`: nothing is there yet.
+pub(super) fn storable(heap: &Heap, array: Option<&PhpArray>, keys: &[Aot2Val]) -> bool {
+    let Some((&key, rest)) = keys.split_first() else {
+        return true;
+    };
+    let child = if key.is_int48() {
+        array.and_then(|array| array.get_int(key.small_int()))
+    } else if key.is_undef() {
+        if array.is_some_and(|array| array.next_free_index() == Some(i64::MAX)) {
+            return false;
+        }
+        None
+    } else if is_key(key) {
+        let mut temp = Value::Null;
+        array.and_then(|array| element(array, heap.view(key, &mut temp)))
+    } else {
+        return false;
+    };
+    match child {
+        None => rest.is_empty() || storable(heap, None, rest),
+        Some(Value::Reference(_)) => false,
+        Some(_) if rest.is_empty() => true,
+        Some(Value::Array(child)) => storable(heap, Some(child), rest),
+        Some(Value::Null) => storable(heap, None, rest),
+        Some(_) => false,
+    }
+}
+
+/// `array[keys...] = value`, after [`storable`]. Answers what was replaced.
+pub(super) fn store(
+    heap: &Heap,
+    array: &mut Rc<PhpArray>,
+    keys: &[Aot2Val],
+    value: Value,
+) -> Option<Value> {
+    let (&key, rest) = keys.split_first()?;
+    let target = Rc::make_mut(array);
+    if rest.is_empty() {
+        if key.is_undef() {
+            let _ = target.push(value);
+            return None;
+        }
+        if key.is_int48() {
+            return target.insert_int(key.small_int(), value);
+        }
+        return target.insert(array_key(heap, key), value);
+    }
+    let key = match key.is_undef() {
+        true => ArrayKey::Int(target.next_free_index().unwrap_or(0)),
+        false => array_key(heap, key),
+    };
+    if !matches!(target.get(&key), Some(Value::Array(_))) {
+        target.insert(key.clone(), Value::empty_array());
+    }
+    match target.get_mut(&key) {
+        Some(Value::Array(child)) => store(heap, child, rest, value),
+        _ => None,
+    }
+}
+
+/// Whether `unset(array[keys...])` finds only arrays on its way.
+pub(super) fn removable(heap: &Heap, array: &PhpArray, keys: &[Aot2Val]) -> bool {
+    let Some((&key, rest)) = keys.split_first() else {
+        return false;
+    };
+    if !is_key(key) {
+        return false;
+    }
+    if rest.is_empty() {
+        return true;
+    }
+    let mut temp = Value::Null;
+    match element(array, heap.view(key, &mut temp)) {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(child)) => removable(heap, child, rest),
+        Some(_) => false,
+    }
+}
+
+/// `unset(array[keys...])`, after [`removable`].
+pub(super) fn remove(heap: &Heap, array: &mut Rc<PhpArray>, keys: &[Aot2Val]) -> Option<Value> {
+    let (&key, rest) = keys.split_first()?;
+    let mut temp = Value::Null;
+    let key = heap.view(key, &mut temp);
+    let found = element(array, key)?;
+    if !rest.is_empty() && !matches!(found, Value::Array(_)) {
+        return None;
+    }
+    let target = Rc::make_mut(array);
+    if rest.is_empty() {
+        return match key {
+            Value::Int(index) => target.remove_int(*index),
+            Value::InternedStr(string) => target.remove_interned(string),
+            Value::String(string) => target.remove_str(string),
+            _ => None,
+        };
+    }
+    let child = match key {
+        Value::Int(index) => target.get_mut(&ArrayKey::Int(*index)),
+        Value::InternedStr(string) => target.get_mut(&string.to_array_key()),
+        Value::String(string) => target.get_mut(&ArrayKey::from_string(string.clone())),
+        _ => None,
+    };
+    match child {
+        Some(Value::Array(child)) => remove(heap, child, rest),
+        _ => None,
+    }
+}
+
+pub(super) fn is_quiet(mode: u32) -> bool {
+    mode != FetchMode::Read as u32 && mode != FetchMode::Destructure as u32
+}
+
+impl Heap {
+    /// `base[key]`, borrowed (`scratch`) or with a reference for the body.
+    #[inline(always)]
+    pub(super) fn read_element(
+        &mut self,
+        base: Aot2Val,
+        key: Aot2Val,
+        mode: u32,
+        scratch: bool,
+    ) -> Aot2Res {
+        // What has no cell needs no copy of the value either.
+        if base.is_rc()
+            && key.is_int48()
+            && let Value::Array(array) = self.cell(base.handle())
+            && let Some(found) = array.get_int(key.small_int())
+            && let Some(word) = Self::word(found)
+        {
+            return Aot2Res::new(word);
+        }
+        match self.element(base, key, mode) {
+            Some(value) if scratch => Aot2Res::new(self.import_scratch(value)),
+            Some(value) => Aot2Res::new(self.import(value)),
+            None => Aot2Res::DECLINED,
+        }
+    }
+
+    /// `base[key]` as a value of its own, `None` to decline.
+    #[inline]
+    pub(super) fn element(&self, base: Aot2Val, key: Aot2Val, mode: u32) -> Option<Value> {
+        let quiet = is_quiet(mode);
+        if base.is_array() && base.is_rc() {
+            let Value::Array(array) = self.cell(base.handle()) else {
+                return None;
+            };
+            let found = if key.is_int48() {
+                array.get_int(key.small_int())
+            } else if key.is_string() {
+                let mut temp = Value::Null;
+                element(array, self.view(key, &mut temp))
+            } else {
+                return None;
+            };
+            return match found {
+                Some(Value::Reference(cell)) => cell.try_borrow().ok().map(|value| value.clone()),
+                Some(value) => Some(crate::fast::duplicate(value)),
+                None => quiet.then_some(Value::Null),
+            };
+        }
+        if base == Aot2Val::EMPTY_ARR || base.is_unset() {
+            let known = is_key(key) || base.is_unset();
+            return (quiet && known).then_some(Value::Null);
+        }
+        if base.is_string() && key.is_int48() && mode != FetchMode::Destructure as u32 {
+            let mut temp = Value::Null;
+            let bytes = match self.view(base, &mut temp) {
+                Value::InternedStr(string) => string.as_bytes(),
+                Value::String(string) => string.as_bytes(),
+                _ => return None,
+            };
+            let index = Value::Int(key.small_int());
+            return crate::fast_values::string_offset_element(bytes, &index, quiet);
+        }
+        None
+    }
+
+    /// `base[keys...] = value`: consumes `base` unless it declines.
+    #[inline]
+    pub(super) fn write_dims(
+        &mut self,
+        base: Aot2Val,
+        keys: &[Aot2Val],
+        value: Aot2Val,
+    ) -> Aot2Res {
+        self.settle();
+        if let &[key] = keys
+            && let Some(answer) = if key.is_int48() {
+                self.set_in_place(base, key.small_int(), value)
+            } else {
+                self.replace_in_place(base, key, value)
+            }
+        {
+            return answer;
+        }
+        if base.is_rc() {
+            let Value::Array(array) = self.cell(base.handle()) else {
+                return Aot2Res::DECLINED;
+            };
+            if !storable(self, Some(array), keys) {
+                return Aot2Res::DECLINED;
+            }
+        } else if !(base.is_unset() || base == Aot2Val::EMPTY_ARR) || !storable(self, None, keys) {
+            return Aot2Res::DECLINED;
+        }
+        let value = self.export(value);
+        let Some(mut array) = self.detach_array(base) else {
+            return Aot2Res::DECLINED;
+        };
+        let replaced = store(self, &mut array, keys, value);
+        let answer = self.attach_array(base, array);
+        drop(replaced);
+        Aot2Res::new(answer)
+    }
+
+    pub(super) fn unset_dims(&mut self, base: Aot2Val, keys: &[Aot2Val]) -> Aot2Res {
+        self.settle();
+        if base.is_unset() || base == Aot2Val::EMPTY_ARR {
+            return match keys.iter().all(|&key| is_key(key)) {
+                true => Aot2Res::new(base),
+                false => Aot2Res::DECLINED,
+            };
+        }
+        if !base.is_array() {
+            return Aot2Res::DECLINED;
+        }
+        let Value::Array(array) = self.cell(base.handle()) else {
+            return Aot2Res::DECLINED;
+        };
+        if !removable(self, array, keys) {
+            return Aot2Res::DECLINED;
+        }
+        let Some(mut array) = self.detach_array(base) else {
+            return Aot2Res::DECLINED;
+        };
+        let removed = remove(self, &mut array, keys);
+        let answer = self.attach_array(base, array);
+        drop(removed);
+        Aot2Res::new(answer)
+    }
+
+    /// Takes the array out of its cell, which keeps its place when only
+    /// this reference uses it, or shares it with the others.
+    #[inline(always)]
+    fn detach_array(&mut self, base: Aot2Val) -> Option<Rc<PhpArray>> {
+        if !base.is_rc() {
+            return Some(PhpArray::empty_rc());
+        }
+        if let Some(cell) = self.unique_cell(base) {
+            return match std::mem::take(cell) {
+                Value::Array(array) => Some(array),
+                _ => None,
+            };
+        }
+        match self.cell(base.handle()) {
+            Value::Array(array) => Some(array.clone()),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn attach_array(&mut self, base: Aot2Val, array: Rc<PhpArray>) -> Aot2Val {
+        if let Some(cell) = self.unique_cell(base) {
+            *cell = Value::Array(array);
+            return base;
+        }
+        if base.is_rc() {
+            self.dec(base);
+        }
+        self.import(Value::Array(array))
+    }
+
+    /// `$array[] = $value`.
+    #[inline]
+    pub(super) fn push_element(&mut self, array: Aot2Val, value: Aot2Val) -> Aot2Res {
+        if array != value && array.is_array() {
+            let exported = self.export(value);
+            if let Some(Value::Array(cell)) = self.unique_cell(array)
+                && let Some(target) = Rc::get_mut(cell)
+                && target.next_free_index() != Some(i64::MAX)
+            {
+                let _ = target.push(exported);
+                return Aot2Res::new(array);
+            }
+        }
+        self.write_dims(array, &[Aot2Val::UNDEF], value)
+    }
+
+    /// `$array[$key] = $value`.
+    #[inline]
+    pub(super) fn set_element(&mut self, array: Aot2Val, key: Aot2Val, value: Aot2Val) -> Aot2Res {
+        if key.is_int48()
+            && let Some(answer) = self.set_in_place(array, key.small_int(), value)
+        {
+            return answer;
+        }
+        self.write_dims(array, &[key], value)
+    }
+
+    /// A new value for an element the array has by a string key, where nobody
+    /// else has the array; `None` for anything else.
+    #[inline]
+    fn replace_in_place(
+        &mut self,
+        array: Aot2Val,
+        key: Aot2Val,
+        value: Aot2Val,
+    ) -> Option<Aot2Res> {
+        if array == value || !array.is_array() || !key.is_string() {
+            return None;
+        }
+        let exported = self.export(value);
+        let mut temp = Value::Null;
+        let owned = self.view(key, &mut temp).clone();
+        let Some(Value::Array(cell)) = self.unique_cell(array) else {
+            return None;
+        };
+        let target = Rc::get_mut(cell)?;
+        let place = match &owned {
+            Value::InternedStr(string) => target.get_mut_interned(string),
+            Value::String(string) => target.get_mut_str(string),
+            _ => None,
+        }?;
+        if matches!(place, Value::Reference(_)) {
+            return Some(Aot2Res::DECLINED);
+        }
+        let old = std::mem::replace(place, exported);
+        drop(old);
+        Some(Aot2Res::new(array))
+    }
+
+    /// The write into an array nobody else has; `None` for any other.
+    #[inline(always)]
+    fn set_in_place(&mut self, array: Aot2Val, index: i64, value: Aot2Val) -> Option<Aot2Res> {
+        if array == value || !array.is_array() {
+            return None;
+        }
+        let exported = self.export(value);
+        let Some(Value::Array(cell)) = self.unique_cell(array) else {
+            return None;
+        };
+        let target = Rc::get_mut(cell)?;
+        if matches!(target.get_int(index), Some(Value::Reference(_))) {
+            return Some(Aot2Res::DECLINED);
+        }
+        let old = target.insert_int(index, exported);
+        drop(old);
+        Some(Aot2Res::new(array))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(values: &[i64]) -> Value {
+        let values = values.iter().map(|&value| Value::Int(value));
+        Value::Array(Rc::new(PhpArray::from_values(values, 4)))
+    }
+
+    #[test]
+    fn a_shared_array_is_copied_before_a_write() {
+        let mut heap = Heap::default();
+        let original = list(&[1, 2]);
+        let word = heap.import(original.clone());
+        let written = heap.write_dims(word, &[Aot2Val::small(0)], Aot2Val::small(9));
+        assert!(!written.declined());
+        let read = |heap: &Heap, word| heap.element(word, Aot2Val::small(0), 0);
+        assert!(matches!(read(&heap, written.val()), Some(Value::Int(9))));
+        let Value::Array(original) = &original else {
+            unreachable!()
+        };
+        assert!(matches!(original.get_int(0), Some(Value::Int(1))));
+        assert_eq!(written.val(), word, "the cell keeps its place");
+    }
+
+    #[test]
+    fn the_empty_array_has_no_cell() {
+        let mut heap = Heap::default();
+        let (base, key) = (Aot2Val::EMPTY_ARR, Aot2Val::small(0));
+        assert!(heap.element(base, key, 0).is_none());
+        let quiet = heap.element(base, key, FetchMode::Quiet as u32);
+        assert!(matches!(quiet, Some(Value::Null)));
+        assert_eq!(heap.unset_dims(base, &[key]).val(), base);
+        let pushed = heap.push_element(base, Aot2Val::TRUE).val();
+        assert!(heap.element(pushed, key, 0).is_some());
+    }
+
+    #[test]
+    fn a_new_array_takes_its_first_element() {
+        let mut heap = Heap::default();
+        let word = heap.import(Value::Array(Rc::new(PhpArray::with_capacity(2))));
+        assert_eq!(heap.push_element(word, Aot2Val::TRUE).val(), word);
+        let nested = heap.write_dims(word, &[Aot2Val::UNDEF, Aot2Val::UNDEF], Aot2Val::TRUE);
+        assert!(!nested.declined());
+    }
+
+    #[test]
+    fn an_array_can_be_stored_in_itself() {
+        let mut heap = Heap::default();
+        let word = heap.import(list(&[1]));
+        let pushed = heap.push_element(word, word).val();
+        let inner = heap.element(pushed, Aot2Val::small(1), 0);
+        let Some(Value::Array(inner)) = inner else {
+            panic!("an array")
+        };
+        assert_eq!(inner.len(), 1);
+    }
+
+    #[test]
+    fn levels_are_made_on_the_way_and_only_where_php_makes_them_quietly() {
+        let mut heap = Heap::default();
+        let keys = [Aot2Val::UNDEF, Aot2Val::small(5)];
+        let made = heap.write_dims(Aot2Val::UNDEF, &keys, Aot2Val::TRUE).val();
+        let keys = [Aot2Val::small(0), Aot2Val::small(5)];
+        // `true[...]` is an error.
+        let deeper = [keys[0], keys[1], Aot2Val::small(1)];
+        assert!(heap.write_dims(made, &deeper, Aot2Val::TRUE).declined());
+        let left = heap.unset_dims(made, &keys).val();
+        let Some(Value::Array(inner)) = heap.element(left, Aot2Val::small(0), 0) else {
+            panic!("an array")
+        };
+        assert!(inner.is_empty());
+        assert!(heap.element(left, Aot2Val::small(7), 0).is_none());
+    }
+}

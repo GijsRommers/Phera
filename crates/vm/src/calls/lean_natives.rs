@@ -333,7 +333,70 @@ impl Machine<'_> {
     }
 }
 
+/// What a lean function run outside the loop raised, or its error.
+pub(crate) struct Raised {
+    result: NativeResult,
+    pending: PendingDiagnostics,
+}
+
+impl Raised {
+    /// For [`Vm::replay_lean`], from the frame that made the call.
+    pub(crate) fn replay(
+        self,
+        name: &'static str,
+        values: &[Option<Value>],
+        destination: Reg,
+    ) -> LeanReplay {
+        let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
+        for (argument, value) in arguments.iter_mut().zip(values) {
+            *argument = value.clone().unwrap_or_default();
+        }
+        LeanReplay {
+            name,
+            arguments,
+            count: values.len(),
+            result: self.result,
+            raised: self.pending.raised,
+            failed: self.pending.failed,
+            destination,
+        }
+    }
+}
+
 impl Vm {
+    /// Runs a lean function on checked arguments, for compiled code. `Err`
+    /// when there is something to publish.
+    #[inline]
+    pub(crate) fn run_lean_quietly(
+        &mut self,
+        body: LeanBody,
+        values: &[Option<Value>],
+        strict_types: bool,
+    ) -> Result<Value, Box<Raised>> {
+        let web_dev = self.output_writer.web_diagnostics_dev();
+        let ini = IniView::new(&self.registry, &self.ini_overrides, web_dev);
+        let mut env = LoopEnv::new(&mut self.state, ini, strict_types);
+        let result = match (body, values) {
+            (LeanBody::Window(body), values) => body(&mut env, values),
+            (LeanBody::Slice(body), []) => body(&mut env, &[]),
+            (LeanBody::Slice(body), [Some(value)]) => body(&mut env, std::slice::from_ref(value)),
+            (LeanBody::Slice(body), values) => {
+                let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
+                for (argument, value) in arguments.iter_mut().zip(values) {
+                    *argument = value.clone().unwrap_or_default();
+                }
+                body(&mut env, &arguments[..values.len()])
+            }
+        };
+        match (result, env.pending) {
+            (Ok(value), None) => Ok(value),
+            (result, pending) => Err(Box::new(Raised {
+                result,
+                pending: pending.map(|pending| *pending).unwrap_or_default(),
+            })),
+        }
+    }
+
     /// The batch loop's step after a lean call that raised something:
     /// publish it (see [`Vm::replay_lean`]), then leave the batch for what
     /// that made due, or `None` to build the loop again. Out of line, so
