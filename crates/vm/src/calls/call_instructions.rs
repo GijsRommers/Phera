@@ -76,6 +76,7 @@ impl Vm {
             return Err(self.fatal_error(1, message, location));
         }
         self.function_table.insert(name, index);
+        self.functions_declared();
         Ok(())
     }
 }

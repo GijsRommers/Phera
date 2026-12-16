@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use phera_bytecode::{
-    BinaryOp, BuiltinUnary, CallResult, FetchMode, Function, IncDec, Instruction as I, PathBase,
-    PathId, Reg, Step, SymbolId, Target, TypeMask,
+    BinaryOp, BuiltinUnary, CallResult, FetchMode, Function, IncDec, Instruction as I, IterId,
+    PathBase, PathId, Reg, Step, SymbolId, Target, TypeMask,
 };
 use phera_native_gen::aot2::abi::*;
 
@@ -46,6 +46,7 @@ pub struct Frame {
     function: u32,
     this: u32,
     pub pc: usize,
+    /// The registers, then the `foreach` iterators.
     pub regs: Vec<Aot2Val>,
     /// Calls under construction, the innermost last.
     pub calls: Vec<Pending>,
@@ -59,7 +60,10 @@ pub struct Frame {
 impl Frame {
     pub fn new(f: &Function, function: u32, this: u32, args: Vec<Aot2Val>) -> Self {
         let mut regs = args;
-        regs.resize(usize::from(f.registers), Aot2Val::UNDEF);
+        regs.resize(
+            usize::from(f.registers) + usize::from(f.iterators),
+            Aot2Val::UNDEF,
+        );
         Self {
             function,
             this,
@@ -543,7 +547,7 @@ impl Machine<'_> {
                 iter, key, value, ..
             } => {
                 let element = answer?;
-                let at = self.heap.current_key(frame.regs[iter.index()]);
+                let at = self.heap.current_key(frame.regs[iterator(f, iter).index()]);
                 self.set(frame, value, element);
                 self.set(frame, key, at);
                 return Ok(Next::Step);
@@ -805,16 +809,16 @@ impl Machine<'_> {
             I::IterStart { iter, src, .. } => {
                 let array = self.copy(frame, src);
                 assert!(array.is_array(), "the fixtures iterate over arrays");
-                let iterator = self.heap.iterator(array);
-                self.set(frame, Reg(iter.index() as u16), iterator);
+                let state = self.heap.iterator(array);
+                self.set(frame, iterator(f, iter), state);
             }
             I::IterNext { iter, end, .. } | I::IterNextKeyed { iter, end, .. } => {
-                return match self.heap.advance(frame.regs[iter.index()]) {
+                return match self.heap.advance(frame.regs[iterator(f, iter).index()]) {
                     Some(element) => self.complete(frame, f, op, Ok(element), true),
                     None => Ok(Next::Jump(end)),
                 };
             }
-            I::IterEnd { iter } => self.set(frame, Reg(iter.index() as u16), Aot2Val::UNDEF),
+            I::IterEnd { iter } => self.set(frame, iterator(f, iter), Aot2Val::UNDEF),
             I::FetchClassName { dst, class } => {
                 let class = self.class_of_symbol(frame, class) as usize;
                 let name = self.classes[class].name.clone();
@@ -1008,4 +1012,9 @@ impl Machine<'_> {
         self.give_up(old);
         Ok((new, self.own(new)))
     }
+}
+
+/// Where a frame keeps a `foreach` iterator, see `Frame::regs`.
+fn iterator(f: &Function, iter: IterId) -> Reg {
+    Reg(f.registers + iter.index() as u16)
 }

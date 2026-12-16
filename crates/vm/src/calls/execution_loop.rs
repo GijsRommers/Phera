@@ -15,6 +15,7 @@
 //! `Vm::execute` and starts the loop again where the frame now is.
 
 mod debug_step;
+mod range;
 
 use std::cell::Cell;
 
@@ -104,6 +105,10 @@ enum LoopExit {
     Error,
     /// The instruction pointer left the function's code.
     Invalid,
+    /// The current frame, at its first instruction, has an AOT 2.0 body.
+    Aot2,
+    /// [`Machine::run_range`] is where it was asked to stop, or in a callee.
+    Outside,
 }
 
 /// The parts of the VM the loop borrows, and its counters.
@@ -128,6 +133,8 @@ pub(crate) struct Machine<'a> {
     pub(super) fast_stack: &'a mut Option<Box<crate::fast_tier::FastStack>>,
     /// Loop rounds and calls since the last hand-over.
     pub(crate) work: usize,
+    /// The next AOT 2.0 body is interpreted: the VM did not enter it.
+    skip_aot2: bool,
     /// Instructions run, for `Vm::executed_instructions`: counted by the
     /// loop only when `Vm::count_instructions` is set (`run`'s `COUNT`).
     executed: u64,
@@ -283,6 +290,7 @@ impl Vm {
                 registers: &mut self.registers,
                 fast_stack: &mut self.fast_stack,
                 work: *work,
+                skip_aot2: std::mem::take(&mut self.aot2.skip),
                 executed: 0,
                 stop,
                 frame_limit: self.frame_limit,
@@ -346,6 +354,11 @@ impl Vm {
                         Some(HandedBack::NativeLoop(value)) => {
                             // The built-in's next step (`calls::native_loops`).
                             self.resume_native_loop(value)?;
+                            if self.call_stack.depth() <= stop {
+                                // The built-in is done, and compiled code
+                                // made the call (`crate::aot2::calls`).
+                                return Ok(BatchExit::Returned(Value::Null));
+                            }
                             if self.destructors_due() {
                                 return Ok(BatchExit::Destructors);
                             }
@@ -371,7 +384,16 @@ impl Vm {
                     return Err(*pending_error
                         .unwrap_or_else(|| Box::new(internal_error!("missing pending error"))));
                 }
-                LoopExit::Invalid => return Err(internal_error!("invalid IP")),
+                LoopExit::Invalid | LoopExit::Outside => {
+                    return Err(internal_error!("invalid IP"));
+                }
+                LoopExit::Aot2 => {
+                    *work += 1;
+                    match self.run_aot2(stop) {
+                        Some(leave) => return leave,
+                        None => continue,
+                    }
+                }
             };
             let exit = match instruction {
                 // A call of a native function goes straight to it: the
@@ -1135,6 +1157,13 @@ impl<'a> Machine<'a> {
             let Some(body) = self.code.compiled_body(position.frame.function) else {
                 return Ok(position);
             };
+            if body.hosted && !GUARDED && position.ip == 0 {
+                if std::mem::take(&mut self.skip_aot2) {
+                    return Ok(position);
+                }
+                self.publish(0);
+                return Err(LoopExit::Aot2);
+            }
             if !body.runs_at::<GUARDED>(position.ip)
                 || (!GUARDED && body.yields_to_fast_tier(self.code.facts(position.frame.function)))
             {
@@ -1309,9 +1338,10 @@ impl<'a> Machine<'a> {
         compiled: bool,
         count: bool,
     ) -> Result<Position, LoopExit> {
+        let start = position;
         loop {
             let Some(exit) = self.try_run_fast(position) else {
-                return self.after_fast_chain(position, compiled, count);
+                return self.after_fast_chain(position, start, compiled, count);
             };
             match exit {
                 crate::fast_tier::FastExit::Returned(next) => {
@@ -1322,7 +1352,7 @@ impl<'a> Machine<'a> {
                     {
                         continue;
                     }
-                    return self.after_fast_chain(position, compiled, count);
+                    return self.after_fast_chain(position, start, compiled, count);
                 }
                 crate::fast_tier::FastExit::Deopt {
                     position: next,
@@ -1341,18 +1371,21 @@ impl<'a> Machine<'a> {
                     if yield_now {
                         return Err(LoopExit::Yield);
                     }
-                    return self.after_fast_chain(position, compiled, count);
+                    return self.after_fast_chain(position, start, compiled, count);
                 }
             }
         }
     }
 
     /// Where Tier 2 stopped: the interpreter goes on at `position`, or, with
-    /// `compiled`, the compiled chain when the frame has a compiled body.
+    /// `compiled`, the compiled chain when the frame has a compiled body. The
+    /// VM has refused the AOT 2.0 body of a frame that Tier 2 left where it
+    /// was, at `start`, and would refuse it for ever.
     #[inline(always)]
     fn after_fast_chain(
         &mut self,
         position: Position,
+        start: Position,
         compiled: bool,
         count: bool,
     ) -> Result<Position, LoopExit> {
@@ -1361,6 +1394,17 @@ impl<'a> Machine<'a> {
                 .code
                 .runs_compiled::<false>(position.frame.function, position.ip)
         {
+            let function = position.frame.function;
+            if position.ip == 0
+                && start.ip == 0
+                && position.frame.base() == start.frame.base()
+                && self
+                    .code
+                    .compiled_body(function)
+                    .is_some_and(|body| body.hosted)
+            {
+                return Ok(position);
+            }
             return self.try_run_compiled_chain::<false>(position, count);
         }
         Ok(position)

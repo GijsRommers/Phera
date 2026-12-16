@@ -151,8 +151,18 @@ impl Aot2Val {
     pub const fn as_float(self) -> f64 {
         f64::from_bits(self.0)
     }
+    /// The number of an interned string.
+    #[inline(always)]
+    pub const fn interned_id(self) -> Option<u32> {
+        if self.0 >> 47 == Self::TAG_INTERNED >> 47 {
+            Some(self.handle())
+        } else {
+            None
+        }
+    }
     /// The slab index of a counted value.
     #[inline(always)]
+    #[must_use]
     pub const fn handle(self) -> u32 {
         self.0 as u32
     }
@@ -261,6 +271,9 @@ impl ShadowFrame {
     pub const RESULT_READY: u32 = 1 << 2;
     /// `this_handle` is the called class of a static method.
     pub const STATIC_CLASS: u32 = 1 << 3;
+    /// In the bits from here on: one more than the number of arguments of a
+    /// call that spreads an array.
+    pub const SENT_SHIFT: u32 = 16;
 }
 
 /// How a body ends. There is no landing pad: an exception is a return value.
@@ -328,7 +341,7 @@ pub enum PendingValue {
     Copy(u16),
     /// Still in this register, which gives it up.
     Move(u16),
-    /// In a slot of its own, numbered from the function's register count.
+    /// In a slot of its own, numbered after the registers and the iterators.
     Slot(u16),
     Constant(u32),
 }
@@ -461,11 +474,18 @@ pub trait Aot2Runtime {
     /// As `wide_int`, giving up the reference.
     fn take_wide_int(&mut self, value: Aot2Val) -> i64;
 
+    /// An unqualified call in a namespace is about to run for the first time,
+    /// or again: one of [`crate::aot2::fallback_sites`] by its number.
+    fn passes(&mut self, site: u32);
+
     // Types.
     /// The bits of `phera_bytecode::TypeMask`; zero for a resource.
     fn type_mask(&mut self, value: Aot2Val) -> u32;
     fn class_of(&mut self, value: Aot2Val) -> u32;
     fn instance_of(&mut self, value: Aot2Val, class: u32) -> bool;
+    /// `$value instanceof $class`. Declines unless the class is a string or
+    /// an object.
+    fn instance_of_value(&mut self, value: Aot2Val, class: Aot2Val) -> Aot2Res;
     /// `instance_of` for the pending exception of a `catch`.
     fn catch_matches(&mut self, exception: Aot2Val, class: u32) -> bool {
         self.instance_of(exception, class)
@@ -478,6 +498,13 @@ pub trait Aot2Runtime {
     fn constant(&mut self, constant: u32) -> Aot2Val;
     fn named_constant(&mut self, symbol: u32) -> Aot2Res;
     fn class_constant(&mut self, class: u32, name: u32, func: u32) -> Aot2Res;
+    /// `$class::NAME` of a class name or an object; not for `class`.
+    fn class_constant_of(&mut self, class: Aot2Val, name: u32, func: u32) -> Aot2Res;
+    /// `static $x` of the running function, which only ever reads it.
+    /// Declines until its initializer has run.
+    fn static_variable(&mut self, func: u32, variable: u32) -> Aot2Res;
+    /// `Name::class` of a class the program names, which need not exist.
+    fn symbol_name(&mut self, symbol: u32) -> Aot2Val;
     /// `static::class`: the name of a dense class.
     fn class_name(&mut self, class: u32) -> Aot2Val;
     /// `$this` as a value. Borrowed.
@@ -508,7 +535,11 @@ pub trait Aot2Runtime {
     fn peek_prop(&mut self, object: Aot2Val, name: u32, mode: u32, func: u32) -> Aot2Res;
     #[must_use]
     fn write_prop(&mut self, object: Aot2Val, name: u32, value: Aot2Val, func: u32) -> bool;
+    /// `$object->{$name}` with a computed name, as [`Self::peek_prop`].
+    fn peek_prop_of(&mut self, object: Aot2Val, name: Aot2Val, mode: u32, func: u32) -> Aot2Res;
     fn static_prop(&mut self, class: u32, name: u32, func: u32) -> Aot2Res;
+    /// The value of a static property, borrowed as a `peek_*` answer is.
+    fn peek_static_prop(&mut self, class: u32, name: u32, func: u32) -> Aot2Res;
     #[must_use]
     fn write_static_prop(&mut self, class: u32, name: u32, value: Aot2Val, func: u32) -> bool;
 
@@ -517,6 +548,10 @@ pub trait Aot2Runtime {
     fn dim(&mut self, base: Aot2Val, key: Aot2Val, mode: u32) -> Aot2Res;
     /// As `dim`, without a reference of its own.
     fn peek_dim(&mut self, base: Aot2Val, key: Aot2Val, mode: u32) -> Aot2Res;
+    /// `array_key_exists($key, $array)` of an array and a plain key.
+    fn key_exists(&mut self, array: Aot2Val, key: Aot2Val) -> Aot2Res;
+    /// `in_array($needle, [...], $strict)` of a literal array of strings.
+    fn in_literal(&mut self, haystack: Aot2Val, needle: Aot2Val, strict: bool) -> Aot2Res;
     fn new_array(&mut self, capacity: u32) -> Aot2Val;
     fn array_push(&mut self, array: Aot2Val, value: Aot2Val) -> Aot2Res;
     fn array_set(&mut self, array: Aot2Val, key: Aot2Val, value: Aot2Val) -> Aot2Res;
@@ -577,6 +612,14 @@ pub trait Aot2Runtime {
         args: &[Aot2Val],
         take: u32,
     ) -> Aot2Exit;
+    /// `$receiver->{$name}(...)`.
+    fn call_named_slow(
+        &mut self,
+        receiver: Aot2Val,
+        name: Aot2Val,
+        args: &[Aot2Val],
+        take: u32,
+    ) -> Aot2Exit;
     fn call_function_slow(&mut self, symbol: u32, args: &[Aot2Val], take: u32) -> Aot2Exit;
     /// A PHP function by its dense number, with `this` as for a body.
     fn call_body_slow(&mut self, func_id: u32, this: u32, args: &[Aot2Val], take: u32) -> Aot2Exit;
@@ -604,10 +647,29 @@ pub trait Aot2Runtime {
         take: u32,
         refs: u32,
     ) -> Aot2Exit;
+    /// Runs the instructions from the waiting frame's position up to `end` in
+    /// the interpreter, with the registers `slots` of that frame. The first
+    /// `written` of `regs` are moved in and their new values moved back,
+    /// whatever the answer; the rest are borrowed. A register may come back
+    /// `UNDEF`. The answers: `Return` of null, `Exception`, or `Deopt` when
+    /// the interpreter has to go on from where it stopped.
+    fn interpret(
+        &mut self,
+        end: u32,
+        written: usize,
+        slots: &[u16],
+        regs: &mut [Aot2Val],
+    ) -> Aot2Exit;
     /// The lookups PHP does before it evaluates arguments. `false` when one
     /// would fail, autoload, or find a by-reference parameter.
     #[must_use]
-    fn can_call_method(&mut self, receiver: Aot2Val, name: u32) -> bool;
+    fn can_call_method(&mut self, receiver: Aot2Val, name: u32, func: u32) -> bool;
+    #[must_use]
+    fn can_call_named(&mut self, receiver: Aot2Val, name: Aot2Val, func: u32) -> bool;
+    /// `...$source` as the last arguments of the call that comes next: new
+    /// references to the elements, stored from `args[first]` on. The answer is
+    /// the number of arguments, or `None` when PHP would do more than that.
+    fn spread(&mut self, source: Aot2Val, args: &mut [Aot2Val], first: usize) -> Option<usize>;
     #[must_use]
     fn can_call_function(&mut self, symbol: u32) -> bool;
     #[must_use]
@@ -617,6 +679,9 @@ pub trait Aot2Runtime {
     /// Whether an unqualified name still means the built-in function.
     #[must_use]
     fn is_builtin(&mut self, symbol: u32) -> bool;
+    /// `clone $object`, with its `__clone`. The caller's frame is on the
+    /// shadow stack; the answers are those of the slow calls.
+    fn clone_object(&mut self, object: Aot2Val) -> Aot2Exit;
     /// A new object with its declared defaults, when the running function may
     /// call its constructor and that takes no reference. The caller's frame is
     /// on the shadow stack when the class may be a throwable, which keeps a
@@ -700,6 +765,87 @@ pub fn take_int<R: Aot2Runtime>(rt: &mut R, value: Aot2Val) -> i64 {
     }
 }
 
+// Arithmetic on values whose type nobody declared. Two integers and two floats
+// are what a loop has; everything else is the helper's.
+
+macro_rules! arithmetic {
+    ($($name:ident, $code:literal, $int:ident, $float:tt;)*) => {$(
+        #[inline(always)]
+        pub fn $name<R: Aot2Runtime>(rt: &mut R, a: Aot2Val, b: Aot2Val) -> Aot2Res {
+            if a.is_int48() && b.is_int48() {
+                if let Some(result) = a.small_int().$int(b.small_int())
+                    && let Some(result) = Aot2Val::int48(result)
+                {
+                    return Aot2Res::new(result);
+                }
+            } else if a.is_float() && b.is_float() {
+                return Aot2Res::new(Aot2Val::float(a.as_float() $float b.as_float()));
+            }
+            rt.binary($code, a, b)
+        }
+    )*};
+}
+arithmetic! {
+    add, 0, checked_add, +;
+    subtract, 1, checked_sub, -;
+    multiply, 2, checked_mul, *;
+}
+
+macro_rules! comparison {
+    ($($name:ident, $code:literal, $sign:tt;)*) => {$(
+        /// 0, 1 or [`COMPARE_DECLINED`].
+        #[inline(always)]
+        pub fn $name<R: Aot2Runtime>(rt: &mut R, a: Aot2Val, b: Aot2Val) -> u32 {
+            if a.is_int48() && b.is_int48() {
+                return (a.small_int() $sign b.small_int()) as u32;
+            }
+            if a.is_float() && b.is_float() {
+                return (a.as_float() $sign b.as_float()) as u32;
+            }
+            rt.compare($code, a, b)
+        }
+    )*};
+}
+comparison! {
+    equal, 13, ==;
+    not_equal, 14, !=;
+    less, 17, <;
+    less_equal, 18, <=;
+    greater, 19, >;
+    greater_equal, 20, >=;
+}
+
+/// `===`. An integer has one form only, and so have null and the booleans.
+#[inline(always)]
+pub fn identical<R: Aot2Runtime>(rt: &mut R, a: Aot2Val, b: Aot2Val) -> bool {
+    if a.is_int48() || b.is_int48() || a.is_bool() || b.is_bool() {
+        return a.0 == b.0;
+    }
+    rt.identical(a, b)
+}
+
+#[inline(always)]
+pub fn truthy<R: Aot2Runtime>(rt: &mut R, value: Aot2Val) -> bool {
+    if value.is_bool() {
+        value.is_true()
+    } else if value.is_int48() {
+        value.0 != Aot2Val::TAG_INT48
+    } else {
+        rt.truthy(value)
+    }
+}
+
+/// `++` and `--`.
+#[inline(always)]
+pub fn inc_dec<R: Aot2Runtime>(rt: &mut R, value: Aot2Val, delta: i32) -> Aot2Res {
+    if value.is_int48()
+        && let Some(result) = Aot2Val::int48(value.small_int() + delta as i64)
+    {
+        return Aot2Res::new(result);
+    }
+    rt.inc_dec(value, delta)
+}
+
 /// Boxes an integer result. Out of line: a tail jump in the body.
 #[inline(never)]
 pub fn return_int<R: Aot2Runtime>(rt: &mut R, value: i64) -> Aot2Exit {
@@ -734,6 +880,7 @@ pub fn enter<R: Aot2Runtime>(
 macro_rules! slow_call {
     ($(#[$doc:meta])* $name:ident($($arg:ident: $ty:ty),*) |$rt:ident, $site:ident, $this:ident, $args:ident| $call:expr) => {
         $(#[$doc])*
+        #[allow(clippy::too_many_arguments)]
         #[inline(never)]
         pub fn $name<R: Aot2Runtime>(
             $rt: &mut R,
@@ -760,10 +907,22 @@ slow_call!(
     |rt, site, this, args| rt.call_method_slow(receiver, site.callee, args, site.take.into())
 );
 slow_call!(
+    /// `$receiver->{$name}(...)`.
+    slow_named(receiver: Aot2Val, name: Aot2Val)
+    |rt, site, this, args| rt.call_named_slow(receiver, name, args, site.take.into())
+);
+slow_call!(
     slow_function() | rt,
     site,
     this,
     args | rt.call_function_slow(site.callee, args, site.take.into())
+);
+slow_call!(
+    /// `clone $object`.
+    slow_clone(object: Aot2Val) |rt, site, this, args| {
+        debug_assert!(args.is_empty() && site.take == 0);
+        rt.clone_object(object)
+    }
 );
 slow_call!(
     slow_body(callee_this: u32)
@@ -802,6 +961,39 @@ pub fn slow_refs<R: Aot2Runtime>(
     }
     let site = &f.sites[site as usize];
     let exit = rt.call_function_refs(site.callee, args, site.take.into(), refs);
+    rt.pop_shadow();
+    exit
+}
+
+/// Gives up the arguments [`Aot2Runtime::spread`] made, after a call that
+/// declined.
+#[cold]
+#[inline(never)]
+pub fn drop_spread<R: Aot2Runtime>(rt: &mut R, args: &[Aot2Val]) {
+    for &arg in args {
+        drop_ref(rt, arg);
+    }
+}
+
+/// Instructions the interpreter runs in the body's frame; see
+/// [`Aot2Runtime::interpret`].
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn bridge<R: Aot2Runtime>(
+    rt: &mut R,
+    f: &'static Aot2Fn,
+    site: u32,
+    this: u32,
+    end: u32,
+    written: usize,
+    slots: &[u16],
+    regs: &mut [Aot2Val],
+    params: &[Aot2Val],
+) -> Aot2Exit {
+    if !enter(rt, f, site, this, params) {
+        return Aot2Exit::DECLINED;
+    }
+    let exit = rt.interpret(end, written, slots, regs);
     rt.pop_shadow();
     exit
 }

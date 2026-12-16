@@ -237,6 +237,31 @@ impl Machine<'_> {
         linked: &Class,
         key: PropKey,
     ) -> Option<Value> {
+        let reader = ConstantReader {
+            classes: self.classes,
+            states: self.class_states,
+            cases: self.enum_cases,
+        };
+        reader.read(scope, linked, key)
+    }
+}
+
+/// What reading an evaluated class constant takes.
+pub(crate) struct ConstantReader<'a> {
+    pub(crate) classes: &'a crate::classes::ClassTable,
+    pub(crate) states: &'a crate::classes::class_state::ClassStates,
+    pub(crate) cases: &'a crate::classes::enums::EnumCases,
+}
+
+impl ConstantReader<'_> {
+    /// The constant's value, when it is ready, visible and not deprecated.
+    #[inline]
+    pub(crate) fn read(
+        self,
+        scope: Option<crate::classes::ClassIndex>,
+        linked: &Class,
+        key: PropKey,
+    ) -> Option<Value> {
         if linked.kind == ClassKind::Trait {
             return None;
         }
@@ -248,13 +273,13 @@ impl Machine<'_> {
         match &constant.initializer {
             ConstantInitializer::EnumCase {
                 slot: Some(slot), ..
-            } => match self.class_states.constant(*slot) {
+            } => match self.states.constant(*slot) {
                 ConstantState::Ready(value) => Some(value.clone()),
                 _ => None,
             },
-            _ if self.enum_cases.needs_backing(linked) => None,
+            _ if self.cases.needs_backing(linked) => None,
             ConstantInitializer::Value(value) => Some(value.clone()),
-            ConstantInitializer::Compiled { slot, .. } => match self.class_states.constant(*slot) {
+            ConstantInitializer::Compiled { slot, .. } => match self.states.constant(*slot) {
                 ConstantState::Ready(value) => Some(value.clone()),
                 _ => None,
             },

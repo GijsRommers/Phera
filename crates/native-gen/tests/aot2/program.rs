@@ -48,16 +48,16 @@ impl Program {
     pub fn new(source: &str) -> Self {
         let directory = tempfile::tempdir().expect("temporary directory");
         std::fs::write(directory.path().join("index.php"), source).expect("write script");
-        Self::load(directory.path())
+        // Only a strict build seals names and classes.
+        Self::load(directory.path(), BuildMode::Strict)
     }
 
-    fn load(root: &Path) -> Self {
+    pub fn load(root: &Path, mode: BuildMode) -> Self {
         let inventory = native_inventory(ImageTarget::Cli);
         let names = inventory.functions.iter().cloned().collect();
         let config = BuildConfig {
             project_root: root.to_path_buf(),
-            // Only a strict build seals names and classes.
-            mode: BuildMode::Strict,
+            mode,
             entries: vec!["index.php".into()],
             include_globs: Vec::new(),
             exclude_globs: Vec::new(),
@@ -117,6 +117,7 @@ impl Program {
         let mut config = Aot2Config {
             natives: self.natives.clone(),
             abi_path: "phera_native_gen::aot2::abi".to_owned(),
+            everything: true,
             ..Aot2Config::default()
         };
         adjust(&mut config);

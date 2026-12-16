@@ -22,6 +22,7 @@ macro_rules! internal_error {
 }
 
 mod access_mode;
+pub mod aot2;
 mod array_map;
 mod array_slots;
 mod arrays;
@@ -266,6 +267,7 @@ pub struct Vm {
     call_stack: calls::call_stack::CallStack,
     /// Only entered finally subroutines allocate continuation storage.
     finally_stack: Vec<finally::SavedFinally>,
+    aot2: aot2::Aot2State,
     generator_suspension: Option<generators::Suspension>,
     generator_traces: Vec<generators::trace::Site>,
     generator_releases: Option<std::rc::Rc<generators::cleanup::Releases>>,
@@ -398,6 +400,7 @@ impl Vm {
             include_state: include_state::IncludeState::new(),
             call_stack: calls::call_stack::CallStack::new(),
             finally_stack: Vec::new(),
+            aot2: Default::default(),
             generator_suspension: None,
             generator_traces: Vec::new(),
             generator_releases: None,

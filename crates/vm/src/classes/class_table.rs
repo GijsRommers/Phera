@@ -703,6 +703,10 @@ impl ClassTable {
         self.local.len()
     }
 
+    pub(crate) fn alias_names(&self) -> impl Iterator<Item = &str> {
+        self.aliases.iter().map(|(name, _, _)| &**name)
+    }
+
     pub(crate) fn aliases_len(&self) -> usize {
         self.aliases.len()
     }

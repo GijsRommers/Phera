@@ -10,7 +10,7 @@
 //! The callee owns its arguments: the caller copies the ones it keeps. The
 //! receiver is borrowed, since the caller holds it until the call is over.
 
-use phera_bytecode::facts::{ClassBound, ClassFlags, ClassRef, FunctionRef, SoundMask, SoundType};
+use phera_bytecode::facts::{ClassBound, ClassRef, FunctionRef, SoundMask, SoundType, UnitRef};
 use phera_bytecode::{
     CallResult, ConstId, Instruction as I, MethodSiteId, Parameter, PathId, Reg, SiteArgument,
     SymbolId,
@@ -47,6 +47,7 @@ struct Direct {
 #[derive(Debug, Clone)]
 enum Slow {
     Method { receiver: String },
+    Named { receiver: String, name: String },
     Function,
     Body { this: String },
     Static { class: String },
@@ -88,7 +89,7 @@ impl Body<'_> {
         } = op
         {
             let target = FunctionRef {
-                unit: self.target.unit,
+                unit: UnitRef(self.home as u32),
                 function: function.0 + 1,
             };
             let args = window(args, count, !by_copy);
@@ -131,11 +132,16 @@ impl Body<'_> {
                     None => self.side_exit(state),
                 };
             }
-            let unit = self.target.unit.0 as usize;
+            let unit = self.home;
             return match self.world.callee(unit, function) {
                 Callee::Native(name) => self.native_call(state, function, &name, args, dst, result),
                 _ => self.side_exit(state),
             };
+        }
+        if let I::SendSpread { src } = op {
+            // The call reads the array.
+            self.defined(state, src.index());
+            return Next::Continue;
         }
         let Some((plan, arg)) = self.flow.plan_of(index) else {
             return self.side_exit(state);
@@ -160,7 +166,7 @@ impl Body<'_> {
     fn begin(&mut self, state: &mut State, plan: &Plan, op: I) -> Option<()> {
         match op {
             I::InitCall { function } => {
-                let certain = match self.world.callee(self.target.unit.0 as usize, function) {
+                let certain = match self.world.callee(self.home, function) {
                     Callee::Php { function, loaded } => self.takes_values(function)? && loaded,
                     Callee::Native(name) => self.world.native(&name).is_some(),
                     Callee::Unknown => false,
@@ -182,7 +188,11 @@ impl Body<'_> {
                 if !targets.exhaustive && !plan.quiet {
                     let value = self.boxed(state, Operand::Reg(receiver.index())).0;
                     let name = self.name_id(method);
-                    self.decline_if(state, &format!("!rt.can_call_method({value}, {name})"));
+                    let func = self.func();
+                    self.decline_if(
+                        state,
+                        &format!("!rt.can_call_method({value}, {name}, {func})"),
+                    );
                 }
                 self.keep_receiver(state, plan, receiver);
             }
@@ -195,6 +205,20 @@ impl Body<'_> {
                     let guard = self.can_call_static(state, class, method)?;
                     self.decline_if(state, &guard);
                 }
+            }
+            I::DynamicMethodCall { receiver, method } => {
+                self.defined(state, receiver.index());
+                self.defined(state, method.index());
+                if !plan.quiet {
+                    let value = self.boxed(state, Operand::Reg(receiver.index())).0;
+                    let name = self.boxed(state, Operand::Reg(method.index())).0;
+                    let func = self.func();
+                    self.decline_if(
+                        state,
+                        &format!("!rt.can_call_named({value}, {name}, {func})"),
+                    );
+                }
+                self.keep_receiver(state, plan, receiver);
             }
             I::InitDynamicCall { callee } => {
                 self.defined(state, callee.index());
@@ -280,10 +304,7 @@ impl Body<'_> {
 
     /// A class with only PHP ancestors, so no exception.
     fn is_plain_class(&self, class: ClassRef) -> bool {
-        self.world
-            .class(class)
-            .flags
-            .contains(ClassFlags::LAYOUT_EXACT)
+        self.world.linked(class).slots.is_some()
     }
 
     /// `Some` when every parameter is by value, with a constant to chain on.
@@ -334,7 +355,7 @@ impl Body<'_> {
         let Kind::Op(I::InitCall { function }) = self.flow.steps[plan.init].kind else {
             return 0;
         };
-        match self.world.callee(self.target.unit.0 as usize, function) {
+        match self.world.callee(self.home, function) {
             Callee::Native(name) => self
                 .world
                 .native(&name)
@@ -370,9 +391,32 @@ impl Body<'_> {
         let Kind::Op(init) = self.flow.steps[plan.init].kind else {
             return self.side_exit(state);
         };
+        if let Some(spread) = plan.spread {
+            return self.spread_call(state, (init, spread, held), args, dst, result);
+        }
         match init {
+            I::DynamicMethodCall { receiver, method } => {
+                let slot = held.unwrap_or(receiver.index());
+                let receiver = self.boxed(state, Operand::Reg(slot)).0;
+                let name = self.boxed(state, Operand::Reg(method.index())).0;
+                self.perform(
+                    state,
+                    Call {
+                        arms: Vec::new(),
+                        slow: Some(Slow::Named { receiver, name }),
+                        callee: 0,
+                        receiver: Some(slot),
+                        args,
+                        dst: dst.index(),
+                        result,
+                        answer: Slot::VALUE,
+                        after: held.into_iter().collect(),
+                        object: None,
+                    },
+                )
+            }
             I::InitCall { function } => {
-                let unit = self.target.unit.0 as usize;
+                let unit = self.home;
                 match self.world.callee(unit, function) {
                     Callee::Php {
                         function: target,
@@ -423,6 +467,106 @@ impl Body<'_> {
             },
             _ => self.side_exit(state),
         }
+    }
+
+    /// A call whose last arguments are the elements of an array:
+    /// `$this->$method(...$parameters)`.
+    fn spread_call(
+        &mut self,
+        state: &mut State,
+        (init, spread, held): (I, usize, Option<usize>),
+        args: Vec<Given>,
+        dst: Reg,
+        result: CallResult,
+    ) -> Next {
+        let Kind::Op(I::SendSpread { src }) = self.flow.steps[spread].kind else {
+            return self.side_exit(state);
+        };
+        let value = |body: &mut Self, reg: Reg| {
+            let slot = held.unwrap_or(reg.index());
+            body.boxed(state, Operand::Reg(slot)).0
+        };
+        let (slow, callee) = match init {
+            I::InitCall { function } => (Slow::Function, self.symbol_id(function)),
+            I::InitMethodCall { receiver, method } => {
+                let receiver = value(self, receiver);
+                (Slow::Method { receiver }, self.name_id(method))
+            }
+            I::DynamicMethodCall { receiver, method } => {
+                let receiver = value(self, receiver);
+                let name = self.boxed(state, Operand::Reg(method.index())).0;
+                (Slow::Named { receiver, name }, 0)
+            }
+            I::InitDynamicCall { callee } => {
+                let callee = value(self, callee);
+                (Slow::Value { callee }, 0)
+            }
+            I::InitStaticCall { class, method, .. } => {
+                let Some(class) = self.class_operand(state, class) else {
+                    return self.side_exit(state);
+                };
+                (Slow::Static { class }, self.symbol_id(method))
+            }
+            _ => return self.side_exit(state),
+        };
+        // What declines is done again from the send of the array on.
+        let call = std::mem::replace(&mut self.at, spread);
+        let refused = self.site(state);
+        self.at = call;
+        let (list, count) = (self.temp(), self.temp());
+        let first = args.len();
+        let (texts, take, boxes) = self.boxed_args(state, &args);
+        let source = self.boxed(state, Operand::Reg(src.index())).0;
+        self.line(&format!(
+            "let mut {list} = [Aot2Val::UNDEF; {}];",
+            super::bridge::SPREAD
+        ));
+        self.line(&format!(
+            "let Some({count}) = rt.spread({source}, &mut {list}, {first}) else {{"
+        ));
+        self.depth += 1;
+        self.drop_boxes(&boxes);
+        let leave = self.break_decline(refused);
+        self.line(&leave);
+        self.depth -= 1;
+        self.line("};");
+        for (index, text) in texts.iter().enumerate() {
+            self.line(&format!("{list}[{index}] = {text};"));
+        }
+        let pc = self.pc();
+        let moved = take | 0xFFFF & (u32::MAX << first);
+        let taken = taken(&args);
+        let flags = self.handled(pc);
+        let site = self.site_at(state, pc, callee, flags, moved, &taken);
+        let (name, extra) = slow_text(&slow);
+        self.slow_calls = true;
+        let exit = self.temp();
+        self.line(&format!(
+            "let {exit} = {name}(rt, &{}, {site}, this, {extra}&{list}[..{count}], {});",
+            self.static_name(),
+            self.parameters()
+        ));
+        self.drop_boxes(&boxes);
+        self.line(&format!("if {exit} == Aot2Exit::DECLINED {{"));
+        self.depth += 1;
+        self.line(&format!("drop_spread(rt, &{list}[{first}..{count}]);"));
+        let leave = self.break_decline(refused);
+        self.line(&leave);
+        self.depth -= 1;
+        self.line("}");
+        let mut after = state.clone();
+        take_args(&mut after, &args);
+        let value = self.result(&after, (site, site), &exit, None);
+        *state = after;
+        let held: Vec<usize> = held.into_iter().collect();
+        self.finish_boxed(
+            state,
+            Slot::VALUE,
+            &value,
+            dst.index(),
+            discarded(result),
+            &held,
+        )
     }
 
     // What is called.
@@ -769,7 +913,7 @@ impl Body<'_> {
 
     /// The program-wide number of a native a word operation names.
     pub(super) fn word_native(&self, native: u32) -> Option<u32> {
-        let unit = &self.world.program.units[self.target.unit.0 as usize];
+        let unit = &self.world.program.units[self.home];
         let symbol = *unit.words.natives.get(native as usize)?;
         let symbol = self.unit.symbols.get(symbol.index())?;
         let name = symbol.fallback.as_ref().unwrap_or(&symbol.name);
@@ -797,6 +941,7 @@ impl Body<'_> {
         if native.frameless && args.len() <= 3 {
             return self.frameless(state, id, &args, dst.index(), discarded(result));
         }
+        self.line(super::super::worth::NATIVE);
         self.symbol_call(state, function, args, dst, result)
     }
 
@@ -850,7 +995,7 @@ impl Body<'_> {
     }
 
     fn direct_references(&self, function: SymbolId) -> Option<u32> {
-        match self.world.callee(self.target.unit.0 as usize, function) {
+        match self.world.callee(self.home, function) {
             Callee::Native(name) => {
                 let id = self.world.native(&name)?;
                 Some(self.config.natives[id as usize].references)
@@ -956,13 +1101,13 @@ impl Body<'_> {
 
     /// Whether the call can go straight to the compiled body.
     fn fits(&self, state: &State, target: FunctionRef, args: &[Given]) -> bool {
-        let Some((_, f)) = self.world.function(target) else {
+        let Some((unit, f)) = self.world.function(target) else {
             return false;
         };
         self.compiled
             .get(&target)
             .is_some_and(|info| info.body || info.leaf && lends(state, args))
-            && eligible(f).is_ok()
+            && eligible(unit, f).is_ok()
             && args.len() <= f.parameters.len()
             && f.parameters.iter().enumerate().all(|(index, parameter)| {
                 !parameter.variadic
@@ -1167,7 +1312,7 @@ impl Body<'_> {
 
     /// Takes apart how a call ended, and names the value it returned. The two
     /// sites are for an exception and for everything else that leaves.
-    fn result(
+    pub(super) fn result(
         &mut self,
         after: &State,
         (site, refused): (usize, usize),
@@ -1316,6 +1461,7 @@ impl Body<'_> {
         }
         let observes = self.compiled[&arm.target].observes;
         self.callees.insert(arm.target);
+        self.targets.push(arm.target);
         self.admit_all(state, call, arm.target, site);
         if observes {
             let leave = self.break_decline(site);
@@ -1344,14 +1490,7 @@ impl Body<'_> {
     fn slow(&mut self, state: &State, call: &Call, site: usize, slow: &Slow) {
         self.slow_calls = true;
         let (texts, _, boxes) = self.boxed_args(state, &call.args);
-        let (name, extra) = match slow {
-            Slow::Method { receiver } => ("slow_method", format!("{receiver}, ")),
-            Slow::Function => ("slow_function", String::new()),
-            Slow::Body { this } => ("slow_body", format!("{this}, ")),
-            Slow::Static { class } => ("slow_static", format!("{class}, ")),
-            Slow::Value { callee } => ("slow_value", format!("{callee}, ")),
-            Slow::Construct { object } => ("slow_construct", format!("{object}, ")),
-        };
+        let (name, extra) = slow_text(slow);
         let text = format!(
             "{name}(rt, &{}, {site}, this, {extra}&[{}], {})",
             self.static_name(),
@@ -1365,6 +1504,23 @@ impl Body<'_> {
         self.line(&format!("let {exit} = {text};"));
         self.drop_boxes(&boxes);
         self.line(&exit);
+    }
+
+    /// `clone`, which calls `__clone` on the copy.
+    pub(super) fn clone_call(&mut self, state: &mut State, dst: usize, src: usize, made: Slot) {
+        self.slow_calls = true;
+        let site = self.site(state);
+        let object = self.bare(state, src);
+        let exit = self.temp();
+        self.line(&format!(
+            "let {exit} = slow_clone(rt, &{}, {site}, this, {object}, &[], {});",
+            self.static_name(),
+            self.parameters()
+        ));
+        let leave = self.break_decline(site);
+        self.line(&format!("if {exit} == Aot2Exit::DECLINED {{ {leave} }}"));
+        let value = self.result(&state.clone(), (site, site), &exit, None);
+        self.replace(state, dst, made, &value);
     }
 
     /// A getter as one of several arms: its answer, boxed like the others'.
@@ -1494,6 +1650,19 @@ impl Body<'_> {
         let ready = ShadowFrame::RESULT_READY;
         let site = self.site_at(state, self.pc(), 0, ready, 0, &[]);
         self.break_exit(site, &format!("Aot2Exit::Return({boxed})"))
+    }
+}
+
+/// The helper for a way through the runtime, and its first arguments.
+fn slow_text(slow: &Slow) -> (&'static str, String) {
+    match slow {
+        Slow::Method { receiver } => ("slow_method", format!("{receiver}, ")),
+        Slow::Named { receiver, name } => ("slow_named", format!("{receiver}, {name}, ")),
+        Slow::Function => ("slow_function", String::new()),
+        Slow::Body { this } => ("slow_body", format!("{this}, ")),
+        Slow::Static { class } => ("slow_static", format!("{class}, ")),
+        Slow::Value { callee } => ("slow_value", format!("{callee}, ")),
+        Slow::Construct { object } => ("slow_construct", format!("{object}, ")),
     }
 }
 

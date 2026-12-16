@@ -219,7 +219,10 @@ impl NativeLink {
         self.flags & Self::SELECT != 0
     }
 
-    fn new(entry: FunctionEntry, registry: &phera_extension_api::Registry) -> Option<Self> {
+    pub(crate) fn new(
+        entry: FunctionEntry,
+        registry: &phera_extension_api::Registry,
+    ) -> Option<Self> {
         let mut flags = 0;
         let lean = match entry.handler {
             NativeFn::Sync(_) => None,

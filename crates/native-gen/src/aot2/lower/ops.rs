@@ -2,8 +2,8 @@
 
 use phera_bytecode::facts::{ClassBound, FunctionRef, SoundMask, SoundType};
 use phera_bytecode::{
-    BinaryOp, BuiltinUnary, CallResult, CastKind, FetchMode, IncDec, Instruction as I, Reg,
-    SymbolId, Target, TypeId, TypeMask, UnaryOp,
+    BinaryOp, BuiltinUnary, CallResult, CaptureKind, CastKind, FetchMode, IncDec, Instruction as I,
+    PathBase, PathId, Reg, SymbolId, TRAIT_CLASS_NAME, Target, TypeId, TypeMask, UnaryOp,
 };
 
 use super::super::flow::Kind;
@@ -23,17 +23,28 @@ impl Body<'_> {
                 count,
                 dst,
             } => self.frameless_step(state, native, args, count, dst),
+            Kind::Bridge { last } => self.bridge_call(state, index, last),
             Kind::Opaque => self.side_exit(state),
         }
     }
 
+    /// For an instruction without code of its own: the interpreter runs it in
+    /// this frame where it can, or else the rest of this activation.
+    pub(super) fn side_exit(&mut self, state: &mut State) -> Next {
+        match self.bridge_step(state) {
+            Some(next) => next,
+            None => self.abandon(state),
+        }
+    }
+
     /// Hands the rest of this activation to the interpreter.
-    pub(super) fn side_exit(&mut self, state: &State) -> Next {
+    fn abandon(&mut self, state: &State) -> Next {
         // A body that always does so before its first branch only adds work.
         if self.current == 0 {
             self.failure = Some(super::SkipReason::Unsupported(self.pc()));
         }
         self.decline(state);
+        self.is_cold = true;
         Next::Ends
     }
 
@@ -222,10 +233,7 @@ impl Body<'_> {
                 self.builtin(state, op, dst, src);
             }
             I::GuardBuiltin { function, call } => {
-                if matches!(
-                    self.world.callee(self.target.unit.0 as usize, function),
-                    Callee::Native(_)
-                ) {
+                if matches!(self.world.callee(self.home, function), Callee::Native(_)) {
                     return Next::Continue;
                 }
                 let text = format!("rt.is_builtin({})", self.symbol_id(function));
@@ -261,6 +269,81 @@ impl Body<'_> {
                 let when = matches!(op, I::InstanceOfBranchIf { .. });
                 return self.instance_branch(state, index, &text, when, src, class, target);
             }
+            I::DynamicInstanceOf { dst, source, class } => {
+                let text = self.instance_of_value(state, source, class);
+                self.put(
+                    state,
+                    dst,
+                    Slot::BOOL,
+                    &text,
+                    &[source.index(), class.index()],
+                );
+            }
+            I::DynamicInstanceOfBranch { src, class, target }
+            | I::DynamicInstanceOfBranchIf { src, class, target } => {
+                let text = self.instance_of_value(state, src, class);
+                let when = matches!(op, I::DynamicInstanceOfBranchIf { .. });
+                return self.branch(state, index, &text, when, target);
+            }
+            I::ArrayKeyExists { dst, key, array } => {
+                self.defined(state, key.index());
+                self.defined(state, array.index());
+                let (array_text, a) = self.boxed(state, Operand::Reg(array.index()));
+                let (key_text, b) = self.boxed(state, Operand::Reg(key.index()));
+                let call = format!("rt.key_exists({array_text}, {key_text})");
+                let text = self.asked(state, &call, &[a, b]);
+                self.put(state, dst, Slot::BOOL, &text, &[key.index(), array.index()]);
+            }
+            I::InLiteralArray {
+                dst,
+                needle,
+                haystack,
+                strict,
+            } => {
+                self.defined(state, needle.index());
+                let haystack = self.constant(haystack).1;
+                let temp = self.temp();
+                self.line(&format!("let {temp} = {haystack};"));
+                let (text, boxes) = self.boxed(state, Operand::Reg(needle.index()));
+                let call = format!("rt.in_literal({temp}, {text}, {strict})");
+                let text = self.asked(state, &call, &[boxes]);
+                self.put(state, dst, Slot::BOOL, &text, &[needle.index()]);
+            }
+            I::FetchClassConstant { dst, class, name } => {
+                self.defined(state, class.index());
+                let is_class = self
+                    .unit
+                    .names
+                    .get(name.index())
+                    .is_none_or(|name| name.eq_ignore_ascii_case("class"));
+                if state[class.index()].rep() != Rep::Boxed {
+                    return self.side_exit(state);
+                }
+                if is_class {
+                    // `$object::class`
+                    let object = self.bare(state, class.index());
+                    let found = self.temp();
+                    self.line(&format!("let {found} = rt.class_of({object});"));
+                    self.decline_if(state, &format!("{found} == NO_CLASS"));
+                    let text = format!("rt.class_name(DENSE_CLASS | {found})");
+                    self.put(state, dst, Slot::STRING, &text, &[class.index()]);
+                    return Next::Continue;
+                }
+                let text = format!(
+                    "rt.class_constant_of({}, {}, {})",
+                    self.bare(state, class.index()),
+                    self.name_id(name),
+                    self.func()
+                );
+                self.helper(
+                    state,
+                    dst.index(),
+                    Slot::VALUE,
+                    &text,
+                    &[],
+                    &[class.index()],
+                );
+            }
             I::FetchConstant { dst, constant } => {
                 let text = format!("rt.named_constant({})", self.symbol_id(constant));
                 self.helper(state, dst.index(), Slot::VALUE, &text, &[], &[]);
@@ -277,15 +360,58 @@ impl Body<'_> {
                 self.helper(state, dst.index(), Slot::VALUE, &text, &[], &[]);
             }
             I::FetchClassName { dst, class } => {
-                if self.class_word(class) != Some("static") {
+                let text = if self.class_word(class).is_some() {
+                    let Some(class) = self.class_operand(state, class) else {
+                        return self.side_exit(state);
+                    };
+                    format!("rt.class_name({class})")
+                } else if self.unit.symbols[class.index()].written == TRAIT_CLASS_NAME {
                     return self.side_exit(state);
-                }
-                let Some(class) = self.called_class(state) else {
-                    return self.side_exit(state);
+                } else {
+                    format!("rt.symbol_name({})", self.symbol_id(class))
                 };
                 self.release(state, dst.index());
-                let text = format!("rt.class_name({class})");
                 self.set(state, dst.index(), Slot::STRING, &text);
+            }
+            I::Clone {
+                dst,
+                src,
+                with: None,
+            } => {
+                self.defined(state, src.index());
+                let (Rep::Boxed, true) = (
+                    state[src.index()].rep(),
+                    state[src.index()].may_be(SoundMask::OBJECT),
+                ) else {
+                    return self.side_exit(state);
+                };
+                let object = Slot {
+                    mask: SoundMask::OBJECT,
+                    ..state[src.index()]
+                };
+                let made = self.attempt(state, dst.index(), |body, state| {
+                    body.clone_call(state, dst.index(), src.index(), Slot::typed(object.ty()));
+                    Some(())
+                });
+                return match made {
+                    Some(next) => next,
+                    None => self.side_exit(state),
+                };
+            }
+            I::BindStatic {
+                local,
+                variable,
+                initialized,
+            } => {
+                // Without a write the variable keeps its first value, and a
+                // copy of it stands for the reference PHP binds.
+                if !self.only_reads(local) {
+                    return self.side_exit(state);
+                }
+                let text = format!("rt.static_variable({}, {})", self.func(), variable.0);
+                self.helper(state, local.index(), Slot::VALUE, &text, &[], &[]);
+                self.jump(state, initialized);
+                return Next::Ends;
             }
             I::NewArray { dst, capacity } => {
                 let text = if capacity == 0 {
@@ -316,11 +442,11 @@ impl Body<'_> {
                     return self.side_exit(state);
                 }
                 let (subject, boxes) = self.boxed(state, Operand::Reg(src.index()));
-                self.release(state, iter.index());
+                self.release(state, self.flow.iterator(iter));
                 let call = format!("rt.iter_start({subject})");
                 self.helper(
                     state,
-                    iter.index(),
+                    self.flow.iterator(iter),
                     Slot::of(SoundMask::RESOURCE),
                     &call,
                     &[boxes],
@@ -330,19 +456,28 @@ impl Body<'_> {
                 self.narrow(state, src.index(), SoundMask::ARRAY);
             }
             I::IterNext { iter, value, end } => {
-                return self.iterate(state, index, iter.index(), None, value, end);
+                return self.iterate(state, index, self.flow.iterator(iter), None, value, end);
             }
             I::IterNextKeyed {
                 iter,
                 key,
                 value,
                 end,
-            } => return self.iterate(state, index, iter.index(), Some(key), value, end),
+            } => {
+                return self.iterate(
+                    state,
+                    index,
+                    self.flow.iterator(iter),
+                    Some(key),
+                    value,
+                    end,
+                );
+            }
             I::IterEnd { iter } => {
                 // An iterator over an array; the array itself is still in
                 // the register the loop read it from.
-                self.line(&format!("drop_ref(rt, r{});", iter.index()));
-                state[iter.index()] = Slot::EMPTY;
+                self.line(&format!("drop_ref(rt, r{});", self.flow.iterator(iter)));
+                state[self.flow.iterator(iter)] = Slot::EMPTY;
             }
             I::Echo { src } => {
                 self.defined(state, src.index());
@@ -352,7 +487,10 @@ impl Body<'_> {
                 self.drop_boxes(&[boxes]);
                 self.decline_if(state, &format!("!{temp}"));
             }
-            I::Throw { source } => return self.throw(state, source),
+            I::Throw { source } => {
+                self.is_cold = true;
+                return self.throw(state, source);
+            }
             I::Return { src } => return self.give_back(state, src),
             I::ReturnNull => return self.give_back_null(state),
             I::FetchProp { .. }
@@ -378,7 +516,9 @@ impl Body<'_> {
             | I::InitMethodCall { .. }
             | I::InitStaticCall { .. }
             | I::InitDynamicCall { .. }
+            | I::DynamicMethodCall { .. }
             | I::New { .. }
+            | I::SendSpread { .. }
             | I::SendValue { .. }
             | I::SendTake { .. }
             | I::SendConst { .. }
@@ -389,6 +529,94 @@ impl Body<'_> {
             _ => return self.side_exit(state),
         }
         Next::Continue
+    }
+
+    /// Whether no instruction of the function changes or aliases a static
+    /// variable's local after its initializer.
+    fn only_reads(&self, local: Reg) -> bool {
+        let rooted = |path: PathId| self.f.paths[path.index()].base == PathBase::Register(local);
+        // The calls whose arguments are being sent, by their first instruction.
+        let mut open = Vec::new();
+        self.f
+            .instructions
+            .iter()
+            .enumerate()
+            .all(|(index, &op)| match op {
+                I::InitCall { .. }
+                | I::InitMethodCall { .. }
+                | I::InitStaticCall { .. }
+                | I::InitDynamicCall { .. }
+                | I::New { .. }
+                | I::StaticCall { .. }
+                | I::NewDynamic { .. }
+                | I::DynamicMethodCall { .. }
+                | I::InitUserCallback { .. } => {
+                    open.push(index);
+                    true
+                }
+                I::Call { dst, .. } | I::MakeCallable { dst } => {
+                    open.pop();
+                    dst != local
+                }
+                I::SendLocal { local: sent } if sent == local => self.sends_value(open.last()),
+                I::SendPath { path } if rooted(path) => self.sends_value(open.last()),
+                I::SendLocal { .. } | I::SendPath { .. } => true,
+                I::BindStatic { .. } | I::InitStatic { .. } => true,
+                I::AssignConst { local: to, .. } | I::AssignTake { local: to, .. } => to != local,
+                I::AppendLocal { .. } => false,
+                I::Capture { src, kind } => src != local || kind == CaptureKind::Value,
+                I::AssignPath { path, .. }
+                | I::AssignPathFromLocal { path, .. }
+                | I::AssignOpPath { path, .. }
+                | I::IncDecPath { path, .. }
+                | I::UnsetPath { path }
+                | I::MakeReference { path, .. }
+                | I::BindReference { path, .. }
+                | I::IterStartReference { path, .. } => !rooted(path),
+                I::Clear { .. } | I::ClearSet { .. } | I::SendConst { .. } => true,
+                I::CallMethod { dst, .. } => dst != local,
+                op => {
+                    let mut written = false;
+                    phera_compiler::register_operands(
+                        self.f,
+                        op,
+                        |_| {},
+                        |reg| written |= reg == local,
+                    ) && !written
+                }
+            })
+    }
+
+    /// Whether the call that starts at `init` takes every argument by value.
+    /// A method found on `$this` answers for what overrides it, whose
+    /// parameters PHP requires to agree.
+    fn sends_value(&self, init: Option<&usize>) -> bool {
+        let Some(&init) = init else { return false };
+        let target = match self.f.instructions[init] {
+            I::InitCall { function } => match self.world.callee(self.home, function) {
+                Callee::Php { function, .. } => Some(function),
+                Callee::Native(name) => {
+                    return self
+                        .world
+                        .native(&name)
+                        .is_some_and(|id| self.config.natives[id as usize].references == 0);
+                }
+                Callee::Unknown => None,
+            },
+            I::InitMethodCall { receiver, method }
+                if init > 0
+                    && self.f.instructions[init - 1] == (I::FetchThis { dst: receiver }) =>
+            {
+                self.scope.and_then(|scope| {
+                    let name = &self.unit.names[method.index()];
+                    Some(self.world.method(scope, name, Some(scope))?.0)
+                })
+            }
+            _ => None,
+        };
+        target
+            .and_then(|target| self.world.function(target))
+            .is_some_and(|(_, f)| !f.parameters.iter().any(|parameter| parameter.by_reference))
     }
 
     // Moving values.
@@ -668,7 +896,13 @@ impl Body<'_> {
                 B::Coalesce => VALUE,
                 _ => SCALAR_NUMBER,
             });
-            (value, format!("rt.binary({}, {a}, {b})", op as u32))
+            let call = match op {
+                B::Add => format!("add(rt, {a}, {b})"),
+                B::Subtract => format!("subtract(rt, {a}, {b})"),
+                B::Multiply => format!("multiply(rt, {a}, {b})"),
+                _ => format!("rt.binary({}, {a}, {b})", op as u32),
+            };
+            (value, call)
         };
         self.helper(state, dst, value, &call, &[box_a, box_b], &operands);
     }
@@ -732,14 +966,19 @@ impl Body<'_> {
         let (b, box_b) = self.boxed(state, rhs);
         let temp = self.temp();
         if strict {
-            self.line(&format!("let {temp} = rt.identical({a}, {b});"));
+            self.line(&format!("let {temp} = identical(rt, {a}, {b});"));
             self.drop_boxes(&[box_a, box_b]);
             return format!("{flip}{temp}");
         }
-        self.line(&format!(
-            "let {temp} = rt.compare({}, {a}, {b});",
-            op as u32
-        ));
+        let name = match op {
+            B::Equal => "equal",
+            B::NotEqual => "not_equal",
+            B::Less => "less",
+            B::LessEqual => "less_equal",
+            B::Greater => "greater",
+            _ => "greater_equal",
+        };
+        self.line(&format!("let {temp} = {name}(rt, {a}, {b});"));
         self.drop_boxes(&[box_a, box_b]);
         self.decline_if(state, &format!("{temp} == COMPARE_DECLINED"));
         format!("{temp} != 0")
@@ -884,7 +1123,7 @@ impl Body<'_> {
             Rep::Float => format!("{bare} != 0.0"),
             Rep::Empty => "false".to_owned(),
             Rep::Boxed if state[slot].mask == SoundMask::NULL => "false".to_owned(),
-            Rep::Boxed => format!("rt.truthy({bare})"),
+            Rep::Boxed => format!("truthy(rt, {bare})"),
         }
     }
 
@@ -926,7 +1165,7 @@ impl Body<'_> {
             );
         }
         let (text, boxes) = self.boxed(state, Operand::Reg(slot));
-        let call = format!("rt.inc_dec({text}, {delta})");
+        let call = format!("inc_dec(rt, {text}, {delta})");
         self.helper(
             state,
             slot,
@@ -966,6 +1205,27 @@ impl Body<'_> {
         Some(format!("rt.{method}({bare}, {class})"))
     }
 
+    /// A temporary with the boolean a helper answers, unless it declines.
+    fn asked(&mut self, state: &State, call: &str, boxes: &[Option<String>]) -> String {
+        let temp = self.temp();
+        self.line(&format!("let {temp} = {call};"));
+        self.drop_boxes(boxes);
+        self.decline_if(state, &format!("{temp}.declined()"));
+        format!("({temp}.val() == Aot2Val::TRUE)")
+    }
+
+    fn instance_of_value(&mut self, state: &mut State, value: Reg, class: Reg) -> String {
+        self.defined(state, value.index());
+        self.defined(state, class.index());
+        let (value, a) = self.boxed(state, Operand::Reg(value.index()));
+        let (class, b) = self.boxed(state, Operand::Reg(class.index()));
+        self.asked(
+            state,
+            &format!("rt.instance_of_value({value}, {class})"),
+            &[a, b],
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn instance_branch(
         &mut self,
@@ -978,7 +1238,7 @@ impl Body<'_> {
         target: Target,
     ) -> Next {
         let Some(jump) = self.flow.step_at(target) else {
-            return self.side_exit(state);
+            return self.abandon(state);
         };
         let mut inside = state.clone();
         let slot = &mut inside[src.index()];
@@ -1150,7 +1410,8 @@ impl Body<'_> {
         called: Option<String>,
         value: &str,
     ) -> Option<String> {
-        let unit = self.world.program.units[target.unit.0 as usize].unit;
+        let home = self.world.source(target).unit.0 as usize;
+        let unit = self.world.program.units[home].unit;
         let ty = unit.types.get(id.index())?;
         let names = || {
             ty.classes
@@ -1164,7 +1425,7 @@ impl Body<'_> {
                 match inline_test(value, kinds).filter(|_| ty.classes.is_empty()) {
                     Some(test) => test,
                     None => {
-                        let id = self.world.layout.types[target.unit.0 as usize] + id.0;
+                        let id = self.world.layout.types[home] + id.0;
                         format!("rt.type_matches({value}, {id})")
                     }
                 },
@@ -1254,12 +1515,32 @@ impl Body<'_> {
             let moved = [slot];
             let moved: &[usize] = if state[slot].holds() { &moved } else { &[] };
             let site = self.site_at(state, self.pc(), 0, 0, 0, moved);
-            let text = self.break_exit(site, &format!("Aot2Exit::Return({boxed})"));
-            self.line(&text);
+            let exit = self.temp();
+            self.line(&format!("let {exit} = Aot2Exit::Return({boxed});"));
+            self.leave_at(state, site, Some(slot), &exit);
         } else {
             self.line(&format!("return Aot2Exit::Return({boxed});"));
         }
         Next::Ends
+    }
+
+    /// Returns with the registers but `result` still held: at once when none
+    /// of a few turns out to be counted.
+    fn leave_at(&mut self, state: &State, site: usize, result: Option<usize>, exit: &str) {
+        let held: Vec<String> = (0..state.len())
+            .filter(|&slot| Some(slot) != result && state[slot].holds())
+            .map(|slot| format!("r{slot}.is_rc()"))
+            .collect();
+        // One that always is: a string, an array or an object.
+        let always = SoundMask::STRING.0 | SoundMask::ARRAY.0 | SoundMask::OBJECT.0;
+        let certain = (0..state.len()).any(|slot| {
+            Some(slot) != result && state[slot].holds() && state[slot].mask.0 & !always == 0
+        });
+        if held.len() <= 4 && !certain {
+            self.line(&format!("if !({}) {{ return {exit}; }}", held.join(" || ")));
+        }
+        let text = self.break_exit(site, exit);
+        self.line(&text);
     }
 
     /// Answers in the representation the function's result always has, so
@@ -1279,7 +1560,7 @@ impl Body<'_> {
             }
         } else {
             // A body whose result is wider than what its callers may assume.
-            return self.side_exit(state);
+            return self.abandon(state);
         };
         let temp = self.temp();
         self.line(&format!("let {temp} = {text};"));
@@ -1311,8 +1592,7 @@ impl Body<'_> {
             self.line("return Some(Aot2Val::NULL);");
         } else if state.iter().any(|slot| slot.holds()) {
             let site = self.site(state);
-            let text = self.break_exit(site, "Aot2Exit::Return(Aot2Val::NULL)");
-            self.line(&text);
+            self.leave_at(state, site, None, "Aot2Exit::Return(Aot2Val::NULL)");
         } else {
             self.line("return Aot2Exit::Return(Aot2Val::NULL);");
         }

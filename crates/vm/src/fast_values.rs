@@ -647,7 +647,7 @@ fn array_lookup_key(array: &PhpArray, key: &Value, quiet: bool) -> Option<Value>
 /// string, or `null` in quiet mode when out of bounds. Out-of-bounds reads fall
 /// back for PHP's warning.
 #[inline(always)]
-fn string_offset_element(bytes: &[u8], key: &Value, quiet: bool) -> Option<Value> {
+pub(crate) fn string_offset_element(bytes: &[u8], key: &Value, quiet: bool) -> Option<Value> {
     let Value::Int(index) = *key else {
         return None;
     };
@@ -664,6 +664,16 @@ fn string_offset_element(bytes: &[u8], key: &Value, quiet: bool) -> Option<Value
         None if quiet => Some(Value::Null),
         None => None,
     }
+}
+
+/// `===`, which raises nothing.
+pub(crate) fn identical(left: &Value, right: &Value) -> bool {
+    phera_value::try_identical_leaf(left, right).unwrap_or_else(|| {
+        let mut silent = Silent {
+            raised: Cell::new(false),
+        };
+        phera_value::strict_equals(left, right, &mut silent).is_ok_and(|same| to_bool(&same))
+    })
 }
 
 /// Whether a value is one the value layer's operators handle alone.
