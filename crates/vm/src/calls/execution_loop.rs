@@ -15,6 +15,7 @@
 //! `Vm::execute` and starts the loop again where the frame now is.
 
 mod debug_step;
+pub(crate) mod threaded;
 
 use std::cell::Cell;
 
@@ -326,6 +327,8 @@ impl Vm {
                 machine.run_compiled(guarded)
             } else if guarded {
                 machine.run_guarded()
+            } else if threaded::enabled() {
+                threaded::run(&mut machine)
             } else {
                 machine.run::<false, false>()
             };
