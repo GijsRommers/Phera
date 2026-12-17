@@ -87,3 +87,8 @@ fn native_methods_and_request_settings() {
 fn scanner_messages_keep_their_lines() {
     check("t05-lexer-lines");
 }
+
+#[test]
+fn forwarding_calls_preserve_scope_types_and_unwind_order() {
+    check("t06-call-chains");
+}

@@ -1,0 +1,23 @@
+Settings base 1000
+derived Derived base 1011
+Settings base 1000
+derived Derived base 1011
+derived Third base 1011
+late base 1011
+Settings base 1000
+Settings::get(): Argument #1 ($key) must be of type string, int given, called in %DIR%/t06-call-chains.php on line 45
+fallback
+hook
+3
+call missing
+isset ghost
+get ghost
+5
+Typed property Access::$uninitialized must not be accessed before initialization
+hook
+3
+fail,forward,start
+drop local
+drop root
+boom
+drop arg
