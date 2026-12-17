@@ -89,6 +89,8 @@ pub struct LoweredUnitStats {
     pub direct_functions: usize,
     /// Calls from canonical bodies that try a callee's direct form first.
     pub direct_calls: usize,
+    /// Functions without a direct form that got a framed body.
+    pub framed_functions: usize,
 }
 
 /// One lowered function ready to register in `NativeAotRegistry`.
@@ -104,6 +106,10 @@ pub struct LoweredFunction {
     /// Whether the direct form is a leaf (no PHP call, no loop): its body
     /// registers with `.leaf()`, and the interpreter runs the function.
     pub leaf: bool,
+    /// The resume positions of the function's framed body (a static of its
+    /// unit's module), when it has one instead of a direct form: its body
+    /// registers with `CompiledBodyPair::framed`.
+    pub resumes: Option<String>,
 }
 
 /// Complete lowered Rust module source for one PHP [`CompiledUnit`].
@@ -169,10 +175,16 @@ pub fn lower_unit(
         let leaf = direct
             .get(own)
             .is_some_and(direct_lower::DirectShape::is_leaf);
-        let restarts = direct.get(own).map(|_| {
+        let mut restarts = direct.get(own).map(|_| {
             direct_lower::lower_direct(&mut bodies, (unit_index, unit), (ordinal, func), direct);
             stats.direct_functions += 1;
             direct_lower::restarts_path(own, unit_index)
+        });
+        let resumes = direct.framed(own).map(|_| {
+            direct_lower::lower_framed(&mut bodies, (unit_index, unit), (ordinal, func), direct);
+            stats.framed_functions += 1;
+            restarts = Some(direct_lower::own_restarts(own));
+            direct_lower::resumes_name(unit_index, ordinal)
         });
         stats.lowered_instructions += fn_stats.lowered_instructions;
         stats.fallback_instructions += fn_stats.fallback_instructions;
@@ -185,6 +197,7 @@ pub fn lower_unit(
             php_name: func.name.clone(),
             restarts,
             leaf,
+            resumes,
         });
     }
 
@@ -381,6 +394,15 @@ fn lower_function(
         let _ = writeln!(
             out,
             "    if !G {{ return CompiledExit::InterpretFrame {{ ip: resume }}; }}"
+        );
+    }
+    if context.direct.framed(own).is_some() {
+        // A framed body (Rust locals on this frame): the unguarded loop
+        // runs it, from the entry and from its resume positions.
+        let _ = writeln!(
+            out,
+            "    if !G {{ return {}::<G>(ctx, resume); }}",
+            direct_lower::framed_name(context.unit_index, ordinal)
         );
     }
     if emitter.uses_loop {

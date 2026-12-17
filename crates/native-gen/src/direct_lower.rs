@@ -51,6 +51,11 @@ use crate::index::{BodyRef, CallTargets};
 use crate::lower::{fmt_builtin_unary, fmt_byte_string};
 use crate::switches;
 
+mod framed;
+
+pub use framed::DEFAULT_SCORE as FRAMED_DEFAULT_SCORE;
+pub(crate) use framed::framed_score;
+
 /// Most parameters a function with a direct form takes: each is one Rust
 /// argument.
 pub(crate) const MAX_DIRECT_PARAMS: usize = 6;
@@ -168,6 +173,9 @@ struct Layout {
     /// position: the jump sets the flag `skip{test}`, and the block that
     /// closes at the test, opening at the loop's head, skips the body.
     entries: BTreeMap<u32, u32>,
+    /// For a framed body (see [`framed`]): its islands and resume
+    /// positions.
+    framed: Option<framed::FramedPlan>,
 }
 
 impl Layout {
@@ -1155,6 +1163,7 @@ impl DirectShape {
             targets,
             fused: BTreeSet::new(),
             entries,
+            framed: None,
         };
         layout.fused = self.fusable(function, &layout);
         Some(layout)
@@ -1319,6 +1328,9 @@ fn is_comparison(op: BinaryOp) -> bool {
 #[derive(Debug, Default)]
 pub(crate) struct DirectSet {
     shapes: HashMap<(usize, u32), DirectShape>,
+    /// Functions without a direct form that get a framed body instead
+    /// (see [`framed`]), with its layout.
+    framed: HashMap<(usize, u32), DirectShape>,
 }
 
 /// A function that may get a direct form: its shape, the function and its
@@ -1331,7 +1343,11 @@ impl DirectSet {
     /// restart when calls of functions outside the set restart, and so do
     /// writes (and calls of forms that may write) that some restart could
     /// follow.
-    pub(crate) fn build(mut shapes: HashMap<(usize, u32), Candidate<'_>>) -> Self {
+    pub(crate) fn build(
+        mut shapes: HashMap<(usize, u32), Candidate<'_>>,
+        framed: Option<i64>,
+    ) -> Self {
+        let mut outside: Vec<((usize, u32), Candidate<'_>)> = Vec::new();
         loop {
             let effectful = effectful_forms(&shapes);
             let mut dropped = Vec::new();
@@ -1353,7 +1369,9 @@ impl DirectSet {
                 break;
             }
             for key in dropped {
-                shapes.remove(&key);
+                if let Some(candidate) = shapes.remove(&key) {
+                    outside.push((key, candidate));
+                }
             }
         }
         let effectful = effectful_forms(&shapes);
@@ -1368,11 +1386,44 @@ impl DirectSet {
             .iter()
             .map(|(&key, (_, function, unit))| (key, (*function, *unit)))
             .collect();
+        // Functions left without a direct form get a framed body when
+        // enough of their code runs in Rust (calls of forms above all).
+        let mut framed_bodies = HashMap::new();
+        if let Some(min_score) = framed {
+            for (key, (mut shape, function, unit)) in outside {
+                let dead = dead_calls(&shape, &shapes);
+                let writing: BTreeSet<u32> = shape
+                    .calls
+                    .iter()
+                    .filter(|(_, callee)| effectful.contains(&(callee.unit, callee.ordinal)))
+                    .map(|(&at, _)| at)
+                    .collect();
+                if let Some(layout) = shape.plan_framed(function, &dead, &writing, min_score) {
+                    if explaining()
+                        && let Some(plan) = &layout.framed
+                    {
+                        eprintln!(
+                            "EXPLAIN\t{}\t{}\tFRAMED native={} direct={} islands={} resumes={}",
+                            unit.file,
+                            function.name,
+                            plan.native,
+                            plan.direct_calls,
+                            plan.islands.len(),
+                            plan.resumes.len()
+                        );
+                    }
+                    shape.layout = layout;
+                    shape.borrowed = 0;
+                    framed_bodies.insert(key, shape);
+                }
+            }
+        }
         let mut set = Self {
             shapes: shapes
                 .into_iter()
                 .map(|(key, (shape, _, _))| (key, shape))
                 .collect(),
+            framed: framed_bodies,
         };
         for (key, layout, guard_this) in layouts {
             if let Some(shape) = set.shapes.get_mut(&key) {
@@ -1420,6 +1471,12 @@ impl DirectSet {
     /// The shape of `body`'s direct form, if it has one.
     pub(crate) fn get(&self, body: BodyRef) -> Option<&DirectShape> {
         self.shapes.get(&(body.unit, body.ordinal))
+    }
+
+    /// The shape of `body`'s framed body, if it has one (then it has no
+    /// direct form).
+    pub(crate) fn framed(&self, body: BodyRef) -> Option<&DirectShape> {
+        self.framed.get(&(body.unit, body.ordinal))
     }
 }
 
@@ -1733,7 +1790,46 @@ pub(crate) fn lower_direct(
     function: (u32, &Function),
     set: &DirectSet,
 ) {
-    write_direct(out, unit, function, set, false);
+    write_direct(out, unit, function, set, Mode::Form);
+}
+
+/// Writes the framed body of function `ordinal` of unit `unit_index` (see
+/// [`framed`]): `framed_u{unit}_f{ordinal}`, with its restart tally and its
+/// resume positions as statics of the module.
+pub(crate) fn lower_framed(
+    out: &mut String,
+    unit: (usize, &CompiledUnit),
+    function: (u32, &Function),
+    set: &DirectSet,
+) {
+    write_direct(out, unit, function, set, Mode::Framed);
+}
+
+/// The Rust name of the framed body of function `ordinal` of unit `unit`.
+pub(crate) fn framed_name(unit: usize, ordinal: u32) -> String {
+    format!("framed_u{unit}_f{ordinal}")
+}
+
+/// The name of the resume positions of a framed body (a static bitset).
+pub(crate) fn resumes_name(unit: usize, ordinal: u32) -> String {
+    format!("RESUMES_U{unit}_F{ordinal}")
+}
+
+/// The restart tally of `body`, named from its own module.
+pub(crate) fn own_restarts(body: BodyRef) -> String {
+    restarts_name(body.unit, body.ordinal)
+}
+
+/// What [`write_direct`] writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// A direct form.
+    Form,
+    /// A direct form borrowing every parameter, for the parameters it
+    /// changes.
+    Probe,
+    /// A framed body.
+    Framed,
 }
 
 /// The parameters (bitset) that the direct form of function `ordinal` of
@@ -1745,7 +1841,7 @@ fn probe_changed_params(
     function: (u32, &Function),
     set: &DirectSet,
 ) -> u64 {
-    write_direct(scratch, unit, function, set, true)
+    write_direct(scratch, unit, function, set, Mode::Probe)
 }
 
 /// Writes a direct form; with `probe`, every parameter is borrowed and the
@@ -1756,16 +1852,27 @@ fn write_direct(
     (unit_index, unit): (usize, &CompiledUnit),
     (ordinal, function): (u32, &Function),
     set: &DirectSet,
-    probe: bool,
+    mode: Mode,
 ) -> u64 {
     let body = BodyRef {
         unit: unit_index,
         ordinal,
     };
-    let Some(shape) = set.get(body) else {
+    let probe = mode == Mode::Probe;
+    let shape = if mode == Mode::Framed {
+        set.framed(body)
+    } else {
+        set.get(body)
+    };
+    let Some(shape) = shape else {
         return 0;
     };
     let layout = &shape.layout;
+    let plan = if mode == Mode::Framed {
+        layout.framed.as_ref()
+    } else {
+        None
+    };
     let all_params = if shape.params >= 64 {
         u64::MAX
     } else {
@@ -1785,6 +1892,8 @@ fn write_direct(
         budgeted: false,
         borrowed: if probe { all_params } else { shape.borrowed },
         changed: 0,
+        framed: plan.is_some(),
+        take_clears: BTreeMap::new(),
     };
     let insts = &function.instructions;
     // Scope events: closings (innermost first) and openings (outermost
@@ -1834,6 +1943,22 @@ fn write_direct(
                 }
             }
         }
+        if at == 0
+            && let Some(plan) = plan
+        {
+            // A framed body enters at the start or at a resume position.
+            if plan.resumes.is_empty() {
+                emitter.line("if entry != 0 { return None; }");
+            } else {
+                let mut arms = String::new();
+                for resume in &plan.resumes {
+                    let _ = write!(arms, " {resume} => break 'b{resume},");
+                }
+                emitter.line(&format!(
+                    "match core::mem::replace(&mut entry, 0) {{ 0 => {{}}{arms} _ => return None, }}"
+                ));
+            }
+        }
         if ip == insts.len() {
             break;
         }
@@ -1841,7 +1966,21 @@ fn write_direct(
             ip += 1;
             continue;
         }
-        if matches!(shape.graph[ip], Edges::Restart)
+        if let Some(plan) = plan {
+            if let Some(&exit) = plan.islands.get(&at) {
+                // An island: the interpreter takes the frame here.
+                emitter.line(&format!("at = {exit}; return None;"));
+                ip += 1;
+                continue;
+            }
+            // The position a hand-over from here goes to. The branch of a
+            // fused boolean keeps its instruction's: no register holds the
+            // boolean.
+            if !(at > 0 && layout.fused.contains(&(at - 1))) {
+                let deopt = plan.deopt_at.get(&at).copied().unwrap_or(at);
+                emitter.line(&format!("at = {deopt};"));
+            }
+        } else if matches!(shape.graph[ip], Edges::Restart)
             || layout.dead_calls.contains(&at)
             || layout.doomed(at)
         {
@@ -1879,6 +2018,16 @@ fn write_direct(
     let _ = writeln!(emitter.out, "    return None;");
     if probe {
         return emitter.changed;
+    }
+    if let Some(plan) = plan {
+        write_framed(
+            out,
+            (unit_index, ordinal),
+            function,
+            (shape, plan),
+            &emitter,
+        );
+        return 0;
     }
 
     let fast = fast_name(unit_index, ordinal);
@@ -1974,6 +2123,102 @@ fn write_direct(
     0
 }
 
+/// Writes the framed body (see [`framed`]) whose code `emitter` wrote: the
+/// registers it uses are taken out of the frame, the code runs in a
+/// closure (its `?` and `return None` are hand-overs at `at`), and every
+/// local goes back before the frame goes to the interpreter.
+fn write_framed(
+    out: &mut String,
+    (unit_index, ordinal): (usize, u32),
+    function: &Function,
+    (shape, plan): (&DirectShape, &framed::FramedPlan),
+    emitter: &Direct<'_>,
+) {
+    let name = framed_name(unit_index, ordinal);
+    let restarts = restarts_name(unit_index, ordinal);
+    let resumes = resumes_name(unit_index, ordinal);
+    let len = function.instructions.len();
+    let mut words = vec![0u64; len.div_ceil(64).max(1)];
+    for &resume in &plan.resumes {
+        set_bit(&mut words, resume as usize);
+    }
+    let words: Vec<String> = words.iter().map(|word| format!("{word:#x}")).collect();
+    let _ = writeln!(
+        out,
+        "pub(crate) static {restarts}: Restarts = Restarts::new();"
+    );
+    let _ = writeln!(
+        out,
+        "pub(crate) static {resumes}: [u64; {}] = [{}];\n",
+        words.len(),
+        words.join(", ")
+    );
+    let _ = writeln!(
+        out,
+        "// PHP: {} (framed body)",
+        function.name.replace(['\n', '\r'], " ")
+    );
+    let _ = writeln!(
+        out,
+        "#[allow(unused_mut, unused_variables, unused_assignments, unused_labels, unreachable_code, clippy::all)]"
+    );
+    let _ = writeln!(out, "#[inline(always)]");
+    let _ = writeln!(
+        out,
+        "fn {name}<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, resume: u32) -> CompiledExit {{"
+    );
+    let _ = writeln!(
+        out,
+        "    if G {{ return CompiledExit::InterpretFrame {{ ip: resume }}; }}"
+    );
+    let _ = writeln!(out, "    let depth = ctx.direct_depth();");
+    let _ = writeln!(out, "    let f = ctx.direct_here();");
+    let _ = writeln!(out, "    let called = ctx.direct_called();");
+    let _ = writeln!(out, "    let lent = ctx.direct_lend_this();");
+    let _ = writeln!(out, "    let this = lent.get();");
+    let _ = writeln!(out, "    let mut refs = false;");
+    let registers: Vec<usize> = (0..function.registers as usize)
+        .filter(|&register| bit(&emitter.used, register))
+        .collect();
+    for &register in &registers {
+        let _ = writeln!(
+            out,
+            "    let mut r{register}: Option<Value> = ctx.framed_take(Reg({register}), &mut refs);"
+        );
+    }
+    for (init, index) in &emitter.slots {
+        let _ = writeln!(out, "    let mut s{init}_{index}: Option<Value> = None;");
+    }
+    if emitter.budgeted {
+        let _ = writeln!(out, "    let mut budget: u32 = direct::LOOP_BUDGET;");
+    }
+    for test in shape.layout.entries.values().collect::<BTreeSet<_>>() {
+        let _ = writeln!(out, "    let mut skip{test} = false;");
+    }
+    let _ = writeln!(out, "    let mut at: u32 = resume;");
+    let _ = writeln!(
+        out,
+        "    let done: Option<Value> = if refs {{ {restarts}.tally(false); None }} else {{ (|| -> Option<Value> {{"
+    );
+    let _ = writeln!(out, "    let mut entry = resume;");
+    out.push_str(&emitter.out);
+    let _ = writeln!(out, "    }})() }};");
+    let _ = writeln!(out, "    if let Some(value) = done {{");
+    let _ = writeln!(out, "        {restarts}.tally(true);");
+    let _ = writeln!(out, "        ctx.direct_unlend_this(lent);");
+    let _ = writeln!(out, "        return ctx.framed_return(at, value);");
+    let _ = writeln!(out, "    }}");
+    for &register in &registers {
+        let _ = writeln!(
+            out,
+            "    if let Some(value) = r{register} {{ ctx.framed_put(Reg({register}), value); }}"
+        );
+    }
+    let _ = writeln!(out, "    ctx.direct_unlend_this(lent);");
+    let _ = writeln!(out, "    ctx.framed_exit(at)");
+    let _ = writeln!(out, "}}\n");
+}
+
 /// One argument of a call between direct forms.
 struct CallArg {
     /// The `Value` passed to a parameter the callee owns.
@@ -2017,6 +2262,13 @@ struct Direct<'a> {
     borrowed: u64,
     /// The parameters the code writes, takes or changes (bitset).
     changed: u64,
+    /// Whether this is a framed body: a temporary a send or call moves away
+    /// is copied and emptied after the call, so that a hand-over before it
+    /// finds the registers as the interpreter left them.
+    framed: bool,
+    /// For a framed body: by the start of each call, the locals its sends
+    /// move, emptied once it is made.
+    take_clears: BTreeMap<u32, Vec<String>>,
 }
 
 impl Direct<'_> {
@@ -2210,13 +2462,37 @@ impl Direct<'_> {
     }
 
     fn returning(&mut self, value: &str) {
+        self.returning_from(value, None);
+    }
+
+    /// [`Self::returning`] of a value moved out of local `from`, which a
+    /// framed body puts back when the return hands over.
+    fn returning_from(&mut self, value: &str, from: Option<&str>) {
         if self.function.return_type.is_some() {
+            let restore = match from {
+                Some(local) if self.framed => format!("{local} = Some(value); "),
+                _ => String::new(),
+            };
             self.line(&format!(
-                "{{ let mut value = {value}; if !ctx.direct_return(f, &mut value) {{ return None; }} return Some(value); }}"
+                "{{ let mut value = {value}; if !ctx.direct_return(f, &mut value) {{ {restore}return None; }} return Some(value); }}"
             ));
         } else {
             self.line(&format!("return Some({value});"));
         }
+    }
+
+    /// The code that empties, after a call a framed body made, what the
+    /// call moved away (see [`Direct::framed`]).
+    fn clears(&mut self, regs: &[Reg]) -> String {
+        let mut text = String::new();
+        if !self.framed {
+            return text;
+        }
+        for &reg in regs {
+            let local = self.reg_mut(reg);
+            let _ = write!(text, " direct::clear(&mut {local});");
+        }
+        text
     }
 
     /// The call of `callee`'s direct form with `this`, `called` and
@@ -2290,11 +2566,14 @@ impl Direct<'_> {
             .collect();
         let argc = args.len();
         let expected = expected_body(callee, self.unit_index);
-        let (call, after) = self.call(callee, ("Some(receiver)", "DirectClass::NONE"), &args);
-        let dst = match function.instructions[ip as usize] {
+        let (call, mut after) = self.call(callee, ("Some(receiver)", "DirectClass::NONE"), &args);
+        let inst = function.instructions[ip as usize];
+        let dst = match inst {
             Instruction::CallMethod { dst, .. } => dst,
             _ => return,
         };
+        let taken = framed::taken_by(function, inst);
+        after.push_str(&self.clears(&taken));
         let dst = self.reg_mut(dst);
         self.line(&format!(
             "{{ let receiver = {receiver}; let g = ctx.direct_method(f, MethodSiteId({site_id}), receiver, {argc}, {expected})?; let value = {call};{after} direct::set(&mut {dst}, value); }}"
@@ -2320,13 +2599,16 @@ impl Direct<'_> {
                 format!("Some(direct::copy({read}))")
             })
             .collect();
-        let dst = match function.instructions[ip as usize] {
+        let inst = function.instructions[ip as usize];
+        let dst = match inst {
             Instruction::CallMethod { dst, .. } => dst,
             _ => return,
         };
+        let taken = framed::taken_by(function, inst);
+        let clears = self.clears(&taken);
         let dst = self.reg_mut(dst);
         self.line(&format!(
-            "{{ let value = ctx.direct_native_method(f, MethodSiteId({site_id}), {receiver}, &[{}])?; direct::set(&mut {dst}, value); }}",
+            "{{ let value = ctx.direct_native_method(f, MethodSiteId({site_id}), {receiver}, &[{}])?;{clears} direct::set(&mut {dst}, value); }}",
             args.join(", ")
         ));
         if site.after.0 != ip + 1 {
@@ -2688,7 +2970,7 @@ impl Direct<'_> {
                     self.returning(&format!("direct::copy({read})"));
                 } else {
                     let src = self.reg_mut(src);
-                    self.returning(&format!("direct::take(&mut {src})?"));
+                    self.returning_from(&format!("direct::take(&mut {src})?"), Some(src.as_str()));
                 }
             }
             I::BindStatic {
@@ -2824,21 +3106,27 @@ impl Direct<'_> {
                 dst,
                 ..
             } => {
-                // The call owns its argument temporaries, as in the VM.
+                // The call owns its argument temporaries, as in the VM (a
+                // framed body copies them and empties them once it answers).
+                let framed = self.framed;
                 let values: Vec<String> = (0..count)
                     .map(|offset| {
                         let reg = self.reg_mut(Reg(args.0 + offset));
-                        format!("{reg}.take()")
+                        if framed {
+                            format!("{reg}.clone()")
+                        } else {
+                            format!("{reg}.take()")
+                        }
                     })
                     .collect();
-                self.write(
-                    dst,
-                    &format!(
-                        "ctx.direct_native(f, SymbolId({}), &[{}])?",
-                        function.0,
-                        values.join(", ")
-                    ),
-                );
+                let regs: Vec<Reg> = (0..count).map(|offset| Reg(args.0 + offset)).collect();
+                let clears = self.clears(&regs);
+                let dst = self.reg_mut(dst);
+                self.line(&format!(
+                    "{{ let value = ctx.direct_native(f, SymbolId({}), &[{}])?;{clears} direct::set(&mut {dst}, value); }}",
+                    function.0,
+                    values.join(", ")
+                ));
             }
             I::CallDirect {
                 function,
@@ -2856,6 +3144,15 @@ impl Direct<'_> {
             I::SendLocal { local: src } | I::SendValue { src, .. } => {
                 let src = self.read(src);
                 self.send(ip, &format!("direct::copy({src})"));
+            }
+            I::SendTake { src, .. } if self.framed => {
+                // Copied; emptied once the call is made.
+                let read = self.read(src);
+                let local = self.reg_mut(src);
+                if let Some(&(init, _)) = self.shape.sends.get(&ip) {
+                    self.take_clears.entry(init).or_default().push(local);
+                }
+                self.send(ip, &format!("direct::copy({read})"));
             }
             I::SendTake { src, .. } => {
                 let src = self.reg_mut(src);
@@ -2994,6 +3291,14 @@ impl Direct<'_> {
             method,
             builtin,
         } = call;
+        // A framed body's sends copied what they move: emptied now.
+        let clears: String = self
+            .take_clears
+            .remove(&init)
+            .unwrap_or_default()
+            .iter()
+            .map(|local| format!(" direct::clear(&mut {local});"))
+            .collect();
         if builtin && let Some(symbol) = named {
             let args: Vec<String> = (0..argc)
                 .map(|index| {
@@ -3005,7 +3310,7 @@ impl Direct<'_> {
                 .collect();
             let dst = self.reg_mut(dst);
             self.line(&format!(
-                "{{ let value = ctx.direct_named_native(f, (SymbolId({symbol}), {init}), &[{}])?; direct::set(&mut {dst}, value); }}",
+                "{{ let value = ctx.direct_named_native(f, (SymbolId({symbol}), {init}), &[{}])?;{clears} direct::set(&mut {dst}, value); }}",
                 args.join(", ")
             ));
             return;
@@ -3021,7 +3326,7 @@ impl Direct<'_> {
                 .collect();
             let dst = self.reg_mut(dst);
             self.line(&format!(
-                "{{ let value = ctx.direct_parent_native(f, (SymbolId({class}), SymbolId({method})), this, &[{}])?; direct::set(&mut {dst}, value); }}",
+                "{{ let value = ctx.direct_parent_native(f, (SymbolId({class}), SymbolId({method})), this, &[{}])?;{clears} direct::set(&mut {dst}, value); }}",
                 args.join(", ")
             ));
             return;
@@ -3048,6 +3353,7 @@ impl Direct<'_> {
         if let Some((receiver, name)) = method {
             let receiver = self.read(receiver);
             let (call, after) = self.call(callee, ("Some(receiver)", "DirectClass::NONE"), &args);
+            let after = format!("{after}{clears}");
             let dst = self.reg_mut(dst);
             self.line(&format!(
                 "{{ let receiver = {receiver}; let g = ctx.direct_method_named(f, NameId({name}), receiver, {argc}, {expected})?; let value = {call};{after} direct::set(&mut {dst}, value); }}"
@@ -3057,12 +3363,14 @@ impl Direct<'_> {
         let dst = self.reg_mut(dst);
         if let Some(symbol) = named {
             let (call, after) = self.call(callee, ("None", "DirectClass::NONE"), &args);
+            let after = format!("{after}{clears}");
             self.line(&format!(
                 "{{ let g = ctx.direct_named(f, (SymbolId({symbol}), {init}), ({argc}, {expected}))?; let value = {call};{after} direct::set(&mut {dst}, value); }}"
             ));
             return;
         }
         let (call, after) = self.call(callee, ("this", "gc"), &args);
+        let after = format!("{after}{clears}");
         let find = if late {
             "direct_late_static"
         } else {
@@ -3084,6 +3392,14 @@ impl Direct<'_> {
             return;
         };
         self.skip_off(callee);
+        // A framed body copies the temporaries the call moves, and empties
+        // them once it answers.
+        let taken: Vec<Reg> = if self.framed && !by_copy {
+            (0..count).map(|offset| Reg(args.0 + offset)).collect()
+        } else {
+            Vec::new()
+        };
+        let by_copy = by_copy || self.framed;
         let values: Vec<CallArg> = (0..count)
             .map(|offset| {
                 let reg = Reg(args.0 + offset);
@@ -3101,7 +3417,8 @@ impl Direct<'_> {
             })
             .collect();
         let expected = expected_body(callee, self.unit_index);
-        let (call, after) = self.call(callee, ("None", "DirectClass::NONE"), &values);
+        let (call, mut after) = self.call(callee, ("None", "DirectClass::NONE"), &values);
+        after.push_str(&self.clears(&taken));
         let dst = self.reg_mut(dst);
         self.line(&format!(
             "{{ let g = ctx.direct_function(f, FunctionId({function}), {count}, {expected})?; let value = {call};{after} direct::set(&mut {dst}, value); }}"
