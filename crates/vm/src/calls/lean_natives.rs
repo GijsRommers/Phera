@@ -185,6 +185,71 @@ macro_rules! loop_env {
 }
 
 impl Machine<'_> {
+    /// Call from a committed activation. Until the last guard fails the
+    /// operands belong to the caller. A diagnostic after invocation leaves
+    /// a LeanReplay, never a request to invoke the handler a second time.
+    pub(crate) fn native_from_locals(
+        &mut self,
+        symbol: phera_bytecode::SymbolId,
+        slots: &mut [Option<Value>],
+        destination: Reg,
+    ) -> Option<Value> {
+        use super::sync_native::LinkBody;
+        use phera_extension_api::SyncBody;
+        let function = self.stack.current()?.function;
+        let link = self
+            .code
+            .cache(function)
+            .direct_natives
+            .get()?
+            .get(symbol.index())?
+            .get()?;
+        let count = slots.len();
+        if count > LEAN_ARGUMENTS || !link.takes(count) {
+            return None;
+        }
+        if let Some(pure) = link.pure {
+            return super::fast_natives::eval_pure_native(pure, slots);
+        }
+        if !self.runs_lean() || link.body == LinkBody::Full || !link.accepts(slots) {
+            return None;
+        }
+        let (SyncBody::Lean(body), name) = link.select_body(self.registry, slots)? else {
+            return None;
+        };
+        let web_dev = self.echo.and_then(|echo| echo.output.web_diagnostics_dev());
+        let ini = IniView::new(self.registry, self.ini_overrides, web_dev);
+        let mut env = LoopEnv::new(self.state, ini, self.code.function(function).strict_types);
+        let take = |slots: &mut [Option<Value>]| {
+            let mut values = [const { Value::Null }; LEAN_ARGUMENTS];
+            for (dst, slot) in values.iter_mut().zip(slots) {
+                *dst = slot.take().unwrap_or_default();
+            }
+            values
+        };
+        let mut owned = None;
+        let result = if let Some(window) = self.registry.window_body(link.id) {
+            window(&mut env, slots)
+        } else {
+            body(&mut env, &owned.insert(take(slots))[..count])
+        };
+        if env.is_quiet()
+            && let Ok(value) = result
+        {
+            return Some(value);
+        }
+        self.stack.handed_back = Some(HandedBack::Lean(Box::new(LeanReplay {
+            name,
+            arguments: owned.unwrap_or_else(|| take(slots)),
+            count,
+            result,
+            raised: env.raised,
+            failed: env.failed,
+            destination,
+        })));
+        None
+    }
+
     /// Run checked arguments in their registers when the body accepts a
     /// window. Diagnostics retain the original arguments for the native frame.
     ///

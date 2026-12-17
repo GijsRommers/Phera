@@ -132,7 +132,9 @@ pub fn render_generated_mod(abi: NativeAbi, units: &[LoweredUnit], emit_guarded:
                     ),
                     (None, false) => format!("CompiledBodyPair::lowered({path}::<false>)"),
                 };
-                let body = if func.leaf {
+                let body = if func.committed {
+                    format!("{body}.with_committed({path}_stack)")
+                } else if func.leaf {
                     format!("{body}.leaf()")
                 } else {
                     body
@@ -142,6 +144,11 @@ pub fn render_generated_mod(abi: NativeAbi, units: &[LoweredUnit], emit_guarded:
         }
         let _ = writeln!(out, "];\n");
         let _ = writeln!(out, "pub fn registry() -> Arc<NativeAotRegistry> {{");
+        // Keep the executable, embedded image and PGO profile identical
+        // when measuring the interpreter control. No request-time flag.
+        if units.iter().any(|u| u.stats.committed_functions != 0) {
+            out.push_str("    if std::env::var_os(\"PHERA_DISABLE_NATIVE\").is_some() {\n        return Arc::new(NativeAotRegistry::new(ABI));\n    }\n");
+        }
         let _ = writeln!(
             out,
             "    Arc::new(NativeAotRegistry::from_entries(ABI, ENTRIES))"

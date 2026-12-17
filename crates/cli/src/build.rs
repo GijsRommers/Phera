@@ -34,11 +34,13 @@ Options:
                                           also accepted as --lto)
   --emit-guarded                          also compile each function for the guarded loop (live
                                           objects with destructors); by default that loop interprets
-  --native-bodies auto|all|callers|direct which functions get native code (default: auto): every
+  --native-bodies MODE                    auto (default), all, callers, direct or committed. Compile every
                                           eligible function, those with a direct form and those
                                           calling one, or only those with a direct form; auto keeps
                                           all while the compiled functions are small (8192 bytecode
-                                          instructions), else only direct forms
+                                          instructions), else only direct forms. Use committed for
+                                          stack-local calls with instruction-level fallback. With
+                                          committed, --hot takes the top 400 of a --record-hot profile
   --pgo-generate DIR                      instrument the native executable for LLVM PGO; running it
                                           writes .profraw files into DIR
   --pgo-use FILE                          compile the native executable with LLVM PGO profile data
@@ -191,12 +193,12 @@ impl BuildOptions {
                 "--emit-rust-only" => options.emit_rust_only = true,
                 "--emit-guarded" => options.emit_guarded = true,
                 "--native-bodies" => {
-                    let value = arguments
-                        .next()
-                        .ok_or("--native-bodies needs `auto`, `all`, `callers`, or `direct`.")?;
+                    let value = arguments.next().ok_or(
+                        "--native-bodies needs `auto`, `all`, `callers`, `direct`, or `committed`.",
+                    )?;
                     options.native_bodies = Some(NativeBodies::parse(&value).ok_or_else(|| {
                         format!(
-                            "Unknown --native-bodies `{value}`. Expected `auto`, `all`, `callers`, or `direct`."
+                            "Unknown --native-bodies `{value}`. Expected `auto`, `all`, `callers`, `direct`, or `committed`."
                         )
                     })?);
                 }
@@ -557,7 +559,10 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
             None => project_root.join("var/phera/native"),
         };
         let hot_filter = match &options.hot_filter {
-            Some(path) => HotFilter::from_json_file(path)?,
+            Some(path) => HotFilter::from_profile(
+                path,
+                (options.native_bodies == Some(NativeBodies::Committed)).then_some(400),
+            )?,
             None => HotFilter::All,
         };
         let workspace_root = find_phera_workspace_root()?;
@@ -589,6 +594,10 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         )?;
         write_encoded_image(&native_out.join("src/app.phb"), &bytes)
             .map_err(|error| error.to_string())?;
+        let stats = generated.stats;
+        let interpreted = stats.functions_skipped_filtered
+            + stats.functions_skipped_ineligible
+            + stats.functions_skipped_bodies;
         eprintln!(
             "Generated native Rust crate at {} ({} units, {} bodies: {} functions compiled ({} with a direct form, {} left to the interpreter), {} lowered / {} fallback ops) in {} ms",
             native_out.display(),
@@ -596,12 +605,21 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
             generated.stats.bodies.name(),
             generated.stats.functions_compiled,
             generated.stats.direct_functions,
-            generated.stats.functions_skipped_bodies,
+            interpreted,
             generated.stats.lowered_instructions,
             generated.stats.fallback_instructions,
             started.elapsed().as_millis()
         );
 
+        if std::env::var_os("PHERA_EXPLAIN_NATIVE").is_some() {
+            eprintln!(
+                "native direct={} committed={} framed={} interpreted={}",
+                stats.direct_functions,
+                stats.committed_functions,
+                stats.functions_compiled - stats.direct_functions - stats.committed_functions,
+                interpreted
+            );
+        }
         if !options.emit_rust_only {
             let pgo = options.pgo.as_ref().map(Pgo::rustc_flag).transpose()?;
             build_native_crate(
@@ -1197,6 +1215,7 @@ mod tests {
             ("auto", NativeBodies::Auto),
             ("callers", NativeBodies::Callers),
             ("direct", NativeBodies::Direct),
+            ("committed", NativeBodies::Committed),
             ("all", NativeBodies::All),
         ] {
             let opts = parse(&["--native-bodies", text, "app.php"]).expect("bodies");

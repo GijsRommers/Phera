@@ -188,7 +188,7 @@ impl Restarts {
 /// static call sites), its constants and its declared types are that
 /// function's. Generated code only passes it on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DirectFn(FunctionIndex);
+pub struct DirectFn(pub(super) FunctionIndex);
 
 /// The called class (`static::`) a direct form runs with, when the caller
 /// knows it is not derived the usual way: [`DirectClass::NONE`] means the
@@ -197,7 +197,7 @@ pub struct DirectFn(FunctionIndex);
 /// called on a subclass (`Sub::create()`, or `static::create()` from one)
 /// gets that class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DirectClass(ClassIndex);
+pub struct DirectClass(pub(super) ClassIndex);
 
 impl DirectClass {
     /// No stored called class: `$this`'s class, else the class scope.
@@ -449,6 +449,18 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         argc: u32,
         expected: CompiledBody<false>,
     ) -> Option<DirectFn> {
+        let target = self.cached_method(caller, site, receiver, argc)?;
+        self.runs_body(target.0, expected).then_some(target)
+    }
+
+    #[inline(always)]
+    pub(super) fn cached_method(
+        &self,
+        caller: DirectFn,
+        site: MethodSiteId,
+        receiver: &Value,
+        argc: u32,
+    ) -> Option<DirectFn> {
         let Value::Object(object) = receiver else {
             return None;
         };
@@ -471,7 +483,6 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             _ => return None,
         };
         if (self.machine.classes.has_lazy_objects && object.lazy().is_some())
-            || !self.runs_body(function, expected)
             || argc < u32::from(self.machine.code.facts(function).required)
         {
             return None;
@@ -606,6 +617,22 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         (symbol, ip): (SymbolId, u32),
         (argc, expected): (u32, CompiledBody<false>),
     ) -> Option<DirectFn> {
+        let function = self.cached_named(caller, symbol, ip)?.0;
+        if !self.runs_body(function, expected)
+            || argc < u32::from(self.machine.code.facts(function).required)
+        {
+            return None;
+        }
+        Some(DirectFn(function))
+    }
+
+    #[inline(always)]
+    pub(super) fn cached_named(
+        &self,
+        caller: DirectFn,
+        symbol: SymbolId,
+        ip: u32,
+    ) -> Option<DirectFn> {
         let (_, cache, facts) = self.machine.code.function_parts(caller.0);
         let calls = cache.named_calls()?;
         let link = calls.links.get(symbol.index())?.get();
@@ -619,11 +646,6 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         let NamedTarget::Php(function) = link.target else {
             return None;
         };
-        if !self.runs_body(function, expected)
-            || argc < u32::from(self.machine.code.facts(function).required)
-        {
-            return None;
-        }
         Some(DirectFn(function))
     }
 
@@ -886,7 +908,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// `function` with `this` and `called`: the stored one, else the class
     /// of `$this`, else the class scope.
     #[inline(always)]
-    fn called_class(
+    pub(super) fn called_class(
         &self,
         function: DirectFn,
         this: Option<&Value>,
