@@ -44,7 +44,7 @@ rustls-native-certs = "0.8"
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
 webpki-roots = "1"
 futures-core = "0.3"
-fallible-iterator = "0.3"
+fallible-iterator = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
@@ -183,7 +183,7 @@ md4 = "0.11"
 md-5 = "0.11"
 sha1 = "0.11"
 sha2 = "0.11"
-sha3 = "0.12"
+sha3 = "0.11"
 ripemd = "0.2"
 whirlpool = "0.11"
 gost94 = "0.11"

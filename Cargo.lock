@@ -2264,7 +2264,7 @@ dependencies = [
  "log",
  "simd_cesu8",
  "thiserror",
- "walkdir 2.5.1",
+ "walkdir",
  "windows-link",
 ]
 
@@ -3032,7 +3032,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
- "fallible-iterator 0.3.0",
+ "fallible-iterator 0.2.0",
  "futures-core",
  "futures-util",
  "mysql_async",
@@ -3702,7 +3702,7 @@ dependencies = [
  "sha2 0.11.3",
  "tar",
  "tempfile",
- "walkdir 3.1.1",
+ "walkdir",
  "zip",
 ]
 
@@ -4909,13 +4909,12 @@ dependencies = [
 
 [[package]]
 name = "sha3"
-version = "0.12.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
+checksum = "be176f1a57ce4e3d31c1a166222d9768de5954f811601fb7ca06fc8203905ce1"
 dependencies = [
  "digest 0.11.3",
  "keccak",
- "sponge-cursor",
 ]
 
 [[package]]
@@ -5016,12 +5015,6 @@ dependencies = [
  "base64ct",
  "der",
 ]
-
-[[package]]
-name = "sponge-cursor"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 
 [[package]]
 name = "stable_deref_trait"
@@ -5635,18 +5628,6 @@ checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
 dependencies = [
  "same-file",
  "winapi-util",
-]
-
-[[package]]
-name = "walkdir"
-version = "3.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d99cfc326f8bdfc7d9b8db9c2f02873a493eb56853f75a568893b4a9eaa843c2"
-dependencies = [
- "cc",
- "libc",
- "same-file",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
