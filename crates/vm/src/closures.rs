@@ -40,6 +40,13 @@ pub(crate) struct ClosureState {
     pub(crate) statics: Option<Rc<RefCell<HashMap<u16, Value>>>>,
 }
 
+/// The PHP function a closure object runs.
+pub(crate) fn closure_function(object: &Rc<Object>) -> Option<crate::code_table::FunctionIndex> {
+    let native = object.native.borrow();
+    let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
+    state.callee.user_function()
+}
+
 impl Vm {
     /// Explicit uses copy values now; references create the cell even before its first assignment.
     pub(crate) fn capture(&mut self, source: Reg, kind: CaptureKind) -> Result<(), NativeError> {
@@ -48,6 +55,7 @@ impl Vm {
             CaptureKind::Quiet => self
                 .current()
                 .and_then(|frame| frame.slots(&self.registers).get(source.index()))
+                .as_deref()
                 .and_then(Option::as_ref)
                 .map(|value| value.deref().clone()),
             CaptureKind::Reference => {

@@ -43,8 +43,11 @@ impl Vm {
     /// A copy of this VM used to freeze a snapshot, along with the addresses
     /// of transitively pure arrays that future forks can share in O(1).
     pub(crate) fn fork_vm_for_snapshot(&self) -> Result<(Vm, SnapshotLayout), SnapshotRefusal> {
-        self.fork_vm_with(None, None, None)
-            .map(|(vm, layout)| (vm, layout.expect("captured the snapshot layout")))
+        self.fork_vm_with(None, None, None).map(|(mut vm, layout)| {
+            // Once for all forks instead of once in each.
+            vm.link_aot2();
+            (vm, layout.expect("captured the snapshot layout"))
+        })
     }
 
     /// A copy of this VM that shares nothing a script can change with it.
@@ -171,6 +174,7 @@ impl Vm {
                 include_state: self.include_state.forked(),
                 call_stack,
                 finally_stack: Vec::new(),
+                aot2: self.aot2.forked(),
                 generator_suspension: None,
                 generator_traces: Vec::new(),
                 generator_releases,
@@ -178,8 +182,6 @@ impl Vm {
                 closing_generator: None,
                 executed_instructions: 0,
                 count_instructions: self.count_instructions,
-                #[cfg(feature = "word-vm-stats")]
-                word_counts: Default::default(),
                 registry: self.registry.clone(),
                 output: Vec::new(),
                 output_writer,

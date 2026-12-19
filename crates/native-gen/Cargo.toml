@@ -5,6 +5,14 @@ authors.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+borrowed-string-calls = ["phera-vm/borrowed-string-calls"]
+# Experimental direct calls with two borrowed strings and one output.
+borrowed-output-calls = ["borrowed-string-calls", "phera-vm/borrowed-output-calls"]
+aot2-class-queries = ["phera-vm/aot2-class-queries"]
+compact-direct-entries = ["phera-vm/compact-direct-entries"]
+compiled-sequences = ["borrowed-string-calls", "phera-vm/compiled-sequences"]
+
 [dependencies]
 phera-aot.workspace = true
 phera-bytecode.workspace = true

@@ -14,8 +14,19 @@ name = "phera"
 path = "src/main.rs"
 
 [features]
-word-vm = ["phera-vm/word-vm"]
-word-vm-stats = ["word-vm", "phera-vm/word-vm-stats"]
+split-builtin-fallbacks = ["phera-bytecode/split-builtin-fallbacks"]
+borrowed-string-calls = ["phera-native-gen/borrowed-string-calls"]
+# Prepare constant string inputs for borrowed output calls at snapshot time.
+borrowed-output-calls = ["phera-native-gen/borrowed-output-calls"]
+aot2-class-queries = ["phera-native-gen/aot2-class-queries"]
+compact-direct-entries = ["phera-native-gen/compact-direct-entries"]
+compiled-sequences = ["borrowed-string-calls", "phera-native-gen/compiled-sequences"]
+# Enable the optional call optimizations together.
+neon = [
+    "borrowed-output-calls",
+    "compiled-sequences",
+    "aot2-class-queries",
+]
 
 [dependencies]
 phera-packages.workspace = true

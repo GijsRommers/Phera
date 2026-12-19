@@ -28,7 +28,7 @@ pub(super) struct Activation {
 
 #[derive(Default)]
 pub(super) struct Storage {
-    registers: Vec<Option<Value>>,
+    registers: crate::calls::registers::Registers,
     extras: Option<Box<FrameExtras>>,
     calls: Vec<(PreparedCall, Option<CallDetails>)>,
     finally: Vec<SavedFinally>,
@@ -72,7 +72,7 @@ impl Activation {
     }
 
     /// The scalar interpreter has no access to the VM side tables.
-    pub(super) fn local_registers(&mut self) -> Option<&mut [Option<Value>]> {
+    pub(super) fn local_registers(&mut self) -> Option<crate::calls::registers::Tail<'_>> {
         if !self.silence.is_empty()
             || self.frame.has_extras()
             || !self.storage.calls.is_empty()
@@ -81,12 +81,12 @@ impl Activation {
         {
             return None;
         }
-        self.storage.registers.get_mut(self.frame.kind().prefix()..)
+        Some(self.storage.registers.tail_mut(self.frame.kind().prefix()))
     }
 
     pub(super) fn receiver(&self) -> Option<&std::rc::Rc<phera_value::Object>> {
         let slot = self.frame.kind().prefix().checked_sub(1)?;
-        match self.storage.registers.get(slot)?.as_ref()? {
+        match self.storage.registers.stored_at(slot)?.as_ref()? {
             Value::Object(object) => Some(object),
             _ => None,
         }
@@ -97,11 +97,11 @@ impl Activation {
         code: &crate::code_table::CodeTable,
     ) -> crate::exception_traces::TraceArguments {
         let function = code.function(self.frame.function);
+        let base = self.frame.kind().prefix();
         let slots = self
             .storage
             .registers
-            .get(self.frame.kind().prefix()..)
-            .unwrap_or_default();
+            .values(base, self.storage.registers.len() - base);
         let arguments = self
             .storage
             .extras
@@ -129,7 +129,7 @@ impl Activation {
             code,
             self.frame.function,
             supplied,
-            slots,
+            &slots,
             extra,
             self.storage
                 .extras
@@ -146,7 +146,7 @@ impl Activation {
         let slot = self
             .storage
             .registers
-            .get_mut(self.frame.kind().prefix() + destination.index())
+            .slot_mut_at(self.frame.kind().prefix() + destination.index())
             .ok_or_else(|| internal_error!("generator result register"))?;
         *slot = Some(value);
         Ok(())

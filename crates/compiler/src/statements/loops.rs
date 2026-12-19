@@ -291,6 +291,25 @@ impl Compiler<'_> {
             } else if returns_reference && crate::helpers::reference_capable(expression) {
                 let place = self.readable_place(expression)?;
                 let dst = self.allocate_register()?;
+                // Type verification reads a named local before binding it.
+                // Binding first would silently initialize a missing variable
+                // to null, suppressing the warning inside the current try.
+                if place.scope == crate::ir::PlaceScope::Local
+                    && place.path.is_empty()
+                    && self
+                        .function
+                        .return_type
+                        .as_deref()
+                        .is_some_and(|ty| ty != "mixed")
+                {
+                    self.emit(
+                        Instruction::Move {
+                            destination: dst,
+                            source: place.base,
+                        },
+                        line,
+                    );
+                }
                 self.emit(
                     Instruction::Reference {
                         destination: dst,

@@ -47,7 +47,7 @@ impl Vm {
             let receiver = context.receiver.clone().map(Value::Object);
             self.registers.push_undefined();
             let index = self.registers.len() - 1;
-            self.registers.window_mut(index, 1)[0] = receiver;
+            self.registers.one_mut(index)[0] = receiver;
             CallKind::Method
         } else {
             CallKind::Function
@@ -72,7 +72,7 @@ impl Vm {
                 extras.dynamic_count = Some(count);
                 extras.dynamic.insert(name, register);
             }
-            self.registers.window_mut(base + register.index(), 1)[0] = value;
+            self.registers.one_mut(base + register.index())[0] = value;
         }
         Ok(())
     }
@@ -193,8 +193,7 @@ fn scope_entries(
             value: frame
                 .slots(registers)
                 .get(register.index())
-                .cloned()
-                .flatten(),
+                .and_then(crate::calls::registers::Operand::into_owned),
         })
         .collect()
 }

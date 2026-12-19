@@ -256,7 +256,13 @@ impl Machine<'_> {
         position: Position,
         (function, args, count, dst, _result): (SymbolId, Reg, u16, Reg, CallResult),
     ) -> Step {
-        self.call_native_direct::<G>(position, function, (args, count), dst)
+        self.call_native_direct::<G>(
+            position,
+            self.code.facts(position.frame.function),
+            function,
+            (args, count),
+            dst,
+        )
     }
 
     #[inline(always)]
@@ -377,35 +383,8 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let mut ip = position.ip;
-        let slots = self.registers.tail_mut(position.frame.base());
+        let slots = &mut self.registers.tail_mut(position.frame.base());
         match crate::iteration::snapshot_step(iter, value, end, iterators, slots, &mut ip) {
-            true => Step::Done(ip),
-            false => Step::Slow,
-        }
-    }
-
-    /// `IterNextKeyed` over an array snapshot in a frame with a loop running,
-    /// with the keyed-sum loop the interpreter recognises.
-    #[inline(always)]
-    pub(crate) fn aot_iter_next_keyed<const G: bool>(
-        &mut self,
-        position: Position,
-        (iter, key, value, end): (IterId, Reg, Reg, Target),
-    ) -> Step {
-        if !position.frame.has_iterators() {
-            return Step::Slow;
-        }
-        let mut ip = position.ip;
-        if !G
-            && let Some(step) = self.try_keyed_add_loop(iter, (key, value), end, position, &mut ip)
-        {
-            return step;
-        }
-        let Some(iterators) = self.stack.current_iterators_present() else {
-            return Step::Slow;
-        };
-        let slots = self.registers.tail_mut(position.frame.base());
-        match crate::iteration::keyed_step(iter, (key, value), end, iterators, slots, &mut ip) {
             true => Step::Done(ip),
             false => Step::Slow,
         }
@@ -462,7 +441,7 @@ impl Machine<'_> {
         dst: Reg,
         path: PathId,
     ) -> Step {
-        self.make_local_reference(position, dst, path)
+        self.make_local_reference(position, dst, path, false)
     }
 
     /// `Echo` of a string or an integer while the output allows collecting
@@ -480,7 +459,11 @@ impl Machine<'_> {
             .get_or_insert_with(|| Box::new(crate::fast_tier::FastStack::new()))
             .scratch
             .echo;
-        match self.registers.slot_at(position.frame.base() + src.index()) {
+        match self
+            .registers
+            .slot_at(position.frame.base() + src.index())
+            .as_deref()
+        {
             Some(Some(Value::InternedStr(text))) => collected.extend_from_slice(text.as_bytes()),
             Some(Some(Value::String(text))) => collected.extend_from_slice(text.as_bytes()),
             Some(Some(Value::Int(integer))) => {

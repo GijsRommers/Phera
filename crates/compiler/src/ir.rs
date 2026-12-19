@@ -195,7 +195,8 @@ pub enum Instruction {
         place: Place,
         mode: phera_bytecode::IncDec,
     },
-    /// Apply a binary operation through a place; emits AssignOp and Move, or AssignOpPath.
+    /// Apply a binary operation through a place. A discarded local result
+    /// stays in the local itself and requires no separate destination.
     Compound {
         destination: Reg,
         place: Place,

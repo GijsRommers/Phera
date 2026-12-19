@@ -1,9 +1,53 @@
 //! A supplied int already satisfies the signature of `abs($integer)`.
 //! String coercion and reference binding remain the responsibility of the normal parser.
 
-use phera_bytecode::TypeMask;
+use crate::classes::{Class, ClassTable, MethodBody};
+use crate::code_table::{CodeTable, FunctionIndex};
+use phera_bytecode::{NameKey, SymbolId, TypeMask, Visibility};
 use phera_extension_api::{MethodEntry, Param, ParamType};
 use phera_value::Value;
+
+/// A public native reader that can run with borrowed arguments. The
+/// caller resolves the target class and checks the receiver and scope.
+pub(crate) fn reading_method(
+    classes: &ClassTable,
+    target: &Class,
+    key: NameKey,
+) -> Option<MethodEntry> {
+    let methods = classes.method_table(target);
+    let packed = methods.get(key)?;
+    if packed.visibility() != Visibility::Public || packed.is_static() || packed.is_abstract() {
+        return None;
+    }
+    let MethodBody::Native(entry) = methods.extra(packed)?.method.body else {
+        return None;
+    };
+    if !entry.direct_reads_only || entry.preparation.is_some() {
+        return None;
+    }
+    Some(entry)
+}
+
+/// Forwarding self/parent calls use the scope that declared the method,
+/// even on an instance of a subclass that overrides the reader.
+pub(crate) fn relative_reader(
+    code: &CodeTable,
+    classes: &ClassTable,
+    function: FunctionIndex,
+    class: SymbolId,
+    method: SymbolId,
+) -> Option<MethodEntry> {
+    let scope = classes.class(code.facts(function).class()?);
+    let key = code.unit_symbol_key(function, class);
+    let target = if key == phera_bytecode::name_keys::key_parent() {
+        scope.parent.as_deref()?
+    } else if key == phera_bytecode::name_keys::key_self() {
+        scope.as_ref()
+    } else {
+        return None;
+    };
+    reading_method(classes, target, code.unit_symbol_key(function, method))
+}
 
 /// The most arguments a method site runs a direct handler with.
 pub(crate) const DIRECT_SITE_ARGUMENTS: usize = 3;

@@ -17,14 +17,23 @@
 //! it. Every instruction before that one has run, once and for good, so the
 //! window becomes the prepared call it would have been
 //! (`calls::prepared_call`) and the loop goes on there as it always did.
+//!
+//! ```php
+//! $row = $this->find($this->key($id), 10);   // `key` runs before `find`'s sends
+//! ```
+//!
+//! Once that other call has given its result, the same loop picks the
+//! record up again and fills the rest of the window
+//! ([`Machine::fill_window`]): the record is read once and written once,
+//! however many arguments are left.
 
-use phera_bytecode::{Instruction, Reg};
+use phera_bytecode::{Instruction, Reg, TypeMask};
 use phera_value::{Object, Value};
 use std::rc::Rc;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
-use crate::calls::prepared_call::{CallKind, PreparedCall, PreparedCallee};
+use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCall, PreparedCallee};
 use crate::classes::ClassIndex;
 use crate::code_table::{FunctionIndex, FunctionShape};
 use crate::fast::{duplicate, store, store_integer};
@@ -38,7 +47,7 @@ impl Machine<'_> {
     ///
     /// Only for the loop in which no live object has a destructor: what a
     /// load overwrites is released without looking at whose turn it is.
-    #[inline(never)]
+    #[inline]
     pub(super) fn enter_with_sends(
         &mut self,
         position: Position,
@@ -47,50 +56,145 @@ impl Machine<'_> {
         receiver: Option<Value>,
         called: Option<ClassIndex>,
     ) -> Step {
+        let start = self.registers.len();
+        let window = super::pending::php_window(self.code, function);
+        self.registers.grow_to(start + kind.prefix() + window);
+        let mut call = PreparedCall::of_kind(PreparedCallee::Php(function), kind, start);
+        if let Some(this) = receiver {
+            self.registers.put_empty(start, this);
+        } else if called != self.code.facts(function).class() {
+            call.called = called;
+        }
+        self.fill_window(position, function, call, false)
+    }
+
+    /// The innermost prepared call, when it is to a PHP function and has
+    /// nothing but arguments by position that passed their checks:
+    /// [`Self::fill_window`] can go on with it.
+    #[inline(always)]
+    pub(super) fn plain_php_call(&self) -> Option<(FunctionIndex, PreparedCall)> {
+        let call = self.stack.last_call()?;
+        match call.callee {
+            PreparedCallee::Php(function) if call.flags == CallFlags::default() => {
+                Some((function, *call))
+            }
+            _ => None,
+        }
+    }
+
+    /// Run the sends of `call`, a call of `function`, from `position` on,
+    /// and its `Call`, as far as they go. `recorded` says whether the stack
+    /// of prepared calls holds `call` already; if not, it is put there only
+    /// when something stops the sends.
+    ///
+    /// Only for the loop in which no live object has a destructor (see
+    /// [`Self::enter_with_sends`]).
+    #[inline(never)]
+    pub(super) fn fill_window(
+        &mut self,
+        position: Position,
+        function: FunctionIndex,
+        mut call: PreparedCall,
+        recorded: bool,
+    ) -> Step {
         use Instruction as I;
         let table = self.code;
         let caller = position.frame.function;
         let caller_base = position.frame.base();
         let code = table.instructions(caller);
         let facts = table.facts(function);
-        let start = self.registers.len();
-        let base = start + kind.prefix();
-        self.registers
-            .grow_to(base + super::pending::php_window(table, function));
-        let is_static = receiver.is_none();
-        if let Some(this) = receiver {
-            self.registers.put_empty(start, this);
-        }
-        let mut sent = 0;
+        // Empty, and the cold record not read, when no parameter has a type.
+        let masks: &[TypeMask] = if facts.typed_parameters() == 0 {
+            &[]
+        } else {
+            table.parameter_masks(function)
+        };
+        let base = call.base();
+        let mut sent = call.sent as usize;
         let mut ip = position.ip;
         let destination = loop {
             let Some(instruction) = code.get(ip) else {
                 break None;
             };
-            let at = Position {
-                ip: ip + 1,
-                ..position
-            };
-            // Where the argument came from, if its register gave it up.
-            let mut emptied = None;
-            let argument = match *instruction {
+            let mut value = match *instruction {
                 I::SendLocal { local: src } | I::SendValue { src, .. } => {
-                    match self.registers.slot_at(caller_base + src.index()) {
-                        Some(Some(value)) if !value.is_reference() => Some(duplicate(value)),
-                        _ => None,
+                    if !facts.takes_value(sent) {
+                        break None;
+                    }
+                    let slot = caller_base + src.index();
+                    let operand = self.registers.slot_at(slot);
+                    let Some(Some(stored)) = operand.as_deref() else {
+                        break None;
+                    };
+                    if stored.is_reference() {
+                        let Ok(target) = stored.try_deref() else {
+                            break None;
+                        };
+                        duplicate(&target)
+                    } else {
+                        duplicate(stored)
                     }
                 }
                 I::SendTake { src, .. } => {
+                    if !facts.takes_value(sent) {
+                        break None;
+                    }
                     let slot = caller_base + src.index();
-                    emptied = Some(slot);
-                    self.registers.take_non_ref(slot)
+                    let Some(Some(stored)) = self.registers.stored_at(slot) else {
+                        break None;
+                    };
+                    if stored.is_reference() {
+                        break None;
+                    }
+                    // An accepted argument changes registers where it is,
+                    // including its heap handle. Only a conversion needs
+                    // the value itself.
+                    let ty = crate::types::own_type(stored);
+                    let is_object = ty == TypeMask::OBJECT;
+                    if passes(facts, masks, sent, ty)
+                        || (is_object && self.accepts_object_argument(function, sent, stored))
+                    {
+                        self.registers.move_slot(slot, base + sent);
+                        sent += 1;
+                        ip += 1;
+                        continue;
+                    }
+                    if is_object {
+                        break None;
+                    }
+                    let Some(mut value) = self.registers.take_defined(slot) else {
+                        break None;
+                    };
+                    if !self.accepts_on_second_look(function, sent, &mut value) {
+                        self.registers.put_empty(slot, value);
+                        break None;
+                    }
+                    value
                 }
                 I::SendConst { constant } => {
-                    table.cache(caller).constants.get(constant.index()).cloned()
+                    if !facts.takes_value(sent) {
+                        break None;
+                    }
+                    match table.cache(caller).constants.get(constant.index()) {
+                        Some(literal) => literal.clone(),
+                        None => break None,
+                    }
                 }
-                I::SendPath { path } => self.path_value(at, path),
+                I::SendPath { path } => {
+                    if !facts.takes_value(sent) {
+                        break None;
+                    }
+                    let at = Position {
+                        ip: ip + 1,
+                        ..position
+                    };
+                    match self.path_value(at, path) {
+                        Some(value) => value,
+                        None => break None,
+                    }
+                }
                 I::LoadInt { dst, value } => {
-                    let slots = self.registers.tail_mut(caller_base);
+                    let slots = &mut self.registers.tail_mut(caller_base);
                     store_integer::<false, _>(slots, dst, i64::from(value));
                     ip += 1;
                     continue;
@@ -98,74 +202,74 @@ impl Machine<'_> {
                 I::Call { dst, .. }
                     if facts.shape == FunctionShape::Plain
                         && sent >= usize::from(facts.required)
+                        && sent <= usize::from(facts.parameters)
                         && self.stack.depth() < self.frame_limit =>
                 {
                     break Some(dst);
                 }
-                _ => match self.operand(at, instruction) {
-                    Some((dst, value)) => {
-                        let slots = self.registers.tail_mut(caller_base);
-                        store::<false, _>(slots, dst, value);
-                        ip += 1;
-                        continue;
-                    }
-                    None => break None,
-                },
-            };
-            let Some(mut value) = argument else {
-                break None;
-            };
-            if !facts.takes_value(sent)
-                || (facts.is_typed(sent)
-                    && !table.parameter_masks(function)[sent]
-                        .intersects(crate::types::own_type(&value))
-                    && !self.accepts_on_second_look(function, sent, &mut value))
-            {
-                if let Some(slot) = emptied {
-                    self.registers.put_empty(slot, value);
+                _ => {
+                    let at = Position {
+                        ip: ip + 1,
+                        ..position
+                    };
+                    let Some((dst, value)) = self.operand(at, instruction) else {
+                        break None;
+                    };
+                    let slots = &mut self.registers.tail_mut(caller_base);
+                    store::<false, _>(slots, dst, value);
+                    ip += 1;
+                    continue;
                 }
+            };
+            if !masks.is_empty()
+                && !passes(facts, masks, sent, crate::types::own_type(&value))
+                && !self.accepts_on_second_look(function, sent, &mut value)
+            {
                 break None;
             }
             self.registers.put_empty(base + sent, value);
             sent += 1;
             ip += 1;
         };
-        let at = Position { ip, ..position };
         let Some(destination) = destination else {
-            let mut call = PreparedCall::of_kind(PreparedCallee::Php(function), kind, start);
             if sent > 0 {
                 call.mark_sent(sent - 1, true);
             }
-            if is_static && called != facts.class() {
-                call.called = called;
-            }
-            return self.prepare_from(at, call);
+            return self.stop_filling(Position { ip, ..position }, call, recorded);
         };
-        let after = Position { ip: ip + 1, ..at };
-        if kind != CallKind::Constructor
-            && let Some(value) = self.entered_leaf(function, facts, (start, base, sent))
+        if recorded {
+            // Before a leaf's result is sent on: that send is the outer
+            // call's.
+            let _ = self.stack.pop_plain();
+        }
+        let kind = call.kind;
+        // A closure keeps its captures after the parameters, and a parameter
+        // by reference may hold one that was sent before this loop began.
+        if matches!(kind, CallKind::Function | CallKind::Method)
+            && facts.takes_values_only()
+            && let Some(value) = self.entered_leaf(function, facts, (call.start(), base, sent))
         {
-            self.registers.release_prepared(start, base + sent);
+            self.registers.release_prepared(call.start(), base + sent);
+            let after = Position {
+                ip: ip + 1,
+                ..position
+            };
             return self.finish_leaf(after, destination, value, function);
         }
-        self.publish(after.ip);
+        self.publish(ip + 1);
         let mut frame = Frame::of_kind(function, kind, base, Some(destination))
             .with_fast_return(kind != CallKind::Constructor && facts.is_fast_return());
         if sent < usize::from(facts.parameters) {
             frame = frame.with_passed(sent);
         }
         self.stack.push(frame);
-        if is_static
-            && let Some(called) = called
-            && Some(called) != facts.class()
-        {
+        if let Some(called) = call.called {
             self.stack.set_called(called);
-            frame.mark_called();
         }
         if self.spend_work() {
             return Step::Yield;
         }
-        Step::Switched(Position { frame, ip: 0 })
+        Step::Switched(0)
     }
 
     /// The register and value of a load that feeds a later send, when the
@@ -181,7 +285,8 @@ impl Machine<'_> {
         let base = position.frame.base();
         Some(match *load {
             I::Move { dst, src } => {
-                let value = self.registers.slot_at(base + src.index())?.as_ref()?;
+                let operand = self.registers.slot_at(base + src.index());
+                let value = operand.as_deref()?.as_ref()?;
                 let value = value.try_deref().ok()?;
                 (dst, duplicate(&value))
             }
@@ -193,7 +298,7 @@ impl Machine<'_> {
                 mode,
                 ..
             } => {
-                let slots = self.registers.tail_mut(base);
+                let slots = &mut self.registers.tail_mut(base);
                 (
                     dst,
                     crate::fast_values::array_element(slots, array, index, mode)?,
@@ -209,25 +314,31 @@ impl Machine<'_> {
         })
     }
 
-    /// Records the call whose window [`Self::enter_with_sends`] has begun to
-    /// fill, and goes on at the instruction it stopped at: a send that binds
-    /// a reference or spreads an array runs here too.
+    /// Records the call whose window [`Self::fill_window`] could not finish,
+    /// and goes on at the instruction it stopped at: a send that binds a
+    /// reference or spreads an array runs here too. The loop then comes
+    /// back for what follows it.
     #[inline(never)]
-    fn prepare_from(&mut self, position: Position, call: PreparedCall) -> Step {
-        self.stack.push_call(call, None);
-        match self
+    fn stop_filling(&mut self, position: Position, call: PreparedCall, recorded: bool) -> Step {
+        if !recorded {
+            self.stack.push_call(call, None);
+        } else if let Some(record) = self.stack.last_call_mut() {
+            *record = call;
+        }
+        let Some(&instruction) = self
             .code
             .instructions(position.frame.function)
             .get(position.ip)
-        {
-            Some(
-                Instruction::SendLocal { .. }
-                | Instruction::SendValue { .. }
-                | Instruction::SendTake { .. }
-                | Instruction::SendPath { .. }
-                | Instruction::SendSpread { .. },
-            ) => self.continue_call::<false>(position, true),
-            _ => Step::Done(position.ip),
+        else {
+            return Step::Done(position.ip);
+        };
+        let after = Position {
+            ip: position.ip + 1,
+            ..position
+        };
+        match self.send_one(after, instruction) {
+            Step::Slow => Step::Done(position.ip),
+            step => step,
         }
     }
 
@@ -246,10 +357,15 @@ impl Machine<'_> {
         }
         if facts.leaf == FunctionLeaf::ReturnParentCall
             && count == 1
-            && let Some(Some(Value::Object(this))) = self.registers.slot_at(start)
+            && let Some(Some(Value::Object(this))) = self.registers.stored_at(start)
             && self.stack.depth().saturating_add(1) < self.frame_limit
         {
-            return self.parent_reader_value(function, this, self.registers.window(base, 1));
+            return self.parent_reader_value(
+                function,
+                facts,
+                this,
+                self.registers.one(base).as_slice(),
+            );
         }
         None
     }
@@ -260,10 +376,10 @@ impl Machine<'_> {
     pub(super) fn parent_reader_value(
         &self,
         function: FunctionIndex,
+        facts: &FunctionFacts,
         this: &Rc<Object>,
         arguments: &[Option<Value>],
     ) -> Option<Value> {
-        let facts = self.code.facts(function);
         let (handler, mask) = self.parent_reader(function)?;
         if (self.classes.has_lazy_objects && this.lazy().is_some())
             || !this
@@ -286,4 +402,13 @@ impl Machine<'_> {
             .is_none_or(|mask| super::fast_calls::return_fits(mask, &value))
             .then_some(value)
     }
+}
+
+/// Whether an argument of type `ty` passes parameter `index`, which takes a
+/// value, by its built-in types alone. `masks` is empty when no parameter of
+/// the function has a type.
+#[inline(always)]
+fn passes(facts: &FunctionFacts, masks: &[TypeMask], index: usize, ty: TypeMask) -> bool {
+    // An untyped parameter's mask takes all but a resource, which has no bit.
+    masks.get(index).is_none_or(|mask| mask.intersects(ty)) || !facts.is_typed(index)
 }

@@ -18,7 +18,7 @@
 //! of line so that the loop's own code stays as it is.
 //!
 //! An operator is taken here only when both operands are null, booleans,
-//! integers, floats or strings, because then nothing but the value layer's
+//! integers, floats or strings, or when adding two arrays. Only the value layer's
 //! own operator is involved: no `__toString`, no comparison of objects, no
 //! PHP code. `===` and `!==` take any operands: identity compares objects
 //! by identity and arrays element by element, and runs no PHP code. The operator runs with a sink that only notes whether it
@@ -93,7 +93,7 @@ fn cast_to_int(operand: Option<&Option<Value>>) -> Option<Value> {
 #[inline(never)]
 pub(crate) fn value_step_on_window<const GUARDED: bool>(
     instruction: &Instruction,
-    slots: &mut [Option<Value>],
+    slots: &mut crate::calls::registers::Tail<'_>,
     mut ip: usize,
 ) -> (ScalarStep, usize) {
     let result = value_step::<GUARDED>(instruction, slots, &mut ip);
@@ -109,7 +109,7 @@ pub(crate) fn value_step_on_window<const GUARDED: bool>(
 #[inline(always)]
 pub(crate) fn value_step<const GUARDED: bool>(
     instruction: &Instruction,
-    slots: &mut [Option<Value>],
+    slots: &mut crate::calls::registers::Tail<'_>,
     ip: &mut usize,
 ) -> ScalarStep {
     match *instruction {
@@ -137,8 +137,10 @@ pub(crate) fn value_step<const GUARDED: bool>(
             rhs,
             target,
         } => {
+            let other_operand = slots.get(lhs.index());
+            let operand = slots.get(rhs.index());
             let (Some(Some(left)), Some(Some(right))) =
-                (slots.get(lhs.index()), slots.get(rhs.index()))
+                (other_operand.as_deref(), operand.as_deref())
             else {
                 return ScalarStep::Fallback;
             };
@@ -157,7 +159,8 @@ pub(crate) fn value_step<const GUARDED: bool>(
             rhs,
             target,
         } => {
-            let Some(Some(left)) = slots.get(lhs.index()) else {
+            let operand = slots.get(lhs.index());
+            let Some(Some(left)) = operand.as_deref() else {
                 return ScalarStep::Fallback;
             };
             let when = matches!(instruction, Instruction::BinaryIntBranchIf { .. });
@@ -198,7 +201,7 @@ pub(crate) fn value_step<const GUARDED: bool>(
 /// `Binary`: `$left . $right`, `$a === $b`, `$x + $y` on plain values.
 #[inline(always)]
 pub(crate) fn binary_value<const GUARDED: bool>(
-    slots: &mut [Option<Value>],
+    slots: &mut crate::calls::registers::Tail<'_>,
     op: BinaryOp,
     dst: Reg,
     (lhs, rhs): (Reg, Reg),
@@ -206,7 +209,9 @@ pub(crate) fn binary_value<const GUARDED: bool>(
     if op == BinaryOp::Concat && dst == lhs && concat_in_place(slots, lhs, rhs) {
         return ScalarStep::Complete;
     }
-    let (Some(Some(left)), Some(Some(right))) = (slots.get(lhs.index()), slots.get(rhs.index()))
+    let other_operand = slots.get(lhs.index());
+    let operand = slots.get(rhs.index());
+    let (Some(Some(left)), Some(Some(right))) = (other_operand.as_deref(), operand.as_deref())
     else {
         return ScalarStep::Fallback;
     };
@@ -224,12 +229,13 @@ pub(crate) fn binary_value<const GUARDED: bool>(
 /// `BinaryInt`: a binary operator with an integer literal on the right.
 #[inline(always)]
 pub(crate) fn binary_int_value<const GUARDED: bool>(
-    slots: &mut [Option<Value>],
+    slots: &mut crate::calls::registers::Tail<'_>,
     op: BinaryOp,
     dst: Reg,
     (lhs, rhs): (Reg, i32),
 ) -> ScalarStep {
-    let Some(Some(left)) = slots.get(lhs.index()) else {
+    let operand = slots.get(lhs.index());
+    let Some(Some(left)) = operand.as_deref() else {
         return ScalarStep::Fallback;
     };
     let left = left.deref();
@@ -246,7 +252,7 @@ pub(crate) fn binary_int_value<const GUARDED: bool>(
 /// the latter also emptying the dead temporary `src`.
 #[inline(always)]
 pub(crate) fn assign_op_value<const GUARDED: bool>(
-    slots: &mut [Option<Value>],
+    slots: &mut crate::calls::registers::Tail<'_>,
     op: BinaryOp,
     local: Reg,
     src: Reg,
@@ -259,20 +265,24 @@ pub(crate) fn assign_op_value<const GUARDED: bool>(
         && GUARDED
         && slots
             .get(src.index())
-            .is_some_and(crate::fast::owns_heap_values)
+            .is_some_and(|x| crate::fast::owns_heap_values(&x))
     {
         return ScalarStep::Fallback;
     }
     let step = if op == BinaryOp::Add
-        && matches!(slots.get(local.index()), Some(Some(Value::Array(_))))
+        && matches!(
+            slots.get(local.index()).as_deref(),
+            Some(Some(Value::Array(_)))
+        )
         && crate::operators::assign_array_union(slots, local, src)
     {
         ScalarStep::Complete
     } else if op == BinaryOp::Concat {
         assign_concat_plain(slots, local, src)
     } else {
-        let (Some(Some(left)), Some(Some(right))) =
-            (slots.get(local.index()), slots.get(src.index()))
+        let other_operand = slots.get(local.index());
+        let operand = slots.get(src.index());
+        let (Some(Some(left)), Some(Some(right))) = (other_operand.as_deref(), operand.as_deref())
         else {
             return ScalarStep::Fallback;
         };
@@ -287,11 +297,8 @@ pub(crate) fn assign_op_value<const GUARDED: bool>(
             None => return ScalarStep::Fallback,
         }
     };
-    if taking
-        && step != ScalarStep::Fallback
-        && let Some(slot) = slots.get_mut(src.index())
-    {
-        *slot = None;
+    if taking && step != ScalarStep::Fallback {
+        slots.clear::<false>(src);
     }
     step
 }
@@ -299,12 +306,13 @@ pub(crate) fn assign_op_value<const GUARDED: bool>(
 /// `Unary`: `!$x`, `-$x`, `~$x`, `+$x` on a plain value.
 #[inline(always)]
 pub(crate) fn unary_value<const GUARDED: bool>(
-    slots: &mut [Option<Value>],
+    slots: &mut crate::calls::registers::Tail<'_>,
     op: UnaryOp,
     dst: Reg,
     src: Reg,
 ) -> ScalarStep {
-    let Some(Some(value)) = slots.get(src.index()) else {
+    let operand = slots.get(src.index());
+    let Some(Some(value)) = operand.as_deref() else {
         return ScalarStep::Fallback;
     };
     let result = quiet_unary(op, &value.deref());
@@ -318,14 +326,14 @@ pub(crate) fn unary_value<const GUARDED: bool>(
 /// conversion raises nothing.
 #[inline(always)]
 pub(crate) fn cast_value<const GUARDED: bool>(
-    slots: &mut [Option<Value>],
+    slots: &mut crate::calls::registers::Tail<'_>,
     to: CastKind,
     dst: Reg,
     src: Reg,
 ) -> ScalarStep {
     if dst == src
         && matches!(
-            (to, slots.get(src.index())),
+            (to, slots.get(src.index()).as_deref()),
             (
                 CastKind::String,
                 Some(Some(Value::InternedStr(_) | Value::String(_)))
@@ -337,9 +345,17 @@ pub(crate) fn cast_value<const GUARDED: bool>(
     {
         return ScalarStep::Complete;
     }
-    let value = match to {
-        CastKind::String => cast_to_string(slots.get(src.index())),
-        CastKind::Int => match slots.get(src.index()) {
+    let value = cast_operand(to, slots.get(src.index()).as_deref());
+    match value {
+        Some(value) => store::<GUARDED, _>(slots, dst, value),
+        None => ScalarStep::Fallback,
+    }
+}
+
+pub(crate) fn cast_operand(to: CastKind, operand: Option<&Option<Value>>) -> Option<Value> {
+    match to {
+        CastKind::String => cast_to_string(operand),
+        CastKind::Int => match operand {
             Some(Some(Value::Int(value))) => Some(Value::Int(*value)),
             Some(Some(Value::Float(value)))
                 if value.is_finite()
@@ -350,13 +366,13 @@ pub(crate) fn cast_value<const GUARDED: bool>(
             }
             other => cast_to_int(other),
         },
-        CastKind::Bool => cast_to_bool(slots.get(src.index())),
-        CastKind::Float => match slots.get(src.index()) {
+        CastKind::Bool => cast_to_bool(operand),
+        CastKind::Float => match operand {
             Some(Some(Value::Float(value))) => Some(Value::Float(*value)),
             Some(Some(Value::Int(value))) => Some(Value::Float(*value as f64)),
             _ => None,
         },
-        CastKind::Array => match slots.get(src.index()) {
+        CastKind::Array => match operand {
             Some(Some(Value::Array(value))) => Some(Value::Array(value.clone())),
             Some(Some(Value::Null)) => Some(crate::arrays::new_array(0)),
             Some(Some(
@@ -372,10 +388,6 @@ pub(crate) fn cast_value<const GUARDED: bool>(
             _ => None,
         },
         _ => None,
-    };
-    match value {
-        Some(value) => store::<GUARDED, _>(slots, dst, value),
-        None => ScalarStep::Fallback,
     }
 }
 
@@ -383,7 +395,7 @@ pub(crate) fn cast_value<const GUARDED: bool>(
 /// string key.
 #[inline(always)]
 pub(crate) fn fetch_index_value<const GUARDED: bool>(
-    slots: &mut [Option<Value>],
+    slots: &mut crate::calls::registers::Tail<'_>,
     dst: Reg,
     (base, index): (Reg, Reg),
     mode: FetchMode,
@@ -398,34 +410,16 @@ pub(crate) fn fetch_index_value<const GUARDED: bool>(
 /// `$local .= $src` in-place for plain non-reference strings without leaving
 /// `Machine::run` or allocating a temporary string copy of `$src`.
 #[inline(always)]
-pub(crate) fn assign_concat_plain(slots: &mut [Option<Value>], local: Reg, src: Reg) -> ScalarStep {
-    let Ok([Some(target), Some(source)]) = slots.get_disjoint_mut([local.index(), src.index()])
-    else {
-        return ScalarStep::Fallback;
-    };
-    if assign_concat_strings(target, source) {
+pub(crate) fn assign_concat_plain(
+    slots: &mut crate::calls::registers::Tail<'_>,
+    local: Reg,
+    src: Reg,
+) -> ScalarStep {
+    if concat_in_place(slots, local, src) {
         ScalarStep::Complete
     } else {
         ScalarStep::Fallback
     }
-}
-
-/// Appends a string, keeping the existing storage for an empty right side
-/// and sharing the right side for an empty left side.
-pub(crate) fn assign_concat_strings(target: &mut Value, source: &Value) -> bool {
-    let (Some(left), Some(right)) = (target.as_str_bytes(), source.as_str_bytes()) else {
-        return false;
-    };
-    if left.is_empty() {
-        *target = source.clone();
-    } else if !right.is_empty() {
-        if let Value::String(text) = target {
-            text.push_bytes(right);
-        } else {
-            *target = Value::String(phera_value::PhpString::concat(left, right));
-        }
-    }
-    true
 }
 
 /// `Binary Concat` whose result replaces its left operand, as string
@@ -439,12 +433,23 @@ pub(crate) fn assign_concat_strings(target: &mut Value, source: &Value) -> bool 
 /// A string on the left gets the right operand's bytes (a string's, or an
 /// integer's digits) appended where it is, instead of a new string for
 /// every piece. `false`, with nothing changed, for any other operands.
-pub(crate) fn concat_in_place(slots: &mut [Option<Value>], target: Reg, operand: Reg) -> bool {
-    let Ok([Some(target), Some(operand)]) =
-        slots.get_disjoint_mut([target.index(), operand.index()])
-    else {
+pub(crate) fn concat_in_place<const FIXED: bool>(
+    slots: &mut crate::calls::registers::Tail<'_, FIXED>,
+    target: Reg,
+    operand: Reg,
+) -> bool {
+    let Some((target, source)) = slots.target_source(target, operand) else {
         return false;
     };
+    let Some(operand) = source.as_ref() else {
+        return false;
+    };
+    append_operand(target, operand)
+}
+
+/// A plain string or an integer can be appended without PHP coercion or
+/// a temporary string. Other operands must run the full diagnostic path.
+pub(crate) fn append_operand(target: &mut Value, operand: &Value) -> bool {
     let Some(left) = target.as_str_bytes() else {
         return false;
     };
@@ -486,8 +491,13 @@ pub(crate) fn concat_in_place(slots: &mut [Option<Value>], target: Reg, operand:
 /// `ArraySet`: `$array[$key] = $src` during array literal construction when
 /// `array` is an array, `key` is an integer or string, and `src` is defined.
 #[inline(always)]
-pub(crate) fn array_set(slots: &mut [Option<Value>], array: Reg, key: Reg, src: Reg) -> ScalarStep {
-    let array_key = match slots.get(key.index()) {
+pub(crate) fn array_set(
+    slots: &mut crate::calls::registers::Tail<'_>,
+    array: Reg,
+    key: Reg,
+    src: Reg,
+) -> ScalarStep {
+    let array_key = match slots.get(key.index()).as_deref() {
         Some(Some(Value::Int(integer))) => ArrayKey::Int(*integer),
         Some(Some(Value::InternedStr(string))) => match string.numeric_key() {
             Some(integer) => ArrayKey::Int(integer),
@@ -496,11 +506,12 @@ pub(crate) fn array_set(slots: &mut [Option<Value>], array: Reg, key: Reg, src: 
         Some(Some(Value::String(string))) => ArrayKey::from_string(string.clone()),
         _ => return ScalarStep::Fallback,
     };
-    let Some(Some(source)) = slots.get(src.index()) else {
+    let operand = slots.get(src.index());
+    let Some(Some(source)) = operand.as_deref() else {
         return ScalarStep::Fallback;
     };
     let value = source.deref().clone();
-    let Some(Some(Value::Array(target))) = slots.get_mut(array.index()) else {
+    let Some(target) = slots.array_mut(array) else {
         return ScalarStep::Fallback;
     };
     Rc::make_mut(target).insert(array_key, value);
@@ -510,12 +521,17 @@ pub(crate) fn array_set(slots: &mut [Option<Value>], array: Reg, key: Reg, src: 
 /// `ArrayPush`: `$array[] = $src` during array literal construction when
 /// `array` is an array and `src` is defined.
 #[inline(always)]
-pub(crate) fn array_push(slots: &mut [Option<Value>], array: Reg, src: Reg) -> ScalarStep {
-    let Some(Some(source)) = slots.get(src.index()) else {
+pub(crate) fn array_push(
+    slots: &mut crate::calls::registers::Tail<'_>,
+    array: Reg,
+    src: Reg,
+) -> ScalarStep {
+    let operand = slots.get(src.index());
+    let Some(Some(source)) = operand.as_deref() else {
         return ScalarStep::Fallback;
     };
     let value = source.deref().clone();
-    let Some(Some(Value::Array(target))) = slots.get_mut(array.index()) else {
+    let Some(target) = slots.array_mut(array) else {
         return ScalarStep::Fallback;
     };
     match Rc::make_mut(target).push(value) {
@@ -543,14 +559,16 @@ pub(crate) fn key_exists(key: &Value, array: &Value) -> Option<bool> {
 /// `ArrayKeyExists`: `array_key_exists($key, $array)` for an array and plain key.
 #[inline(always)]
 pub(crate) fn array_key_exists<const GUARDED: bool>(
-    slots: &mut [Option<Value>],
+    slots: &mut crate::calls::registers::Tail<'_>,
     dst: Reg,
     key: Reg,
     array: Reg,
 ) -> ScalarStep {
     let found = {
+        let other_operand = slots.get(key.index());
+        let operand = slots.get(array.index());
         let (Some(Some(key_val)), Some(Some(array_val))) =
-            (slots.get(key.index()), slots.get(array.index()))
+            (other_operand.as_deref(), operand.as_deref())
         else {
             return ScalarStep::Fallback;
         };
@@ -568,13 +586,14 @@ pub(crate) fn array_key_exists<const GUARDED: bool>(
 /// quiet read filled).
 #[inline(always)]
 fn jump_on_null(
-    slots: &[Option<Value>],
+    slots: &crate::calls::registers::Tail<'_>,
     register: Reg,
     target: Target,
     when_null: bool,
     ip: &mut usize,
 ) -> ScalarStep {
-    let Some(Some(value)) = slots.get(register.index()) else {
+    let operand = slots.get(register.index());
+    let Some(Some(value)) = operand.as_deref() else {
         return ScalarStep::Fallback;
     };
     let is_null = value.is_null();
@@ -592,7 +611,7 @@ fn jump_on_null(
 /// offset, an object with `ArrayAccess`, any other key type: `None`.
 #[inline(always)]
 pub(crate) fn array_element(
-    slots: &[Option<Value>],
+    slots: &crate::calls::registers::Tail<'_>,
     base: Reg,
     index: Reg,
     mode: FetchMode,
@@ -601,14 +620,15 @@ pub(crate) fn array_element(
         FetchMode::Read | FetchMode::Destructure => false,
         FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty => true,
     };
-    let key = slots.get(index.index())?.as_ref()?;
+    let operand = slots.get(index.index());
+    let key = operand.as_deref()?.as_ref()?;
     if !matches!(
         key,
         Value::Int(_) | Value::InternedStr(_) | Value::String(_)
     ) {
         return None;
     }
-    match slots.get(base.index())? {
+    match slots.get(base.index()).as_deref()? {
         Some(Value::Array(array)) => array_lookup_key(array, key, quiet),
         Some(Value::Reference(cell)) => {
             let borrowed = cell.try_borrow().ok()?;
@@ -647,7 +667,7 @@ fn array_lookup_key(array: &PhpArray, key: &Value, quiet: bool) -> Option<Value>
 /// string, or `null` in quiet mode when out of bounds. Out-of-bounds reads fall
 /// back for PHP's warning.
 #[inline(always)]
-fn string_offset_element(bytes: &[u8], key: &Value, quiet: bool) -> Option<Value> {
+pub(crate) fn string_offset_element(bytes: &[u8], key: &Value, quiet: bool) -> Option<Value> {
     let Value::Int(index) = *key else {
         return None;
     };
@@ -664,6 +684,16 @@ fn string_offset_element(bytes: &[u8], key: &Value, quiet: bool) -> Option<Value
         None if quiet => Some(Value::Null),
         None => None,
     }
+}
+
+/// `===`, which raises nothing.
+pub(crate) fn identical(left: &Value, right: &Value) -> bool {
+    phera_value::try_identical_leaf(left, right).unwrap_or_else(|| {
+        let mut silent = Silent {
+            raised: Cell::new(false),
+        };
+        phera_value::strict_equals(left, right, &mut silent).is_ok_and(|same| to_bool(&same))
+    })
 }
 
 /// Whether a value is one the value layer's operators handle alone.
@@ -722,6 +752,11 @@ fn numeric_or_quiet_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<
 
 /// A binary operator on two plain values, if it raises nothing.
 pub(crate) fn quiet_binary(operator: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
+    // Array union compares keys only. Even values with user-defined methods
+    // or references are copied by the ordinary PHP array implementation.
+    if operator == BinaryOp::Add && matches!((left, right), (Value::Array(_), Value::Array(_))) {
+        return phera_value::add(left, right, &mut phera_value::NoDiagnostics).ok();
+    }
     // Identity runs no PHP code on any operands: objects are compared by
     // identity, arrays element by element with `===`.
     let identity = matches!(operator, BinaryOp::Identical | BinaryOp::NotIdentical);

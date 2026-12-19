@@ -375,8 +375,11 @@ impl Tables<'_> {
                 function.registers = needed;
             }
         }
-        // Last, since the passes above look for single `Clear`s.
+        // Finish operand rewrites before laying out guarded calls.
         crate::passes::clear_sets::merge(&mut function);
+        if phera_bytecode::SPLIT_BUILTIN_FALLBACKS {
+            crate::passes::guard_layout::split(&mut function);
+        }
         function
     }
 }

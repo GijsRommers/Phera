@@ -201,6 +201,7 @@ impl Vm {
                 self.function_table.insert(key, index);
             }
         }
+        self.functions_declared();
         Ok(())
     }
 }

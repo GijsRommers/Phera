@@ -2,16 +2,17 @@
 
 ## Non-Negotiable Rules
 
-1. **100% Safe Rust**: `#![forbid(unsafe_code)]` workspace-wide. Never introduce `unsafe` (even behind `#[cfg(...)]`). Verify with `python3 .github/scripts/check-unsafe.py`, `cargo fmt --check`, and `cargo clippy -- -D warnings`.
-2. **100% PHP 8.5 Parity**: Verify runtime behavior against real PHP 8.5 (`PHERA_PHP`). Preserve oracle tests, `.phpt` parity, destructor ordering, reference/COW semantics, and exact error/exception behavior. Never add benchmark-specific cheats — only general compiler, VM, and runtime optimizations.
-3. **Zero Regressions Across Workloads**: Any performance change must be measured on real workloads (CLI, `Zend/bench.php`, and HTTP routes including `/plaintext`, `/json`, `/db`, `/fortunes`) with hardware counters (`perf stat`) where relevant. Keep Tier-1 hot loops (`Machine::run`, `fast_calls.rs`) free of cold branches and I-cache bloat.
+1. **Keep the entire workspace in safe Rust.** Use `#![forbid(unsafe_code)]`. Never introduce `unsafe`, even behind `#[cfg(...)]`. Run `python3 .github/scripts/check-unsafe.py`, `cargo fmt --check` and `cargo clippy -- -D warnings`.
+2. **Match PHP 8.5's observable behavior.** Use real PHP 8.5 (`PHERA_PHP`) as the oracle. Preserve the oracle tests and `.phpt` coverage. Phera can use a different implementation, representation or execution order wherever PHP code cannot tell the difference. Check output, warnings, exceptions, backtraces, reference identity, copy-on-write, callback reentry and destructor order. A fallback must resume at the correct instruction without repeating effects.
+3. **Prevent regressions across workloads.** Only implement general optimizations. Never special-case benchmark applications, inputs or routes. Measure CLI workloads, `Zend/bench.php` and HTTP routes including `/plaintext`, `/json`, `/db` and `/fortunes`. Use `perf stat` where relevant. Keep cold branches and unnecessary code out of the Tier-1 loops in `Machine::run` and `fast_calls.rs`.
 
 ## Data-Oriented Design Principles
 
-Apply these principles aggressively when designing or optimizing hot data structures, VM internals, bytecode, arrays, and servers:
+Apply these rules to hot VM, compiler, bytecode, array and server code. Identify which fields the hot operation actually reads, writes, copies and drops. Measure the complete cost, including side tables and conversions at call boundaries.
 
-- **Flat arrays & dense integer indices over hash tables and pointers**: Replace hash maps and pointer-chasing graphs with flat contiguous `Vec`/slice tables indexed by compact integer IDs (`u16`/`u32`). Pack frequently checked flags or metadata into spare upper bits of indices/handles where appropriate.
-- **Structure of Arrays (SoA) over Array of Structures (AoS)**: Separate hot fields from cold fields (and tags from payloads, e.g. parallel `tags: [u8]` and `bits: [u64]` register windows) so tight loops stay cache-line dense and branch cleanly.
-- **Redesign instead of caching as a band-aid**: Caching is often cope for a slow underlying layout or redundant per-request work. Before adding a cache, ask whether the data layout or ownership boundary can be redesigned so the operation is inherently cheap — and delete obsolete caches once the underlying path is fast.
-- **Stack-allocated / inline-capacity buffers over heap lists**: Replace short-lived or small bounded heap-allocated `Vec`s with stack-allocated fixed arrays or inline-capacity lists (`SmallVec`) to eliminate allocator traffic and pointer indirection.
-- **Bitsets over arrays of `bool`**: Never store `Vec<bool>` or `[bool; N]` for dense flag sets; pack flags into `u64` / `[u64]` bitsets for 8× better density and single-instruction bit tests.
+- **Use flat storage and dense IDs.** Replace hash lookups and pointer chains with contiguous arrays or slices indexed by compact integers such as `u16` or `u32` when the domain is dense. Pack frequently read flags into spare upper bits. Document the range and check that indices and sentinels still fit.
+- **Organize fields by access pattern.** When a loop reads only a few fields, use a structure of arrays to separate those fields from cold data. For example, a tag scan can use a compact tag column without touching payloads.
+- **Remove redundant work at its source.** Do not add a cache to compensate for an expensive layout, lookup or ownership transfer. Redesign the operation and remove existing caches made redundant by that change. Verify correctness and performance after removal.
+- **Borrow or move values across calls.** Read existing storage directly when possible. Transfer a consumed value once. Materialize a PHP value or frame only when the operation or observable behavior requires it.
+- **Keep short lists inline.** Prefer fixed stack arrays for bounded temporary lists and inline-capacity buffers such as `SmallVec` when larger inputs must still work. Size them from measured workloads.
+- **Pack dense flags into bitsets.** Use `u64` or arrays of words for membership tests. Never use `Vec<bool>` or `[bool; N]` for dense flag sets.

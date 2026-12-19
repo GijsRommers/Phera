@@ -22,6 +22,26 @@ impl Compiler<'_> {
             {
                 return compiler.compile_expression(operand).map(drop);
             }
+            // A plain local already holds the result. Do not copy it out
+            // just to clear it again, including inside try/finally.
+            if let ast::ExpressionKind::CompoundAssign {
+                operator,
+                target,
+                value,
+            } = &expression.kind
+                && matches!(target.kind, ast::ExpressionKind::Variable(_))
+                && *operator != ast::BinaryOperator::NullCoalesce
+            {
+                return compiler
+                    .compile_compound_assignment(
+                        operator,
+                        target,
+                        value,
+                        compiler.lines.line(expression.span.start),
+                        false,
+                    )
+                    .map(drop);
+            }
             let result = compiler.compile_expression(expression)?;
             // The call is the last instruction but for the clears of its
             // operands (`expressions::operand_release`).

@@ -2,9 +2,9 @@
 
 use phera_bytecode::{BinaryOp as Binary, UnaryOp as Unary};
 use phera_value::{
-    Diagnostics, OpError, Value, add, bitwise_and, bitwise_not, bitwise_or, bitwise_xor, concat,
-    div, modulo, mul, negate, pow, shift_left, shift_right, strict_equals, sub, to_bool,
-    unary_plus,
+    Diagnostics, OpError, Value, add, bitwise_and, bitwise_not, bitwise_or, bitwise_xor,
+    cast_to_bool, concat, div, modulo, mul, negate, pow, shift_left, shift_right, strict_equals,
+    sub, to_bool, unary_plus,
 };
 
 /// Delegate coercion and warnings to the value layer for each PHP binary operator.
@@ -51,7 +51,12 @@ pub fn binary(
             diagnostics,
             &mut crate::object_comparison::compare_objects_without_context,
         ),
-        Binary::LogicalXor => Ok(Value::Bool(to_bool(left) ^ to_bool(right))),
+        // PHP 8.5 warns when a NaN operand is coerced to bool, left first.
+        Binary::LogicalXor => {
+            let left = cast_to_bool(left, diagnostics);
+            let right = cast_to_bool(right, diagnostics);
+            Ok(Value::Bool(left ^ right))
+        }
     }
 }
 
@@ -64,7 +69,8 @@ pub fn unary(
     match operator {
         Unary::Plus => unary_plus(left, diagnostics),
         Unary::Negate => negate(left, diagnostics),
-        Unary::Not => Ok(Value::Bool(!to_bool(left))),
+        // PHP 8.5 warns when a NaN operand is coerced to bool.
+        Unary::Not => Ok(Value::Bool(!cast_to_bool(left, diagnostics))),
         Unary::BitwiseNot => bitwise_not(left, diagnostics),
     }
 }

@@ -151,7 +151,7 @@ impl<'a> FrameView<'a> {
 
     /// Local operands address only this activation, excluding saved arguments.
     #[inline]
-    pub(crate) fn slots<'r>(&self, registers: &'r Registers) -> &'r [Option<Value>] {
+    pub(crate) fn slots<'r>(&self, registers: &'r Registers) -> super::registers::Read<'r> {
         registers.window(self.base(), self.count())
     }
 
@@ -164,6 +164,7 @@ impl<'a> FrameView<'a> {
     ) -> Value {
         self.slots(registers)
             .get(register.index())
+            .as_deref()
             .and_then(Option::as_ref)
             .map(|value| value.deref().clone())
             .unwrap_or_default()
@@ -187,7 +188,8 @@ impl<'a> FrameView<'a> {
             self.base() + self.count() + index - fixed
         };
         registers
-            .window(slot, 1)
+            .one(slot)
+            .as_slice()
             .first()
             .and_then(Option::as_ref)
             .map(|value| value.deref().clone())

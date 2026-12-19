@@ -48,6 +48,9 @@ pub enum HotFilter {
     All,
     /// Compile only functions present in this set of `(unit_source_hash, fn_ordinal)`.
     Only(BTreeSet<([u8; 16], u32)>),
+    /// What the filter selects, without the functions of this set: they have
+    /// an AOT 2.0 body.
+    Except(Box<HotFilter>, BTreeSet<([u8; 16], u32)>),
 }
 
 impl HotFilter {
@@ -57,6 +60,9 @@ impl HotFilter {
         match self {
             Self::All => true,
             Self::Only(set) => set.contains(&(source_hash, ordinal)),
+            Self::Except(filter, set) => {
+                !set.contains(&(source_hash, ordinal)) && filter.includes(source_hash, ordinal)
+            }
         }
     }
 
@@ -67,52 +73,10 @@ impl HotFilter {
     /// - `"source_hash"` (or `"unit_hash"`): 32-character hex string (BLAKE2b-128),
     /// - `"ordinal"` (or `"fn_ordinal"`): non-negative integer (`0` = `{main}`, `1..=N` = functions).
     pub fn from_json_str(text: &str) -> Result<Self, String> {
-        let value: serde_json::Value =
-            serde_json::from_str(text).map_err(|e| format!("invalid hot-filter JSON: {e}"))?;
-        let items = match &value {
-            serde_json::Value::Array(items) => items,
-            serde_json::Value::Object(map) => map
-                .get("functions")
-                .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| {
-                    "hot-filter JSON object must contain a `functions` array".to_owned()
-                })?,
-            _ => {
-                return Err(
-                    "hot-filter JSON must be an array or an object with a `functions` array"
-                        .to_owned(),
-                );
-            }
-        };
-
-        let mut set = BTreeSet::new();
-        for (idx, item) in items.iter().enumerate() {
-            let obj = item
-                .as_object()
-                .ok_or_else(|| format!("hot-filter entry #{idx} must be a JSON object"))?;
-            let hash_hex = obj
-                .get("source_hash")
-                .or_else(|| obj.get("unit_hash"))
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| {
-                    format!("hot-filter entry #{idx} missing string `source_hash` / `unit_hash`")
-                })?;
-            let hash =
-                parse_hex_16(hash_hex).map_err(|e| format!("hot-filter entry #{idx}: {e}"))?;
-            let ordinal_u64 = obj
-                .get("ordinal")
-                .or_else(|| obj.get("fn_ordinal"))
-                .and_then(serde_json::Value::as_u64)
-                .ok_or_else(|| {
-                    format!("hot-filter entry #{idx} missing integer `ordinal` / `fn_ordinal`")
-                })?;
-            let ordinal = u32::try_from(ordinal_u64).map_err(|_| {
-                format!("hot-filter entry #{idx}: ordinal {ordinal_u64} out of range")
-            })?;
-            set.insert((hash, ordinal));
-        }
-
-        Ok(Self::Only(set))
+        let entries = hot_entries(text)?;
+        Ok(Self::Only(
+            entries.into_iter().map(|entry| entry.at).collect(),
+        ))
     }
 
     /// Reads and parses a hot-function JSON filter from disk.
@@ -121,6 +85,64 @@ impl HotFilter {
             .map_err(|e| format!("cannot read hot-filter `{}`: {e}", path.display()))?;
         Self::from_json_str(&text)
     }
+}
+
+/// One function of a hot profile (`--record-hot`) or hand-written filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HotEntry {
+    /// Source hash and ordinal.
+    pub at: ([u8; 16], u32),
+    /// How often it was called; one when the file does not say.
+    pub calls: u64,
+}
+
+/// The entries of a hot-function JSON document (see
+/// [`HotFilter::from_json_str`]).
+pub fn hot_entries(text: &str) -> Result<Vec<HotEntry>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("invalid hot-filter JSON: {e}"))?;
+    let items = match &value {
+        serde_json::Value::Array(items) => items,
+        serde_json::Value::Object(map) => map
+            .get("functions")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| "hot-filter JSON object must contain a `functions` array".to_owned())?,
+        _ => {
+            return Err(
+                "hot-filter JSON must be an array or an object with a `functions` array".to_owned(),
+            );
+        }
+    };
+
+    let mut entries = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| format!("hot-filter entry #{idx} must be a JSON object"))?;
+        let hash_hex = obj
+            .get("source_hash")
+            .or_else(|| obj.get("unit_hash"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                format!("hot-filter entry #{idx} missing string `source_hash` / `unit_hash`")
+            })?;
+        let hash = parse_hex_16(hash_hex).map_err(|e| format!("hot-filter entry #{idx}: {e}"))?;
+        let ordinal_u64 = obj
+            .get("ordinal")
+            .or_else(|| obj.get("fn_ordinal"))
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| {
+                format!("hot-filter entry #{idx} missing integer `ordinal` / `fn_ordinal`")
+            })?;
+        let ordinal = u32::try_from(ordinal_u64)
+            .map_err(|_| format!("hot-filter entry #{idx}: ordinal {ordinal_u64} out of range"))?;
+        let count = |key: &str| obj.get(key).and_then(serde_json::Value::as_u64);
+        entries.push(HotEntry {
+            at: (hash, ordinal),
+            calls: count("calls").unwrap_or(1),
+        });
+    }
+    Ok(entries)
 }
 
 /// Summary statistics from a native code-generation pass.
@@ -353,7 +375,7 @@ pub fn generate_units_with(
         lowered_units.push(lowered);
     }
 
-    let mod_rs = render_generated_mod(abi, &lowered_units, false);
+    let mod_rs = render_generated_mod(abi, &lowered_units, false, false);
     GeneratedNativeCode {
         abi,
         units: lowered_units,

@@ -62,6 +62,15 @@ const HELPERS: &[Helper] = &[
     ("truthy", 80, &[]),
     ("concat", 280, &[]),
     ("append", 240, &["concat"]),
+    ("add", 48, &["binary"]),
+    ("subtract", 48, &["binary"]),
+    ("multiply", 48, &["binary"]),
+    ("equal", 32, &["compare"]),
+    ("not_equal", 32, &["compare"]),
+    ("less", 32, &["compare"]),
+    ("less_equal", 32, &["compare"]),
+    ("greater", 32, &["compare"]),
+    ("greater_equal", 32, &["compare"]),
     ("builtin_unary", 320, &[]),
     ("is_builtin", 40, &[]),
     ("call_frameless_0", 80, &[]),
@@ -89,6 +98,20 @@ const HELPERS: &[Helper] = &[
     ("slow_value", 360, &["enter", "pop_shadow"]),
     ("slow_construct", 320, &["enter", "pop_shadow"]),
     ("slow_refs", 360, &["enter", "pop_shadow"]),
+    ("slow_named", 400, &["enter", "pop_shadow"]),
+    ("bridge", 900, &["enter", "pop_shadow"]),
+    ("spread", 240, &[]),
+    ("drop_spread", 48, &["dec_ref"]),
+    ("can_call_named", 200, &[]),
+    ("key_exists", 160, &[]),
+    ("in_literal", 200, &[]),
+    ("instance_of_value", 160, &[]),
+    ("class_constant_of", 200, &[]),
+    ("static_variable", 160, &[]),
+    ("symbol_name", 80, &[]),
+    ("peek_prop_of", 320, &[]),
+    ("peek_static_prop", 200, &[]),
+    ("slow_clone", 480, &["enter", "pop_shadow"]),
 ];
 
 const WORDS: usize = 2;
@@ -181,25 +204,25 @@ pub const fn estimated_bytes(word_ops: usize) -> u32 {
 /// What the selection knows about each candidate, one array per fact.
 #[derive(Debug, Clone, Default)]
 pub struct Candidates {
-    /// Instructions the interpreter fetched for it in the profile.
-    fetches: Vec<u64>,
+    /// Cycles its body is expected to save.
+    gains: Vec<u64>,
     bytes: Vec<u32>,
     helpers: Vec<HelperSet>,
 }
 
 impl Candidates {
-    pub fn push(&mut self, fetches: u64, bytes: u32, helpers: HelperSet) {
-        self.fetches.push(fetches);
+    pub fn push(&mut self, gain: u64, bytes: u32, helpers: HelperSet) {
+        self.gains.push(gain);
         self.bytes.push(bytes);
         self.helpers.push(helpers);
     }
 
     pub fn len(&self) -> usize {
-        self.fetches.len()
+        self.gains.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.fetches.is_empty()
+        self.gains.is_empty()
     }
 }
 
@@ -224,6 +247,15 @@ impl Selection {
         self.helper_bytes = sizes.total(helpers);
     }
 
+    pub fn retain(&mut self, candidates: &Candidates, keep: impl Fn(usize) -> bool) {
+        self.chosen.retain(|&index| keep(index));
+        self.body_bytes = self
+            .chosen
+            .iter()
+            .map(|&index| candidates.bytes[index])
+            .sum();
+    }
+
     /// Gives up the candidate that was worth the least.
     pub fn drop_last(&mut self, candidates: &Candidates) {
         if let Some(index) = self.chosen.pop() {
@@ -232,7 +264,7 @@ impl Selection {
     }
 }
 
-/// Takes, again and again, the candidate that saves the most fetches per byte
+/// Takes, again and again, the candidate that gains the most per byte
 /// it adds, until nothing more fits.
 ///
 /// A candidate gets cheaper once another has brought a helper it needs, so
@@ -241,7 +273,7 @@ impl Selection {
 pub fn select(candidates: &Candidates, sizes: &HelperSizes, budget: u32) -> Selection {
     let mut selection = Selection::default();
     let mut open: Vec<usize> = (0..candidates.len())
-        .filter(|&index| candidates.fetches[index] > 0)
+        .filter(|&index| candidates.gains[index] > 0)
         .collect();
     loop {
         let mut best: Option<(usize, u32)> = None;
@@ -252,9 +284,9 @@ pub fn select(candidates: &Candidates, sizes: &HelperSizes, budget: u32) -> Sele
                 continue;
             }
             let better = best.is_none_or(|(other, other_cost)| {
-                // fetches / cost > other fetches / other cost, exactly.
-                let mine = u128::from(candidates.fetches[index]) * u128::from(other_cost);
-                let theirs = u128::from(candidates.fetches[open[other]]) * u128::from(cost);
+                // gain / cost > other gain / other cost, exactly.
+                let mine = u128::from(candidates.gains[index]) * u128::from(other_cost);
+                let theirs = u128::from(candidates.gains[open[other]]) * u128::from(cost);
                 mine > theirs
             });
             if better {
@@ -307,7 +339,7 @@ mod tests {
         candidates.push(1000, 200, concat);
         candidates.push(300, 100, HelperSet::default());
         let selection = select(&candidates, &sizes(), 2000);
-        // Alone, the third is the best by density; then 1000 fetches for
+        // Alone, the third is the best by density; then a gain of 1000 for
         // 1200 bytes; after that the first costs only its own 200.
         assert_eq!(selection.chosen, [2, 1, 0]);
         assert_eq!((selection.body_bytes, selection.helper_bytes), (500, 1000));

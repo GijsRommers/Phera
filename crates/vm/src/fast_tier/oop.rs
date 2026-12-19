@@ -27,8 +27,8 @@ use crate::fast_tier::{
 };
 use crate::function_facts::FunctionLeaf;
 use crate::unit_caches::{
-    CachedSite, PropSite, SiteOutcome, SiteRecord, Static0Slot, StaticCallCache, StaticCallMode,
-    UnitCache,
+    CachedSite, MethodExpression, PropSite, SiteOutcome, SiteRecord, Static0Slot, StaticCallCache,
+    StaticCallMode, UnitCache,
 };
 
 /// Per-frame OOP metadata slices loaded once on frame entry / switch.
@@ -770,31 +770,21 @@ pub(crate) fn resolve_method_site_fast(
                                 }
                             }
                         }
-                        let mut flags = 0u8;
-                        if callee_facts.typed_parameters() == 0 {
-                            flags |= SiteOutcome::PLAIN_UNTYPED;
-                        }
-                        if callee_facts.takes_values_only() {
-                            flags |= SiteOutcome::PLAIN_VALUES_ONLY;
-                        }
-                        if callee_facts.is_fast_return() {
-                            flags |= SiteOutcome::PLAIN_FAST_RETURN;
-                        }
-                        let param0_mask = if callee_facts.is_typed(0) {
-                            code.parameter_masks(callee_fn)
-                                .first()
-                                .copied()
-                                .unwrap_or(TypeMask(0))
+                        if let Some(
+                            expression @ (MethodExpression::Integers(_)
+                            | MethodExpression::Forward {
+                                plan: crate::unit_caches::ForwardedMethod::Integers(_),
+                                ..
+                            }
+                            | MethodExpression::IntegerProperty { .. }),
+                        ) = MethodExpression::resolve(code, classes, callee_fn, site, class)
+                        {
+                            SiteOutcome::Expression {
+                                function: callee_fn,
+                                expression,
+                            }
                         } else {
-                            TypeMask::MIXED
-                        };
-                        SiteOutcome::EnterPlain {
-                            function: callee_fn,
-                            registers: callee_facts.registers,
-                            param0_mask,
-                            parameters: callee_facts.parameters as u8,
-                            required: callee_facts.required as u8,
-                            flags,
+                            SiteOutcome::plain(code, callee_fn)
                         }
                     } else {
                         SiteOutcome::Enter(callee_fn)
@@ -985,13 +975,44 @@ fn prepare_arg_fast(
     if tag == TAG_UNINIT {
         return None;
     }
+    // Validate and duplicate from the same borrow. In particular, a class
+    // check must run before the clone or any changes to the free list.
+    let typed = callee.typed_params & (1u64 << index) != 0;
     if tag == TAG_HEAP {
         let val = heap.get(bit as usize)?.as_ref()?;
         if val.is_reference() {
             return None;
         }
+        if typed {
+            let mask = callee
+                .param_masks
+                .get(index)
+                .copied()
+                .unwrap_or(TypeMask(0));
+            if !mask.intersects(crate::types::own_type(val))
+                && !code.function(callee_idx).parameters[index]
+                    .ty
+                    .is_some_and(|declared| {
+                        crate::class_types::fast_class_type_matches(
+                            code, classes, callee_idx, declared, val,
+                        )
+                    })
+            {
+                return None;
+            }
+        }
+        let cloned = crate::fast::duplicate(val);
+        let new_idx = if let Some(slot) = free_heap.pop() {
+            heap[slot as usize] = Some(cloned);
+            slot
+        } else {
+            let slot = heap.len() as u32;
+            heap.push(Some(cloned));
+            slot
+        };
+        return Some((TAG_HEAP, u64::from(new_idx), true));
     }
-    if callee.typed_params & (1u64 << index) != 0 {
+    if typed {
         let mask = callee
             .param_masks
             .get(index)
@@ -1019,37 +1040,13 @@ fn prepare_arg_fast(
             TAG_CONST => consts
                 .get(bit as usize)
                 .is_some_and(|v| mask.intersects(crate::types::own_type(v))),
-            TAG_HEAP => {
-                let val = heap.get(bit as usize)?.as_ref()?;
-                mask.intersects(crate::types::own_type(val))
-                    || code.function(callee_idx).parameters[index]
-                        .ty
-                        .is_some_and(|declared| {
-                            crate::class_types::fast_class_type_matches(
-                                code, classes, callee_idx, declared, val,
-                            )
-                        })
-            }
             _ => false,
         };
         if !matches {
             return None;
         }
     }
-    if tag == TAG_HEAP {
-        let cloned = crate::fast::duplicate(heap.get(bit as usize)?.as_ref()?);
-        let new_idx = if let Some(slot) = free_heap.pop() {
-            heap[slot as usize] = Some(cloned);
-            slot
-        } else {
-            let slot = heap.len() as u32;
-            heap.push(Some(cloned));
-            slot
-        };
-        Some((TAG_HEAP, u64::from(new_idx), true))
-    } else {
-        Some((tag, bit, false))
-    }
+    Some((tag, bit, false))
 }
 
 #[inline(always)]
@@ -1061,6 +1058,72 @@ fn dst_is_reference(fast_stack: &FastStack, base: usize, dst: usize, local_count
             .get(fast_stack.bits[base + dst] as usize)
             .and_then(Option::as_ref)
             .is_some_and(Value::is_reference)
+}
+
+/// The caller has verified the receiver, scope and frame budget. As for an
+/// integer literal, consume the receiver only after the destination accepts
+/// the result. A miss resumes at the call instruction with all inputs live.
+#[inline(never)]
+pub(crate) fn integer_method(
+    code: &CodeTable,
+    classes: &mut ClassTable,
+    caller: &FrameOop<'_>,
+    op: FastOp,
+    mut window: Window<'_>,
+    function: FunctionIndex,
+    expression: MethodExpression,
+) -> bool {
+    let dst = op.a as usize;
+    let receiver = op.b as usize;
+    let index = window.v[receiver] as usize;
+    if classes.has_lazy_objects
+        && matches!(window.heap.get(index), Some(Some(Value::Object(obj))) if obj.lazy().is_some())
+    {
+        return false;
+    }
+    let value = match expression {
+        MethodExpression::Integers(plan)
+        | MethodExpression::Forward {
+            plan: crate::unit_caches::ForwardedMethod::Integers(plan),
+            ..
+        } => {
+            let function = match expression {
+                MethodExpression::Forward { target, .. } => target,
+                _ => function,
+            };
+            let site = &caller.method_sites[op.imm as usize];
+            let Some(args) = caller.site_args.get(site.argument_range()) else {
+                return false;
+            };
+            plan.evaluate(code.facts(function).instructions.as_ref(), args, |r| {
+                (window.t[r] == TAG_INT).then_some(window.v[r] as i64)
+            })
+        }
+        MethodExpression::IntegerProperty { slot, op, rhs } => {
+            let Some(Value::Object(obj)) = window.heap[index].as_ref() else {
+                return false;
+            };
+            let SlotRead::Int(n) = obj.read_slot_fast(usize::from(slot)) else {
+                return false;
+            };
+            crate::fast::integer_arithmetic(op, n, i64::from(rhs))
+        }
+        _ => None,
+    };
+    let Some(value) = value else {
+        return false;
+    };
+    if !window.write_scalar(dst, TAG_INT, value as u64) {
+        return false;
+    }
+    if op.c & 1 != 0 && receiver != dst {
+        if let Some(old) = window.heap[index].take() {
+            classes.recycle_object(old);
+        }
+        window.free_heap.push(index as u32);
+        window.t[receiver] = TAG_UNINIT;
+    }
+    true
 }
 
 /// Enter a non-leaf `SiteOutcome::EnterPlain` PHP method directly in Tier 2.

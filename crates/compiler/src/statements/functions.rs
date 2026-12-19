@@ -148,12 +148,21 @@ impl<'ast> Compiler<'ast> {
             }
             FunctionBody::Arrow(body) => builder.compile_return(Some(body), line)?,
         }
-        let implicit_return = if !declaration.is_generator
-            && declaration
-                .name
-                .rsplit_once("::")
-                .is_some_and(|(_, method)| method.eq_ignore_ascii_case("__toString"))
-        {
+        // Falling off the end differs from explicitly returning null, even
+        // for ?T and mixed. Keep the usual unreachable epilogue for bodies
+        // ending in a return, which the leaf and AOT passes recognize.
+        let needs_value = builder
+            .function
+            .return_type
+            .as_deref()
+            .is_some_and(|ty| ty != "void")
+            && matches!(declaration.body, FunctionBody::Statements(body)
+                if !matches!(body.last().map(|s| &s.kind), Some(ast::StatementKind::Return(_))));
+        let string_method = declaration
+            .name
+            .rsplit_once("::")
+            .is_some_and(|(_, method)| method.eq_ignore_ascii_case("__toString"));
+        let implicit_return = if !declaration.is_generator && (needs_value || string_method) {
             Instruction::ReturnMissing
         } else if !declaration.is_generator && !declaration.by_reference {
             Instruction::ReturnNull

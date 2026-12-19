@@ -53,21 +53,22 @@ impl Machine<'_> {
             return None;
         };
         let count = call.sent as usize;
-        let window = self.registers.window(call.base(), count);
+        let window = &self.registers.values(call.base(), count)[..];
         if window.len() != count {
             return None;
         }
         let answer = self.plain_class_answer(function, window)?;
         if self
             .registers
-            .window(position.frame.base() + destination.index(), 1)
+            .one(position.frame.base() + destination.index())
+            .as_slice()
             .is_empty()
         {
             return None;
         }
         self.stack.pop_plain();
         self.registers.truncate(call.start());
-        let slots = self.registers.tail_mut(position.frame.base());
+        let slots = &mut self.registers.tail_mut(position.frame.base());
         let _ = store::<true, _>(slots, destination, answer);
         if self.spend_work() {
             self.publish(position.ip);

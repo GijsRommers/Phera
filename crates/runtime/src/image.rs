@@ -188,6 +188,15 @@ pub struct NativeInventory {
     pub supertypes: BTreeMap<String, Vec<String>>,
 }
 
+/// The native functions of `target` as AOT 2.0 code may call them.
+pub fn native_facts(target: ImageTarget) -> Vec<phera_vm::aot2::NativeFacts> {
+    let registry = match target {
+        ImageTarget::Web => native_registry::web(),
+        ImageTarget::Cli => native_registry::cli(),
+    };
+    phera_vm::aot2::native_facts(&registry)
+}
+
 /// Returns the lowercased native functions, classes, and hierarchy edges
 /// (including runtime-shipped bundled PHP classes) registered for `target`.
 pub fn native_inventory(target: ImageTarget) -> NativeInventory {

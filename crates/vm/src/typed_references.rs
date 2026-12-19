@@ -72,9 +72,8 @@ impl Vm {
         else {
             return false;
         };
-        let Some(Some(Value::Reference(reference))) =
-            frame.slots(&self.registers).get(local.index())
-        else {
+        let operand = frame.slots(&self.registers).get(local.index());
+        let Some(Some(Value::Reference(reference))) = operand.as_deref() else {
             return false;
         };
         self.property_references
@@ -424,6 +423,26 @@ pub(crate) fn uninitialized_reference_error(property: &PropertyDefault) -> Nativ
         phera_value::class_display_name(&property.declaring),
         property.name,
     ))
+}
+
+/// Native array outputs replace the value, unlike dimension writes which promote it.
+pub(crate) fn check_array_output(
+    reference: &Rc<RefCell<Value>>,
+    references: &RefCell<crate::reference_holders::ReferenceHolders>,
+) -> Result<(), NativeError> {
+    let index = references.borrow();
+    if !index.constraints.is_empty()
+        && let Some(properties) = index.constraints.get(&(Rc::as_ptr(reference) as usize))
+        && let Some(property) = properties.values().find(|property| {
+            property
+                .ty
+                .as_ref()
+                .is_some_and(|ty| !crate::path_dimensions::accepts_promoted_array(ty))
+        })
+    {
+        return Err(reference_type_error("array", property));
+    }
+    Ok(())
 }
 
 /// A write through an alias must respect every holder before creating an array.

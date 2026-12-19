@@ -37,7 +37,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             && let Some(Some(Value::Object(object))) = self
                 .base
                 .checked_sub(1)
-                .and_then(|below| self.machine.registers.slot_at(below))
+                .and_then(|below| self.machine.registers.stored_at(below))
         {
             let this = Value::Object(object.clone());
             return self.put(ip, dst, this);
@@ -444,7 +444,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     ) -> Result<u32, CompiledExit> {
         let step = self
             .machine
-            .aot_iter_next_keyed::<G>(self.position(ip), (iter, key, value, end));
+            .next_keyed::<G>(self.position(ip), (iter, key, value, end));
         self.finish_at(ip, step)
     }
 
@@ -697,14 +697,16 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             &mut work,
         );
         self.machine.work = work;
-        if let Step::Switched(next) = step
+        if let Step::Switched(next_ip) = step
             && self.machine.stack.depth() == self.stack_depth + 1
-            && self.runs_in_place(next)
         {
-            if G && self.machine.ids.has_doomed() {
-                return Entered::Finished(Err(self.leave_for(next)));
+            let next = self.machine.switched_position(next_ip);
+            if self.runs_in_place(next) {
+                if G && self.machine.ids.has_doomed() {
+                    return Entered::Finished(Err(self.leave_for(next)));
+                }
+                return Entered::Known(next);
             }
-            return Entered::Known(next);
         }
         Entered::Finished(self.finish_plain(ip, step))
     }

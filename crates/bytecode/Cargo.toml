@@ -6,7 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-word-vm = []
+compiled-sequences = []
+split-builtin-fallbacks = []
 
 [dependencies]
 foldhash.workspace = true

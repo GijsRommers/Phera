@@ -33,7 +33,8 @@ impl Machine<'_> {
         source: Reg,
     ) -> Step {
         let slot = position.frame.base() + source.index();
-        let [Some(Value::Array(array))] = self.registers.window(slot, 1) else {
+        let operand = self.registers.one(slot);
+        let [Some(Value::Array(array))] = operand.as_slice() else {
             return Step::Slow;
         };
         let array = array.clone();
@@ -54,13 +55,7 @@ impl Machine<'_> {
                 bulk_resume: false,
             },
         );
-        let Some(&frame) = self.stack.frames().last() else {
-            return Step::Slow;
-        };
-        Step::Switched(Position {
-            frame,
-            ip: position.ip,
-        })
+        Step::Switched(position.ip)
     }
 
     /// `IterEnd` of a loop over an array snapshot. The frame's last loop
@@ -92,9 +87,6 @@ impl Machine<'_> {
         // The guarded loop may leave for a destructor the array's release
         // made due: it goes on after this instruction.
         frame.set_ip(position.ip);
-        Step::Switched(Position {
-            frame: *frame,
-            ip: position.ip,
-        })
+        Step::Switched(position.ip)
     }
 }

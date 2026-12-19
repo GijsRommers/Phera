@@ -42,11 +42,7 @@ const ARRAY_VALUES: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_values(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let array = required_array(arguments, 0);
-    if array.is_empty() {
-        return Ok(Value::empty_array());
-    }
-    Ok(Value::from(values(array)))
+    Ok(Value::Array(required_array(arguments, 0).values_list()))
 }
 
 pub fn values(array: &PhpArray) -> PhpArray {

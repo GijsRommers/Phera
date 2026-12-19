@@ -86,7 +86,7 @@ impl Iterators {
     pub(crate) fn restart_for(
         &mut self,
         subject: &phera_value::Value,
-        slots: &[Option<phera_value::Value>],
+        slots: crate::calls::registers::Read<'_>,
     ) {
         let phera_value::Value::Reference(subject) = subject else {
             return;
@@ -99,7 +99,7 @@ impl Iterators {
                 continue;
             };
             if let Some(Some(phera_value::Value::Reference(reference))) =
-                slots.get(register.index())
+                slots.get(register.index()).as_deref()
                 && std::rc::Rc::ptr_eq(subject, reference)
             {
                 state.started = false;

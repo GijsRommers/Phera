@@ -10,8 +10,9 @@
 //! a PHP reference goes on to the general handler, which writes through it.
 //! So the simple loop itself never tests for due destructors.
 
+use crate::calls::registers::Tail;
 use phera_bytecode::{BinaryOp, IncDec, Instruction, Reg, RegisterSet, Target};
-use phera_value::{Value, to_bool};
+use phera_value::Value;
 
 /// A fast instruction either completes or delegates PHP coercion to the slow handler.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28,11 +29,8 @@ pub(crate) enum ScalarStep {
 /// The integer in a register, if that is what it holds. A PHP reference, a
 /// float or an unset variable gives `None` and the caller falls back.
 #[inline(always)]
-fn integer_at<S: crate::calls::registers::Slots + ?Sized>(slots: &S, register: Reg) -> Option<i64> {
-    match slots.slot(register) {
-        Some(Some(Value::Int(integer))) => Some(*integer),
-        _ => None,
-    }
+fn integer_at<const FIXED: bool>(slots: &Tail<'_, FIXED>, register: Reg) -> Option<i64> {
+    slots.integer(register)
 }
 
 /// A copy of a value read by a simple instruction. The same as
@@ -55,74 +53,33 @@ pub(crate) fn duplicate(value: &Value) -> Value {
     }
 }
 
-/// Stores an integer result.
-///
-/// When the register already holds an integer, only the number is replaced.
-/// That is the usual case in a loop, and it spares the general "drop the old
-/// value, write the new one", which has to ask whether the old value owns
-/// memory.
-///
-/// `GUARDED` (see [`scalar_step`]): a register that holds an array, object
-/// or reference is written out of line, where its release is looked at.
 #[inline(always)]
-pub(crate) fn store_integer<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
-    slots: &mut S,
+pub(crate) fn store_integer<const GUARDED: bool, const FIXED: bool>(
+    slots: &mut Tail<'_, FIXED>,
     register: Reg,
     integer: i64,
 ) -> ScalarStep {
-    match slots.slot_mut(register) {
-        Some(Some(Value::Int(target))) => *target = integer,
-        Some(slot) if GUARDED && owns_heap_values(slot) => {
-            return replace(slot, Value::Int(integer));
-        }
-        Some(slot) => {
-            // A register that holds an integer already is the common case in
-            // a loop; saying so keeps its test first in the compiled code
-            // (measured: two instructions per store otherwise).
-            unlikely();
-            write_slot(slot, Some(Value::Int(integer)));
-        }
-        None => return ScalarStep::Fallback,
+    if let Some(Some(Value::Int(target))) = slots.slot_mut(register) {
+        *target = integer;
+        return ScalarStep::Complete;
     }
-    ScalarStep::Complete
+    slots.store::<GUARDED>(register, Value::Int(integer))
 }
-
-/// Marks the path that calls it as rarely taken, for the compiler's code
-/// layout. It does nothing.
-#[cold]
 #[inline(always)]
-fn unlikely() {}
-
-/// Stores an integer result whatever the register held.
-#[inline(always)]
-fn overwrite_integer<S: crate::calls::registers::Slots + ?Sized>(
-    slots: &mut S,
+fn overwrite_integer<const FIXED: bool>(
+    slots: &mut Tail<'_, FIXED>,
     register: Reg,
     integer: i64,
 ) -> ScalarStep {
-    match slots.slot_mut(register) {
-        Some(Some(Value::Int(target))) => *target = integer,
-        Some(slot) => write_slot(slot, Some(Value::Int(integer))),
-        None => return ScalarStep::Fallback,
-    }
-    ScalarStep::Complete
+    store_integer::<false, _>(slots, register, integer)
 }
-
-/// Stores any result, dropping what the register held before.
 #[inline(always)]
-pub(crate) fn store<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
-    slots: &mut S,
+pub(crate) fn store<const GUARDED: bool, const FIXED: bool>(
+    slots: &mut Tail<'_, FIXED>,
     register: Reg,
     value: Value,
 ) -> ScalarStep {
-    match slots.slot_mut(register) {
-        Some(slot) if GUARDED && owns_heap_values(slot) => replace(slot, value),
-        Some(slot) => {
-            write_slot(slot, Some(value));
-            ScalarStep::Complete
-        }
-        None => ScalarStep::Fallback,
-    }
+    slots.store::<GUARDED>(register, value)
 }
 
 /// Overwrites a register that holds a value, unless dropping that value
@@ -133,13 +90,6 @@ pub(crate) fn store<const GUARDED: bool, S: crate::calls::registers::Slots + ?Si
 #[inline(never)]
 pub(crate) fn replace(slot: &mut Option<Value>, value: Value) -> ScalarStep {
     write_releasing(slot, Some(value))
-}
-
-/// Empties a register, unless dropping what it holds could free an object.
-#[cold]
-#[inline(never)]
-pub(crate) fn clear(slot: &mut Option<Value>) -> ScalarStep {
-    write_releasing(slot, None)
 }
 
 /// Writes a register that holds a value, in the guarded loop. When that
@@ -211,13 +161,14 @@ pub(crate) fn frees_on_drop(slot: &Option<Value>) -> bool {
 
 /// Builtins with no coercion can read the local directly.
 #[inline(never)]
-pub(crate) fn builtin_step<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
+pub(crate) fn builtin_step<const GUARDED: bool, const FIXED: bool>(
     operation: phera_bytecode::BuiltinUnary,
     destination: Reg,
     source: Reg,
-    slots: &mut S,
+    slots: &mut Tail<'_, FIXED>,
 ) -> ScalarStep {
-    let Some(Some(value)) = slots.slot(source) else {
+    let operand = slots.slot(source);
+    let Some(Some(value)) = operand.as_deref() else {
         return ScalarStep::Fallback;
     };
     match crate::builtin_calls::builtin_value(operation, value) {
@@ -282,8 +233,8 @@ fn integer_bits(operator: BinaryOp, left: i64, right: i64) -> Option<i64> {
 /// A binary operator on two integers: arithmetic gives an integer, a
 /// comparison gives a boolean. Anything else falls back.
 #[inline(always)]
-fn integer_binary<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
-    slots: &mut S,
+fn integer_binary<const GUARDED: bool, const FIXED: bool>(
+    slots: &mut Tail<'_, FIXED>,
     operator: BinaryOp,
     destination: Reg,
     left: i64,
@@ -307,30 +258,27 @@ fn integer_binary<const GUARDED: bool, S: crate::calls::registers::Slots + ?Size
 /// reference, an unset variable, an overflow) returns `Fallback`, and the
 /// general handler for that instruction does it with full PHP semantics.
 #[inline(always)]
-pub(crate) fn scalar_step<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
+pub(crate) fn scalar_step<const GUARDED: bool, const FIXED: bool>(
     instruction: &Instruction,
-    slots: &mut S,
+    slots: &mut Tail<'_, FIXED>,
     ip: &mut usize,
 ) -> ScalarStep {
-    scalar_step_with_reads::<GUARDED, _>(instruction, slots, ip, || None, |_| None)
+    scalar_step_with_reads::<GUARDED, _>(instruction, slots, ip, |_| None, |_| None)
 }
 
 /// Read the receiver and literals in the scalar opcode match. Decoding them
 /// in a second match on every fallback adds another indirect branch to calls.
 #[inline(always)]
-pub(crate) fn scalar_step_with_reads<
-    const GUARDED: bool,
-    S: crate::calls::registers::Slots + ?Sized,
->(
+pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
     instruction: &Instruction,
-    slots: &mut S,
+    slots: &mut Tail<'_, FIXED>,
     ip: &mut usize,
-    receiver: impl FnOnce() -> Option<Value>,
+    receiver: impl FnOnce(&Tail<'_, FIXED>) -> Option<Value>,
     literal: impl FnOnce(phera_bytecode::ConstId) -> Option<Value>,
 ) -> ScalarStep {
     match *instruction {
         Instruction::FetchThis { dst } | Instruction::ThisOrNull { dst } => {
-            let Some(value) = receiver() else {
+            let Some(value) = receiver(slots) else {
                 return ScalarStep::Fallback;
             };
             store::<GUARDED, _>(slots, dst, value)
@@ -365,7 +313,8 @@ pub(crate) fn scalar_step_with_reads<
             if let Some(integer) = integer_at(slots, src) {
                 return store_integer::<GUARDED, _>(slots, dst, integer);
             }
-            let Some(Some(value)) = slots.slot(src) else {
+            let operand = slots.slot(src);
+            let Some(Some(value)) = operand.as_deref() else {
                 return ScalarStep::Fallback;
             };
             let value = duplicate(&value.deref());
@@ -373,13 +322,14 @@ pub(crate) fn scalar_step_with_reads<
         }
         Instruction::Assign { local, src } => {
             // Assigning to a PHP reference writes through it: general handler.
-            if matches!(slots.slot(local), Some(Some(Value::Reference(_)))) {
+            if slots.holds_reference(local) {
                 return ScalarStep::Fallback;
             }
             if let Some(integer) = integer_at(slots, src) {
                 return store_integer::<GUARDED, _>(slots, local, integer);
             }
-            let Some(Some(value)) = slots.slot(src) else {
+            let operand = slots.slot(src);
+            let Some(Some(value)) = operand.as_deref() else {
                 return ScalarStep::Fallback;
             };
             let value = duplicate(&value.deref());
@@ -388,24 +338,14 @@ pub(crate) fn scalar_step_with_reads<
         // A temporary read once moves into the local: no copy now, and no
         // release by a `Clear` later. A reference in either takes the
         // general path, as `Assign` does.
-        Instruction::AssignTake { local, src } => {
-            match (slots.slot(local), slots.slot(src)) {
-                (Some(Some(Value::Reference(_))), _)
-                | (_, Some(Some(Value::Reference(_)) | None))
-                | (None, _) => return ScalarStep::Fallback,
-                _ => {}
-            }
-            let Some(value) = slots.slot_mut(src).and_then(Option::take) else {
-                return ScalarStep::Fallback;
-            };
-            store::<GUARDED, _>(slots, local, value)
-        }
+        Instruction::AssignTake { local, src } => slots.assign_take::<GUARDED>(local, src),
         Instruction::AppendLocal { local, src } => {
-            let Some(Some(value)) = slots.slot(src) else {
+            let operand = slots.slot(src);
+            let Some(Some(value)) = operand.as_deref() else {
                 return ScalarStep::Fallback;
             };
             let value = duplicate(&value.deref());
-            let Some(Some(Value::Array(array))) = slots.slot_mut(local) else {
+            let Some(array) = slots.array_mut(local) else {
                 return ScalarStep::Fallback;
             };
             match std::rc::Rc::make_mut(array).push(value) {
@@ -437,8 +377,10 @@ pub(crate) fn scalar_step_with_reads<
             {
                 return integer_binary::<GUARDED, _>(slots, op, dst, left, right);
             }
+            let other_operand = slots.slot(lhs);
+            let operand = slots.slot(rhs);
             let (Some(Some(Value::Float(left))), Some(Some(Value::Float(right)))) =
-                (slots.slot(lhs), slots.slot(rhs))
+                (other_operand.as_deref(), operand.as_deref())
             else {
                 return ScalarStep::Fallback;
             };
@@ -463,29 +405,23 @@ pub(crate) fn scalar_step_with_reads<
             // Read the right operand before borrowing the local; `$x += $x`
             // uses the old value on both sides.
             if let Some(right) = integer_at(slots, src)
-                && let Some(Some(Value::Int(left))) = slots.slot_mut(local)
+                && let Some(left) = integer_at(slots, local)
             {
-                let Some(result) = integer_arithmetic(op, *left, right) else {
+                let Some(result) = integer_arithmetic(op, left, right) else {
                     return ScalarStep::Fallback;
                 };
-                *left = result;
-                // For `AssignOpTake`, `src` is a dead temporary holding a plain
-                // `Value::Int` (no heap ownership or refcount); leaving it in
-                // place avoids a redundant clear and lets the next iteration
-                // overwrite `Int` in place without drop glue.
-                return ScalarStep::Complete;
+                return overwrite_integer(slots, local, result);
             }
-            if let Some(Some(Value::Float(right))) = slots.slot(src) {
+            if let Some(Some(Value::Float(right))) = slots.slot(src).as_deref() {
                 let right = *right;
-                if let Some(Some(Value::Float(left))) = slots.slot_mut(local) {
+                if let Some(Some(Value::Float(left))) = slots.slot(local).as_deref() {
                     let result = match op {
                         BinaryOp::Add => *left + right,
                         BinaryOp::Subtract => *left - right,
                         BinaryOp::Multiply => *left * right,
                         _ => return ScalarStep::Fallback,
                     };
-                    *left = result;
-                    return ScalarStep::Complete;
+                    return slots.store::<false>(local, Value::Float(result));
                 }
             }
             ScalarStep::Fallback
@@ -495,21 +431,21 @@ pub(crate) fn scalar_step_with_reads<
             delta,
             target,
         } => {
-            let Some(Some(Value::Int(local))) = slots.slot_mut(local) else {
+            let Some(old) = integer_at(slots, local) else {
                 return ScalarStep::Fallback;
             };
-            let Some(next) = local.checked_add(i64::from(delta)) else {
+            let Some(next) = old.checked_add(i64::from(delta)) else {
                 return ScalarStep::Fallback;
             };
-            *local = next;
+            overwrite_integer(slots, local, next);
             *ip = target.index();
             ScalarStep::Complete
         }
         Instruction::IncDecLocal { mode, dst, local } => {
-            let Some(Some(Value::Int(local))) = slots.slot_mut(local) else {
+            let Some(old) = integer_at(slots, local) else {
                 return ScalarStep::Fallback;
             };
-            let old = *local;
+
             let step = match mode {
                 IncDec::PreIncrement | IncDec::PostIncrement => 1,
                 IncDec::PreDecrement | IncDec::PostDecrement => -1,
@@ -522,7 +458,7 @@ pub(crate) fn scalar_step_with_reads<
                 IncDec::PostIncrement | IncDec::PostDecrement => old,
                 IncDec::PreIncrement | IncDec::PreDecrement => new,
             };
-            *local = new;
+            overwrite_integer(slots, local, new);
             // The variable has changed, so this store must not fall back.
             // The result goes to a temporary that never holds an object;
             // were it to, its destructor would run at the next check.
@@ -534,12 +470,8 @@ pub(crate) fn scalar_step_with_reads<
         }
         Instruction::JumpIf { condition, target }
         | Instruction::JumpIfNot { condition, target } => {
-            let Some(Some(value)) = slots.slot(condition) else {
+            let Some(truthy) = slots.truthy(condition) else {
                 return ScalarStep::Fallback;
-            };
-            let truthy = match value {
-                Value::Bool(boolean) => *boolean,
-                other => to_bool(other),
             };
             if truthy == matches!(instruction, Instruction::JumpIf { .. }) {
                 *ip = target.index();
@@ -548,7 +480,8 @@ pub(crate) fn scalar_step_with_reads<
         }
         Instruction::JumpIfNull { value, target }
         | Instruction::JumpIfNotNull { value, target } => {
-            let Some(Some(slot)) = slots.slot(value) else {
+            let operand = slots.slot(value);
+            let Some(Some(slot)) = operand.as_deref() else {
                 return ScalarStep::Fallback;
             };
             let is_null = slot.deref().is_null();
@@ -560,29 +493,14 @@ pub(crate) fn scalar_step_with_reads<
         // Unsetting a variable that holds an array, object or reference
         // goes to the general handler: it forgets a global bound to it, and
         // a generator released there closes at once.
-        Instruction::UnsetLocal { local } => match slots.slot_mut(local) {
-            Some(slot)
-                if slot.as_ref().is_none_or(|value| {
-                    !matches!(
-                        value,
-                        Value::Object(_) | Value::Array(_) | Value::Reference(_)
-                    )
-                }) =>
-            {
-                *slot = None;
-                ScalarStep::Complete
+        Instruction::UnsetLocal { local } => match slots.slot(local).as_deref() {
+            Some(Some(Value::Object(_) | Value::Array(_) | Value::Reference(_))) | None => {
+                ScalarStep::Fallback
             }
-            _ => ScalarStep::Fallback,
+            _ => slots.clear::<false>(local),
         },
-        Instruction::Clear { reg: register } => match slots.slot_mut(register) {
-            Some(slot) if GUARDED && owns_heap_values(slot) => clear(slot),
-            Some(slot) => {
-                write_slot(slot, None);
-                ScalarStep::Complete
-            }
-            None => ScalarStep::Fallback,
-        },
-        Instruction::ClearSet { registers } if S::RUNS_CLEAR_SETS => {
+        Instruction::Clear { reg: register } => slots.clear::<GUARDED>(register),
+        Instruction::ClearSet { registers } if FIXED => {
             clear_set::<GUARDED, _>(registers, slots, ip)
         }
         _ => ScalarStep::Fallback,
@@ -599,32 +517,35 @@ pub(crate) fn scalar_step_with_reads<
 /// the registers it has cleared empty. A register that holds a string or a
 /// number is released at once: no destructor can tell when that happened.
 ///
-/// [`scalar_step`] runs it only on the interpreter loop's window (see
-/// `Slots::RUNS_CLEAR_SETS`): as an arm in every copy of `scalar_step`, it
+/// [`scalar_step`] runs it only on the interpreter loop's fixed window.
+/// As an arm in every copy of `scalar_step`, it
 /// changed how the generator loop compiled (`generators::in_place`) and
 /// slowed generators by 5%, even where no `ClearSet` runs. The other loops
 /// call it where `scalar_step` falls back.
 #[inline(always)]
-pub(crate) fn clear_set<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
+pub(crate) fn clear_set<const GUARDED: bool, const FIXED: bool>(
     registers: RegisterSet,
-    slots: &mut S,
+    slots: &mut Tail<'_, FIXED>,
     ip: &mut usize,
 ) -> ScalarStep {
     let mut step = ScalarStep::Complete;
     let mut register = registers.first;
     let mut others = registers.others;
     loop {
-        let Some(slot) = slots.slot_mut(register) else {
-            return ScalarStep::Fallback;
-        };
-        if GUARDED && owns_heap_values(slot) {
-            if step == ScalarStep::Released {
-                *ip -= 1;
-                return step;
-            }
-            step = clear(slot);
-        } else {
-            write_slot(slot, None);
+        if GUARDED
+            && step == ScalarStep::Released
+            && slots
+                .slot(register)
+                .as_deref()
+                .is_some_and(owns_heap_values)
+        {
+            *ip -= 1;
+            return step;
+        }
+        match slots.clear::<GUARDED>(register) {
+            ScalarStep::Fallback => return ScalarStep::Fallback,
+            ScalarStep::Released => step = ScalarStep::Released,
+            ScalarStep::Complete => {}
         }
         if others == 0 {
             return step;
@@ -682,37 +603,35 @@ fn float_condition(operator: BinaryOp, left: f64, right: f64) -> Option<bool> {
 /// `BinaryIntBranch`/`BinaryIntBranchIf` pair, so each arm compiles like the
 /// plain false case.
 #[inline(always)]
-fn binary_int_branch_step<
-    const GUARDED: bool,
-    const WHEN: bool,
-    S: crate::calls::registers::Slots + ?Sized,
->(
-    slots: &S,
+fn binary_int_branch_step<const GUARDED: bool, const WHEN: bool, const FIXED: bool>(
+    slots: &Tail<'_, FIXED>,
     op: BinaryOp,
     lhs: Reg,
     rhs: i32,
     target: Target,
     ip: &mut usize,
 ) -> ScalarStep {
-    if let Some(left) = integer_at(slots, lhs)
-        && let Some(condition) = integer_condition(op, left, i64::from(rhs))
-    {
-        if condition == WHEN {
-            *ip = target.index();
-        }
-        return ScalarStep::Complete;
+    // An i32 literal is exactly representable in f64. Ordered comparisons
+    // use PHP's numeric comparison even for NaN. Identity remains type-sensitive.
+    let operand = slots.slot(lhs);
+    let condition = match operand.as_deref() {
+        Some(Some(Value::Int(left))) => integer_condition(op, *left, i64::from(rhs)),
+        Some(Some(Value::Float(left))) => float_condition(op, *left, f64::from(rhs)),
+        _ => None,
+    };
+    let Some(condition) = condition else {
+        return ScalarStep::Fallback;
+    };
+    if condition == WHEN {
+        *ip = target.index();
     }
-    ScalarStep::Fallback
+    ScalarStep::Complete
 }
 
 /// Compare two registers and branch on the result.
 #[inline(always)]
-fn binary_branch_step<
-    const GUARDED: bool,
-    const WHEN: bool,
-    S: crate::calls::registers::Slots + ?Sized,
->(
-    slots: &S,
+fn binary_branch_step<const GUARDED: bool, const WHEN: bool, const FIXED: bool>(
+    slots: &Tail<'_, FIXED>,
     op: BinaryOp,
     lhs: Reg,
     rhs: Reg,
@@ -728,7 +647,10 @@ fn binary_branch_step<
         }
         return ScalarStep::Complete;
     }
-    let (Some(Some(left)), Some(Some(right))) = (slots.slot(lhs), slots.slot(rhs)) else {
+    let other_operand = slots.slot(lhs);
+    let operand = slots.slot(rhs);
+    let (Some(Some(left)), Some(Some(right))) = (other_operand.as_deref(), operand.as_deref())
+    else {
         return ScalarStep::Fallback;
     };
     if let (Value::Float(left), Value::Float(right)) = (left, right)
@@ -767,32 +689,34 @@ pub(crate) fn identity_condition(left: &Value, right: &Value) -> Option<bool> {
 /// `AssignConst`: a copy of the file's literal into `local`. A reference
 /// in the local takes the general path, as `Assign` does.
 #[inline(always)]
-pub(crate) fn assign_literal<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
-    slots: &mut S,
+pub(crate) fn assign_literal<const GUARDED: bool, const FIXED: bool>(
+    slots: &mut Tail<'_, FIXED>,
     local: Reg,
     literal: &Value,
 ) -> ScalarStep {
-    match slots.slot(local) {
-        Some(Some(Value::Reference(_))) | None => ScalarStep::Fallback,
-        _ => store::<GUARDED, _>(slots, local, literal.clone()),
+    if slots.holds_reference(local) {
+        ScalarStep::Fallback
+    } else {
+        store::<GUARDED, _>(slots, local, literal.clone())
     }
 }
 
 /// Keep this out of scalar_step's arithmetic dispatch; every failed guard uses
 /// the normal PHP offset/reference/diagnostic handler.
 #[inline(never)]
-pub(crate) fn array_index_step<const GUARDED: bool, S: crate::calls::registers::Slots + ?Sized>(
+pub(crate) fn array_index_step<const GUARDED: bool, const FIXED: bool>(
     destination: Reg,
     base: Reg,
     index: Reg,
     mode: phera_bytecode::FetchMode,
-    slots: &mut S,
+    slots: &mut Tail<'_, FIXED>,
 ) -> ScalarStep {
-    let Some(Some(Value::Array(array))) = slots.slot(base) else {
+    let operand = slots.slot(base);
+    let Some(Some(Value::Array(array))) = operand.as_deref() else {
         return ScalarStep::Fallback;
     };
     // Keep quiet string reads on the path that fuses their null test.
-    let element = match slots.slot(index) {
+    let element = match slots.slot(index).as_deref() {
         Some(Some(Value::Int(index))) => crate::array_slots::read_integer(array, *index),
         Some(Some(Value::InternedStr(key))) if mode == phera_bytecode::FetchMode::Read => {
             array.get_interned(key)
@@ -818,16 +742,7 @@ pub(crate) fn array_index_step<const GUARDED: bool, S: crate::calls::registers::
         return store_integer::<GUARDED, _>(slots, destination, *integer);
     }
     let value = duplicate(&value.deref());
-    let Some(target) = slots.slot_mut(destination) else {
-        return ScalarStep::Fallback;
-    };
-    let released = GUARDED && frees_on_drop(target);
-    *target = Some(value);
-    if released {
-        ScalarStep::Released
-    } else {
-        ScalarStep::Complete
-    }
+    store::<GUARDED, _>(slots, destination, value)
 }
 
 /// Runs a simple store that fell back only because the register it writes
@@ -836,9 +751,9 @@ pub(crate) fn array_index_step<const GUARDED: bool, S: crate::calls::registers::
 /// nothing changed) for any other instruction or case; the general handler
 /// then runs it. It does its few writes itself rather than through
 /// [`scalar_step`], whose code is best left with a single caller.
-pub(crate) fn releasing_step<S: crate::calls::registers::Slots + ?Sized>(
+pub(crate) fn releasing_step<const FIXED: bool>(
     instruction: Instruction,
-    slots: &mut S,
+    slots: &mut Tail<'_, FIXED>,
 ) -> Option<Value> {
     let (register, value) = match instruction {
         Instruction::LoadInt { dst, value } => (dst, Some(Value::Int(i64::from(value)))),
@@ -848,7 +763,7 @@ pub(crate) fn releasing_step<S: crate::calls::registers::Slots + ?Sized>(
         Instruction::UnsetLocal { local } => (local, None),
         Instruction::Move { dst, src } | Instruction::Assign { local: dst, src } => {
             // A PHP reference or a missing value needs the general handler.
-            let value = match slots.slot(src) {
+            let value = match slots.slot(src).as_deref() {
                 Some(Some(Value::Reference(_))) | Some(None) | None => return None,
                 Some(Some(value)) => value.clone(),
             };

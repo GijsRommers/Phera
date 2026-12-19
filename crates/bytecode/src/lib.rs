@@ -34,6 +34,10 @@
 //!
 //! See `docs/architecture.md`, sections 4 and 9.3.
 
+/// Shared by the compiler, the image ABI and the standalone crate generator.
+/// Moving fallback blocks changes the instruction offsets native bodies use.
+pub const SPLIT_BUILTIN_FALLBACKS: bool = cfg!(feature = "split-builtin-fallbacks");
+
 mod builtin;
 mod class;
 mod code;
@@ -44,6 +48,8 @@ mod ids;
 mod instruction;
 pub mod name_keys;
 pub mod reflection;
+#[cfg(feature = "compiled-sequences")]
+pub mod sequences;
 mod unit;
 mod unit_metadata;
 

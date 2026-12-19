@@ -90,7 +90,7 @@ impl Vm {
     ) -> Option<BatchExit> {
         let answer = self
             .plain_window(call, &[1, 2])
-            .and_then(|window| match window {
+            .and_then(|window| match window.as_slice() {
                 [Some(name)] => self.exists_answer(kind, name, true),
                 [Some(name), Some(Value::Bool(autoload))] => {
                     self.exists_answer(kind, name, *autoload)
@@ -112,7 +112,7 @@ impl Vm {
     ) -> Option<BatchExit> {
         let answer = self
             .plain_window(call, &[1])
-            .and_then(|window| match window {
+            .and_then(|window| match window.as_slice() {
                 [Some(first)] => self.class_name_answer(query, first),
                 _ => None,
             });
@@ -129,7 +129,7 @@ impl Vm {
     ) -> Option<BatchExit> {
         let answer = self
             .plain_window(call, &[1])
-            .and_then(|window| match window {
+            .and_then(|window| match window.as_slice() {
                 [Some(name)] => {
                     // Only a valid UTF-8 name takes this path; the general
                     // handler lossy-converts other bytes first.
@@ -147,7 +147,7 @@ impl Vm {
         &self,
         call: PreparedCall,
         counts: &[usize],
-    ) -> Option<&[Option<Value>]> {
+    ) -> Option<crate::calls::registers::Arguments<'_>> {
         let count = call.sent as usize;
         if !call.is_plain()
             || !counts.contains(&count)
@@ -159,7 +159,7 @@ impl Vm {
         {
             return None;
         }
-        let window = self.registers.window(call.base(), count);
+        let window = self.registers.values(call.base(), count);
         (window.len() == count).then_some(window)
     }
 

@@ -408,6 +408,9 @@ fn direct_forms_are_generated_and_called() {
         "fib",
         "add",
         "label",
+        "conditionBranch",
+        "conditionNot",
+        "conditionCast",
         "Shape::get",
         "Shape::enabled",
         "Square::parentName",
@@ -668,7 +671,12 @@ fn a11_borrows_parameters_and_writes_arrays_and_properties() {
     for helper in [
         // A parameter the form only reads is borrowed.
         "a0: Option<&Value>",
-        // Entering from `Machine::run` lends the registers.
+        // Common borrowed signatures share the transfer and restart code.
+        "if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_0(",
+        "return ctx.direct_borrowed_1(",
+        "return ctx.direct_borrowed_2(",
+        // A mixed signature copies the owned parameter and lends the other.
+        "ctx.direct_copy(Reg(0)), l1.get()",
         "ctx.direct_lend(Reg(",
         "ctx.direct_unlend(Reg(",
         "ctx.direct_lend_this()",

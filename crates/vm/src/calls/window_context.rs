@@ -122,8 +122,8 @@ impl<'a> WindowContext<'a> {
 
 /// The object in register `slot`, if it holds one.
 fn object_in(registers: &Registers, slot: usize) -> Option<&Rc<Object>> {
-    match registers.window(slot, 1) {
-        [Some(Value::Object(object))] => Some(object),
+    match registers.stored_at(slot)? {
+        Some(Value::Object(object)) => Some(object),
         _ => None,
     }
 }

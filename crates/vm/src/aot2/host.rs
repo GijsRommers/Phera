@@ -1,0 +1,1200 @@
+//! [`Aot2Runtime`] for the VM: what compiled code asks of its host.
+//!
+//! Values cross between the slab of [`Heap`](super::heap::Heap) and the
+//! VM's own places (properties, arrays, constants) here. No object with a
+//! destructor exists while compiled code runs: the interpreter does not
+//! enter it then, and a call that made one does not return to it. Releasing
+//! a value therefore never runs PHP code.
+
+use phera_bytecode::{BinaryOp, BuiltinUnary, CastKind, SymbolId, TypeMask, UnaryOp};
+use phera_bytecode::{ClassKind, Visibility};
+use phera_value::{ArrayKey, Object, SlotRead, Value};
+
+use super::abi::{
+    Aot2Exit, Aot2Res, Aot2Runtime, Aot2Val, COMPARE_DECLINED, DeoptFrame, ShadowFrame,
+    ShadowParams,
+};
+use super::arrays::{is_quiet, removable, remove, storable, store};
+use super::program::Kind;
+use super::world::Target;
+use crate::Vm;
+use crate::calls::fast_class_constants::ConstantReader;
+use crate::calls::fast_properties::{
+    PropertyWriter, read_computed_property, read_dynamic_property,
+};
+use crate::classes::class::ClassOrigin;
+use crate::classes::method_table::MethodKind;
+use crate::classes::{Class, ClassIndex, MethodBody};
+use crate::code_table::FunctionIndex;
+use crate::exceptions::TraceOrigin;
+
+/// A number of 48 bits or a float, as PHP compares the two.
+#[inline(always)]
+fn number(value: Aot2Val) -> Option<f64> {
+    if value.is_int48() {
+        Some(value.small_int() as f64)
+    } else {
+        value.is_float().then(|| value.as_float())
+    }
+}
+
+/// An operator on two numbers, without giving them another form.
+#[inline(always)]
+fn arithmetic(op: BinaryOp, lhs: Aot2Val, rhs: Aot2Val) -> Option<Aot2Val> {
+    if lhs.is_int48() && rhs.is_int48() {
+        let (a, b) = (lhs.small_int(), rhs.small_int());
+        return match op {
+            BinaryOp::Divide if b != 0 && a % b != 0 => Some(Aot2Val::float(a as f64 / b as f64)),
+            BinaryOp::Divide if b != 0 => Aot2Val::int48(a / b),
+            BinaryOp::Modulo if b != 0 => Aot2Val::int48(a % b),
+            BinaryOp::BitwiseAnd => Aot2Val::int48(a & b),
+            BinaryOp::BitwiseOr => Aot2Val::int48(a | b),
+            BinaryOp::BitwiseXor => Aot2Val::int48(a ^ b),
+            BinaryOp::ShiftLeft if (0..16).contains(&b) => Aot2Val::int48(a << b),
+            BinaryOp::ShiftRight if (0..64).contains(&b) => Aot2Val::int48(a >> b),
+            _ => None,
+        };
+    }
+    let (a, b) = (number(lhs)?, number(rhs)?);
+    Some(Aot2Val::float(match op {
+        BinaryOp::Add => a + b,
+        BinaryOp::Subtract => a - b,
+        BinaryOp::Multiply => a * b,
+        BinaryOp::Divide if b != 0.0 => a / b,
+        _ => return None,
+    }))
+}
+
+const BINARY: [BinaryOp; 23] = {
+    use BinaryOp::*;
+    [
+        Add,
+        Subtract,
+        Multiply,
+        Divide,
+        Modulo,
+        Power,
+        Concat,
+        BitwiseAnd,
+        BitwiseOr,
+        BitwiseXor,
+        ShiftLeft,
+        ShiftRight,
+        LogicalXor,
+        Equal,
+        NotEqual,
+        Identical,
+        NotIdentical,
+        Less,
+        LessEqual,
+        Greater,
+        GreaterEqual,
+        Spaceship,
+        Coalesce,
+    ]
+};
+const _: () = {
+    let mut at = 0;
+    while at < BINARY.len() {
+        assert!(BINARY[at] as usize == at);
+        at += 1;
+    }
+};
+const UNARY: [UnaryOp; 4] = [
+    UnaryOp::Plus,
+    UnaryOp::Negate,
+    UnaryOp::Not,
+    UnaryOp::BitwiseNot,
+];
+const CASTS: [CastKind; 5] = [
+    CastKind::Bool,
+    CastKind::Int,
+    CastKind::Float,
+    CastKind::String,
+    CastKind::Array,
+];
+const BUILTINS: [BuiltinUnary; 9] = [
+    BuiltinUnary::Strlen,
+    BuiltinUnary::Count,
+    BuiltinUnary::Sizeof,
+    BuiltinUnary::IsResource,
+    BuiltinUnary::GetType,
+    BuiltinUnary::GetClass,
+    BuiltinUnary::Defined,
+    BuiltinUnary::ObjectId,
+    BuiltinUnary::StrToLower,
+];
+
+/// Loop turns between two looks at the clock, and how many of those looks
+/// before other tasks get a turn.
+const TURNS_PER_LOOK: u32 = 1 << 16;
+const LOOKS: u32 = 1 << 10;
+
+impl Vm {
+    /// The bits of the value's own type; none for a resource.
+    #[inline(always)]
+    pub(super) fn aot2_mask(&self, value: Aot2Val) -> u32 {
+        use crate::word_type::WordType;
+        value.type_bit().0.into()
+    }
+
+    #[inline(always)]
+    fn aot2_object(&self, handle: u32) -> Option<&Object> {
+        let object = self.request_heap().object(handle)?;
+        if self.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        Some(object)
+    }
+
+    /// The value of declared slot `slot`.
+    #[inline(always)]
+    fn slot_value(&self, this: u32, slot: u32) -> Option<Value> {
+        match self.aot2_object(this)?.read_slot_fast(slot as usize) {
+            SlotRead::Int(value) => Some(Value::Int(value)),
+            SlotRead::Float(value) => Some(Value::Float(value)),
+            SlotRead::Value(value) => Some(value),
+            SlotRead::Missing | SlotRead::Slow => None,
+        }
+    }
+
+    /// `$object->name`, when it is a plain read.
+    #[inline]
+    fn named_property(&self, object: Aot2Val, name: u32, mode: u32, func: u32) -> Option<Value> {
+        let quiet = is_quiet(mode);
+        if !object.is_object() {
+            return (quiet && object.is_unset()).then_some(Value::Null);
+        }
+        let object = self.aot2_object(object.handle())?;
+        let class = object.class.as_any().downcast_ref::<Class>()?;
+        let (first, name) = self.aot2_name(name)?;
+        let scope = self.aot2_scope(func);
+        let table = class.property_table();
+        let Some(packed) = table.resolve(self.code.unit_prop_key(first, name), scope) else {
+            return read_dynamic_property(&self.code, (first, name), object, table, quiet);
+        };
+        if !packed.visible_to(scope, &self.classes) || !packed.is_plain_readable() {
+            return None;
+        }
+        match object.read_slot_fast(packed.slot()) {
+            SlotRead::Int(value) => Some(Value::Int(value)),
+            SlotRead::Float(value) => Some(Value::Float(value)),
+            SlotRead::Value(value) => Some(value),
+            SlotRead::Missing => (quiet && table.quiet_null_when_missing()).then_some(Value::Null),
+            SlotRead::Slow => None,
+        }
+    }
+
+    /// `$object->{$name}` with a computed name, when it is a plain read.
+    #[inline(never)]
+    fn computed_property(
+        &self,
+        object: Aot2Val,
+        name: Aot2Val,
+        mode: u32,
+        func: u32,
+    ) -> Option<Value> {
+        if !object.is_object() || !name.is_string() {
+            return None;
+        }
+        let object = self.aot2_object(object.handle())?;
+        let name = self.request_heap().export(name);
+        let key = match &name {
+            Value::InternedStr(name) => ArrayKey::Interned(name),
+            Value::String(name) => ArrayKey::String(name.clone()),
+            _ => return None,
+        };
+        let name = str::from_utf8(name.as_str_bytes()?).ok()?;
+        if name.starts_with('\0') {
+            return None;
+        }
+        read_computed_property(
+            (&self.classes, self.aot2_scope(func)),
+            object,
+            (name, &key),
+            is_quiet(mode),
+        )
+    }
+
+    /// The value of an initialized static property.
+    fn static_value(&self, class: u32, name: u32, func: u32) -> Option<Value> {
+        let packed = self.static_slot(class, name, func)?;
+        let storage = self.class_states.existing_slot(packed.slot())?;
+        if !storage.initialized.get() || !storage.value_initialized.get() {
+            return None;
+        }
+        let cell = storage.reference.try_borrow().ok()?;
+        let value = cell.try_borrow().ok()?;
+        (!value.is_reference()).then(|| crate::fast::duplicate(&value))
+    }
+
+    fn static_slot(
+        &self,
+        class: u32,
+        name: u32,
+        func: u32,
+    ) -> Option<crate::classes::property_table::PackedStaticProp> {
+        let target = self.classes.class(self.aot2_class(class)?);
+        if target.kind == ClassKind::Trait {
+            return None;
+        }
+        let (first, name) = self.aot2_name(name)?;
+        let packed = target
+            .static_prop_table()
+            .get(self.code.unit_prop_key(first, name))?;
+        packed
+            .visible_to(self.aot2_scope(func), &self.classes)
+            .then_some(packed)
+    }
+
+    /// The class a computed class operand names now, `Some(None)` when there
+    /// is none, and `None` for a value that cannot name one.
+    fn class_of_operand(&self, class: Aot2Val) -> Option<Option<ClassIndex>> {
+        let mut temp = Value::Null;
+        match self.request_heap().view(class, &mut temp) {
+            Value::Object(object) => {
+                let class = object.class.as_any().downcast_ref::<Class>()?;
+                Some(Some(class.index))
+            }
+            name => {
+                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+                Some(self.classes.get_ref(name).map(|class| class.index))
+            }
+        }
+    }
+
+    /// Whether every declared parameter of a PHP function is by value.
+    fn takes_values(&self, function: FunctionIndex) -> bool {
+        let facts = self.code.facts(function);
+        (0..facts.parameters as usize).all(|index| facts.takes_value(index))
+    }
+
+    /// Whether an object's class answers a call of this name at all, without
+    /// a reference: a PHP method, `__call`, or a plain native method.
+    fn answers_method(&self, receiver: Aot2Val, name: u32) -> bool {
+        let Some(object) = self.request_heap().object(receiver.handle()) else {
+            return false;
+        };
+        let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
+            return false;
+        };
+        let Some((first, name)) = self.aot2_name(name) else {
+            return false;
+        };
+        let key = self.code.unit_name_key(first, name);
+        match self.classes.method_table(class).get(key) {
+            None => class
+                .magic
+                .as_ref()
+                .is_some_and(|magic| magic.call.is_some()),
+            Some(method) => match method.kind() {
+                MethodKind::User => false,
+                MethodKind::Native => {
+                    method.visibility() == Visibility::Public
+                        && class.name != "Generator"
+                        && self
+                            .classes
+                            .method_table(class)
+                            .extra(method)
+                            .is_some_and(|extra| match &extra.method.body {
+                                MethodBody::Native(entry) => {
+                                    !entry.params.iter().any(|it| it.by_ref)
+                                }
+                                _ => false,
+                            })
+                }
+                MethodKind::Enum | MethodKind::Closure => false,
+            },
+        }
+    }
+
+    /// A new object of a class whose construction is plain.
+    fn aot2_instance(&mut self, class: ClassIndex) -> Option<Value> {
+        let class = self.classes.class(class);
+        let template = class.property_template.as_ref()?;
+        let destructs = class
+            .magic
+            .as_ref()
+            .is_some_and(|magic| magic.destruct.is_some());
+        if destructs
+            || class.origin == ClassOrigin::Closure
+            || class.origin == ClassOrigin::Native && class.name == "Generator"
+            || class.kind != ClassKind::Class
+            || class.is_abstract
+            || Vm::check_script_construction(class).is_err()
+        {
+            return None;
+        }
+        if let Some(constructor) = &class.constructor {
+            let MethodBody::User(function) = constructor.body else {
+                if !class.is_throwable {
+                    return None;
+                }
+                return self.aot2_throwable(class.index);
+            };
+            if constructor.visibility != Visibility::Public
+                || constructor.is_abstract
+                || !self.takes_values(function)
+            {
+                return None;
+            }
+        }
+        if class.is_throwable {
+            return self.aot2_throwable(class.index);
+        }
+        let (class, template) = (class.clone(), template.clone());
+        self.request_heap_mut().settle();
+        Some(Value::Object(
+            self.classes.allocate_with_properties(class, template),
+        ))
+    }
+
+    /// A throwable remembers where it was made.
+    #[cold]
+    #[inline(never)]
+    fn aot2_throwable(&mut self, class: ClassIndex) -> Option<Value> {
+        if self.aot2.shadows.len() == self.aot2.entry {
+            return None;
+        }
+        let class = self.classes.class(class).clone();
+        let template = class.property_template.as_ref()?.clone();
+        self.flush_shadows();
+        let object = self.classes.allocate_with_properties(class, template);
+        self.initialize_throwable(&object, TraceOrigin::Construction);
+        Some(Value::Object(object))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn make_constant(&mut self, constant: u32) -> Aot2Val {
+        let value = self.constant_value(constant).unwrap_or_default();
+        let word = self.request_heap_mut().import_constant(value);
+        if let Some(slot) = self.aot2.constants.get_mut(constant as usize) {
+            *slot = !word.0;
+        }
+        word
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn look_at_clock(&mut self) -> bool {
+        // Left to the interpreter, which reports it at the same loop.
+        self.aot2.rounds.is_multiple_of(TURNS_PER_LOOK * LOOKS)
+            || self.check_execution_time().is_err()
+    }
+
+    #[inline(always)]
+    fn found(&mut self, value: Option<Value>) -> Aot2Res {
+        match value {
+            Some(value) => Aot2Res::new(self.request_heap_mut().import(value)),
+            None => Aot2Res::DECLINED,
+        }
+    }
+
+    #[inline(always)]
+    fn peeked(&mut self, value: Option<Value>) -> Aot2Res {
+        match value {
+            Some(value) => Aot2Res::new(self.request_heap_mut().import_scratch(value)),
+            None => Aot2Res::DECLINED,
+        }
+    }
+
+    /// Runs `write` on the array in a declared slot.
+    fn with_slot_array(
+        &mut self,
+        (this, slot): (u32, u32),
+        write: impl FnOnce(
+            &super::heap::Heap,
+            &mut std::rc::Rc<phera_value::PhpArray>,
+        ) -> Option<Option<Value>>,
+    ) -> bool {
+        self.request_heap_mut().settle();
+        let heap = self.request_heap();
+        let Some(object) = self.aot2_object(this) else {
+            return false;
+        };
+        let replaced = object
+            .update(|properties| {
+                properties.layout()?;
+                match properties.slot_mut(slot as usize) {
+                    Some(Value::Array(array)) => write(heap, array),
+                    _ => None,
+                }
+            })
+            .flatten();
+        replaced.is_some()
+    }
+}
+
+impl Aot2Runtime for Vm {
+    #[inline(always)]
+    fn inc_ref(&mut self, value: Aot2Val) {
+        self.request_heap_mut().inc(value);
+    }
+    #[inline(always)]
+    fn dec_ref(&mut self, value: Aot2Val) -> bool {
+        self.request_heap_mut().dec(value);
+        true
+    }
+    #[inline]
+    fn release_rc_mask(&mut self, regs: &[Aot2Val], rc_mask: u64) -> bool {
+        let mut rest = rc_mask;
+        while rest != 0 {
+            let register = rest.trailing_zeros() as usize;
+            rest &= rest - 1;
+            if let Some(&value) = regs.get(register)
+                && value.is_rc()
+            {
+                self.request_heap_mut().dec(value);
+            }
+        }
+        true
+    }
+    #[inline(never)]
+    fn box_wide_int(&mut self, value: i64) -> Aot2Val {
+        self.request_heap_mut().import(Value::Int(value))
+    }
+    fn wide_int(&mut self, value: Aot2Val) -> i64 {
+        match self.request_heap().cell(value.handle()) {
+            Value::Int(value) => *value,
+            _ => 0,
+        }
+    }
+    fn take_wide_int(&mut self, value: Aot2Val) -> i64 {
+        let wide = self.wide_int(value);
+        self.request_heap_mut().dec(value);
+        wide
+    }
+
+    #[inline]
+    fn type_mask(&mut self, value: Aot2Val) -> u32 {
+        self.aot2_mask(value)
+    }
+    #[inline]
+    fn class_of(&mut self, value: Aot2Val) -> u32 {
+        match self.request_heap().object(value.handle()) {
+            Some(object) if value.is_object() => {
+                let class = ClassIndex::from_number(object.class.class_index());
+                self.aot2.class_number(class)
+            }
+            _ => super::abi::NO_CLASS,
+        }
+    }
+    fn instance_of(&mut self, value: Aot2Val, class: u32) -> bool {
+        if !value.is_object() {
+            return false;
+        }
+        // A class nobody declared has no instances.
+        let (Some(object), Some(class)) = (
+            self.request_heap().object(value.handle()),
+            self.aot2_class(class),
+        ) else {
+            return false;
+        };
+        let own = object.class.as_any().downcast_ref::<Class>();
+        own.is_some_and(|own| own.derives_from_index(class))
+    }
+    fn instance_of_value(&mut self, value: Aot2Val, class: Aot2Val) -> Aot2Res {
+        let Some(target) = self.class_of_operand(class) else {
+            return Aot2Res::DECLINED;
+        };
+        let own = value
+            .is_object()
+            .then(|| self.request_heap().object(value.handle()))
+            .flatten()
+            .and_then(|object| object.class.as_any().downcast_ref::<Class>());
+        let is_one = match (own, target) {
+            (Some(own), Some(target)) => own.derives_from_index(target),
+            _ => false,
+        };
+        Aot2Res::new(Aot2Val::bool(is_one))
+    }
+    fn type_matches(&mut self, value: Aot2Val, type_id: u32) -> bool {
+        let Some((first, ty)) = self.aot2_type(type_id) else {
+            return false;
+        };
+        let declared = &self.code.unit(first).types[ty.index()];
+        if u32::from(declared.mask.0) & self.aot2_mask(value) != 0 {
+            return true;
+        }
+        if !value.is_object() {
+            return false;
+        }
+        let object = self.request_heap().cell(value.handle());
+        crate::types::closure_for_callable(object, declared)
+            || crate::class_types::fast_class_type_matches(
+                &self.code,
+                &self.classes,
+                first,
+                ty,
+                object,
+            )
+    }
+
+    #[inline]
+    fn constant(&mut self, constant: u32) -> Aot2Val {
+        match self.aot2.constants.get(constant as usize) {
+            Some(&word) if word != 0 => Aot2Val(!word),
+            _ => self.make_constant(constant),
+        }
+    }
+    fn named_constant(&mut self, symbol: u32) -> Aot2Res {
+        let Some((first, local)) = self.aot2_place(Kind::Symbol, symbol) else {
+            return Aot2Res::DECLINED;
+        };
+        let epoch = self.constants.epoch();
+        let known = self.code.cache(first).known_constant(local as usize, epoch);
+        if known.is_some() {
+            return self.found(known);
+        }
+        let unit = self.code.unit(first).clone();
+        match self.constants.fetch(unit, SymbolId(local)) {
+            Ok(constant) if constant.deprecated.is_none() => {
+                self.code
+                    .cache(first)
+                    .remember_constant(local as usize, epoch, &constant.value);
+                self.found(Some(constant.value))
+            }
+            _ => Aot2Res::DECLINED,
+        }
+    }
+    fn class_constant(&mut self, class: u32, name: u32, func: u32) -> Aot2Res {
+        let value = self.aot2_class(class).and_then(|class| {
+            let (first, name) = self.aot2_name(name)?;
+            let reader = ConstantReader {
+                classes: &self.classes,
+                states: &self.class_states,
+                cases: &self.enum_cases,
+            };
+            let key = self.code.unit_prop_key(first, name);
+            reader.read(self.aot2_scope(func), self.classes.class(class), key)
+        });
+        self.found(value)
+    }
+    fn class_constant_of(&mut self, class: Aot2Val, name: u32, func: u32) -> Aot2Res {
+        let value = self.class_of_operand(class).flatten().and_then(|class| {
+            let (first, name) = self.aot2_name(name)?;
+            let reader = ConstantReader {
+                classes: &self.classes,
+                states: &self.class_states,
+                cases: &self.enum_cases,
+            };
+            let key = self.code.unit_prop_key(first, name);
+            reader.read(self.aot2_scope(func), self.classes.class(class), key)
+        });
+        self.found(value)
+    }
+    fn static_variable(&mut self, func: u32, variable: u32) -> Aot2Res {
+        let value = self.aot2_function(func).and_then(|function| {
+            let key = crate::references::StaticKey {
+                function,
+                variable: variable as u16,
+            };
+            match self.static_variables.get(&key)? {
+                Value::Reference(cell) => Some(cell.borrow().clone()),
+                _ => None,
+            }
+        });
+        self.found(value)
+    }
+    fn symbol_name(&mut self, symbol: u32) -> Aot2Val {
+        let name = self
+            .aot2_place(Kind::Symbol, symbol)
+            .and_then(|(first, local)| {
+                let cache = self.code.cache(first);
+                Some(cache.class_names.get(local as usize)?.clone())
+            });
+        self.request_heap_mut().import(name.unwrap_or_default())
+    }
+    fn class_name(&mut self, class: u32) -> Aot2Val {
+        match self.aot2_class(class) {
+            Some(class) => {
+                let name = self.classes.class(class).name_value.clone();
+                self.request_heap_mut().import(name)
+            }
+            None => Aot2Val::NULL,
+        }
+    }
+    #[inline(always)]
+    fn this_value(&mut self, this: u32) -> Aot2Val {
+        Aot2Val::object(this, false)
+    }
+
+    #[inline]
+    fn read_prop_slot(&mut self, this: u32, slot: u32) -> Aot2Res {
+        let value = self.slot_value(this, slot);
+        self.found(value)
+    }
+    #[inline]
+    fn peek_prop_slot(&mut self, this: u32, slot: u32) -> Aot2Res {
+        let value = self.slot_value(this, slot);
+        self.peeked(value)
+    }
+    #[inline]
+    fn write_prop_slot(&mut self, this: u32, slot: u32, value: Aot2Val) -> bool {
+        self.request_heap_mut().settle();
+        let value = self.request_heap().export(value);
+        let Some(object) = self.aot2_object(this) else {
+            return false;
+        };
+        let slot = slot as usize;
+        let mut value = Some(value);
+        if crate::calls::fast_properties::write_slot_direct(object, slot, &mut value, false) {
+            return true;
+        }
+        // Not assigned yet: `__set` may want to know.
+        let fills = object
+            .class
+            .as_any()
+            .downcast_ref::<Class>()
+            .is_some_and(|class| class.property_table().fills_missing_directly());
+        fills
+            && value.is_some()
+            && crate::calls::fast_properties::write_slot_direct(object, slot, &mut value, true)
+    }
+    fn append_prop_slot(&mut self, this: u32, slot: u32, value: Aot2Val) -> bool {
+        self.request_heap_mut().settle();
+        let mut temp = Value::Null;
+        let value = self.request_heap().view(value, &mut temp);
+        let Some(object) = self.aot2_object(this) else {
+            return false;
+        };
+        object
+            .update(|properties| {
+                properties.layout()?;
+                let target = properties.slot_mut(slot as usize)?;
+                if matches!(target, Value::Reference(_)) {
+                    return None;
+                }
+                if crate::fast_values::append_operand(target, value) {
+                    return Some(());
+                }
+                if !matches!(target, Value::InternedStr(_) | Value::String(_)) {
+                    return None;
+                }
+                *target = crate::fast_values::plain_binary(BinaryOp::Concat, target, value)?;
+                Some(())
+            })
+            .flatten()
+            .is_some()
+    }
+    fn write_prop_path(&mut self, this: u32, slot: u32, keys: &[Aot2Val], value: Aot2Val) -> bool {
+        let value = self.request_heap().export(value);
+        self.with_slot_array((this, slot), |heap, array| {
+            storable(heap, Some(array), keys).then(|| store(heap, array, keys, value))
+        })
+    }
+    fn unset_prop_path(&mut self, this: u32, slot: u32, keys: &[Aot2Val]) -> bool {
+        self.with_slot_array((this, slot), |heap, array| {
+            removable(heap, array, keys).then(|| remove(heap, array, keys))
+        })
+    }
+
+    fn peek_prop(&mut self, object: Aot2Val, name: u32, mode: u32, func: u32) -> Aot2Res {
+        let value = self.named_property(object, name, mode, func);
+        self.peeked(value)
+    }
+    fn write_prop(&mut self, object: Aot2Val, name: u32, value: Aot2Val, func: u32) -> bool {
+        if !object.is_object() {
+            return false;
+        }
+        self.request_heap_mut().settle();
+        let mut value = Some(self.request_heap().export(value));
+        let (Some(object), Some((first, name))) =
+            (self.aot2_object(object.handle()), self.aot2_name(name))
+        else {
+            return false;
+        };
+        let writer = PropertyWriter {
+            classes: &self.classes,
+            states: &self.class_states,
+        };
+        let key = self.code.unit_prop_key(first, name);
+        writer.write_declared(object, key, self.aot2_scope(func), &mut value)
+    }
+    fn static_prop(&mut self, class: u32, name: u32, func: u32) -> Aot2Res {
+        let value = self.static_value(class, name, func);
+        self.found(value)
+    }
+    fn peek_static_prop(&mut self, class: u32, name: u32, func: u32) -> Aot2Res {
+        let value = self.static_value(class, name, func);
+        self.peeked(value)
+    }
+    fn peek_prop_of(&mut self, object: Aot2Val, name: Aot2Val, mode: u32, func: u32) -> Aot2Res {
+        let value = self.computed_property(object, name, mode, func);
+        self.peeked(value)
+    }
+    fn write_static_prop(&mut self, class: u32, name: u32, value: Aot2Val, func: u32) -> bool {
+        self.request_heap_mut().settle();
+        let value = self.request_heap().export(value);
+        self.static_slot(class, name, func)
+            .and_then(|packed| {
+                let storage = self.class_states.existing_slot(packed.slot())?;
+                if !storage.initialized.get()
+                    || !storage.value_initialized.get()
+                    || !packed.accepts_write(crate::types::own_type(&value))
+                {
+                    return None;
+                }
+                let cell = storage.reference.try_borrow().ok()?;
+                if std::rc::Rc::strong_count(&cell) != 1 {
+                    return None;
+                }
+                let mut current = cell.try_borrow_mut().ok()?;
+                if current.is_reference() {
+                    return None;
+                }
+                let old = std::mem::replace(&mut *current, value);
+                drop(current);
+                drop(old);
+                Some(())
+            })
+            .is_some()
+    }
+
+    #[inline]
+    fn dim(&mut self, base: Aot2Val, key: Aot2Val, mode: u32) -> Aot2Res {
+        self.request_heap_mut().read_element(base, key, mode, false)
+    }
+    #[inline]
+    fn peek_dim(&mut self, base: Aot2Val, key: Aot2Val, mode: u32) -> Aot2Res {
+        self.request_heap_mut().read_element(base, key, mode, true)
+    }
+    fn key_exists(&mut self, array: Aot2Val, key: Aot2Val) -> Aot2Res {
+        let (mut a, mut b) = (Value::Null, Value::Null);
+        let heap = self.request_heap();
+        match crate::fast_values::key_exists(heap.view(key, &mut a), heap.view(array, &mut b)) {
+            Some(found) => Aot2Res::new(Aot2Val::bool(found)),
+            None => Aot2Res::DECLINED,
+        }
+    }
+    fn in_literal(&mut self, haystack: Aot2Val, needle: Aot2Val, strict: bool) -> Aot2Res {
+        let (mut a, mut b) = (Value::Null, Value::Null);
+        let heap = self.request_heap();
+        let Value::Array(values) = heap.view(haystack, &mut a) else {
+            return Aot2Res::DECLINED;
+        };
+        match crate::calls::fast_natives::literal_contains(
+            values,
+            heap.view(needle, &mut b),
+            strict,
+        ) {
+            Some(found) => Aot2Res::new(Aot2Val::bool(found)),
+            None => Aot2Res::DECLINED,
+        }
+    }
+    fn new_array(&mut self, capacity: u32) -> Aot2Val {
+        if capacity == 0 {
+            return Aot2Val::EMPTY_ARR;
+        }
+        let array = phera_value::PhpArray::with_capacity(capacity as usize);
+        self.request_heap_mut()
+            .import(Value::Array(std::rc::Rc::new(array)))
+    }
+    #[inline]
+    fn array_push(&mut self, array: Aot2Val, value: Aot2Val) -> Aot2Res {
+        self.request_heap_mut().push_element(array, value)
+    }
+    #[inline]
+    fn array_set(&mut self, array: Aot2Val, key: Aot2Val, value: Aot2Val) -> Aot2Res {
+        self.request_heap_mut().set_element(array, key, value)
+    }
+    fn write_dims(&mut self, base: Aot2Val, keys: &[Aot2Val], value: Aot2Val) -> Aot2Res {
+        self.request_heap_mut().write_dims(base, keys, value)
+    }
+    fn unset_dims(&mut self, base: Aot2Val, keys: &[Aot2Val]) -> Aot2Res {
+        self.request_heap_mut().unset_dims(base, keys)
+    }
+    fn iter_start(&mut self, subject: Aot2Val) -> Aot2Res {
+        if !subject.is_array() && subject != Aot2Val::EMPTY_ARR {
+            return Aot2Res::DECLINED;
+        }
+        match self.request_heap().export(subject) {
+            Value::Array(array) => Aot2Res::new(self.request_heap_mut().add_iter(array)),
+            _ => Aot2Res::DECLINED,
+        }
+    }
+    #[inline]
+    fn iter_next(&mut self, iterator: Aot2Val) -> Aot2Val {
+        let Some(iter) = self.request_heap_mut().iter_mut(iterator) else {
+            return Aot2Val::UNDEF;
+        };
+        iter.started = true;
+        let Some((at, entry)) = iter
+            .next
+            .and_then(|at| Some((at, iter.array.entry_at(at)?)))
+        else {
+            return Aot2Val::UNDEF;
+        };
+        let value = match entry.1 {
+            Value::Reference(_) => entry.1.deref().clone(),
+            value => crate::fast::duplicate(value),
+        };
+        iter.current = Some(at);
+        iter.next = iter.array.next_position(at);
+        self.request_heap_mut().import(value)
+    }
+    #[inline]
+    fn iter_key(&mut self, iterator: Aot2Val) -> Aot2Val {
+        let key = self.request_heap_mut().iter_mut(iterator).and_then(|iter| {
+            let (key, _) = iter.array.entry_at(iter.current?)?;
+            Some(Value::from(key))
+        });
+        self.request_heap_mut().import(key.unwrap_or_default())
+    }
+
+    fn binary(&mut self, op: u32, lhs: Aot2Val, rhs: Aot2Val) -> Aot2Res {
+        if let Some(value) = arithmetic(BINARY[op as usize], lhs, rhs) {
+            return Aot2Res::new(value);
+        }
+        let (mut a, mut b) = (Value::Null, Value::Null);
+        let heap = self.request_heap();
+        let (left, right) = (heap.view(lhs, &mut a), heap.view(rhs, &mut b));
+        // Array union merges keys without inspecting or converting elements.
+        // Both inputs are borrowed, including when the result replaces lhs.
+        let value = match (BINARY[op as usize], left, right) {
+            #[cfg(feature = "aot2-class-queries")]
+            (BinaryOp::Add, Value::Array(_), Value::Array(_)) => {
+                phera_value::add(left, right, &mut phera_value::NoDiagnostics).ok()
+            }
+            (op, _, _) => crate::fast_values::plain_binary(op, left, right),
+        };
+        self.found(value)
+    }
+    fn unary(&mut self, op: u32, value: Aot2Val) -> Aot2Res {
+        let mut temp = Value::Null;
+        let value = self.request_heap().view(value, &mut temp);
+        let value = crate::fast_values::quiet_unary(UNARY[op as usize], value);
+        self.found(value)
+    }
+    fn cast(&mut self, kind: u32, value: Aot2Val) -> Aot2Res {
+        let Some(&kind) = CASTS.get(kind as usize) else {
+            return Aot2Res::DECLINED;
+        };
+        let mut temp = None;
+        let operand = self.request_heap().view_slot(value, &mut temp);
+        let answer = crate::fast_values::cast_operand(kind, Some(operand));
+        self.found(answer)
+    }
+    fn inc_dec(&mut self, value: Aot2Val, delta: i32) -> Aot2Res {
+        let mut temp = Value::Null;
+        let value = match *self.request_heap().view(value, &mut temp) {
+            Value::Int(value) => Some(match value.checked_add(delta.into()) {
+                Some(sum) => Value::Int(sum),
+                None => Value::Float(value as f64 + f64::from(delta)),
+            }),
+            Value::Float(value) => Some(Value::Float(value + f64::from(delta))),
+            _ => None,
+        };
+        self.found(value)
+    }
+    fn compare(&mut self, op: u32, lhs: Aot2Val, rhs: Aot2Val) -> u32 {
+        if let (Some(a), Some(b)) = (number(lhs), number(rhs)) {
+            return u32::from(match BINARY[op as usize] {
+                BinaryOp::Equal => a == b,
+                BinaryOp::NotEqual => a != b,
+                BinaryOp::Less => a < b,
+                BinaryOp::LessEqual => a <= b,
+                BinaryOp::Greater => a > b,
+                _ => a >= b,
+            });
+        }
+        let (mut a, mut b) = (Value::Null, Value::Null);
+        let heap = self.request_heap();
+        let (left, right) = (heap.view(lhs, &mut a), heap.view(rhs, &mut b));
+        match crate::fast_values::binary_condition(BINARY[op as usize], left, right) {
+            Some(holds) => holds.into(),
+            None => COMPARE_DECLINED,
+        }
+    }
+    fn identical(&mut self, lhs: Aot2Val, rhs: Aot2Val) -> bool {
+        let (mut a, mut b) = (Value::Null, Value::Null);
+        let heap = self.request_heap();
+        #[cfg(feature = "borrowed-string-calls")]
+        if lhs.is_string() && rhs.is_string() {
+            return heap.identical_strings(lhs, rhs);
+        }
+        crate::fast_values::identical(heap.view(lhs, &mut a), heap.view(rhs, &mut b))
+    }
+    fn truthy(&mut self, value: Aot2Val) -> bool {
+        let mut temp = Value::Null;
+        phera_value::to_bool(self.request_heap().view(value, &mut temp))
+    }
+    fn concat(&mut self, lhs: Aot2Val, rhs: Aot2Val) -> Aot2Res {
+        if lhs.is_string() && rhs.is_string() {
+            return Aot2Res::new(self.request_heap_mut().concat_strings(lhs, rhs));
+        }
+        self.binary(BinaryOp::Concat as u32, lhs, rhs)
+    }
+    fn append(&mut self, target: Aot2Val, value: Aot2Val) -> Aot2Res {
+        let heap = self.request_heap_mut();
+        heap.settle();
+        if heap.append_string(target, value) {
+            return Aot2Res::new(target);
+        }
+        let result = self.concat(target, value);
+        if !result.declined() && target.is_rc() {
+            self.request_heap_mut().dec(target);
+        }
+        result
+    }
+    fn builtin_unary(&mut self, op: u32, value: Aot2Val) -> Aot2Res {
+        let operation = match op.checked_sub(BUILTINS.len() as u32) {
+            Some(mask) => BuiltinUnary::TypeCheck(TypeMask(mask as u16)),
+            None => BUILTINS[op as usize],
+        };
+        let mut temp = Value::Null;
+        let value = self.request_heap().view(value, &mut temp);
+        let value = crate::builtin_calls::builtin_value(operation, value);
+        self.found(value)
+    }
+
+    fn call_frameless_0(&mut self, native: u32) -> Aot2Res {
+        self.call_frameless(native, [], 0)
+    }
+    fn call_frameless_1(&mut self, native: u32, a: Aot2Val, take: u32) -> Aot2Res {
+        self.call_frameless(native, [a], take)
+    }
+    fn call_frameless_2(&mut self, native: u32, a: Aot2Val, b: Aot2Val, take: u32) -> Aot2Res {
+        self.call_frameless(native, [a, b], take)
+    }
+    fn call_frameless_3(
+        &mut self,
+        native: u32,
+        a: Aot2Val,
+        b: Aot2Val,
+        c: Aot2Val,
+        take: u32,
+    ) -> Aot2Res {
+        self.call_frameless(native, [a, b, c], take)
+    }
+
+    fn call_method_slow(
+        &mut self,
+        receiver: Aot2Val,
+        name: u32,
+        args: &[Aot2Val],
+        take: u32,
+    ) -> Aot2Exit {
+        self.slow_method(receiver, name, args, take)
+    }
+    fn call_named_slow(
+        &mut self,
+        receiver: Aot2Val,
+        name: Aot2Val,
+        args: &[Aot2Val],
+        take: u32,
+    ) -> Aot2Exit {
+        self.slow_named(receiver, name, args, take)
+    }
+    fn try_quiet_function(&mut self, symbol: u32, args: &[Aot2Val], take: u32) -> Option<Aot2Exit> {
+        let link = self.quiet_link(symbol)?;
+        if !link.takes(args.len()) {
+            return None;
+        }
+        let answer = self.borrowed_native(link, args)?;
+        self.release_taken(args, take);
+        Some(Aot2Exit::Return(self.request_heap_mut().import(answer)))
+    }
+
+    // Borrow inputs in place and publish the output only on success.
+    fn try_quiet_output(
+        &mut self,
+        symbol: u32,
+        args: &mut [Aot2Val],
+        take: u32,
+        refs: u32,
+    ) -> Option<Aot2Exit> {
+        if refs != 0b100 {
+            return None;
+        }
+        let [first, second, _] = *args else {
+            return None;
+        };
+        let link = self.quiet_link(symbol)?;
+        if !link.accepts_string_output() {
+            return None;
+        }
+        let body = self.registry.string_output_body(link.id)?;
+        let heap = &self.aot2.heap;
+        let (mut a, mut b) = (Value::Null, Value::Null);
+        let output = std::cell::RefCell::new(Value::Null);
+        let pattern = heap.view(first, &mut a).str_ref()?;
+        let text = heap.view(second, &mut b).str_ref()?;
+        let answer = body(&mut self.state, pattern, text, &output)?;
+        // Commit only after the handler has accepted both inputs. Dropping
+        // the old output can schedule a destructor, checked by finish_callee.
+        self.request_heap_mut().settle();
+        self.release_taken(args, take | refs);
+        args[2] = self.request_heap_mut().import(output.into_inner());
+        Some(self.finish_callee(answer))
+    }
+
+    fn call_function_slow(&mut self, symbol: u32, args: &[Aot2Val], take: u32) -> Aot2Exit {
+        self.slow_function(symbol, args, take)
+    }
+    fn call_body_slow(&mut self, func_id: u32, this: u32, args: &[Aot2Val], take: u32) -> Aot2Exit {
+        self.slow_body(func_id, this, args, take)
+    }
+    fn call_static_slow(
+        &mut self,
+        class: u32,
+        method_symbol: u32,
+        _this: u32,
+        args: &[Aot2Val],
+        take: u32,
+    ) -> Aot2Exit {
+        self.slow_static(class, method_symbol, args, take)
+    }
+    fn call_value_slow(&mut self, callee: Aot2Val, args: &[Aot2Val], take: u32) -> Aot2Exit {
+        self.slow_value(callee, args, take)
+    }
+    fn construct_slow(&mut self, object: Aot2Val, args: &[Aot2Val], take: u32) -> Aot2Exit {
+        self.slow_construct(object, args, take)
+    }
+    fn call_function_refs(
+        &mut self,
+        symbol: u32,
+        args: &mut [Aot2Val],
+        take: u32,
+        refs: u32,
+    ) -> Aot2Exit {
+        self.slow_refs(symbol, args, take, refs)
+    }
+
+    fn can_call_method(&mut self, receiver: Aot2Val, name: u32, func: u32) -> bool {
+        if !receiver.is_object() {
+            return false;
+        }
+        match self.aot2_method(receiver, name, func) {
+            Some(function) => self.takes_values(function),
+            None => self.answers_method(receiver, name),
+        }
+    }
+    fn can_call_named(&mut self, receiver: Aot2Val, name: Aot2Val, func: u32) -> bool {
+        self.named_method(receiver, name, func)
+            .is_some_and(|function| self.takes_values(function))
+    }
+    fn spread(&mut self, source: Aot2Val, args: &mut [Aot2Val], first: usize) -> Option<usize> {
+        let mut temp = Value::Null;
+        let Value::Array(array) = self.request_heap().view(source, &mut temp) else {
+            return None;
+        };
+        let count = first + array.len();
+        let plain = |(key, value): (ArrayKey, &Value)| {
+            matches!(key, ArrayKey::Int(_)) && !value.is_reference()
+        };
+        if count > args.len() || !array.iter().all(plain) {
+            return None;
+        }
+        let array = array.clone();
+        for (arg, (_, value)) in args[first..count].iter_mut().zip(array.iter()) {
+            *arg = self
+                .request_heap_mut()
+                .import(crate::fast::duplicate(value));
+        }
+        self.aot2.spread = true;
+        Some(count)
+    }
+    fn can_call_function(&mut self, symbol: u32) -> bool {
+        match self.aot2_target(symbol) {
+            Target::Php(function) => self.takes_values(function),
+            Target::Native(id) => self
+                .registry
+                .function_at(id)
+                .is_some_and(|entry| !entry.params.iter().any(|it| it.by_ref)),
+            Target::Intrinsic(_) => true,
+            Target::None => false,
+        }
+    }
+    fn can_call_static(&mut self, class: u32, method_symbol: u32, func: u32) -> bool {
+        self.static_method(class, method_symbol, func)
+            .is_some_and(|function| self.takes_values(function))
+    }
+    fn can_call_value(&mut self, callee: Aot2Val) -> bool {
+        callee.is_object()
+            && self
+                .request_heap()
+                .object(callee.handle())
+                .and_then(crate::closures::closure_function)
+                .is_some_and(|function| self.takes_values(function))
+    }
+    fn is_builtin(&mut self, symbol: u32) -> bool {
+        !matches!(self.aot2_target(symbol), Target::Php(_))
+    }
+    fn interpret(
+        &mut self,
+        end: u32,
+        written: usize,
+        slots: &[u16],
+        regs: &mut [Aot2Val],
+    ) -> Aot2Exit {
+        self.run_bridged(end as usize, written, slots, regs)
+    }
+    fn clone_object(&mut self, object: Aot2Val) -> Aot2Exit {
+        self.slow_clone(object)
+    }
+    fn instantiate(&mut self, class: u32, _func: u32) -> Aot2Res {
+        let class = self.aot2_class(class);
+        let object = class.and_then(|class| self.aot2_instance(class));
+        self.found(object)
+    }
+    fn constructor_failed(&mut self, _object: Aot2Val) {}
+
+    #[inline]
+    fn push_shadow(&mut self, frame: ShadowFrame, params: ShadowParams<'_>) -> bool {
+        self.push_shadow_frame(frame, params)
+    }
+    #[inline]
+    fn pop_shadow(&mut self) {
+        self.drop_shadow();
+    }
+    fn throw(&mut self, value: Aot2Val) -> bool {
+        if !value.is_object() {
+            return false;
+        }
+        let throwable = self
+            .request_heap()
+            .object(value.handle())
+            .and_then(|object| object.class.as_any().downcast_ref::<Class>())
+            .is_some_and(|class| class.is_throwable);
+        if throwable {
+            self.aot2.exception = Some(self.request_heap().export(value));
+        }
+        throwable
+    }
+    fn take_exception(&mut self) -> Aot2Val {
+        let exception = self.aot2.exception.take().unwrap_or_default();
+        self.request_heap_mut().import(exception)
+    }
+    fn echo(&mut self, value: Aot2Val) -> bool {
+        let gate = crate::output::EchoGate {
+            reporter: &self.diagnostic_reporter,
+            output: &self.output_writer,
+        };
+        if !gate.allows() {
+            return false;
+        }
+        match self.request_heap().export(value) {
+            Value::InternedStr(string) => self.out(string.as_bytes()),
+            Value::String(string) => self.out(string.as_bytes()),
+            Value::Int(value) => self.out(value.to_string().as_bytes()),
+            _ => return false,
+        }
+        true
+    }
+    #[inline(always)]
+    fn passes(&mut self, site: u32) {
+        if let Some(word) = self.aot2.passed.get_mut(site as usize / 64) {
+            *word |= 1 << (site % 64);
+        }
+    }
+    #[inline(always)]
+    fn interrupted(&mut self) -> bool {
+        self.aot2.rounds = self.aot2.rounds.wrapping_add(1);
+        self.aot2.rounds.is_multiple_of(TURNS_PER_LOOK) && self.look_at_clock()
+    }
+    fn materialize(&mut self, frame: DeoptFrame<'_>) {
+        self.record_frame(frame);
+    }
+}

@@ -12,7 +12,14 @@ pub const MAGIC: [u8; 8] = *b"\x89PHB\r\n\x1a\n";
 pub const FORMAT_VERSION: u16 = 1;
 
 /// Monotonic revision bumped whenever non-opcode bytecode semantics change.
-pub const BYTECODE_REVISION: u32 = 2;
+/// Native code must agree on temporary slots as well as resume offsets.
+/// Revisions 6 and 7 omit discarded compound results and distinguish typed
+/// fallthrough from null. Inline and split guarded calls have different PCs.
+pub const BYTECODE_REVISION: u32 = if phera_bytecode::SPLIT_BUILTIN_FALLBACKS {
+    7
+} else {
+    6
+};
 
 /// Fixed header size in bytes.
 pub const HEADER_LEN: u32 = 64;

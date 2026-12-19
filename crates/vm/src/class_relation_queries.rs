@@ -53,7 +53,7 @@ impl Vm {
     ) -> Option<BatchExit> {
         let answer = self
             .plain_window(call, &[2, 3])
-            .and_then(|window| match window {
+            .and_then(|window| match window.as_slice() {
                 [Some(first), Some(target)] => {
                     self.relation_answer(query, first, target, query.default_allow_string())
                 }

@@ -48,6 +48,7 @@ fn stub_runtime() -> String {
             "bool" => "true",
             "u32" => "0",
             "i64" => "0",
+            "Option<usize>" => "None",
             "Aot2Val" => "Aot2Val::UNDEF",
             "Aot2Res" => "Aot2Res::DECLINED",
             "Aot2Exit" => "Aot2Exit::DECLINED",

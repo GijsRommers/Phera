@@ -66,7 +66,7 @@ impl Tables<'_> {
         }
     }
 
-    /// Keep the extra result copy after local compound assignment.
+    /// Only a consumed expression needs a snapshot of the updated local.
     pub(crate) fn compound_assignment(
         &mut self,
         function: &mut Function,
@@ -77,11 +77,15 @@ impl Tables<'_> {
     ) -> Instruction {
         let op = binary(operator);
         if place.scope == ir::PlaceScope::Local && place.path.is_empty() {
-            function.instructions.push(Instruction::AssignOp {
+            let assign = Instruction::AssignOp {
                 op,
                 local: place.base,
                 src: source,
-            });
+            };
+            if dst == place.base {
+                return assign;
+            }
+            function.instructions.push(assign);
             Instruction::Move {
                 dst,
                 src: place.base,

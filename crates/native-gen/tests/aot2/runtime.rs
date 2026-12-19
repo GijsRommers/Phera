@@ -76,6 +76,8 @@ pub struct Machine<'p> {
     pub asked: u64,
     /// Entries into compiled code.
     pub entered: u64,
+    /// Completed matches that borrowed both inputs from the caller.
+    pub borrowed_matches: u64,
     /// Exits to the interpreter: function, instruction and frame flags.
     pub exits: BTreeSet<(u32, u32, u32)>,
 }
@@ -127,6 +129,7 @@ impl<'p> Machine<'p> {
             plan,
             asked: 0,
             entered: 0,
+            borrowed_matches: 0,
             exits: BTreeSet::new(),
         }
     }
@@ -1028,6 +1031,9 @@ impl Aot2Runtime for Machine<'_> {
         let name = self.classes[class as usize].name.clone();
         self.is_a(value, &name)
     }
+    fn instance_of_value(&mut self, _value: Aot2Val, _class: Aot2Val) -> Aot2Res {
+        Aot2Res::DECLINED
+    }
     fn type_matches(&mut self, value: Aot2Val, type_id: u32) -> bool {
         // Function 0 has no class, so a relative name is a panic.
         self.matches(value, TypeId(type_id), 0, None)
@@ -1047,6 +1053,22 @@ impl Aot2Runtime for Machine<'_> {
             Ok(value) => Aot2Res::new(self.heap.own(value)),
             Err(Thrown) => panic!("a class constant threw"),
         }
+    }
+    fn class_constant_of(&mut self, _class: Aot2Val, _name: u32, _func: u32) -> Aot2Res {
+        Aot2Res::DECLINED
+    }
+    fn key_exists(&mut self, _array: Aot2Val, _key: Aot2Val) -> Aot2Res {
+        Aot2Res::DECLINED
+    }
+    fn in_literal(&mut self, _haystack: Aot2Val, _needle: Aot2Val, _strict: bool) -> Aot2Res {
+        Aot2Res::DECLINED
+    }
+    fn static_variable(&mut self, _func: u32, _variable: u32) -> Aot2Res {
+        Aot2Res::DECLINED
+    }
+    fn symbol_name(&mut self, symbol: u32) -> Aot2Val {
+        let name = &self.unit.symbols[symbol as usize].name;
+        self.heap.intern(name.as_bytes())
     }
     fn class_name(&mut self, class: u32) -> Aot2Val {
         let class = self.operand(class).expect("a linked class");
@@ -1159,6 +1181,24 @@ impl Aot2Runtime for Machine<'_> {
             Ok((_, value)) => Aot2Res::new(self.heap.own(value)),
             Err(Thrown) => panic!("a static initializer threw"),
         }
+    }
+    fn peek_static_prop(&mut self, class: u32, name: u32, _func: u32) -> Aot2Res {
+        let (true, Some(class)) = (!self.refuses(), self.operand(class)) else {
+            return Aot2Res::DECLINED;
+        };
+        match self.static_value(class, self.name(name)) {
+            Ok((_, value)) => Aot2Res::new(value),
+            Err(Thrown) => panic!("a static initializer threw"),
+        }
+    }
+    fn peek_prop_of(&mut self, object: Aot2Val, name: Aot2Val, mode: u32, _func: u32) -> Aot2Res {
+        let name = self.heap.bytes(name).map(<[u8]>::to_vec);
+        let (true, Some(name)) = (!self.refuses(), name) else {
+            return Aot2Res::DECLINED;
+        };
+        let name = String::from_utf8_lossy(&name).into_owned();
+        let value = self.property(object, &name, quiet(mode));
+        self.answer(value)
     }
     fn write_static_prop(&mut self, class: u32, name: u32, value: Aot2Val, _func: u32) -> bool {
         let (true, Some(class)) = (!self.refuses(), self.operand(class)) else {
@@ -1331,6 +1371,21 @@ impl Aot2Runtime for Machine<'_> {
         let callee = self.find_method(receiver, self.name(name));
         self.slow(callee, receiver, args, take)
     }
+    fn call_named_slow(
+        &mut self,
+        receiver: Aot2Val,
+        name: Aot2Val,
+        args: &[Aot2Val],
+        take: u32,
+    ) -> Aot2Exit {
+        let name = self
+            .heap
+            .bytes(name)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default();
+        let callee = self.find_method(receiver, &String::from_utf8_lossy(&name));
+        self.slow(callee, receiver, args, take)
+    }
     fn call_function_slow(&mut self, symbol: u32, args: &[Aot2Val], take: u32) -> Aot2Exit {
         let callee = self.find_function(symbol);
         self.slow(callee, Aot2Val::UNDEF, args, take)
@@ -1380,6 +1435,10 @@ impl Aot2Runtime for Machine<'_> {
         }
         exit
     }
+    fn interpret(&mut self, _: u32, _: usize, _: &[u16], _: &mut [Aot2Val]) -> Aot2Exit {
+        // Only the VM has an interpreter: the body leaves.
+        Aot2Exit::DECLINED
+    }
     fn call_function_refs(
         &mut self,
         symbol: u32,
@@ -1395,13 +1454,16 @@ impl Aot2Runtime for Machine<'_> {
         if self.refuses() {
             return Aot2Exit::DECLINED;
         }
+        if take & 0b11 == 0 {
+            self.borrowed_matches += 1;
+        }
         let (answer, matches) = self.preg_match(args[0], args[1]);
         let old = std::mem::replace(&mut args[2], matches);
         self.give_up(old);
         self.give_up_taken(&args[..2], take);
         Aot2Exit::Return(answer)
     }
-    fn can_call_method(&mut self, receiver: Aot2Val, name: u32) -> bool {
+    fn can_call_method(&mut self, receiver: Aot2Val, name: u32, _func: u32) -> bool {
         !self.refuses() && self.find_method(receiver, self.name(name)).is_some()
     }
     fn can_call_function(&mut self, symbol: u32) -> bool {
@@ -1415,6 +1477,24 @@ impl Aot2Runtime for Machine<'_> {
     }
     fn is_builtin(&mut self, _symbol: u32) -> bool {
         !self.refuses()
+    }
+    fn can_call_named(&mut self, receiver: Aot2Val, name: Aot2Val, _func: u32) -> bool {
+        let name = self
+            .heap
+            .bytes(name)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default();
+        !self.refuses()
+            && self
+                .find_method(receiver, &String::from_utf8_lossy(&name))
+                .is_some()
+    }
+    fn spread(&mut self, _: Aot2Val, _: &mut [Aot2Val], _: usize) -> Option<usize> {
+        // No fixture has a spread argument: its interpreter cannot run one.
+        None
+    }
+    fn clone_object(&mut self, _: Aot2Val) -> Aot2Exit {
+        Aot2Exit::DECLINED
     }
     fn instantiate(&mut self, class: u32, _func: u32) -> Aot2Res {
         let (true, Some(class)) = (!self.refuses(), self.operand(class)) else {
@@ -1468,6 +1548,7 @@ impl Aot2Runtime for Machine<'_> {
         self.output.extend(text);
         true
     }
+    fn passes(&mut self, _site: u32) {}
     fn interrupted(&mut self) -> bool {
         self.refuses()
     }
@@ -1476,7 +1557,7 @@ impl Aot2Runtime for Machine<'_> {
         self.exits
             .insert((shadow.func_id, shadow.resume_pc, shadow.flags));
         let f = self.function(shadow.func_id);
-        let registers = usize::from(f.registers);
+        let registers = usize::from(f.registers) + usize::from(f.iterators);
         let mut frame = Frame::new(f, shadow.func_id, shadow.this_handle, Vec::new());
         assert_eq!(
             shadow.flags & ShadowFrame::STATIC_CLASS != 0,

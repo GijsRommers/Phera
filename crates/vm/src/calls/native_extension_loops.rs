@@ -56,8 +56,8 @@ impl Vm {
         }
         let sent = call.sent as usize;
         let mut arguments = self.call_stack.native_arguments();
-        for slot in self.registers.window(call.base(), sent) {
-            let Some(value) = slot else {
+        for slot in self.registers.window(call.base(), sent).iter() {
+            let Some(value) = slot.as_ref() else {
                 self.call_stack.recycle_native_arguments(arguments);
                 return Ok(None);
             };

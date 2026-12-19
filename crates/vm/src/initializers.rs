@@ -15,7 +15,7 @@ pub(crate) struct InitializerClass {
 pub(crate) struct InitializerFrame {
     reference: FunctionIndex,
     pub(crate) scope: String,
-    slots: Vec<Option<Value>>,
+    slots: crate::calls::registers::Registers,
     position: usize,
     prepared: Option<crate::calls::call_state::Callee>,
     diagnostics: phera_value::CollectDiagnostics,
@@ -37,7 +37,11 @@ impl InitializerFrame {
         Self {
             reference,
             scope,
-            slots: vec![None; usize::from(registers)],
+            slots: {
+                let mut slots = crate::calls::registers::Registers::new();
+                slots.grow_to(usize::from(registers));
+                slots
+            },
             position: 0,
             prepared: None,
             diagnostics: phera_value::CollectDiagnostics::default(),
@@ -46,7 +50,7 @@ impl InitializerFrame {
     }
 
     pub(crate) fn store(&mut self, destination: Reg, value: Value) {
-        if let Some(slot) = self.slots.get_mut(destination.index()) {
+        if let Some(slot) = self.slots.slot_mut_at(destination.index()) {
             *slot = Some(value);
         }
     }
@@ -83,18 +87,15 @@ impl Vm {
         let function = crate::code_table::body(&unit, self.code.local(*reference));
         while let Some(instruction) = function.instructions.get(*position).copied() {
             *position += 1;
-            if crate::fast::scalar_step::<false, [Option<phera_value::Value>]>(
-                &instruction,
-                slots,
-                position,
-            ) == crate::fast::ScalarStep::Complete
+            if crate::fast::scalar_step::<false, _>(&instruction, &mut slots.tail_mut(0), position)
+                == crate::fast::ScalarStep::Complete
             {
                 continue;
             }
             match self.initializer_callable(instruction, reference, scope, prepared, slots)? {
                 crate::closure_initializers::InitializerCallable::Prepared => continue,
                 crate::closure_initializers::InitializerCallable::Value(destination, value) => {
-                    if let Some(slot) = slots.get_mut(destination.index()) {
+                    if let Some(slot) = slots.slot_mut_at(destination.index()) {
                         *slot = Some(value);
                     }
                     continue;
@@ -227,7 +228,7 @@ impl Vm {
                 Instruction::ArrayPush { array, src: value }
                 | Instruction::ArrayPushReference { array, src: value } => {
                     let value = slot(slots, value);
-                    let Some(Some(Value::Array(array))) = slots.get_mut(array.index()) else {
+                    let Some(Some(Value::Array(array))) = slots.slot_mut_at(array.index()) else {
                         return Err(internal_error!("initializer array"));
                     };
                     Rc::make_mut(array).push(value)?;
@@ -245,19 +246,19 @@ impl Vm {
                 } => {
                     let key = ArrayKey::from_value(&slot(slots, key))?;
                     let value = slot(slots, value);
-                    let Some(Some(Value::Array(array))) = slots.get_mut(array.index()) else {
+                    let Some(Some(Value::Array(array))) = slots.slot_mut_at(array.index()) else {
                         return Err(internal_error!("initializer array"));
                     };
                     Rc::make_mut(array).insert(key, value);
                     continue;
                 }
                 Instruction::Clear { reg } => {
-                    slots[reg.index()] = None;
+                    slots.clear_arguments(reg.index(), 1);
                     continue;
                 }
                 Instruction::ClearSet { registers } => {
                     for register in registers.iter() {
-                        slots[register.index()] = None;
+                        slots.clear_arguments(register.index(), 1);
                     }
                     continue;
                 }
@@ -269,7 +270,7 @@ impl Vm {
                     ));
                 }
             };
-            slots[destination.index()] = Some(value);
+            slots.put(destination.index(), value);
         }
         Err(internal_error!("initializer return"))
     }
@@ -278,7 +279,7 @@ impl Vm {
         &mut self,
         unit: &phera_bytecode::CompiledUnit,
         path: &phera_bytecode::Path,
-        slots: &[Option<Value>],
+        slots: &crate::calls::registers::Registers,
     ) -> NativeResult {
         use phera_bytecode::{PathBase, Step};
         let PathBase::Register(root) = path.base else {
@@ -385,10 +386,9 @@ fn make_lookup(
 }
 
 /// Pure initializer temporaries always contain values before their first use.
-fn slot(slots: &[Option<Value>], register: Reg) -> Value {
+fn slot(slots: &crate::calls::registers::Registers, register: Reg) -> Value {
     slots
-        .get(register.index())
-        .and_then(Option::as_ref)
-        .cloned()
+        .slot_at(register.index())
+        .and_then(crate::calls::registers::Operand::into_owned)
         .unwrap_or_default()
 }

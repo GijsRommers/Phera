@@ -1108,3 +1108,30 @@ async fn forks_of_a_replaced_snapshot_run_on_after_the_new_one_loads_and_declare
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn snapshot_string_arguments_respect_bindings_and_diagnostic_reentry() {
+    let site = Site::new("string-arguments");
+    let script = site.root.join("index.php");
+    std::fs::write(&script, include_str!("snapshots/string_arguments.php")).unwrap();
+    let (Some(plain), Some(mutated)) = (php_output(&script, false), php_output(&script, true))
+    else {
+        eprintln!("skipped: no PHP to compare with");
+        return;
+    };
+    assert_ne!(plain, mutated);
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let worker = Runtime::new().web_worker(0);
+            let report = worker.boot(&script, &site.root).await;
+            assert!(matches!(report, BootReport::Snapshot { .. }));
+            for mutate in [false, true, true, false] {
+                let expected = if mutate { &mutated } else { &plain };
+                assert_eq!(
+                    &answer(&worker, &site.root, &script, mutate).await,
+                    expected
+                );
+            }
+        })
+        .await;
+}

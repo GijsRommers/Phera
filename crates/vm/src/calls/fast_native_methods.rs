@@ -109,7 +109,8 @@ impl Machine<'_> {
         let Some(receiver) = super::fast_methods::site_receiver(position, site) else {
             return declined;
         };
-        let Some([Some(Value::Object(object))]) = self.registers.window(receiver, 1).get(..) else {
+        let operand = self.registers.one(receiver);
+        let Some([Some(Value::Object(object))]) = operand.as_slice().get(..) else {
             return declined;
         };
         if self.classes.has_lazy_objects && object.lazy().is_some() {
@@ -119,7 +120,9 @@ impl Machine<'_> {
             [argument] => run_direct(
                 direct,
                 object,
-                self.registers.window(base + argument.register().index(), 1),
+                self.registers
+                    .one(base + argument.register().index())
+                    .as_slice(),
             ),
             _ => {
                 let object = object.clone();
@@ -205,54 +208,61 @@ impl Machine<'_> {
         if sent < required || sent > entry.params.len() {
             return Step::Slow;
         }
-        let operands = self.registers.window(call.base(), call.sent as usize);
-        if operands.len() != sent {
-            return Step::Slow;
-        }
-        let answer = if let Some(handler) = entry.quiet {
-            if !self.runs_lean()
-                || entry.preparation.is_some()
-                || entry.params.iter().any(|p| p.by_ref || p.variadic)
-                || context
-                    .receiver
-                    .as_ref()
-                    .is_some_and(|o| o.lazy().is_some())
-                || operands
-                    .iter()
-                    .any(|slot| slot.as_ref().is_none_or(Value::is_reference))
-            {
-                return Step::Slow;
-            }
-            let ini = crate::ini::IniView::new(
-                self.registry,
-                self.ini_overrides,
-                self.echo.and_then(|echo| echo.output.web_diagnostics_dev()),
-            );
-            let mut env = QuietEnv {
-                native: super::lean_natives::LoopEnv::new(
-                    self.state,
-                    ini,
-                    self.code.facts(position.frame.function).strict_types(),
-                ),
-                code: self.code,
-                classes: self.classes,
-                reflection: self.reflection,
-            };
-            handler(
-                &mut env,
-                context.receiver.as_ref(),
-                &context.called.name,
-                operands,
-            )
-        } else {
-            let (Some(direct), Some(receiver)) = (entry.direct, context.receiver.as_deref()) else {
-                return Step::Slow;
-            };
-            if !super::native_signature::accepts_direct(entry.params, operands) {
-                return Step::Slow;
-            }
-            direct(receiver, operands)
-        };
+        let runs_lean = self.runs_lean();
+        let answer = self
+            .registers
+            .with_arguments(call.base(), sent, |operands| {
+                if operands.len() != sent {
+                    return None;
+                }
+                if let Some(handler) = entry.quiet {
+                    if !runs_lean
+                        || entry.preparation.is_some()
+                        || entry.params.iter().any(|p| p.by_ref || p.variadic)
+                        || context
+                            .receiver
+                            .as_ref()
+                            .is_some_and(|o| o.lazy().is_some())
+                        || operands
+                            .iter()
+                            .any(|slot| slot.as_ref().is_none_or(Value::is_reference))
+                    {
+                        return None;
+                    }
+                    let ini = crate::ini::IniView::new(
+                        self.registry,
+                        self.ini_overrides,
+                        self.echo.and_then(|echo| echo.output.web_diagnostics_dev()),
+                    );
+                    let mut env = QuietEnv {
+                        native: super::lean_natives::LoopEnv::new(
+                            self.state,
+                            ini,
+                            self.code.facts(position.frame.function).strict_types(),
+                            self.property_references,
+                        ),
+                        code: self.code,
+                        classes: self.classes,
+                        reflection: self.reflection,
+                    };
+                    handler(
+                        &mut env,
+                        context.receiver.as_ref(),
+                        &context.called.name,
+                        operands,
+                    )
+                } else {
+                    let (Some(direct), Some(receiver)) =
+                        (entry.direct, context.receiver.as_deref())
+                    else {
+                        return None;
+                    };
+                    if !super::native_signature::accepts_direct(entry.params, operands) {
+                        return None;
+                    }
+                    direct(receiver, operands)
+                }
+            });
         let Some(mut value) = answer else {
             return Step::Slow;
         };
@@ -277,52 +287,11 @@ impl Machine<'_> {
     }
 }
 
-impl Machine<'_> {
-    #[inline(never)]
-    pub(super) fn quiet_function(
-        &mut self,
-        position: Position,
-        destination: Reg,
-        base: usize,
-        count: usize,
-        prepared: Option<usize>,
-        handler: fn(&mut dyn phera_extension_api::MethodEnv, &[Option<Value>]) -> Option<Value>,
-    ) -> Option<Step> {
-        let ini = crate::ini::IniView::new(
-            self.registry,
-            self.ini_overrides,
-            self.echo.and_then(|echo| echo.output.web_diagnostics_dev()),
-        );
-        let mut env = QuietEnv {
-            native: super::lean_natives::LoopEnv::new(
-                self.state,
-                ini,
-                self.code.facts(position.frame.function).strict_types(),
-            ),
-            code: self.code,
-            classes: self.classes,
-            reflection: self.reflection,
-        };
-        let result = handler(&mut env, self.registers.window(base, count))?;
-        if let Some(start) = prepared {
-            self.stack.pop_plain();
-            self.registers.truncate(start);
-        } else {
-            for slot in self.registers.window_mut(base, count) {
-                drop(slot.take());
-            }
-        }
-        self.registers
-            .put(position.frame.base() + destination.index(), result);
-        Some(Step::Done(position.ip))
-    }
-}
-
-struct QuietEnv<'a> {
-    native: super::lean_natives::LoopEnv<'a>,
-    code: &'a crate::code_table::CodeTable,
-    classes: &'a mut crate::classes::ClassTable,
-    reflection: Option<&'a crate::reflection::ReflectionCache>,
+pub(super) struct QuietEnv<'a> {
+    pub(super) native: super::lean_natives::LoopEnv<'a>,
+    pub(super) code: &'a crate::code_table::CodeTable,
+    pub(super) classes: &'a mut crate::classes::ClassTable,
+    pub(super) reflection: Option<&'a crate::reflection::ReflectionCache>,
 }
 
 impl phera_extension_api::MethodEnv for QuietEnv<'_> {

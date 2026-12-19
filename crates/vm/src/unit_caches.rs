@@ -397,6 +397,65 @@ impl PropSite {
     }
 }
 
+/// A short path in the resolved method. Only immutable operands are bound
+/// at resolution. Each call checks its current values before commit.
+#[derive(Clone, Copy)]
+pub(crate) enum MethodExpression {
+    Properties {
+        left: u16,
+        right: u16,
+        op: phera_bytecode::BinaryOp,
+    },
+    Constant(phera_bytecode::PropKey),
+    EmptyIteration(u16),
+    Integers(IntegerMethod),
+    Write(IntegerWrite),
+    Unary {
+        op: phera_bytecode::BuiltinUnary,
+        input: phera_bytecode::TypeMask,
+    },
+    /// A wrapper forwarding each parameter to a proven expression.
+    /// The enclosing site still names the wrapper for all fallback paths.
+    Forward {
+        target: crate::code_table::FunctionIndex,
+        plan: ForwardedMethod,
+    },
+    IntegerProperty {
+        slot: u16,
+        op: phera_bytecode::BinaryOp,
+        rhs: i32,
+    },
+}
+
+/// Validated inner operations that cannot observe the forwarding frame.
+#[derive(Clone, Copy)]
+pub(crate) enum ForwardedMethod {
+    Integers(IntegerMethod),
+    Write(IntegerWrite),
+    Property(u8),
+    Builtin,
+}
+
+/// A single write to an initialized integer property. No operator means
+/// assignment. The slot was resolved in the writing method's own scope.
+#[derive(Clone, Copy)]
+pub(crate) struct IntegerWrite {
+    pub(crate) slot: u8,
+    pub(crate) op: Option<phera_bytecode::BinaryOp>,
+}
+
+/// A reduction consumes the caller's arguments directly, in order.
+/// Other arithmetic needs local registers for intermediate values.
+#[derive(Clone, Copy)]
+pub(crate) enum IntegerMethod {
+    Fold(phera_bytecode::BinaryOp),
+    FoldDefault(phera_bytecode::BinaryOp),
+    /// Both remaining plans pack the first and end default-pair
+    /// indices into the low and high nibbles respectively.
+    Chain(u8),
+    Registers(u8),
+}
+
 /// How a method site calls the method it found.
 #[derive(Clone, Copy)]
 pub(crate) enum SiteOutcome {
@@ -420,12 +479,10 @@ pub(crate) enum SiteOutcome {
         parameters: u8,
         flags: u8,
     },
-    /// Two plain numeric properties combined by a zero-argument method.
-    BinaryProperties {
+    /// Try a complete return path before allocating the method window.
+    Expression {
         function: crate::code_table::FunctionIndex,
-        left: u16,
-        right: u16,
-        op: phera_bytecode::BinaryOp,
+        expression: MethodExpression,
     },
     /// A one-argument method testing an element of a declared array property.
     /// The key operand belongs to the caller. Visibility is checked in the callee.

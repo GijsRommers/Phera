@@ -28,10 +28,10 @@ impl Machine<'_> {
     /// names, references, type coercion and arguments beyond the parameters.
     #[inline(never)]
     pub(super) fn send_array_spread(&mut self, position: Position, source: Reg) -> Step {
-        let Some(Some(source)) = self
+        let operand = self
             .registers
-            .slot_at(position.frame.base() + source.index())
-        else {
+            .slot_at(position.frame.base() + source.index());
+        let Some(Some(source)) = operand.as_deref() else {
             return Step::Slow;
         };
         // A local unpack operand can itself be a reference.
@@ -62,7 +62,7 @@ impl Machine<'_> {
                 .registers
                 .window(base, count)
                 .iter()
-                .any(Option::is_some)
+                .any(|x| x.is_some())
         {
             return Step::Slow;
         }
@@ -128,7 +128,7 @@ impl Machine<'_> {
         passed: Target,
     ) -> Step {
         let slot = position.frame.base() + parameter.index();
-        match self.registers.window(slot, 1) {
+        match self.registers.one(slot).as_slice() {
             [Some(_)] => Step::Done(passed.index()),
             _ => Step::Done(position.ip),
         }
@@ -158,7 +158,7 @@ impl Machine<'_> {
     pub(super) fn check_type(&self, position: Position, local: Reg, ty: TypeId) -> Step {
         let frame = position.frame;
         let declared = &self.code.unit(frame.function).types[ty.index()];
-        let accepted = match self.registers.window(frame.base() + local.index(), 1) {
+        let accepted = match self.registers.one(frame.base() + local.index()).as_slice() {
             [Some(value)] => crate::types::accepts_as_is(value, declared),
             _ => false,
         };
@@ -201,15 +201,15 @@ impl Machine<'_> {
             return Step::Slow;
         }
         let slot = frame.base() + local.index();
-        let reference = match self.registers.window(slot, 1) {
-            [Some(Value::Reference(cell))] => Value::Reference(cell.clone()),
-            [value] => {
-                let value = value.clone().unwrap_or_default();
-                let reference = Value::Reference(Rc::new(RefCell::new(value)));
-                self.registers.put(slot, reference.clone());
+        let reference = match self.registers.stored_at(slot) {
+            Some(Some(Value::Reference(cell))) => Value::Reference(cell.clone()),
+            Some(_) => {
+                let cell = Rc::new(RefCell::new(self.registers.take(slot)));
+                let reference = Value::Reference(cell);
+                self.registers.put_empty(slot, reference.clone());
                 reference
             }
-            _ => return Step::Slow,
+            None => return Step::Slow,
         };
         self.registers.put(call.base() + index, reference);
         if let Some(call) = self.stack.last_call_mut() {
@@ -255,6 +255,7 @@ impl Machine<'_> {
         position: Position,
         destination: Reg,
         path: PathId,
+        fuse: bool,
     ) -> Step {
         let frame = position.frame;
         let function = self.code.function(frame.function);
@@ -275,20 +276,84 @@ impl Machine<'_> {
             return Step::Slow;
         }
         let slot = frame.base() + local.index();
-        let Some(local) = self.registers.slot_mut_at(slot) else {
+        if fuse
+            && self.lean
+            && !self.count_instructions
+            && self.echo.is_some()
+            && let Some(next) = self.string_output_call(position, destination, slot)
+        {
+            return Step::Done(next);
+        }
+        if slot >= self.registers.len() {
             return Step::Slow;
-        };
-        let reference = match local {
-            Some(Value::Reference(cell)) => Value::Reference(cell.clone()),
+        }
+        let reference = match self.registers.stored_at(slot) {
+            Some(Some(Value::Reference(cell))) => Value::Reference(cell.clone()),
             _ => {
-                let value = local.take().unwrap_or_default();
-                let cell = Rc::new(RefCell::new(value));
-                *local = Some(Value::Reference(cell.clone()));
+                let cell = Rc::new(RefCell::new(self.registers.take(slot)));
+                self.registers
+                    .put_empty(slot, Value::Reference(cell.clone()));
                 Value::Reference(cell)
             }
         };
         self.registers
             .put_fast(frame.base() + destination.index(), reference);
         Step::Done(position.ip)
+    }
+
+    /// Fuse MakeReference and the adjacent direct call when the output
+    /// already has a cell. On a decline the temporary is still empty and
+    /// the regular send can run with the original arguments and call PC.
+    #[inline]
+    fn string_output_call(
+        &mut self,
+        position: Position,
+        temporary: Reg,
+        local: usize,
+    ) -> Option<usize> {
+        use phera_bytecode::Instruction;
+        let facts = self.code.facts(position.frame.function);
+        let Instruction::CallNativeDirect {
+            function,
+            args,
+            count: 3,
+            dst,
+            ..
+        } = *facts.instructions.get(position.ip)?
+        else {
+            return None;
+        };
+        let base = position.frame.base();
+        let first = base + args.index();
+        let result = base + dst.index();
+        if args.index() + 2 != temporary.index()
+            || result >= self.registers.len()
+            || (first..first + 3).contains(&local)
+            || self.registers.slot_at(first + 2)?.is_some()
+        {
+            return None;
+        }
+        let link = self
+            .code
+            .unit_cache(facts)
+            .direct_native(function.index())?;
+        if !link.accepts_string_output() {
+            return None;
+        }
+        let body = self.registry.string_output_body(link.id)?;
+        let Some(Value::Reference(cell)) = self.registers.stored_at(local)? else {
+            return None;
+        };
+        crate::typed_references::check_array_output(cell, self.property_references).ok()?;
+        drop(cell.try_borrow_mut().ok()?);
+        let value = body(
+            self.state,
+            self.registers.string_at(first)?,
+            self.registers.string_at(first + 1)?,
+            cell,
+        )?;
+        self.registers.clear_arguments(first, 2);
+        self.registers.put_fast(result, value);
+        Some(position.ip + 1)
     }
 }

@@ -240,3 +240,70 @@ fn snapshot_slots_distinguish_objects_with_the_same_id() {
         Some(second_copy.identity())
     );
 }
+
+#[test]
+fn inline_leaf_properties_share_until_write_and_aliased_slots_fork_together() {
+    use crate::Properties;
+    let ids = Rc::new(ObjectIds::default());
+    let array = Rc::new(PhpArray::from_values([Value::Int(7)], 1));
+    let original = Properties::from_inline_slots(
+        None,
+        2,
+        [
+            Some(Value::Array(array.clone())),
+            Some(Value::Int(2)),
+            None,
+            None,
+        ],
+    );
+    let snapshot = original.fork_with(&mut Fork::new(&ids, &Natives));
+    let mut left = snapshot.fork_with(&mut Fork::new(&ids, &Natives));
+    let right = snapshot.fork_with(&mut Fork::new(&ids, &Natives));
+    let slot = snapshot.slot_entry_fast(0).unwrap();
+    assert!(std::ptr::eq(slot, left.slot_entry_fast(0).unwrap()));
+    assert!(std::ptr::eq(slot, right.slot_entry_fast(0).unwrap()));
+    *left.slot_entry_mut_fast(1).unwrap() = Some(Value::Int(9));
+    assert!(!std::ptr::eq(slot, left.slot_entry_fast(0).unwrap()));
+    assert_eq!(right.slot(1), Some(&Value::Int(2)));
+    assert_eq!(snapshot.slot(1), Some(&Value::Int(2)));
+
+    let cell = Rc::new(RefCell::new(Value::Int(11)));
+    let alias = Value::Reference(cell.clone());
+    let nested = Rc::new(PhpArray::from_values([alias.clone()], 1));
+    let original = Properties::from_inline_slots(
+        None,
+        3,
+        [
+            Some(Value::Array(nested)),
+            Some(alias.clone()),
+            Some(alias),
+            None,
+        ],
+    );
+    let mut capture = Fork::new(&ids, &Natives);
+    let snapshot = original.fork_with(&mut capture);
+    capture.finish().unwrap();
+    let mut request = Fork::new(&ids, &Natives);
+    let child = snapshot.fork_with(&mut request);
+    request.finish().unwrap();
+    let Some(Value::Reference(first)) = child.slot(1) else {
+        panic!()
+    };
+    let Some(Value::Reference(second)) = child.slot(2) else {
+        panic!()
+    };
+    assert!(Rc::ptr_eq(first, second));
+    let Some(Value::Array(nested)) = child.slot(0) else {
+        panic!()
+    };
+    let Some(Value::Reference(element)) = nested.get(&ArrayKey::Int(0)) else {
+        panic!()
+    };
+    assert!(Rc::ptr_eq(first, element));
+    *first.borrow_mut() = Value::Int(42);
+    assert_eq!(*cell.borrow(), Value::Int(11));
+    let Some(Value::Reference(saved)) = snapshot.slot(1) else {
+        panic!()
+    };
+    assert_eq!(*saved.borrow(), Value::Int(11));
+}

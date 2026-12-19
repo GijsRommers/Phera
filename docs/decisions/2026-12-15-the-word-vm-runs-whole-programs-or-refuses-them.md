@@ -4,11 +4,17 @@
 - Area: Speed and method
 - Decided by: Design
 
-## Decision
+## Superseded on 2026-12-17
+
+The standalone and hosted Word VM experiments have been retired.
+See [the measurements and migration instructions](2026-12-17-the-interpreter-uses-direct-php-registers.md).
+The following design and results describe the original experiment.
+
+## Original decision
 
 A second interpreter lives in `crates/vm/src/word_vm/`. It runs the word
 operations (`WordOp`, 8 bytes) that the compiler already makes. Tests run this standalone engine
-alongside the general VM. The [hosted mode](#hosted-mode) uses the same
+alongside the general VM. The hosted mode uses the same
 compact instruction format in the general VM's existing request loop.
 
 - **A value is one `Copy` word** (`WordVal`): a number, a short string, or the
@@ -102,82 +108,9 @@ left a value on the heap.
 
 `WordVm::run` is 23,024 bytes and has no call of `drop_in_place`.
 
-## How it is tested
+## Test coverage after retirement
 
-`crates/runtime/tests/word_vm_parity.rs`:
-
-- programs written for this, whose output was recorded from PHP 8.5, on both
-  VMs; they run all 94 kernels;
-- every fixture of the repository: the output is the expected one, or the
-  program is refused. Files that differ are listed with their reason in
-  `known-differences.txt`, and at least 1,450 must be equal;
-- the benchmarks give the same output on both VMs;
-- nothing is left on the heap after any of them.
-
-The limits on the loop and the table above are ignored tests, for a release
-build.
-
-## Hosted mode
-
-To try the compact instructions on a multi-file application, build the CLI
-with the experimental `word-vm` feature. Run these commands from the Phera
-checkout, substituting the application's public directory.
-
-```sh
-cargo build --release -p phera-cli --features word-vm
-target/release/phera serve --workers 1 --preload /path/to/app/public
-```
-
-The feature also applies to CLI scripts. Use a standard build without
-the feature to return to the original dispatch loop.
-
-For coverage, use a separate diagnostic build. The `word-vm-stats` feature
-enables `word-vm` and adds per-instruction counters. Set the environment
-variable to print them to stderr. The regular `word-vm` build used for
-timings removes both the counters and the reporting code.
-
-```sh
-cargo build -p phera-cli --features word-vm-stats
-PHERA_WORD_VM_STATS=1 target/debug/phera serve --workers 1 --preload /path/to/app/public
-```
-
-The compiled file shares a compact view across requests. Each 8-byte
-instruction keeps its source position, including jump targets and the
-positions where AOT code resumes. The original code stays available for
-operations with wide operands and for PHP semantics handled by the host.
-This costs additional memory for functions that execute.
-
-The hosted path executes loads, moves, assignments, clears, branches and
-numeric operations on the current frame. The arithmetic kernels use
-8-byte immediate values. Objects, references, arrays and strings stay in
-the request's existing storage. The host owns the stack, autoloader,
-extension calls, diagnostics and destructor queue. A declined operation
-has made no change, so the host can execute it once at the same position.
-The standalone engine's separate heap, fused instructions and file-level
-admission rules are independent of this mode.
-
-For each completed request, `windowed` counts instructions entering the
-fixed register window loop and `completed` counts those handled directly
-by compact dispatch. These exclude compiled bodies, specialized loops,
-wide frames and the separate debugger and instruction-counting loops.
-The ratio measures coverage. Use end-to-end timings to measure speed.
-
-### Profile-guided builds
-
-The release script accepts `--word-vm` for both compiler passes. To
-compare the two interpreters, give each build its own output directory
-and train them with the same workloads.
-
-```sh
-CARGO_TARGET_DIR=target/standard bash .github/scripts/build-pgo.sh
-CARGO_TARGET_DIR=target/compact bash .github/scripts/build-pgo.sh --word-vm
-```
-
-By default both commands run the project's CLI and HTTP training suite.
-To train on a local application, add `--train-with ./train-app` to each
-command. The executable receives the absolute path of the instrumented
-interpreter as its only argument and runs from the repository root.
-It replaces the built-in training suite. Use a disposable application
-database, keep `LLVM_PROFILE_FILE` in the environment, validate responses
-and stop workers cleanly before exiting. A nonzero exit stops the build.
-Measure separate requests after training and check unrelated routes too.
+The PHP programs and their recorded output now live under
+`crates/runtime/tests/vm_parity/`. The remaining VM runs those programs,
+the benchmark comparisons and the CLI PHPT suite. The standalone
+engine’s refusal counts and heap checks applied only to that engine.

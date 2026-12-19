@@ -381,11 +381,13 @@ fn detect_unary_binop(ops: &[RecOp]) -> Option<RecKernel> {
     // and ternary `return ($n < lim) ? base : f($n - s1) op f($n - s2);`):
     //   0: BranchLtImm|BranchLeImm(a=0, imm=lim, when=false -> target=2)
     //   1: RetImm(base_val) | RetReg(0)
+    //   [optional dead Jump(2), which an `if` without `else` leaves]
     //   2: CallSelf1Sub(dst=d1, src=0, imm=s1)
     //   3: CallSelf1Sub(dst=d2, src=0, imm=s2)
     //   4: AddI64|SubI64|MulI64(dst=dr, b=d1, c=d2)
     //   5: RetReg(dr)
-    if ops.len() != 6 {
+    let dead = usize::from(ops.get(2).is_some_and(|op| op.op == ROp::Jump));
+    if ops.len() != 6 + dead {
         return None;
     }
     let br = ops[0];
@@ -399,9 +401,9 @@ fn detect_unary_binop(ops: &[RecOp]) -> Option<RecKernel> {
     };
     let when = (br.c & 0x80) != 0;
     let target = (br.b as usize) | (((br.c & 0x7f) as usize) << 8);
-    let (base_idx, rec_start) = if !when && target == 2 {
-        (1usize, 2usize)
-    } else if when && target == 5 {
+    let (base_idx, rec_start) = if !when && target == 2 + dead {
+        (1usize, 2 + dead)
+    } else if when && dead == 0 && target == 5 {
         (5usize, 1usize)
     } else {
         return None;
@@ -584,7 +586,7 @@ pub(crate) fn run_int_rec_entry(
     // Verify all entry parameters are `Value::Int` BEFORE mutating anything.
     let mut entry_args = [0i64; 4];
     for (p, slot) in entry_args.iter_mut().enumerate().take(param_count) {
-        match registers.window(entry_vm_base + p, 1) {
+        match registers.one(entry_vm_base + p).as_slice() {
             [Some(Value::Int(i))] => *slot = *i,
             _ => return None,
         }
@@ -1413,7 +1415,7 @@ impl IntRecFunc {
         base: usize,
         parked: Parked,
     ) -> Option<(i64, i64)> {
-        let int = |reg: u8| match registers.window(base + reg as usize, 1) {
+        let int = |reg: u8| match registers.one(base + reg as usize).as_slice() {
             [Some(Value::Int(value))] => Some(*value),
             _ => None,
         };
@@ -1466,7 +1468,7 @@ pub(crate) fn resume_int_rec(
         return None;
     }
     let (top_parked, top_dst) = rec.parked_at(top_ip)?;
-    let returned = match registers.window(top.base() + top_dst as usize, 1) {
+    let returned = match registers.one(top.base() + top_dst as usize).as_slice() {
         [Some(Value::Int(value))] => *value,
         _ => return None,
     };

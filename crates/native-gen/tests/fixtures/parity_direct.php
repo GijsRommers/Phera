@@ -148,3 +148,15 @@ function run(): void {
 }
 
 run();
+
+// Each direct call must decline before a NaN coercion invokes the handler.
+function conditionBranch($v) { return $v ? 1 : 0; }
+function conditionNot($v) { return !$v; }
+function conditionCast($v) { return (bool) $v; }
+function conditionWarning($severity, $message, $file, $line) {
+    echo "$line $message\n";
+    return true;
+}
+set_error_handler('conditionWarning');
+var_dump(conditionBranch(NAN), conditionNot(NAN), conditionCast(NAN));
+restore_error_handler();

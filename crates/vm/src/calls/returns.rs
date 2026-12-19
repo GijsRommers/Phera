@@ -51,24 +51,33 @@ impl Vm {
         })
     }
 
-    pub(crate) fn missing_magic_return(&self) -> NativeError {
+    pub(crate) fn missing_return(&self) -> NativeError {
         let Some(frame) = self.current() else {
-            return internal_error!("missing magic return frame");
+            return internal_error!("missing return frame");
         };
-        let function = frame.function();
-        let declared = function
+        let name = self.return_function_name(frame.frame.function);
+        let declared = frame
+            .function()
             .return_type
             .and_then(|id| frame.unit().types.get(id.index()));
         if declared.is_some_and(|ty| ty.mask.intersects(phera_bytecode::TypeMask::NEVER)) {
+            let kind = if frame.scope().is_some() {
+                "method"
+            } else {
+                "function"
+            };
             NativeError::type_error(format!(
-                "{}(): never-returning method must not implicitly return",
-                function.name
+                "{name}(): never-returning {kind} must not implicitly return"
             ))
         } else {
+            let scoped = declared.and_then(|ty| self.scoped_return_type(ty));
+            let display = scoped
+                .as_ref()
+                .or(declared)
+                .map_or_else(|| "string".into(), crate::types::php_type_display);
             NativeError::type_error(format!(
-                "{}(): Return value must be of type {}, none returned",
-                function.name,
-                declared.map_or("string", |ty| ty.display.as_str())
+                "{name}(): Return value must be of type {}, none returned",
+                crate::types::diagnostic_type(&display)
             ))
         }
     }
@@ -117,11 +126,7 @@ impl Vm {
         } = site;
         let strict = self.code.function(function).strict_types;
         let declaration_type = &unit.types[index.index()];
-        let scoped = self.current().and_then(|frame| {
-            let method = frame.method()?;
-            (method.scope.kind == phera_bytecode::ClassKind::Anonymous)
-                .then(|| crate::closure_types::parameter_type(declaration_type, &method))
-        });
+        let scoped = self.scoped_return_type(declaration_type);
         let declaration_type = scoped.as_ref().unwrap_or(declaration_type);
         let reference = match &value {
             Value::Reference(reference) => Some(reference.clone()),
@@ -165,18 +170,32 @@ impl Vm {
         }
     }
 
+    /// PHP names the declaring class for self, its parent for parent,
+    /// and the late-bound class for static, including in unions.
+    fn scoped_return_type(&self, ty: &phera_bytecode::Type) -> Option<phera_bytecode::Type> {
+        if !ty
+            .display
+            .split(['|', '&', '?', '(', ')'])
+            .any(|name| matches!(name, "self" | "parent" | "static"))
+        {
+            return None;
+        }
+        Some(crate::closure_types::parameter_type(
+            ty,
+            &self.current()?.method()?,
+        ))
+    }
+
     fn return_function_name(
         &self,
         function: crate::code_table::FunctionIndex,
     ) -> std::borrow::Cow<'_, str> {
-        let name = self.code.function_name(function);
-        if let Some((short, _)) = name.split_once('\0')
-            && let Some((_, method)) = name.rsplit_once("::")
-        {
-            format!("{short}::{method}").into()
-        } else {
-            name.into()
-        }
+        crate::types::return_function_name(
+            self.code.function_name(function),
+            self.current()
+                .and_then(|frame| frame.scope())
+                .map(|scope| scope.name.as_str()),
+        )
     }
 
     /// A validated result is held across finally without checking aliases a second time.
@@ -237,7 +256,7 @@ impl Vm {
             // to the copy (`calls::fast_magic`).
             if extras.returns_this {
                 extras.returns_this = false;
-                if let [Some(this)] = self.registers.window(frame.base() - 1, 1) {
+                if let [Some(this)] = self.registers.one(frame.base() - 1).as_slice() {
                     value = this.clone();
                 }
             }
@@ -314,6 +333,7 @@ impl Vm {
             } else {
                 self.current()
                     .and_then(|frame| frame.slots(&self.registers).get(source.index()))
+                    .as_deref()
                     .and_then(Option::as_ref)
                     .cloned()
                     .unwrap_or_default()
@@ -330,7 +350,21 @@ impl Vm {
                 );
             }
             if !self.error_handlers.pending.is_empty() {
-                self.drain_return_handlers().await?;
+                // PHP reads a variable for return type verification inside the
+                // try region. A plain or mixed return only reads it on exit.
+                if matches!(kind, DispatchedReturn::Value(_))
+                    && self.current().is_some_and(|frame| {
+                        frame
+                            .function()
+                            .return_type
+                            .and_then(|id| frame.unit().types.get(id.index()))
+                            .is_some_and(|ty| ty.display != "mixed")
+                    })
+                {
+                    self.drain_error_handlers().await?;
+                } else {
+                    self.drain_return_handlers().await?;
+                }
             }
             if matches!(
                 kind,

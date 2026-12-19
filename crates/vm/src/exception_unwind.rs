@@ -140,9 +140,7 @@ impl Vm {
         self.closure_captures.retain(|capture| capture.base < base);
         self.registers.truncate(end);
         for register in &handler.cleanup {
-            self.registers
-                .window_mut(base + register.index(), 1)
-                .fill(None);
+            self.registers.clear_arguments(base + register.index(), 1);
         }
         if !iterators.is_empty() {
             let running = self.call_stack.current_iterators_mut();

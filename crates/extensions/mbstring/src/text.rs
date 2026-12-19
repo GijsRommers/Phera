@@ -14,7 +14,7 @@ use std::borrow::Cow;
 use phera_extension_api::value::TextKind;
 use phera_extension_api::{
     FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray, PhpString,
-    Registry, StrRef, Value, args,
+    Registry, RequestState, StrRef, Value, args,
 };
 
 use crate::codec::{BAD, Substitute, boundaries, decode, encode};
@@ -23,13 +23,15 @@ use crate::state::Settings;
 use crate::{ENCODING, STRING, unicode};
 
 pub fn register(registry: &mut Registry) {
-    registry.window_function(
+    registry.string_window_function(
         FunctionEntry::lean("mb_strlen", MB_STRLEN, mb_strlen),
         mb_strlen,
+        borrowed_strlen,
     );
-    registry.window_function(
+    registry.string_window_function(
         FunctionEntry::lean("mb_substr", MB_SUBSTR, mb_substr),
         mb_substr,
+        borrowed_substr,
     );
     registry.function(FunctionEntry::lean(
         "mb_str_split",
@@ -57,6 +59,42 @@ pub fn decode_argument(
 pub fn encode_result(ctx: &mut dyn NativeEnv, points: &[u32], encoding: Encoding) -> Vec<u8> {
     let substitute = &ctx.state().slot_or_default::<Settings>().substitute;
     encode(points, encoding, substitute)
+}
+
+/// The effective encoding is request-local and can change between calls.
+fn uses_utf8(state: &RequestState) -> bool {
+    state
+        .slot::<Settings>()
+        .is_none_or(|settings| settings.internal == Encoding::Utf8)
+}
+
+fn borrowed_strlen(state: &RequestState, text: StrRef<'_>, args: &[i64]) -> Option<Value> {
+    if !args.is_empty() || !uses_utf8(state) {
+        return None;
+    }
+    Some(Value::Int(
+        mb_strlen_utf8(text.as_bytes(), Some(text.text())) as i64,
+    ))
+}
+
+fn borrowed_substr(state: &RequestState, text: StrRef<'_>, args: &[i64]) -> Option<Value> {
+    let (&start, rest) = args.split_first()?;
+    let length = rest.first().copied();
+    if start == i64::MIN || length == Some(i64::MIN) || !uses_utf8(state) {
+        return None;
+    }
+    // Never scan a long string just to optimize a short prefix. Unknown
+    // and non-ASCII inputs use the regular boundary and substitution rules.
+    if text.known_text() != Some(TextKind::Ascii) {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let (first, last) = bounds(bytes.len(), start, length);
+    Some(if first == 0 && last == bytes.len() {
+        text.to_value()
+    } else {
+        text_value(&bytes[first..last], TextKind::Ascii)
+    })
 }
 
 const MB_STRLEN: &[Param] = &[STRING, ENCODING];

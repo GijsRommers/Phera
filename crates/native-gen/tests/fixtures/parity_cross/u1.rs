@@ -23,6 +23,7 @@ pub fn phera_aot_u1_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
 // PHP: lib_double
 pub fn phera_aot_u1_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     if !G && resume == 0 && !RESTARTS_U1_F1.off() {
+        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_1(2, &RESTARTS_U1_F1, fast_u1_f1_body::<G>); }
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let called = ctx.direct_called();
@@ -73,6 +74,7 @@ fn fast_u1_f1_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 // PHP: lib_fail
 pub fn phera_aot_u1_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     if !G && resume == 0 && !RESTARTS_U1_F2.off() {
+        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_1(13, &RESTARTS_U1_F2, fast_u1_f2_body::<G>); }
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let called = ctx.direct_called();
@@ -258,6 +260,7 @@ fn fast_u1_f4_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 // PHP: LibBase::name
 pub fn phera_aot_u1_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     if !G && resume == 0 && !RESTARTS_U1_F5.off() {
+        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_0(2, &RESTARTS_U1_F5, fast_u1_f5_body::<G>); }
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let called = ctx.direct_called();
@@ -302,6 +305,7 @@ fn fast_u1_f5_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 // PHP: LibBase::tag
 pub fn phera_aot_u1_f6<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     if !G && resume == 0 && !RESTARTS_U1_F6.off() {
+        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_0(2, &RESTARTS_U1_F6, fast_u1_f6_body::<G>); }
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let called = ctx.direct_called();
@@ -379,6 +383,7 @@ pub fn phera_aot_u1_f7<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
 // PHP: LibBase::who
 pub fn phera_aot_u1_f8<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     if !G && resume == 0 && !RESTARTS_U1_F8.off() {
+        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_0(18, &RESTARTS_U1_F8, fast_u1_f8_body::<G>); }
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let called = ctx.direct_called();

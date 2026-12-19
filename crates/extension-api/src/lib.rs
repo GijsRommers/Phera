@@ -58,7 +58,10 @@ pub use object_handlers::{
     PropertyPurpose, fork_clone, fork_refused_handle,
 };
 pub use property_view_request::{PropertyViewContinuation, PropertyViewRequest};
-pub use registry::{BundledSource, ConstantValue, Registry, ResourceFork, folded_name};
+pub use registry::{
+    BundledSource, ConstantValue, Registry, ResourceFork, StringOutputFn, StringWindowFn,
+    folded_name,
+};
 pub use state::{
     ImageSeal, ProcessCancellation, RequestState, StateFork, StateSlot, copy_state, fresh_state,
     next_state_slot,

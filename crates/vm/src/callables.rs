@@ -32,20 +32,22 @@ impl Vm {
         value: &Value,
         usage: CallableUse<'_>,
     ) -> Result<Callee, NativeError> {
-        match &*value.deref() {
+        let held = value.deref();
+        match &*held {
             Value::Object(object) => self.resolve_callable_object(object, usage),
-            Value::InternedStr(_) | Value::String(_) => {
-                let name = value.deref().to_php_string().expect("checked string");
-                if let Some(callee) = self.function_table.resolved(&name) {
+            name @ (Value::InternedStr(_) | Value::String(_)) => {
+                let bytes = name.as_str_bytes().expect("checked string");
+                if let Some(callee) = self.function_table.resolved(bytes) {
                     return Ok(callee);
                 }
-                let written = String::from_utf8_lossy(name.as_bytes());
+                let written = String::from_utf8_lossy(bytes);
                 if let Some((class, method)) = written.split_once("::") {
                     self.prepare_callable_class(class, method, usage)?;
                     self.take_resolved_callable()
                 } else {
                     let callee = self.resolve_callee(&written)?;
-                    self.function_table.cache_resolution(&name, &callee);
+                    let owned = name.to_php_string().expect("checked string");
+                    self.function_table.cache_resolution(&owned, &callee);
                     Ok(callee)
                 }
             }

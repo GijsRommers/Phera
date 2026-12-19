@@ -108,7 +108,8 @@ impl Vm {
                         let slot = slot_for(pos);
                         if self
                             .registers
-                            .window(slot, 1)
+                            .one(slot)
+                            .as_slice()
                             .first()
                             .is_some_and(Option::is_some)
                         {
@@ -151,7 +152,8 @@ impl Vm {
                         let slot = slot_for(pos);
                         if self
                             .registers
-                            .window(slot, 1)
+                            .one(slot)
+                            .as_slice()
                             .first()
                             .is_some_and(Option::is_some)
                         {

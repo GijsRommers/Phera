@@ -24,6 +24,7 @@ impl Vm {
         } else {
             frame
                 .and_then(|frame| frame.slots(&self.registers).get(register.index()))
+                .as_deref()
                 .and_then(Option::as_ref)
                 .cloned()
                 .unwrap_or_default()

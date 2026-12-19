@@ -88,7 +88,7 @@ impl Vm {
             let unit = frame.unit();
             for (slot, name) in function.locals.iter().enumerate() {
                 if let (Some(Some(value)), Some(name)) = (
-                    frame.slots(&self.registers).get(slot),
+                    frame.slots(&self.registers).get(slot).as_deref(),
                     unit.names.get(name.index()),
                 ) {
                     let function = if function.name.is_empty() {

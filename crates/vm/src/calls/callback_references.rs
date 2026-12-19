@@ -60,7 +60,8 @@ impl Vm {
         let parameters = view.parameters();
         let parameter = parameters.receiving(index)?;
         let slot = view.slots().slot(index);
-        let [Some(value)] = self.registers.window(slot, 1) else {
+        let operand = self.registers.one(slot);
+        let [Some(value)] = operand.as_slice() else {
             return None;
         };
         (parameters.requires_reference(parameter) && !value.is_reference()).then(|| {

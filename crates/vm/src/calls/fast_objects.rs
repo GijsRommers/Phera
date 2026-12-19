@@ -120,7 +120,7 @@ impl Machine<'_> {
                 .instructions(position.frame.function)
                 .get(position.ip)
         {
-            let slots = self.registers.tail_mut(position.frame.base());
+            let slots = &mut self.registers.tail_mut(position.frame.base());
             if let Some(slot) = slots.get_mut(dst.index())
                 && (!GUARDED
                     || slot.as_ref().is_none_or(|v| {
@@ -172,7 +172,7 @@ impl Machine<'_> {
     ) -> Step {
         let base = position.frame.base();
         let slot = base + callee.index();
-        let Some(Some(Value::Object(object))) = self.registers.slot_at(slot) else {
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(slot) else {
             return Step::Slow;
         };
         if let Some(class) = object
@@ -213,7 +213,7 @@ impl Machine<'_> {
         position: Position,
         slot: usize,
     ) -> Step {
-        let Some(Some(Value::Object(object))) = self.registers.slot_at(slot) else {
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(slot) else {
             return Step::Slow;
         };
         let object = Rc::clone(object);
@@ -263,12 +263,14 @@ impl Machine<'_> {
         if sent < facts.required as usize || sent > facts.parameters as usize {
             return None;
         }
+        let operand;
         let argument = if let Some((src, take)) = arg_send {
             if !facts.takes_value(0) {
                 return None;
             }
             let src_idx = base + src.index();
-            let Some(Some(val)) = self.registers.slot_at(src_idx) else {
+            operand = self.registers.slot_at(src_idx);
+            let Some(Some(val)) = operand.as_deref() else {
                 return None;
             };
             if val.is_reference() {
@@ -342,7 +344,7 @@ impl Machine<'_> {
         if self.spend_work() {
             return Some(Step::Yield);
         }
-        Some(Step::Switched(Position { frame, ip: 0 }))
+        Some(Step::Switched(0))
     }
 
     /// Positional call_user_func of a lexical closure. Leave argument
@@ -365,7 +367,8 @@ impl Machine<'_> {
         if sent > 4 {
             return None;
         }
-        let [Some(Value::Object(object)), args @ ..] = self.registers.window(call.base(), sent + 1)
+        let [Some(Value::Object(object)), args @ ..] =
+            &self.registers.values(call.base(), sent + 1)[..]
         else {
             return None;
         };
@@ -424,7 +427,7 @@ impl Machine<'_> {
         if frame.kind() == CallKind::Function {
             return Step::Slow;
         }
-        let this = match self.registers.slot_at(frame.base() - 1) {
+        let this = match self.registers.stored_at(frame.base() - 1) {
             Some(Some(Value::Object(object))) => Value::Object(object.clone()),
             _ => return Step::Slow,
         };

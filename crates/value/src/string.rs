@@ -528,6 +528,12 @@ impl PartialEq for PhpString {
 
 impl Eq for PhpString {}
 
+impl std::borrow::Borrow<[u8]> for PhpString {
+    fn borrow(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
 impl Ord for PhpString {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.as_bytes().cmp(other.as_bytes())

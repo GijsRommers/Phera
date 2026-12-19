@@ -60,7 +60,8 @@ impl Machine<'_> {
             return None;
         }
         let base = position.frame.base();
-        let [Some(root)] = self.registers.window(base + root.index(), 1) else {
+        let operand = self.registers.one(base + root.index());
+        let [Some(root)] = operand.as_slice() else {
             return None;
         };
         let root = root.try_deref().ok()?;

@@ -49,14 +49,13 @@ impl Machine<'_> {
                 let (PathBase::Register(dst), []) = (path.base, path.steps.as_slice()) else {
                     return Step::Slow;
                 };
-                let Some(Some(value @ Value::Reference(_))) =
-                    self.registers.slot_at(frame.base() + src.index())
-                else {
+                let operand = self.registers.slot_at(frame.base() + src.index());
+                let Some(Some(value @ Value::Reference(_))) = operand.as_deref() else {
                     return Step::Slow;
                 };
                 let slot = frame.base() + dst.index();
                 // Replacing a typed property's last alias may unwrap its slot.
-                if let Some(Some(Value::Reference(old))) = self.registers.slot_at(slot)
+                if let Some(Some(Value::Reference(old))) = self.registers.slot_at(slot).as_deref()
                     && std::rc::Rc::strong_count(old) == 2
                     && self
                         .property_references
@@ -76,14 +75,15 @@ impl Machine<'_> {
                     return Step::Slow;
                 }
                 let base = position.frame.base();
-                let Some(Some(rhs)) = self.registers.slot_at(base + class.index()) else {
+                let operand = self.registers.slot_at(base + class.index());
+                let Some(Some(rhs)) = operand.as_deref() else {
                     return Step::Slow;
                 };
                 let Some(name) = rhs.as_str_bytes().and_then(|b| std::str::from_utf8(b).ok())
                 else {
                     return Step::Slow;
                 };
-                let answer = match self.registers.slot_at(base + src.index()) {
+                let answer = match self.registers.slot_at(base + src.index()).as_deref() {
                     Some(Some(Value::Object(obj))) => {
                         self.classes.borrow_for_object(obj).is_some_and(|class| {
                             self.classes
@@ -106,8 +106,8 @@ impl Machine<'_> {
             }
             Instruction::CheckReturn { source } => {
                 let frame = position.frame;
-                let Some(Some(value)) = self.registers.slot_at(frame.base() + source.index())
-                else {
+                let operand = self.registers.slot_at(frame.base() + source.index());
+                let Some(Some(value)) = operand.as_deref() else {
                     return Step::Slow;
                 };
                 if value.is_reference() {
@@ -449,7 +449,8 @@ impl Machine<'_> {
         }
         match self
             .registers
-            .window(position.frame.base() + register.index(), 1)
+            .one(position.frame.base() + register.index())
+            .as_slice()
         {
             [Some(value)] => Some(value.try_deref().ok()?.clone()),
             [None] => Some(Value::Null),
@@ -511,7 +512,7 @@ impl Machine<'_> {
                     return Step::Slow;
                 }
                 let index = file_scope.base() + register.index();
-                match self.registers.window(index, 1).first() {
+                match self.registers.stored_at(index) {
                     Some(Some(Value::Reference(cell))) => cell,
                     _ => return Step::Slow,
                 }
@@ -548,14 +549,15 @@ impl Machine<'_> {
         if GUARDED || position.frame.has_side_state() {
             return Step::Slow;
         }
-        let slots = self.registers.tail_mut(position.frame.base());
-        let Some(Some(Value::Reference(cell))) = slots.get(local.index()) else {
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        let operand = slots.get(local.index());
+        let Some(Some(Value::Reference(cell))) = operand.as_deref() else {
             return Step::Slow;
         };
         if !self.property_references.borrow().constraints.is_empty() {
             return Step::Slow;
         }
-        let value = match slots.get(source.index()) {
+        let value = match slots.get(source.index()).as_deref() {
             Some(Some(value)) if is_plain_scalar(value) => value.clone(),
             _ => return Step::Slow,
         };
@@ -576,7 +578,7 @@ impl Machine<'_> {
         destination: Reg,
         value: Value,
     ) -> Step {
-        let slots = self.registers.tail_mut(position.frame.base());
+        let slots = &mut self.registers.tail_mut(position.frame.base());
         match store::<GUARDED, _>(slots, destination, value) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
@@ -593,7 +595,7 @@ impl Machine<'_> {
         instruction: &Instruction,
         position: Position,
     ) -> Step {
-        let slots = self.registers.tail_mut(position.frame.base());
+        let slots = &mut self.registers.tail_mut(position.frame.base());
         let (result, ip) = value_step_on_window::<GUARDED>(instruction, slots, position.ip);
         match result {
             ScalarStep::Fallback => Step::Slow,

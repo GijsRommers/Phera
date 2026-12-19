@@ -62,16 +62,16 @@ impl Machine<'_> {
             && facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF == 0
         {
             let value = if by_copy {
-                match self.registers.window(from, 1) {
+                match self.registers.one(from).as_slice() {
                     [Some(Value::Int(integer))] => Value::Int(*integer),
                     [Some(value)] if !value.is_reference() => crate::fast::duplicate(value),
                     _ => return Step::Slow,
                 }
             } else {
-                match self.registers.window(from, 1) {
-                    [Some(value)] if !value.is_reference() => Value::Null,
-                    _ => return Step::Slow,
+                if !self.registers.plain_value(from) {
+                    return Step::Slow;
                 }
+                Value::Null
             };
             self.registers.grow_to(base + size);
             if by_copy {
@@ -91,7 +91,7 @@ impl Machine<'_> {
                 *work = 0;
                 return Step::Yield;
             }
-            return Step::Switched(Position { frame, ip: 0 });
+            return Step::Switched(0);
         }
         self.enter_direct_general::<GUARDED>(
             caller,
@@ -114,8 +114,8 @@ impl Machine<'_> {
         let arguments = self.registers.window(from, count);
         let mut typed = facts.typed_parameters();
         if typed == 0 {
-            for argument in arguments {
-                let Some(value) = argument else {
+            for argument in arguments.iter() {
+                let Some(value) = argument.as_ref() else {
                     return Step::Slow;
                 };
                 if value.is_reference() {
@@ -128,7 +128,7 @@ impl Machine<'_> {
                 .zip(self.code.parameter_masks(function).iter())
                 .enumerate()
             {
-                let Some(value) = argument else {
+                let Some(value) = argument.as_ref() else {
                     return Step::Slow;
                 };
                 if value.is_reference()
@@ -155,9 +155,7 @@ impl Machine<'_> {
             }
         {
             if !by_copy {
-                for slot in self.registers.window_mut(from, count) {
-                    *slot = None;
-                }
+                self.registers.clear_arguments(from, count);
             }
             self.work = *work;
             let step = self.finish_leaf(caller, destination, value, function);
@@ -180,7 +178,7 @@ impl Machine<'_> {
             *work = 0;
             return Step::Yield;
         }
-        Step::Switched(Position { frame, ip: 0 })
+        Step::Switched(0)
     }
 
     /// `Return` from a function or method frame that keeps nothing else in
@@ -274,10 +272,7 @@ impl Machine<'_> {
         self.registers.release_returned(start, frame.base());
         self.registers
             .put_fast(caller.base() + destination.index(), value);
-        Step::Switched(Position {
-            frame: caller,
-            ip: caller.ip(),
-        })
+        Step::Switched(caller.ip())
     }
 
     /// The rest of [`Self::leave_plain`] for a value that fails the bit test
@@ -293,7 +288,7 @@ impl Machine<'_> {
         if let Some(destination) = frame.destination()
             && let Some(register) = source
             && let Some(Some(value @ Value::Object(_))) =
-                self.registers.slot_at(frame.base() + register.index())
+                self.registers.stored_at(frame.base() + register.index())
             && self.returns_declared_class(frame, value)
         {
             let value = self.registers.take(frame.base() + register.index());
@@ -315,7 +310,7 @@ impl Machine<'_> {
             return false;
         };
         let called = if frame.kind() == CallKind::Method {
-            match self.registers.slot_at(frame.base() - 1) {
+            match self.registers.stored_at(frame.base() - 1) {
                 Some(Some(Value::Object(this))) => this
                     .class
                     .as_any()
@@ -370,8 +365,9 @@ impl Machine<'_> {
         let Some(caller) = self.stack.caller().copied() else {
             return Step::Slow;
         };
-        let value = match source {
-            Some(source) => match self.registers.window(frame.base() + source.index(), 1) {
+        let operand = source.map(|source| self.registers.one(frame.base() + source.index()));
+        let value = match &operand {
+            Some(slot) => match slot.as_slice() {
                 // Return by value from a reference (often a static local).
                 // Keep the cell in the frame and release it with its peers.
                 [Some(value @ Value::Reference(_))]
@@ -441,10 +437,7 @@ impl Machine<'_> {
         self.registers.release_returned(start, frame.base());
         self.registers
             .put_fast(caller.base() + destination.index(), value);
-        Step::Switched(Position {
-            frame: caller,
-            ip: caller.ip(),
-        })
+        Step::Switched(caller.ip())
     }
 }
 
@@ -517,10 +510,7 @@ impl Machine<'_> {
             self.registers
                 .put(caller.base() + destination.index(), value);
         }
-        Step::Switched(Position {
-            frame: caller,
-            ip: caller.ip(),
-        })
+        Step::Switched(caller.ip())
     }
 
     /// A plain return of the function native code called (a callback of
@@ -547,16 +537,17 @@ impl Machine<'_> {
             return Step::Slow;
         }
         let kind = frame.kind();
-        let value = match (kind, source) {
-            (CallKind::Constructor, _) => match self.registers.window(frame.base() - 1, 1) {
-                [Some(value)] => value,
+        let operand = if kind == CallKind::Constructor {
+            Some(self.registers.one(frame.base() - 1))
+        } else {
+            source.map(|source| self.registers.one(frame.base() + source.index()))
+        };
+        let value = match &operand {
+            Some(slot) => match slot.as_slice() {
+                [Some(value)] if kind == CallKind::Constructor || !value.is_reference() => value,
                 _ => return Step::Slow,
             },
-            (_, Some(source)) => match self.registers.window(frame.base() + source.index(), 1) {
-                [Some(value)] if !value.is_reference() => value,
-                _ => return Step::Slow,
-            },
-            (_, None) => &Value::Null,
+            None => &Value::Null,
         };
         if kind != CallKind::Constructor
             && let Some(mask) = facts.return_mask
@@ -598,8 +589,9 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        let value = match source {
-            Some(source) => match self.registers.window(frame.base() + source.index(), 1) {
+        let operand = source.map(|source| self.registers.one(frame.base() + source.index()));
+        let value = match &operand {
+            Some(slot) => match slot.as_slice() {
                 [Some(value)] if !value.is_reference() => value,
                 _ => return Step::Slow,
             },
@@ -633,10 +625,7 @@ impl Machine<'_> {
             if self.spend_work() {
                 return Step::Yield;
             }
-            return Step::Switched(Position {
-                frame: next_frame,
-                ip: 0,
-            });
+            return Step::Switched(0);
         }
         self.stack.handed_back = Some(super::execution_loop::HandedBack::NativeLoop(value));
         Step::Yield
@@ -651,9 +640,10 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        let value = match source {
+        let operand = source.map(|source| self.registers.one(frame.base() + source.index()));
+        let value = match &operand {
             None => &Value::Null,
-            Some(source) => match self.registers.window(frame.base() + source.index(), 1) {
+            Some(slot) => match slot.as_slice() {
                 [Some(value)] if !value.is_reference() => value,
                 _ => return Step::Slow,
             },
@@ -671,10 +661,7 @@ impl Machine<'_> {
         };
         self.stack.pop_for_return();
         self.registers.truncate(frame.start());
-        Step::Switched(Position {
-            frame: caller,
-            ip: caller.ip(),
-        })
+        Step::Switched(caller.ip())
     }
 
     /// Whether the caller throws away the temporary that `frame` returns.
@@ -709,7 +696,7 @@ impl crate::Vm {
         let Some(frame) = self.call_stack.current().copied() else {
             return false;
         };
-        let slots = self.registers.tail_mut(frame.base());
+        let slots = &mut self.registers.tail_mut(frame.base());
         match crate::fast::releasing_step(instruction, slots) {
             Some(released) => {
                 drop(released);
@@ -727,7 +714,8 @@ impl Machine<'_> {
     pub(super) fn send(&mut self, position: Position, source: Reg) -> Step {
         let value = match self
             .registers
-            .window(position.frame.base() + source.index(), 1)
+            .one(position.frame.base() + source.index())
+            .as_slice()
         {
             [Some(value)] => value.deref().clone(),
             _ => return Step::Slow,
@@ -841,13 +829,13 @@ impl Machine<'_> {
         index: usize,
         value: &mut Value,
     ) -> bool {
-        let facts = self.code.facts(function);
         if let Value::Object(_) = value {
             return self.accepts_object_argument(function, index, value);
         }
         let Value::Int(integer) = *value else {
             return false;
         };
+        let facts = self.code.facts(function);
         let widens = facts.takes_value(index)
             && self
                 .code
@@ -1038,11 +1026,12 @@ impl Machine<'_> {
                         && facts.takes_value(0)
                         && self.stack.depth().saturating_add(1) < self.frame_limit =>
                 {
-                    match self.registers.slot_at(call.start()) {
+                    match self.registers.stored_at(call.start()) {
                         Some(Some(Value::Object(this))) => self.parent_reader_value(
                             function,
+                            facts,
                             this,
-                            self.registers.window(call.base(), 1),
+                            self.registers.one(call.base()).as_slice(),
                         ),
                         _ => None,
                     }
@@ -1057,7 +1046,7 @@ impl Machine<'_> {
                     )
                 }
                 crate::function_facts::FunctionLeaf::ReturnBinary(..) => {
-                    let args = self.registers.window(call.base(), sent);
+                    let args = self.registers.values(call.base(), sent);
                     super::fast_leaf::BinaryLeaf::of(facts)
                         .and_then(|leaf| leaf.evaluate(|i| args.get(i)?.as_ref(), &[]))
                 }
@@ -1083,12 +1072,11 @@ impl Machine<'_> {
         self.stack.push(frame);
         if let Some(called) = call.called {
             self.stack.set_called(called);
-            frame.mark_called();
         }
         if self.spend_work() {
             return Step::Yield;
         }
-        Step::Switched(Position { frame, ip: 0 })
+        Step::Switched(0)
     }
 }
 

@@ -104,6 +104,12 @@ impl PhpArray {
     pub fn from_values(values: impl IntoIterator<Item = Value>, capacity: usize) -> Self {
         let mut slots = Vec::with_capacity(capacity);
         slots.extend(values.into_iter().map(Some));
+        Self::from_list_slots(slots)
+    }
+
+    /// The caller has established that every slot contains a value.
+    fn from_list_slots(slots: Vec<Option<Value>>) -> Self {
+        debug_assert!(slots.iter().all(Option::is_some));
         let has_next_free = !slots.is_empty();
         let next_free = slots.len() as i64;
         Self {

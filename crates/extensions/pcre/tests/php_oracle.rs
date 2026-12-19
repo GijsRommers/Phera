@@ -117,6 +117,11 @@ fn edges_and_arrays() {
         "/(?<x>a)|(?<x>b)/J",
         "/(/",
         "/(*UTF)./",
+        "/^a/",
+        "/^\\d+$/",
+        "/\\Aa(?<x>b)/",
+        "/^a/m",
+        "/^a|b/",
     ] {
         for subject in [b"ab".as_slice(), "éa".as_bytes(), b"\xffa"] {
             for offset in [i64::MIN, -99, -2, -1, 0, 1, 2, 3, 99, i64::MAX] {

@@ -30,12 +30,12 @@ use std::rc::Rc;
 use phera_bytecode::{
     FetchMode, IncDec, NameId, PathBase, PathId, Reg, Step as PathStep, TypeMask,
 };
-use phera_value::{ArrayKey, Object, SlotRead, Value};
+use phera_value::{ArrayKey, Object, SlotRead, StrRef, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::prepared_call::CallKind;
 use crate::classes::property_table::PackedProp;
-use crate::classes::{Class, ClassIndex};
+use crate::classes::{Class, ClassIndex, ClassTable};
 use crate::code_table::FunctionIndex;
 use crate::fast::{ScalarStep, duplicate, frees_on_drop, store, store_integer};
 use crate::unit_caches::{PropSite, SiteRecord};
@@ -219,54 +219,33 @@ impl Machine<'_> {
             return None;
         }
         let (name_str, array_key) = self.dynamic_prop_name(position, name_reg)?;
-        let class = object.class.as_any().downcast_ref::<Class>()?;
-        let table = class.property_table();
-        if table.has_native_props() {
-            return None;
-        }
-        let scope = self.caller_scope_index(position);
-        let scope_name = scope.map(|s| self.classes.class(s).name.as_str());
-        if let Some(slot_idx) = class.instance_property_named(name_str, scope_name) {
-            let packed = table.by_slot(slot_idx)?;
-            if !packed.visible_to(scope, self.classes) || !packed.is_plain_readable() {
-                return None;
-            }
-            let found = object.with_properties(|properties| {
-                properties.layout()?;
-                Some(properties.slot(packed.slot()).map(|v| v.deref().clone()))
-            })??;
-            return match found {
-                Some(value) => Some(value),
-                None if quiet && table.quiet_null_when_missing() => Some(Value::Null),
-                None => None,
-            };
-        }
-        if !table.allows_dynamic_read() {
-            return None;
-        }
-        read_dynamic_key(object, &array_key, quiet)
+        let reader = (&*self.classes, self.caller_scope_index(position));
+        read_computed_property(reader, object, (name_str, &array_key), quiet)
     }
 
     /// Borrow the UTF-8 name and non-normalized string [`ArrayKey`] from a
-    /// `DynamicProperty` register.
+    /// `DynamicProperty` register, reading the register word once without
+    /// decoding an immediate.
     #[inline]
     pub(super) fn dynamic_prop_name(
         &self,
         position: Position,
         name_reg: Reg,
     ) -> Option<(&str, ArrayKey)> {
-        let slot = position.frame.base() + name_reg.index();
-        match self.registers.window(slot, 1) {
-            [Some(Value::InternedStr(s))] => {
-                let name = std::str::from_utf8(s.as_bytes()).ok()?;
-                (!name.starts_with('\0')).then_some((name, ArrayKey::Interned(s)))
-            }
-            [Some(Value::String(s))] => {
-                let name = std::str::from_utf8(s.as_bytes()).ok()?;
-                (!name.starts_with('\0')).then(|| (name, ArrayKey::String(s.clone())))
-            }
-            _ => None,
+        let name = self
+            .registers
+            .string_at(position.frame.base() + name_reg.index())?;
+        let text = std::str::from_utf8(name.as_bytes()).ok()?;
+        if text.starts_with('\0') {
+            return None;
         }
+        // A property name is never numeric-normalized: an interned or dynamic
+        // string stays a string key even when its bytes spell an integer.
+        let key = match name {
+            StrRef::Interned(string) => ArrayKey::Interned(string),
+            StrRef::Dynamic(string) => ArrayKey::String(string.clone()),
+        };
+        Some((text, key))
     }
 
     /// Read a declared array property and walk trailing `Step::Index` steps in a
@@ -309,11 +288,12 @@ impl Machine<'_> {
         quiet: bool,
     ) -> Option<Value> {
         let mut current = root;
+        let base = position.frame.base();
         for step in steps {
             let PathStep::Index(register) = *step else {
                 return None;
             };
-            let key = self.array_key_ref(position, register)?;
+            let key = self.registers.array_key_at(base + register.index())?;
             match current {
                 Value::Array(array) => match key.get(array) {
                     Some(Value::Reference(_)) => return None,
@@ -366,6 +346,7 @@ impl Machine<'_> {
         steps: &[PathStep],
         quiet: bool,
     ) -> Option<Value> {
+        let base = position.frame.base();
         if let [PathStep::DynamicProperty(name_reg)] = steps {
             return self.read_dynamic_name_prop(position, path_body.base, *name_reg, quiet);
         }
@@ -382,9 +363,9 @@ impl Machine<'_> {
         if let [PathStep::Index(index_reg), PathStep::Property(name)] = steps
             && let PathBase::Register(root) = path_body.base
         {
-            let key = self.array_key_ref(position, *index_reg)?;
-            let base_slot = position.frame.base() + root.index();
-            let object = match self.registers.window(base_slot, 1) {
+            let key = self.registers.array_key_at(base + index_reg.index())?;
+            let operand = self.registers.one(base + root.index());
+            let object = match operand.as_slice() {
                 [Some(Value::Array(array))] => match key.get(array) {
                     Some(Value::Object(object)) => object,
                     Some(Value::Null) | None if quiet => return Some(Value::Null),
@@ -412,9 +393,8 @@ impl Machine<'_> {
                 self.read_prop_value(position, object, name, scope, quiet)?
             }
             (PathBase::Register(root), PathStep::Index(index_reg)) => {
-                let key = self.array_key_ref(position, index_reg)?;
-                let base_slot = position.frame.base() + root.index();
-                match self.registers.window(base_slot, 1) {
+                let key = self.registers.array_key_at(base + index_reg.index())?;
+                match self.registers.one(base + root.index()).as_slice() {
                     [Some(Value::Array(array))] => match key.get(array) {
                         Some(Value::Reference(_)) => return None,
                         Some(element) => element.clone(),
@@ -449,7 +429,7 @@ impl Machine<'_> {
                     step_index += 1;
                 }
                 PathStep::Index(index_reg) => {
-                    let key = self.array_key_ref(position, index_reg)?;
+                    let key = self.registers.array_key_at(base + index_reg.index())?;
                     owned_current = match &owned_current {
                         Value::Array(array) => match key.get(array) {
                             Some(Value::Reference(_)) => return None,
@@ -483,17 +463,17 @@ impl Machine<'_> {
         if prefix.len() >= MAX_CHAIN_STEPS {
             return None;
         }
+        let frame_base = position.frame.base();
         let mut current: Value = match (base, prefix[0]) {
             (base, PathStep::Property(name)) => {
                 let object = self.property_object(position, base)?;
                 self.read_prop_value(position, object, name, scope, false)?
             }
             (PathBase::Register(root), PathStep::Index(index_reg)) => {
-                let key = self.array_key_ref(position, index_reg)?;
-                match self
+                let key = self
                     .registers
-                    .window(position.frame.base() + root.index(), 1)
-                {
+                    .array_key_at(frame_base + index_reg.index())?;
+                match self.registers.one(frame_base + root.index()).as_slice() {
                     [Some(Value::Array(array))] => match key.get(array) {
                         Some(Value::Reference(_)) | None => return None,
                         Some(element) => element.clone(),
@@ -512,7 +492,9 @@ impl Machine<'_> {
                     self.read_prop_value(position, object, name, scope, false)?
                 }
                 PathStep::Index(index_reg) => {
-                    let key = self.array_key_ref(position, index_reg)?;
+                    let key = self
+                        .registers
+                        .array_key_at(frame_base + index_reg.index())?;
                     let Value::Array(array) = &current else {
                         return None;
                     };
@@ -597,7 +579,7 @@ impl Machine<'_> {
         } else {
             base + object_reg.index()
         };
-        let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver_idx) else {
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver_idx) else {
             return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
         };
         let cached = site_cell.get();
@@ -610,51 +592,13 @@ impl Machine<'_> {
         }
         match object.read_slot_fast(cached.slot as usize) {
             SlotRead::Int(integer) => {
-                let dst_idx = base + dst.index();
-                if let Some(slot) = self.registers.slot_mut_at(dst_idx) {
-                    match slot {
-                        Some(Value::Int(target)) => {
-                            *target = integer;
-                            return Step::Done(position.ip);
-                        }
-                        slot @ None => {
-                            *slot = Some(Value::Int(integer));
-                            return Step::Done(position.ip);
-                        }
-                        slot => {
-                            if !GUARDED {
-                                *slot = Some(Value::Int(integer));
-                                return Step::Done(position.ip);
-                            }
-                        }
-                    }
-                }
-                let slots = self.registers.tail_mut(base);
+                let slots = &mut self.registers.tail_mut(base);
                 if store_integer::<GUARDED, _>(slots, dst, integer) != ScalarStep::Fallback {
                     return Step::Done(position.ip);
                 }
             }
             SlotRead::Float(float) => {
-                let dst_idx = base + dst.index();
-                if let Some(slot) = self.registers.slot_mut_at(dst_idx) {
-                    match slot {
-                        Some(Value::Float(target)) => {
-                            *target = float;
-                            return Step::Done(position.ip);
-                        }
-                        slot @ None => {
-                            *slot = Some(Value::Float(float));
-                            return Step::Done(position.ip);
-                        }
-                        slot => {
-                            if !GUARDED {
-                                *slot = Some(Value::Float(float));
-                                return Step::Done(position.ip);
-                            }
-                        }
-                    }
-                }
-                let slots = self.registers.tail_mut(base);
+                let slots = &mut self.registers.tail_mut(base);
                 if store::<GUARDED, _>(slots, dst, Value::Float(float)) != ScalarStep::Fallback {
                     return Step::Done(position.ip);
                 }
@@ -664,7 +608,7 @@ impl Machine<'_> {
                     self.registers.put_fast(base + dst.index(), value);
                     return Step::Done(position.ip);
                 }
-                let slots = self.registers.tail_mut(base);
+                let slots = &mut self.registers.tail_mut(base);
                 if store::<GUARDED, _>(slots, dst, value) != ScalarStep::Fallback {
                     return Step::Done(position.ip);
                 }
@@ -677,7 +621,7 @@ impl Machine<'_> {
                     self.registers.put_fast(base + dst.index(), Value::Null);
                     return Step::Done(position.ip);
                 }
-                let slots = self.registers.tail_mut(base);
+                let slots = &mut self.registers.tail_mut(base);
                 if store::<GUARDED, _>(slots, dst, Value::Null) != ScalarStep::Fallback {
                     return Step::Done(position.ip);
                 }
@@ -713,7 +657,7 @@ impl Machine<'_> {
         } else {
             base + object_reg.index()
         };
-        let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver_idx) else {
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver_idx) else {
             return self.fill_and_assign_prop::<GUARDED>(position, path, src);
         };
         let cached = site_cell.get();
@@ -724,7 +668,8 @@ impl Machine<'_> {
         {
             return self.fill_and_assign_prop::<GUARDED>(position, path, src);
         }
-        let Some(Some(source_val)) = self.registers.slot_at(base + src.index()) else {
+        let operand = self.registers.slot_at(base + src.index());
+        let Some(Some(source_val)) = operand.as_deref() else {
             return self.fill_and_assign_prop::<GUARDED>(position, path, src);
         };
         let fill_missing = (cached.scope_flags & PropSite::PROP_FILLS_MISSING) != 0;
@@ -782,7 +727,7 @@ impl Machine<'_> {
         } else {
             base + object_reg.index()
         };
-        let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver_idx) else {
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver_idx) else {
             return self.fill_and_inc_dec_prop::<GUARDED>(position, mode, dst, path);
         };
         let cached = site_cell.get();
@@ -801,24 +746,7 @@ impl Machine<'_> {
         };
         let post = matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement);
         if let Some(result) = object.inc_dec_slot_int_fast(cached.slot as usize, delta, post) {
-            if let Some(slot) = self.registers.slot_mut_at(base + dst.index()) {
-                match slot {
-                    Some(Value::Int(target)) => {
-                        *target = result;
-                        return Step::Done(position.ip);
-                    }
-                    slot @ None => {
-                        *slot = Some(Value::Int(result));
-                        return Step::Done(position.ip);
-                    }
-                    slot if !GUARDED => {
-                        *slot = Some(Value::Int(result));
-                        return Step::Done(position.ip);
-                    }
-                    _ => {}
-                }
-            }
-            let slots = self.registers.tail_mut(base);
+            let slots = &mut self.registers.tail_mut(base);
             if store_integer::<GUARDED, _>(slots, dst, result) != ScalarStep::Fallback {
                 return Step::Done(position.ip);
             }
@@ -965,7 +893,7 @@ impl Machine<'_> {
             ) if (!function.dynamic_scope || register.index() >= function.locals.len())
                 && let Some(Some(Value::Array(array))) = self
                     .registers
-                    .slot_at(position.frame.base() + register.index())
+                    .stored_at(position.frame.base() + register.index())
                 && let Some(value) = self.read_short_indices(
                     position,
                     array,
@@ -1020,12 +948,15 @@ impl Machine<'_> {
     #[inline]
     fn test_local_null(&self, position: Position, register: Reg, dst: Reg) -> Option<usize> {
         let base = position.frame.base();
-        let value = self
-            .registers
-            .slot_at(base + register.index())?
-            .as_ref()
-            .unwrap_or(&Value::Null);
-        if value.is_reference() || self.registers.slot_at(base + dst.index())?.is_some() {
+        let operand = self.registers.slot_at(base + register.index());
+        let value = operand.as_deref()?.as_ref().unwrap_or(&Value::Null);
+        if value.is_reference()
+            || self
+                .registers
+                .slot_at(base + dst.index())
+                .as_deref()?
+                .is_some()
+        {
             return None;
         }
         let code = self.code.instructions(position.frame.function);
@@ -1043,11 +974,12 @@ impl Machine<'_> {
         steps: &[PathStep],
         quiet: bool,
     ) -> Option<Value> {
+        let base = position.frame.base();
         let (array, key) = match steps {
-            [PathStep::Index(key)] => (root, self.array_key_ref(position, *key)?),
+            [PathStep::Index(key)] => (root, self.registers.array_key_at(base + key.index())?),
             [PathStep::Index(first), PathStep::Index(second)] => {
-                let key = self.array_key_ref(position, *second)?;
-                match self.array_key_ref(position, *first)?.get(root) {
+                let key = self.registers.array_key_at(base + second.index())?;
+                match self.registers.array_key_at(base + first.index())?.get(root) {
                     Some(Value::Array(inner)) => (inner.as_ref(), key),
                     None if quiet => return Some(Value::Null),
                     _ => return None,
@@ -1094,8 +1026,8 @@ impl Machine<'_> {
             {
                 return None;
             }
-            self.try_fill_prop_site(position, path);
-            cached = site_cell.get();
+            let scope = self.caller_scope_index(position);
+            cached = self.fill_prop_site(function, path, object, scope)?;
             if cached.class != address
                 || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_READABLE))
                     != expected
@@ -1128,7 +1060,7 @@ impl Machine<'_> {
         let Some(value) = self.read_path_fast(position, path, false) else {
             return self.read_magic_or_slow(position, destination, path);
         };
-        let slots = self.registers.tail_mut(position.frame.base());
+        let slots = &mut self.registers.tail_mut(position.frame.base());
         match store::<GUARDED, _>(slots, destination, value) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
@@ -1147,7 +1079,7 @@ impl Machine<'_> {
         let Some(value) = self.read_path_fast(position, path, true) else {
             return self.quiet_magic_or_slow::<GUARDED>(position, destination, (path, mode));
         };
-        let slots = self.registers.tail_mut(position.frame.base());
+        let slots = &mut self.registers.tail_mut(position.frame.base());
         match store::<GUARDED, _>(slots, destination, value) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
@@ -1179,10 +1111,15 @@ impl Machine<'_> {
         }
         let base = position.frame.base();
         // Once the property is written, the value must be stored.
-        if result.is_some_and(|result| self.registers.window(base + result.index(), 1).is_empty()) {
+        if result.is_some_and(|result| {
+            self.registers
+                .one(base + result.index())
+                .as_slice()
+                .is_empty()
+        }) {
             return Step::Slow;
         }
-        let mut value = match self.registers.window(base + source.index(), 1) {
+        let mut value = match self.registers.one(base + source.index()).as_slice() {
             [Some(Value::Reference(_))] => return Step::Slow,
             [Some(value)] => Some(crate::fast::duplicate(value)),
             _ => return Step::Slow,
@@ -1237,7 +1174,7 @@ impl Machine<'_> {
                 Some(widened) => widened,
                 None => result_value,
             };
-            let _ = store::<GUARDED, _>(self.registers.tail_mut(base), result, stored);
+            let _ = store::<GUARDED, _>(&mut self.registers.tail_mut(base), result, stored);
         }
         Step::Done(position.ip)
     }
@@ -1271,8 +1208,6 @@ impl Machine<'_> {
         self.write_packed_prop(object, table, packed, scope, value)
     }
 
-    /// Apply visibility, type, and readonly checks for a resolved [`PackedProp`]
-    /// and move `value` directly into `object`'s property slot (zero second clone).
     #[inline(always)]
     fn write_packed_prop(
         &self,
@@ -1282,48 +1217,11 @@ impl Machine<'_> {
         scope: Option<ClassIndex>,
         value: &mut Option<Value>,
     ) -> bool {
-        if !packed.is_direct_assignable() {
-            return false;
-        }
-        if packed.has_set_visibility() && !packed.set_visible_to(scope, self.classes) {
-            return false;
-        }
-        let Some(current) = value.as_mut() else {
-            return false;
+        let writer = PropertyWriter {
+            classes: self.classes,
+            states: self.class_states,
         };
-        let mut widened_float = None;
-        let type_ok = if packed.allows_type(crate::types::own_type(current)) {
-            true
-        } else if let Value::Int(integer) = *current
-            && packed.allows_type(TypeMask::FLOAT)
-        {
-            let float = Value::Float(integer as f64);
-            *current = float.clone();
-            widened_float = Some(float);
-            true
-        } else if packed.has_class_type()
-            && let Value::Object(val_obj) = current
-            && let Some(val_class) = val_obj.class.as_any().downcast_ref::<Class>()
-            && table.allows_object_class(packed.slot(), val_class, self.classes)
-        {
-            true
-        } else {
-            false
-        };
-        if !type_ok {
-            return false;
-        }
-        let ok = if packed.is_readonly() {
-            table.fills_missing_directly()
-                && !self.class_states.clone_scopes.covers(object)
-                && write_readonly_init_direct(object, packed.slot(), value)
-        } else {
-            write_slot_direct(object, packed.slot(), value, table.fills_missing_directly())
-        };
-        if ok && let Some(float) = widened_float {
-            *value = Some(float);
-        }
-        ok
+        writer.write(object, (table, packed), scope, value)
     }
 
     /// Cold fallback for writing an undeclared dynamic property on `stdClass`
@@ -1491,7 +1389,7 @@ impl Machine<'_> {
         path: PathId,
     ) -> Step {
         let slot_reg = position.frame.base() + destination.index();
-        match self.registers.window(slot_reg, 1) {
+        match self.registers.one(slot_reg).as_slice() {
             [_] => {}
             _ => return Step::Slow,
         }
@@ -1550,7 +1448,7 @@ impl Machine<'_> {
         else {
             return Step::Slow;
         };
-        let slots = self.registers.tail_mut(position.frame.base());
+        let slots = &mut self.registers.tail_mut(position.frame.base());
         match store::<GUARDED, _>(slots, destination, value) {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
             ScalarStep::Fallback => Step::Slow,
@@ -1569,7 +1467,7 @@ impl Machine<'_> {
                 if position.frame.kind() == CallKind::Function {
                     return None;
                 }
-                match self.registers.slot_at(position.frame.base() - 1) {
+                match self.registers.stored_at(position.frame.base() - 1) {
                     Some(Some(Value::Object(object))) => Some(object),
                     _ => None,
                 }
@@ -1577,7 +1475,7 @@ impl Machine<'_> {
             PathBase::Register(register) => {
                 match self
                     .registers
-                    .slot_at(position.frame.base() + register.index())
+                    .stored_at(position.frame.base() + register.index())
                 {
                     Some(Some(Value::Object(object))) => Some(object),
                     _ => None,
@@ -1588,11 +1486,150 @@ impl Machine<'_> {
     }
 }
 
+/// What assigning a declared property takes.
+pub(crate) struct PropertyWriter<'a> {
+    pub(crate) classes: &'a crate::classes::ClassTable,
+    pub(crate) states: &'a crate::classes::class_state::ClassStates,
+}
+
+impl PropertyWriter<'_> {
+    /// Assigns the declared property `key` as code in `scope` does, when
+    /// that takes no conversion, hook or error.
+    pub(crate) fn write_declared(
+        self,
+        object: &Object,
+        key: phera_bytecode::name_keys::PropKey,
+        scope: Option<ClassIndex>,
+        value: &mut Option<Value>,
+    ) -> bool {
+        let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
+            return false;
+        };
+        let table = class.property_table();
+        table
+            .resolve_declared(key, scope)
+            .filter(|packed| packed.visible_to(scope, self.classes))
+            .is_some_and(|packed| self.write(object, (table, packed), scope, value))
+    }
+
+    /// Apply visibility, type, and readonly checks for a resolved [`PackedProp`]
+    /// and move `value` directly into `object`'s property slot (zero second clone).
+    #[inline(always)]
+    fn write(
+        &self,
+        object: &Object,
+        (table, packed): (&crate::classes::property_table::PropertyTable, PackedProp),
+        scope: Option<ClassIndex>,
+        value: &mut Option<Value>,
+    ) -> bool {
+        if !packed.is_direct_assignable() {
+            return false;
+        }
+        if packed.has_set_visibility() && !packed.set_visible_to(scope, self.classes) {
+            return false;
+        }
+        let Some(current) = value.as_mut() else {
+            return false;
+        };
+        let mut widened_float = None;
+        let type_ok = if packed.allows_type(crate::types::own_type(current)) {
+            true
+        } else if let Value::Int(integer) = *current
+            && packed.allows_type(TypeMask::FLOAT)
+        {
+            let float = Value::Float(integer as f64);
+            *current = float.clone();
+            widened_float = Some(float);
+            true
+        } else if packed.has_class_type()
+            && let Value::Object(val_obj) = current
+            && let Some(val_class) = val_obj.class.as_any().downcast_ref::<Class>()
+            && table.allows_object_class(packed.slot(), val_class, self.classes)
+        {
+            true
+        } else {
+            false
+        };
+        if !type_ok {
+            return false;
+        }
+        let ok = if packed.is_readonly() {
+            table.fills_missing_directly()
+                && !self.states.clone_scopes.covers(object)
+                && write_readonly_init_direct(object, packed.slot(), value)
+        } else {
+            write_slot_direct(object, packed.slot(), value, table.fills_missing_directly())
+        };
+        if ok && let Some(float) = widened_float {
+            *value = Some(float);
+        }
+        ok
+    }
+}
+
+/// A property no class declares, of an object without `__get`.
+#[cold]
+#[inline(never)]
+pub(crate) fn read_dynamic_property(
+    code: &crate::code_table::CodeTable,
+    (function, name): (crate::code_table::FunctionIndex, NameId),
+    object: &Object,
+    table: &crate::classes::property_table::PropertyTable,
+    quiet: bool,
+) -> Option<Value> {
+    if !table.allows_dynamic_read()
+        || code
+            .unit(function)
+            .names
+            .get(name.index())?
+            .starts_with('\0')
+    {
+        return None;
+    }
+    let key = code.cache(function).names.get(name.index())?;
+    read_dynamic_key(object, &key.key, quiet)
+}
+
+/// `$object->{$name}` of an object that is not lazy, read by `scope`. `None`
+/// for anything but a plain read.
+pub(crate) fn read_computed_property(
+    (classes, scope): (&ClassTable, Option<ClassIndex>),
+    object: &Object,
+    (name, key): (&str, &ArrayKey),
+    quiet: bool,
+) -> Option<Value> {
+    let class = object.class.as_any().downcast_ref::<Class>()?;
+    let table = class.property_table();
+    if table.has_native_props() {
+        return None;
+    }
+    let scope_name = scope.map(|scope| classes.class(scope).name.as_str());
+    let Some(slot) = class.instance_property_named(name, scope_name) else {
+        if !table.allows_dynamic_read() {
+            return None;
+        }
+        return read_dynamic_key(object, key, quiet);
+    };
+    let packed = table.by_slot(slot)?;
+    if !packed.visible_to(scope, classes) || !packed.is_plain_readable() {
+        return None;
+    }
+    let found = object.with_properties(|properties| {
+        properties.layout()?;
+        Some(properties.slot(packed.slot()).map(|v| v.deref().clone()))
+    })??;
+    match found {
+        Some(value) => Some(value),
+        None if quiet && table.quiet_null_when_missing() => Some(Value::Null),
+        None => None,
+    }
+}
+
 /// Moves `value` into a declared property's slot, or says `false` so that
 /// the general path does it: for a reference in the slot, and for an empty
 /// slot unless `fill_missing` (see `PropertyTable::fills_missing_directly`).
 #[inline(always)]
-pub(super) fn write_slot_direct(
+pub(crate) fn write_slot_direct(
     object: &Object,
     slot: usize,
     value: &mut Option<Value>,
@@ -1706,7 +1743,7 @@ impl Machine<'_> {
             Some(I::Clear { reg })
                 if *reg != dst
                     && matches!(
-                        self.registers.slot_at(base + reg.index()),
+                        self.registers.slot_at(base + reg.index()).as_deref(),
                         Some(Some(
                             Value::Int(_) | Value::String(_) | Value::InternedStr(_)
                         ))
@@ -1718,7 +1755,10 @@ impl Machine<'_> {
             _ => None,
         };
         if let Some((next, discard)) = null_successor(code, branch, dst, &value)
-            && matches!(self.registers.slot_at(base + dst.index()), Some(None))
+            && matches!(
+                self.registers.slot_at(base + dst.index()).as_deref(),
+                Some(None)
+            )
         {
             if let Some(reg) = clear {
                 drop(self.registers.take_defined(base + reg.index()));

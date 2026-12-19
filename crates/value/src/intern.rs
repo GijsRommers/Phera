@@ -34,12 +34,44 @@ pub struct InternedStr {
     hash: u64,
     numeric: i64,
     bytes: &'static [u8],
+    /// The string's place in the process table, for [`InternedStr::from_id`].
+    id: u32,
     is_numeric: bool,
     truthy: bool,
     text: TextKind,
 }
 
+/// Every interned string by its number, in chunks that never move: one
+/// process-wide array that readers index without a lock.
+const ID_CHUNK: usize = 4_096;
+/// The cap, and the strings that are interned whatever the cap says (the
+/// empty one and the single bytes).
+const ID_CHUNKS: usize = MAX_INTERNED_STRINGS / ID_CHUNK + 1;
+
+type IdChunk = Box<[OnceLock<&'static InternedStr>]>;
+static BY_ID: [OnceLock<IdChunk>; ID_CHUNKS] = [const { OnceLock::new() }; ID_CHUNKS];
+
 impl InternedStr {
+    /// The string's number: dense, and the same for the whole process.
+    #[inline(always)]
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// The string with number `id`, which came from [`InternedStr::id`].
+    #[inline(always)]
+    pub fn from_id(id: u32) -> &'static InternedStr {
+        let id = id as usize;
+        match BY_ID
+            .get(id / ID_CHUNK)
+            .and_then(OnceLock::get)
+            .and_then(|chunk| chunk[id % ID_CHUNK].get())
+        {
+            Some(string) => string,
+            None => Self::empty(),
+        }
+    }
+
     /// Interns `bytes` in the process-wide table, returning a canonical
     /// `&'static InternedStr`, or `None` if `bytes` is too long or the table
     /// cap has been reached.
@@ -410,14 +442,20 @@ impl InternTable {
         };
         let numeric = numeric_string_key(leaked_bytes);
         let truthy = !(leaked_bytes.is_empty() || leaked_bytes == b"0");
+        let id = self.entries.len();
         let entry: &'static InternedStr = Box::leak(Box::new(InternedStr {
             hash,
             numeric: numeric.unwrap_or(0),
             bytes: leaked_bytes,
+            id: id as u32,
             is_numeric: numeric.is_some(),
             truthy,
             text: TextKind::of(leaked_bytes),
         }));
+        let chunk =
+            BY_ID[id / ID_CHUNK].get_or_init(|| (0..ID_CHUNK).map(|_| OnceLock::new()).collect());
+        // The table's lock is held, so nobody else has this number.
+        let _ = chunk[id % ID_CHUNK].set(entry);
         self.total_bytes += leaked_bytes.len();
         self.entries.insert_unique(hash, entry, |other| other.hash);
         entry
@@ -482,6 +520,15 @@ fn find_shared(hash: u64, bytes: &[u8]) -> Option<&'static InternedStr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_finds_its_string() {
+        for text in [&b""[..], b"x", b"a_number_finds_its_string"] {
+            let string = InternedStr::try_intern(text).unwrap();
+            assert!(std::ptr::eq(InternedStr::from_id(string.id()), string));
+        }
+        assert!(InternedStr::from_id(u32::MAX).as_bytes().is_empty());
+    }
 
     #[test]
     fn finding_never_interns() {

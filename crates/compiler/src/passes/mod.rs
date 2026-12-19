@@ -16,8 +16,11 @@ pub(crate) mod takes;
 
 mod clear_flow;
 mod clear_sets;
+mod guard_layout;
 mod object_liveness;
 mod operand_regs;
+mod scratch;
+pub use scratch::string_scratch_dead;
 
 pub use operand_regs::visit as register_operands;
 pub(crate) mod word_lower;

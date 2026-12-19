@@ -71,6 +71,20 @@ fn fold_leading_strings(
 }
 
 impl Compiler<'_> {
+    /// PHP evaluates constant xor operands while compiling the file. A NaN
+    /// conversion therefore warns before the file can install a handler.
+    fn constant_xor_operand(&self, operand: &ast::Expression) -> Option<phera_value::Value> {
+        if let ast::ExpressionKind::Name(name) = &operand.kind {
+            let (resolved, _) = self.resolve(name, crate::policies::NameKind::Constant);
+            return match resolved.as_str() {
+                "NAN" => Some(phera_value::Value::Float(f64::NAN)),
+                "INF" => Some(phera_value::Value::Float(f64::INFINITY)),
+                _ => None,
+            };
+        }
+        super::match_constants::match_constant(operand)
+    }
+
     /// Walk long left-associated binary chains without growing the Rust call stack.
     pub(crate) fn compile_expression(
         &mut self,
@@ -94,6 +108,28 @@ impl Compiler<'_> {
                     line: self.lines.line(node.span.start),
                 });
                 node = left;
+            }
+            if let [
+                BinaryStep {
+                    operator: ast::BinaryOperator::Xor,
+                    right,
+                    line,
+                },
+            ] = &spine[..]
+                && let Some(left) = self.constant_xor_operand(node)
+                && let Some(right) = self.constant_xor_operand(right)
+            {
+                let mut diagnostics = phera_value::CollectDiagnostics::default();
+                let result = phera_value::cast_to_bool(&left, &mut diagnostics)
+                    ^ phera_value::cast_to_bool(&right, &mut diagnostics);
+                for (_, message) in diagnostics.entries {
+                    self.declaration_warnings
+                        .push(phera_bytecode::DeclarationWarning {
+                            message,
+                            line: *line as u32,
+                        });
+                }
+                return self.literal(Constant::Bool(result), *line);
             }
             let folded = fold_leading_strings(node, &mut spine);
             // Backing storage is a lexical property of a hook, including references

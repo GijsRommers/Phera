@@ -10,18 +10,26 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: build-pgo.sh [--target TRIPLE] [--no-locked] [--word-vm] [--train-with PATH]
+Usage: build-pgo.sh [--target TRIPLE] [--no-locked] [--neon] [--borrowed-string-calls] [--borrowed-output-calls] [--compiled-sequences] [--train-with PATH] [--bolt-output PATH]
 
 Builds a PGO-optimized `phera` release binary in the workspace target directory.
-  --word-vm          Enable experimental compact dispatch in both passes.
+  --neon             Enable optional call optimizations and AOT class queries.
+  --borrowed-string-calls, --borrowed-output-calls, --compiled-sequences
+                     Accepted for compatibility. The interpreter uses
+                     borrowed calls and compiled sequences by default.
   --train-with PATH  Run this executable instead of generic training. It receives
                      the instrumented binary path as its only argument.
+  --bolt-output PATH  Also write a BOLT-optimized copy on Linux x86-64.
+                      Requires --train-with, perf with branch sampling,
+                      readelf, perf2bolt and llvm-bolt. The trainer must
+                      support repeated runs and verify the resulting binary.
 Requires the rustup `llvm-tools` component (or `llvm-profdata` in PATH) and `python3`.
 EOF
 }
 
 target=""
 trainer=""
+bolt_output=""
 feature_args=()
 locked_args=(--locked)
 
@@ -35,8 +43,27 @@ while [[ $# -gt 0 ]]; do
             target="$2"
             shift 2
             ;;
-        --word-vm)
-            feature_args=(--features word-vm)
+        --neon|--borrowed-output-calls)
+            feature_args+=(--features "${1#--}")
+            shift
+            ;;
+        --bolt-output)
+            if [[ -z "${2:-}" ]]; then
+                echo "--bolt-output needs a destination path." >&2
+                exit 2
+            fi
+            bolt_output="$2"
+            if [[ "$bolt_output" != /* ]]; then
+                bolt_output="$PWD/$bolt_output"
+            fi
+            shift 2
+            ;;
+        --borrowed-string-calls)
+            feature_args+=(--features borrowed-string-calls)
+            shift
+            ;;
+        --compiled-sequences)
+            feature_args+=(--features compiled-sequences)
             shift
             ;;
         --train-with)
@@ -84,6 +111,20 @@ find_llvm_profdata() {
     return 1
 }
 
+if [[ -n "$bolt_output" ]]; then
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    if [[ "$host" != x86_64-*linux* || "${target:-$host}" != "$host" || -z "$trainer" ]]; then
+        echo "--bolt-output requires a native Linux x86-64 build and --train-with." >&2
+        exit 2
+    fi
+    for tool in perf perf2bolt llvm-bolt readelf; do
+        if ! command -v "$tool" >/dev/null; then
+            echo "Missing BOLT prerequisite: $tool" >&2
+            exit 1
+        fi
+    done
+fi
+
 llvm_profdata=$(find_llvm_profdata)
 
 workdir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/phera-pgo.XXXXXX")
@@ -109,7 +150,7 @@ base_rustflags="${RUSTFLAGS:-}"
 # Leap 4 L1I code layout on top of any caller flags on Linux x86_64 (ELF):
 # split the cold basic blocks of hot functions into `.text.unlikely` and align
 # functions to 64 B. Repeated here because an env `RUSTFLAGS` overrides
-# `.cargo/config.toml`, and both PGO passes must lay code out alike.
+# `.cargo/config.toml`. BOLT handles splitting itself on the final pass.
 layout_flags=""
 if [[ "${target:-}" == x86_64-*linux* ]] || { [[ -z "${target:-}" ]] && [[ "$(uname -s)" == "Linux" ]] && [[ "$(uname -m)" == "x86_64" ]]; }; then
     layout_flags="-Cllvm-args=-split-machine-functions -Cllvm-args=-align-all-functions=6"
@@ -336,7 +377,16 @@ echo "==> [3/4] Merging ${#profraw_files[@]} profile files with $llvm_profdata"
 "$llvm_profdata" show --topn=5 "$prof_data"
 
 echo "==> [4/4] Building final fat-LTO PGO release binary"
-RUSTFLAGS="${base_rustflags:+$base_rustflags }${layout_flags:+$layout_flags }-Cprofile-use=$prof_data" \
-    cargo build "${build_args[@]}"
+if [[ -n "$bolt_output" ]]; then
+    # Cargo appends RUSTFLAGS after the cargo rustc arguments. Disable
+    # pre-splitting here so BOLT gets the complete control-flow graph.
+    RUSTFLAGS="${base_rustflags:+$base_rustflags }-Cllvm-args=-split-machine-functions=false -Cllvm-args=-align-all-functions=4 -Cprofile-use=$prof_data" \
+        cargo rustc "${build_args[@]}" -- -C link-arg=-Wl,--emit-relocs
+    python3 tools/bolt.py "$binary" --train-with "$trainer" --output "$bolt_output"
+    echo "==> Built BOLT release binary: $bolt_output"
+else
+    RUSTFLAGS="${base_rustflags:+$base_rustflags }${layout_flags:+$layout_flags }-Cprofile-use=$prof_data" \
+        cargo build "${build_args[@]}"
+fi
 
 echo "==> Built PGO release binary: $binary"

@@ -36,7 +36,38 @@ impl Machine<'_> {
         instruction: Instruction,
         work: &mut usize,
     ) -> Step {
-        let step = match instruction {
+        if !GUARDED
+            && self.runs_lean()
+            && let Some((function, call)) = self.plain_php_call()
+        {
+            let first = Position {
+                ip: position.ip - 1,
+                ..position
+            };
+            self.work = *work;
+            let step = self.fill_window(first, function, call, true);
+            *work = self.work;
+            return match step {
+                Step::Done(ip) if ip == first.ip => Step::Slow,
+                step => step,
+            };
+        }
+        let step = self.send_one(position, instruction);
+        if !matches!(step, Step::Done(ip) if ip == position.ip) || !self.runs_lean() {
+            return step;
+        }
+        self.work = *work;
+        let done = self.continue_call::<GUARDED>(position, true);
+        *work = self.work;
+        done
+    }
+
+    /// One send to the innermost prepared call, of any kind. `position` is
+    /// after the instruction; [`Step::Slow`] for one that is not a send, or
+    /// that needs the VM, with nothing changed.
+    #[inline]
+    pub(super) fn send_one(&mut self, position: Position, instruction: Instruction) -> Step {
+        match instruction {
             Instruction::SendLocal { local } => match self.send(position, local) {
                 Step::Slow => self.send_reference(position, local),
                 step => step,
@@ -45,15 +76,8 @@ impl Machine<'_> {
             Instruction::SendValue { src, .. } => self.send(position, src),
             Instruction::SendSpread { src } => self.send_array_spread(position, src),
             Instruction::SendPath { path } => self.send_path_value(position, path),
-            _ => return Step::Slow,
-        };
-        if !matches!(step, Step::Done(ip) if ip == position.ip) || !self.runs_lean() {
-            return step;
+            _ => Step::Slow,
         }
-        self.work = *work;
-        let done = self.continue_call::<GUARDED>(position, true);
-        *work = self.work;
-        done
     }
 
     /// After an instruction that prepared a call to a PHP function: the
@@ -73,6 +97,12 @@ impl Machine<'_> {
         if GUARDED && self.ids.has_doomed() {
             return Step::Done(position.ip);
         }
+        if !GUARDED
+            && enter
+            && let Some((function, call)) = self.plain_php_call()
+        {
+            return self.fill_window(position, function, call, true);
+        }
         let table = self.code;
         let code = table.instructions(position.frame.function);
         let mut ip = position.ip;
@@ -88,18 +118,18 @@ impl Machine<'_> {
             };
             let step = match instruction {
                 Instruction::LoadInt { dst, value } => {
-                    let slots = self.registers.tail_mut(position.frame.base());
+                    let slots = &mut self.registers.tail_mut(position.frame.base());
                     scalar(
                         store_integer::<GUARDED, _>(slots, dst, i64::from(value)),
                         at,
                     )
                 }
                 Instruction::LoadNull { dst } => {
-                    let slots = self.registers.tail_mut(position.frame.base());
+                    let slots = &mut self.registers.tail_mut(position.frame.base());
                     scalar(store::<GUARDED, _>(slots, dst, Value::Null), at)
                 }
                 Instruction::LoadBool { dst, value } => {
-                    let slots = self.registers.tail_mut(position.frame.base());
+                    let slots = &mut self.registers.tail_mut(position.frame.base());
                     scalar(store::<GUARDED, _>(slots, dst, Value::Bool(value)), at)
                 }
                 Instruction::LoadConst { dst, constant } => self.load_constant(at, dst, constant),
@@ -123,7 +153,7 @@ impl Machine<'_> {
                 // A load that feeds a later send.
                 _ if !GUARDED => match self.operand(at, &instruction) {
                     Some((dst, value)) => {
-                        let slots = self.registers.tail_mut(position.frame.base());
+                        let slots = &mut self.registers.tail_mut(position.frame.base());
                         scalar(store::<GUARDED, _>(slots, dst, value), at)
                     }
                     None => return Step::Done(ip),

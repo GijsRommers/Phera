@@ -18,7 +18,11 @@ impl Vm {
         }
         if let Some(frame) = self.current() {
             for (name, register) in frame.named_registers() {
-                if let Some(Some(value)) = frame.slots(&self.registers).get(register.index()) {
+                if let Some(Some(value)) = frame
+                    .slots(&self.registers)
+                    .get(register.index())
+                    .as_deref()
+                {
                     array.insert(ArrayKey::str(name.as_str()), value.deref().clone());
                 }
             }

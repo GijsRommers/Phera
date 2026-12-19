@@ -1,0 +1,1027 @@
+//! Activations of compiled code as frames of the interpreter.
+//!
+//! ```text
+//! interpreter frame F ──run_aot2──> body F ──direct call──> body g ──> body h
+//!                                    shadows: [ F@12 | g@7 ]
+//! ```
+//!
+//! While compiled code runs, its callers are sixteen bytes each on the
+//! shadow stack. They become frames of the call stack in two cases:
+//!
+//! * Something is about to look at the call stack, or to run PHP code in the
+//!   interpreter. [`Vm::flush_shadows`] pushes a frame with `$this` and the
+//!   parameters for each, which [`Vm::drop_shadow`] pops again.
+//! * A body leaves. Each body on the way out hands over its registers,
+//!   innermost first ([`Vm::record_frame`]). Where the interpreter called
+//!   compiled code, [`Vm::rebuild`] pushes them outermost first and prepares
+//!   the calls each was making by repeating its `Init` and `Send`s.
+//!
+//! When the interpreter itself still has frames above (a class to load, a
+//! socket to wait for), those are [lifted](Vm::lift) off first and put back
+//! on top, behind windows that may have moved.
+
+use phera_bytecode::{Instruction, Reg};
+use phera_extension_api::NativeError;
+use phera_value::{Object, Value};
+use std::rc::Rc;
+
+use super::abi::{
+    Aot2Exit, Aot2Val, DeoptFrame, NO_THIS, PendingCall, PendingValue, RepSet, ShadowFrame,
+    ShadowParams, SlotValue,
+};
+use super::heap::Heap;
+use super::program::Kind;
+use crate::Vm;
+use crate::calls::call_view::CallView;
+use crate::calls::execution_loop::BatchExit;
+use crate::calls::frame::{Frame, IteratorState, TraversalMode};
+use crate::calls::frame_extras::FrameExtras;
+use crate::calls::pending::php_window;
+use crate::calls::prepared_call::{CallDetails, CallKind, PreparedCall};
+use crate::calls::sends::SentArgument;
+use crate::classes::{Class, Invocation};
+use crate::closures::PendingCapture;
+use crate::code_table::{CodeTable, FunctionIndex};
+use crate::exceptions::Thrown;
+use crate::finally::SavedFinally;
+use crate::iterators::Iterators;
+
+/// How deep compiled code may nest inside interpreter runs it started, each
+/// of which is a few kilobytes of Rust stack.
+pub(super) const NESTING: u32 = 32;
+/// And how many compiled calls may wait at once, in all of those. A body's
+/// frame is a few hundred bytes.
+pub(super) const SHADOWS: usize = 2048;
+/// The interpreter leaves this many for what the bodies it enters call.
+const SPARE: usize = 128;
+
+/// A waiting compiled activation.
+pub(super) struct Shadow {
+    pub(super) frame: ShadowFrame,
+    reps: &'static RepSet,
+    /// Where its parameters start in `Aot2State::params`.
+    params: u32,
+}
+
+/// What the interpreter goes on with after a body left.
+pub(super) type Leave = Result<BatchExit, NativeError>;
+
+/// A register window a body handed over.
+pub(super) struct Recorded {
+    frame: ShadowFrame,
+    this: Option<Rc<Object>>,
+    regs: Vec<(u16, Held)>,
+    result: Value,
+    pending: &'static [PendingCall],
+    /// How many arguments it was called with, if fewer than it has
+    /// parameters and its caller's code does not say.
+    passed: Option<u16>,
+}
+
+enum Held {
+    Value(Value),
+    Loop(IteratorState),
+}
+
+/// Frames taken off the call stack while the ones below them are rebuilt.
+pub(super) struct Lifted {
+    start: usize,
+    frames: Vec<(Frame, Option<FrameExtras>)>,
+    registers: crate::calls::registers::Registers,
+    /// Innermost first.
+    calls: Vec<(PreparedCall, Option<CallDetails>)>,
+    finally: Vec<SavedFinally>,
+    captures: Vec<PendingCapture>,
+}
+
+impl Lifted {
+    /// The lowest frame is a `__clone`, whose result is its `$this`.
+    pub(super) fn returns_this(&mut self) {
+        if let Some((_, extras)) = self.frames.first_mut() {
+            extras.get_or_insert_with(FrameExtras::new).returns_this = true;
+        }
+    }
+}
+
+/// The call instruction a frame stands at.
+pub(super) struct CallAt {
+    pub(super) dst: Reg,
+    /// Where execution goes on.
+    pub(super) next: usize,
+    /// The receiver the instruction empties.
+    taken: Option<Reg>,
+    /// It ends a call other instructions began.
+    prepared: bool,
+}
+
+impl Vm {
+    /// An instruction for the statistics: its line, itself, what it calls.
+    #[cold]
+    fn describe_place(&self, number: u32, pc: u32) -> String {
+        let pc = pc as usize;
+        let Some(function) = self.aot2_function(number) else {
+            return String::new();
+        };
+        let code = self.code.function(function);
+        let line = code.lines.get(pc).copied().unwrap_or_default();
+        let op = code.instructions.get(pc);
+        let names = |at: usize| {
+            let unit = self.code.unit(function);
+            let symbol = |id: phera_bytecode::SymbolId| unit.symbols[id.index()].name.as_str();
+            match code.instructions[at] {
+                Instruction::InitCall { function, .. }
+                | Instruction::CallNativeDirect { function, .. } => symbol(function),
+                Instruction::InitMethodCall { method, .. } => unit.names[method.index()].as_str(),
+                Instruction::InitStaticCall { method, .. } => symbol(method),
+                Instruction::CallMethod { site, .. } => {
+                    unit.names[code.method_sites[site.index()].method.index()].as_str()
+                }
+                _ => "",
+            }
+        };
+        let call = begun_at(&self.code, function, pc).map_or("", |(at, _)| names(at));
+        format!("line {line}: {op:?} {call}")
+    }
+}
+
+pub(super) fn call_at(code: &CodeTable, function: FunctionIndex, pc: usize) -> Option<CallAt> {
+    let (dst, next, taken, prepared) = match *code.instructions(function).get(pc)? {
+        Instruction::Call { dst, .. } => (dst, pc + 1, None, true),
+        Instruction::CallDirect { dst, .. } | Instruction::CallNativeDirect { dst, .. } => {
+            (dst, pc + 1, None, false)
+        }
+        Instruction::Clone { dst, .. } => (dst, pc + 1, None, false),
+        Instruction::CallMethod { site, dst, .. } => {
+            let site = code.function(function).method_sites.get(site.index())?;
+            let taken = site.receiver_taken.then_some(site.receiver);
+            (dst, site.after.index(), taken, false)
+        }
+        _ => return None,
+    };
+    Some(CallAt {
+        dst,
+        next,
+        taken,
+        prepared,
+    })
+}
+
+/// What `Call` at `pc` ends: the index of the instruction that began the
+/// call, and how many arguments were sent.
+pub(super) fn begun_at(
+    code: &CodeTable,
+    function: FunctionIndex,
+    pc: usize,
+) -> Option<(usize, usize)> {
+    use Instruction as I;
+    let instructions = code.instructions(function);
+    match *instructions.get(pc)? {
+        I::CallDirect { count, .. } | I::CallNativeDirect { count, .. } => {
+            return Some((pc, count.into()));
+        }
+        I::CallMethod { site, .. } => {
+            let site = code.function(function).method_sites.get(site.index())?;
+            return Some((pc, site.arguments.into()));
+        }
+        I::Clone { .. } => return Some((pc, 0)),
+        _ => {}
+    }
+    let (mut inner, mut sent) = (0, 0);
+    for (at, instruction) in instructions.get(..pc)?.iter().enumerate().rev() {
+        match instruction {
+            I::Call { .. } | I::MakeCallable { .. } => inner += 1,
+            I::InitCall { .. }
+            | I::InitMethodCall { .. }
+            | I::InitStaticCall { .. }
+            | I::InitDynamicCall { .. }
+            | I::InitUserCallback { .. }
+            | I::DynamicMethodCall { .. }
+            | I::StaticCall { .. }
+            | I::New { .. }
+            | I::NewDynamic { .. } => {
+                if inner == 0 {
+                    return Some((at, sent));
+                }
+                inner -= 1;
+            }
+            // As many as the array had: only the call itself knows.
+            I::SendSpread { .. } if inner == 0 => sent = SPREAD,
+            I::SendValue { .. }
+            | I::SendTake { .. }
+            | I::SendConst { .. }
+            | I::SendLocal { .. }
+            | I::SendPath { .. }
+                if inner == 0 =>
+            {
+                sent = sent.saturating_add(1);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// More arguments than any function has parameters.
+const SPREAD: usize = usize::MAX;
+
+impl Vm {
+    // Shadows.
+
+    #[inline]
+    pub(super) fn push_shadow_frame(
+        &mut self,
+        frame: ShadowFrame,
+        params: ShadowParams<'_>,
+    ) -> bool {
+        let state = &mut self.aot2;
+        if state.shadows.len() >= SHADOWS {
+            return false;
+        }
+        state.shadows.push(Shadow {
+            frame,
+            reps: params.reps,
+            params: state.params.len() as u32,
+        });
+        // Short lists, for which a `memcpy` is mostly the call.
+        match *params.regs {
+            [] => {}
+            [a] => state.params.push(a),
+            [a, b] => state.params.extend([a, b]),
+            [a, b, c] => state.params.extend([a, b, c]),
+            ref regs => state.params.extend_from_slice(regs),
+        }
+        true
+    }
+
+    #[inline]
+    pub(super) fn drop_shadow(&mut self) {
+        let state = &mut self.aot2;
+        if let Some(shadow) = state.shadows.pop() {
+            state.params.truncate(shadow.params as usize);
+        }
+        if state.shadows.len() < state.flushed {
+            self.pop_flushed();
+        }
+    }
+
+    #[inline(never)]
+    fn pop_flushed(&mut self) {
+        let state = &mut self.aot2;
+        state.flushed = state.shadows.len();
+        if state.flushed == state.entry {
+            // The interpreter's own frame: only the copies go.
+            if let Some(&frame) = self.call_stack.current() {
+                let count = php_window(&self.code, frame.function);
+                self.registers.clear_arguments(frame.base(), count);
+            }
+        } else if let Some(frame) = self.call_stack.pop() {
+            self.registers.release_frame(frame.start(), frame.base());
+        }
+    }
+
+    /// Gives every waiting activation a frame. The innermost one is then the
+    /// current frame, behind its call.
+    #[inline]
+    pub(super) fn flush_shadows(&mut self) {
+        self.request_heap_mut().settle();
+        while self.aot2.flushed < self.aot2.shadows.len() {
+            self.flush_next();
+        }
+    }
+
+    #[inline(never)]
+    fn flush_next(&mut self) {
+        let index = self.aot2.flushed;
+        self.aot2.flushed += 1;
+        let shadow = &self.aot2.shadows[index];
+        let frame = shadow.frame;
+        if index != self.aot2.entry {
+            let caller = self.aot2.shadows[index - 1].frame;
+            self.push_frame_of(frame, Some((caller, false)));
+        }
+        let shadow = &self.aot2.shadows[index];
+        let Some(top) = self.call_stack.current_mut() else {
+            return;
+        };
+        top.set_ip(frame.resume_pc as usize + 1);
+        let base = top.base();
+        let state = &self.aot2;
+        let end = state
+            .shadows
+            .get(index + 1)
+            .map_or(state.params.len(), |next| next.params as usize);
+        for (slot, &raw) in state.params[shadow.params as usize..end].iter().enumerate() {
+            let value = match shadow.reps.read(slot, raw) {
+                SlotValue::Empty => continue,
+                SlotValue::Int(value) => Value::Int(value),
+                SlotValue::Boxed(value) if value.is_undef() => continue,
+                SlotValue::Boxed(value) => self.request_heap().export(value),
+            };
+            self.registers.put(base + slot, value);
+        }
+    }
+
+    /// Pushes an empty frame for a compiled activation, called by `caller`
+    /// (whose call the interpreter will return to, if the flag says so), or
+    /// by the runtime.
+    fn push_frame_of(&mut self, frame: ShadowFrame, caller: Option<(ShadowFrame, bool)>) {
+        let Some(function) = self.aot2_function(frame.func_id) else {
+            return;
+        };
+        let facts = self.code.facts(function);
+        let scope = facts.class();
+        let optional = facts.required < facts.parameters;
+        let mut kind = match scope {
+            Some(_) => CallKind::Method,
+            None => CallKind::Function,
+        };
+        let mut destination = None;
+        let mut passed = None;
+        if let Some((caller, returns)) = caller
+            && let Some(calling) = self.aot2_function(caller.func_id)
+        {
+            let pc = caller.resume_pc as usize;
+            destination = call_at(&self.code, calling, pc).map(|call| call.dst);
+            if (returns || optional)
+                && let Some((begun, sent)) = begun_at(&self.code, calling, pc)
+            {
+                if matches!(
+                    self.code.instructions(calling)[begun],
+                    Instruction::New { .. }
+                ) {
+                    kind = CallKind::Constructor;
+                }
+                let sent = match caller.flags >> ShadowFrame::SENT_SHIFT {
+                    0 => sent,
+                    spread => spread as usize - 1,
+                };
+                passed = (optional && sent < usize::from(facts.parameters)).then_some(sent);
+            }
+        }
+        let start = self.registers.len();
+        let base = start + kind.prefix();
+        self.registers
+            .grow_to(base + php_window(&self.code, function));
+        let mut pushed = Frame::of_kind(function, kind, base, destination);
+        if let Some(passed) = passed {
+            pushed = pushed.with_passed(passed);
+        }
+        self.call_stack.push(pushed);
+        if frame.flags & ShadowFrame::STATIC_CLASS != 0 {
+            if let Some(called) = self.aot2.class_index(frame.this_handle)
+                && scope != Some(called)
+            {
+                self.call_stack.set_called(called);
+            }
+        } else if frame.this_handle != NO_THIS
+            && kind != CallKind::Function
+            && let Some(object) = self.request_heap().object(frame.this_handle)
+        {
+            self.registers.put(start, Value::Object(object.clone()));
+        }
+    }
+
+    // Leaving.
+
+    /// Keeps what a body handed over until the chain of bodies has unwound.
+    #[cold]
+    pub(super) fn record_frame(&mut self, deopt: DeoptFrame<'_>) {
+        // A `$this` nothing else holds has to survive its caller's exit.
+        if let Some(code) = self.code.aot2() {
+            let frame = deopt.frame;
+            let at = (frame.func_id, frame.resume_pc, frame.flags);
+            code.program
+                .note_leave(at, || self.describe_place(at.0, at.1));
+        }
+        let heap = self.request_heap_mut();
+        let mut regs = Vec::with_capacity(deopt.regs.len());
+        for &(register, value) in deopt.regs {
+            if value.is_undef() {
+                continue;
+            }
+            let held = if Heap::is_iterator(value) {
+                match heap.take_iter(value) {
+                    Some(iter) => Held::Loop(IteratorState {
+                        snapshot: Some(iter.array),
+                        traversal: None,
+                        traversal_mode: TraversalMode::Value,
+                        property_hooks: None,
+                        source: None,
+                        position: iter.current,
+                        started: iter.started,
+                        bulk_resume: false,
+                    }),
+                    None => continue,
+                }
+            } else {
+                Held::Value(heap.take(value))
+            };
+            regs.push((register, held));
+        }
+        let result = heap.take(deopt.result);
+        let this = match deopt.frame.flags & ShadowFrame::STATIC_CLASS {
+            0 => heap.object(deopt.frame.this_handle).cloned(),
+            _ => None,
+        };
+        self.aot2.recorded.push(Recorded {
+            frame: deopt.frame,
+            this,
+            regs,
+            result,
+            pending: deopt.pending,
+            passed: None,
+        });
+    }
+
+    /// How many arguments the runtime called the outermost recorded body with.
+    pub(super) fn record_passed(&mut self, passed: usize) {
+        if let Some(outermost) = self.aot2.recorded.last_mut() {
+            outermost.passed = Some(passed as u16);
+        }
+    }
+
+    /// Turns the recorded activations into frames, outermost first, with the
+    /// lifted ones on top, and says what the interpreter has to do first.
+    /// `entered`: the outermost activation is the interpreter's own frame.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn rebuild(&mut self, entered: bool) -> Option<Leave> {
+        let mut recorded = std::mem::take(&mut self.aot2.recorded);
+        let mut leave = None;
+        let mut caller = None;
+        let mut entered = entered;
+        let bridged = self.aot2.resume.is_some();
+        while let Some(frame) = recorded.pop() {
+            if !std::mem::take(&mut entered) {
+                self.push_frame_of(frame.frame, caller.map(|frame| (frame, true)));
+                if let Some(passed) = frame.passed
+                    && let Some(top) = self.call_stack.current_mut()
+                {
+                    *top = top.with_passed(passed.into());
+                }
+                if let Some(this) = &frame.this
+                    && let Some(top) = self.call_stack.current()
+                    && top.kind() != CallKind::Function
+                {
+                    self.registers.put(top.start(), Value::Object(this.clone()));
+                }
+            }
+            caller = Some(frame.frame);
+            let innermost = recorded.is_empty();
+            if let Err(error) = self.fill_frame(frame, innermost) {
+                // Only the innermost frame can stand at a lookup that fails.
+                leave = Some(Err(error));
+                break;
+            }
+        }
+        recorded.clear();
+        self.aot2.recorded = recorded;
+        if let Some(lifted) = self.aot2.lifted.take() {
+            // A bridged frame made its calls itself, results and all.
+            self.put_back(*lifted, caller.filter(|_| !bridged));
+        }
+        if let Some(stored) = self.aot2.leave.take() {
+            return Some(stored);
+        }
+        if leave.is_some() {
+            return leave;
+        }
+        if let Some(Value::Object(object)) = self.aot2.exception.take() {
+            return Some(Err(Thrown::from_object(object).into_error()));
+        }
+        self.due_work()
+    }
+
+    /// What has to run before the next instruction.
+    #[inline]
+    pub(super) fn due_work(&self) -> Option<Leave> {
+        if self.destructors_due() {
+            return Some(Ok(BatchExit::Destructors));
+        }
+        if self.pending_callbacks || self.generator_releases_pending() {
+            return Some(Ok(BatchExit::Handlers));
+        }
+        None
+    }
+
+    /// Fills the current frame from a recorded activation.
+    fn fill_frame(&mut self, recorded: Recorded, innermost: bool) -> Result<(), NativeError> {
+        let Some(&top) = self.call_stack.current() else {
+            return Err(internal_error!("compiled frame"));
+        };
+        let (function, base) = (top.function, top.base());
+        let body = self.code.function(function);
+        let registers = usize::from(body.registers);
+        let loops = registers + usize::from(body.iterators);
+        let window = php_window(&self.code, function);
+        self.registers.clear_arguments(base, window);
+        let mut waiting: Vec<(u16, Value)> = Vec::new();
+        for (register, held) in recorded.regs {
+            let slot = usize::from(register);
+            match held {
+                Held::Value(value) if slot < registers => self.registers.put(base + slot, value),
+                Held::Value(value) => waiting.push((register, value)),
+                Held::Loop(state) if slot < loops => {
+                    let iterators: &mut Iterators = self.call_stack.current_iterators_mut();
+                    iterators.insert((slot - registers) as u16, state);
+                }
+                Held::Loop(_) => {}
+            }
+        }
+        if innermost && let Some((position, was)) = self.aot2.resume.take() {
+            // The interpreter ran this frame already, calls included; only
+            // those around that are to be prepared again.
+            for call in recorded.pending {
+                if !self.prepare_again(call, (function, base), &mut waiting)? {
+                    return Err(internal_error!("a call that was found before"));
+                }
+            }
+            self.set_position(position);
+            for capture in self.closure_captures.iter_mut().rev() {
+                if capture.base != was {
+                    break;
+                }
+                capture.base = base;
+            }
+            return Ok(());
+        }
+        let pc = recorded.frame.resume_pc as usize;
+        let has = |flag: u32| recorded.frame.flags & flag != 0;
+        let acted = has(ShadowFrame::AWAIT_RESULT
+            | ShadowFrame::RESULT_READY
+            | ShadowFrame::PENDING_EXCEPTION);
+        let call = call_at(&self.code, function, pc);
+        let mut pending = recorded.pending;
+        let mut made = None;
+        if acted
+            && call.as_ref().is_some_and(|call| call.prepared)
+            && let Some((last, before)) = pending.split_last()
+        {
+            // This call is over, or its callee's frame comes next.
+            pending = before;
+            if let PendingValue::Slot(slot) = last.receiver
+                && let Some(Instruction::New { .. }) =
+                    self.code.instructions(function).get(last.init_pc as usize)
+            {
+                made = take_slot(&mut waiting, slot);
+            }
+        }
+        for call in pending {
+            if !self.prepare_again(call, (function, base), &mut waiting)? {
+                // Nothing happened since the lookup, which fails: it is
+                // repeated where PHP reports it.
+                self.set_position(call.init_pc as usize);
+                return Ok(());
+            }
+        }
+        drop(waiting);
+        if !acted {
+            self.set_position(pc);
+            return Ok(());
+        }
+        let next = call.as_ref().map_or(pc + 1, |call| call.next);
+        if has(ShadowFrame::PENDING_EXCEPTION) {
+            // Handlers are found by the instruction before.
+            self.set_position(pc + 1);
+            return Ok(());
+        }
+        let result = if has(ShadowFrame::RESULT_READY) {
+            Some(recorded.result)
+        } else if innermost && self.aot2.lifted.is_none() {
+            self.aot2.answer.take()
+        } else {
+            None
+        };
+        self.set_position(next);
+        if let Some(taken) = call.as_ref().and_then(|call| call.taken) {
+            self.registers.clear_arguments(base + taken.index(), 1);
+        }
+        if let Some(result) = result {
+            let destination = match (&call, &self.code.instructions(function)[pc]) {
+                (Some(call), _) => call.dst,
+                (None, &Instruction::IterNext { value, .. })
+                | (None, &Instruction::IterNextKeyed { value, .. }) => value,
+                _ => return Err(internal_error!("a result without a destination")),
+            };
+            let value = made.unwrap_or(result);
+            self.registers.put(base + destination.index(), value);
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_position(&mut self, ip: usize) {
+        if let Some(frame) = self.call_stack.current_mut() {
+            frame.set_ip(ip);
+        }
+    }
+
+    /// Repeats the instructions that began a call, with the values the body
+    /// has for it. `false`, with nothing done, when the lookup fails.
+    fn prepare_again(
+        &mut self,
+        call: &PendingCall,
+        (function, base): (FunctionIndex, usize),
+        waiting: &mut Vec<(u16, Value)>,
+    ) -> Result<bool, NativeError> {
+        let at = call.init_pc as usize;
+        self.set_position(at + 1);
+        let receiver = match call.receiver {
+            PendingValue::None => None,
+            PendingValue::Copy(register) | PendingValue::Move(register) => {
+                let slot = base + usize::from(register);
+                self.registers.one(slot).as_slice()[0].clone()
+            }
+            PendingValue::Slot(slot) => take_slot(waiting, slot),
+            PendingValue::Constant(constant) => self.constant_value(constant),
+        };
+        let instruction = self.code.instructions(function)[at];
+        let calls = self.call_stack.call_depth();
+        let top = self.registers.len();
+        if self.begin_again(instruction, receiver).is_err() {
+            self.call_stack.truncate_calls(calls);
+            self.registers.truncate(top);
+            return Ok(false);
+        }
+        for (index, argument) in call.args.iter().enumerate() {
+            let value = match *argument {
+                PendingValue::None => continue,
+                PendingValue::Copy(register) => {
+                    let view = CallView::top(&self.code, &self.call_stack)?;
+                    let parameters = view.parameters();
+                    let referenced = parameters
+                        .receiving(index)
+                        .is_some_and(|parameter| parameters.by_reference(parameter));
+                    if referenced {
+                        self.send(SentArgument::Local(Reg(register)))?;
+                        continue;
+                    }
+                    self.registers.one(base + usize::from(register)).as_slice()[0].clone()
+                }
+                PendingValue::Move(register) => {
+                    self.registers.take_defined(base + usize::from(register))
+                }
+                PendingValue::Slot(slot) => take_slot(waiting, slot),
+                PendingValue::Constant(constant) => self.constant_value(constant),
+            };
+            let value = match value.unwrap_or_default() {
+                reference @ Value::Reference(_) => reference.deref().clone(),
+                value => value,
+            };
+            self.store_sent_value(index, value)?;
+        }
+        Ok(true)
+    }
+
+    fn begin_again(
+        &mut self,
+        instruction: Instruction,
+        receiver: Option<Value>,
+    ) -> Result<(), NativeError> {
+        match (instruction, receiver) {
+            (Instruction::InitCall { function }, _) => self.init_call(function),
+            (
+                Instruction::InitStaticCall {
+                    class,
+                    method,
+                    binding,
+                },
+                _,
+            ) => self.prepare_known_static_call(class, method, binding),
+            (Instruction::InitMethodCall { method, .. }, Some(Value::Object(object))) => {
+                let name = self
+                    .current()
+                    .and_then(|frame| frame.unit().names.get(method.index()).cloned())
+                    .ok_or_else(|| internal_error!("method name"))?;
+                let class = self.class_of_object(&object)?;
+                self.prepare_method(class, Some(object), &name, Invocation::Method)
+            }
+            (Instruction::DynamicMethodCall { method, .. }, Some(Value::Object(object))) => {
+                let name = self.method_name(method)?;
+                let class = self.class_of_object(&object)?;
+                self.prepare_method(class, Some(object), &name, Invocation::Method)
+            }
+            (Instruction::InitDynamicCall { .. }, Some(value)) => {
+                let usage = crate::callables::CallableUse::Direct;
+                let callee = self.resolve_callable_for(&value, usage)?;
+                self.prepare_call(callee)
+            }
+            (Instruction::New { .. }, Some(Value::Object(object))) => {
+                self.prepare_constructor(object)
+            }
+            _ => Err(internal_error!("a compiled call that cannot be repeated")),
+        }
+    }
+
+    pub(super) fn class_of_object(&self, object: &Rc<Object>) -> Result<Rc<Class>, NativeError> {
+        self.classes
+            .for_object(object)
+            .ok_or_else(|| internal_error!("receiver class"))
+    }
+
+    /// Prepares the constructor call of an object that exists already.
+    pub(super) fn prepare_constructor(&mut self, object: Rc<Object>) -> Result<(), NativeError> {
+        let class = self.class_of_object(&object)?;
+        self.prepare_method(class, Some(object), "__construct", Invocation::Constructor)
+    }
+
+    pub(super) fn constant_value(&mut self, constant: u32) -> Option<Value> {
+        let (first, local) = self.aot2_place(Kind::Constant, constant)?;
+        self.code
+            .cache(first)
+            .constants
+            .get(local as usize)
+            .cloned()
+    }
+
+    // Frames of the interpreter above compiled ones.
+
+    /// Takes the frames above the first `depth` off the call stack, with
+    /// their registers from `start` on and everything else of theirs.
+    #[cold]
+    pub(super) fn lift(&mut self, depth: usize, start: usize) {
+        if self.call_stack.depth() == depth && !self.call_stack.has_calls_from(start) {
+            return;
+        }
+        let mut lifted = Lifted {
+            start,
+            frames: Vec::new(),
+            registers: Default::default(),
+            calls: Vec::new(),
+            finally: Vec::new(),
+            captures: Vec::new(),
+        };
+        while self.call_stack.has_calls_from(start) {
+            match self.call_stack.pop_call() {
+                Ok(call) => lifted.calls.push(call),
+                Err(_) => break,
+            }
+        }
+        while self.call_stack.depth() > depth {
+            match self.call_stack.detach_frame() {
+                Some(frame) => lifted.frames.push(frame),
+                None => break,
+            }
+        }
+        lifted.frames.reverse();
+        let first = self
+            .finally_stack
+            .partition_point(|entry| entry.frame_base < start);
+        lifted.finally.extend(self.finally_stack.drain(first..));
+        let first = self
+            .closure_captures
+            .partition_point(|entry| entry.base < start);
+        lifted.captures.extend(self.closure_captures.drain(first..));
+        let _ = self.registers.detach(start, &mut lifted.registers);
+        self.aot2.lifted = Some(Box::new(lifted));
+    }
+
+    /// Puts lifted frames on top of the rebuilt ones. The lowest returns to
+    /// the call that `caller` waits at.
+    fn put_back(&mut self, mut lifted: Lifted, caller: Option<ShadowFrame>) {
+        let moved = self.registers.len() - lifted.start;
+        self.registers.attach(&mut lifted.registers);
+        let waiting = caller.and_then(|caller| {
+            let function = self.aot2_function(caller.func_id)?;
+            let pc = caller.resume_pc as usize;
+            let (begun, _) = begun_at(&self.code, function, pc)?;
+            let instantiates = matches!(
+                self.code.instructions(function)[begun],
+                Instruction::New { .. }
+            );
+            Some((call_at(&self.code, function, pc)?.dst, instantiates))
+        });
+        for (index, (mut frame, extras)) in lifted.frames.into_iter().enumerate() {
+            if index == 0
+                && let Some((destination, instantiates)) = waiting
+                && !frame.returns_to_native_loop()
+            {
+                frame.return_to(destination, instantiates);
+            }
+            self.call_stack.push(frame.moved_to(frame.base() + moved));
+            if let Some(mut extras) = extras {
+                if let Some(saved) = &mut extras.arguments.saved {
+                    *saved += moved;
+                }
+                self.call_stack.attach_extras(extras);
+            }
+        }
+        while let Some((call, details)) = lifted.calls.pop() {
+            let base = call.base() + moved;
+            self.call_stack.restore_call(call.moved_to(base), details);
+        }
+        for mut entry in lifted.finally {
+            entry.frame_base += moved;
+            self.finally_stack.push(entry);
+        }
+        for mut capture in lifted.captures {
+            capture.base += moved;
+            self.closure_captures.push(capture);
+        }
+    }
+
+    // Entering from the interpreter.
+
+    /// Runs the compiled body of the current frame, which stands at its first
+    /// instruction. `None`: the interpreter goes on with the current frame.
+    #[inline(never)]
+    pub(crate) fn run_aot2(&mut self, stop: usize) -> Option<Leave> {
+        let Some(&frame) = self.call_stack.current() else {
+            return Some(Err(internal_error!("no frame to enter")));
+        };
+        let entry = match self.aot2_world_holds() {
+            true => self.enterable(frame),
+            false => None,
+        };
+        let Some((number, entry, this, count)) = entry else {
+            self.aot2.skip = true;
+            self.code.share_with_fast_tier(frame.function);
+            return None;
+        };
+        // Short calls pay only for their own words. Avoid clearing the
+        // maximum-sized argument array at every interpreted entry.
+        let mut short;
+        let mut long;
+        let args = if count <= 3 {
+            short = [Aot2Val::UNDEF; 3];
+            &mut short[..count]
+        } else {
+            long = [Aot2Val::UNDEF; MAX_ARGUMENTS];
+            &mut long[..count]
+        };
+        for (index, arg) in args.iter_mut().enumerate() {
+            *arg = self
+                .registers
+                .take_defined(frame.base() + index)
+                .map_or(Aot2Val::UNDEF, |value| {
+                    self.request_heap_mut().import(value)
+                });
+        }
+        let handle = match &this {
+            Entered::Object(value) => value.handle(),
+            Entered::Class(number) => *number,
+            Entered::None => NO_THIS,
+        };
+        self.count_aot2_entry(number);
+        let outer = std::mem::replace(&mut self.aot2.entry, self.aot2.shadows.len());
+        self.aot2.nested += 1;
+        let exit = entry(self, handle, args);
+        self.aot2.nested -= 1;
+        debug_assert_eq!(self.aot2.shadows.len(), self.aot2.entry);
+        self.aot2.entry = outer;
+        self.aot2.flushed = self.aot2.shadows.len();
+        self.request_heap_mut().settle();
+        if let Entered::Object(value) = this {
+            self.request_heap_mut().dec(value);
+        }
+        match exit {
+            Aot2Exit::Return(value) => {
+                let value = self.request_heap_mut().take(value);
+                self.return_from_aot2(frame, value, stop)
+            }
+            Aot2Exit::Exception => {
+                let error = match self.aot2.exception.take() {
+                    Some(Value::Object(object)) => Thrown::from_object(object).into_error(),
+                    _ => internal_error!("no exception is pending"),
+                };
+                // The body has no handler for it.
+                self.aot2_frame_failed(error)
+            }
+            Aot2Exit::Deopt { pc } => {
+                if pc == Aot2Exit::NO_EFFECT && self.aot2.recorded.is_empty() {
+                    return Some(Err(internal_error!("a compiled body refused to start")));
+                }
+                self.count_aot2_leave(frame.function, number);
+                let leave = self.rebuild(true);
+                self.aot2.skip = self.call_stack.current().is_some_and(|top| top.ip() == 0);
+                leave
+            }
+        }
+    }
+
+    /// The exception leaves the current frame, whose handlers, if it has
+    /// any, do not cover where it was thrown: position zero has none.
+    fn aot2_frame_failed(&mut self, error: NativeError) -> Option<Leave> {
+        self.set_position(0);
+        Some(Err(error))
+    }
+
+    /// Does what `Return` does for a frame whose registers are empty.
+    fn return_from_aot2(&mut self, frame: Frame, value: Value, stop: usize) -> Option<Leave> {
+        let this = if frame.kind().prefix() > 0 {
+            self.registers.take_defined(frame.base() - 1)
+        } else {
+            None
+        };
+        let value = match (frame.kind(), &this) {
+            (CallKind::Constructor, Some(object)) => object.clone(),
+            _ => value,
+        };
+        self.call_stack.pop_for_return();
+        self.registers.release_prepared(frame.start(), frame.base());
+        drop(this);
+        let Some(destination) = frame.destination() else {
+            return Some(Ok(BatchExit::Returned(value)));
+        };
+        if self.call_stack.depth() == stop {
+            return Some(Ok(BatchExit::Returned(value)));
+        }
+        if let Some(caller) = self.call_stack.current() {
+            self.registers
+                .put(caller.base() + destination.index(), value);
+        }
+        self.due_work()
+    }
+
+    /// The body for a frame, what it gets as `this`, and how many arguments,
+    /// if the frame is one a body can stand in for.
+    #[inline]
+    fn enterable(&mut self, frame: Frame) -> Option<(u32, Entry, Entered, usize)> {
+        let (number, entry) = self.code.aot2()?.entry(frame.function)?;
+        let count = self.code.facts(frame.function).parameters as usize;
+        if self.aot2.nested >= NESTING
+            || self.aot2.shadows.len() + SPARE > SHADOWS
+            || frame.has_extras()
+            || frame.returns_to_native_loop()
+            || frame.discards_result()
+            || self.argument_origin != crate::calls::callback_binding::ArgumentOrigin::Php
+            || self.debugger.is_some()
+            || self.count_instructions
+            || count > MAX_ARGUMENTS
+            || self.holds_argument_reference(frame.base(), count)
+        {
+            return None;
+        }
+        let this = match frame.kind() {
+            CallKind::Function => Entered::None,
+            CallKind::Method | CallKind::Constructor => {
+                match self.registers.stored_at(frame.start()) {
+                    Some(Some(Value::Object(object))) => {
+                        let object = Value::Object(object.clone());
+                        Entered::Object(self.request_heap_mut().import(object))
+                    }
+                    _ => {
+                        let depth = self.call_stack.depth() - 1;
+                        let called = self
+                            .call_stack
+                            .called(depth)
+                            .or_else(|| self.code.facts(frame.function).class())?;
+                        let number = self.aot2.class_number(called);
+                        if number == super::abi::NO_CLASS {
+                            return None;
+                        }
+                        Entered::Class(number)
+                    }
+                }
+            }
+            // Its scope and `$this` are the closure object's.
+            CallKind::Closure => return None,
+        };
+        Some((number, entry, this, count))
+    }
+
+    /// Whether one of the `count` argument registers from `base` holds a PHP
+    /// reference.
+    #[inline(always)]
+    fn holds_argument_reference(&self, base: usize, count: usize) -> bool {
+        (0..count).any(|index| {
+            matches!(
+                self.registers.stored_at(base + index),
+                Some(Some(Value::Reference(_)))
+            )
+        })
+    }
+
+    #[inline(always)]
+    pub(super) fn count_aot2_entry(&mut self, number: u32) {
+        if let Some(code) = self.code.aot2() {
+            code.program.count_entry(number, &mut self.aot2.until_count);
+        }
+    }
+
+    #[cold]
+    pub(super) fn count_aot2_leave(&mut self, function: FunctionIndex, number: u32) {
+        if self
+            .code
+            .aot2()
+            .is_some_and(|code| code.program.count_leave(number))
+        {
+            self.code.disable_aot2(function);
+        }
+        self.code.share_with_fast_tier(function);
+    }
+}
+
+pub(super) const MAX_ARGUMENTS: usize = 16;
+
+type Entry = super::program::Aot2Entry<Vm>;
+
+enum Entered {
+    Object(Aot2Val),
+    Class(u32),
+    None,
+}
+
+fn take_slot(waiting: &mut Vec<(u16, Value)>, slot: u16) -> Option<Value> {
+    let at = waiting.iter().position(|(held, _)| *held == slot)?;
+    Some(waiting.swap_remove(at).1)
+}

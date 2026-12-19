@@ -82,12 +82,30 @@ impl DeferredRegistration {
     }
 }
 
+/// A quiet implementation for an exact string and up to two integer arguments.
+/// It must decline before any observable effect if binding, diagnostics or a
+/// different argument shape require the ordinary window handler.
+pub type StringWindowFn = fn(&crate::RequestState, crate::StrRef<'_>, &[i64]) -> Option<Value>;
+
+/// A quiet call with two exact string inputs and one writable reference.
+/// Return None before changing PHP state when diagnostics or binding are
+/// required. On success always overwrite the output, independently of
+/// its previous contents. Compiled calls pass an empty cell. The handler
+/// must not call user code.
+pub type StringOutputFn = fn(
+    &mut crate::RequestState,
+    crate::StrRef<'_>,
+    crate::StrRef<'_>,
+    &std::cell::RefCell<Value>,
+) -> Option<Value>;
+
 /// A checked argument shape can select an async function's synchronous
 /// implementation, or borrow the registers of a lean native directly.
 #[derive(Clone, Copy)]
 enum ArgumentHandler {
     Select(crate::Selector),
-    Window(crate::WindowFn),
+    Window(crate::WindowFn, Option<StringWindowFn>),
+    Output(crate::WindowFn, StringOutputFn),
 }
 
 #[derive(Clone, Default)]
@@ -361,18 +379,60 @@ impl Registry {
     /// Register the same lean implementation for bound values and a contiguous
     /// window of checked argument registers.
     pub fn window_function(&mut self, entry: FunctionEntry, body: crate::WindowFn) {
+        self.register_window(entry, ArgumentHandler::Window(body, None));
+    }
+
+    /// Also accept borrowed string calls without constructing argument registers.
+    pub fn string_window_function(
+        &mut self,
+        entry: FunctionEntry,
+        body: crate::WindowFn,
+        borrowed: StringWindowFn,
+    ) {
+        self.register_window(entry, ArgumentHandler::Window(body, Some(borrowed)));
+    }
+
+    /// Also accept two string inputs and an existing reference as output.
+    pub fn string_output_function(
+        &mut self,
+        entry: FunctionEntry,
+        body: crate::WindowFn,
+        borrowed: StringOutputFn,
+    ) {
+        self.register_window(entry, ArgumentHandler::Output(body, borrowed));
+    }
+
+    #[inline]
+    pub fn string_output_body(&self, id: crate::NativeId) -> Option<StringOutputFn> {
+        match self.entries().argument_handlers.get(id.0 as usize)? {
+            Some(ArgumentHandler::Output(_, body)) => Some(*body),
+            _ => None,
+        }
+    }
+
+    fn register_window(&mut self, entry: FunctionEntry, handler: ArgumentHandler) {
         self.function(entry);
         let entries = self.entries_mut();
         *entries
             .argument_handlers
             .last_mut()
-            .expect("registered function") = Some(ArgumentHandler::Window(body));
+            .expect("registered function") = Some(handler);
+    }
+
+    #[inline]
+    pub fn string_window_body(&self, id: crate::NativeId) -> Option<StringWindowFn> {
+        match self.entries().argument_handlers.get(id.0 as usize)? {
+            Some(ArgumentHandler::Window(_, body)) => *body,
+            _ => None,
+        }
     }
 
     #[inline]
     pub fn window_body(&self, id: crate::NativeId) -> Option<crate::WindowFn> {
         match self.entries().argument_handlers.get(id.0 as usize)? {
-            Some(ArgumentHandler::Window(body)) => Some(*body),
+            Some(ArgumentHandler::Window(body, _) | ArgumentHandler::Output(body, _)) => {
+                Some(*body)
+            }
             _ => None,
         }
     }
@@ -597,7 +657,10 @@ impl Registry {
         entries.sync_selectors.insert(name, selector);
         if let Some(id) = entries.function_ids.get(&name.to_ascii_lowercase())
             && let Some(slot) = entries.argument_handlers.get_mut(id.0 as usize)
-            && !matches!(slot, Some(ArgumentHandler::Window(_)))
+            && !matches!(
+                slot,
+                Some(ArgumentHandler::Window(..) | ArgumentHandler::Output(..))
+            )
         {
             *slot = Some(ArgumentHandler::Select(selector));
         }
@@ -617,7 +680,7 @@ impl Registry {
             Some(ArgumentHandler::Select(selector)) => Some(*selector),
             // Preserve explicit selector registrations on window handlers.
             // Lean calls already have their body and do not query this path.
-            Some(ArgumentHandler::Window(_)) => entries
+            Some(ArgumentHandler::Window(..) | ArgumentHandler::Output(..)) => entries
                 .sync_selectors
                 .get(entries.functions[index].name)
                 .copied(),

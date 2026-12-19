@@ -332,11 +332,19 @@ fn lower_function(
         // and the canonical code runs from the start when it restarts.
         // A form that turned itself off costs one load here, before any
         // argument is copied.
-        let _ = writeln!(
-            out,
-            "    if !G && resume == 0 && !{}.off() {{",
-            direct_lower::restarts_path(own, context.unit_index)
-        );
+        let restarts = direct_lower::restarts_path(own, context.unit_index);
+        let _ = writeln!(out, "    if !G && resume == 0 && !{restarts}.off() {{");
+        if shape.params <= 2 && (0..shape.params).all(|index| shape.borrows(index)) {
+            // The adapter checks depth and tallies restarts, so pass the
+            // body itself and skip the direct-to-direct call preamble.
+            let fast = direct_lower::fast_name(context.unit_index, ordinal);
+            let _ = writeln!(
+                out,
+                "        if direct::COMPACT_ENTRIES {{ return ctx.direct_borrowed_{}({}, &{restarts}, {fast}_body::<G>); }}",
+                shape.params,
+                insts.len().saturating_sub(1)
+            );
+        }
         let _ = writeln!(out, "        let depth = ctx.direct_depth();");
         let _ = writeln!(out, "        let f = ctx.direct_here();");
         let _ = writeln!(out, "        let called = ctx.direct_called();");

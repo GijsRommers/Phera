@@ -34,8 +34,9 @@
 //! # What is not here
 //!
 //! There is no cycle collector yet: a cycle stays until
-//! [`ValHeap::purge_request`]. The Word VM shares tag constants, but each
-//! heap owns its own handles. A word with a handle cannot cross heaps as is.
+//! [`ValHeap::purge_request`]. AOT uses this same word layout. Each
+//! heap owns its own handles, so moving a counted word to another heap
+//! requires transferring its payload and ownership.
 //!
 //! The native generator's `aot2_codegen` test checks the shared layout
 //! against its public `Aot2Val` type.
