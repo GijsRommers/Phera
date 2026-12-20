@@ -442,6 +442,51 @@ impl OrderedMap {
         }
     }
 
+    /// Single-probe insert of an entry whose key is not in the map yet:
+    /// returns `false` without cloning `key` or `value` when a live entry
+    /// with the key exists, otherwise appends one and returns `true`. The
+    /// key is hashed once, whether it is found or added.
+    pub fn insert_if_absent(&mut self, key: &ArrayKey, value: &Value) -> bool {
+        match &mut self.index {
+            None => {
+                if self
+                    .entries
+                    .iter()
+                    .any(|entry| entry.value.is_some() && &entry.key == key)
+                {
+                    return false;
+                }
+                self.entries.push(Entry {
+                    key: key.clone(),
+                    value: Some(value.clone()),
+                });
+                if self.entries.len() > SCAN_LIMIT {
+                    self.index = Index::build(&self.entries);
+                }
+                true
+            }
+            Some(table) => {
+                let short = hash_array_key(key);
+                let entries = &mut self.entries;
+                match table.positions.entry(
+                    spread(short),
+                    |slot| slot.hash == short && entries[slot.position()].key == *key,
+                    |slot| slot.table_hash(),
+                ) {
+                    HashEntry::Occupied(_) => false,
+                    HashEntry::Vacant(vacant) => {
+                        vacant.insert(Slot::new(entries.len(), short));
+                        entries.push(Entry {
+                            key: key.clone(),
+                            value: Some(value.clone()),
+                        });
+                        true
+                    }
+                }
+            }
+        }
+    }
+
     /// Appends an entry whose key is not in the map yet. The entry is pushed
     /// before it is indexed, so that a growing table can rehash through it.
     pub fn append(&mut self, key: ArrayKey, value: Value) {

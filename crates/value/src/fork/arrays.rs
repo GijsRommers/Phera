@@ -15,9 +15,15 @@
 //!
 //! Nested arrays are visited with an explicit stack, children before their
 //! parent, and each distinct array (by address) is handled once, so arrays
-//! that share storage still share it in the fork.
+//! that share storage still share it in the fork. Every array is scanned
+//! exactly once, when it is pushed: the scan collects the nested arrays
+//! that still need a visit and remembers whether anything in it must be
+//! copied.
 
 use std::rc::{Rc, Weak};
+
+use foldhash::HashMap;
+use smallvec::SmallVec;
 
 use super::Fork;
 use crate::array::PhpArray;
@@ -26,31 +32,42 @@ use crate::value::Value;
 /// An array being visited, with the nested arrays still to visit.
 struct Visit {
     array: Rc<PhpArray>,
-    children: Vec<Rc<PhpArray>>,
+    children: SmallVec<[Rc<PhpArray>; 4]>,
 }
 
-impl Visit {
-    fn new(
-        array: Rc<PhpArray>,
-        pure: Option<&foldhash::HashMap<usize, Weak<PhpArray>>>,
-        done: &foldhash::HashMap<usize, Rc<PhpArray>>,
-    ) -> Self {
-        let children = array
-            .values()
-            .filter_map(|value| match value {
-                Value::Array(child) => {
-                    let addr = address(child);
-                    if pure.is_some_and(|set| set.contains_key(&addr)) || done.contains_key(&addr) {
-                        None
-                    } else {
-                        Some(child.clone())
-                    }
+/// One scan of `array`'s values: the nested arrays that still need a visit
+/// (not proven pure, not copied yet), and whether the array holds anything
+/// with identity (an object, a reference or a resource, directly or through
+/// an already-copied nested array).
+fn scan(
+    array: &PhpArray,
+    pure: Option<&HashMap<usize, Weak<PhpArray>>>,
+    done: &HashMap<usize, Rc<PhpArray>>,
+) -> (SmallVec<[Rc<PhpArray>; 4]>, bool) {
+    let mut children = SmallVec::new();
+    let mut has_identity = false;
+    for value in array.values() {
+        match value {
+            Value::Array(child) => {
+                let addr = address(child);
+                if pure.is_some_and(|set| set.contains_key(&addr)) {
+                    continue;
                 }
-                _ => None,
-            })
-            .collect();
-        Visit { array, children }
+                if let Some(done) = done.get(&addr) {
+                    if !Rc::ptr_eq(done, child) {
+                        has_identity = true;
+                    }
+                    continue;
+                }
+                children.push(child.clone());
+            }
+            Value::Object(_) | Value::Reference(_) | Value::Resource(_) => {
+                has_identity = true;
+            }
+            _ => {}
+        }
     }
+    (children, has_identity)
 }
 
 impl Fork<'_> {
@@ -65,31 +82,8 @@ impl Fork<'_> {
         if let Some(done) = self.arrays.get(&root_addr) {
             return done.clone();
         }
-        let mut has_nested_array = false;
-        let mut has_identity = false;
-        for value in root.values() {
-            match value {
-                Value::Array(child) => {
-                    let child_addr = address(child);
-                    if pure.is_some_and(|set| set.contains_key(&child_addr)) {
-                        continue;
-                    }
-                    if let Some(done) = self.arrays.get(&child_addr) {
-                        if !Rc::ptr_eq(done, child) {
-                            has_identity = true;
-                        }
-                        continue;
-                    }
-                    has_nested_array = true;
-                    break;
-                }
-                Value::Object(_) | Value::Reference(_) | Value::Resource(_) => {
-                    has_identity = true;
-                }
-                _ => {}
-            }
-        }
-        if !has_nested_array {
+        let (children, has_identity) = scan(root, pure, &self.arrays);
+        if children.is_empty() {
             let copy = if !has_identity {
                 root.clone()
             } else {
@@ -104,7 +98,11 @@ impl Fork<'_> {
             self.arrays.insert(root_addr, copy.clone());
             return copy;
         }
-        let mut stack = vec![Visit::new(root.clone(), pure, &self.arrays)];
+        let mut stack: SmallVec<[Visit; 4]> = SmallVec::new();
+        stack.push(Visit {
+            array: root.clone(),
+            children,
+        });
         let mut last_copy = None;
         while let Some(visit) = stack.last_mut() {
             if let Some(child) = visit.children.pop() {
@@ -112,7 +110,11 @@ impl Fork<'_> {
                 if !pure.is_some_and(|set| set.contains_key(&child_addr))
                     && !self.arrays.contains_key(&child_addr)
                 {
-                    stack.push(Visit::new(child, pure, &self.arrays));
+                    let (grandchildren, _) = scan(&child, pure, &self.arrays);
+                    stack.push(Visit {
+                        array: child,
+                        children: grandchildren,
+                    });
                 }
                 continue;
             }

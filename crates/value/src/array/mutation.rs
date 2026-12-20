@@ -58,10 +58,103 @@ impl DistinctEntries {
 
 impl PhpArray {
     /// Appends keys present only in `source`, in that array's iteration order.
+    /// Each key is probed once, and neither key nor value is cloned when the
+    /// key is already here.
     pub fn merge_missing(&mut self, source: &Self) {
-        for (key, value) in source.iter() {
-            if !self.contains_key(&key) {
-                self.insert(key, value.clone());
+        match &source.storage {
+            Storage::List(slots) => {
+                let start = source.list_start;
+                for (position, slot) in slots.iter().enumerate() {
+                    if let Some(value) = slot {
+                        self.insert_int_if_absent(list_key(start, position), value);
+                    }
+                }
+            }
+            Storage::Map(map) => {
+                for entry in &map.entries {
+                    if let Some(value) = &entry.value {
+                        self.insert_if_absent(&entry.key, value);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Appends `(key, value)` only when no live entry with `key` exists,
+    /// returning whether it was inserted. One probe of the map, and neither
+    /// `key` nor `value` is cloned when the key is already present.
+    pub fn insert_if_absent(&mut self, key: &ArrayKey, value: &Value) -> bool {
+        if let ArrayKey::Int(index) = key {
+            return self.insert_int_if_absent(*index, value);
+        }
+        let list_start = self.list_start;
+        match &mut self.storage {
+            Storage::List(_) => {
+                self.list_start = 0;
+                self.storage
+                    .as_map(list_start)
+                    .append(key.clone(), value.clone());
+                self.maybe_compact();
+                true
+            }
+            Storage::Map(map) => {
+                let inserted = map.insert_if_absent(key, value);
+                if inserted {
+                    self.maybe_compact();
+                }
+                inserted
+            }
+        }
+    }
+
+    /// [`PhpArray::insert_if_absent`] for an integer key, without
+    /// constructing an `ArrayKey`. The next free key is noted only when the
+    /// entry is actually added, as a merge that skips an existing key does.
+    fn insert_int_if_absent(&mut self, index: i64, value: &Value) -> bool {
+        let list_start = self.list_start;
+        match &mut self.storage {
+            Storage::List(values) => {
+                if values.is_empty() {
+                    if let Ok(base) = i32::try_from(index) {
+                        self.list_start = base;
+                        values.push(Some(value.clone()));
+                        self.note_int_key(index);
+                        return true;
+                    }
+                    self.note_int_key(index);
+                    self.list_start = 0;
+                    self.storage
+                        .as_map(list_start)
+                        .append(ArrayKey::Int(index), value.clone());
+                    return true;
+                }
+                if let Some(position) = list_index(list_start, index) {
+                    if let Some(slot) = values.get_mut(position) {
+                        if slot.is_some() {
+                            return false;
+                        }
+                    } else if position == values.len() {
+                        values.push(Some(value.clone()));
+                        self.note_int_key(index);
+                        self.maybe_compact();
+                        return true;
+                    }
+                }
+                self.note_int_key(index);
+                self.list_start = 0;
+                self.storage
+                    .as_map(list_start)
+                    .append(ArrayKey::Int(index), value.clone());
+                self.maybe_compact();
+                true
+            }
+            Storage::Map(map) => {
+                let inserted = map.insert_if_absent(&ArrayKey::Int(index), value);
+                if inserted {
+                    self.note_int_key(index);
+                    self.maybe_compact();
+                }
+                inserted
             }
         }
     }
