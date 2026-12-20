@@ -48,7 +48,9 @@ fallible-iterator = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
-redis = { version = "=1.8.4", default-features = false, features = ["tokio-comp"] }
+# Hold at 1.0.5: redis 1.8.4 ignores raw SUNSUBSCRIBE push replies on
+# MultiplexedConnection (redis-rs/redis-rs#2533), hanging `$redis->sunsubscribe()`.
+redis = { version = "=1.0.5", default-features = false, features = ["tokio-comp"] }
 phera-ext-reflection = { path = "crates/extensions/reflection" }
 phera-ext-redis = { path = "crates/extensions/redis" }
 phera-ext-grpc = { path = "crates/extensions/grpc" }
