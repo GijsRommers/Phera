@@ -138,6 +138,18 @@ impl<'a> DateFormat<'a> {
     }
 
     pub fn render(&self, format: &[u8]) -> Value {
+        // A single two-digit field fits directly in the PHP string.
+        let pair = match format {
+            b"m" => Some(self.civil.month),
+            b"d" => Some(self.civil.day),
+            b"H" => Some(self.civil.hour),
+            b"i" => Some(self.civil.minute),
+            b"s" => Some(self.civil.second),
+            _ => None,
+        };
+        if let Some(number) = pair {
+            return Value::from_bytes(&digit_pair(number as u8));
+        }
         const CAPACITY: usize = 64;
         if format.len() <= CAPACITY
             && let Some(bytes) = self.render_bounded(format, &mut [0; CAPACITY])

@@ -130,9 +130,10 @@ pub(super) fn quiet_set_zone(
     {
         return None;
     }
-    let mut date = Instant::read(object).ok()?;
-    date.set_zone(Some(super::read_timezone(zone).ok()?));
-    date.initialize(object);
+    let zone = super::read_timezone(zone).ok()?;
+    let mut state = object.native.borrow_mut();
+    let date = state.as_mut()?.downcast_mut::<Instant>()?;
+    date.set_zone(Some(zone));
     Some(Value::Object(object.clone()))
 }
 

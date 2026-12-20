@@ -314,22 +314,40 @@ pub(crate) fn substitute(
     limit: usize,
     count: &mut usize,
 ) -> Result<Option<StringBuilder>, Error> {
+    if limit == 0 {
+        return Ok(None);
+    }
     let mut scanner = Scanner::new(compiled, subject, 0);
+    // Keep no-match calls free of output storage and template scanning.
+    // Once a match is known, classify the template only once per subject.
     let mut output = None;
     let mut copied_to = 0;
     for _ in 0..limit {
         let found = scanner.next_with(|locations, _, _, (start, end)| {
-            let output = output.get_or_insert_with(StringBuilder::new);
-            output.push(&subject[copied_to..start]);
-            replacement::expand(output, template, subject, locations);
+            let (output, literal) = output.get_or_insert_with(|| {
+                let literal = !template.iter().any(|byte| matches!(byte, b'\\' | b'$'));
+                (StringBuilder::new(), literal)
+            });
+            if copied_to != start {
+                output.push(&subject[copied_to..start]);
+            }
+            if *literal {
+                if !template.is_empty() {
+                    output.push(template);
+                }
+            } else {
+                replacement::expand(output, template, subject, locations);
+            }
             copied_to = end;
         });
         let Some(found) = found else { break };
         found?;
         *count += 1;
     }
-    if let Some(output) = &mut output {
-        output.push(&subject[copied_to..]);
-    }
-    Ok(output)
+    Ok(output.map(|(mut output, _)| {
+        if copied_to != subject.len() {
+            output.push(&subject[copied_to..]);
+        }
+        output
+    }))
 }

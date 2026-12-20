@@ -17,16 +17,13 @@ pub(crate) fn encode_string(
     out: &mut Vec<u8>,
     bytes: &[u8],
     flags: EncodeFlags,
+    plain_bytes: &PlainBytes,
 ) -> Result<(), Error> {
     out.reserve(bytes.len().saturating_add(2));
     out.push(b'"');
-    let plain_bytes = PlainBytes::new(flags);
     let mut remaining = bytes;
     while !remaining.is_empty() {
-        let plain = remaining
-            .iter()
-            .take_while(|&&byte| plain_bytes.contains(byte))
-            .count();
+        let plain = plain_bytes.prefix(remaining);
         let (run, rest) = remaining.split_at(plain);
         // Every byte in `run` is proven ASCII (`0x20..=0x7f`), so it is valid
         // UTF-8 and needs no second validation pass.
@@ -60,10 +57,13 @@ pub(crate) fn encode_string(
 
 /// The ASCII bytes that need no escaping under `flags`, one bit each, so
 /// that the scan for the next byte to escape tests a bit per byte.
-struct PlainBytes([u64; 2]);
+pub(crate) struct PlainBytes {
+    bits: [u64; 2],
+    scan_words: bool,
+}
 
 impl PlainBytes {
-    fn new(flags: EncodeFlags) -> Self {
+    pub(crate) fn new(flags: EncodeFlags) -> Self {
         // `0x20..=0x7f` except `"` and `\`.
         let mut bits = [!0u64 << 32 & !(1 << b'"'), !(1u64 << (b'\\' - 64))];
         let mut clear = |byte: u8, escaped: bool| {
@@ -76,12 +76,40 @@ impl PlainBytes {
         clear(b'>', flags.hex_tag);
         clear(b'&', flags.hex_amp);
         clear(b'\'', flags.hex_apos);
-        Self(bits)
+        Self {
+            bits,
+            scan_words: !(flags.hex_tag || flags.hex_amp || flags.hex_apos),
+        }
+    }
+
+    fn prefix(&self, bytes: &[u8]) -> usize {
+        let mut tail = bytes;
+        if self.scan_words {
+            while let Some((chunk, rest)) = tail.split_first_chunk::<8>() {
+                let word = u64::from_ne_bytes(*chunk);
+                // A high bit flags non-ASCII, or a borrow from subtracting
+                // space flags a control byte. XOR turns delimiters into zero
+                // bytes for the same test. Recheck candidate words exactly,
+                // including whether a slash needs escaping.
+                const ONES: u64 = 0x0101_0101_0101_0101;
+                let zero = |x: u64| x.wrapping_sub(ONES) & !x;
+                let special = word
+                    | word.wrapping_sub(0x20 * ONES)
+                    | zero(word ^ (u64::from(b'"') * ONES))
+                    | zero(word ^ (u64::from(b'\\') * ONES))
+                    | zero(word ^ (u64::from(b'/') * ONES));
+                if special & (0x80 * ONES) != 0 {
+                    break;
+                }
+                tail = rest;
+            }
+        }
+        bytes.len() - tail.len() + tail.iter().take_while(|&&byte| self.contains(byte)).count()
     }
 
     #[inline(always)]
     fn contains(&self, byte: u8) -> bool {
-        byte < 0x80 && self.0[usize::from(byte >> 6)] >> (byte & 63) & 1 != 0
+        byte < 0x80 && self.bits[usize::from(byte >> 6)] >> (byte & 63) & 1 != 0
     }
 }
 
@@ -147,6 +175,32 @@ fn escape_char(character: char, flags: EncodeFlags, out: &mut Vec<u8>) {
             let mut units = [0u16; 2];
             for unit in character.encode_utf16(&mut units) {
                 push_unicode_escape(out, *unit);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flags;
+
+    #[test]
+    fn word_scan_matches_scalar_for_every_byte_and_alignment() {
+        for bits in [
+            0,
+            flags::UNESCAPED_SLASHES,
+            flags::HEX_TAG,
+            flags::HEX_AMP | flags::HEX_APOS,
+        ] {
+            let plain = PlainBytes::new(EncodeFlags::from_bits(bits));
+            for position in 0..24 {
+                let mut bytes = [b'a'; 25];
+                for byte in 0..=255 {
+                    bytes[position] = byte;
+                    let expected = bytes.iter().take_while(|&&b| plain.contains(b)).count();
+                    assert_eq!(plain.prefix(&bytes), expected, "{byte} at {position}");
+                }
             }
         }
     }

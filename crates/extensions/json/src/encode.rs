@@ -15,7 +15,7 @@
 
 use crate::error::{self, Error};
 use crate::flags::EncodeFlags;
-use crate::string::encode_string;
+use crate::string::{PlainBytes, encode_string};
 use phera_extension_api::value::{NumVal, parse_numeric, push_integer, with_float_repr};
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeResult, Object, PhpArray, PropertyPurpose,
@@ -34,6 +34,7 @@ const SYNC_MAX_INSPECTED: usize = 256;
 
 struct Encoder {
     flags: EncodeFlags,
+    plain: PlainBytes,
     depth: i64,
     output: Vec<u8>,
     error: Error,
@@ -189,8 +190,10 @@ impl Encoder {
         )
     }
     fn with_options(flags: i64, depth: i64, capacity: usize) -> Self {
+        let flags = EncodeFlags::from_bits(flags);
         Self {
-            flags: EncodeFlags::from_bits(flags),
+            flags,
+            plain: PlainBytes::new(flags),
             depth: i64::from(depth as i32),
             output: Vec::with_capacity(capacity),
             error: Error::None,
@@ -381,7 +384,7 @@ impl Encoder {
 
     fn string_key(&mut self, bytes: &[u8]) {
         let start = self.output.len();
-        if let Err(error) = encode_string(&mut self.output, bytes, self.flags) {
+        if let Err(error) = encode_string(&mut self.output, bytes, self.flags, &self.plain) {
             self.output.truncate(start);
             self.error = error;
             self.output.extend_from_slice(b"\"\"");
@@ -498,7 +501,7 @@ impl Encoder {
             }
         }
         let start = self.output.len();
-        if let Err(error) = encode_string(&mut self.output, bytes, self.flags) {
+        if let Err(error) = encode_string(&mut self.output, bytes, self.flags, &self.plain) {
             self.output.truncate(start);
             self.failure(error);
         }
