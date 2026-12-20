@@ -54,6 +54,11 @@ fn fifo(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Nat
 
 fn check(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
+        if args::bytes(&arguments, 0).is_empty() {
+            return Err(NativeError::value_error(
+                "posix_access(): Argument #1 ($filename) must not be empty",
+            ));
+        }
         let path = path(context, &arguments);
         let flags =
             AccessFlags::from_bits_retain(args::int(&arguments, 1).unwrap_or_default() as i32);

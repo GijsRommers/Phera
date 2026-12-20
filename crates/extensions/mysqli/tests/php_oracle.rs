@@ -118,7 +118,7 @@ fn mysqli_matches_the_php_oracle() {
     for (label, expression) in CALLS {
         add(&mut script, &mut labels, label, expression);
     }
-    if oracle::supports_php_since("mysqlnd patch-version metadata", 80513) {
+    if oracle::supports_php_since("mysqlnd patch-version metadata", 80514) {
         add(
             &mut script,
             &mut labels,

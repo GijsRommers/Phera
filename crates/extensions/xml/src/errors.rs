@@ -8,10 +8,10 @@ use phera_extension_api::{Context, NativeResult, Value, args};
 
 const ERRORS: &[&str] = &[
     "No error",
+    "Internal error",
     "No memory",
     "Invalid document start",
     "Empty document",
-    "Not well-formed (invalid token)",
     "Invalid document end",
     "Invalid hexadecimal character reference",
     "Invalid decimal character reference",
