@@ -18,7 +18,7 @@ use phera_bytecode::{
 
 use super::super::abi::{Aot2Site, ShadowFrame};
 use super::super::flow::{Arg, Kind, Plan};
-use super::super::resolve::{Callee, Constructor, MethodTargets};
+use super::super::resolve::{CLASSES_PER_ARM, Callee, Constructor, MethodTargets};
 use super::ops::discarded;
 use super::{Body, Next, Operand, Rep, Slot, State, body_name, eligible, parameter, result_of};
 
@@ -38,6 +38,8 @@ enum Given {
 struct Direct {
     /// The classes of receiver it is for; empty when it needs no test.
     classes: Vec<ClassRef>,
+    /// It is for every class with a number that is not tested before.
+    others: bool,
     target: FunctionRef,
     /// What the callee gets as `this`.
     this: String,
@@ -49,13 +51,14 @@ enum Slow {
     Method { receiver: String },
     Named { receiver: String, name: String },
     Function,
-    Body { this: String },
+    Body { this: String, target: FunctionRef },
     Static { class: String },
     Value { callee: String },
     Construct { object: String },
 }
 
 /// One call, whatever instructions it is written as.
+#[derive(Debug, Clone)]
 struct Call {
     arms: Vec<Direct>,
     /// Absent when the arms cover every case.
@@ -189,9 +192,13 @@ impl Body<'_> {
                     let value = self.boxed(state, Operand::Reg(receiver.index())).0;
                     let name = self.name_id(method);
                     let func = self.func();
+                    let unknown = match targets.known {
+                        true => format!("rt.class_of({value}) == NO_CLASS && "),
+                        false => String::new(),
+                    };
                     self.decline_if(
                         state,
-                        &format!("!rt.can_call_method({value}, {name}, {func})"),
+                        &format!("{unknown}!rt.can_call_method({value}, {name}, {func})"),
                     );
                 }
                 self.keep_receiver(state, plan, receiver);
@@ -445,21 +452,32 @@ impl Body<'_> {
             I::InitDynamicCall { callee } => {
                 let slot = held.unwrap_or(callee.index());
                 let callee = self.boxed(state, Operand::Reg(slot)).0;
-                self.perform(
-                    state,
-                    Call {
-                        arms: Vec::new(),
-                        slow: Some(Slow::Value { callee }),
-                        callee: 0,
-                        receiver: Some(slot),
-                        args,
-                        dst: dst.index(),
-                        result,
-                        answer: Slot::VALUE,
-                        after: held.into_iter().collect(),
-                        object: None,
-                    },
-                )
+                let refused = format!("{callee}.is_object() && !rt.can_call_value({callee})");
+                let call = Call {
+                    arms: Vec::new(),
+                    slow: Some(Slow::Value { callee }),
+                    callee: 0,
+                    receiver: Some(slot),
+                    args,
+                    dst: dst.index(),
+                    result,
+                    answer: Slot::VALUE,
+                    after: held.into_iter().collect(),
+                    object: None,
+                };
+                // `function (&$stack)` binds the variable itself.
+                let sends = |&send: &usize| {
+                    matches!(self.flow.steps[send].kind, Kind::Op(I::SendLocal { .. }))
+                };
+                if held.is_none()
+                    && plan.sends.iter().any(sends)
+                    && let Some(next) = self.call_or_bridge(state, plan, &refused, |body, state| {
+                        body.perform(state, call.clone())
+                    })
+                {
+                    return next;
+                }
+                self.perform(state, call)
             }
             I::New { class } => match held {
                 Some(object) => self.construct(state, class, object, args, dst, result),
@@ -632,6 +650,7 @@ impl Body<'_> {
         let MethodTargets {
             mut arms,
             mut exhaustive,
+            mut known,
         } = self.world.method_targets(ty, name, self.scope);
         let this = match receiver {
             Some(slot) => format!("{}.handle()", self.bare(state, slot)),
@@ -645,14 +664,15 @@ impl Body<'_> {
                 arms: if direct {
                     vec![Direct {
                         classes: Vec::new(),
+                        others: false,
                         target,
                         this: this.clone(),
                     }]
                 } else {
                     Vec::new()
                 },
-                slow: (!direct).then_some(Slow::Body { this }),
-                callee: self.world.layout.function_id(target),
+                slow: (!direct).then_some(Slow::Body { this, target }),
+                callee: self.body_id(target),
                 receiver,
                 args,
                 dst: dst.index(),
@@ -665,7 +685,12 @@ impl Body<'_> {
         }
         let before = arms.len();
         arms.retain(|arm| self.fits(state, arm.target, &args));
-        exhaustive &= arms.len() == before && !arms.is_empty();
+        known &= arms.len() == before;
+        exhaustive &= known;
+        if !known {
+            arms.retain(|arm| arm.classes.len() <= CLASSES_PER_ARM);
+        }
+        let others = arms.len().wrapping_sub(1);
         let value = match receiver {
             Some(slot) => self.bare(state, slot),
             None => {
@@ -685,8 +710,10 @@ impl Body<'_> {
         let call = Call {
             arms: arms
                 .into_iter()
-                .map(|arm| Direct {
+                .enumerate()
+                .map(|(index, arm)| Direct {
                     classes: arm.classes,
+                    others: known && index == others,
                     target: arm.target,
                     this: this.clone(),
                 })
@@ -706,6 +733,15 @@ impl Body<'_> {
         self.perform(state, call)
     }
 
+    /// What [`Slow::Body`] calls `target` by.
+    fn body_id(&self, target: FunctionRef) -> u32 {
+        let is_static = match self.world.is_static(target) {
+            true => Aot2Site::STATIC_CALLEE,
+            false => 0,
+        };
+        self.world.layout.function_id(target) | is_static
+    }
+
     /// A PHP function that is certain to be the one called.
     fn known_call(
         &mut self,
@@ -721,17 +757,21 @@ impl Body<'_> {
         }
         let direct = self.fits(state, target, &args);
         let call = Call {
-            slow: (!direct).then(|| Slow::Body { this: this.clone() }),
+            slow: (!direct).then(|| Slow::Body {
+                this: this.clone(),
+                target,
+            }),
             arms: if direct {
                 vec![Direct {
                     classes: Vec::new(),
+                    others: false,
                     target,
                     this,
                 }]
             } else {
                 Vec::new()
             },
-            callee: self.world.layout.function_id(target),
+            callee: self.body_id(target),
             receiver: None,
             args,
             dst: dst.index(),
@@ -775,6 +815,11 @@ impl Body<'_> {
     ) -> Option<(FunctionRef, Option<ClassRef>, bool)> {
         let name = &self.unit.symbols.get(method.index())?.name;
         let word = self.class_word(class);
+        if word == Some("static") {
+            // The called class of a body has a number: the build knew it.
+            let target = self.world.late_static_target(name, self.scope?)?;
+            return self.takes_values(target)?.then_some((target, None, true));
+        }
         let found = match word {
             Some("self") => self.scope?,
             Some("parent") => self.world.class(self.scope?).parent?,
@@ -877,6 +922,7 @@ impl Body<'_> {
             {
                 arms.push(Direct {
                     classes: Vec::new(),
+                    others: false,
                     target,
                     this: format!("{}.handle()", self.bare(state, object)),
                 });
@@ -933,8 +979,13 @@ impl Body<'_> {
             return self.symbol_call(state, function, args, dst, result);
         };
         let native = &self.config.natives[id as usize];
-        if native.references != 0 {
-            let references = native.references;
+        // `preg_replace($pattern, $text, $subject)`: what is left out binds
+        // nothing. The last bit stands for every parameter from there on.
+        let sent = u32::MAX
+            .checked_shr(32 - args.len().min(32) as u32)
+            .unwrap_or(0);
+        let references = native.references & sent;
+        if references != 0 {
             let pc = self.pc();
             return self.reference_call(state, function, references, pc, &args, dst, result);
         }
@@ -1461,11 +1512,14 @@ impl Body<'_> {
                 self.line(&format!("let {class} = rt.class_of({receiver});"));
                 let mut start = format!("let {exit} = ");
                 for (index, arm) in arms.iter().enumerate() {
-                    let test: Vec<String> = arm
-                        .classes
-                        .iter()
-                        .map(|known| format!("{class} == {}", known.0))
-                        .collect();
+                    let test: Vec<String> = match arm.others {
+                        true => vec![format!("{class} != NO_CLASS")],
+                        false => arm
+                            .classes
+                            .iter()
+                            .map(|known| format!("{class} == {}", known.0))
+                            .collect(),
+                    };
                     if slow.is_none() && index + 1 == arms.len() {
                         self.line("} else {");
                     } else {
@@ -1728,6 +1782,9 @@ impl Body<'_> {
 
     fn slow(&mut self, state: &State, call: &Call, site: usize, slow: &Slow) {
         self.slow_calls = true;
+        if let &Slow::Body { target, .. } = slow {
+            self.named.insert(target);
+        }
         let (texts, _, boxes) = self.boxed_args(state, &call.args);
         let (name, extra) = slow_text(slow);
         let text = format!(
@@ -1908,7 +1965,7 @@ fn slow_text(slow: &Slow) -> (&'static str, String) {
         Slow::Method { receiver } => ("slow_method", format!("{receiver}, ")),
         Slow::Named { receiver, name } => ("slow_named", format!("{receiver}, {name}, ")),
         Slow::Function => ("slow_function", String::new()),
-        Slow::Body { this } => ("slow_body", format!("{this}, ")),
+        Slow::Body { this, .. } => ("slow_body", format!("{this}, ")),
         Slow::Static { class } => ("slow_static", format!("{class}, ")),
         Slow::Value { callee } => ("slow_value", format!("{callee}, ")),
         Slow::Construct { object } => ("slow_construct", format!("{object}, ")),

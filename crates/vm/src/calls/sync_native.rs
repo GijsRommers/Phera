@@ -329,6 +329,15 @@ impl NativeLink {
         )
     }
 
+    /// Whether argument `index` can be this value, by value.
+    pub(crate) fn accepts_at(&self, index: usize, value: &Option<Value>) -> bool {
+        match value {
+            Some(Value::Object(_)) if index == 0 && self.flags & Self::OBJECT_HANDLER != 0 => false,
+            Some(value) => self.masks[index].intersects(native_type(value)),
+            None => false,
+        }
+    }
+
     #[inline(always)]
     fn accepts_slots<'a>(
         &self,
@@ -540,6 +549,9 @@ impl Vm {
                 CallTarget::Intrinsic(crate::intrinsics::Intrinsic::FunctionExists) => {
                     Ok(self.function_exists_call(call, destination))
                 }
+                CallTarget::Intrinsic(crate::intrinsics::Intrinsic::IsCallable) => {
+                    self.is_callable_call(call, destination)
+                }
                 CallTarget::Intrinsic(crate::intrinsics::Intrinsic::Class(function)) => {
                     Ok(match function {
                         crate::class_intrinsics::ClassFunction::ObjectId => {
@@ -603,8 +615,27 @@ impl Vm {
                                 call,
                                 destination,
                             ),
+                        crate::class_intrinsics::ClassFunction::ClassParents
+                        | crate::class_intrinsics::ClassFunction::ClassImplements
+                        | crate::class_intrinsics::ClassFunction::ClassUses => {
+                            self.class_answer_call(function, call, destination)
+                        }
                         _ => Some(BatchExit::NativeCall(destination)),
                     })
+                }
+                CallTarget::Intrinsic(crate::intrinsics::Intrinsic::GetDefinedVars)
+                    if call.is_plain()
+                        && call.sent == 0
+                        && self
+                            .call_stack
+                            .top_named()
+                            .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty) =>
+                {
+                    self.call_stack.pop_call()?;
+                    self.registers.truncate(call.start());
+                    let variables = self.defined_variables()?;
+                    self.set(destination, variables);
+                    Ok(None)
                 }
                 _ => Ok(Some(BatchExit::NativeCall(destination))),
             };
@@ -661,6 +692,9 @@ impl Vm {
     ) -> Result<Option<BatchExit>, NativeError> {
         if matches!(entry.handler, NativeFn::Sync(_)) {
             return Ok(Some(BatchExit::NativeCall(destination)));
+        }
+        if self.quiet_function_call(entry, destination)? {
+            return Ok(None);
         }
         // Their callbacks run on the frame stack (`calls::native_loops`).
         if matches!(
@@ -773,7 +807,7 @@ impl Vm {
 
     /// A synchronous handler cannot run PHP before its queued warnings are published.
     #[cold]
-    pub(super) fn attach_native_diagnostics(
+    pub(crate) fn attach_native_diagnostics(
         &mut self,
         start: usize,
         name: &str,
@@ -828,8 +862,9 @@ pub(crate) fn accepts_lean_window(
 /// variable passed to a by-reference parameter, as in
 /// `preg_match($pattern, $subject, $matches)`: the send has made `$matches` a reference already (an undefined
 /// variable becomes a reference to null), and a parameter of any type takes
-/// it as it is, since the binder would convert nothing inside it. Every
-/// other argument must be of a type its parameter takes as it is.
+/// it as it is, since the binder would convert nothing inside it. So does
+/// `array_pop(array &$array)` a variable that holds an array. Every other
+/// argument must be of a type its parameter takes as it is.
 ///
 /// The variadic parameter of a function without by-reference parameters
 /// (`array_merge(array ...$arrays)`) takes each argument past the others
@@ -858,12 +893,16 @@ fn accepts_with_references(parameters: &[Param], slots: &[Option<Value>]) -> boo
             };
             match slot {
                 Some(Value::Reference(cell)) => {
+                    let mut held = *parameter;
+                    held.by_ref = false;
                     parameter.by_ref
-                    && !parameter.variadic
-                    && matches!(parameter.ty, ParamType::Mixed | ParamType::Untyped)
-                    // The binder's own check: a variable being modified
-                    // cannot be passed.
-                    && cell.try_borrow_mut().is_ok()
+                        && !parameter.variadic
+                        // The binder's own check: a variable being modified
+                        // cannot be passed.
+                        && cell.try_borrow_mut().is_ok_and(|value| {
+                            matches!(parameter.ty, ParamType::Mixed | ParamType::Untyped)
+                                || exact_types(&held).intersects(native_type(&value))
+                        })
                 }
                 Some(value) => {
                     !parameter.by_ref

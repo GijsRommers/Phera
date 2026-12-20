@@ -60,6 +60,7 @@ static AOT2_U0_F3: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\Router::match`
@@ -195,7 +196,7 @@ pub fn aot2_u0_f4_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                     }
                     continue 'l1;
                 }
-                'b7: {
+                'b8: {
                     if !release(rt, r8) {
                         break 'd 21;
                     }
@@ -212,11 +213,11 @@ pub fn aot2_u0_f4_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                     if r12.is_null() {
                         r12 = Aot2Val::raw_int(0);
                         r12 = box_int(rt, r12.to_raw_int());
-                        break 'b7;
+                        break 'b8;
                     }
-                    break 'b7;
+                    break 'b8;
                 }
-                'b9: {
+                'b10: {
                     let t53 = add(rt, r12, Aot2Val::small(1));
                     if t53.declined() {
                         break 'd 23;
@@ -250,9 +251,9 @@ pub fn aot2_u0_f4_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                     r10 = t57.val();
                     if r10.is_null() {
                         r10 = rt.constant(16);
-                        break 'b9;
+                        break 'b10;
                     }
-                    break 'b9;
+                    break 'b10;
                 }
                 let t58 = rt.append(r8, r10);
                 if t58.declined() {
@@ -334,6 +335,7 @@ static AOT2_U0_F4: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0xfdf, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\Router::hits`
@@ -368,6 +370,7 @@ static AOT2_U0_F5: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x0, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\last_digits`
@@ -420,13 +423,13 @@ pub fn aot2_u0_f6_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                     exit => break 'x (4, exit)
                 };
                 r6 = t29;
-                'b7: {
+                'b8: {
                     let t30 = identical(rt, r6, Aot2Val::small(1));
                     if !(t30) {
                         if !release(rt, r6) {
                             break 'd 6;
                         }
-                        break 'b7;
+                        break 'b8;
                     }
                     if !release(rt, r6) {
                         break 'd 7;
@@ -452,7 +455,7 @@ pub fn aot2_u0_f6_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                     }
                     r1 = t34.val();
                     drop_ref(rt, r9);
-                    break 'b7;
+                    break 'b8;
                 }
                 if rt.interrupted() {
                     break 'd 11;
@@ -497,6 +500,7 @@ static AOT2_U0_F6: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x39f, int: 0x40, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\table`
@@ -608,6 +612,7 @@ static AOT2_U0_F7: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x4, int: 0xb, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\flatten`
@@ -766,6 +771,7 @@ static AOT2_U0_F8: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0xfff, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\shout`
@@ -837,6 +843,7 @@ static AOT2_U0_F9: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x5, int: 0xa, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\words`
@@ -912,6 +919,7 @@ static AOT2_U0_F10: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x3f, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\kind`
@@ -1010,6 +1018,7 @@ static AOT2_U0_F11: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x5, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\shared`
@@ -1085,6 +1094,7 @@ static AOT2_U0_F12: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x1b, int: 0x4, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\starts`
@@ -1167,6 +1177,7 @@ static AOT2_U0_F13: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x4f, int: 0x0, boolean: 0x10, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\compare`
@@ -1255,6 +1266,7 @@ static AOT2_U0_F14: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\show`
@@ -1472,6 +1484,7 @@ static AOT2_U0_F15: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x2df, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 pub type Aot2Entry<R> = fn(&mut R, u32, &[Aot2Val]) -> Aot2Exit;

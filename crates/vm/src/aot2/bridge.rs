@@ -33,9 +33,12 @@ impl Vm {
         slots: &[u16],
         regs: &mut [Aot2Val],
     ) -> Aot2Exit {
-        let Some((_, frame)) = self.calling() else {
+        let Some((function, frame)) = self.calling() else {
             return Aot2Exit::DECLINED;
         };
+        if let Some(exit) = self.call_getter((function, frame), end, (written, slots), regs) {
+            return exit;
+        }
         self.flush_shadows();
         let Some(base) = self.call_stack.current().map(|frame| frame.base()) else {
             return Aot2Exit::DECLINED;

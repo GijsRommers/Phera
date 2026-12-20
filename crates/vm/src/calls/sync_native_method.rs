@@ -27,6 +27,9 @@ impl Vm {
         call: PreparedCall,
         destination: Reg,
     ) -> Result<Option<BatchExit>, NativeError> {
+        if self.quiet_method_call(call, destination) {
+            return Ok(None);
+        }
         let fallback = Ok(Some(BatchExit::NativeCall(destination)));
         let Some(CallTarget::Method { method, context }) =
             self.call_stack.top_callee().map(|callee| &callee.target)

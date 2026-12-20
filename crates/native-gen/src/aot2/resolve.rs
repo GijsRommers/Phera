@@ -19,7 +19,9 @@ use super::classes::{Classes, Linked, PropertySlot, TraitCopy};
 use super::{Aot2Config, Aot2Program};
 
 /// The most classes one inline class test may list for a target.
-const CLASSES_PER_ARM: usize = 4;
+pub(super) const CLASSES_PER_ARM: usize = 4;
+/// The most bodies one call goes to directly.
+const ARMS: usize = 3;
 
 /// Program-wide numbers for things each unit numbers from zero: the first
 /// number of every unit, unit after unit, and the total behind them.
@@ -133,6 +135,9 @@ pub(super) struct MethodTargets {
     pub arms: Vec<Arm>,
     /// The receiver is proven to be of one of the listed classes.
     pub exhaustive: bool,
+    /// Every class of the program it can be of is listed. Only one the build
+    /// did not see is left over, and such a class has no number.
+    pub known: bool,
 }
 
 /// What `new` calls after it made the object.
@@ -543,6 +548,7 @@ impl<'a> World<'a> {
                             target,
                         }],
                         exhaustive: receiver.mask == SoundMask::OBJECT,
+                        known: true,
                     };
                 }
                 let below = self.program.facts.descendants_of(class);
@@ -563,6 +569,7 @@ impl<'a> World<'a> {
         let mut targets = MethodTargets {
             arms: Vec::new(),
             exhaustive: bounded && receiver.mask == SoundMask::OBJECT,
+            known: true,
         };
         for class in classes {
             let layout = self.class(class);
@@ -570,7 +577,7 @@ impl<'a> World<'a> {
                 && !layout.flags.contains(ClassFlags::ABSTRACT);
             if !instantiable {
                 // An enum case is an object whose class this does not model.
-                targets.exhaustive &= layout.kind != ClassKind::Enum;
+                targets.known &= layout.kind != ClassKind::Enum;
                 continue;
             }
             let found = is_unique(layout)
@@ -586,22 +593,51 @@ impl<'a> World<'a> {
                         }),
                     }
                 }
-                _ => targets.exhaustive = false,
+                _ => targets.known = false,
             }
         }
+        targets.known &= !targets.arms.is_empty();
+        targets.exhaustive &= targets.known;
         // One target needs no test, however many classes share it.
         if targets.exhaustive && targets.arms.len() == 1 {
             return targets;
         }
-        if targets.arms.len() > 2
-            || targets
-                .arms
+        // Where the list is complete, the last arm is for all other classes.
+        targets.arms.sort_by_key(|arm| arm.classes.len());
+        let tested = targets.arms.len() - usize::from(targets.known);
+        if tested + usize::from(!targets.known) > ARMS
+            || targets.arms[..tested]
                 .iter()
                 .any(|arm| arm.classes.len() > CLASSES_PER_ARM)
         {
             return MethodTargets::default();
         }
         targets
+    }
+
+    /// The static method `static::name()` reaches in code of `scope`, when it
+    /// is the same for every class of the program that can be the called one.
+    pub fn late_static_target(&self, name: &str, scope: ClassRef) -> Option<FunctionRef> {
+        let name = name.to_ascii_lowercase();
+        let below = self.program.facts.descendants_of(scope);
+        let mut found = None;
+        for class in std::iter::once(scope).chain(below.iter().copied()) {
+            let layout = self.class(class);
+            if !self.names || !is_unique(layout) || layout.kind == ClassKind::Trait {
+                return None;
+            }
+            let (target, flags) = self.method(class, &name, Some(scope))?;
+            // A private one of a subclass is an error, which the interpreter
+            // reports.
+            if !flags.contains(MethodFlags::STATIC)
+                || flags.contains(MethodFlags::PRIVATE)
+                || found.is_some_and(|found| found != target)
+            {
+                return None;
+            }
+            found = Some(target);
+        }
+        found
     }
 
     /// Where `$object->name` is stored, read from code in `scope`.

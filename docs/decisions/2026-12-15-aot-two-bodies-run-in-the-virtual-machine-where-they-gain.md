@@ -1,5 +1,8 @@
 # AOT 2.0 bodies run inside the virtual machine, and only where they are expected to gain
 
+> Builds with a profile no longer choose by expected gain: see
+> [the later decision](2026-12-20-with-a-profile-every-function-that-ran-gets-a-compiled-body.md).
+
 - Date: 2026-12-15
 - Area: Speed and method
 - Decided by: Measurement

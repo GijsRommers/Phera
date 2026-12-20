@@ -107,6 +107,7 @@ static AOT2_U0_F4: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x4, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `Boom::__clone`
@@ -188,6 +189,7 @@ static AOT2_U0_F6: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `Loud::__clone`
@@ -261,6 +263,7 @@ static AOT2_U0_F8: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x2, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `Hidden::__clone`
@@ -295,6 +298,7 @@ static AOT2_U0_F9: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `Hidden::copy`
@@ -352,6 +356,7 @@ static AOT2_U0_F10: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `Dest::__clone`
@@ -386,6 +391,7 @@ static AOT2_U0_F12: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `Dest::__destruct`
@@ -441,6 +447,7 @@ static AOT2_U0_F13: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x2, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `pair`
@@ -525,6 +532,7 @@ static AOT2_U0_F14: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x7, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `copies`
@@ -597,6 +605,7 @@ static AOT2_U0_F15: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x5, int: 0x2, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `nested`
@@ -744,6 +753,7 @@ static AOT2_U0_F16: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x13, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `boom`
@@ -901,6 +911,7 @@ static AOT2_U0_F17: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x5, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `same`
@@ -1004,6 +1015,7 @@ static AOT2_U0_F18: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `hidden`
@@ -1139,6 +1151,7 @@ static AOT2_U0_F19: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x43, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `dest`
@@ -1264,6 +1277,7 @@ static AOT2_U0_F20: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `Who::me`
@@ -1348,6 +1362,7 @@ static AOT2_U0_F21: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x2, int: 0x8, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[], &[PendingCall { init_pc: 3, receiver: PendingValue::None, args: &[PendingValue::Slot(5)] }]],
+    statics: &[],
 };
 
 /// `pad`
@@ -1489,6 +1504,7 @@ static AOT2_U0_F23: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x15, int: 0x2, boolean: 0x8, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `padded`
@@ -1542,6 +1558,139 @@ static AOT2_U0_F24: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[PendingCall { init_pc: 0, receiver: PendingValue::None, args: &[] }], &[]],
+    statics: &[],
+};
+
+/// `counted`
+#[inline(never)]
+pub fn aot2_u0_f25_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
+    let mut r0 = Aot2Val::UNDEF;
+    let mut r1 = Aot2Val::UNDEF;
+    let mut r2 = Aot2Val::UNDEF;
+    let mut r3 = Aot2Val::UNDEF;
+    let mut r4 = Aot2Val::UNDEF;
+    let mut i5 = 0i64;
+    let mut r6 = Aot2Val::UNDEF;
+    let mut r7 = Aot2Val::UNDEF;
+    let mut i8 = 0i64;
+    let (site, exit) = 'x: {
+        let site: u32 = 'd: {
+            r1 = Aot2Val::UNDEF;
+            let mut t17 = [r1];
+            let t18 = bridge(rt, &AOT2_U0_F25, 0, this, 1, 1, &[1], &mut t17, &[]);
+            r1 = t17[0];
+            let t19 = match t18 {
+                Aot2Exit::Return(t19) => t19,
+                exit => break 'x (0, exit)
+            };
+            if r1.is_undef() {
+                break 'd 1;
+            }
+            r0 = own(rt, r1);
+            r3 = rt.constant(26);
+            let t20 = rt.concat(r0, r3);
+            if t20.declined() {
+                break 'd 2;
+            }
+            r2 = t20.val();
+            let mut t21 = [r3];
+            let t22 = bridge(rt, &AOT2_U0_F25, 3, this, 6, 1, &[3], &mut t21, &[]);
+            r3 = t21[0];
+            let t23 = match t22 {
+                Aot2Exit::Return(t23) => t23,
+                exit => break 'x (3, exit)
+            };
+            'b4: {
+                let t24 = {
+                    slow_method(rt, &AOT2_U0_F25, 4, this, r3, &[], &[])
+                };
+                let t25 = match t24 {
+                    Aot2Exit::Return(t25) => t25,
+                    exit => break 'x (4, exit)
+                };
+                if !release(rt, r3) { break 'x (5, Aot2Exit::Return(t25)); }
+                r4 = t25;
+                i5 = 0;
+                r6 = rt.constant(27);
+                let Some(t26) = Aot2Val::int48(i5) else {
+                    break 'd 6;
+                };
+                let t27 = rt.peek_dim(r4, t26, 1);
+                if t27.declined() {
+                    break 'd 6;
+                }
+                let t28 = rt.dim(t27.val(), r6, 1);
+                if t28.declined() {
+                    break 'd 6;
+                }
+                r7 = t28.val();
+                if !release(rt, r4) {
+                    break 'd 7;
+                }
+                if r7.is_null() {
+                    r7 = Aot2Val::EMPTY_ARR;
+                    break 'b4;
+                }
+                break 'b4;
+            }
+            let t29 = rt.builtin_unary(1, r7);
+            if t29.declined() {
+                break 'd 8;
+            }
+            i8 = take_int(rt, t29.val());
+            if !release(rt, r7) {
+                break 'd 9;
+            }
+            let t30 = box_int(rt, i8);
+            let t31 = rt.append(r2, t30);
+            drop_ref(rt, t30);
+            if t31.declined() {
+                break 'd 10;
+            }
+            r2 = t31.val();
+            let t32 = Aot2Exit::Return(r2);
+            if !(r0.is_rc() || r1.is_rc()) { return t32; }
+            break 'x (11, t32);
+        };
+        (site, Aot2Exit::DECLINED)
+    };
+    leave(rt, &AOT2_U0_F25, site, this, exit, &[r0, r1, r2, r3, r4, Aot2Val::raw_int(i5), r6, r7, Aot2Val::raw_int(i8)])
+}
+pub fn aot2_u0_f25<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+    let &[] = args else { return Aot2Exit::DECLINED };
+    aot2_u0_f25_a0(rt, this)
+}
+static AOT2_U0_F25: Aot2Fn = Aot2Fn {
+    func_id: 25,
+    frame_flags: 0,
+    params: 0,
+    slots: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+    sites: &[
+        Aot2Site::new(0, 0, 0, 0, 0, 0, 0x2, 0x0),
+        Aot2Site::new(1, 0, 0, 0, 0, 0, 0x2, 0x0),
+        Aot2Site::new(3, 0, 0, 0, 1, 0, 0x3, 0x0),
+        Aot2Site::new(4, 0, 0, 0, 2, 0, 0xf, 0x0),
+        Aot2Site::new(6, 36, 0, 0, 2, 0, 0xf, 0x0),
+        Aot2Site::new(6, 0, 4, 0, 2, 0, 0xf, 0x0),
+        Aot2Site::new(12, 0, 0, 0, 3, 0, 0x17, 0x0),
+        Aot2Site::new(13, 0, 0, 0, 4, 0, 0x97, 0x0),
+        Aot2Site::new(16, 0, 0, 0, 5, 0, 0x87, 0x0),
+        Aot2Site::new(17, 0, 0, 0, 6, 0, 0x87, 0x0),
+        Aot2Site::new(18, 0, 0, 0, 7, 0, 0x7, 0x0),
+        Aot2Site::new(19, 0, 0, 0, 7, 0, 0x7, 0x4),
+    ],
+    reps: &[
+        RepSet { boxed: 0x2, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0xb, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x57, int: 0x20, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0xd7, int: 0x20, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x87, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x87, int: 0x100, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x7, int: 0x100, boolean: 0x0, float: 0x0 },
+    ],
+    pending: &[&[]],
+    statics: &[],
 };
 
 /// `spreads`
@@ -1591,6 +1740,7 @@ static AOT2_U0_F26: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[PendingCall { init_pc: 0, receiver: PendingValue::None, args: &[] }], &[]],
+    statics: &[],
 };
 
 /// `fewer`
@@ -1713,6 +1863,7 @@ static AOT2_U0_F27: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x2f, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `spreadFewer`
@@ -1762,12 +1913,13 @@ static AOT2_U0_F28: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[PendingCall { init_pc: 0, receiver: PendingValue::None, args: &[] }], &[]],
+    statics: &[],
 };
 
 pub type Aot2Entry<R> = fn(&mut R, u32, &[Aot2Val]) -> Aot2Exit;
 
 /// Every compiled function: its dense number and its entry.
-pub fn registry<R: Aot2Runtime>() -> [(u32, Aot2Entry<R>); 20] {
+pub fn registry<R: Aot2Runtime>() -> [(u32, Aot2Entry<R>); 21] {
     [
         (4, aot2_u0_f4::<R>),
         (6, aot2_u0_f6::<R>),
@@ -1786,6 +1938,7 @@ pub fn registry<R: Aot2Runtime>() -> [(u32, Aot2Entry<R>); 20] {
         (21, aot2_u0_f21::<R>),
         (23, aot2_u0_f23::<R>),
         (24, aot2_u0_f24::<R>),
+        (25, aot2_u0_f25::<R>),
         (26, aot2_u0_f26::<R>),
         (27, aot2_u0_f27::<R>),
         (28, aot2_u0_f28::<R>),
@@ -1943,6 +2096,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (21, "Who::me", aot2_u0_f21::<Vm>),
         (23, "pad", aot2_u0_f23::<Vm>),
         (24, "padded", aot2_u0_f24::<Vm>),
+        (25, "counted", aot2_u0_f25::<Vm>),
         (26, "spreads", aot2_u0_f26::<Vm>),
         (27, "fewer", aot2_u0_f27::<Vm>),
         (28, "spreadFewer", aot2_u0_f28::<Vm>),

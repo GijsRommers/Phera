@@ -8,7 +8,7 @@
 
 use phera_bytecode::{BinaryOp, BuiltinUnary, CastKind, SymbolId, TypeMask, UnaryOp};
 use phera_bytecode::{ClassKind, Visibility};
-use phera_value::{ArrayKey, Object, SlotRead, Value};
+use phera_value::{ArrayKey, Object, ShortStr, SlotRead, Value};
 
 use super::abi::{
     Aot2Exit, Aot2Res, Aot2Runtime, Aot2Val, COMPARE_DECLINED, DeoptFrame, ShadowFrame,
@@ -36,6 +36,39 @@ fn number(value: Aot2Val) -> Option<f64> {
     } else {
         value.is_float().then(|| value.as_float())
     }
+}
+
+/// `$guarded == ['*']`: `==` of arrays that hold scalars and more such
+/// arrays, which calls nothing and converts nothing.
+#[inline(never)]
+fn compare_arrays(op: BinaryOp, left: &Value, right: &Value) -> u32 {
+    let equal = match op {
+        BinaryOp::Equal => true,
+        BinaryOp::NotEqual => false,
+        _ => return COMPARE_DECLINED,
+    };
+    match equal_arrays(left, right, 8) {
+        Some(same) => u32::from(same == equal),
+        None => COMPARE_DECLINED,
+    }
+}
+
+fn equal_arrays(left: &Value, right: &Value, depth: u32) -> Option<bool> {
+    let (Value::Array(left), Value::Array(right)) = (left, right) else {
+        return crate::fast_values::binary_condition(BinaryOp::Equal, left, right);
+    };
+    if left.len() != right.len() {
+        return Some(false);
+    }
+    for (key, value) in left.iter() {
+        let Some(other) = right.get(&key) else {
+            return Some(false);
+        };
+        if !equal_arrays(value, other, depth.checked_sub(1)?)? {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// An operator on two numbers, without giving them another form.
@@ -147,14 +180,51 @@ impl Vm {
         Some(object)
     }
 
-    /// The value of declared slot `slot`.
+    /// The value of declared slot `slot`, as a scratch value if `SCRATCH`.
+    /// A number goes from the object into the word, without a [`Value`] on
+    /// the stack that is written in parts and read back as a whole.
     #[inline(always)]
-    fn slot_value(&self, this: u32, slot: u32) -> Option<Value> {
-        match self.aot2_object(this)?.read_slot_fast(slot as usize) {
-            SlotRead::Int(value) => Some(Value::Int(value)),
-            SlotRead::Float(value) => Some(Value::Float(value)),
-            SlotRead::Value(value) => Some(value),
-            SlotRead::Missing | SlotRead::Slow => None,
+    fn slot_word<const SCRATCH: bool>(&mut self, this: u32, slot: u32) -> Aot2Res {
+        let Some(object) = self.aot2_object(this) else {
+            return Aot2Res::DECLINED;
+        };
+        let value = match object.read_slot_fast(slot as usize) {
+            SlotRead::Int(value) => match Aot2Val::int48(value) {
+                Some(word) => return Aot2Res::new(word),
+                None => return self.odd_slot::<SCRATCH>(this, slot),
+            },
+            SlotRead::Float(value) => return Aot2Res::new(Aot2Val::float(value)),
+            SlotRead::Value(value) => value,
+            SlotRead::Missing => return Aot2Res::DECLINED,
+            SlotRead::Slow => return self.odd_slot::<SCRATCH>(this, slot),
+        };
+        self.slot_result::<SCRATCH>(value)
+    }
+
+    #[inline(always)]
+    fn slot_result<const SCRATCH: bool>(&mut self, value: Value) -> Aot2Res {
+        let heap = self.request_heap_mut();
+        Aot2Res::new(if SCRATCH {
+            heap.import_scratch(value)
+        } else {
+            heap.import(value)
+        })
+    }
+
+    /// A number too wide for a word, or a reference, which reads as the value
+    /// it refers to: `array_pop($this->with)` leaves one in the slot.
+    #[cold]
+    #[inline(never)]
+    fn odd_slot<const SCRATCH: bool>(&mut self, this: u32, slot: u32) -> Aot2Res {
+        let read = |properties: &phera_value::Properties| match properties.slot(slot as usize)? {
+            value @ Value::Reference(_) => Some(value.deref().clone()),
+            Value::Int(value) => Some(Value::Int(*value)),
+            _ => None,
+        };
+        let object = self.aot2_object(this);
+        match object.and_then(|object| object.with_properties(read).flatten()) {
+            Some(value) => self.slot_result::<SCRATCH>(value),
+            None => Aot2Res::DECLINED,
         }
     }
 
@@ -264,9 +334,11 @@ impl Vm {
     }
 
     /// Whether every declared parameter of a PHP function is by value.
-    fn takes_values(&self, function: FunctionIndex) -> bool {
-        let facts = self.code.facts(function);
-        (0..facts.parameters as usize).all(|index| facts.takes_value(index))
+    pub(super) fn takes_values(&self, function: FunctionIndex) -> bool {
+        self.code.facts(function).takes_values_only() || {
+            let parameters = &self.code.function(function).parameters;
+            !parameters.iter().any(|parameter| parameter.by_reference)
+        }
     }
 
     /// Whether an object's class answers a call of this name at all, without
@@ -418,6 +490,11 @@ impl Vm {
                 properties.layout()?;
                 match properties.slot_mut(slot as usize) {
                     Some(Value::Array(array)) => write(heap, array),
+                    // A variable shares the slot, and sees the change too.
+                    Some(Value::Reference(cell)) => match &mut *cell.try_borrow_mut().ok()? {
+                        Value::Array(array) => write(heap, array),
+                        _ => None,
+                    },
                     _ => None,
                 }
             })
@@ -597,6 +674,21 @@ impl Aot2Runtime for Vm {
         });
         self.found(value)
     }
+    fn joined(&mut self, func: u32, pc: u32) -> Aot2Val {
+        let known = self.request_heap().joined.get(&(func, pc));
+        known.copied().unwrap_or(Aot2Val::UNDEF)
+    }
+    #[cold]
+    fn join(&mut self, func: u32, pc: u32, text: Aot2Val) -> Aot2Val {
+        let heap = self.request_heap_mut();
+        let text = match heap.take(text) {
+            Value::String(text) => Value::interned(text.as_bytes()),
+            text => text,
+        };
+        let word = heap.import_constant(text);
+        heap.joined.insert((func, pc), word);
+        word
+    }
     fn symbol_name(&mut self, symbol: u32) -> Aot2Val {
         let name = self
             .aot2_place(Kind::Symbol, symbol)
@@ -622,13 +714,11 @@ impl Aot2Runtime for Vm {
 
     #[inline]
     fn read_prop_slot(&mut self, this: u32, slot: u32) -> Aot2Res {
-        let value = self.slot_value(this, slot);
-        self.found(value)
+        self.slot_word::<false>(this, slot)
     }
     #[inline]
     fn peek_prop_slot(&mut self, this: u32, slot: u32) -> Aot2Res {
-        let value = self.slot_value(this, slot);
-        self.peeked(value)
+        self.slot_word::<true>(this, slot)
     }
     #[inline]
     fn write_prop_slot(&mut self, this: u32, slot: u32, value: Aot2Val) -> bool {
@@ -784,12 +874,9 @@ impl Aot2Runtime for Vm {
         }
     }
     fn new_array(&mut self, capacity: u32) -> Aot2Val {
-        if capacity == 0 {
-            return Aot2Val::EMPTY_ARR;
-        }
-        let array = phera_value::PhpArray::with_capacity(capacity as usize);
+        let capacity = u16::try_from(capacity).unwrap_or(phera_bytecode::UNRESERVED_ARRAY_CAPACITY);
         self.request_heap_mut()
-            .import(Value::Array(std::rc::Rc::new(array)))
+            .import(crate::arrays::new_array(capacity))
     }
     #[inline]
     fn array_push(&mut self, array: Aot2Val, value: Aot2Val) -> Aot2Res {
@@ -871,9 +958,31 @@ impl Aot2Runtime for Vm {
         let Some(&kind) = CASTS.get(kind as usize) else {
             return Aot2Res::DECLINED;
         };
+        if kind == CastKind::String && value.is_string() {
+            if value.is_rc() {
+                self.request_heap_mut().inc(value);
+            }
+            return Aot2Res::new(value);
+        }
+        // `(int) '07'`: digits too few to need a number parser.
+        if kind == CastKind::Int && value.is_small_str() {
+            let (bytes, len) = value.small_str_bytes();
+            let digits = &bytes[..len];
+            if len != 0 && digits.iter().all(u8::is_ascii_digit) {
+                let number = digits
+                    .iter()
+                    .fold(0, |number, digit| number * 10 + i64::from(digit - b'0'));
+                return Aot2Res::new(Aot2Val::int48(number).expect("five digits"));
+            }
+        }
         let mut temp = None;
         let operand = self.request_heap().view_slot(value, &mut temp);
-        let answer = crate::fast_values::cast_operand(kind, Some(operand));
+        let answer = match operand {
+            Some(Value::Object(object)) if kind == CastKind::Array => {
+                self.plain_array_of(object).map(Value::from)
+            }
+            _ => crate::fast_values::cast_operand(kind, Some(operand)),
+        };
         self.found(answer)
     }
     fn inc_dec(&mut self, value: Aot2Val, delta: i32) -> Aot2Res {
@@ -904,16 +1013,15 @@ impl Aot2Runtime for Vm {
         let (left, right) = (heap.view(lhs, &mut a), heap.view(rhs, &mut b));
         match crate::fast_values::binary_condition(BINARY[op as usize], left, right) {
             Some(holds) => holds.into(),
-            None => COMPARE_DECLINED,
+            None => compare_arrays(BINARY[op as usize], left, right),
         }
     }
     fn identical(&mut self, lhs: Aot2Val, rhs: Aot2Val) -> bool {
-        let (mut a, mut b) = (Value::Null, Value::Null);
         let heap = self.request_heap();
-        #[cfg(feature = "borrowed-string-calls")]
         if lhs.is_string() && rhs.is_string() {
             return heap.identical_strings(lhs, rhs);
         }
+        let (mut a, mut b) = (Value::Null, Value::Null);
         crate::fast_values::identical(heap.view(lhs, &mut a), heap.view(rhs, &mut b))
     }
     fn truthy(&mut self, value: Aot2Val) -> bool {
@@ -988,11 +1096,24 @@ impl Aot2Runtime for Vm {
         self.slow_named(receiver, name, args, take)
     }
     fn try_quiet_function(&mut self, symbol: u32, args: &[Aot2Val], take: u32) -> Option<Aot2Exit> {
-        let link = self.quiet_link(symbol)?;
-        if !link.takes(args.len()) {
+        if self.aot2.shadows.len() >= super::frames::SHADOWS {
             return None;
         }
-        let answer = self.borrowed_native(link, args)?;
+        let answer = match self.aot2_target(symbol) {
+            Target::Native(id) => {
+                let link = self.quiet_link(id)?;
+                if !link.takes(args.len()) {
+                    return None;
+                }
+                self.borrowed_native(link, args)?
+            }
+            Target::Intrinsic(query) => {
+                let answer = self.answer_query(query, args)?;
+                self.release_taken(args, take);
+                return Some(self.finish_callee(answer));
+            }
+            _ => return None,
+        };
         self.release_taken(args, take);
         Some(Aot2Exit::Return(self.request_heap_mut().import(answer)))
     }
@@ -1011,16 +1132,22 @@ impl Aot2Runtime for Vm {
         let [first, second, _] = *args else {
             return None;
         };
-        let link = self.quiet_link(symbol)?;
+        if self.aot2.shadows.len() >= super::frames::SHADOWS {
+            return None;
+        }
+        let Target::Native(id) = self.aot2_target(symbol) else {
+            return None;
+        };
+        let link = self.quiet_link(id)?;
         if !link.accepts_string_output() {
             return None;
         }
         let body = self.registry.string_output_body(link.id)?;
         let heap = &self.aot2.heap;
-        let (mut a, mut b) = (Value::Null, Value::Null);
+        let (mut a, mut b) = (ShortStr::default(), ShortStr::default());
         let output = std::cell::RefCell::new(Value::Null);
-        let pattern = heap.view(first, &mut a).str_ref()?;
-        let text = heap.view(second, &mut b).str_ref()?;
+        let pattern = heap.str_ref(first, &mut a)?;
+        let text = heap.str_ref(second, &mut b)?;
         let answer = body(&mut self.state, pattern, text, &output)?;
         // Commit only after the handler has accepted both inputs. Dropping
         // the old output can schedule a destructor, checked by finish_callee.
@@ -1066,14 +1193,14 @@ impl Aot2Runtime for Vm {
         if !receiver.is_object() {
             return false;
         }
-        match self.aot2_method(receiver, name, func) {
-            Some(function) => self.takes_values(function),
+        match self.found_method(receiver, name, func) {
+            Some(found) => found.function().is_none_or(|it| self.takes_values(it)),
             None => self.answers_method(receiver, name),
         }
     }
     fn can_call_named(&mut self, receiver: Aot2Val, name: Aot2Val, func: u32) -> bool {
         self.named_method(receiver, name, func)
-            .is_some_and(|function| self.takes_values(function))
+            .is_some_and(|found| found.function().is_none_or(|it| self.takes_values(it)))
     }
     fn spread(&mut self, source: Aot2Val, args: &mut [Aot2Val], first: usize) -> Option<usize> {
         let mut temp = Value::Null;
@@ -1108,8 +1235,7 @@ impl Aot2Runtime for Vm {
         }
     }
     fn can_call_static(&mut self, class: u32, method_symbol: u32, func: u32) -> bool {
-        self.static_method(class, method_symbol, func)
-            .is_some_and(|function| self.takes_values(function))
+        self.finds_static(class, method_symbol, func)
     }
     fn can_call_value(&mut self, callee: Aot2Val) -> bool {
         callee.is_object()

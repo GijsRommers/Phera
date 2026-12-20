@@ -33,7 +33,7 @@ use std::rc::Rc;
 use phera_bytecode::{
     BinaryOp, BuiltinUnary, CastKind, ConstId, FetchMode, IncDec, PathId, Reg, UnaryOp,
 };
-use phera_value::{PhpArray, Value, to_bool};
+use phera_value::{Value, to_bool};
 
 use super::{CompiledExit, NativeAotCtx};
 use crate::fast::{
@@ -45,13 +45,6 @@ use crate::fast_values::{
     binary_value, cast_value, unary_value,
 };
 use crate::operators::fast_binary;
-
-thread_local! {
-    /// The empty array `[]` makes: one shared handle, which the first
-    /// write separates (copy-on-write) as it would separate any shared
-    /// array, so an `$options = []` that stays empty allocates nothing.
-    static EMPTY_ARRAY: Rc<PhpArray> = Rc::new(PhpArray::new());
-}
 
 /// Drops a value that owns memory. Out of line and cold, so that the drop
 /// glue of `Value` is not copied into every helper that overwrites a
@@ -714,16 +707,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     // Arrays and unary built-ins
     // -------------------------------------------------------------------------
 
-    /// `NewArray`: `[]`, sized for `capacity` elements. An empty one shares
-    /// [`EMPTY_ARRAY`].
+    /// `NewArray`: `[]`, sized for `capacity` elements. See
+    /// [`crate::arrays::new_array`].
     #[inline(never)]
     pub fn new_array(&mut self, ip: u32, dst: Reg, capacity: u16) -> Result<(), CompiledExit> {
-        let array = if capacity == 0 {
-            EMPTY_ARRAY.with(Rc::clone)
-        } else {
-            Rc::new(PhpArray::with_capacity(capacity as usize))
-        };
-        self.put(ip, dst, Value::Array(array))
+        self.put(ip, dst, crate::arrays::new_array(capacity))
     }
 
     /// `ArrayPush`: `$array[] = $src` while an array literal is built.

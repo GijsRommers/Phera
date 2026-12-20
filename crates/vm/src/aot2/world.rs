@@ -18,6 +18,8 @@ use super::frames::{Leave, Lifted, Recorded, Shadow};
 use super::heap::Heap;
 use super::program::{Aot2Entry, Aot2Program, Kind};
 use crate::Vm;
+use crate::class_function::ClassFunction;
+use crate::classes::class::ClassOrigin;
 use crate::classes::{Class, ClassIndex};
 use crate::code_table::FunctionIndex;
 
@@ -157,7 +159,7 @@ impl Aot2Code {
             ids.resize(function.index() + 1, 0);
         }
         Rc::make_mut(&mut self.copies)[copy] = function.0 + 1;
-        let enters = !self.program.is_off(number);
+        let enters = self.program.entry(number).is_some() && !self.program.is_off(number);
         ids[function.index()] = (number + 1) | if enters { HAS_BODY } else { 0 };
         enters
     }
@@ -182,22 +184,19 @@ pub(super) enum Target {
     Php(FunctionIndex),
     Native(NativeId),
     /// An intrinsic that does not look at its caller's variables.
-    Intrinsic(crate::class_function::ClassFunction),
+    Intrinsic(Query),
     /// Nothing yet, or something the interpreter has to call.
     None,
 }
 
-/// One remembered method lookup.
-#[derive(Clone, Copy, Default)]
-pub(super) struct MethodCache {
-    pub(super) class: u32,
-    pub(super) name: u32,
-    pub(super) scope: u32,
-    /// The function plus one.
-    pub(super) function: u32,
+/// A built-in the VM answers itself.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Query {
+    Class(ClassFunction),
+    FunctionExists,
+    /// Asked only of a prepared call.
+    Other,
 }
-
-pub(super) const METHOD_CACHE: usize = 256;
 
 /// What AOT 2.0 code has under way in one VM.
 #[derive(Default)]
@@ -215,11 +214,13 @@ pub(crate) struct Aot2State {
     pub(super) passed: Vec<u64>,
     /// By symbol number.
     pub(super) symbols: Vec<Option<Target>>,
-    pub(super) methods: Vec<MethodCache>,
+    pub(super) targets: super::targets::Targets,
     /// By frameless number.
     pub(super) natives: Rc<Vec<super::natives::Frameless>>,
     /// The other natives called so far.
-    pub(super) links: Vec<(NativeId, Option<crate::calls::sync_native::NativeLink>)>,
+    pub(super) links: Vec<Option<crate::calls::sync_native::NativeLink>>,
+    /// By number of a native: its place in `links` plus one.
+    pub(super) link_places: Vec<u16>,
     /// What nested interpreter runs have used of the work budget.
     pub(super) work: usize,
     /// Waiting compiled activations, outermost first.
@@ -274,9 +275,10 @@ impl Aot2State {
             linked: self.linked.clone(),
             passed: self.passed.clone(),
             symbols: self.symbols.clone(),
-            methods: self.methods.clone(),
+            targets: self.targets.clone(),
             natives: self.natives.clone(),
             links: self.links.clone(),
+            link_places: self.link_places.clone(),
             seen: self.seen,
             ready: true,
             ..Self::default()
@@ -340,9 +342,10 @@ impl Vm {
             self.aot2.symbols = vec![None; totals.symbols as usize];
             self.aot2.passed = vec![0; program.sites().div_ceil(64) as usize];
             self.aot2.linked = Rc::new(vec![0; program.tables().classes.len()]);
-            self.aot2.methods = vec![MethodCache::default(); METHOD_CACHE];
             self.aot2.natives = Rc::new(self.link_frameless(program.tables().natives));
+            self.link_builtin_classes(&program);
         }
+        self.aot2.targets.clear();
         let (classes, aliases, functions) = std::mem::replace(&mut self.aot2.seen, now);
         let mut holds = true;
         for class in self.classes.local_classes().skip(classes) {
@@ -394,6 +397,21 @@ impl Vm {
             self.code.stop_aot2();
         }
         self.code.enters_aot2()
+    }
+
+    /// Built-in classes are there from the start, so `parent::` and
+    /// `instanceof` can name them by number. Objects of them still have no
+    /// class number: their slots are not laid out by the program.
+    fn link_builtin_classes(&mut self, program: &Aot2Program) {
+        let linked = Rc::make_mut(&mut self.aot2.linked);
+        for (row, place) in program.tables().classes.iter().zip(linked) {
+            if row.unit == u32::MAX
+                && let Some(class) = self.classes.get_ref(row.name)
+                && class.origin == ClassOrigin::Native
+            {
+                *place = class.index.number() + 1;
+            }
+        }
     }
 
     /// Tells compiled code of a declaration before anything else runs: what
@@ -550,7 +568,9 @@ impl Vm {
             }
             if let Some(intrinsic) = Intrinsic::resolve_folded(&lower) {
                 return Some(match intrinsic {
-                    Intrinsic::Class(function) => Target::Intrinsic(function),
+                    Intrinsic::Class(function) => Target::Intrinsic(Query::Class(function)),
+                    Intrinsic::FunctionExists => Target::Intrinsic(Query::FunctionExists),
+                    Intrinsic::ArrayMap | Intrinsic::IsCallable => Target::Intrinsic(Query::Other),
                     _ => Target::None,
                 });
             }

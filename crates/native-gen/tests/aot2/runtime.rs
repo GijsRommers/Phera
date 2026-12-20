@@ -60,6 +60,7 @@ pub struct Machine<'p> {
     /// The class each function belongs to, by dense function number.
     pub scopes: Vec<Option<u32>>,
     pub constants: Vec<Aot2Val>,
+    joined: BTreeMap<(u32, u32), Aot2Val>,
     natives: Vec<String>,
     entries: Vec<Option<Entry<'p>>>,
     defaults: BTreeMap<u32, Vec<Aot2Val>>,
@@ -113,6 +114,7 @@ impl<'p> Machine<'p> {
             classes,
             scopes,
             constants,
+            joined: BTreeMap::new(),
             natives: program
                 .natives
                 .iter()
@@ -153,6 +155,7 @@ impl<'p> Machine<'p> {
             .into_values()
             .chain(std::mem::take(&mut self.class_constants).into_values())
             .chain(std::mem::take(&mut self.defaults).into_values().flatten())
+            .chain(std::mem::take(&mut self.joined).into_values())
             .chain(std::mem::take(&mut self.constants));
         for value in roots.collect::<Vec<_>>() {
             self.give_up(value);
@@ -1066,6 +1069,14 @@ impl Aot2Runtime for Machine<'_> {
     fn static_variable(&mut self, _func: u32, _variable: u32) -> Aot2Res {
         Aot2Res::DECLINED
     }
+    fn joined(&mut self, func: u32, pc: u32) -> Aot2Val {
+        let known = self.joined.get(&(func, pc));
+        known.copied().unwrap_or(Aot2Val::UNDEF)
+    }
+    fn join(&mut self, func: u32, pc: u32, text: Aot2Val) -> Aot2Val {
+        assert!(self.joined.insert((func, pc), text).is_none());
+        text
+    }
     fn symbol_name(&mut self, symbol: u32) -> Aot2Val {
         let name = &self.unit.symbols[symbol as usize].name;
         self.heap.intern(name.as_bytes())
@@ -1397,6 +1408,7 @@ impl Aot2Runtime for Machine<'_> {
         args: &[Aot2Val],
         take: u32,
     ) -> Aot2Exit {
+        let function = function & !Aot2Site::STATIC_CALLEE;
         self.slow(
             Some(Callee::Body { function, this }),
             Aot2Val::UNDEF,

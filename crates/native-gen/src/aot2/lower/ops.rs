@@ -39,7 +39,7 @@ impl Body<'_> {
     }
 
     /// Hands the rest of this activation to the interpreter.
-    fn abandon(&mut self, state: &State) -> Next {
+    pub(super) fn abandon(&mut self, state: &State) -> Next {
         // A body that always does so before its first branch only adds work.
         if self.current == 0 {
             self.failure = Some(super::SkipReason::Unsupported(self.pc()));
@@ -401,8 +401,9 @@ impl Body<'_> {
                 initialized,
             } => {
                 // Without a write the variable keeps its first value, and a
-                // copy of it stands for the reference PHP binds.
-                if !self.only_reads(local) {
+                // copy of it stands for the reference PHP binds. With one,
+                // `statics` keeps the copy current.
+                if !self.is_written_static(local) && !self.writes_of(local).is_empty() {
                     return self.side_exit(state);
                 }
                 let text = format!("rt.static_variable({}, {})", self.func(), variable.0);
@@ -528,60 +529,72 @@ impl Body<'_> {
         Next::Continue
     }
 
-    /// Whether no instruction of the function changes or aliases a static
-    /// variable's local after its initializer.
-    fn only_reads(&self, local: Reg) -> bool {
-        let rooted = |path: PathId| self.f.paths[path.index()].base == PathBase::Register(local);
+    /// The instructions that change or alias a static variable's local after
+    /// its initializer.
+    pub(super) fn writes_of(&self, local: Reg) -> Vec<usize> {
         // The calls whose arguments are being sent, by their first instruction.
         let mut open = Vec::new();
         self.f
             .instructions
             .iter()
             .enumerate()
-            .all(|(index, &op)| match op {
-                I::InitCall { .. }
-                | I::InitMethodCall { .. }
-                | I::InitStaticCall { .. }
-                | I::InitDynamicCall { .. }
-                | I::New { .. }
-                | I::StaticCall { .. }
-                | I::NewDynamic { .. }
-                | I::DynamicMethodCall { .. }
-                | I::InitUserCallback { .. } => {
-                    open.push(index);
-                    true
-                }
-                I::Call { dst, .. } | I::MakeCallable { dst } => {
-                    open.pop();
-                    dst != local
-                }
-                I::SendLocal { local: sent } if sent == local => self.sends_value(open.last()),
-                I::SendPath { path } if rooted(path) => self.sends_value(open.last()),
-                I::SendLocal { .. } | I::SendPath { .. } => true,
-                I::BindStatic { .. } | I::InitStatic { .. } => true,
-                I::AssignConst { local: to, .. } | I::AssignTake { local: to, .. } => to != local,
-                I::AppendLocal { .. } => false,
-                I::Capture { src, kind } => src != local || kind == CaptureKind::Value,
-                I::AssignPath { path, .. }
-                | I::AssignPathFromLocal { path, .. }
-                | I::AssignOpPath { path, .. }
-                | I::IncDecPath { path, .. }
-                | I::UnsetPath { path }
-                | I::MakeReference { path, .. }
-                | I::BindReference { path, .. }
-                | I::IterStartReference { path, .. } => !rooted(path),
-                I::Clear { .. } | I::ClearSet { .. } | I::SendConst { .. } => true,
-                I::CallMethod { dst, .. } => dst != local,
-                op => {
-                    let mut written = false;
-                    phera_compiler::register_operands(
-                        self.f,
-                        op,
-                        |_| {},
-                        |reg| written |= reg == local,
-                    ) && !written
-                }
-            })
+            .filter(|&(index, &op)| !self.leaves_alone(local, (index, op), &mut open))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn leaves_alone(&self, local: Reg, (index, op): (usize, I), open: &mut Vec<usize>) -> bool {
+        let rooted = |path: PathId| self.f.paths[path.index()].base == PathBase::Register(local);
+        match op {
+            I::InitCall { .. }
+            | I::InitMethodCall { .. }
+            | I::InitStaticCall { .. }
+            | I::InitDynamicCall { .. }
+            | I::New { .. }
+            | I::StaticCall { .. }
+            | I::NewDynamic { .. }
+            | I::DynamicMethodCall { .. }
+            | I::InitUserCallback { .. } => {
+                open.push(index);
+                true
+            }
+            I::Call { dst, .. } | I::MakeCallable { dst } => {
+                open.pop();
+                dst != local
+            }
+            I::SendLocal { local: sent } if sent == local => self.sends_value(open.last()),
+            I::SendPath { path } if rooted(path) => self.sends_value(open.last()),
+            I::SendLocal { .. } | I::SendPath { .. } => true,
+            I::BindStatic { .. } | I::InitStatic { .. } => true,
+            I::AssignConst { local: to, .. } | I::AssignTake { local: to, .. } => to != local,
+            I::AppendLocal { .. } => false,
+            I::SendTake { src, .. } => src != local,
+            I::CallNativeDirect {
+                args, count, dst, ..
+            } => {
+                let window = args.index()..args.index() + usize::from(count);
+                dst != local && !window.contains(&local.index())
+            }
+            I::Capture { src, kind } => src != local || kind == CaptureKind::Value,
+            I::AssignPath { path, .. }
+            | I::AssignPathFromLocal { path, .. }
+            | I::AssignOpPath { path, .. }
+            | I::IncDecPath { path, .. }
+            | I::UnsetPath { path }
+            | I::MakeReference { path, .. }
+            | I::BindReference { path, .. }
+            | I::IterStartReference { path, .. } => !rooted(path),
+            I::Clear { .. } | I::ClearSet { .. } | I::SendConst { .. } => true,
+            I::CallMethod { dst, .. }
+            | I::Fetch { dst, .. }
+            | I::FetchIndex { dst, .. }
+            | I::FetchProp { dst, .. } => dst != local,
+            op => {
+                let mut written = false;
+                phera_compiler::register_operands(self.f, op, |_| {}, |reg| written |= reg == local)
+                    && !written
+            }
+        }
     }
 
     /// Whether the call that starts at `init` takes every argument by value.
@@ -605,8 +618,8 @@ impl Body<'_> {
                     && self.f.instructions[init - 1] == (I::FetchThis { dst: receiver }) =>
             {
                 self.scope.and_then(|scope| {
-                    let name = &self.unit.names[method.index()];
-                    Some(self.world.method(scope, name, Some(scope))?.0)
+                    let name = self.unit.names[method.index()].to_ascii_lowercase();
+                    Some(self.world.method(scope, &name, Some(scope))?.0)
                 })
             }
             _ => None,
@@ -1327,8 +1340,7 @@ impl Body<'_> {
         value: Reg,
         end: Target,
     ) -> Next {
-        let key_destructs = key.is_some_and(|key| state[key.index()].can_destruct());
-        if key_destructs || state[iter].mask != SoundMask::RESOURCE {
+        if state[iter].mask != SoundMask::RESOURCE {
             return self.side_exit(state);
         }
         let temp = self.temp();
@@ -1352,7 +1364,9 @@ impl Body<'_> {
         self.set(state, local, Slot::VALUE, &temp);
         if let Some(key) = key {
             let kinds = SoundMask(SoundMask::INT.0 | SoundMask::STRING.0);
-            self.release(state, key.index());
+            // The iterator has moved on, so there is no way back. A host runs
+            // compiled code only while no object has a destructor.
+            self.release_after(state, key.index());
             self.set(
                 state,
                 key.index(),

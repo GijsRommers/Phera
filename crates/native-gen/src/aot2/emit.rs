@@ -243,15 +243,21 @@ fn render_tables(out: &mut String, build: &Build<'_>, hashes: &[[u8; 16]], modul
         );
     }
     out.push_str("    ],\n    copies: &[\n");
+    // A copy that runs in the interpreter has a row when a body calls it.
     let mut copies: Vec<_> = module
         .bodies
         .iter()
-        .filter(|body| module.source_of(body.function).is_some())
-        .map(|body| {
-            let copy = module.copies[body.function.function as usize];
+        .map(|body| &body.function)
+        .chain(&module.named)
+        .filter(|&&function| module.source_of(function).is_some())
+        .map(|&function| {
+            let copy = module.copies[function.function as usize];
             let source = layout.function_id(copy.source);
-            let sites = layout.copy_sites[body.function.function as usize];
-            (copy.class.0, source, body.func_id, sites)
+            let sites = match module.named.contains(&function) {
+                true => u32::MAX,
+                false => layout.copy_sites[function.function as usize],
+            };
+            (copy.class.0, source, layout.function_id(function), sites)
         })
         .collect();
     copies.sort_unstable();

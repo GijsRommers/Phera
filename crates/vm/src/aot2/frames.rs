@@ -73,6 +73,7 @@ pub(super) struct Recorded {
     regs: Vec<(u16, Held)>,
     result: Value,
     pending: &'static [PendingCall],
+    statics: &'static [(u16, u16)],
     /// How many arguments it was called with, if fewer than it has
     /// parameters and its caller's code does not say.
     passed: Option<u16>,
@@ -99,6 +100,13 @@ impl Lifted {
     pub(super) fn returns_this(&mut self) {
         if let Some((_, extras)) = self.frames.first_mut() {
             extras.get_or_insert_with(FrameExtras::new).returns_this = true;
+        }
+    }
+
+    /// The lowest frame is a `__get()`, which ends its guard.
+    pub(super) fn guards_property(&mut self) {
+        if let Some((_, extras)) = self.frames.first_mut() {
+            extras.get_or_insert_with(FrameExtras::new).magic_guards = 1;
         }
     }
 }
@@ -156,7 +164,8 @@ pub(super) fn call_at(code: &CodeTable, function: FunctionIndex, pc: usize) -> O
             let taken = site.receiver_taken.then_some(site.receiver);
             (dst, site.after.index(), taken, false)
         }
-        _ => return None,
+        // `__get()` answers it.
+        instruction => (super::getters::read_at(instruction)?.0, pc + 1, None, false),
     };
     Some(CallAt {
         dst,
@@ -184,6 +193,7 @@ pub(super) fn begun_at(
             return Some((pc, site.arguments.into()));
         }
         I::Clone { .. } => return Some((pc, 0)),
+        read if super::getters::read_at(read).is_some() => return Some((pc, 1)),
         _ => {}
     }
     let (mut inner, mut sent) = (0, 0);
@@ -429,6 +439,7 @@ impl Vm {
             regs,
             result,
             pending: deopt.pending,
+            statics: deopt.statics,
             passed: None,
         });
     }
@@ -526,6 +537,16 @@ impl Vm {
                     iterators.insert((slot - registers) as u16, state);
                 }
                 Held::Loop(_) => {}
+            }
+        }
+        for &(register, variable) in recorded.statics {
+            let slot = base + usize::from(register);
+            let key = crate::references::StaticKey { function, variable };
+            // Empty: not bound yet, or unset.
+            if let [Some(_)] = self.registers.one(slot).as_slice()
+                && let Some(cell @ Value::Reference(_)) = self.static_variables.get(&key)
+            {
+                self.registers.put(slot, cell.clone());
             }
         }
         if innermost && let Some((position, was)) = self.aot2.resume.take() {
@@ -1000,10 +1021,16 @@ impl Vm {
 
     #[cold]
     pub(super) fn count_aot2_leave(&mut self, function: FunctionIndex, number: u32) {
-        if self
-            .code
-            .aot2()
-            .is_some_and(|code| code.program.count_leave(number))
+        // A class is loaded once. That says nothing about the body.
+        let loads = match &self.aot2.leave {
+            Some(Err(error)) => crate::autoload::ClassMiss::is(error),
+            _ => false,
+        };
+        if !loads
+            && self
+                .code
+                .aot2()
+                .is_some_and(|code| code.program.count_leave(number))
         {
             self.code.disable_aot2(function);
         }

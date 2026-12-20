@@ -4,12 +4,10 @@
 
 use foldhash::{HashSet, HashSetExt};
 use std::cmp::Ordering;
-use std::pin::pin;
-use std::task::{Context as TaskContext, Poll, Waker};
 
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeEnv, NativeError, NativeResult, Param, ParamType,
-    PhpArray, Registry, Value, args,
+    Context, FunctionEntry, LocalFuture, NativeEnv, NativeResult, Param, ParamType, PhpArray,
+    Registry, Value, args, finish_now,
 };
 
 use super::ordering::SortFlags;
@@ -258,18 +256,7 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
 /// The general body, which without objects never waits, so that its first
 /// poll finishes it (as [`zend_sort::order`] finishes a sort).
 fn array_unique_sync(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    let result = {
-        let mut unique = pin!(unique(context, arguments));
-        match unique
-            .as_mut()
-            .poll(&mut TaskContext::from_waker(Waker::noop()))
-        {
-            Poll::Ready(result) => result,
-            Poll::Pending => Err(NativeError::error(
-                "array_unique() waited for a comparison of values without objects",
-            )),
-        }
-    };
+    let result = finish_now(unique(context, arguments));
     result.map_err(|error| context.native_call_error("array_unique", arguments, error))
 }
 

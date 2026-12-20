@@ -14,16 +14,18 @@
 
 use phera_bytecode::TypeMask;
 use phera_extension_api::{FunctionEntry, NativeFn, NativeId, Registry, StringWindowFn};
-use phera_value::Value;
+use phera_value::{ShortStr, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::abi::{Aot2Exit, Aot2Res, Aot2Val};
 use super::frames::call_at;
 use super::heap::Heap;
+use super::world::Query;
 use crate::Vm;
 use crate::calls::callback_binding::ArgumentBinding;
 use crate::calls::fast_natives::eval_borrowed;
+use crate::calls::native_signature::{exact_types, native_type};
 use crate::calls::sync_native::{NativeLink, PureNative};
 
 /// Functions whose answer depends on their arguments only, so that calling
@@ -347,13 +349,7 @@ impl Vm {
         }
     }
 
-    pub(super) fn quiet_link(&mut self, symbol: u32) -> Option<NativeLink> {
-        if self.aot2.shadows.len() >= super::frames::SHADOWS {
-            return None;
-        }
-        let super::world::Target::Native(id) = self.aot2_target(symbol) else {
-            return None;
-        };
+    pub(super) fn quiet_link(&mut self, id: NativeId) -> Option<NativeLink> {
         let link = self.native_link(id)?;
         (!link.selects()).then_some(link)
     }
@@ -370,11 +366,8 @@ impl Vm {
 
     fn borrowed_string(&self, body: StringWindowFn, args: &[Aot2Val]) -> Option<Value> {
         let (&first, rest) = args.split_first()?;
-        if !first.is_string() {
-            return None;
-        }
-        let mut temp = Value::Null;
-        let text = self.request_heap().view(first, &mut temp).str_ref()?;
+        let mut short = ShortStr::default();
+        let text = self.request_heap().str_ref(first, &mut short)?;
         match rest {
             [] => body(&self.state, text, &[]),
             [a] if a.is_int48() => body(&self.state, text, &[a.small_int()]),
@@ -382,6 +375,34 @@ impl Vm {
                 body(&self.state, text, &[a.small_int(), b.small_int()])
             }
             _ => None,
+        }
+    }
+
+    /// A query that needs no more than the request's tables: no class to
+    /// load, nothing to convert, no look at the caller.
+    pub(super) fn answer_query(&self, query: Query, args: &[Aot2Val]) -> Option<Value> {
+        if args.len() > 3 || args.iter().any(|arg| arg.is_undef() || arg.is_iterator()) {
+            return None;
+        }
+        let heap = self.request_heap();
+        match query {
+            Query::Class(function) => {
+                let mut window = [const { None }; 3];
+                for (slot, &arg) in window.iter_mut().zip(args) {
+                    *slot = Some(heap.export(arg));
+                }
+                self.classes
+                    .plain_class_answer(function, &window[..args.len()])
+            }
+            Query::FunctionExists => {
+                let &[name] = args else { return None };
+                let mut temp = Value::Null;
+                let name = heap.view(name, &mut temp).as_str_bytes()?;
+                let name = str::from_utf8(name).ok()?;
+                let name = name.strip_prefix('\\').unwrap_or(name);
+                Some(Value::Bool(self.exists(name)))
+            }
+            Query::Other => None,
         }
     }
 
@@ -512,7 +533,31 @@ impl Vm {
                 false => exported,
             });
         }
-        if !link.accepts(&values[..count]) {
+        // `array_pop(array &$array)`: what the variable holds has to have the
+        // type, as the reference made for it is new.
+        let entry = self.registry.function_at(id);
+        let fits = entry.is_some_and(|entry| {
+            let slots = values[..count].iter().zip(entry.params);
+            slots.enumerate().all(|(index, (slot, parameter))| {
+                let value = match slot {
+                    Some(Value::Reference(cell)) => cell.borrow(),
+                    _ => return true,
+                };
+                let mut parameter = *parameter;
+                parameter.by_ref = false;
+                is_variable(index) && exact_types(&parameter).intersects(native_type(&value))
+            })
+        });
+        let given = values
+            .iter()
+            .take(count)
+            .enumerate()
+            .filter(|&(index, _)| !is_variable(index));
+        if !fits
+            || !given
+                .into_iter()
+                .all(|(index, value)| link.accepts_at(index, value))
+        {
             return Aot2Exit::DECLINED;
         }
         let Some((handler, name)) = link.select_body(&self.registry, &values[..count]) else {
@@ -598,12 +643,19 @@ impl Vm {
 
     /// The link of a native function, made once per request.
     fn native_link(&mut self, id: NativeId) -> Option<NativeLink> {
-        if let Some(&(_, link)) = self.aot2.links.iter().find(|(known, _)| *known == id) {
-            return link;
+        let place = id.0 as usize;
+        if let Some(&known @ 1..) = self.aot2.link_places.get(place) {
+            return self.aot2.links[usize::from(known) - 1];
         }
         let entry = *self.registry.function_at(id)?;
         let link = NativeLink::new(entry, &self.registry);
-        self.aot2.links.push((id, link));
+        if self.aot2.link_places.len() <= place {
+            self.aot2.link_places.resize(place + 1, 0);
+        }
+        if let Ok(known) = u16::try_from(self.aot2.links.len() + 1) {
+            self.aot2.links.push(link);
+            self.aot2.link_places[place] = known;
+        }
         link
     }
 }

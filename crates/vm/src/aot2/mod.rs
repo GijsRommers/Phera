@@ -5,10 +5,12 @@ mod arrays;
 mod bridge;
 mod calls;
 mod frames;
+mod getters;
 mod heap;
 mod host;
 mod natives;
 mod program;
+mod targets;
 mod world;
 
 pub use crate::fast_tier::{Kernel, kernel_functions};

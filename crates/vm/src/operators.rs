@@ -373,6 +373,13 @@ impl Vm {
         let Value::Object(object) = &*operand else {
             return None;
         };
+        self.plain_array_of(object)
+    }
+
+    pub(crate) fn plain_array_of(
+        &self,
+        object: &phera_value::Object,
+    ) -> Option<phera_value::PhpArray> {
         let class = object
             .class
             .as_any()

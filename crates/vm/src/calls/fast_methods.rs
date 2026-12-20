@@ -1442,37 +1442,9 @@ impl Machine<'_> {
         let Some(magic) = class.magic.as_deref().and_then(|magic| magic.call.as_ref()) else {
             return SiteOutcome::Vm;
         };
-        if magic.visibility != Visibility::Public {
-            return SiteOutcome::Vm;
-        }
-        let MethodBody::User(function) = magic.body else {
+        let Some(function) = crate::classes::magic::plain_handler(self.code, magic) else {
             return SiteOutcome::Vm;
         };
-        let facts = self.code.facts(function);
-        if facts.shape != FunctionShape::Plain
-            || facts.parameters != 2
-            || !facts.takes_values_only()
-        {
-            return SiteOutcome::Vm;
-        }
-        if facts.is_typed(0)
-            && !self
-                .code
-                .parameter_masks(function)
-                .first()
-                .is_some_and(|mask| mask.intersects(phera_bytecode::TypeMask::STRING))
-        {
-            return SiteOutcome::Vm;
-        }
-        if facts.is_typed(1)
-            && !self
-                .code
-                .parameter_masks(function)
-                .get(1)
-                .is_some_and(|mask| mask.intersects(phera_bytecode::TypeMask::ARRAY))
-        {
-            return SiteOutcome::Vm;
-        }
         SiteOutcome::MagicCall(function)
     }
 

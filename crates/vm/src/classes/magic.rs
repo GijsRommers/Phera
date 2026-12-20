@@ -5,8 +5,32 @@
 use std::rc::Rc;
 
 use foldhash::HashMap;
+use phera_bytecode::{TypeMask, Visibility};
 
-use super::Method;
+use super::{Method, MethodBody};
+use crate::code_table::{CodeTable, FunctionIndex};
+use crate::function_facts::FunctionShape;
+
+/// The function of a `__call` or `__callStatic` that takes a name and a list
+/// as they are: public, written in PHP, with two plain parameters.
+#[cold]
+pub(crate) fn plain_handler(code: &CodeTable, handler: &Method) -> Option<FunctionIndex> {
+    let MethodBody::User(function) = handler.body else {
+        return None;
+    };
+    let facts = code.facts(function);
+    let masks = code.parameter_masks(function);
+    let takes = |index: usize, kind: TypeMask| {
+        !facts.is_typed(index) || masks.get(index).is_some_and(|mask| mask.intersects(kind))
+    };
+    (handler.visibility == Visibility::Public
+        && facts.shape == FunctionShape::Plain
+        && facts.parameters == 2
+        && facts.takes_values_only()
+        && takes(0, TypeMask::STRING)
+        && takes(1, TypeMask::ARRAY))
+    .then_some(function)
+}
 
 /// Classes without magic methods carry only an empty option.
 #[derive(Default)]

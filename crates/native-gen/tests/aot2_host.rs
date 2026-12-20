@@ -39,12 +39,18 @@ macro_rules! code {
     };
 }
 code!(arithmetic, "fixtures/aot2_host/arithmetic.rs");
+code!(arms, "fixtures/aot2_host/arms.rs");
 code!(boundary, "fixtures/aot2_host/boundary.rs");
 code!(bridge, "fixtures/aot2_host/bridge.rs");
+code!(calls, "fixtures/aot2_host/calls.rs");
 code!(chain, "fixtures/aot2_host/chain.rs");
 code!(clone, "fixtures/aot2_host/clone.rs");
 code!(dynamic, "fixtures/aot2_host/dynamic.rs");
+code!(magic, "fixtures/aot2_host/magic.rs");
 code!(namespaces, "fixtures/aot2_host/namespaces.rs");
+code!(natives, "fixtures/aot2_host/natives.rs");
+code!(scope, "fixtures/aot2_host/scope.rs");
+code!(statics, "fixtures/aot2_host/statics.rs");
 code!(world, "fixtures/aot2_host/world.rs");
 
 fn fixture(file: &str) -> PathBuf {
@@ -169,4 +175,34 @@ fn calls_in_a_namespace_keep_the_function_they_found() {
 #[test]
 fn compiled_calls_keep_moved_strings_and_write_back_captures() {
     check("chain", chain::TABLES);
+}
+
+#[test]
+fn a_missing_property_is_asked_of_the_getter() {
+    check("magic", magic::TABLES);
+}
+
+#[test]
+fn built_in_functions_and_methods_are_called_without_the_interpreter() {
+    check("natives", natives::TABLES);
+}
+
+#[test]
+fn functions_that_read_the_scope_of_their_caller_see_all_of_it() {
+    check("scope", scope::TABLES);
+}
+
+#[test]
+fn static_variables_a_function_writes_stay_one_variable() {
+    check("statics", statics::TABLES);
+}
+
+#[test]
+fn missing_methods_and_replaced_receivers_are_called_as_php_does() {
+    check("calls", calls::TABLES);
+}
+
+#[test]
+fn calls_with_few_targets_still_find_the_methods_of_unseen_classes() {
+    check("arms", arms::TABLES);
 }

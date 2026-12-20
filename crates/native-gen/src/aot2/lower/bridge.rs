@@ -22,12 +22,22 @@ use std::ops::Range;
 use phera_bytecode::facts::{ClassRef, SoundMask, SoundType};
 use phera_bytecode::{CallResult, FetchMode, Function, Instruction as I, PathBase, PathId, Reg};
 
-use super::super::flow::{Arg, Kind, Plan, Step, is_bridged, operands, writes};
+use super::super::flow::{Arg, Kind, Plan, Reference, Step, is_bridged, operands, writes};
 use super::super::resolve::{Callee, World};
 use super::{Aot2Config, Body, Mode, Next, Operand, Rep, Slot, State, VALUE};
 
+/// Generated text, and where it has blocks inside.
+type Text = (String, Vec<Range<usize>>);
+
 /// Arguments a call with a spread array has at most.
 pub(super) const SPREAD: usize = 16;
+
+/// Functions that read every variable of their caller.
+pub(super) const SCOPE_READERS: [&str; 2] = ["compact", "get_defined_vars"];
+
+fn reads_scope(unit: &phera_bytecode::CompiledUnit, op: I) -> bool {
+    super::called_name(unit, op).is_some_and(|name| SCOPE_READERS.contains(&&*name))
+}
 
 /// Whether a call has something in it that [`Body`] has no code for, whatever
 /// its registers hold.
@@ -56,7 +66,8 @@ pub(super) fn is_foreign(
         }),
         _ => true,
     };
-    if !plan.plain || !plan.args.iter().all(reachable) {
+    let unit = &world.program.units[home].unit;
+    if !plan.plain || !plan.args.iter().all(reachable) || reads_scope(unit, init) {
         return true;
     }
     let between = &steps[plan.init + 1..plan.call];
@@ -80,7 +91,7 @@ pub(super) fn is_foreign(
             .function(function)
             .is_some_and(|(_, f)| f.parameters.iter().any(|parameter| parameter.by_reference))
     };
-    let symbols = &world.program.units[home].unit.symbols;
+    let symbols = &unit.symbols;
     match init {
         I::New { class } => {
             let Some(symbol) = symbols.get(class.index()) else {
@@ -110,6 +121,23 @@ pub(super) fn is_foreign(
             }
             Callee::Unknown => false,
         },
+        // `static::forget($array, $keys)` takes the variable itself.
+        I::InitStaticCall { class, method, .. } => {
+            let (Some(class), Some(method)) =
+                (symbols.get(class.index()), symbols.get(method.index()))
+            else {
+                return false;
+            };
+            let found = match (class.name.to_ascii_lowercase().as_str(), scope) {
+                ("self" | "static", scope) => scope,
+                ("parent", scope) => scope.and_then(|scope| world.class(scope).parent),
+                _ => world.named_class(&class.name),
+            };
+            let name = method.name.to_ascii_lowercase();
+            found
+                .and_then(|class| world.method(class, &name, scope))
+                .is_some_and(|(function, _)| binds(function))
+        }
         _ => false,
     }
 }
@@ -119,6 +147,11 @@ impl Body<'_> {
     pub(super) fn bridge_step(&mut self, state: &mut State) -> Option<Next> {
         let step = self.flow.steps[self.at];
         if self.mode == Mode::Leaf || self.fallback.is_some() || !is_bridged(step.kind) {
+            return None;
+        }
+        // The reference is made with the call.
+        let inside = |bound: &Reference| bound.make < self.at && self.at < bound.call;
+        if self.flow.references.iter().any(inside) {
             return None;
         }
         let mut first = self.behind_guards(step.pc);
@@ -173,6 +206,10 @@ impl Body<'_> {
             }
             read.extend(reads);
             emptied.extend(self.empties(op));
+            if reads_scope(self.unit, op) {
+                let has_value = |&reg: &usize| state[reg].rep() != Rep::Empty;
+                read.extend((0..f.locals.len()).filter(has_value));
+            }
         }
         read.retain(|reg| !written.contains(reg));
 
@@ -372,12 +409,64 @@ impl Body<'_> {
         let fast_text = self.take_text();
         self.write_text(before);
         done?;
-        // Both ways go on from one state.
+        quick[dst] = Slot::VALUE;
+        slow[dst] = Slot::VALUE;
+        self.either(state, label, (quick, fast_text), (slow, slow_text));
+        Some(Next::Continue)
+    }
+
+    /// A call of a plan whose evaluation has no effect: `fast`, or the whole
+    /// call in the interpreter where `refused` holds before it.
+    pub(super) fn call_or_bridge(
+        &mut self,
+        state: &mut State,
+        plan: &Plan,
+        refused: &str,
+        fast: impl FnOnce(&mut Self, &mut State) -> Next,
+    ) -> Option<Next> {
+        // In a `try`, both ways would need the code of the handler.
+        if self.mode == Mode::Leaf
+            || self.fallback.is_some()
+            || !plan.quiet
+            || self.handler(self.pc()).is_some()
+        {
+            return None;
+        }
+        let before = self.take_text();
+        let label = self.temps + 1;
+        self.temps = label;
+        self.depth += 1;
+        let mut slow = state.clone();
+        let first = self.flow.init_pc(self.f, plan);
+        let end = self.flow.steps[plan.call].pc as usize + 1;
+        let bridged = self.bridge(&mut slow, first, end);
+        let slow_text = self.take_text();
+        self.depth += 1;
+        let mut quick = state.clone();
+        self.line(&format!("if {refused} {{ break 'q{label}; }}"));
+        let next = bridged.map(|_| fast(self, &mut quick));
+        self.depth -= 2;
+        let fast_text = self.take_text();
+        self.write_text(before);
+        if !matches!(next?, Next::Continue) {
+            return None;
+        }
+        self.either(state, label, (quick, fast_text), (slow, slow_text));
+        Some(Next::Continue)
+    }
+
+    /// Writes two ways to do one thing, which go on from one state. The
+    /// first breaks out of `'q{label}` for the second.
+    fn either(
+        &mut self,
+        state: &mut State,
+        label: usize,
+        (quick, fast_text): (State, Text),
+        (slow, slow_text): (State, Text),
+    ) {
         let mut joined = quick.clone();
         for (slot, value) in joined.iter_mut().enumerate() {
-            if slot == dst {
-                *value = Slot::VALUE;
-            } else if *value != slow[slot] {
+            if *value != slow[slot] {
                 *value = value.join(slow[slot], true);
             }
             self.note_rep(slot, *value);
@@ -397,18 +486,17 @@ impl Body<'_> {
         self.depth -= 1;
         self.line("}");
         *state = joined;
-        Some(Next::Continue)
     }
 
     /// What is written so far, and where it has blocks inside.
-    fn take_text(&mut self) -> (String, Vec<Range<usize>>) {
+    fn take_text(&mut self) -> Text {
         (
             std::mem::take(&mut self.out),
             std::mem::take(&mut self.nested),
         )
     }
 
-    fn write_text(&mut self, (text, nested): (String, Vec<Range<usize>>)) {
+    fn write_text(&mut self, (text, nested): Text) {
         let at = self.out.len();
         self.out.push_str(&text);
         let moved = nested.iter().map(|block| block.start + at..block.end + at);

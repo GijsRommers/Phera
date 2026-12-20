@@ -203,6 +203,10 @@ impl Aot2Site {
     /// the interpreter runs.
     pub const HANDLED: u32 = 1 << 4;
 
+    /// With the number of a function in `callee`: it is a static method, so
+    /// its `this` is a class.
+    pub const STATIC_CALLEE: u32 = 1 << 31;
+
     #[allow(clippy::too_many_arguments)]
     pub const fn new(
         pc: u32,
@@ -239,6 +243,9 @@ pub struct Aot2Fn {
     pub sites: &'static [Aot2Site],
     pub reps: &'static [RepSet],
     pub pending: &'static [&'static [PendingCall]],
+    /// Registers that hold a copy of a static variable, by its number. The
+    /// interpreter gets the variable itself.
+    pub statics: &'static [(u16, u16)],
 }
 
 /// A frame for the interpreter. Every counted value in it is owned by it.
@@ -252,6 +259,8 @@ pub struct DeoptFrame<'a> {
     /// Outermost first. With `AWAIT_RESULT`, a call started by the
     /// instructions before `resume_pc` is still listed, as the last one.
     pub pending: &'static [PendingCall],
+    /// See [`Aot2Fn::statics`].
+    pub statics: &'static [(u16, u16)],
 }
 
 /// The parameters of a waiting frame, as bare registers. A runtime reads
@@ -322,6 +331,11 @@ pub trait Aot2Runtime {
     /// `static $x` of the running function, which only ever reads it.
     /// Declines until its initializer has run.
     fn static_variable(&mut self, func: u32, variable: u32) -> Aot2Res;
+    /// The string [`Self::join`] kept for this instruction, or `UNDEF`.
+    fn joined(&mut self, func: u32, pc: u32) -> Aot2Val;
+    /// Keeps a string made of constants for the rest of the request. Takes
+    /// the reference; what it answers is not counted.
+    fn join(&mut self, func: u32, pc: u32, text: Aot2Val) -> Aot2Val;
     /// `Name::class` of a class the program names, which need not exist.
     fn symbol_name(&mut self, symbol: u32) -> Aot2Val;
     /// `static::class`: the name of a dense class.
@@ -917,6 +931,7 @@ pub fn deopt<R: Aot2Runtime>(
         regs: &out[..count],
         result,
         pending: f.pending[site.pending as usize],
+        statics: f.statics,
     });
     Aot2Exit::Deopt { pc: site.pc }
 }

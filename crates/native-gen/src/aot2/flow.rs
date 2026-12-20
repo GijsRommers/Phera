@@ -210,9 +210,10 @@ impl Flow {
             words: word.ops.len(),
             step_at,
         };
-        flow.plan_calls(f)?;
+        flow.plan_calls()?;
         flow.find_references(f);
         flow.bridge_calls(f, foreign);
+        flow.settle_arguments(f);
         flow.find_blocks(f);
         flow.find_live(f);
         Ok(flow)
@@ -269,7 +270,7 @@ impl Flow {
         start + guards
     }
 
-    fn plan_calls(&mut self, f: &Function) -> Result<(), SkipReason> {
+    fn plan_calls(&mut self) -> Result<(), SkipReason> {
         let first = self.first_pending;
         let mut open: Vec<Plan> = Vec::new();
         let mut done = Vec::new();
@@ -363,13 +364,36 @@ impl Flow {
             plan.quiet = self.steps[range.clone()]
                 .iter()
                 .all(|step| is_quiet(step.kind));
-            // An argument may stay in its register when nothing writes the
-            // register before the call.
+        }
+        done.sort_by_key(|plan| plan.init);
+        self.plans = done;
+        Ok(())
+    }
+
+    /// An argument may stay in its register when nothing writes the register
+    /// before the call.
+    fn settle_arguments(&mut self, f: &Function) {
+        let steps = &self.steps;
+        // `$a->b(reset($a))`: a whole call can take a variable by reference.
+        let sends = |op: I, from: Reg| match op {
+            I::SendLocal { local } => local == from,
+            I::SendPath { path } | I::MakeReference { path, .. } => {
+                f.paths[path.index()].base == PathBase::Register(from)
+            }
+            _ => false,
+        };
+        let changes = |step: &Step, from: Reg| match step.kind {
+            Kind::Bridge { last } => f.instructions[step.pc as usize..=steps[last].pc as usize]
+                .iter()
+                .any(|&op| sends(op, from) || writes(f, Kind::Op(op), from)),
+            kind => writes(f, kind, from),
+        };
+        for plan in &mut self.plans {
             let settle = |arg: &mut Arg, sent: usize| {
                 if let Arg::Slot { from, take, .. } = *arg
-                    && !self.steps[sent + 1..plan.call]
+                    && !steps[sent + 1..plan.call]
                         .iter()
-                        .any(|step| writes(f, step.kind, from))
+                        .any(|step| changes(step, from))
                 {
                     *arg = Arg::Reg {
                         reg: from.index(),
@@ -380,16 +404,13 @@ impl Flow {
             for (arg, &sent) in plan.args.iter_mut().zip(&plan.sends) {
                 settle(arg, sent);
             }
-            let object = matches!(self.steps[plan.init].kind, Kind::Op(I::New { .. }));
+            let object = matches!(steps[plan.init].kind, Kind::Op(I::New { .. }));
             if let Some(receiver) = &mut plan.receiver
                 && !object
             {
                 settle(receiver, plan.init);
             }
         }
-        done.sort_by_key(|plan| plan.init);
-        self.plans = done;
-        Ok(())
     }
 
     /// Makes one step of every call, or closure with captures, that is left
@@ -521,6 +542,22 @@ impl Flow {
         let count = self.steps.len();
         let mut bits = vec![0u64; words * (count + 1)];
         let mut row = vec![0u64; words];
+        // An assignment to a static variable needs what it replaces.
+        let bound = f.instructions.iter().filter_map(|&op| match op {
+            I::BindStatic { local, .. } => Some(local),
+            _ => None,
+        });
+        let mut written = vec![0u64; words];
+        for step in &self.steps {
+            let op = step.kind;
+            if !matches!(op, Kind::Op(I::Clear { .. } | I::ClearSet { .. })) {
+                kill(op, |reg| {
+                    if bound.clone().any(|local| local == reg) {
+                        set(&mut written, reg.index());
+                    }
+                });
+            }
+        }
         loop {
             let mut changed = false;
             for index in (0..count).rev() {
@@ -553,6 +590,9 @@ impl Flow {
                     }
                 }
                 self.reads(f, index, &mut row);
+                for (word, &written) in row.iter_mut().zip(&written) {
+                    *word |= written;
+                }
                 let at = &mut bits[index * words..(index + 1) * words];
                 if at != row {
                     at.copy_from_slice(&row);
@@ -566,7 +606,7 @@ impl Flow {
         self.live = Liveness { words, bits };
     }
 
-    fn reads(&self, f: &Function, index: usize, row: &mut [u64]) {
+    pub fn reads(&self, f: &Function, index: usize, row: &mut [u64]) {
         let step = self.steps[index];
         match step.kind {
             Kind::Op(I::Call { .. }) => {
@@ -628,8 +668,13 @@ impl Flow {
             Kind::Opaque => row.fill(u64::MAX),
         }
         // A trace shows the parameters of every running function.
-        for parameter in 0..f.parameters.len() {
-            set(row, parameter);
+        // `compact()` and `get_defined_vars()` show every variable.
+        let shown = match f.dynamic_scope {
+            true => f.locals.len(),
+            false => f.parameters.len(),
+        };
+        for local in 0..shown {
+            set(row, local);
         }
     }
 }
@@ -834,6 +879,7 @@ pub(super) fn is_bridged(kind: Kind) -> bool {
                 | I::MakeClosure { .. }
                 | I::InstanceOf { .. }
                 | I::CallNativeDirect { .. }
+                | I::BuiltinFrame { .. }
         )
     )
 }
@@ -871,6 +917,8 @@ fn is_call_part(kind: Kind) -> bool {
                     | I::InitMethodCall { .. }
                     | I::InitStaticCall { .. }
                     | I::InitDynamicCall { .. }
+                    | I::InitUserCallback { .. }
+                    | I::SendUserCallback { .. }
                     | I::New { .. }
                     | I::NewDynamic { .. }
                     | I::StaticCall { .. }
@@ -923,6 +971,7 @@ fn repeats(kind: Kind) -> bool {
                 | I::LoadNull { .. }
                 | I::LoadBool { .. }
                 | I::Move { .. }
+                | I::FetchConstant { .. }
                 | I::MakeReference { .. }
         )
     )

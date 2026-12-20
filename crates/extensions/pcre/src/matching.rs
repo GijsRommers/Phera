@@ -31,7 +31,7 @@ pub(crate) fn borrowed_single(
     let settings = *state.slot_or_default::<crate::settings::Settings>();
     let compiled = match pattern {
         StrRef::Interned(text) => cache::lookup_literal(text, settings),
-        StrRef::Dynamic(text) => cache::lookup(text.as_bytes(), settings),
+        text => cache::lookup(text.as_bytes(), settings),
     }
     .ok()?;
     let result = crate::frameless::single(

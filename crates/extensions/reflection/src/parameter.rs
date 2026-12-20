@@ -105,7 +105,8 @@ pub(crate) fn register(registry: &mut Registry) {
                         Value::Bool(crate::frameless::is_default_value_available(p))
                     })
                 }),
-                MethodEntry::public_async("getDefaultValue", &[], default_value),
+                MethodEntry::public_async("getDefaultValue", &[], default_value)
+                    .with_direct(|o, a| direct_opt(o, a, literal_default)),
                 MethodEntry::public("isDefaultValueConstant", &[], |_, o, _| {
                     inspect(o, |parameter: &ReflectedParameter| {
                         let parameter = require_default(parameter)?;
@@ -125,7 +126,12 @@ pub(crate) fn register(registry: &mut Registry) {
                 MethodEntry::public("getDeclaringFunction", &[], |c, o, _| {
                     crate::function::make(c, parameter(o)?.function.target.clone())
                 }),
-                MethodEntry::public_async("getDeclaringClass", &[], declaring),
+                MethodEntry::public_async("getDeclaringClass", &[], declaring).with_quiet(
+                    |env, this, _, _| match &parameter(this).ok()?.function.member {
+                        Some(member) => crate::class::quiet_class(env, &member.class),
+                        None => Some(Value::Null),
+                    },
+                ),
                 MethodEntry::public_async("getClass", &[], legacy_class).with_preparation(
                     |c, _, _| {
                         phera_extension_api::deprecated_method(c, "ReflectionParameter::getClass")
@@ -154,7 +160,8 @@ pub(crate) fn register(registry: &mut Registry) {
                             .await
                         })
                     },
-                ),
+                )
+                .with_quiet(quiet_no_attributes),
                 MethodEntry::public("__toString", &[], |_, o, _| {
                     data(o, |p| {
                         Value::from(if p.internal {
@@ -337,13 +344,10 @@ fn default_value(
     Box::pin(async move {
         let parameter = parameter(this.as_ref())?;
         let info = require_default(&parameter)?;
+        if let Some(value) = literal_default(info) {
+            return Ok(value);
+        }
         match info.default.clone() {
-            Some(ParameterDefault::Literal(Value::Int(number)))
-                if !info.internal
-                    && info.declared_type.as_deref().is_some_and(default_is_float) =>
-            {
-                Ok(Value::Float(number as f64))
-            }
             Some(ParameterDefault::Literal(value)) => Ok(value),
             Some(ParameterDefault::Expression(initializer)) => {
                 engine(context)?.reflect_evaluate(initializer).await
@@ -356,6 +360,41 @@ fn default_value(
             )),
         }
     })
+}
+
+/// The default value when it is written out: `$page = 1`.
+fn literal_default(info: &ParameterInfo) -> Option<Value> {
+    match info.default.as_ref()? {
+        ParameterDefault::Literal(Value::Int(number))
+            if !info.internal && info.declared_type.as_deref().is_some_and(default_is_float) =>
+        {
+            Some(Value::Float(*number as f64))
+        }
+        ParameterDefault::Literal(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+/// `getAttributes()` of a parameter without attributes. An `IS_INSTANCEOF`
+/// filter looks its class up first, which must be loaded then.
+fn quiet_no_attributes(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    this: Option<&Rc<Object>>,
+    _: &str,
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    if !parameter(this).ok()?.info().ok()?.attributes.is_empty() {
+        return None;
+    }
+    let accepted = crate::attribute::accepts_empty_filter(arguments)
+        || match arguments {
+            [Some(name), Some(Value::Int(crate::attribute::INSTANCEOF))] => {
+                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+                env.class_info(name).is_some()
+            }
+            _ => false,
+        };
+    accepted.then(|| Value::from(phera_extension_api::PhpArray::new()))
 }
 
 fn default_is_float(ty: &str) -> bool {

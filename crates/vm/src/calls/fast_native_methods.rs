@@ -18,8 +18,11 @@ use super::{
     callback_binding::ArgumentBinding,
     execution_loop::{Machine, Position, Step},
     prepared_call::{CallFlags, PreparedCall},
+    registers::Registers,
 };
+use crate::Vm;
 use crate::classes::{Method, MethodBody, MethodContext};
+use crate::code_table::FunctionIndex;
 
 impl Machine<'_> {
     /// Retain the ordinary call details for named, missing or unhandled arguments.
@@ -287,7 +290,137 @@ impl Machine<'_> {
     }
 }
 
-pub(super) struct QuietEnv<'a> {
+impl Vm {
+    /// The environment of a quiet handler that a prepared call outside the
+    /// loop tries. `None` where the loop would not try one either.
+    fn quiet_env(&mut self) -> Option<(QuietEnv<'_>, &Registers)> {
+        let caller = self.call_stack.current()?.function;
+        self.quiet_parts(caller)
+    }
+
+    /// The same for a call from `caller`, whose frame need not exist.
+    pub(crate) fn quiet_env_in(&mut self, caller: FunctionIndex) -> Option<QuietEnv<'_>> {
+        Some(self.quiet_parts(caller)?.0)
+    }
+
+    fn quiet_parts(&mut self, caller: FunctionIndex) -> Option<(QuietEnv<'_>, &Registers)> {
+        if self.argument_origin != super::callback_binding::ArgumentOrigin::Php {
+            return None;
+        }
+        let web_dev = self.output_writer.web_diagnostics_dev();
+        let ini = crate::ini::IniView::new(&self.registry, &self.ini_overrides, web_dev);
+        let env = QuietEnv {
+            native: super::lean_natives::LoopEnv::new(
+                &mut self.state,
+                ini,
+                self.code.facts(caller).strict_types(),
+                &self.property_references,
+            ),
+            code: &self.code,
+            classes: &mut self.classes,
+            reflection: self.reflection_cache.as_deref(),
+        };
+        Some((env, &self.registers))
+    }
+
+    /// `strtr($text, $pairs)` with strings only: the quiet form of an
+    /// asynchronous function. `false` leaves the call as it was.
+    #[inline(never)]
+    pub(super) fn quiet_function_call(
+        &mut self,
+        entry: phera_extension_api::FunctionEntry,
+        destination: Reg,
+    ) -> Result<bool, phera_extension_api::NativeError> {
+        let Some(phera_extension_api::Selector::Quiet(handler, _)) =
+            self.registry.sync_selector_at(entry.id)
+        else {
+            return Ok(false);
+        };
+        let call = *self.call_stack.top_call()?;
+        let named = self.call_stack.top_named();
+        if !call.is_plain() || named.is_some_and(|named| !named.is_empty()) {
+            return Ok(false);
+        }
+        let registry = self.registry.clone();
+        let Some((mut env, registers)) = self.quiet_env() else {
+            return Ok(false);
+        };
+        let count = call.sent as usize;
+        let answer = registers.with_arguments(call.base(), count, |window| {
+            (window.len() == count
+                && super::sync_native::accepts_lean_window(&registry, entry, window))
+            .then(|| handler(&mut env, window))
+            .flatten()
+        });
+        let Some(value) = answer else {
+            return Ok(false);
+        };
+        self.finish_quiet_call(call, destination, value)?;
+        Ok(true)
+    }
+
+    /// The same for the quiet handler of a method.
+    #[inline(never)]
+    pub(super) fn quiet_method_call(&mut self, call: PreparedCall, destination: Reg) -> bool {
+        let named = self.call_stack.top_named();
+        let Some(CallTarget::Method { method, context }) =
+            self.call_stack.top_callee().map(|callee| &callee.target)
+        else {
+            return false;
+        };
+        let MethodBody::Native(entry) = method.body else {
+            return false;
+        };
+        if entry.quiet.is_none() && entry.direct.is_none() {
+            return false;
+        }
+        let count = call.sent as usize;
+        let required = entry.params.iter().filter(|param| !param.optional).count();
+        let receiver = context.receiver.clone();
+        if !call.is_plain()
+            || named.is_some_and(|named| !named.is_empty())
+            || context.invocation == crate::classes::Invocation::Constructor
+            || !(required..=entry.params.len()).contains(&count)
+            || entry.preparation.is_some()
+            || entry.params.iter().any(|p| p.by_ref || p.variadic)
+            || receiver.as_ref().is_some_and(|o| o.lazy().is_some())
+        {
+            return false;
+        }
+        let called = context.called.clone();
+        let Some((mut env, registers)) = self.quiet_env() else {
+            return false;
+        };
+        let answer = registers.with_arguments(call.base(), count, |window| {
+            let by_value =
+                |slot: &Option<Value>| slot.as_ref().is_some_and(|value| !value.is_reference());
+            if window.len() != count || !window.iter().all(by_value) {
+                return None;
+            }
+            if let Some(handler) = entry.quiet {
+                return handler(&mut env, receiver.as_ref(), &called.name, window);
+            }
+            super::native_signature::accepts_direct(entry.params, window)
+                .then(|| entry.direct?(receiver.as_deref()?, window))
+                .flatten()
+        });
+        answer.is_some_and(|value| self.finish_quiet_call(call, destination, value).is_ok())
+    }
+
+    fn finish_quiet_call(
+        &mut self,
+        call: PreparedCall,
+        destination: Reg,
+        value: Value,
+    ) -> Result<(), phera_extension_api::NativeError> {
+        self.call_stack.pop_call()?;
+        self.registers.truncate(call.start());
+        self.set(destination, value);
+        Ok(())
+    }
+}
+
+pub(crate) struct QuietEnv<'a> {
     pub(super) native: super::lean_natives::LoopEnv<'a>,
     pub(super) code: &'a crate::code_table::CodeTable,
     pub(super) classes: &'a mut crate::classes::ClassTable,

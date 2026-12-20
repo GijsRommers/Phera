@@ -49,6 +49,7 @@ static AOT2_U0_F2: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x1, int: 0x0, boolean: 0x2, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\Config::__construct`
@@ -85,6 +86,7 @@ static AOT2_U0_F3: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\Config::get`
@@ -148,6 +150,7 @@ static AOT2_U0_F4: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\Config::enabled`
@@ -223,6 +226,7 @@ static AOT2_U0_F5: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x9, int: 0x0, boolean: 0x2, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\Container::bind`
@@ -259,6 +263,7 @@ static AOT2_U0_F8: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\Container::has`
@@ -320,6 +325,7 @@ static AOT2_U0_F9: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x1, int: 0x0, boolean: 0x2, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\Container::resolve`
@@ -424,6 +430,7 @@ static AOT2_U0_F10: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x5, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\route`
@@ -554,6 +561,7 @@ static AOT2_U0_F11: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x27f, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\run`
@@ -1020,6 +1028,7 @@ static AOT2_U0_F12: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x610e, int: 0x31, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[], &[PendingCall { init_pc: 0, receiver: PendingValue::Slot(30), args: &[] }], &[PendingCall { init_pc: 53, receiver: PendingValue::Copy(2), args: &[] }], &[PendingCall { init_pc: 53, receiver: PendingValue::Copy(2), args: &[PendingValue::Copy(10)] }]],
+    statics: &[],
 };
 
 pub type Aot2Entry<R> = fn(&mut R, u32, &[Aot2Val]) -> Aot2Exit;

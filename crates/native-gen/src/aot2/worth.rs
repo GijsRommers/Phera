@@ -16,6 +16,10 @@
 //! little may be what saves its callers a crossing. From all candidates, those
 //! leave whose loss is larger than what their callers would lose without
 //! them, then the groups that lose in total, until neither is left.
+//!
+//! This is for builds without a profile. With one, only the functions Tier 2
+//! has a kernel for are judged here, and the rest is taken by how often it
+//! ran: on Laravel that gained far more than any setting of these numbers.
 
 use std::collections::BTreeMap;
 
@@ -56,8 +60,7 @@ const CALL_OUT: i64 = 600;
 const ENTRY: i64 = 300;
 /// What an entry the profile saw has to save. A profile says how often a
 /// function ran, but not how often its loops went round, and a guess of
-/// [`ROUNDS`] makes every short loop look good: on Laravel, what promised less
-/// than this gained nothing.
+/// [`ROUNDS`] makes every short loop look good.
 const SEEN_ENTRY: i64 = 1500;
 /// How often a loop is expected to go round.
 const ROUNDS: i64 = 8;

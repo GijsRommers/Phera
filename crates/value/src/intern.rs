@@ -266,11 +266,39 @@ impl fmt::Display for InternedStr {
     }
 }
 
-/// Borrowed view of either an interned or dynamic PHP string.
+/// The bytes of a string that has no storage of its own, like the one to
+/// five bytes a word of compiled code holds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ShortStr {
+    bytes: [u8; 7],
+    len: u8,
+}
+
+impl ShortStr {
+    /// `None` for more than seven bytes.
+    #[inline]
+    pub fn new(bytes: &[u8]) -> Option<Self> {
+        let mut short = Self {
+            bytes: [0; 7],
+            len: bytes.len() as u8,
+        };
+        short.bytes.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        Some(short)
+    }
+
+    #[inline(always)]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
+}
+
+/// Borrowed view of a PHP string: an interned one, a dynamic one, or a few
+/// bytes that were never allocated.
 #[derive(Clone, Copy)]
 pub enum StrRef<'a> {
     Interned(&'static InternedStr),
     Dynamic(&'a PhpString),
+    Short(&'a ShortStr),
 }
 
 impl<'a> StrRef<'a> {
@@ -279,6 +307,7 @@ impl<'a> StrRef<'a> {
         match self {
             Self::Interned(s) => s.as_bytes(),
             Self::Dynamic(s) => s.as_bytes(),
+            Self::Short(s) => s.as_bytes(),
         }
     }
 
@@ -302,16 +331,19 @@ impl<'a> StrRef<'a> {
         match self {
             Self::Interned(s) => s.text(),
             Self::Dynamic(s) => s.text(),
+            Self::Short(s) => TextKind::of(s.as_bytes()),
         }
     }
 
     /// What the bytes are as text if that is known without a scan: always
-    /// for an interned string, once asked for a dynamic one.
+    /// for an interned string, once asked for a dynamic one. Looking at a
+    /// short one costs no more than asking.
     #[inline]
     pub fn known_text(self) -> Option<TextKind> {
         match self {
             Self::Interned(s) => Some(s.text()),
             Self::Dynamic(s) => s.known_text(),
+            Self::Short(s) => Some(TextKind::of(s.as_bytes())),
         }
     }
 
@@ -319,6 +351,7 @@ impl<'a> StrRef<'a> {
         match self {
             Self::Interned(s) => s.to_php_string(),
             Self::Dynamic(s) => s.clone(),
+            Self::Short(s) => PhpString::from(s.as_bytes()),
         }
     }
 
@@ -327,6 +360,7 @@ impl<'a> StrRef<'a> {
         match self {
             Self::Interned(s) => Value::InternedStr(s),
             Self::Dynamic(s) => Value::String(s.clone()),
+            Self::Short(s) => Value::from_bytes(s.as_bytes()),
         }
     }
 
@@ -335,6 +369,7 @@ impl<'a> StrRef<'a> {
         match self {
             Self::Interned(s) => s.to_array_key(),
             Self::Dynamic(s) => ArrayKey::from_string(s.clone()),
+            Self::Short(s) => ArrayKey::from_string(PhpString::from(s.as_bytes())),
         }
     }
 }
@@ -364,6 +399,7 @@ impl PartialEq for StrRef<'_> {
             (Self::Interned(a), Self::Dynamic(b)) | (Self::Dynamic(b), Self::Interned(a)) => {
                 b.eq_interned(a)
             }
+            (Self::Short(_), _) | (_, Self::Short(_)) => self.as_bytes() == other.as_bytes(),
         }
     }
 }
@@ -528,6 +564,21 @@ mod tests {
             assert!(std::ptr::eq(InternedStr::from_id(string.id()), string));
         }
         assert!(InternedStr::from_id(u32::MAX).as_bytes().is_empty());
+    }
+
+    #[test]
+    fn a_short_string_is_like_the_same_string_anywhere_else() {
+        let short = ShortStr::new(b"12").unwrap();
+        let (short, dynamic) = (StrRef::Short(&short), PhpString::from(&b"12"[..]));
+        let interned = InternedStr::try_intern(b"12").unwrap();
+        for other in [StrRef::Interned(interned), StrRef::Dynamic(&dynamic)] {
+            assert!(short == other && other == short);
+            assert_eq!(short.to_array_key(), other.to_array_key());
+            assert_eq!(short.known_text(), Some(other.text()));
+        }
+        assert!(short != StrRef::Short(&ShortStr::new(b"13").unwrap()));
+        assert!(ShortStr::new(b"1234567").is_some());
+        assert!(ShortStr::new(b"12345678").is_none());
     }
 
     #[test]

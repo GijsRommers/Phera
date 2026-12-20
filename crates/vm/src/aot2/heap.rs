@@ -16,7 +16,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use phera_value::{InternedStr, Object, PhpArray, Value};
+use phera_value::{InternedStr, Object, PhpArray, ShortStr, StrRef, Value};
 
 use super::abi::Aot2Val;
 
@@ -53,6 +53,8 @@ pub(super) struct Heap {
     ringed: u32,
     ring_next: usize,
     iters: Vec<Option<ArrayIter>>,
+    /// Strings made of constants, by function and instruction.
+    pub(super) joined: foldhash::HashMap<(u32, u32), Aot2Val>,
     free_iters: Vec<u32>,
 }
 
@@ -159,6 +161,8 @@ impl Heap {
         handle
     }
 
+    /// In line although compiled code has thousands of places that count: one
+    /// shared copy made that code a quarter smaller and Laravel 3% slower.
     #[inline]
     fn release(&mut self, handle: u32) {
         self.rcs[handle as usize] = 0;
@@ -338,6 +342,28 @@ impl Heap {
         temp
     }
 
+    /// The string a word stands for, borrowed; `short` gets the bytes of
+    /// one that is in the word itself.
+    #[inline]
+    pub(super) fn str_ref<'a>(
+        &'a self,
+        word: Aot2Val,
+        short: &'a mut ShortStr,
+    ) -> Option<StrRef<'a>> {
+        if word.is_small_str() {
+            let (bytes, len) = word.small_str_bytes();
+            *short = ShortStr::new(&bytes[..len])?;
+            return Some(StrRef::Short(short));
+        }
+        if word.is_interned_str() {
+            return Some(StrRef::Interned(InternedStr::from_id(word.handle())));
+        }
+        if !word.is_string() {
+            return None;
+        }
+        self.cell(word.handle()).str_ref()
+    }
+
     /// Borrow bytes from the word or its backing storage. No PHP string
     /// allocation for a short word, even if the result grows out of line.
     #[inline]
@@ -359,13 +385,15 @@ impl Heap {
     /// Strict equality uses bytes, even for numeric-looking strings. The
     /// process interner gives each byte sequence a unique ID. Inline words
     /// also have a unique encoding that includes the length.
-    #[cfg(feature = "borrowed-string-calls")]
     #[inline]
     pub(super) fn identical_strings(&self, lhs: Aot2Val, rhs: Aot2Val) -> bool {
+        if lhs == rhs {
+            return true;
+        }
         if (lhs.is_interned_str() && rhs.is_interned_str())
             || (lhs.is_small_str() && rhs.is_small_str())
         {
-            return lhs == rhs;
+            return false;
         }
         let mut a = [0; Aot2Val::SMALL_STR_MAX];
         let mut b = [0; Aot2Val::SMALL_STR_MAX];
@@ -629,7 +657,6 @@ mod tests {
         assert_eq!(heap.live(), 0);
     }
 
-    #[cfg(feature = "borrowed-string-calls")]
     #[test]
     fn string_identity_across_representations_matches_php_values() {
         let mut heap = Heap::default();

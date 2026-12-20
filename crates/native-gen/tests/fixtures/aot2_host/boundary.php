@@ -119,3 +119,35 @@ unset($key);
 var_dump(count($map));
 try { missingKey($map, new stdClass); }
 catch (Error $e) { echo get_class($e), ' via ', $e->getTrace()[1]['function'], "\n"; }
+
+// What a property slot can hold besides a plain value.
+class Slots
+{
+    public $wide = PHP_INT_MAX;
+    public $list = [1, 2, 3];
+    public $half = 0.5;
+    public int $empty;
+    public function pop() { return array_pop($this->list); }
+    public function read()
+    {
+        $wide = $this->wide;
+        $list = $this->list;
+        return [$this->wide === $wide, $wide - 1, $this->wide > 5, count($this->list), $list, $this->half + $this->half];
+    }
+    public function none() { return $this->empty; }
+}
+function slots()
+{
+    $slots = new Slots;
+    $slots->pop();
+    echo json_encode($slots->read()), $slots->pop(), json_encode($slots->read());
+    $alias = &$slots->half;
+    $alias = 4;
+    echo json_encode($slots->read()), "\n";
+    try {
+        $slots->none();
+    } catch (Error $error) {
+        echo $error->getMessage(), "\n";
+    }
+}
+slots();

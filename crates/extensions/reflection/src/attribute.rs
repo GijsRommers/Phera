@@ -21,7 +21,7 @@ pub(crate) const FILTER: &[Param] = const {
         Param::new("flags", ParamType::Int).with_default(ConstantValue::Int(0)),
     ]
 };
-const INSTANCEOF: i64 = 2;
+pub(crate) const INSTANCEOF: i64 = 2;
 const REPEATABLE: i64 = 128;
 
 #[derive(Clone)]

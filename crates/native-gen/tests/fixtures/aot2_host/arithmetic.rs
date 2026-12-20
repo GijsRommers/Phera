@@ -183,6 +183,7 @@ static AOT2_U0_F1: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x177, int: 0x400, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `cmp`
@@ -323,6 +324,7 @@ static AOT2_U0_F2: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x7, int: 0x8, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `step`
@@ -439,6 +441,7 @@ static AOT2_U0_F3: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x1f, int: 0x0, boolean: 0x20, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `nanBranch`
@@ -479,6 +482,7 @@ static AOT2_U0_F5: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x0, int: 0x0, boolean: 0x0, float: 0x1 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `nanPath`
@@ -533,6 +537,7 @@ static AOT2_U0_F6: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x1, int: 0x4, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `nanNot`
@@ -574,6 +579,7 @@ static AOT2_U0_F7: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x3, int: 0x0, boolean: 0x4, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `nanBool`
@@ -615,6 +621,7 @@ static AOT2_U0_F8: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x3, int: 0x0, boolean: 0x4, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `nanXor`
@@ -660,6 +667,7 @@ static AOT2_U0_F9: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x3, int: 0x0, boolean: 0x4, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `nanQuiet`
@@ -745,6 +753,7 @@ static AOT2_U0_F10: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0xb, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `{closure:index.php:34}`
@@ -818,6 +827,7 @@ static AOT2_U0_F11: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0xf, int: 0x0, boolean: 0x10, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 pub type Aot2Entry<R> = fn(&mut R, u32, &[Aot2Val]) -> Aot2Exit;

@@ -120,12 +120,12 @@ fn direct_types(parameter: &Param) -> TypeMask {
 
 /// These argument types are accepted as supplied. A zero mask reserves class,
 /// callable and by-reference checks for the normal binder.
-pub(super) fn accepts(parameters: &[Param], slots: &[Option<Value>]) -> bool {
+pub(crate) fn accepts(parameters: &[Param], slots: &[Option<Value>]) -> bool {
     accepts_with(parameters, slots, exact_types)
 }
 
 /// For `new ReflectionFunction($closure)`, check the Closure arm without coercion.
-pub(super) fn accepts_ready(parameters: &[Param], slots: &[Option<Value>]) -> bool {
+pub(crate) fn accepts_ready(parameters: &[Param], slots: &[Option<Value>]) -> bool {
     if let ([parameter], [Some(Value::Object(object))]) = (parameters, slots)
         && matches!(parameter.ty, ParamType::ClosureOrString)
     {

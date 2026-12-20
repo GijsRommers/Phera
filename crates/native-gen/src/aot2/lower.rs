@@ -30,8 +30,10 @@
 
 mod bridge;
 mod calls;
+mod constants;
 mod ops;
 mod paths;
+mod statics;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -65,7 +67,6 @@ pub enum SkipReason {
     /// `$$name`, `extract`, `include`: variables reachable by name.
     DynamicScope,
     /// `func_get_args` and its relatives.
-    ObservesArguments,
     /// A closure with `use` variables.
     Captures,
     TooManyParameters,
@@ -279,6 +280,8 @@ pub(super) struct Lowered {
     pub callees: BTreeSet<FunctionRef>,
     /// Functions it has inline.
     pub leaves: BTreeSet<FunctionRef>,
+    /// Functions it has called by their number.
+    pub named: BTreeSet<FunctionRef>,
     /// It hands control to code the generator does not know.
     pub slow_calls: bool,
     pub words: usize,
@@ -296,6 +299,8 @@ pub(super) struct Body<'a> {
     unit: &'a CompiledUnit,
     f: &'a Function,
     flow: Flow,
+    /// Static variables that are read again before each use.
+    statics: Vec<statics::WrittenStatic>,
     scope: Option<ClassRef>,
     is_static: bool,
     mode: Mode,
@@ -324,6 +329,7 @@ pub(super) struct Body<'a> {
     exits: bool,
     callees: BTreeSet<FunctionRef>,
     leaves: BTreeSet<FunctionRef>,
+    named: BTreeSet<FunctionRef>,
     slow_calls: bool,
     worth: Worth,
     /// The functions the step being lowered may call directly.
@@ -496,10 +502,8 @@ pub(super) fn eligible(unit: &CompiledUnit, f: &Function) -> Result<(), SkipReas
         Err(SkipReason::Generator)
     } else if f.returns_reference {
         Err(SkipReason::ReturnsReference)
-    } else if f.dynamic_scope {
+    } else if f.dynamic_scope && reads_names(unit, f) {
         Err(SkipReason::DynamicScope)
-    } else if f.observes_arguments && reads_arguments(unit, f) {
-        Err(SkipReason::ObservesArguments)
     } else if f.captures > 0 {
         Err(SkipReason::Captures)
     } else if f.parameters.iter().any(|parameter| parameter.by_reference) {
@@ -511,27 +515,40 @@ pub(super) fn eligible(unit: &CompiledUnit, f: &Function) -> Result<(), SkipReas
     }
 }
 
-/// Whether a function can ask for its own arguments. The compiler also says
-/// so of `$callback()`, which could be `func_get_args`; there the runtime
-/// declines that callee.
-fn reads_arguments(unit: &CompiledUnit, f: &Function) -> bool {
-    f.instructions.iter().any(|op| match *op {
-        I::InitUserCallback { .. } | I::BuiltinFrame { .. } => true,
-        I::InitCall { function } => {
-            let symbol = &unit.symbols[function.index()];
-            let name = symbol.fallback.as_ref().unwrap_or(&symbol.name);
-            let name = name.trim_start_matches('\\').to_ascii_lowercase();
-            matches!(
-                name.as_str(),
-                "func_get_args"
-                    | "func_get_arg"
-                    | "func_num_args"
-                    | "call_user_func"
-                    | "call_user_func_array"
-            )
-        }
-        _ => false,
-    })
+/// The lowercase name of the function a call finds, as far as its own
+/// namespace can tell.
+pub(super) fn called_name(unit: &CompiledUnit, op: I) -> Option<String> {
+    let I::InitCall { function } = op else {
+        return None;
+    };
+    let symbol = unit.symbols.get(function.index())?;
+    let name = symbol.fallback.as_ref().unwrap_or(&symbol.name);
+    Some(name.trim_start_matches('\\').to_ascii_lowercase())
+}
+
+/// Whether variables can be changed by name, or read in a way
+/// [`bridge::reads_scope`] does not know. The compiler also says so of a
+/// function that asks for its arguments with `func_get_args()`, which the
+/// interpreter answers from the waiting frame.
+fn reads_names(unit: &CompiledUnit, f: &Function) -> bool {
+    use phera_bytecode::PathBase;
+    let known = |op: &I| {
+        matches!(op, I::BuiltinFrame { .. })
+            || called_name(unit, *op).is_some_and(|name| {
+                let asks = ["func_get_args", "func_get_arg", "func_num_args"];
+                asks.contains(&&*name) || bridge::SCOPE_READERS.contains(&&*name)
+            })
+    };
+    let named = |path: &phera_bytecode::Path| matches!(path.base, PathBase::Named(_));
+    let reaches = |op: &I| {
+        matches!(
+            op,
+            I::Eval { .. } | I::Include { .. } | I::BindDynamicGlobal { .. }
+        ) || called_name(unit, *op).is_some_and(|name| ["extract", "parse_str"].contains(&&*name))
+    };
+    !f.instructions.iter().any(known)
+        || f.paths.iter().any(named)
+        || f.instructions.iter().any(reaches)
 }
 
 /// A function short enough to evaluate inside its callers, and without any
@@ -617,6 +634,7 @@ impl<'a> Body<'a> {
             unit,
             f,
             flow,
+            statics: Vec::new(),
             scope: owner,
             is_static: world.is_static(target),
             mode,
@@ -638,6 +656,7 @@ impl<'a> Body<'a> {
             exits: false,
             callees: BTreeSet::new(),
             leaves: BTreeSet::new(),
+            named: BTreeSet::new(),
             slow_calls: false,
             worth: Worth::default(),
             targets: Vec::new(),
@@ -646,6 +665,7 @@ impl<'a> Body<'a> {
             failure: None,
             fallback: None,
         };
+        body.statics = body.written_statics();
         body.analyze()?;
         body.graph = Graph::new(blocks, &body.edges)?;
         body.emit()
@@ -678,6 +698,7 @@ impl<'a> Body<'a> {
         self.out.clear();
         self.callees.clear();
         self.leaves.clear();
+        self.named.clear();
         self.slow_calls = false;
         Ok(())
     }
@@ -698,6 +719,7 @@ impl<'a> Body<'a> {
             source,
             callees: self.callees,
             leaves: self.leaves,
+            named: self.named,
             slow_calls: self.slow_calls,
             words: self.flow.words,
             sites: self.sites.len(),
@@ -767,7 +789,14 @@ impl<'a> Body<'a> {
             self.nested.clear();
             self.targets.clear();
             self.passes_site();
-            let next = if let Some((call, next)) = self.borrowed_window(&mut state, index) {
+            let next = if let Some(next) = self.statics_before(&mut state, index) {
+                next
+            } else if let Some(last) = self.joined_constants(&mut state, index) {
+                index = last;
+                Next::Continue
+            } else if self.statics.is_empty()
+                && let Some((call, next)) = self.borrowed_window(&mut state, index)
+            {
                 index = call;
                 next
             } else {
@@ -1151,8 +1180,15 @@ impl<'a> Body<'a> {
 
     // Exits.
 
+    /// Where the interpreter goes on when this step leaves. Nothing made
+    /// the references of a native call yet, so that repeats from the first.
     fn pc(&self) -> u32 {
-        self.flow.steps[self.at].pc
+        let at = self.at;
+        let made = self.flow.references.iter();
+        let first = made
+            .filter(|bound| bound.make < at && at < bound.call)
+            .fold(at, |first, bound| first.min(bound.make));
+        self.flow.steps[first].pc
     }
 
     fn site(&mut self, state: &State) -> usize {
@@ -1549,11 +1585,12 @@ impl<'a> Body<'a> {
             0
         };
         format!(
-            "static {}: Aot2Fn = Aot2Fn {{\n    func_id: {},\n    frame_flags: {flags},\n    params: {},\n    slots: &{slots:?},\n    sites: &[\n{sites}    ],\n    reps: &[\n{sets}    ],\n    pending: &[{}],\n}};\n",
+            "static {}: Aot2Fn = Aot2Fn {{\n    func_id: {},\n    frame_flags: {flags},\n    params: {},\n    slots: &{slots:?},\n    sites: &[\n{sites}    ],\n    reps: &[\n{sets}    ],\n    pending: &[{}],\n    statics: &{:?},\n}};\n",
             self.static_name(),
             self.world.layout.function_id(self.target),
             self.f.parameters.len(),
-            pending.join(", ")
+            pending.join(", "),
+            self.statics.iter().map(|it| it.row()).collect::<Vec<_>>()
         )
     }
 }

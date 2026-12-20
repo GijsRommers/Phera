@@ -7,6 +7,11 @@
 
 /// What the bodies and their helpers may take together.
 pub const DEFAULT_BUDGET: u32 = 56 * 1024;
+/// The same for a build with a profile, which says what is worth the room.
+/// The functions a request spends its time in call each other, so half of them
+/// gain less than half: on Laravel, 128 KiB were slower than none, and beyond
+/// 200 KiB, with 95% of the work, more room changed little.
+pub const PROFILED_BUDGET: u32 = 256 * 1024;
 
 /// A shared helper: its name in generated code, roughly how many bytes its
 /// machine code takes, and the helpers it calls itself.
@@ -108,6 +113,8 @@ const HELPERS: &[Helper] = &[
     ("instance_of_value", 160, &[]),
     ("class_constant_of", 200, &[]),
     ("static_variable", 160, &[]),
+    ("joined", 80, &[]),
+    ("join", 160, &[]),
     ("symbol_name", 80, &[]),
     ("peek_prop_of", 320, &[]),
     ("peek_static_prop", 200, &[]),

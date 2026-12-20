@@ -92,6 +92,7 @@ static AOT2_U0_F1: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x0, int: 0x3, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\Point::sum`
@@ -140,6 +141,7 @@ static AOT2_U0_F2: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x0, int: 0x3, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\Point::of`
@@ -198,6 +200,7 @@ static AOT2_U0_F3: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x2, int: 0x1, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[], &[PendingCall { init_pc: 0, receiver: PendingValue::Slot(2), args: &[PendingValue::Copy(0)] }]],
+    statics: &[],
 };
 
 /// `App\later`
@@ -268,6 +271,7 @@ static AOT2_U0_F6: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x3, int: 0x4, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\late`
@@ -337,6 +341,7 @@ static AOT2_U0_F7: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x6, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[], &[PendingCall { init_pc: 4, receiver: PendingValue::None, args: &[] }]],
+    statics: &[],
 };
 
 /// `App\total`
@@ -473,6 +478,7 @@ static AOT2_U0_F8: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0xd7, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
+    statics: &[],
 };
 
 /// `App\round_trip`
@@ -571,7 +577,7 @@ static AOT2_U0_F9: Aot2Fn = Aot2Fn {
     slots: &[0, 1, 2, 3, 5, 6, 8],
     sites: &[
         Aot2Site::new(6, 0, 0, 0, 0, 0, 0x2, 0x0),
-        Aot2Site::new(6, 3, 0, 0, 0, 0, 0x2, 0x0),
+        Aot2Site::new(6, 2147483651, 0, 0, 0, 0, 0x2, 0x0),
         Aot2Site::new(7, 0, 0, 0, 1, 1, 0xa, 0x0),
         Aot2Site::new(8, 0, 0, 0, 1, 1, 0xa, 0x0),
         Aot2Site::new(9, 0, 0, 0, 0, 1, 0x2, 0x0),
@@ -590,6 +596,7 @@ static AOT2_U0_F9: Aot2Fn = Aot2Fn {
         RepSet { boxed: 0x32, int: 0x1, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[PendingCall { init_pc: 4, receiver: PendingValue::None, args: &[PendingValue::Copy(2)] }], &[]],
+    statics: &[],
 };
 
 pub type Aot2Entry<R> = fn(&mut R, u32, &[Aot2Val]) -> Aot2Exit;

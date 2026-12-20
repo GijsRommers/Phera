@@ -13,25 +13,24 @@
 //! registers, and the outer interpreter continues as if it had made every
 //! one of those calls.
 
-use phera_bytecode::{Instruction, NameId, Reg, SymbolId, TypeMask, Visibility};
+use phera_bytecode::{NameId, Reg, TypeMask, Visibility};
 use phera_extension_api::NativeError;
-use phera_value::{Object, Value};
+use phera_value::{ArrayKey, Object, Value};
 use std::rc::Rc;
 
-use super::abi::{Aot2Exit, Aot2Val, NO_THIS, ShadowFrame};
-use super::frames::{Leave, MAX_ARGUMENTS, SHADOWS, begun_at, call_at};
+use super::abi::{Aot2Exit, Aot2Site, Aot2Val, NO_THIS, ShadowFrame};
+use super::frames::{Leave, MAX_ARGUMENTS, SHADOWS, call_at};
 use super::program::Kind;
-use super::world::{METHOD_CACHE, MethodCache, Target};
+use super::targets::Found;
+use super::world::Target;
 use crate::Vm;
 use crate::calls::call_execution::CallEntry;
 use crate::calls::call_view::CallView;
 use crate::calls::execution_loop::BatchExit;
 use crate::calls::fast_magic::copy_plain;
 use crate::calls::frame::Frame;
-use crate::calls::native_signature::{direct_site, reading_method, relative_reader, run_direct};
 use crate::calls::pending::php_window;
 use crate::calls::prepared_call::CallKind;
-use crate::class_function::ClassFunction;
 use crate::classes::method_table::MethodKind;
 use crate::classes::{Class, ClassIndex, MethodBody};
 use crate::code_table::FunctionIndex;
@@ -76,66 +75,13 @@ impl Vm {
 
     // Lookups.
 
-    /// The PHP method a call of `name` on an object reaches from inside
-    /// function `func`, when a plain call is all it takes.
-    #[inline]
-    pub(super) fn aot2_method(
-        &mut self,
-        receiver: Aot2Val,
-        name: u32,
-        func: u32,
-    ) -> Option<FunctionIndex> {
-        self.remembered_method(receiver, (name, func), |vm| {
-            vm.find_aot2_method(receiver, name, func)
-        })
-    }
-
-    /// `find`'s answer for this class, `name` (any number that stands for
-    /// it) and the class of function `func`.
-    #[inline(always)]
-    fn remembered_method(
-        &mut self,
-        receiver: Aot2Val,
-        (name, func): (u32, u32),
-        find: impl FnOnce(&mut Self) -> Option<FunctionIndex>,
-    ) -> Option<FunctionIndex> {
-        let object = self.request_heap().object(receiver.handle())?;
-        let class = object.class.class_index();
-        let scope = self.aot2_scope(func).map_or(0, |scope| scope.number() + 1);
-        let place = (class ^ name.wrapping_mul(0x9E37_79B1) >> 7 ^ scope) as usize % METHOD_CACHE;
-        if let Some(cached) = self.aot2.methods.get(place)
-            && (cached.class, cached.name, cached.scope) == (class, name, scope)
-            && cached.function != 0
-        {
-            return Some(FunctionIndex(cached.function - 1));
-        }
-        let function = find(self)?;
-        if let Some(slot) = self.aot2.methods.get_mut(place) {
-            *slot = MethodCache {
-                class,
-                name,
-                scope,
-                function: function.0 + 1,
-            };
-        }
-        Some(function)
-    }
-
-    #[inline(never)]
-    fn find_aot2_method(&self, receiver: Aot2Val, name: u32, func: u32) -> Option<FunctionIndex> {
-        let object = self.request_heap().object(receiver.handle())?;
-        let class = object.class.as_any().downcast_ref::<Class>()?;
-        let (first, name) = self.aot2_name(name)?;
-        self.visible_method(class, self.code.unit_name_key(first, name), func, false)
-    }
-
-    /// [`Self::aot2_method`] for a computed name.
+    /// [`Self::found_method`] for a computed name.
     pub(super) fn named_method(
         &mut self,
         receiver: Aot2Val,
         name: Aot2Val,
         func: u32,
-    ) -> Option<FunctionIndex> {
+    ) -> Option<Found> {
         if !receiver.is_object() {
             return None;
         }
@@ -151,25 +97,24 @@ impl Vm {
     }
 
     #[inline(never)]
-    fn find_named_method(
-        &self,
-        receiver: Aot2Val,
-        name: Aot2Val,
-        func: u32,
-    ) -> Option<FunctionIndex> {
-        let object = self.request_heap().object(receiver.handle())?;
-        let class = object.class.as_any().downcast_ref::<Class>()?;
+    fn find_named_method(&mut self, receiver: Aot2Val, name: Aot2Val, func: u32) -> Option<Found> {
         let mut temp = Value::Null;
         let name = self.request_heap().view(name, &mut temp).as_str_bytes()?;
         let mut buffer = [0; 64];
         let name = std::str::from_utf8(name).ok()?;
         let name = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
+        let object = self.request_heap().object(receiver.handle())?;
+        let class = object.class.as_any().downcast_ref::<Class>()?;
+        if !class.methods.contains_key(name) {
+            let scope = self.aot2_scope(func);
+            let hidden = scope.is_some_and(|it| self.classes.class(it).methods.contains_key(name));
+            return (!hidden).then(|| self.magic_method(class)).flatten();
+        }
         // A method of the class, so its name has a key.
-        class.methods.get(name)?;
-        self.visible_method(class, phera_bytecode::name_keys::key(name), func, false)
+        self.method_with_key(receiver, phera_bytecode::name_keys::key(name), func)
     }
 
-    fn visible_method(
+    pub(super) fn visible_method(
         &self,
         class: &Class,
         key: phera_bytecode::NameKey,
@@ -208,62 +153,8 @@ impl Vm {
         packed.user_function()
     }
 
-    /// The PHP method `class::method()` reaches from the waiting frame.
-    fn aot2_static(
-        &self,
-        class: u32,
-        method: u32,
-        caller: FunctionIndex,
-        frame: ShadowFrame,
-        named: SymbolId,
-    ) -> Option<PhpCall> {
-        let target = self.aot2_class(class)?;
-        let linked = self.classes.class(target);
-        let (first, method) = self.aot2_place(Kind::Symbol, method)?;
-        let key = self.code.unit_symbol_key(first, SymbolId(method));
-        if let Some(function) = self.visible_method(linked, key, frame.func_id, true) {
-            let word = self.code.unit_symbol_key(caller, named);
-            let forwards = word == phera_bytecode::name_keys::key_self()
-                || word == phera_bytecode::name_keys::key_parent();
-            let called = match forwards {
-                true => self.called_by(frame).unwrap_or(target),
-                false => target,
-            };
-            return Some(PhpCall {
-                function,
-                this: This::Class(called),
-                kind: CallKind::Method,
-            });
-        }
-        if frame.flags & ShadowFrame::STATIC_CLASS != 0 {
-            return None;
-        }
-        let object = self.request_heap().object(frame.this_handle)?;
-        let own = object.class.as_any().downcast_ref::<Class>()?;
-        let function = self.visible_method(linked, key, frame.func_id, false)?;
-        own.derives_from_index(target).then_some(PhpCall {
-            function,
-            this: This::Object(frame.this_handle),
-            kind: CallKind::Method,
-        })
-    }
-
-    /// The PHP method behind `class::method()`, static or not.
-    pub(super) fn static_method(
-        &self,
-        class: u32,
-        method: u32,
-        func: u32,
-    ) -> Option<FunctionIndex> {
-        let class = self.classes.class(self.aot2_class(class)?);
-        let (first, method) = self.aot2_place(Kind::Symbol, method)?;
-        let key = self.code.unit_symbol_key(first, SymbolId(method));
-        self.visible_method(class, key, func, true)
-            .or_else(|| self.visible_method(class, key, func, false))
-    }
-
     /// The called class of a waiting frame.
-    fn called_by(&self, frame: ShadowFrame) -> Option<ClassIndex> {
+    pub(super) fn called_by(&self, frame: ShadowFrame) -> Option<ClassIndex> {
         if frame.flags & ShadowFrame::STATIC_CLASS != 0 {
             return self.aot2.class_index(frame.this_handle);
         }
@@ -693,40 +584,6 @@ impl Vm {
 
     // The entry points of `Aot2Runtime`.
 
-    /// A native reader cannot inspect its caller or run user code. Leave
-    /// the shadow stack in place and lend the argument its existing cell.
-    /// A decline leaves ownership and the fallback call unchanged.
-    fn read_native_method(
-        &self,
-        object: &Object,
-        entry: phera_extension_api::MethodEntry,
-        args: &[Aot2Val],
-    ) -> Option<Value> {
-        if self.aot2.spread
-            || self
-                .call_stack
-                .depth()
-                .saturating_add(self.aot2.shadows.len())
-                >= self.frame_limit
-        {
-            return None;
-        }
-        let heap = self.request_heap();
-        if self.classes.has_lazy_objects && object.lazy().is_some() {
-            return None;
-        }
-        let (handler, masks) = direct_site(entry, args.len())?;
-        let mut scalar = None;
-        let values = match args {
-            [] => &[][..],
-            [word] if !word.is_undef() && !word.is_ref() && !word.is_iterator() => {
-                std::slice::from_ref(heap.view_slot(*word, &mut scalar))
-            }
-            _ => return None,
-        };
-        run_direct((handler, &masks), object, values)
-    }
-
     pub(super) fn slow_method(
         &mut self,
         receiver: Aot2Val,
@@ -740,13 +597,28 @@ impl Vm {
         if !receiver.is_object() {
             return Aot2Exit::DECLINED;
         }
-        if let Some(function) = self.aot2_method(receiver, name, frame.func_id) {
+        let found = self.found_method(receiver, name, frame.func_id);
+        if let Some(function) = found.and_then(Found::function) {
             let call = PhpCall {
                 function,
                 this: This::Object(receiver.handle()),
                 kind: CallKind::Method,
             };
             return self.call_php(call, args, take);
+        }
+        if let Some(native) = found.and_then(Found::native)
+            && let Some(exit) = self.call_native_on(native, receiver, args, take)
+        {
+            return exit;
+        }
+        if let Some(function) = found.and_then(Found::magic)
+            && let Some((first, NameId(local))) = self.aot2_name(name)
+            && let ArrayKey::Interned(name) = self.code.cache(first).names[local as usize].key
+            && let name = self.request_heap_mut().import(Value::InternedStr(name))
+            && let this = This::Object(receiver.handle())
+            && let Some(exit) = self.call_magic((function, this), name, args, take)
+        {
+            return exit;
         }
         let Some(object) = self.request_heap().object(receiver.handle()) else {
             return Aot2Exit::DECLINED;
@@ -761,18 +633,6 @@ impl Vm {
         let Some((first, NameId(local))) = self.aot2_name(name) else {
             return Aot2Exit::DECLINED;
         };
-        let key = self.code.unit_name_key(first, NameId(local));
-        if !self.aot2_scope(frame.func_id).is_some_and(|scope| {
-            self.classes
-                .method_table(self.classes.class(scope))
-                .private(key)
-                .is_some()
-        }) && let Some(entry) = reading_method(&self.classes, class, key)
-            && let Some(answer) = self.read_native_method(object, entry, args)
-        {
-            self.release_taken(args, take);
-            return self.finish_callee(answer);
-        }
         let object = object.clone();
         let name = self.code.unit(first).names[local as usize].clone();
         self.call_found(object, &name, args, take)
@@ -805,13 +665,25 @@ impl Vm {
         if !receiver.is_object() || !name.is_string() {
             return Aot2Exit::DECLINED;
         }
-        if let Some(function) = self.named_method(receiver, name, frame.func_id) {
+        let found = self.named_method(receiver, name, frame.func_id);
+        if let Some(function) = found.and_then(Found::function) {
             let call = PhpCall {
                 function,
                 this: This::Object(receiver.handle()),
                 kind: CallKind::Method,
             };
             return self.call_php(call, args, take);
+        }
+        if let Some(native) = found.and_then(Found::native)
+            && let Some(exit) = self.call_native_on(native, receiver, args, take)
+        {
+            return exit;
+        }
+        if let Some(function) = found.and_then(Found::magic)
+            && let this = This::Object(receiver.handle())
+            && let Some(exit) = self.call_magic((function, this), name, args, take)
+        {
+            return exit;
         }
         let Some(object) = self.request_heap().object(receiver.handle()).cloned() else {
             return Aot2Exit::DECLINED;
@@ -839,13 +711,7 @@ impl Vm {
                 self.call_php(call, args, take)
             }
             Target::Native(id) => self.slow_native(id, args, take),
-            Target::Intrinsic(function) => {
-                if cfg!(feature = "aot2-class-queries")
-                    && let Some(answer) = self.compiled_class_relations(function, args)
-                {
-                    self.release_taken(args, take);
-                    return self.finish_callee(answer);
-                }
+            Target::Intrinsic(_) => {
                 let Some((first, local)) = self.aot2_place(Kind::Symbol, symbol) else {
                     return Aot2Exit::DECLINED;
                 };
@@ -860,30 +726,6 @@ impl Vm {
         }
     }
 
-    /// Like the interpreter's class queries, a linked class needs no
-    /// autoload or callback. Leave coercion and misses to the regular call.
-    fn compiled_class_relations(&self, function: ClassFunction, args: &[Aot2Val]) -> Option<Value> {
-        if !matches!(
-            function,
-            ClassFunction::ClassParents | ClassFunction::ClassImplements | ClassFunction::ClassUses
-        ) {
-            return None;
-        }
-        let subject = match args {
-            [subject] => subject,
-            [subject, autoload] if autoload.is_bool() => subject,
-            _ => return None,
-        };
-        let mut temp = Value::Null;
-        let class = match self.request_heap().view(*subject, &mut temp) {
-            Value::Object(object) => self.classes.borrow_for_object(object)?,
-            name => self
-                .classes
-                .get_ref(str::from_utf8(name.as_str_bytes()?).ok()?)?,
-        };
-        Some(crate::class_listings::class_relations(function, class))
-    }
-
     pub(super) fn slow_body(
         &mut self,
         number: u32,
@@ -891,12 +733,13 @@ impl Vm {
         args: &[Aot2Val],
         take: u32,
     ) -> Aot2Exit {
-        let Some(function) = self.aot2_function(number) else {
+        let is_static = number & Aot2Site::STATIC_CALLEE != 0;
+        let Some(function) = self.aot2_function(number & !Aot2Site::STATIC_CALLEE) else {
             return Aot2Exit::DECLINED;
         };
         let (this, kind) = match self.code.facts(function).class() {
             None => (This::None, CallKind::Function),
-            Some(_) if self.is_static_method(function) => match self.aot2.class_index(this) {
+            Some(_) if is_static => match self.aot2.class_index(this) {
                 Some(called) => (This::Class(called), CallKind::Method),
                 None => return Aot2Exit::DECLINED,
             },
@@ -910,58 +753,13 @@ impl Vm {
         self.call_php(call, args, take)
     }
 
-    fn is_static_method(&self, function: FunctionIndex) -> bool {
+    pub(super) fn is_static_method(&self, function: FunctionIndex) -> bool {
         let class = self.code.facts(function).class();
         class.is_some_and(|class| {
             let methods = &self.classes.class(class).methods;
             methods.values().any(|method| {
                 method.is_static && matches!(method.body, MethodBody::User(own) if own == function)
             })
-        })
-    }
-
-    pub(super) fn slow_static(
-        &mut self,
-        class: u32,
-        method: u32,
-        args: &[Aot2Val],
-        take: u32,
-    ) -> Aot2Exit {
-        let Some((caller, frame)) = self.calling() else {
-            return Aot2Exit::DECLINED;
-        };
-        let begun = begun_at(&self.code, caller, frame.resume_pc as usize)
-            .and_then(|(pc, _)| self.code.instructions(caller).get(pc));
-        let Some(&Instruction::InitStaticCall {
-            class: named,
-            method: member,
-            binding,
-        }) = begun
-        else {
-            return Aot2Exit::DECLINED;
-        };
-        if let Some(call) = self.aot2_static(class, method, caller, frame, named) {
-            return self.call_php(call, args, take);
-        }
-        // A forwarding call to a native instance method still has $this.
-        // Resolve self/parent in the declaring scope.
-        if binding == phera_bytecode::ClassBinding::Forward
-            && frame.flags & ShadowFrame::STATIC_CLASS == 0
-            && let Some(scope) = self.code.facts(caller).class()
-            && let Some(object) = self.request_heap().object(frame.this_handle)
-            && object
-                .class
-                .as_any()
-                .downcast_ref::<Class>()
-                .is_some_and(|c| c.derives_from_index(scope))
-            && let Some(entry) = relative_reader(&self.code, &self.classes, caller, named, member)
-            && let Some(answer) = self.read_native_method(object, entry, args)
-        {
-            self.release_taken(args, take);
-            return self.finish_callee(answer);
-        }
-        self.call_prepared(args, take, |vm| {
-            vm.prepare_known_static_call(named, member, binding)
         })
     }
 

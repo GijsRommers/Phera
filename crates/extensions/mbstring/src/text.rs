@@ -156,7 +156,8 @@ fn utf8_characters(utf8: &[u8]) -> usize {
 /// next `mb_*` call on it does not scan it again.
 pub fn text_value(bytes: &[u8], text: TextKind) -> Value {
     match bytes {
-        [] | [_] => Value::from(bytes),
+        // Empty and one-byte strings exist once, without an allocation.
+        [] | [_] => Value::from_bytes(bytes),
         _ => Value::String(PhpString::with_text(bytes, text)),
     }
 }

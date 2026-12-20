@@ -243,7 +243,7 @@ impl Machine<'_> {
         // string stays a string key even when its bytes spell an integer.
         let key = match name {
             StrRef::Interned(string) => ArrayKey::Interned(string),
-            StrRef::Dynamic(string) => ArrayKey::String(string.clone()),
+            name => ArrayKey::String(name.to_php_string()),
         };
         Some((text, key))
     }

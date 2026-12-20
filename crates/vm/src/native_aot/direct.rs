@@ -752,7 +752,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
                         _ => None,
                     })
                     .flatten()?;
-                self.machine.plain_class_answer(function, args)
+                self.machine.classes.plain_class_answer(function, args)
             }
             NamedTarget::Unknown | NamedTarget::Php(_) => None,
         }

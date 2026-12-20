@@ -133,6 +133,9 @@ echo cold_fn(20), "\n";
             out_dir.to_str().unwrap(),
             "--hot",
             hot_json.to_str().unwrap(),
+            // Else the hot function gets a whole-program body instead.
+            "--aot2-budget",
+            "0",
             "--target",
             "cli",
             "--entry",
@@ -248,7 +251,7 @@ chmod 755 "$6/release/phera-app"
 
 /// Whole-program bodies are for functions that gain from them: a loop does, a
 /// getter that only other code calls does not, and recursion on integers has
-/// a faster interpreter.
+/// a faster interpreter. A profile that saw the getter run gives it a body too.
 #[test]
 fn whole_program_bodies_go_to_the_functions_that_gain() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -287,4 +290,14 @@ echo total([['kind' => 'a', 'n' => 2]]), getter((object) ['x' => 1]), fib(5);
     assert_eq!(bodies(&[]), ["total"]);
     assert_eq!(bodies(&["--aot2-all"]), ["total", "getter", "fib"]);
     assert!(bodies(&["--aot2-budget", "0"]).is_empty());
+
+    let hot = dir.path().join("hot.json");
+    let recorded = Command::new(phera_bin())
+        .args(["run", "--hot-coverage", "100", "--record-hot"])
+        .args([&hot, &script])
+        .output()
+        .expect("record a profile");
+    assert!(recorded.status.success(), "{recorded:?}");
+    let hot = hot.to_str().expect("a path in UTF-8");
+    assert_eq!(bodies(&["--hot", hot]), ["total", "getter"]);
 }

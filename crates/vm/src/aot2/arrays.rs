@@ -12,7 +12,7 @@
 use std::rc::Rc;
 
 use phera_bytecode::FetchMode;
-use phera_value::{ArrayKey, PhpArray, Value};
+use phera_value::{ArrayKey, InternedStr, PhpArray, Value};
 
 use super::abi::{Aot2Res, Aot2Val};
 use super::heap::Heap;
@@ -33,7 +33,31 @@ pub(super) fn is_key(value: Aot2Val) -> bool {
     value.is_int48() || value.is_string()
 }
 
+/// [`element`] by the key a word stands for. Bytes held in the word itself
+/// are looked up from there.
+#[inline(always)]
+fn element_at<'a>(heap: &Heap, array: &'a PhpArray, key: Aot2Val) -> Option<&'a Value> {
+    if key.is_int48() {
+        return array.get_int(key.small_int());
+    }
+    if key.is_interned_str() {
+        return array.get_interned(InternedStr::from_id(key.handle()));
+    }
+    if key.is_small_str() {
+        let (bytes, len) = key.small_str_bytes();
+        return array.get_str_bytes(&bytes[..len]);
+    }
+    let mut temp = Value::Null;
+    element(array, heap.view(key, &mut temp))
+}
+
 fn array_key(heap: &Heap, word: Aot2Val) -> ArrayKey {
+    if word.is_small_str() {
+        let (bytes, len) = word.small_str_bytes();
+        if let Some(known) = InternedStr::find(&bytes[..len]) {
+            return known.to_array_key();
+        }
+    }
     match heap.export(word) {
         Value::Int(index) => ArrayKey::Int(index),
         Value::InternedStr(string) => string.to_array_key(),
@@ -56,8 +80,7 @@ pub(super) fn storable(heap: &Heap, array: Option<&PhpArray>, keys: &[Aot2Val]) 
         }
         None
     } else if is_key(key) {
-        let mut temp = Value::Null;
-        array.and_then(|array| element(array, heap.view(key, &mut temp)))
+        array.and_then(|array| element_at(heap, array, key))
     } else {
         return false;
     };
@@ -114,8 +137,7 @@ pub(super) fn removable(heap: &Heap, array: &PhpArray, keys: &[Aot2Val]) -> bool
     if rest.is_empty() {
         return true;
     }
-    let mut temp = Value::Null;
-    match element(array, heap.view(key, &mut temp)) {
+    match element_at(heap, array, key) {
         None | Some(Value::Null) => true,
         Some(Value::Array(child)) => removable(heap, child, rest),
         Some(_) => false,
@@ -190,15 +212,10 @@ impl Heap {
             let Value::Array(array) = self.cell(base.handle()) else {
                 return None;
             };
-            let found = if key.is_int48() {
-                array.get_int(key.small_int())
-            } else if key.is_string() {
-                let mut temp = Value::Null;
-                element(array, self.view(key, &mut temp))
-            } else {
+            if !is_key(key) {
                 return None;
-            };
-            return match found {
+            }
+            return match element_at(self, array, key) {
                 Some(Value::Reference(cell)) => cell.try_borrow().ok().map(|value| value.clone()),
                 Some(value) => Some(crate::fast::duplicate(value)),
                 None => quiet.then_some(Value::Null),

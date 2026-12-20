@@ -46,8 +46,8 @@ Options:
                                           all while the compiled functions are small (8192 bytecode
                                           instructions), else only direct forms
   --aot2-budget BYTES                     machine code the compact whole-program bodies of the
-                                          hottest functions may take together (default: 57344;
-                                          0 compiles none)
+                                          hottest functions may take together (default: 57344, or
+                                          262144 with --hot; 0 compiles none)
   --aot2-all                              also compile the functions whose whole-program bodies are
                                           expected to be slower than what they replace
   --pgo-generate DIR                      instrument the native executable for LLVM PGO; running it
@@ -617,9 +617,11 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         // Keep the generated sources and their matching image together
         // through compilation when another build uses the same crate directory.
         let _crate_lock = lock_build_directory(&native_out, ".phera-generate.lock")?;
-        let budget = options
-            .aot2_budget
-            .unwrap_or(phera_native_gen::aot2::budget::DEFAULT_BUDGET);
+        let budget = options.aot2_budget.unwrap_or(if hot.is_some() {
+            phera_native_gen::aot2::budget::PROFILED_BUDGET
+        } else {
+            phera_native_gen::aot2::budget::DEFAULT_BUDGET
+        });
         // Tier 2 recurses on integers faster than compiled code, which would
         // only keep the function from it.
         let kernels: Vec<_> = unit_arcs

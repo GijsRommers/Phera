@@ -149,6 +149,8 @@ pub struct Aot2Module {
     /// By dense class number: the instance property slots in one number (see
     /// [`phera_vm::aot2::layout_hash`]), zero where they are not known.
     pub slots: Vec<u64>,
+    /// Functions without a body that bodies call by their number.
+    pub named: BTreeSet<FunctionRef>,
 }
 
 impl Aot2Module {
@@ -234,6 +236,12 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
         ..
     } = code;
 
+    let named = lowered
+        .values()
+        .flat_map(|body| &body.named)
+        .filter(|&function| !lowered.contains_key(function))
+        .copied()
+        .collect();
     let bodies = lowered
         .iter()
         .map(|(&function, body)| Aot2Body {
@@ -263,15 +271,24 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
             })
             .collect(),
         layout: world.layout.clone(),
+        named,
     }
 }
 
 /// What the candidates gain in each other's company.
+///
+/// [`worth`] has to guess how often a loop goes round, which a profile of
+/// calls does not say either. What it does say is which functions a program
+/// spends its requests in, and those gain most from each other: a function
+/// left out turns every call from a body into one that leaves it. So with a
+/// profile, every function that ran is wanted, and only the ones Tier 2 has a
+/// kernel for must still prove that they beat it.
 struct Gains<'a> {
     drafts: &'a [(FunctionRef, Lowered)],
     /// In the profile, if there is one. One for every candidate.
     calls: Option<BTreeMap<FunctionRef, i64>>,
-    everything: bool,
+    /// By draft: whether it is judged by [`worth`].
+    judged: Vec<bool>,
 }
 
 impl<'a> Gains<'a> {
@@ -284,39 +301,44 @@ impl<'a> Gains<'a> {
         let calls = drafts.iter().map(|&(function, _)| {
             let source = world.source(function);
             let calls = config.calls.get(&source).copied().unwrap_or(0);
-            (
-                function,
-                i64::try_from(calls).unwrap_or(i64::MAX) / shares[&source],
-            )
+            let calls = i64::try_from(calls).unwrap_or(i64::MAX);
+            // Rounded up: one of the classes did run it.
+            let share = calls / shares[&source] + i64::from(calls % shares[&source] != 0);
+            (function, share)
         });
+        let profiled = !config.calls.is_empty();
+        let judged = |&(function, _): &(FunctionRef, Lowered)| {
+            let kernel = || config.kernels.contains(&world.source(function));
+            !config.everything && (!profiled || kernel())
+        };
         Self {
             drafts,
-            calls: (!config.calls.is_empty()).then(|| calls.collect()),
-            everything: config.everything,
+            calls: profiled.then(|| calls.collect()),
+            judged: drafts.iter().map(judged).collect(),
         }
     }
 
     /// The ones worth having when only `members` are compiled.
     fn of(&self, members: &[usize]) -> impl Iterator<Item = (usize, u64)> {
         let calls = |function: FunctionRef| self.calls.as_ref().map_or(1, |calls| calls[&function]);
-        let found = if self.everything {
-            let work = |&index: &usize| {
-                let (function, lowered) = &self.drafts[index];
-                (index, calls(*function).saturating_mul(lowered.words as i64))
-            };
-            members.iter().map(work).collect()
-        } else {
+        let mut found = Vec::new();
+        if members.iter().any(|&index| self.judged[index]) {
             let list: Vec<_> = members
                 .iter()
                 .map(|&index| (self.drafts[index].0, &self.drafts[index].1.worth))
                 .collect();
             let profile = self.calls.as_ref().map(|_| &calls as &dyn Fn(_) -> _);
-            let mut found = worth::worthwhile(&list, profile);
+            found = worth::worthwhile(&list, profile);
             for (index, _) in &mut found {
                 *index = members[*index];
             }
-            found
-        };
+            found.retain(|&(index, _)| self.judged[index]);
+        }
+        let wanted = members.iter().filter(|&&index| !self.judged[index]);
+        found.extend(wanted.map(|&index| {
+            let (function, lowered) = &self.drafts[index];
+            (index, calls(*function).saturating_mul(lowered.words as i64))
+        }));
         found
             .into_iter()
             .map(|(index, gain)| (index, gain.unsigned_abs()))

@@ -25,7 +25,6 @@ use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::lean_natives::{LEAN_ARGUMENTS, Selected};
 use crate::calls::prepared_call::{CallFlags, PreparedCall};
 use crate::calls::sync_native::{LeanBody, NativeLink, PureNative, accepts_lean_window};
-use crate::classes::Class;
 use crate::fast::{ScalarStep, store};
 
 const DEFAULT_TRIM_BYTES: &[u8] = b" \n\r\t\x0b\0";
@@ -171,18 +170,6 @@ impl Machine<'_> {
                     _ => None,
                 }
             })
-    }
-
-    /// Only resolve classes already present in the request. A miss may
-    /// autoload a class or emit a warning through the general intrinsic.
-    pub(crate) fn loaded_class<'a>(&'a self, value: &'a Value) -> Option<&'a Class> {
-        match value {
-            Value::Object(object) => object.class.as_any().downcast_ref::<Class>(),
-            name => self
-                .classes
-                .get_ref(std::str::from_utf8(name.as_str_bytes()?).ok()?)
-                .map(Rc::as_ref),
-        }
     }
 
     /// `CallNativeDirect` of a pure built-in already linked in the unit cache.
