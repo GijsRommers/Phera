@@ -283,7 +283,10 @@ impl Vm {
             .collect()
     }
 
-    #[inline]
+    /// The hot path: a table look-up, then a pure word operation or an
+    /// exact string window, both without exporting an argument. The lean
+    /// fallback that exports every argument is outlined and cold.
+    #[inline(always)]
     pub(super) fn call_frameless<const N: usize>(
         &mut self,
         native: u32,
@@ -326,10 +329,24 @@ impl Vm {
                 }
             }
         }
+        self.call_frameless_lean(link, &args, take)
+    }
+
+    /// The lean fallback: export every argument to a `Value` window and run
+    /// the handler. Cold, so the hot path above stays small in the body.
+    #[cold]
+    #[inline(never)]
+    fn call_frameless_lean<const N: usize>(
+        &mut self,
+        link: NativeLink,
+        args: &[Aot2Val; N],
+        take: u32,
+    ) -> Aot2Res {
         let Some(body) = link.lean else {
             return Aot2Res::DECLINED;
         };
-        let values = args.map(|arg| Some(self.request_heap().export(arg)));
+        let values: [Option<Value>; N] =
+            std::array::from_fn(|i| Some(self.request_heap().export(args[i])));
         if link.pure.is_none() && !link.accepts(&values) {
             return Aot2Res::DECLINED;
         }
@@ -337,7 +354,7 @@ impl Vm {
             return Aot2Res::DECLINED;
         };
         drop(values);
-        self.release_taken(&args, take);
+        self.release_taken(args, take);
         Aot2Res::new(self.request_heap_mut().import(answer))
     }
 
@@ -525,28 +542,34 @@ impl Vm {
             return Aot2Exit::DECLINED;
         };
         let is_variable = |index: usize| refs >> index & 1 != 0;
+        // Export the by-value arguments; a by-reference argument is validated
+        // on a borrow of its word and only materialized into a fresh cell when
+        // the call commits, so its value is moved, not copied and discarded.
         let mut values = [const { None }; 4];
         for (index, (value, &arg)) in values.iter_mut().zip(args.iter()).enumerate() {
-            let exported = self.request_heap().export(arg);
-            *value = Some(match is_variable(index) {
-                true => Value::Reference(Rc::new(RefCell::new(exported))),
-                false => exported,
-            });
+            if !is_variable(index) {
+                *value = Some(self.request_heap().export(arg));
+            }
         }
         // `array_pop(array &$array)`: what the variable holds has to have the
         // type, as the reference made for it is new.
         let entry = self.registry.function_at(id);
         let fits = entry.is_some_and(|entry| {
-            let slots = values[..count].iter().zip(entry.params);
-            slots.enumerate().all(|(index, (slot, parameter))| {
-                let value = match slot {
-                    Some(Value::Reference(cell)) => cell.borrow(),
-                    _ => return true,
-                };
-                let mut parameter = *parameter;
-                parameter.by_ref = false;
-                is_variable(index) && exact_types(&parameter).intersects(native_type(&value))
-            })
+            entry
+                .params
+                .iter()
+                .enumerate()
+                .take(count)
+                .all(|(index, parameter)| {
+                    if !is_variable(index) {
+                        return true;
+                    }
+                    let mut temp = Value::Null;
+                    let value = self.request_heap().view(args[index], &mut temp);
+                    let mut parameter = *parameter;
+                    parameter.by_ref = false;
+                    exact_types(&parameter).intersects(native_type(value))
+                })
         });
         let given = values
             .iter()
@@ -567,20 +590,28 @@ impl Vm {
         let Ok(known) = known else {
             return Aot2Exit::DECLINED;
         };
-        let has_objects = |value: &Option<Value>| match value {
-            Some(Value::Reference(cell)) => match &*cell.borrow() {
-                Value::Array(array) => array.iter().any(|(_, value)| {
-                    matches!(
-                        value,
-                        Value::Object(_) | Value::Array(_) | Value::Reference(_)
-                    )
-                }),
-                _ => false,
-            },
-            _ => false,
-        };
-        if !BY_REFERENCE[known].1 && values.iter().any(has_objects) {
-            return Aot2Exit::DECLINED;
+        // The elements of a by-reference array are compared, which can call
+        // `__toString()`; only an always-by-reference native may see objects.
+        if !BY_REFERENCE[known].1 {
+            let mut temp = Value::Null;
+            let heap = self.request_heap();
+            let has_objects = (0..count).any(|index| {
+                if !is_variable(index) {
+                    return false;
+                }
+                match heap.view(args[index], &mut temp) {
+                    Value::Array(array) => array.iter().any(|(_, value)| {
+                        matches!(
+                            value,
+                            Value::Object(_) | Value::Array(_) | Value::Reference(_)
+                        )
+                    }),
+                    _ => false,
+                }
+            });
+            if has_objects {
+                return Aot2Exit::DECLINED;
+            }
         }
         // A lean handler cannot inspect the stack. Keep the compiled callers
         // in shadow frames until a diagnostic actually needs a PHP trace.
@@ -589,11 +620,13 @@ impl Vm {
         } else {
             self.request_heap_mut().settle();
         }
-        for (index, value) in values[..count].iter().enumerate() {
+        // Commit: a by-reference argument moves its value into a fresh cell;
+        // a moved by-value argument gives up its word.
+        for (index, value) in values[..count].iter_mut().enumerate() {
             let arg = args[index];
-            if let Some(Value::Reference(cell)) = value {
-                cell.replace(Value::Null);
-                cell.replace(self.request_heap_mut().take(arg));
+            if is_variable(index) {
+                let taken = self.request_heap_mut().take(arg);
+                *value = Some(Value::Reference(Rc::new(RefCell::new(taken))));
             } else if take >> index & 1 != 0 && arg.is_rc() {
                 self.request_heap_mut().dec(arg);
             }
