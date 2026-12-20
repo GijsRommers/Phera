@@ -323,6 +323,16 @@ impl Machine<'_> {
     ) -> Option<Value> {
         let body = self.code.function(position.frame.function);
         let path_body = body.paths.get(path.index())?;
+        self.read_path_steps(position, path_body, quiet)
+    }
+
+    #[inline]
+    fn read_path_steps(
+        &self,
+        position: Position,
+        path_body: &phera_bytecode::Path,
+        quiet: bool,
+    ) -> Option<Value> {
         let steps = path_body.steps.as_slice();
         if steps.is_empty() || steps.len() > MAX_CHAIN_STEPS {
             return None;
@@ -349,6 +359,23 @@ impl Machine<'_> {
         let base = position.frame.base();
         if let [PathStep::DynamicProperty(name_reg)] = steps {
             return self.read_dynamic_name_prop(position, path_body.base, *name_reg, quiet);
+        }
+        // Keep a plain intermediate object borrowed until the second slot
+        // has been read. Fall through for references and magic properties.
+        if let [PathStep::Property(first), PathStep::Property(second)] = steps {
+            let outer = self.property_object(position, path_body.base)?;
+            let scope = self.caller_scope_index(position);
+            if let Some((_, packed)) = self.resolve_prop(position, outer, *first, scope)
+                && packed.is_plain_readable()
+                && let Some(Some(value)) = outer.with_properties(|props| {
+                    let Some(Value::Object(inner)) = props.slot_entry_fast(packed.slot())? else {
+                        return None;
+                    };
+                    self.read_prop_value(position, inner, *second, scope, quiet)
+                })
+            {
+                return Some(value);
+            }
         }
         // `[Property, Index..]` directly on `$this` or register: single borrow, zero array clone.
         if let [PathStep::Property(name), rest @ ..] = steps
@@ -820,7 +847,7 @@ impl Machine<'_> {
             return None;
         }
         let scope_bits = PropSite::scope_bits(scope);
-        // If `ClassIndex` ever exceeded 24 bits (16M classes), skip caching.
+        // The scope must fit below the 23-bit no-scope sentinel.
         if scope.is_some() && scope_bits == PropSite::NO_SCOPE {
             return None;
         }
@@ -855,7 +882,7 @@ impl Machine<'_> {
         let site = PropSite {
             class: SiteRecord::address(&object.class),
             scope_flags: flags,
-            slot: packed.slot() as u16,
+            slot: u16::try_from(packed.slot()).ok()?,
             type_mask: packed.type_mask(),
         };
         cell.set(site);
@@ -1057,7 +1084,23 @@ impl Machine<'_> {
         destination: Reg,
         path: PathId,
     ) -> Step {
-        let Some(value) = self.read_path_fast(position, path, false) else {
+        let Some(body) = self
+            .code
+            .function(position.frame.function)
+            .paths
+            .get(path.index())
+        else {
+            return Step::Slow;
+        };
+        // A computed name cannot have a fixed property site. Check the
+        // dynamic magic target before resolving the same name as a plain
+        // read. A miss still needs the ordinary visibility and hook checks.
+        if matches!(body.steps.as_slice(), [PathStep::DynamicProperty(_)])
+            && let Some(step) = self.enter_magic_get(position, destination, path)
+        {
+            return step;
+        }
+        let Some(value) = self.read_path_steps(position, body, false) else {
             return self.read_magic_or_slow(position, destination, path);
         };
         let slots = &mut self.registers.tail_mut(position.frame.base());

@@ -32,9 +32,11 @@ pub(super) fn run(
     let cache = code.unit_cache(facts);
     let program = facts.instructions.sequences();
     let mut pc = entry;
-    while let Some(&op) = program.at(pc) {
-        pc = match op {
-            Op::Call(call) => {
+    // Inspect the tag before loading any operands. Copying an entire Op
+    // here makes small branches load and spill the native call fields too.
+    while let Some(op) = program.at(pc) {
+        pc = match *op {
+            Op::Call(ref call) => {
                 // The caller already resolved the entry guard. A later one
                 // may still bind to a namespaced function in this request.
                 if call.guarded && pc != entry && !facts.builtin_bound(pc + 1) {
@@ -61,7 +63,7 @@ pub(super) fn run(
                     next
                 }
             }
-            Op::Output(call) => {
+            Op::Output(ref call) => {
                 if (pc != entry && !facts.builtin_bound(pc + 1)) || facts.local().is_none() {
                     break;
                 }
@@ -93,14 +95,12 @@ pub(super) fn run(
                     break;
                 };
                 let Some(equal) = slots
-                    .slot(lhs)
-                    .as_deref()
-                    .and_then(Option::as_ref)
+                    .stored(lhs)
                     .and_then(|v| identity_condition(v, literal))
                 else {
                     break;
                 };
-                slots.store::<false>(dst, literal.clone());
+                slots.store::<false>(dst, crate::fast::duplicate(literal));
                 if equal == same { target.into() } else { pc + 2 }
             }
             Op::Branch {
@@ -175,7 +175,7 @@ fn invoke(
     registry: &Registry,
     state: &RequestState,
     cache: &UnitCache,
-    call: Call,
+    call: &Call,
     slots: &Window,
 ) -> Option<Value> {
     let link = cache.direct_native(call.function.index())?;
@@ -222,7 +222,7 @@ fn invoke(
 #[inline(never)]
 fn invoke_multi(
     slots: &Window,
-    call: Call,
+    call: &Call,
     pure: super::sync_native::PureNative,
     first: &Option<Value>,
 ) -> Option<Value> {
@@ -264,7 +264,7 @@ fn invoke_output(
     cache: &UnitCache,
     caller: &phera_bytecode::Function,
     references: &std::cell::RefCell<crate::reference_holders::ReferenceHolders>,
-    call: OutputCall,
+    call: &OutputCall,
     slots: &Window,
 ) -> Option<Value> {
     if caller.dynamic_scope || !slots.empty_range(call.base.into(), 3) {
