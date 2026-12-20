@@ -145,7 +145,12 @@ async fn join_values(
     function: &str,
 ) -> NativeResult {
     let (separator, array) = operands(&arguments, function)?;
-    let mut result = Vec::new();
+    // Pre-size the buffer when every value has a known length; otherwise
+    // start empty and let it grow. Either way append_bytes reserves more.
+    let mut result = match joined_length(separator, array) {
+        Some(length) => buffer(length)?,
+        None => Vec::new(),
+    };
     for (index, value) in array.values().enumerate() {
         let string = stringify(context, value).await?;
         append_bytes(

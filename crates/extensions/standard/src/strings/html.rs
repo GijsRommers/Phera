@@ -101,9 +101,22 @@ fn encode(
         );
         full = false;
     }
+    let double_encode = args::bool(arguments, 3).unwrap_or(true);
+    // Fast path: a pure-ASCII string with no bytes the flags would escape,
+    // under UTF-8 with double_encode and without ENT_DISALLOWED, is returned
+    // unchanged. Every byte is a valid one-byte UTF-8 character, no entity
+    // pre-exists to preserve, and no disallowed code point can appear.
+    if !full
+        && double_encode
+        && !options.replace_disallowed
+        && matches!(encoding, Encoding::Utf8)
+        && string.is_ascii()
+        && !has_special_bytes(string, options)
+    {
+        return Ok(arguments[0].clone());
+    }
     let table = full
         .then(|| self::entities::translation(options.document, options.document != Document::Xml1));
-    let double_encode = args::bool(arguments, 3).unwrap_or(true);
     let mut result = buffer(string.len().saturating_mul(9))?;
     let mut cursor = 0;
     while cursor < string.len() {
@@ -154,6 +167,17 @@ fn encode(
     Ok(Value::from(result))
 }
 
+/// Whether any byte in `string` would be escaped or otherwise transformed
+/// under these options. Used by the zero-allocation fast path: when no byte
+/// qualifies, the input is returned as-is.
+fn has_special_bytes(string: &[u8], options: Options) -> bool {
+    string.iter().any(|&byte| match byte {
+        b'&' | b'<' | b'>' => true,
+        b'"' | b'\'' => options.quotes.includes(byte),
+        _ => false,
+    })
+}
+
 /// The entity a special character becomes, if it is one. HTML 4.01 has no
 /// `&apos;`, so PHP writes the apostrophe as a number there.
 fn escape(byte: u8, options: Options) -> Option<&'static [u8]> {
@@ -193,6 +217,11 @@ const HTMLSPECIALCHARS_DECODE: FunctionEntry = FunctionEntry::lean(
 fn htmlspecialchars_decode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let options = Options::from_flags(args::int(arguments, 1).unwrap_or(DEFAULT_FLAGS));
+    // Fast path: without an ampersand no entity can start, so the string is
+    // returned unchanged.
+    if !string.contains(&b'&') {
+        return Ok(arguments[0].clone());
+    }
     let mut result = buffer(string.len())?;
     let mut cursor = 0;
     while cursor < string.len() {

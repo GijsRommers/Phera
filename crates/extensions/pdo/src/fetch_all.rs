@@ -131,11 +131,12 @@ pub fn all(
                 };
                 if matches!(grouping, Grouping::Unique) {
                     result.insert(key, value);
+                } else if let Some(Value::Array(values)) = result.get_mut(&key) {
+                    // The group already exists; append in place through the
+                    // Rc instead of cloning the whole array on every row.
+                    Rc::make_mut(values).push(value)?;
                 } else {
-                    let mut group = match result.get(&key) {
-                        Some(Value::Array(values)) => (**values).clone(),
-                        _ => PhpArray::new(),
-                    };
+                    let mut group = PhpArray::new();
                     group.push(value)?;
                     result.insert(key, Value::from(group));
                 }

@@ -82,6 +82,10 @@ const NL2BR: FunctionEntry = FunctionEntry::lean(
 
 fn nl2br(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
+    // Fast path: no line breaks means the string is returned unchanged.
+    if !string.iter().any(|byte| matches!(byte, b'\r' | b'\n')) {
+        return Ok(arguments[0].clone());
+    }
     let tag: &[u8] = if args::bool(arguments, 1).unwrap_or(true) {
         b"<br />"
     } else {
@@ -90,15 +94,22 @@ fn nl2br(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let mut result = buffer(string.len().saturating_mul(7))?;
     let mut cursor = 0;
     while cursor < string.len() {
+        let rest = &string[cursor..];
+        // Copy the run up to the next line break at once.
+        let next_break = rest
+            .iter()
+            .position(|byte| matches!(byte, b'\r' | b'\n'))
+            .unwrap_or(rest.len());
+        result.extend_from_slice(&rest[..next_break]);
+        cursor += next_break;
+        if cursor >= string.len() {
+            break;
+        }
         let byte = string[cursor];
         cursor += 1;
-        let line_break = matches!(byte, b'\r' | b'\n');
-        if line_break {
-            result.extend_from_slice(tag);
-        }
+        result.extend_from_slice(tag);
         result.push(byte);
-        if line_break
-            && let Some(&next) = string.get(cursor)
+        if let Some(&next) = string.get(cursor)
             && matches!(next, b'\r' | b'\n')
             && next != byte
         {
