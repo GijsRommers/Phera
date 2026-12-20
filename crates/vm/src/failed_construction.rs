@@ -41,7 +41,7 @@ impl Vm {
     }
 
     fn mark_unconstructed(&mut self, register: usize) {
-        if let [Some(Value::Object(object))] = self.registers.window(register, 1) {
+        if let Some(Some(Value::Object(object))) = self.registers.stored_at(register) {
             object.mark_destructed();
         }
     }

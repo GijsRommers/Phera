@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a profile-guided release binary of Phera using generic in-repo workloads.
+# Build a profile-guided release binary of Phera using generic or application workloads.
 #
 # The instrumented pass uses `-Cprofile-generate` in RUSTFLAGS (so every crate is
 # instrumented) and overrides only the final binary link to thin LTO via
@@ -10,14 +10,27 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: build-pgo.sh [--target TRIPLE] [--no-locked]
+Usage: build-pgo.sh [--target TRIPLE] [--no-locked] [--neon] [--borrowed-string-calls] [--borrowed-output-calls] [--compiled-sequences] [--train-with PATH] [--bolt-output PATH]
 
 Builds a PGO-optimized `phera` release binary in the workspace target directory.
+  --neon             Enable optional call optimizations and AOT class queries.
+  --borrowed-string-calls, --borrowed-output-calls, --compiled-sequences
+                     Accepted for compatibility. The interpreter uses
+                     borrowed calls and compiled sequences by default.
+  --train-with PATH  Run this executable instead of generic training. It receives
+                     the instrumented binary path as its only argument.
+  --bolt-output PATH  Also write a BOLT-optimized copy on Linux x86-64.
+                      Requires --train-with, perf with branch sampling,
+                      readelf, perf2bolt and llvm-bolt. The trainer must
+                      support repeated runs and verify the resulting binary.
 Requires the rustup `llvm-tools` component (or `llvm-profdata` in PATH) and `python3`.
 EOF
 }
 
 target=""
+trainer=""
+bolt_output=""
+feature_args=()
 locked_args=(--locked)
 
 while [[ $# -gt 0 ]]; do
@@ -28,6 +41,40 @@ while [[ $# -gt 0 ]]; do
                 exit 2
             fi
             target="$2"
+            shift 2
+            ;;
+        --neon|--borrowed-output-calls)
+            feature_args+=(--features "${1#--}")
+            shift
+            ;;
+        --bolt-output)
+            if [[ -z "${2:-}" ]]; then
+                echo "--bolt-output needs a destination path." >&2
+                exit 2
+            fi
+            bolt_output="$2"
+            if [[ "$bolt_output" != /* ]]; then
+                bolt_output="$PWD/$bolt_output"
+            fi
+            shift 2
+            ;;
+        --borrowed-string-calls)
+            feature_args+=(--features borrowed-string-calls)
+            shift
+            ;;
+        --compiled-sequences)
+            feature_args+=(--features compiled-sequences)
+            shift
+            ;;
+        --train-with)
+            if [[ $# -lt 2 || ! -f "${2:-}" || ! -x "${2:-}" ]]; then
+                echo "--train-with needs an executable file." >&2
+                exit 2
+            fi
+            trainer="$2"
+            if [[ "$trainer" != /* ]]; then
+                trainer="$PWD/$trainer"
+            fi
             shift 2
             ;;
         --no-locked)
@@ -64,6 +111,20 @@ find_llvm_profdata() {
     return 1
 }
 
+if [[ -n "$bolt_output" ]]; then
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    if [[ "$host" != x86_64-*linux* || "${target:-$host}" != "$host" || -z "$trainer" ]]; then
+        echo "--bolt-output requires a native Linux x86-64 build and --train-with." >&2
+        exit 2
+    fi
+    for tool in perf perf2bolt llvm-bolt readelf; do
+        if ! command -v "$tool" >/dev/null; then
+            echo "Missing BOLT prerequisite: $tool" >&2
+            exit 1
+        fi
+    done
+fi
+
 llvm_profdata=$(find_llvm_profdata)
 
 workdir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/phera-pgo.XXXXXX")
@@ -89,15 +150,21 @@ base_rustflags="${RUSTFLAGS:-}"
 # Leap 4 L1I code layout on top of any caller flags on Linux x86_64 (ELF):
 # split the cold basic blocks of hot functions into `.text.unlikely` and align
 # functions to 64 B. Repeated here because an env `RUSTFLAGS` overrides
-# `.cargo/config.toml`, and both PGO passes must lay code out alike.
+# `.cargo/config.toml`. BOLT handles splitting itself on the final pass.
 layout_flags=""
 if [[ "${target:-}" == x86_64-*linux* ]] || { [[ -z "${target:-}" ]] && [[ "$(uname -s)" == "Linux" ]] && [[ "$(uname -m)" == "x86_64" ]]; }; then
     layout_flags="-Cllvm-args=-split-machine-functions -Cllvm-args=-align-all-functions=6"
 fi
 
+# Both passes must compile the same VM and feature set.
+build_args=(
+    ${locked_args[@]+"${locked_args[@]}"} --release -p phera-cli --bin phera
+    ${feature_args[@]+"${feature_args[@]}"} ${target_args[@]+"${target_args[@]}"}
+)
+
 echo "==> [1/4] Building PGO-instrumented phera (thin LTO link, full crate instrumentation)"
 RUSTFLAGS="${base_rustflags:+$base_rustflags }${layout_flags:+$layout_flags }-Cprofile-generate=$prof_dir" \
-    cargo rustc ${locked_args[@]+"${locked_args[@]}"} --release -p phera-cli --bin phera ${target_args[@]+"${target_args[@]}"} -- -Clto=thin
+    cargo rustc "${build_args[@]}" -- -Clto=thin
 
 if [[ ! -x "$binary" ]]; then
     echo "Expected instrumented binary at $binary" >&2
@@ -230,19 +297,17 @@ header('Content-Type: application/json');
 echo json_encode(['status' => 'ok', 'count' => count($items), 'items' => $items]);
 PHP
 
-echo "==> [2/4] Running generic training workloads"
-export LLVM_PROFILE_FILE="$prof_dir/phera-%p-%m.profraw"
+train_generic() {
+    for script in "$repo_root"/benchmarks/bench-*.php; do
+        case "$(basename "$script")" in
+            bench-phera-http.php) continue ;;
+        esac
+        "$binary" "$script" >/dev/null
+    done
 
-for script in "$repo_root"/benchmarks/bench-*.php; do
-    case "$(basename "$script")" in
-        bench-phera-http.php) continue ;;
-    esac
-    "$binary" "$script" >/dev/null
-done
+    "$binary" "$workdir/train-general.php" >/dev/null
 
-"$binary" "$workdir/train-general.php" >/dev/null
-
-python3 - "$binary" "$repo_root/benchmarks/bench-phera-http.php" "$web_dir" <<'PY'
+    python3 - "$binary" "$repo_root/benchmarks/bench-phera-http.php" "$web_dir" <<'PY'
 import http.client
 import re
 import selectors
@@ -287,7 +352,16 @@ finally:
         proc.wait(timeout=5)
         raise
 PY
+}
 
+export LLVM_PROFILE_FILE="$prof_dir/phera-%p-%m.profraw"
+if [[ -n "$trainer" ]]; then
+    echo "==> [2/4] Running application training with $trainer"
+    "$trainer" "$(cd "$(dirname "$binary")" && pwd)/phera"
+else
+    echo "==> [2/4] Running generic training workloads"
+    train_generic
+fi
 unset LLVM_PROFILE_FILE
 
 shopt -s nullglob
@@ -303,7 +377,16 @@ echo "==> [3/4] Merging ${#profraw_files[@]} profile files with $llvm_profdata"
 "$llvm_profdata" show --topn=5 "$prof_data"
 
 echo "==> [4/4] Building final fat-LTO PGO release binary"
-RUSTFLAGS="${base_rustflags:+$base_rustflags }${layout_flags:+$layout_flags }-Cprofile-use=$prof_data" \
-    cargo build ${locked_args[@]+"${locked_args[@]}"} --release -p phera-cli --bin phera ${target_args[@]+"${target_args[@]}"}
+if [[ -n "$bolt_output" ]]; then
+    # Cargo appends RUSTFLAGS after the cargo rustc arguments. Disable
+    # pre-splitting here so BOLT gets the complete control-flow graph.
+    RUSTFLAGS="${base_rustflags:+$base_rustflags }-Cllvm-args=-split-machine-functions=false -Cllvm-args=-align-all-functions=4 -Cprofile-use=$prof_data" \
+        cargo rustc "${build_args[@]}" -- -C link-arg=-Wl,--emit-relocs
+    python3 tools/bolt.py "$binary" --train-with "$trainer" --output "$bolt_output"
+    echo "==> Built BOLT release binary: $bolt_output"
+else
+    RUSTFLAGS="${base_rustflags:+$base_rustflags }${layout_flags:+$layout_flags }-Cprofile-use=$prof_data" \
+        cargo build "${build_args[@]}"
+fi
 
 echo "==> Built PGO release binary: $binary"

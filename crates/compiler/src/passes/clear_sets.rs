@@ -22,7 +22,7 @@
 //! a release calls must see the same line in its backtrace. A `Clear`
 //! that stays alone stays a `Clear`, which the loop's fusions recognise.
 //!
-//! This is the last pass: the passes before it look for single `Clear`s.
+//! Run after the operand passes, which look for single `Clear`s.
 
 use phera_bytecode::{Function, Instruction, RegisterSet};
 

@@ -123,11 +123,8 @@ impl Vm {
         // one of them is defined.
         if count <= SHORT_ARGUMENTS {
             let mut arguments = [const { Value::Null }; SHORT_ARGUMENTS];
-            for (argument, slot) in arguments
-                .iter_mut()
-                .zip(self.registers.window_mut(call.base(), count))
-            {
-                if let Some(value) = slot.take() {
+            for (i, argument) in arguments.iter_mut().take(count).enumerate() {
+                if let Some(value) = self.registers.take_defined(call.base() + i) {
                     *argument = value;
                 }
             }
@@ -144,8 +141,8 @@ impl Vm {
         }
         let mut arguments = self.call_stack.native_arguments();
         arguments.reserve(count);
-        for slot in self.registers.window_mut(call.base(), count) {
-            if let Some(value) = slot.take() {
+        for i in 0..count {
+            if let Some(value) = self.registers.take_defined(call.base() + i) {
                 arguments.push(value);
             }
         }

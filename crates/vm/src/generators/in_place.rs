@@ -107,26 +107,50 @@ impl Vm {
         };
         let instructions = self.code.instructions(frame.frame.function);
         let mut ip = frame.frame.ip();
-        let registers = frame.local_registers()?;
-        *registers.get_mut(received.index())? = Some(crate::fast::duplicate(sent));
-
+        let registers = &mut frame.local_registers()?;
         let mut work = 0;
         let mut executed = 0;
+        // A yield statement discards the send result. The caller still owns
+        // it, so clearing the destination directly has the same lifetime as
+        // first duplicating the input and immediately dropping that copy.
+        let destination = registers.get_mut(received.index())?;
+        if matches!(instructions.get(ip), Some(Instruction::Clear { reg }) if reg == received) {
+            *destination = None;
+            ip += 1;
+            executed += 1;
+        } else {
+            *destination = Some(crate::fast::duplicate(sent));
+        }
         let yielded = loop {
             let Some(instruction) = instructions.get(ip) else {
                 break None;
             };
             let mut next = ip + 1;
+            if let &Instruction::Yield { dst, key, value } = instruction {
+                let Some(key) = read_operand(key, registers) else {
+                    break None;
+                };
+                let Some(value) = read_operand(value, registers) else {
+                    break None;
+                };
+                if self.generator_releases_pending() {
+                    break None;
+                }
+                executed += 1;
+                ip = next;
+                break Some((dst, key, value.unwrap_or_default()));
+            }
             if scalar_step::<false, _>(instruction, registers, &mut next) == ScalarStep::Complete {
                 executed += 1;
-                if next <= ip {
-                    work += 1;
-                }
+                let backward = next <= ip;
                 ip = next;
-                if work < YIELD_AFTER_STEPS {
-                    continue;
+                if backward {
+                    work += 1;
+                    if work >= YIELD_AFTER_STEPS {
+                        break None;
+                    }
                 }
-                break None;
+                continue;
             }
             if let &Instruction::ClearSet { registers: cleared } = instruction {
                 if clear_set::<false, _>(cleared, registers, &mut next) != ScalarStep::Complete {
@@ -136,21 +160,7 @@ impl Vm {
                 ip = next;
                 continue;
             }
-            let &Instruction::Yield { dst, key, value } = instruction else {
-                break None;
-            };
-            let Some(key) = read_operand(key, registers) else {
-                break None;
-            };
-            let Some(value) = read_operand(value, registers) else {
-                break None;
-            };
-            if self.generator_releases_pending() {
-                break None;
-            }
-            executed += 1;
-            ip = next;
-            break Some((dst, key, value.unwrap_or_default()));
+            break None;
         };
         self.executed_instructions += executed;
         frame.frame.set_ip(ip);
@@ -169,10 +179,14 @@ impl Vm {
 }
 
 /// Absent operands are distinct from operands referring to an undefined local.
-fn read_operand(operand: Option<Reg>, registers: &[Option<Value>]) -> Option<Option<Value>> {
+fn read_operand(
+    operand: Option<Reg>,
+    registers: &crate::calls::registers::Tail<'_>,
+) -> Option<Option<Value>> {
     match operand {
         Some(register) => {
-            let value = registers.get(register.index())?.as_ref()?;
+            let operand = registers.get(register.index());
+            let value = operand.as_deref()?.as_ref()?;
             Some(Some(match value {
                 Value::Reference(_) => value.deref().clone(),
                 other => crate::fast::duplicate(other),

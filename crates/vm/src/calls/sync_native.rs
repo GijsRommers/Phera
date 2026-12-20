@@ -213,13 +213,33 @@ impl LeanBody {
 impl NativeLink {
     const SELECT: u8 = 1 << 4;
     const OBJECT_HANDLER: u8 = 1 << 5;
+    // Two spare bits hold the longest exact (string, int, int) prefix.
+    // Zero disables the borrowed handler for every arity.
+    const STRING_ARITY_SHIFT: u32 = 6;
+
+    #[inline(always)]
+    pub(crate) fn accepts_string_window(&self, count: usize) -> bool {
+        count != 0 && count <= usize::from(self.flags >> Self::STRING_ARITY_SHIFT)
+    }
+
+    #[inline(always)]
+    pub(crate) fn accepts_string_output(&self) -> bool {
+        self.takes(3)
+            && self.flags & 7 == 4
+            && self.masks[0].intersects(TypeMask::STRING)
+            && self.masks[1].intersects(TypeMask::STRING)
+            && matches!(self.lean, Some(LeanBody::Window(_)))
+    }
 
     #[inline(always)]
     pub(crate) fn selects(&self) -> bool {
         self.flags & Self::SELECT != 0
     }
 
-    fn new(entry: FunctionEntry, registry: &phera_extension_api::Registry) -> Option<Self> {
+    pub(crate) fn new(
+        entry: FunctionEntry,
+        registry: &phera_extension_api::Registry,
+    ) -> Option<Self> {
         let mut flags = 0;
         let lean = match entry.handler {
             NativeFn::Sync(_) => None,
@@ -263,6 +283,14 @@ impl NativeLink {
             }
             *mask = exact_types(&parameter);
         }
+        if lean.is_some() && registry.string_window_body(entry.id).is_some() {
+            let arity = [TypeMask::STRING, TypeMask::INT, TypeMask::INT]
+                .into_iter()
+                .zip(masks)
+                .take_while(|(kind, mask)| mask.intersects(*kind))
+                .count();
+            flags |= (arity as u8) << Self::STRING_ARITY_SHIFT;
+        }
         let max = if variadic.is_some() {
             masks.len()
         } else {
@@ -287,21 +315,45 @@ impl NativeLink {
 
     #[inline(always)]
     pub(crate) fn accepts(&self, values: &[Option<Value>]) -> bool {
-        values
-            .iter()
-            .zip(self.masks)
-            .enumerate()
-            .all(|(index, (slot, mask))| match slot {
-                // The binder's own check: a variable being modified cannot
-                // be passed.
-                Some(Value::Reference(cell)) => {
-                    self.flags & (1 << index) != 0 && cell.try_borrow_mut().is_ok()
-                }
-                Some(value) => mask.intersects(native_type(value)),
-                None => false,
-            })
-            && (self.flags & Self::OBJECT_HANDLER == 0
-                || !matches!(values.first(), Some(Some(Value::Object(_)))))
+        self.accepts_slots(values.iter().zip(self.masks), values.first())
+    }
+
+    /// The same checks on borrowed slots, one per argument: a counted AOT
+    /// word's heap cell, or a scalar temporary, without exporting a copy
+    /// of each argument.
+    #[inline(always)]
+    pub(crate) fn accepts_borrowed(&self, values: &[&Option<Value>]) -> bool {
+        self.accepts_slots(
+            values.iter().copied().zip(self.masks),
+            values.first().copied(),
+        )
+    }
+
+    /// Whether argument `index` can be this value, by value.
+    pub(crate) fn accepts_at(&self, index: usize, value: &Option<Value>) -> bool {
+        match value {
+            Some(Value::Object(_)) if index == 0 && self.flags & Self::OBJECT_HANDLER != 0 => false,
+            Some(value) => self.masks[index].intersects(native_type(value)),
+            None => false,
+        }
+    }
+
+    #[inline(always)]
+    fn accepts_slots<'a>(
+        &self,
+        slots: impl Iterator<Item = (&'a Option<Value>, TypeMask)>,
+        first: Option<&'a Option<Value>>,
+    ) -> bool {
+        slots.enumerate().all(|(index, (slot, mask))| match slot {
+            // The binder's own check: a variable being modified cannot
+            // be passed.
+            Some(Value::Reference(cell)) => {
+                self.flags & (1 << index) != 0 && cell.try_borrow_mut().is_ok()
+            }
+            Some(value) => mask.intersects(native_type(value)),
+            None => false,
+        }) && (self.flags & Self::OBJECT_HANDLER == 0
+            || !matches!(first, Some(Some(Value::Object(_)))))
     }
 
     /// The synchronous body for these arguments, and the function's name.
@@ -339,12 +391,14 @@ impl Vm {
         let count = usize::from(count);
         let cache = self.code.cache(frame.function);
         let link = cache.direct_native(symbol.index());
-        let values = self.registers.window(base, count);
         if let Some(link) = link
             && link.takes(count)
-            && values.len() == count
-            && link.accepts(values)
-            && let Some((handler, name)) = link.select_body(&self.registry, values)
+            && let Some((handler, name)) = self.registers.with_arguments(base, count, |values| {
+                if values.len() != count || !link.accepts(values) {
+                    return None;
+                }
+                link.select_body(&self.registry, values)
+            })
         {
             if count == 1 {
                 let argument = self.registers.take(base);
@@ -460,8 +514,8 @@ impl Vm {
                 .call_stack
                 .top_named()
                 .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty);
-        let id = match self.registers.window(call.base(), 1) {
-            [Some(Value::Object(object))] if plain => object.id,
+        let id = match self.registers.stored_at(call.base()) {
+            Some(Some(Value::Object(object))) if plain => object.id,
             _ => return Some(BatchExit::NativeCall(destination)),
         };
         if self.call_stack.pop_call().is_err() {
@@ -494,6 +548,9 @@ impl Vm {
                 }
                 CallTarget::Intrinsic(crate::intrinsics::Intrinsic::FunctionExists) => {
                     Ok(self.function_exists_call(call, destination))
+                }
+                CallTarget::Intrinsic(crate::intrinsics::Intrinsic::IsCallable) => {
+                    self.is_callable_call(call, destination)
                 }
                 CallTarget::Intrinsic(crate::intrinsics::Intrinsic::Class(function)) => {
                     Ok(match function {
@@ -558,8 +615,28 @@ impl Vm {
                                 call,
                                 destination,
                             ),
+                        crate::class_intrinsics::ClassFunction::ClassParents
+                        | crate::class_intrinsics::ClassFunction::ClassImplements
+                        | crate::class_intrinsics::ClassFunction::ClassUses => {
+                            self.class_answer_call(function, call, destination)
+                        }
                         _ => Some(BatchExit::NativeCall(destination)),
                     })
+                }
+                CallTarget::Intrinsic(crate::intrinsics::Intrinsic::GetDefinedVars)
+                    if call.is_plain()
+                        && call.sent == 0
+                        && !callee.argument_binding.is_dynamic()
+                        && self
+                            .call_stack
+                            .top_named()
+                            .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty) =>
+                {
+                    self.call_stack.pop_call()?;
+                    self.registers.truncate(call.start());
+                    let variables = self.defined_variables(Vec::new(), false)?;
+                    self.set(destination, variables);
+                    Ok(None)
                 }
                 _ => Ok(Some(BatchExit::NativeCall(destination))),
             };
@@ -583,8 +660,8 @@ impl Vm {
         // to the reusable native buffer so the handler can borrow the whole VM.
         let mut arguments = self.call_stack.native_arguments();
         arguments.reserve(count);
-        for slot in self.registers.window_mut(call.base(), count) {
-            if let Some(value) = slot.take() {
+        for i in 0..count {
+            if let Some(value) = self.registers.take_defined(call.base() + i) {
                 arguments.push(value);
             }
         }
@@ -616,6 +693,9 @@ impl Vm {
     ) -> Result<Option<BatchExit>, NativeError> {
         if matches!(entry.handler, NativeFn::Sync(_)) {
             return Ok(Some(BatchExit::NativeCall(destination)));
+        }
+        if self.quiet_function_call(entry, destination)? {
+            return Ok(None);
         }
         // Their callbacks run on the frame stack (`calls::native_loops`).
         if matches!(
@@ -657,7 +737,9 @@ impl Vm {
         }
         match select {
             None => entry.handler.sync_body(),
-            Some(select) => select.select(self.registers.window(call.base(), count)),
+            Some(select) => self
+                .registers
+                .with_arguments(call.base(), count, |values| select.select(values)),
         }
     }
 
@@ -666,8 +748,9 @@ impl Vm {
     /// nothing.
     #[inline]
     fn accepts_native_window(&self, entry: FunctionEntry, base: usize, count: usize) -> bool {
-        let slots = self.registers.window(base, count);
-        slots.len() == count && accepts_lean_window(&self.registry, entry, slots)
+        self.registers.with_arguments(base, count, |slots| {
+            slots.len() == count && accepts_lean_window(&self.registry, entry, slots)
+        })
     }
 
     pub(crate) fn invoke_sync_function(
@@ -710,11 +793,10 @@ impl Vm {
                     self.output_writer.chunk_caller = Some(name);
                 }
                 if let Some(frame) = self.call_stack.current()
-                    && let [slot] = self
-                        .registers
-                        .window_mut(frame.base() + destination.index(), 1)
+                    && frame.base() + destination.index() < self.registers.len()
                 {
-                    *slot = Some(value);
+                    self.registers
+                        .put_fast(frame.base() + destination.index(), value);
                 }
                 Ok(None)
             }
@@ -726,7 +808,7 @@ impl Vm {
 
     /// A synchronous handler cannot run PHP before its queued warnings are published.
     #[cold]
-    pub(super) fn attach_native_diagnostics(
+    pub(crate) fn attach_native_diagnostics(
         &mut self,
         start: usize,
         name: &str,
@@ -781,8 +863,9 @@ pub(crate) fn accepts_lean_window(
 /// variable passed to a by-reference parameter, as in
 /// `preg_match($pattern, $subject, $matches)`: the send has made `$matches` a reference already (an undefined
 /// variable becomes a reference to null), and a parameter of any type takes
-/// it as it is, since the binder would convert nothing inside it. Every
-/// other argument must be of a type its parameter takes as it is.
+/// it as it is, since the binder would convert nothing inside it. So does
+/// `array_pop(array &$array)` a variable that holds an array. Every other
+/// argument must be of a type its parameter takes as it is.
 ///
 /// The variadic parameter of a function without by-reference parameters
 /// (`array_merge(array ...$arrays)`) takes each argument past the others
@@ -811,12 +894,16 @@ fn accepts_with_references(parameters: &[Param], slots: &[Option<Value>]) -> boo
             };
             match slot {
                 Some(Value::Reference(cell)) => {
+                    let mut held = *parameter;
+                    held.by_ref = false;
                     parameter.by_ref
-                    && !parameter.variadic
-                    && matches!(parameter.ty, ParamType::Mixed | ParamType::Untyped)
-                    // The binder's own check: a variable being modified
-                    // cannot be passed.
-                    && cell.try_borrow_mut().is_ok()
+                        && !parameter.variadic
+                        // The binder's own check: a variable being modified
+                        // cannot be passed.
+                        && cell.try_borrow_mut().is_ok_and(|value| {
+                            matches!(parameter.ty, ParamType::Mixed | ParamType::Untyped)
+                                || exact_types(&held).intersects(native_type(&value))
+                        })
                 }
                 Some(value) => {
                     !parameter.by_ref
@@ -840,6 +927,40 @@ mod tests {
     #[test]
     fn native_links_stay_small() {
         assert!(std::mem::size_of::<Option<NativeLink>>() <= 32);
+    }
+
+    #[test]
+    fn borrowed_string_windows_stop_at_the_first_incompatible_parameter() {
+        use phera_extension_api::{FunctionEntry, Param, ParamType, Registry, Value};
+
+        fn link(params: &'static [Param]) -> NativeLink {
+            let mut registry = Registry::new();
+            registry.string_window_function(
+                FunctionEntry::lean("window_probe", params, |_, _| Ok(Value::Null)),
+                |_, _| Ok(Value::Null),
+                |_, _, _| Some(Value::Null),
+            );
+            NativeLink::new(*registry.get_function("window_probe").unwrap(), &registry).unwrap()
+        }
+
+        const TEXT: Param = Param::new("text", ParamType::String);
+        const OFFSET: Param = Param::new("offset", ParamType::Int);
+        const LENGTH: Param = Param::new("length", ParamType::Int);
+        const ENCODING: Param = Param::new("encoding", ParamType::String);
+        const PREFIX: &[Param] = &[TEXT, OFFSET.optional(), ENCODING.optional()];
+        const REFERENCE: &[Param] = &[TEXT, OFFSET.by_ref(), LENGTH];
+        let prefix = link(PREFIX);
+        assert!(!prefix.accepts_string_window(0));
+        assert!(prefix.accepts_string_window(1));
+        assert!(prefix.accepts_string_window(2));
+        assert!(!prefix.accepts_string_window(3));
+        assert!(!link(REFERENCE).accepts_string_window(3));
+        assert!(!link(&[OFFSET]).accepts_string_window(1));
+        let full = link(&[TEXT, OFFSET, LENGTH, ENCODING]);
+        assert!(full.accepts_string_window(3));
+        assert!(!full.accepts_string_window(4));
+        // Signature shape does not replace the required-argument check.
+        assert!(!full.takes(3));
     }
 
     /// `from_index` inverts the discriminant, which `call_prepared_native`

@@ -301,6 +301,7 @@ impl Vm {
     pub(crate) fn raw_local(&self, source: Reg) -> phera_value::Value {
         self.current()
             .and_then(|frame| frame.slots(&self.registers).get(source.index()))
+            .as_deref()
             .and_then(Option::as_ref)
             .cloned()
             .unwrap_or_default()

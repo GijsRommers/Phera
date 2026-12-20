@@ -7,6 +7,21 @@ use crate::value::Value;
 use std::rc::Rc;
 
 #[test]
+fn values_list_shares_dense_storage_but_reindexes_trailing_holes() {
+    let mut list = Rc::new(PhpArray::from_values([vi(1), vi(2), vi(3)], 3));
+    Rc::make_mut(&mut list).advance();
+    assert!(Rc::ptr_eq(&list, &list.values_list()));
+
+    Rc::make_mut(&mut list).remove(&k(2));
+    assert!(list.is_list());
+    let values = list.values_list();
+    assert!(!Rc::ptr_eq(&list, &values));
+    assert_eq!(values.next_free_index(), Some(2));
+    assert_eq!(values.key(), Some(k(0)));
+    assert_eq!(list.key(), Some(k(1)));
+}
+
+#[test]
 fn repeated_list_map_transitions_keep_the_same_footprint() {
     let mut array = PhpArray::from_iter([(k(0), vi(0))]);
     let cycle = |array: &mut PhpArray| {

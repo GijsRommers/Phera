@@ -11,8 +11,8 @@
 //! so that the generator can emit it in one place, at its `Call`.
 
 use phera_bytecode::{
-    CallResult, ConstId, Function, Instruction as I, MethodSiteId, PathBase, PathId, Reg, Target,
-    WordFunction, WordOpcode as W,
+    CallResult, ConstId, Function, Instruction as I, IterId, MethodSiteId, PathBase, PathId, Reg,
+    Target, WordFunction, WordOpcode as W,
 };
 use phera_compiler::register_operands;
 
@@ -34,6 +34,12 @@ pub(super) enum Kind {
         args: Reg,
         count: u16,
         dst: Reg,
+        result: CallResult,
+    },
+    /// A call the interpreter makes in the body's own frame, from its lookup
+    /// to the `Call` at step `last`: `$this->{$name}(...$args)`.
+    Bridge {
+        last: usize,
     },
     /// A word this generator cannot read.
     Opaque,
@@ -80,11 +86,31 @@ pub(super) struct Plan {
     pub sends: Vec<usize>,
     /// A copy of the receiver, or the new object.
     pub receiver: Option<Arg>,
-    /// No named, spread or otherwise unplannable argument.
+    /// The step that sends the elements of an array, behind everything else.
+    pub spread: Option<usize>,
+    /// No named or otherwise unplannable argument.
     pub plain: bool,
     /// Nothing between the lookup and the call has an effect, so a lookup
     /// that fails can be left to the call.
     pub quiet: bool,
+}
+
+impl Plan {
+    /// The register with the computed name of the method.
+    pub fn method(&self, steps: &[Step]) -> Option<Reg> {
+        match steps[self.init].kind {
+            Kind::Op(I::DynamicMethodCall { method, .. }) => Some(method),
+            _ => None,
+        }
+    }
+
+    /// The register with the array of the last arguments.
+    pub fn spreads(&self, steps: &[Step]) -> Option<Reg> {
+        match steps[self.spread?].kind {
+            Kind::Op(I::SendSpread { src }) => Some(src),
+            _ => None,
+        }
+    }
 }
 
 /// A variable a native call binds by reference: `$m` in
@@ -129,8 +155,13 @@ pub(super) struct Flow {
     /// Block starts, ascending. A landing follows for every handler.
     pub starts: Vec<usize>,
     pub live: Liveness,
-    /// Frame registers plus the slots calls under construction use.
+    /// Frame registers, then one slot per `foreach` iterator (which bytecode
+    /// numbers on their own), then what calls under construction use.
     pub slots: usize,
+    /// The slot of iterator 0.
+    pub first_iterator: usize,
+    /// The first slot of a call under construction.
+    pub first_pending: usize,
     /// The word operations the steps came from.
     pub words: usize,
     step_at: Vec<u32>,
@@ -139,7 +170,12 @@ pub(super) struct Flow {
 const NOWHERE: u32 = u32::MAX;
 
 impl Flow {
-    pub fn new(f: &Function, word: &WordFunction<'_>) -> Result<Self, SkipReason> {
+    /// `foreign` says which calls this generator has no code for.
+    pub fn new(
+        f: &Function,
+        word: &WordFunction<'_>,
+        foreign: impl Fn(&Plan, &[Step]) -> bool,
+    ) -> Result<Self, SkipReason> {
         let mut steps = read_steps(word)?;
         let mut step_at = vec![NOWHERE; f.instructions.len() + 1];
         for (index, step) in steps.iter().enumerate() {
@@ -168,12 +204,16 @@ impl Flow {
             references: Vec::new(),
             starts: Vec::new(),
             live: Liveness::default(),
-            slots: usize::from(f.registers),
+            slots: usize::from(f.registers) + usize::from(f.iterators),
+            first_iterator: usize::from(f.registers),
+            first_pending: usize::from(f.registers) + usize::from(f.iterators),
             words: word.ops.len(),
             step_at,
         };
-        flow.plan_calls(f)?;
+        flow.plan_calls()?;
         flow.find_references(f);
+        flow.bridge_calls(f, foreign);
+        flow.settle_arguments(f);
         flow.find_blocks(f);
         flow.find_live(f);
         Ok(flow)
@@ -182,6 +222,10 @@ impl Flow {
     pub fn step_at(&self, target: Target) -> Option<usize> {
         let step = *self.step_at.get(target.index())?;
         ((step as usize) < self.steps.len()).then_some(step as usize)
+    }
+
+    pub fn iterator(&self, iter: IterId) -> usize {
+        self.first_iterator + iter.index()
     }
 
     /// The block that starts at `step`.
@@ -226,8 +270,8 @@ impl Flow {
         start + guards
     }
 
-    fn plan_calls(&mut self, f: &Function) -> Result<(), SkipReason> {
-        let registers = usize::from(f.registers);
+    fn plan_calls(&mut self) -> Result<(), SkipReason> {
+        let first = self.first_pending;
         let mut open: Vec<Plan> = Vec::new();
         let mut done = Vec::new();
         for index in 0..self.steps.len() {
@@ -240,12 +284,13 @@ impl Flow {
                     .map(|plan| plan.args.len() + usize::from(plan.receiver.is_some()))
                     .sum()
             };
-            let slot = registers + in_use(&open);
+            let slot = first + in_use(&open);
             let begin = |receiver: Option<Arg>, plain: bool| Plan {
                 init: index,
                 call: index,
                 args: Vec::new(),
                 sends: Vec::new(),
+                spread: None,
                 receiver,
                 plain,
                 quiet: true,
@@ -260,19 +305,21 @@ impl Flow {
             match op {
                 I::InitCall { .. } | I::InitStaticCall { .. } => open.push(begin(None, true)),
                 I::New { .. } => open.push(begin(receiver(Reg(0)), true)),
-                I::InitMethodCall { receiver: from, .. } | I::InitDynamicCall { callee: from } => {
+                I::InitMethodCall { receiver: from, .. }
+                | I::DynamicMethodCall { receiver: from, .. }
+                | I::InitDynamicCall { callee: from } => {
                     open.push(begin(receiver(from), true));
                 }
-                I::StaticCall { .. }
-                | I::NewDynamic { .. }
-                | I::DynamicMethodCall { .. }
-                | I::InitUserCallback { .. } => open.push(begin(None, false)),
+                I::StaticCall { .. } | I::NewDynamic { .. } | I::InitUserCallback { .. } => {
+                    open.push(begin(None, false))
+                }
                 I::SendValue { .. }
                 | I::SendTake { .. }
                 | I::SendConst { .. }
                 | I::SendLocal { .. }
                 | I::SendPath { .. } => {
                     let plan = open.last_mut().ok_or(SkipReason::Malformed)?;
+                    plan.plain &= plan.spread.is_none();
                     let arg = match op {
                         I::SendValue { src, .. } | I::SendLocal { local: src } => Arg::Slot {
                             slot,
@@ -291,7 +338,12 @@ impl Flow {
                     plan.args.push(arg);
                     plan.sends.push(index);
                 }
-                I::SendSpread { .. } | I::NameArgument { .. } | I::SendUserCallback { .. } => {
+                I::SendSpread { .. } => {
+                    let plan = open.last_mut().ok_or(SkipReason::Malformed)?;
+                    plan.plain &= plan.spread.is_none();
+                    plan.spread = Some(index);
+                }
+                I::NameArgument { .. } | I::SendUserCallback { .. } => {
                     open.last_mut().ok_or(SkipReason::Malformed)?.plain = false;
                 }
                 I::Call { .. } | I::MakeCallable { .. } => {
@@ -302,7 +354,7 @@ impl Flow {
                 }
                 _ => {}
             }
-            self.slots = self.slots.max(registers + in_use(&open));
+            self.slots = self.slots.max(first + in_use(&open));
         }
         if !open.is_empty() {
             return Err(SkipReason::Malformed);
@@ -312,13 +364,36 @@ impl Flow {
             plan.quiet = self.steps[range.clone()]
                 .iter()
                 .all(|step| is_quiet(step.kind));
-            // An argument may stay in its register when nothing writes the
-            // register before the call.
+        }
+        done.sort_by_key(|plan| plan.init);
+        self.plans = done;
+        Ok(())
+    }
+
+    /// An argument may stay in its register when nothing writes the register
+    /// before the call.
+    fn settle_arguments(&mut self, f: &Function) {
+        let steps = &self.steps;
+        // `$a->b(reset($a))`: a whole call can take a variable by reference.
+        let sends = |op: I, from: Reg| match op {
+            I::SendLocal { local } => local == from,
+            I::SendPath { path } | I::MakeReference { path, .. } => {
+                f.paths[path.index()].base == PathBase::Register(from)
+            }
+            _ => false,
+        };
+        let changes = |step: &Step, from: Reg| match step.kind {
+            Kind::Bridge { last } => f.instructions[step.pc as usize..=steps[last].pc as usize]
+                .iter()
+                .any(|&op| sends(op, from) || writes(f, Kind::Op(op), from)),
+            kind => writes(f, kind, from),
+        };
+        for plan in &mut self.plans {
             let settle = |arg: &mut Arg, sent: usize| {
                 if let Arg::Slot { from, take, .. } = *arg
-                    && !self.steps[sent + 1..plan.call]
+                    && !steps[sent + 1..plan.call]
                         .iter()
-                        .any(|step| writes(f, step.kind, from))
+                        .any(|step| changes(step, from))
                 {
                     *arg = Arg::Reg {
                         reg: from.index(),
@@ -329,16 +404,81 @@ impl Flow {
             for (arg, &sent) in plan.args.iter_mut().zip(&plan.sends) {
                 settle(arg, sent);
             }
-            let object = matches!(self.steps[plan.init].kind, Kind::Op(I::New { .. }));
+            let object = matches!(steps[plan.init].kind, Kind::Op(I::New { .. }));
             if let Some(receiver) = &mut plan.receiver
                 && !object
             {
                 settle(receiver, plan.init);
             }
         }
-        done.sort_by_key(|plan| plan.init);
-        self.plans = done;
-        Ok(())
+    }
+
+    /// Makes one step of every call, or closure with captures, that is left
+    /// to the interpreter as a whole.
+    fn bridge_calls(&mut self, f: &Function, foreign: impl Fn(&Plan, &[Step]) -> bool) {
+        let mut jumps: Vec<usize> = self
+            .steps
+            .iter()
+            .filter_map(|step| target(step.kind))
+            .chain(
+                f.handlers
+                    .iter()
+                    .flat_map(|handler| [handler.catch, handler.finally])
+                    .flatten(),
+            )
+            .filter_map(|target| self.step_at(target))
+            .collect();
+        jumps.sort_unstable();
+        // Straight from one end to the other, and nothing in between that
+        // only a whole frame can do.
+        let passes = |steps: &[Step], first: usize, last: usize| {
+            let next = jumps.partition_point(|&step| step <= first);
+            jumps.get(next).is_none_or(|&step| step > last)
+                && landing_of(f, steps[first].pc) == landing_of(f, steps[last].pc)
+                && steps[first..=last]
+                    .iter()
+                    .all(|step| is_bridged(step.kind) || is_call_part(step.kind))
+        };
+        let mut end = 0;
+        for index in 0..self.plans.len() {
+            let plan = &self.plans[index];
+            if plan.init < end || !foreign(plan, &self.steps) {
+                continue;
+            }
+            let (first, last) = (plan.init, plan.call);
+            if passes(&self.steps, first, last) {
+                self.steps[first].kind = Kind::Bridge { last };
+                self.steps[first].next = last + 1;
+                end = last + 1;
+            }
+        }
+        for last in 0..self.steps.len() {
+            let Kind::Op(I::MakeClosure { .. }) = self.steps[last].kind else {
+                continue;
+            };
+            let captures = self.steps[..last]
+                .iter()
+                .rev()
+                .take_while(|step| matches!(step.kind, Kind::Op(I::Capture { .. })))
+                .count();
+            let first = last - captures;
+            let by_value = self.steps[first..last].iter().all(|step| {
+                !matches!(step.kind, Kind::Op(I::Capture { kind, .. })
+                    if kind == phera_bytecode::CaptureKind::Reference)
+            });
+            if captures > 0 && by_value && passes(&self.steps, first, last) {
+                self.steps[first].kind = Kind::Bridge { last };
+                self.steps[first].next = last + 1;
+            }
+        }
+        let steps = &self.steps;
+        let inside = |at: usize| {
+            steps[..=at].iter().enumerate().any(
+                |(first, step)| matches!(step.kind, Kind::Bridge { last } if first <= at && at <= last),
+            )
+        };
+        self.plans.retain(|plan| !inside(plan.init));
+        self.references.retain(|bound| !inside(bound.make));
     }
 
     fn find_references(&mut self, f: &Function) {
@@ -402,6 +542,22 @@ impl Flow {
         let count = self.steps.len();
         let mut bits = vec![0u64; words * (count + 1)];
         let mut row = vec![0u64; words];
+        // An assignment to a static variable needs what it replaces.
+        let bound = f.instructions.iter().filter_map(|&op| match op {
+            I::BindStatic { local, .. } => Some(local),
+            _ => None,
+        });
+        let mut written = vec![0u64; words];
+        for step in &self.steps {
+            let op = step.kind;
+            if !matches!(op, Kind::Op(I::Clear { .. } | I::ClearSet { .. })) {
+                kill(op, |reg| {
+                    if bound.clone().any(|local| local == reg) {
+                        set(&mut written, reg.index());
+                    }
+                });
+            }
+        }
         loop {
             let mut changed = false;
             for index in (0..count).rev() {
@@ -434,6 +590,9 @@ impl Flow {
                     }
                 }
                 self.reads(f, index, &mut row);
+                for (word, &written) in row.iter_mut().zip(&written) {
+                    *word |= written;
+                }
                 let at = &mut bits[index * words..(index + 1) * words];
                 if at != row {
                     at.copy_from_slice(&row);
@@ -447,7 +606,7 @@ impl Flow {
         self.live = Liveness { words, bits };
     }
 
-    fn reads(&self, f: &Function, index: usize, row: &mut [u64]) {
+    pub fn reads(&self, f: &Function, index: usize, row: &mut [u64]) {
         let step = self.steps[index];
         match step.kind {
             Kind::Op(I::Call { .. }) => {
@@ -455,6 +614,12 @@ impl Flow {
                     return row.fill(u64::MAX);
                 };
                 let plan = &self.plans[plan];
+                if let Some(name) = plan.method(&self.steps) {
+                    set(row, name.index());
+                }
+                if let Some(source) = plan.spreads(&self.steps) {
+                    set(row, source.index());
+                }
                 for arg in plan.args.iter().chain(&plan.receiver) {
                     match *arg {
                         Arg::Reg { reg, .. } => set(row, reg),
@@ -468,11 +633,14 @@ impl Flow {
                     set(row, bound.local);
                 }
                 // A path's root counts as written too; that is not a kill.
-                if !register_operands(f, op, |reg| set(row, reg.index()), |_| {}) {
+                if !operands(f, op, |reg| set(row, reg.index()), |_| {}) {
                     row.fill(u64::MAX);
                 }
-                if let I::IterNext { iter, .. } | I::IterNextKeyed { iter, .. } = op {
-                    set(row, iter.index());
+                if let I::IterNext { iter, .. }
+                | I::IterNextKeyed { iter, .. }
+                | I::IterEnd { iter } = op
+                {
+                    set(row, self.iterator(iter));
                 }
             }
             Kind::Method { site, .. } => {
@@ -489,11 +657,24 @@ impl Flow {
                     set(row, args.index() + offset);
                 }
             }
+            Kind::Bridge { last } => {
+                let range = step.pc as usize..=self.steps[last].pc as usize;
+                for &op in f.instructions.get(range).unwrap_or_default() {
+                    if !operands(f, op, |reg| set(row, reg.index()), |_| {}) {
+                        return row.fill(u64::MAX);
+                    }
+                }
+            }
             Kind::Opaque => row.fill(u64::MAX),
         }
         // A trace shows the parameters of every running function.
-        for parameter in 0..f.parameters.len() {
-            set(row, parameter);
+        // `compact()` and `get_defined_vars()` show every variable.
+        let shown = match f.dynamic_scope {
+            true => f.locals.len(),
+            false => f.parameters.len(),
+        };
+        for local in 0..shown {
+            set(row, local);
         }
     }
 }
@@ -542,6 +723,7 @@ fn read_steps(word: &WordFunction<'_>) -> Result<Vec<Step>, SkipReason> {
                     native: op.imm as u32,
                     args: Reg(op.b.into()),
                     count: (op.op - W::CallFramelessNative0 as u8).into(),
+                    result: call_result(op.c),
                     dst: Reg(op.a.into()),
                 },
             );
@@ -627,18 +809,148 @@ pub(super) fn leaves(kind: Kind) -> bool {
     )
 }
 
-/// Steps at which an exception can start or arrive.
-fn calls(kind: Kind) -> bool {
+/// What an instruction reads and writes, also one only the last pass of the
+/// compiler makes. `false` for one this does not know.
+pub(super) fn operands(
+    f: &Function,
+    op: I,
+    mut read: impl FnMut(Reg),
+    mut write: impl FnMut(Reg),
+) -> bool {
+    match op {
+        I::SendConst { .. } => {}
+        I::SendTake { src, .. } => {
+            read(src);
+            write(src);
+        }
+        I::AssignConst { local, .. } => write(local),
+        I::AssignTake { local, src } => {
+            read(src);
+            write(local);
+            write(src);
+        }
+        I::CallMethod { site, dst, .. } => {
+            let Some(site) = f.method_sites.get(site.index()) else {
+                return false;
+            };
+            if !site.this {
+                read(site.receiver);
+            }
+            if site.receiver_taken {
+                write(site.receiver);
+            }
+            for argument in &f.site_arguments[site.argument_range()] {
+                read(argument.register());
+            }
+            write(dst);
+        }
+        op => return register_operands(f, op, read, write),
+    }
+    true
+}
+
+/// Instructions the interpreter can run by itself in the body's frame when
+/// the generator has no code for them. They go on to the next instruction,
+/// and leave no iterator, reference or pending call behind.
+pub(super) fn is_bridged(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Op(
+            I::Fetch { .. }
+                | I::FetchProp { .. }
+                | I::FetchIndex { .. }
+                | I::IssetPath { .. }
+                | I::AssignPath { .. }
+                | I::AssignProp { .. }
+                | I::AssignPathFromLocal { .. }
+                | I::AssignOpPath { .. }
+                | I::IncDecPath { .. }
+                | I::IncDecProp { .. }
+                | I::UnsetPath { .. }
+                | I::AppendLocal { .. }
+                | I::Clone { .. }
+                | I::FetchConstant { .. }
+                | I::FetchClassConstant { .. }
+                | I::FetchNamedClassConstant { .. }
+                | I::FetchDynamicClassConstant { .. }
+                | I::FetchClassName { .. }
+                | I::CheckType { .. }
+                | I::ArraySpread { .. }
+                | I::MakeClosure { .. }
+                | I::InstanceOf { .. }
+                | I::CallNativeDirect { .. }
+                | I::BuiltinFrame { .. }
+        )
+    )
+}
+
+/// What else a call that is bridged as a whole can contain.
+fn is_call_part(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::Method { .. }
+            | Kind::Frameless { .. }
             | Kind::Op(
-                I::Call { .. }
+                I::Nop
+                    | I::LoadInt { .. }
+                    | I::LoadConst { .. }
+                    | I::LoadNull { .. }
+                    | I::LoadBool { .. }
+                    | I::Move { .. }
+                    | I::Clear { .. }
+                    | I::Unary { .. }
+                    | I::Cast { .. }
+                    | I::Binary { .. }
+                    | I::BinaryInt { .. }
+                    | I::BuiltinUnary { .. }
+                    | I::NamespacedBuiltin { .. }
+                    | I::FetchThis { .. }
+                    | I::NewArray { .. }
+                    | I::ArrayPush { .. }
+                    | I::ArraySet { .. }
+                    | I::IssetLocal { .. }
+                    | I::ArrayKeyExists { .. }
+                    | I::InLiteralArray { .. }
+                    | I::DynamicInstanceOf { .. }
+                    | I::Capture { .. }
+                    | I::InitCall { .. }
+                    | I::InitMethodCall { .. }
+                    | I::InitStaticCall { .. }
+                    | I::InitDynamicCall { .. }
+                    | I::InitUserCallback { .. }
+                    | I::SendUserCallback { .. }
+                    | I::New { .. }
+                    | I::NewDynamic { .. }
+                    | I::StaticCall { .. }
+                    | I::DynamicMethodCall { .. }
+                    | I::SendValue { .. }
+                    | I::SendTake { .. }
+                    | I::SendConst { .. }
+                    | I::SendLocal { .. }
+                    | I::SendPath { .. }
+                    | I::SendSpread { .. }
+                    | I::NameArgument { .. }
+                    | I::Call { .. }
                     | I::CallDirect { .. }
-                    | I::CallNativeDirect { .. }
-                    | I::Throw { .. }
+                    | I::MakeCallable { .. }
             )
     )
+}
+
+/// Steps at which an exception can start or arrive.
+fn calls(kind: Kind) -> bool {
+    is_bridged(kind)
+        || matches!(
+            kind,
+            Kind::Method { .. }
+                | Kind::Bridge { .. }
+                | Kind::Op(
+                    I::Call { .. }
+                        | I::CallDirect { .. }
+                        | I::CallNativeDirect { .. }
+                        | I::Throw { .. }
+                )
+        )
 }
 
 /// The innermost handler an exception at `pc` goes to.
@@ -659,6 +971,7 @@ fn repeats(kind: Kind) -> bool {
                 | I::LoadNull { .. }
                 | I::LoadBool { .. }
                 | I::Move { .. }
+                | I::FetchConstant { .. }
                 | I::MakeReference { .. }
         )
     )
@@ -679,16 +992,17 @@ fn is_quiet(kind: Kind) -> bool {
                 | I::SendTake { .. }
                 | I::SendConst { .. }
                 | I::SendLocal { .. }
+                | I::SendSpread { .. }
         )
     )
 }
 
-fn writes(f: &Function, kind: Kind, reg: Reg) -> bool {
+pub(super) fn writes(f: &Function, kind: Kind, reg: Reg) -> bool {
     match kind {
         Kind::Op(I::SendLocal { .. } | I::SendValue { .. } | I::SendTake { .. }) => false,
         Kind::Op(op) => {
             let mut found = false;
-            let known = register_operands(f, op, |_| {}, |written| found |= written == reg);
+            let known = operands(f, op, |_| {}, |written| found |= written == reg);
             found || !known
         }
         Kind::Method { dst, site, .. } => {
@@ -697,7 +1011,7 @@ fn writes(f: &Function, kind: Kind, reg: Reg) -> bool {
         Kind::Frameless {
             args, count, dst, ..
         } => dst == reg || (args.0..args.0 + count).contains(&reg.0),
-        Kind::Opaque => true,
+        Kind::Bridge { .. } | Kind::Opaque => true,
     }
 }
 
@@ -706,7 +1020,7 @@ fn kill(kind: Kind, mut kill: impl FnMut(Reg)) {
     let op = match kind {
         Kind::Op(op) => op,
         Kind::Method { dst, .. } | Kind::Frameless { dst, .. } => return kill(dst),
-        Kind::Opaque => return,
+        Kind::Bridge { .. } | Kind::Opaque => return,
     };
     match op {
         I::LoadInt { dst, .. }

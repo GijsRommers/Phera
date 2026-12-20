@@ -22,6 +22,7 @@ macro_rules! internal_error {
 }
 
 mod access_mode;
+pub mod aot2;
 mod array_map;
 mod array_slots;
 mod arrays;
@@ -122,6 +123,7 @@ mod internal_iterator;
 mod interpreter;
 mod intrinsic_calls;
 mod intrinsics;
+mod word_type;
 
 /// Whether the engine supplies a function independently of extension registration.
 pub fn is_intrinsic_function(name: &str) -> bool {
@@ -205,7 +207,6 @@ mod unpacking;
 mod unsupported_items;
 mod web_output;
 mod websocket;
-pub mod word_vm;
 mod worker_code;
 
 pub use debugger::{DebugConfig, DebugTimeLimit, Start as DebugStart};
@@ -266,6 +267,7 @@ pub struct Vm {
     call_stack: calls::call_stack::CallStack,
     /// Only entered finally subroutines allocate continuation storage.
     finally_stack: Vec<finally::SavedFinally>,
+    aot2: aot2::Aot2State,
     generator_suspension: Option<generators::Suspension>,
     generator_traces: Vec<generators::trace::Site>,
     generator_releases: Option<std::rc::Rc<generators::cleanup::Releases>>,
@@ -398,6 +400,7 @@ impl Vm {
             include_state: include_state::IncludeState::new(),
             call_stack: calls::call_stack::CallStack::new(),
             finally_stack: Vec::new(),
+            aot2: Default::default(),
             generator_suspension: None,
             generator_traces: Vec::new(),
             generator_releases: None,
@@ -515,7 +518,7 @@ impl Vm {
         for (index, name) in unit.main.locals.iter().enumerate() {
             if let Some(name) = unit.names.get(name.index()) {
                 self.globals.declare(name);
-                self.registers.window_mut(index, 1)[0] = self.globals.take(name);
+                self.registers.one_mut(index)[0] = self.globals.take(name);
             }
         }
         self.publish_declaration_warnings(unit);
@@ -609,12 +612,11 @@ impl Vm {
 
     /// Read an operator operand without creating another PHP value owner.
     #[inline]
-    fn operand(&self, register: Reg) -> phera_value::ValueRef<'_> {
-        self.current()
-            .and_then(|frame| frame.slots(&self.registers).get(register.index()))
-            .and_then(Option::as_ref)
-            .unwrap_or(&Value::Null)
-            .deref()
+    fn operand(&self, register: Reg) -> calls::registers::OperandRef<'_> {
+        let operand = self
+            .current()
+            .and_then(|frame| frame.slots(&self.registers).get(register.index()));
+        calls::registers::Operand::deref_or_null(operand)
     }
 
     #[inline]
@@ -629,21 +631,18 @@ impl Vm {
     fn current_slot_mut(&mut self, register: Reg) -> Option<&mut Option<Value>> {
         let frame = self.current()?;
         let (base, count) = (frame.base(), frame.count());
-        self.registers
-            .window_mut(base, count)
-            .get_mut(register.index())
+        if register.index() >= count {
+            return None;
+        }
+        self.registers.slot_mut_at(base + register.index())
     }
 
     #[inline]
     fn set(&mut self, register: Reg, value: Value) {
         if let Some(frame) = self.current() {
             let (base, count) = (frame.base(), frame.count());
-            if let Some(slot) = self
-                .registers
-                .window_mut(base, count)
-                .get_mut(register.index())
-            {
-                *slot = Some(value)
+            if register.index() < count {
+                self.registers.put(base + register.index(), value);
             }
         }
     }

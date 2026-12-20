@@ -88,8 +88,7 @@ impl Vm {
                         let value = frame
                             .slots(&self.registers)
                             .get(register.index())
-                            .cloned()
-                            .flatten();
+                            .and_then(crate::calls::registers::Operand::into_owned);
                         Some(Property::new(format!("${name}"), value))
                     })
                     .collect();
@@ -182,15 +181,10 @@ impl Vm {
             return self.assign_local(register, value).is_ok();
         }
         let position = view.base() + register.index();
-        let reference = self
-            .registers
-            .window(position, 1)
-            .first()
-            .and_then(Option::as_ref)
-            .and_then(|value| match value {
-                Value::Reference(reference) => Some(reference.clone()),
-                _ => None,
-            });
+        let reference = match self.registers.stored_at(position) {
+            Some(Some(Value::Reference(reference))) => Some(reference.clone()),
+            _ => None,
+        };
         if let Some(reference) = reference {
             let Ok(value) = self.check_reference_assignment(&reference, value) else {
                 return false;
@@ -199,7 +193,7 @@ impl Vm {
                 return false;
             };
             *cell = value;
-        } else if let Some(slot) = self.registers.window_mut(position, 1).first_mut() {
+        } else if let Some(slot) = self.registers.one_mut(position).first_mut() {
             *slot = Some(value);
         } else {
             return false;

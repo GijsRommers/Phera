@@ -38,7 +38,7 @@ use std::collections::HashSet;
 
 use phera_bytecode::{ConstId, Function, Instruction, Reg, Target};
 
-use crate::passes::integer_operands::dead_after;
+use crate::passes::integer_operands::{dead_after, string_dead_after};
 
 /// Rewrite the takes of one function, after its other passes (and the
 /// method-call pass) have run.
@@ -73,7 +73,7 @@ pub(crate) fn rewrite(function: &mut Function) {
             && let Some(previous) = index.checked_sub(1)
             && !targets.contains(&index)
             && string_result(function.instructions[previous]) == Some(temporary)
-            && dead_after(function, index, temporary)
+            && string_dead_after(function, index, temporary)
         {
             // The producer cannot return a reference or a value with a PHP
             // destructor. Follow both sides of branches through to the next
@@ -123,7 +123,7 @@ pub(crate) fn rewrite(function: &mut Function) {
 }
 
 /// A fresh string can change owners without scheduling any PHP cleanup.
-fn string_result(instruction: Instruction) -> Option<Reg> {
+pub(super) fn string_result(instruction: Instruction) -> Option<Reg> {
     use phera_bytecode::{BinaryOp, BuiltinUnary, CastKind};
     match instruction {
         Instruction::Binary {
@@ -317,6 +317,68 @@ pub(crate) fn remove_nops(function: &mut Function) {
 mod tests {
     use super::*;
     use phera_bytecode::{CastKind, NameId};
+
+    #[test]
+    fn successive_string_arguments_transfer_into_the_call() {
+        use Instruction as I;
+        let unit = crate::compile(
+            "<?php function general($a, $b) { return external((string)$a, (string)$b); }
+             function direct($a, $b) { return sink((string)$a, (string)$b); }
+             function sink($a, $b) { return $a . $b; }",
+            "arguments.php",
+        )
+        .unwrap();
+        let general = &unit.functions[0].instructions;
+        assert_eq!(
+            general
+                .iter()
+                .filter(|op| matches!(op, I::SendTake { of_call: false, .. }))
+                .count(),
+            2
+        );
+        let direct = &unit.functions[1].instructions;
+        let args = direct
+            .iter()
+            .find_map(|op| match op {
+                I::CallDirect { args, count: 2, .. } => Some(*args),
+                _ => None,
+            })
+            .unwrap();
+        for dst in [args, Reg(args.0 + 1)] {
+            assert!(direct.iter().any(|op| matches!(op, I::Cast {
+                dst: result, to: CastKind::String, ..
+            } if *result == dst)));
+        }
+    }
+
+    #[test]
+    fn a_cast_reads_its_operand_before_overwriting_it() {
+        use Instruction as I;
+        let src = Reg(1);
+        let mut f = Function {
+            locals: vec![NameId(0)],
+            registers: 2,
+            instructions: vec![
+                I::Cast {
+                    to: CastKind::String,
+                    dst: src,
+                    src: Reg(0),
+                },
+                I::SendValue { src, of_call: true },
+                I::Cast {
+                    to: CastKind::Int,
+                    dst: src,
+                    src,
+                },
+                I::Return { src },
+            ]
+            .into(),
+            lines: vec![1; 4],
+            ..Function::default()
+        };
+        rewrite(&mut f);
+        assert!(matches!(f.instructions[1], I::SendValue { .. }));
+    }
 
     #[test]
     fn taking_a_string_requires_it_to_be_dead_on_both_successors() {

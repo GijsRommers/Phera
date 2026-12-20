@@ -168,6 +168,7 @@ impl Compiler<'_> {
         let mark = self.mark_temporaries();
         let start = self.temporaries_start();
         let diagnostic_start = self.compile_diagnostics.borrow().len();
+        let warning_start = self.declaration_warnings.len();
         fast(self, destination)?;
         self.release_guarded_call_operands(start, destination, line);
         self.release_scalar_temporaries(mark);
@@ -177,6 +178,7 @@ impl Compiler<'_> {
         let released_on_fast_path = std::mem::replace(&mut self.released, released_at_entry);
         // The slow arm compiles the original argument list and records its
         // source diagnostics. The duplicate fast arm must not report them twice.
+        self.declaration_warnings.truncate(warning_start);
         self.compile_diagnostics
             .borrow_mut()
             .truncate(diagnostic_start);

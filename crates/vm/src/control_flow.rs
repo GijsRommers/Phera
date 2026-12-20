@@ -6,7 +6,7 @@
 
 use phera_bytecode::{BinaryOp, Reg, Target};
 use phera_extension_api::NativeError;
-use phera_value::{Value, to_bool};
+use phera_value::{Value, cast_to_bool, to_bool};
 
 use crate::Vm;
 use crate::calls::execution_loop::BatchExit;
@@ -32,7 +32,7 @@ impl Vm {
         target: Target,
         work: &mut usize,
     ) -> Result<(), NativeError> {
-        if to_bool(&self.read_local(condition)) {
+        if self.branch_condition(condition) {
             if self.backward(target) {
                 *work += 1;
             }
@@ -48,13 +48,20 @@ impl Vm {
         target: Target,
         work: &mut usize,
     ) -> Result<(), NativeError> {
-        if !to_bool(&self.read_local(condition)) {
+        if !self.branch_condition(condition) {
             if self.backward(target) {
                 *work += 1;
             }
             self.jump(target)?;
         }
         Ok(())
+    }
+
+    /// A NaN condition warns on the branch's own line.
+    fn branch_condition(&mut self, condition: Reg) -> bool {
+        let value = self.read_local(condition);
+        let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
+        cast_to_bool(&value, &mut diagnostics.buffer)
     }
 
     /// Implements PHP JumpIfNull semantics outside the dispatch loop.

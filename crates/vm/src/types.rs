@@ -153,14 +153,35 @@ pub(crate) fn coerce_in_scope(
         "must be of type {}, {} given",
         declared,
         match &value {
-            Value::Object(object) => object.class.name().to_owned(),
+            Value::Bool(b) => b.to_string(),
+            Value::Object(object) =>
+                phera_value::class_display_name(object.class.name()).to_owned(),
             _ => value.type_name(),
         }
     )))
 }
 
+/// A closure reports its bound scope before its original source name.
+pub(crate) fn return_function_name<'a>(
+    name: &'a str,
+    scope: Option<&str>,
+) -> std::borrow::Cow<'a, str> {
+    if name.starts_with("{closure:")
+        && let Some(scope) = scope
+    {
+        return format!("{}::{name}", phera_value::class_display_name(scope)).into();
+    }
+    if let Some((short, _)) = name.split_once('\0')
+        && let Some((_, method)) = name.rsplit_once("::")
+    {
+        format!("{short}::{method}").into()
+    } else {
+        name.into()
+    }
+}
+
 /// PHP prints the anonymous class prefix in type errors, while matching its whole identity.
-fn diagnostic_type(declaration: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn diagnostic_type(declaration: &str) -> std::borrow::Cow<'_, str> {
     if !declaration.contains('\0') {
         return declaration.into();
     }

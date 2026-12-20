@@ -20,6 +20,37 @@ pub(crate) fn single(context: &mut dyn NativeEnv, arguments: &[impl args::Slot])
     run(context, arguments, Function::Match)
 }
 
+/// Three exact arguments. A compile warning needs the ordinary handler
+/// and its PHP frame. A scan failure is a completed call returning false.
+pub(crate) fn borrowed_single(
+    state: &mut phera_extension_api::RequestState,
+    pattern: StrRef<'_>,
+    subject: StrRef<'_>,
+    output: &RefCell<Value>,
+) -> Option<Value> {
+    let settings = *state.slot_or_default::<crate::settings::Settings>();
+    let compiled = match pattern {
+        StrRef::Interned(text) => cache::lookup_literal(text, settings),
+        text => cache::lookup(text.as_bytes(), settings),
+    }
+    .ok()?;
+    let result = crate::frameless::single(
+        &compiled,
+        subject.into(),
+        0,
+        CaptureFlags::default(),
+        true,
+        false,
+    );
+    let (answer, row, error) = match result {
+        Ok((hit, row)) => (Value::Int(i64::from(hit)), row, Error::None),
+        Err(error) => (Value::Bool(false), None, error),
+    };
+    *state.slot_or_default::<Error>() = error;
+    matches::store(output, row.unwrap_or_default());
+    Some(answer)
+}
+
 pub(crate) fn all(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     run(context, arguments, Function::MatchAll)
 }
@@ -97,6 +128,9 @@ fn execute(
             "{name}(): Argument #5 ($offset) must be greater than {}",
             i64::MIN
         )));
+    }
+    if let Some(cell) = args.captures {
+        context.check_array_output(cell)?;
     }
     // PHP empties `$matches` before anything can fail. Only the failures
     // below leave it at that; every other path assigns the result once, as

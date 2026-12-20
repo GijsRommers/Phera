@@ -739,7 +739,7 @@ pub enum Instruction {
     ReturnReference {
         src: Reg,
     },
-    /// A typed magic method fell off the end without returning a value.
+    /// A function or method requiring a value fell off the end.
     ReturnMissing,
     /// Declares a function when execution reaches this point. Functions
     /// declared at the top level of a file are available before it runs and

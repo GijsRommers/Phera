@@ -187,6 +187,44 @@ impl Vm {
         Ok(linked)
     }
 
+    /// Binds a call in a namespace, at instruction `at` of `function`, to the
+    /// global function, unless the site is bound already.
+    #[cold]
+    pub(crate) fn bind_global_function(&self, function: FunctionIndex, at: usize) {
+        use crate::unit_caches::CachedSite;
+        use phera_bytecode::Instruction;
+        let ip = at + 1;
+        let is_bound = self
+            .code
+            .read_site(function, ip, |site| !matches!(site, CachedSite::Empty));
+        if is_bound == Some(true) {
+            return;
+        }
+        match self.code.instructions(function).get(at) {
+            Some(Instruction::GuardBuiltin { .. }) => {
+                let global = crate::builtin_guards::Resolution::Builtin;
+                self.code.write_builtin_site(function, ip, global);
+            }
+            Some(&Instruction::InitCall { function: symbol }) => {
+                let symbol = self.code.unit(function).symbols.get(symbol.index());
+                let Some((name, written)) =
+                    symbol.and_then(|symbol| Some((symbol.fallback.as_deref()?, &symbol.written)))
+                else {
+                    return;
+                };
+                if let Ok(callee) = self.resolve_named_callee(name, written, name) {
+                    let linked = match callee.target {
+                        CallTarget::User(function) => LinkedFunction::Php(function),
+                        _ => LinkedFunction::Other(callee),
+                    };
+                    let site = CachedSite::Function(Box::new(linked));
+                    self.code.write_site(function, ip, site);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn resolve_function_symbol(
         &self,
         definition: &phera_bytecode::Symbol,

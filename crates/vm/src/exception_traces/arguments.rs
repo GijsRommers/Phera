@@ -31,9 +31,10 @@ impl Vm {
             &self.code,
             frame.frame.function,
             parameter_count,
-            frame.slots(&self.registers),
-            self.registers
-                .window(frame.base() + frame.count(), frame.extras.arguments.extra),
+            &self.registers.values(frame.base(), frame.count()),
+            &self
+                .registers
+                .values(frame.base() + frame.count(), frame.extras.arguments.extra),
             frame.extras.variadic.as_deref(),
         )
     }

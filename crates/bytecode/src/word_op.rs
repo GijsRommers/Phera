@@ -319,6 +319,14 @@ macro_rules! tags {
     }}
 }
 tags!(BinaryOp: Add, Subtract, Multiply, Divide, Modulo, Power, Concat, BitwiseAnd, BitwiseOr, BitwiseXor, ShiftLeft, ShiftRight, LogicalXor, Equal, NotEqual, Identical, NotIdentical, Less, LessEqual, Greater, GreaterEqual, Spaceship, Coalesce);
+
+impl BinaryOp {
+    /// Decode the five-bit operator field without expanding a whole instruction.
+    #[inline]
+    pub fn from_word_tag(tag: u8) -> Option<Self> {
+        Self::read(u64::from(tag))
+    }
+}
 tags!(UnaryOp: Plus, Negate, Not, BitwiseNot);
 tags!(CastKind: Bool, Int, Float, String, Array, Object, Void);
 tags!(IncDec: PreIncrement, PreDecrement, PostIncrement, PostDecrement);

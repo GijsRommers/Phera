@@ -83,7 +83,7 @@ impl Vm {
             }
             I::Return { src } => return self.return_local(src, instruction, stop),
             I::ReturnNull => return self.return_null(stop),
-            I::ReturnMissing => return Err(self.missing_magic_return()),
+            I::ReturnMissing => return Err(self.missing_return()),
             I::ReturnChecked { .. } | I::ReturnReference { .. } => {
                 return Ok(Some(BatchExit::Instruction(instruction)));
             }
@@ -659,6 +659,7 @@ impl Vm {
         let value = self
             .current()
             .and_then(|frame| frame.slots(&self.registers).get(source.index()))
+            .as_deref()
             .and_then(Option::as_ref)
             .cloned()
             .unwrap_or_default();

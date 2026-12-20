@@ -43,8 +43,7 @@ impl Vm {
                 let previous = self
                     .current()
                     .and_then(|frame| frame.slots(&self.registers).get(destination.index()))
-                    .cloned()
-                    .flatten();
+                    .and_then(crate::calls::registers::Operand::into_owned);
                 self.set_iteration_target(destination, reference)?;
                 if let Some(Value::Reference(reference)) = previous {
                     self.release_property_reference(reference);

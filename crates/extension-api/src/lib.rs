@@ -46,6 +46,7 @@ pub use context::{
     RequestCallback, before_output, write_after_diagnostics,
 };
 mod property_view_request;
+mod ready;
 pub use error::{NativeError, NativeResult, Unwind};
 pub use function::{
     AsyncFn, FunctionEntry, LeanFn, LeanSelector, NativeFn, NativeId, NativeNumericParameter,
@@ -58,7 +59,11 @@ pub use object_handlers::{
     PropertyPurpose, fork_clone, fork_refused_handle,
 };
 pub use property_view_request::{PropertyViewContinuation, PropertyViewRequest};
-pub use registry::{BundledSource, ConstantValue, Registry, ResourceFork, folded_name};
+pub use ready::finish_now;
+pub use registry::{
+    BundledSource, ConstantValue, Registry, ResourceFork, StringOutputFn, StringWindowFn,
+    folded_name,
+};
 pub use state::{
     ImageSeal, ProcessCancellation, RequestState, StateFork, StateSlot, copy_state, fresh_state,
     next_state_slot,

@@ -44,10 +44,51 @@ impl Clone for PhpArray {
 }
 
 impl PhpArray {
+    /// PHP's `array_values` shares a dense, zero-based list, including its
+    /// cursor. Checking only the visible keys would also accept a map or
+    /// a list with trailing holes, whose next append could skip a key.
+    pub fn values_list(self: &Rc<Self>) -> Rc<Self> {
+        if self.is_empty() {
+            return Self::empty_rc();
+        }
+        if self.dead == 0 {
+            match &self.storage {
+                Storage::List(_)
+                    if self.list_start == 0
+                        && self.next_free_index() == Some(self.len() as i64) =>
+                {
+                    return Rc::clone(self);
+                }
+                Storage::Map(map) => {
+                    // Every entry is live. Keep the exact iterator length
+                    // so collect can fill the list without a growth check
+                    // or a search for the next occupied slot per element.
+                    let slots = map
+                        .entries
+                        .iter()
+                        .map(|entry| self.copy_slot(&entry.value))
+                        .collect();
+                    return Rc::new(Self::from_list_slots(slots));
+                }
+                Storage::List(_) => {}
+            }
+        }
+        // Renumber in insertion order, keeping live aliases just as a
+        // copy-on-write separation would. The new list starts at key 0.
+        Rc::new(Self::from_values(
+            self.values().map(|value| self.copy_element(value)),
+            self.len(),
+        ))
+    }
+
+    #[inline(always)]
     fn copy_slot(&self, slot: &Option<Value>) -> Option<Value> {
         slot.as_ref().map(|value| self.copy_element(value))
     }
 
+    // Keep the tag check in the copy loop. Returning a Value from a call
+    // for every element forces a stack round trip before the list store.
+    #[inline(always)]
     fn copy_element(&self, value: &Value) -> Value {
         if let Value::Reference(reference) = value
             && Rc::strong_count(reference) == 1

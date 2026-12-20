@@ -1,6 +1,7 @@
 //! Function static variables retain their reference identity between calls.
 
 use phera_value::Value;
+use std::rc::Rc;
 
 use crate::references::StaticKey;
 
@@ -8,14 +9,14 @@ use crate::references::StaticKey;
 pub(crate) struct StaticVariables {
     /// The first slot of each initialized function, plus one. Most functions
     /// have no statics and need only the zero entry.
-    starts: Vec<usize>,
+    starts: Rc<Vec<usize>>,
     values: Vec<Option<Value>>,
 }
 
 impl StaticVariables {
     pub(crate) fn new() -> Self {
         Self {
-            starts: Vec::new(),
+            starts: Rc::default(),
             values: Vec::new(),
         }
     }
@@ -28,15 +29,17 @@ impl StaticVariables {
     /// The caller supplies a reference cell shared with the initializing local.
     pub(crate) fn insert(&mut self, key: StaticKey, count: usize, value: Value) {
         let function = key.function.index();
-        if self.starts.len() <= function {
-            self.starts.resize(function + 1, 0);
-        }
-        let start = &mut self.starts[function];
-        if *start == 0 {
-            *start = self.values.len() + 1;
+        let mut start = self.starts.get(function).copied().unwrap_or(0);
+        if start == 0 {
+            let starts = Rc::make_mut(&mut self.starts);
+            if starts.len() <= function {
+                starts.resize(function + 1, 0);
+            }
+            start = self.values.len() + 1;
+            starts[function] = start;
             self.values.resize(self.values.len() + count, None);
         }
-        self.values[*start - 1 + usize::from(key.variable)] = Some(value);
+        self.values[start - 1 + usize::from(key.variable)] = Some(value);
     }
 }
 

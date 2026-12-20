@@ -27,6 +27,9 @@ impl Vm {
         call: PreparedCall,
         destination: Reg,
     ) -> Result<Option<BatchExit>, NativeError> {
+        if self.quiet_method_call(call, destination) {
+            return Ok(None);
+        }
         let fallback = Ok(Some(BatchExit::NativeCall(destination)));
         let Some(CallTarget::Method { method, context }) =
             self.call_stack.top_callee().map(|callee| &callee.target)
@@ -44,7 +47,6 @@ impl Vm {
             return fallback;
         };
         let count = call.sent as usize;
-        let slots = self.registers.window(call.base(), count);
         if context.invocation == Invocation::Constructor
             || matches!(method.declaring.as_str(), "Exception" | "Error")
             || (self.classes.has_lazy_objects
@@ -56,8 +58,9 @@ impl Vm {
             || !call.is_plain()
             || named.is_some_and(|named| named.next.is_some())
             || count > 4
-            || slots.len() != count
-            || !super::native_signature::accepts(entry.params, slots)
+            || !self.registers.with_arguments(call.base(), count, |slots| {
+                slots.len() == count && super::native_signature::accepts(entry.params, slots)
+            })
         {
             return fallback;
         }
@@ -160,7 +163,6 @@ impl Vm {
             return fallback;
         };
         let count = call.sent as usize;
-        let slots = self.registers.window(call.base(), count);
         let Some(receiver) = context.receiver.as_ref() else {
             return fallback;
         };
@@ -168,8 +170,9 @@ impl Vm {
             || named.is_some_and(|named| !named.is_empty())
             || (self.classes.has_lazy_objects && receiver.lazy().is_some())
             || count > 2
-            || slots.len() != count
-            || !super::native_signature::accepts_ready(entry.params, slots)
+            || !self.registers.with_arguments(call.base(), count, |slots| {
+                slots.len() == count && super::native_signature::accepts_ready(entry.params, slots)
+            })
         {
             return fallback;
         }

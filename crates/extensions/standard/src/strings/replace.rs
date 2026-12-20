@@ -2,7 +2,7 @@
 
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
-    PhpString, Value, args,
+    PhpString, Value, args, finish_now,
 };
 
 use super::{CaseSensitivity, check_size};
@@ -12,11 +12,42 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[STR_REPLACE, STR_IREPLACE];
 
 pub(super) fn register_sync_selectors(registry: &mut phera_extension_api::Registry) {
     registry.register_sync_selector("str_replace", |slots| {
-        string_window(slots).then_some(replace_strings)
+        if string_window(slots) {
+            return Some(replace_strings);
+        }
+        plain_window(slots).then_some(replace_plain)
     });
     registry.register_sync_selector("str_ireplace", |slots| {
-        string_window(slots).then_some(ireplace_strings)
+        if string_window(slots) {
+            return Some(ireplace_strings);
+        }
+        plain_window(slots).then_some(ireplace_plain)
     });
+}
+
+/// Arrays without objects: `str_replace(['-', '_'], ' ', $value)` calls no
+/// `__toString()`.
+fn plain_window(slots: &[Option<Value>]) -> bool {
+    slots.len() == 3
+        && slots.iter().all(|slot| match slot {
+            Some(Value::Array(array)) => array
+                .values()
+                .all(|value| !matches!(value, Value::Object(_) | Value::Reference(_))),
+            Some(Value::InternedStr(_) | Value::String(_)) => true,
+            _ => false,
+        })
+}
+
+fn replace_plain(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+    let name = "str_replace";
+    let replaced = replace_with(context, arguments, name, CaseSensitivity::Sensitive);
+    finish_now(replaced).map_err(|error| context.native_call_error(name, arguments, error))
+}
+
+fn ireplace_plain(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+    let name = "str_ireplace";
+    let replaced = replace_with(context, arguments, name, CaseSensitivity::Insensitive);
+    finish_now(replaced).map_err(|error| context.native_call_error(name, arguments, error))
 }
 
 fn string_window(slots: &[Option<Value>]) -> bool {

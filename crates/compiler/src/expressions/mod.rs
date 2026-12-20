@@ -89,7 +89,7 @@ impl Compiler<'_> {
                 operator,
                 target,
                 value,
-            } => self.compile_compound_assignment(operator, target, value, line),
+            } => self.compile_compound_assignment(operator, target, value, line, true),
             ExpressionKind::IncDec {
                 target,
                 increment,

@@ -52,6 +52,8 @@ pub struct CrateEmitConfig {
     pub embedded_target: Option<ImageTarget>,
     /// Which functions get a generated body.
     pub bodies: crate::NativeBodies,
+    /// The AOT 2.0 module (see [`crate::aot2::emit`]), if it has any body.
+    pub aot2: Option<String>,
 }
 
 impl CrateEmitConfig {
@@ -63,6 +65,7 @@ impl CrateEmitConfig {
             emit_guarded: false,
             embedded_target: None,
             bodies: crate::NativeBodies::default(),
+            aot2: None,
         }
     }
 }
@@ -71,7 +74,13 @@ impl CrateEmitConfig {
 /// single `pub fn registry() -> Arc<NativeAotRegistry>`, registering the
 /// unguarded body of every function, and with `emit_guarded` its guarded
 /// body too.
-pub fn render_generated_mod(abi: NativeAbi, units: &[LoweredUnit], emit_guarded: bool) -> String {
+pub fn render_generated_mod(
+    abi: NativeAbi,
+    units: &[LoweredUnit],
+    emit_guarded: bool,
+    aot2: bool,
+) -> String {
+    let with_aot2 = if aot2 { ".with_aot2(aot2::TABLES)" } else { "" };
     let total_functions: usize = units.iter().map(|u| u.functions.len()).sum();
     let mut out = String::new();
     let _ = writeln!(
@@ -85,7 +94,10 @@ pub fn render_generated_mod(abi: NativeAbi, units: &[LoweredUnit], emit_guarded:
     for unit in units {
         let _ = writeln!(out, "mod {};", unit.module_name);
     }
-    if !units.is_empty() {
+    if aot2 {
+        out.push_str("mod aot2;\n");
+    }
+    if aot2 || !units.is_empty() {
         out.push('\n');
     }
 
@@ -144,12 +156,12 @@ pub fn render_generated_mod(abi: NativeAbi, units: &[LoweredUnit], emit_guarded:
         let _ = writeln!(out, "pub fn registry() -> Arc<NativeAotRegistry> {{");
         let _ = writeln!(
             out,
-            "    Arc::new(NativeAotRegistry::from_entries(ABI, ENTRIES))"
+            "    Arc::new(NativeAotRegistry::from_entries(ABI, ENTRIES){with_aot2})"
         );
         let _ = writeln!(out, "}}");
     } else {
         let _ = writeln!(out, "pub fn registry() -> Arc<NativeAotRegistry> {{");
-        let _ = writeln!(out, "    Arc::new(NativeAotRegistry::new(ABI))");
+        let _ = writeln!(out, "    Arc::new(NativeAotRegistry::new(ABI){with_aot2})");
         let _ = writeln!(out, "}}");
     }
 
@@ -199,7 +211,33 @@ pub fn render_cargo_toml(config: &CrateEmitConfig) -> String {
     let _ = writeln!(out, "[lints.rust]");
     let _ = writeln!(out, "unsafe_code = \"forbid\"\n");
     let _ = writeln!(out, "[dependencies]");
-    let _ = writeln!(out, "phera-cli = {{ path = \"{cli_path}\" }}");
+    // A native app has a separate Cargo workspace. Preserve the builder's
+    // choice for the VM steps that run between compiled bodies.
+    let mut features = Vec::new();
+    if cfg!(feature = "borrowed-string-calls") {
+        features.push("borrowed-string-calls");
+    }
+    if cfg!(feature = "borrowed-output-calls") {
+        features.push("borrowed-output-calls");
+    }
+    if cfg!(feature = "aot2-class-queries") {
+        features.push("aot2-class-queries");
+    }
+    if cfg!(feature = "compact-direct-entries") {
+        features.push("compact-direct-entries");
+    }
+    if cfg!(feature = "compiled-sequences") {
+        features.push("compiled-sequences");
+    }
+    if phera_bytecode::SPLIT_BUILTIN_FALLBACKS {
+        features.push("split-builtin-fallbacks");
+    }
+    let cli_features = if features.is_empty() {
+        String::new()
+    } else {
+        format!(", features = {features:?}")
+    };
+    let _ = writeln!(out, "phera-cli = {{ path = \"{cli_path}\"{cli_features} }}");
     let _ = writeln!(out, "phera-vm = {{ path = \"{vm_path}\" }}");
     let _ = writeln!(out, "phera-bytecode = {{ path = \"{bc_path}\" }}");
     let _ = writeln!(out, "phera-value = {{ path = \"{val_path}\" }}");
@@ -270,8 +308,15 @@ pub fn write_crate_dir(
     write_if_changed(&src_dir.join("main.rs"), &main)?;
     write_if_changed(
         &gen_dir.join("mod.rs"),
-        &render_generated_mod(abi, units, config.emit_guarded),
+        &render_generated_mod(abi, units, config.emit_guarded, config.aot2.is_some()),
     )?;
+    let aot2 = gen_dir.join("aot2.rs");
+    match &config.aot2 {
+        Some(source) => write_if_changed(&aot2, source)?,
+        None => {
+            let _ = fs::remove_file(&aot2);
+        }
+    }
 
     for unit in units {
         let path = gen_dir.join(format!("{}.rs", unit.module_name));

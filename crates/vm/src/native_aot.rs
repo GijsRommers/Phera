@@ -86,6 +86,9 @@ pub struct CompiledBodyPair {
     /// code costs, so `Machine::run` does not enter it (see
     /// [`Self::entered_at`]); native callers still run it in place.
     pub leaf: bool,
+    /// An AOT 2.0 body ([`crate::aot2`]), which works on registers of its
+    /// own: the loop leaves to the VM, which runs it.
+    pub hosted: bool,
 }
 
 impl CompiledBodyPair {
@@ -99,8 +102,19 @@ impl CompiledBodyPair {
             defers_to_fast_tier: false,
             direct: None,
             leaf: false,
+            hosted: false,
         }
     }
+
+    /// Stands for an AOT 2.0 body.
+    pub(crate) const HOSTED: Self = Self {
+        unguarded: hand_over,
+        guarded: None,
+        defers_to_fast_tier: false,
+        direct: None,
+        leaf: false,
+        hosted: true,
+    };
 
     /// The unguarded body of a function lowered from bytecode, which leaves
     /// the functions Tier 2 runs to Tier 2, and the guarded loop to the
@@ -112,6 +126,7 @@ impl CompiledBodyPair {
             defers_to_fast_tier: true,
             direct: None,
             leaf: false,
+            hosted: false,
         }
     }
 
@@ -127,6 +142,7 @@ impl CompiledBodyPair {
             defers_to_fast_tier: true,
             direct: None,
             leaf: false,
+            hosted: false,
         }
     }
 
@@ -176,7 +192,7 @@ impl CompiledBodyPair {
             return self.guarded.is_some();
         }
         match self.direct {
-            None => true,
+            None => !self.hosted || ip == 0,
             Some(restarts) => ip == 0 && !restarts.off(),
         }
     }
@@ -223,6 +239,11 @@ impl CompiledBodyPair {
             (self.unguarded)(&mut ctx, base, resume)
         }
     }
+}
+
+/// The loop never calls the body of a hosted function.
+fn hand_over(_: &mut NativeAotCtx<'_, '_, false>, _: usize, resume: u32) -> CompiledExit {
+    CompiledExit::InterpretFrame { ip: resume }
 }
 
 /// Control-flow exit returned by a [`CompiledBody`] to `Machine::run`.
@@ -288,6 +309,7 @@ pub struct NativeAotRegistry {
     abi: NativeAbi,
     by_unit: HashMap<[u8; 16], Box<[CompiledFnEntry]>>,
     total_functions: usize,
+    aot2: Option<std::sync::Arc<crate::aot2::Aot2Program>>,
 }
 
 impl NativeAotRegistry {
@@ -297,6 +319,7 @@ impl NativeAotRegistry {
             abi,
             by_unit: HashMap::new(),
             total_functions: 0,
+            aot2: None,
         }
     }
 
@@ -324,6 +347,7 @@ impl NativeAotRegistry {
             abi,
             by_unit,
             total_functions,
+            aot2: None,
         }
     }
 
@@ -355,6 +379,17 @@ impl NativeAotRegistry {
     ) -> Self {
         self.register(unit_source_hash, ordinal, body);
         self
+    }
+
+    /// Adds the AOT 2.0 bodies of the same build.
+    pub fn with_aot2(mut self, tables: crate::aot2::ProgramTables) -> Self {
+        self.aot2 = Some(std::sync::Arc::new(crate::aot2::Aot2Program::new(tables)));
+        self
+    }
+
+    /// The AOT 2.0 bodies of the build.
+    pub fn aot2(&self) -> Option<&std::sync::Arc<crate::aot2::Aot2Program>> {
+        self.aot2.as_ref()
     }
 
     /// The runtime ABI hashes this registry was generated against.
@@ -458,7 +493,8 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
 
     /// Publishes `ip + 1` (the standard Phera post-fetch IP convention for the
     /// instruction at `ip`) and returns `CompiledExit::Return(src)`.
-    #[inline(never)]
+    #[cfg_attr(feature = "compact-direct-entries", inline(always))]
+    #[cfg_attr(not(feature = "compact-direct-entries"), inline(never))]
     pub fn return_at(&mut self, ip: u32, src: Option<Reg>) -> CompiledExit {
         self.machine.publish(ip as usize + 1);
         CompiledExit::Return(src)
@@ -512,13 +548,16 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
     /// Borrows the value stored in register `reg`, or `None` if undefined.
     #[inline(always)]
     pub fn get_reg(&self, reg: Reg) -> Option<&Value> {
-        self.slot(reg).and_then(Option::as_ref)
+        self.machine
+            .registers
+            .stored_at(self.base + reg.index())?
+            .as_ref()
     }
 
     /// Reads an integer directly from `reg`, or `None` if not a plain `Value::Int`.
     #[inline(always)]
     pub fn get_int(&self, reg: Reg) -> Option<i64> {
-        match self.get_reg(reg) {
+        match self.slot(reg).as_deref()?.as_ref() {
             Some(Value::Int(v)) => Some(*v),
             _ => None,
         }
@@ -527,7 +566,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
     /// Reads a float directly from `reg`, or `None` if not a plain `Value::Float`.
     #[inline(always)]
     pub fn get_float(&self, reg: Reg) -> Option<f64> {
-        match self.get_reg(reg) {
+        match self.slot(reg).as_deref()?.as_ref() {
             Some(Value::Float(v)) => Some(*v),
             _ => None,
         }
@@ -536,7 +575,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
     /// Reads a boolean directly from `reg`, or `None` if not a plain `Value::Bool`.
     #[inline(always)]
     pub fn get_bool(&self, reg: Reg) -> Option<bool> {
-        match self.get_reg(reg) {
+        match self.slot(reg).as_deref()?.as_ref() {
             Some(Value::Bool(v)) => Some(*v),
             _ => None,
         }
@@ -550,7 +589,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
 
     /// The slot of register `reg` in this frame's window.
     #[inline(always)]
-    fn slot(&self, reg: Reg) -> Option<&Option<Value>> {
+    fn slot(&self, reg: Reg) -> Option<crate::calls::registers::Operand<'_>> {
         self.machine.registers.slot_at(self.base + reg.index())
     }
 
@@ -640,7 +679,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
                     Ok(next_ip as u32)
                 }
             }
-            Step::Switched(next) => self.switched(next),
+            Step::Switched(ip) => self.switched(self.machine.switched_position(ip)),
             Step::Yield => Err(CompiledExit::Yield { ip: self.top_ip() }),
             Step::Slow => Err(CompiledExit::Interpret { ip }),
         }
@@ -687,7 +726,8 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
             return None;
         }
         let body = self.machine.code.compiled_body(next.frame.function)?;
-        if !body.runs_at::<G>(next.ip)
+        if body.hosted
+            || !body.runs_at::<G>(next.ip)
             || (!G && body.yields_to_fast_tier(self.machine.code.facts(next.frame.function)))
         {
             return None;
@@ -739,7 +779,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
     /// and take the general way.
     #[inline(always)]
     fn expected_callee(&self, step: &Step, expected: usize) -> Option<Position> {
-        let Step::Switched(next) = *step else {
+        let Step::Switched(ip) = *step else {
             return None;
         };
         if self.depth >= MAX_AOT_DEPTH
@@ -748,6 +788,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
         {
             return None;
         }
+        let next = self.machine.switched_position(ip);
         let function = next.frame.function;
         let body = self.machine.code.compiled_body(function)?;
         if body.form_address::<G>() != expected
@@ -809,10 +850,12 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
         };
         let facts = self.machine.code.facts(callee.function);
         match self.machine.leave_plain::<G>(callee, source, facts) {
-            Step::Switched(back)
-                if self.machine.stack.depth() == self.stack_depth
-                    && back.frame.base() == self.base =>
-            {
+            Step::Switched(ip) => {
+                let back = self.machine.switched_position(ip);
+                if self.machine.stack.depth() != self.stack_depth || back.frame.base() != self.base
+                {
+                    return Err(self.leave_for(back));
+                }
                 self.frame = back.frame;
                 if G && self.machine.ids.has_doomed() {
                     return Err(CompiledExit::Destructors { ip: back.ip as u32 });
@@ -829,7 +872,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
     #[inline(never)]
     fn after_unusual_return(&mut self, step: Step) -> CompiledExit {
         match step {
-            Step::Switched(back) => self.leave_for(back),
+            Step::Switched(ip) => self.leave_for(self.machine.switched_position(ip)),
             Step::Done(next_ip) => self.leave_for(Position {
                 frame: self.frame,
                 ip: next_ip,

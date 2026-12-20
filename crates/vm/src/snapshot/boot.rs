@@ -107,7 +107,14 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn new(frozen: Vm, layout: SnapshotLayout) -> Self {
+    pub(crate) fn new(mut frozen: Vm, layout: SnapshotLayout) -> Self {
+        if cfg!(feature = "borrowed-output-calls") {
+            frozen.code.link_string_arguments(
+                &frozen.classes,
+                &frozen.class_states,
+                &frozen.enum_cases,
+            );
+        }
         Self {
             frozen,
             recycled: Rc::new(RefCell::new(Vec::new())),

@@ -138,16 +138,20 @@ impl Cursor {
     /// With `/u`, the subject from `position` on must be UTF-8, and
     /// `position` must not fall inside a character. A subject that itself
     /// starts with a continuation byte is malformed, not badly offset.
-    fn validate(&self, compiled: &Compiled, subject: &[u8]) -> Result<(), Error> {
+    pub(crate) fn validate(
+        compiled: &Compiled,
+        subject: &[u8],
+        position: usize,
+    ) -> Result<(), Error> {
         if compiled.utf {
-            if self.position > 0
+            if position > 0
                 && subject
-                    .get(self.position)
+                    .get(position)
                     .is_some_and(|&byte| is_continuation(byte))
             {
                 return Err(Error::Utf8Offset);
             }
-            if std::str::from_utf8(&subject[self.position..]).is_err() {
+            if std::str::from_utf8(&subject[position..]).is_err() {
                 return Err(Error::Utf8);
             }
         }
@@ -164,7 +168,7 @@ impl Cursor {
             return Ok(None);
         }
         if !self.validated {
-            self.validate(compiled, subject)?;
+            Self::validate(compiled, subject, self.position)?;
             self.validated = true;
         }
         loop {

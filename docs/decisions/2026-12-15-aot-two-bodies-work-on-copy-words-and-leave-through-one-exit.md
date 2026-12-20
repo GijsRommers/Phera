@@ -8,9 +8,9 @@
 
 A second generator lives in `crates/native-gen/src/aot2/`, next to the first
 one. It reads the word operations and `ProgramFacts` of a sealed program and
-writes safe Rust against a small trait, `Aot2Runtime`. **No virtual machine
-hosts it yet**: connecting it is a later change, after the interpreter's
-registers are one-word values themselves.
+writes safe Rust against a small trait, `Aot2Runtime`. How the virtual
+machine hosts it, and which functions get such a body, is
+[a decision of its own](2026-12-15-aot-two-bodies-run-in-the-virtual-machine-where-they-gain.md).
 
 - **A value is one `Copy` word** (`Aot2Val(u64)`). A body has no drop glue and
   no unwind path. It counts references explicitly, through `inc_ref`,

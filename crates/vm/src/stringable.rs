@@ -117,7 +117,13 @@ impl Vm {
         }
         if op == BinaryOp::Concat {
             let lhs = self.stringify_value(&left).await?;
+            if !self.error_handlers.pending.is_empty() {
+                self.drain_error_handlers().await?;
+            }
             let rhs = self.stringify_value(&right).await?;
+            if !self.error_handlers.pending.is_empty() {
+                self.drain_error_handlers().await?;
+            }
             left = Value::String(lhs);
             right = Value::String(rhs);
         } else if needs_comparison_step(op, &left, &right) {

@@ -90,7 +90,7 @@ impl Vm {
     ) -> Option<BatchExit> {
         let answer = self
             .plain_window(call, &[1, 2])
-            .and_then(|window| match window {
+            .and_then(|window| match window.as_slice() {
                 [Some(name)] => self.exists_answer(kind, name, true),
                 [Some(name), Some(Value::Bool(autoload))] => {
                     self.exists_answer(kind, name, *autoload)
@@ -112,7 +112,7 @@ impl Vm {
     ) -> Option<BatchExit> {
         let answer = self
             .plain_window(call, &[1])
-            .and_then(|window| match window {
+            .and_then(|window| match window.as_slice() {
                 [Some(first)] => self.class_name_answer(query, first),
                 _ => None,
             });
@@ -129,7 +129,7 @@ impl Vm {
     ) -> Option<BatchExit> {
         let answer = self
             .plain_window(call, &[1])
-            .and_then(|window| match window {
+            .and_then(|window| match window.as_slice() {
                 [Some(name)] => {
                     // Only a valid UTF-8 name takes this path; the general
                     // handler lossy-converts other bytes first.
@@ -141,13 +141,52 @@ impl Vm {
         self.finish_query(answer.map(Value::Bool), call, destination)
     }
 
+    /// `is_callable($value)` where no class has to be loaded to tell: an
+    /// object, a function name, or a method of an object.
+    pub(crate) fn is_callable_call(
+        &mut self,
+        call: PreparedCall,
+        destination: Reg,
+    ) -> Result<Option<BatchExit>, phera_extension_api::NativeError> {
+        let names_class = |name: &Value| {
+            let name = name.as_str_bytes();
+            name.is_none_or(|name| name.contains(&b':'))
+        };
+        let value = self.plain_window(call, &[1]).and_then(|window| {
+            let [Some(value)] = window.as_slice() else {
+                return None;
+            };
+            let known = match value {
+                Value::Reference(_) => false,
+                Value::InternedStr(_) | Value::String(_) => !names_class(value),
+                Value::Array(array) => match (
+                    array.get(&phera_value::ArrayKey::Int(0)),
+                    array.get(&phera_value::ArrayKey::Int(1)),
+                ) {
+                    (Some(Value::Object(_)), Some(method)) => !names_class(method),
+                    _ => false,
+                },
+                _ => true,
+            };
+            known.then(|| value.clone())
+        });
+        let Some(value) = value else {
+            return Ok(Some(BatchExit::NativeCall(destination)));
+        };
+        self.call_stack.pop_call()?;
+        self.registers.truncate(call.start());
+        let answer = self.resolve_callable(&value).is_ok();
+        self.set(destination, Value::Bool(answer));
+        Ok(None)
+    }
+
     /// The argument window of a plain positional call with one of `counts`
     /// arguments and no named arguments, when the call has that shape.
     pub(crate) fn plain_window(
         &self,
         call: PreparedCall,
         counts: &[usize],
-    ) -> Option<&[Option<Value>]> {
+    ) -> Option<crate::calls::registers::Arguments<'_>> {
         let count = call.sent as usize;
         if !call.is_plain()
             || !counts.contains(&count)
@@ -159,7 +198,7 @@ impl Vm {
         {
             return None;
         }
-        let window = self.registers.window(call.base(), count);
+        let window = self.registers.values(call.base(), count);
         (window.len() == count).then_some(window)
     }
 

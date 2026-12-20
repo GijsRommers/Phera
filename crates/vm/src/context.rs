@@ -231,7 +231,7 @@ impl Context for Vm {
     }
 
     fn request_global(&self, name: &str) -> Option<Value> {
-        self.request_global_value(name).cloned()
+        self.request_global_value(name)
     }
 
     fn replace_request_global(&mut self, name: &str, value: Value) {
@@ -1076,6 +1076,13 @@ impl Context for Vm {
 }
 
 impl phera_extension_api::NativeEnv for Vm {
+    fn check_array_output(
+        &self,
+        cell: &std::rc::Rc<std::cell::RefCell<Value>>,
+    ) -> Result<(), phera_extension_api::NativeError> {
+        crate::typed_references::check_array_output(cell, &self.property_references)
+    }
+
     fn diagnostics(&mut self) -> &mut dyn Diagnostics {
         self
     }

@@ -65,7 +65,12 @@ impl Machine<'_> {
         };
         if !accepted {
             drop(value);
-            return self.send_property_reference(position, path);
+            // PHP parameters here already passed takes_value. Only a native
+            // callee can still require a property reference.
+            return match call.callee {
+                PreparedCallee::Native(_) => self.send_property_reference(position, path),
+                _ => Step::Slow,
+            };
         }
         let Some(call) = self.stack.last_call_mut() else {
             return Step::Slow;

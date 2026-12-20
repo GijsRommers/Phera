@@ -24,7 +24,7 @@ impl Vm {
             None
         };
         self.registers.insert_undefined(insertion);
-        self.registers.window_mut(insertion, 1)[0] = value;
+        self.registers.one_mut(insertion)[0] = value;
         let extras = self.call_stack.current_extras_mut();
         if let Some(base) = &mut extras.arguments.saved {
             *base += 1;

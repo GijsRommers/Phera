@@ -53,10 +53,15 @@ impl Machine<'_> {
         let base = position.frame.base();
         // The result register is checked first: once the element is
         // written, the value must be stored.
-        if result.is_some_and(|result| self.registers.window(base + result.index(), 1).is_empty()) {
+        if result.is_some_and(|result| {
+            self.registers
+                .one(base + result.index())
+                .as_slice()
+                .is_empty()
+        }) {
             return Step::Slow;
         }
-        let value = match self.registers.window(base + source.index(), 1) {
+        let value = match self.registers.one(base + source.index()).as_slice() {
             [Some(value)] => duplicate(&value.deref()),
             _ => return Step::Slow,
         };
@@ -73,30 +78,23 @@ impl Machine<'_> {
             // Single-index `$arr[$k] = $v` (including reference-wrapped `&$arr`):
             // one lookup, no double value clone, no redundant `writable_creating` pass.
             (PathBase::Register(root), [PathStep::Index(key_reg)]) => {
-                let Some(key) = read_index_key(self.registers.window(base + key_reg.index(), 1))
+                let Some(key) =
+                    read_index_key(self.registers.one(base + key_reg.index()).as_slice())
                 else {
                     return Step::Slow;
                 };
-                match self.registers.window_mut(base + root.index(), 1) {
-                    [Some(Value::Array(array))] => write_single_index(array, key, value),
-                    [Some(Value::Reference(cell))] => match cell.try_borrow_mut() {
-                        Ok(mut borrowed) => match &mut *borrowed {
-                            Value::Array(array) => write_single_index(array, key, value),
-                            _ => (false, None),
-                        },
-                        Err(_) => (false, None),
-                    },
-                    _ => (false, None),
-                }
+                self.registers
+                    .update_array(base + root.index(), |array| {
+                        write_single_index(array, key, value)
+                    })
+                    .unwrap_or((false, None))
             }
             (PathBase::Register(root), [PathStep::Index(_) | PathStep::Append, ..]) => {
                 let Some(keys) = self.write_keys(position, &path_body.steps) else {
                     return Step::Slow;
                 };
-                match self.registers.window_mut(base + root.index(), 1) {
-                    [Some(Value::Array(array))]
-                        if writable_creating(array, keys.as_slice(), keys.target) =>
-                    {
+                match self.registers.array_mut_at(base + root.index()) {
+                    Some(array) if writable_creating(array, keys.as_slice(), keys.target) => {
                         match write_creating(array, keys.as_slice(), keys.target, value) {
                             Some(old) => (true, old),
                             None => (false, None),
@@ -122,7 +120,7 @@ impl Machine<'_> {
             return Step::Slow;
         }
         if let (Some(result), Some(result_value)) = (result, result_value) {
-            let _ = store::<GUARDED, _>(self.registers.tail_mut(base), result, result_value);
+            let _ = store::<GUARDED, _>(&mut self.registers.tail_mut(base), result, result_value);
         }
         Step::Done(position.ip)
     }
@@ -152,20 +150,14 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let base = position.frame.base();
-        let Some(key) = read_index_key(self.registers.window(base + key_reg.index(), 1)) else {
+        let Some(key) = read_index_key(self.registers.one(base + key_reg.index()).as_slice())
+        else {
             return Step::Slow;
         };
-        let (handled, removed) = match self.registers.window_mut(base + root.index(), 1) {
-            [Some(Value::Array(array))] => remove_single_index(array, key),
-            [Some(Value::Reference(cell))] => match cell.try_borrow_mut() {
-                Ok(mut borrowed) => match &mut *borrowed {
-                    Value::Array(array) => remove_single_index(array, key),
-                    _ => (false, None),
-                },
-                Err(_) => (false, None),
-            },
-            _ => (false, None),
-        };
+        let (handled, removed) = self
+            .registers
+            .update_array(base + root.index(), |array| remove_single_index(array, key))
+            .unwrap_or((false, None));
         drop(removed);
         if handled {
             Step::Done(position.ip)

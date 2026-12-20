@@ -4,12 +4,18 @@
 - Area: Speed and method
 - Decided by: Design
 
-## Decision
+## Superseded on 2026-12-17
+
+The standalone and hosted Word VM experiments have been retired.
+See [the measurements and migration instructions](2026-12-17-the-interpreter-uses-direct-php-registers.md).
+The following design and results describe the original experiment.
+
+## Original decision
 
 A second interpreter lives in `crates/vm/src/word_vm/`. It runs the word
-operations (`WordOp`, 8 bytes) that the compiler already makes. **No command
-of `phera` uses it yet.** Tests run it next to the interpreter that every
-program runs on, the general VM.
+operations (`WordOp`, 8 bytes) that the compiler already makes. Tests run this standalone engine
+alongside the general VM. The hosted mode uses the same
+compact instruction format in the general VM's existing request loop.
 
 - **A value is one `Copy` word** (`WordVal`): a number, a short string, or the
   kind and index of something on the heap. The heap is a set of flat tables,
@@ -102,17 +108,9 @@ left a value on the heap.
 
 `WordVm::run` is 23,024 bytes and has no call of `drop_in_place`.
 
-## How it is tested
+## Test coverage after retirement
 
-`crates/runtime/tests/word_vm_parity.rs`:
-
-- programs written for this, whose output was recorded from PHP 8.5, on both
-  VMs; they run all 94 kernels;
-- every fixture of the repository: the output is the expected one, or the
-  program is refused. Files that differ are listed with their reason in
-  `known-differences.txt`, and at least 1,450 must be equal;
-- the benchmarks give the same output on both VMs;
-- nothing is left on the heap after any of them.
-
-The limits on the loop and the table above are ignored tests, for a release
-build.
+The PHP programs and their recorded output now live under
+`crates/runtime/tests/vm_parity/`. The remaining VM runs those programs,
+the benchmark comparisons and the CLI PHPT suite. The standalone
+engine’s refusal counts and heap checks applied only to that engine.

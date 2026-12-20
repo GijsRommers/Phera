@@ -43,7 +43,7 @@ impl Vm {
     ) -> Option<BatchExit> {
         let answer = self
             .plain_window(call, &[2])
-            .and_then(|window| match window {
+            .and_then(|window| match window.as_slice() {
                 [Some(first), Some(name)] => self.member_answer(query, first, name),
                 _ => None,
             });

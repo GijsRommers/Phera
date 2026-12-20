@@ -27,7 +27,7 @@ impl Vm {
         reference: &FunctionIndex,
         scope: &str,
         prepared: &mut Option<Callee>,
-        slots: &[Option<Value>],
+        slots: &crate::calls::registers::Registers,
     ) -> Result<InitializerCallable, NativeError> {
         match instruction {
             Instruction::InitCall { function } => {
@@ -38,8 +38,9 @@ impl Vm {
                 Ok(InitializerCallable::Prepared)
             }
             Instruction::InitDynamicCall { callee } => {
-                let value = slots
-                    .get(callee.index())
+                let operand = slots.slot_at(callee.index());
+                let value = operand
+                    .as_deref()
                     .and_then(Option::as_ref)
                     .ok_or_else(|| internal_error!("initializer callable value"))?;
                 *prepared = Some(

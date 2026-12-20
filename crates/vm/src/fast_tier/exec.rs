@@ -40,7 +40,11 @@ fn scalar_truthy(tag: u8, bit: u64) -> Option<bool> {
     match tag {
         TAG_NULL => Some(false),
         TAG_BOOL | TAG_INT => Some(bit != 0),
-        TAG_FLOAT => Some(f64::from_bits(bit) != 0.0),
+        TAG_FLOAT => {
+            let float = f64::from_bits(bit);
+            // A NaN coercion warns: bail to the general handlers.
+            (!float.is_nan()).then_some(float != 0.0)
+        }
         _ => None,
     }
 }
@@ -1799,7 +1803,7 @@ pub(crate) fn run_fast(
     let mut cur_is_constructor = false;
     let mut cur_this_borrowed = false;
     let mut cur_this_slot: u32 = if cur_kind == CallKind::Method {
-        match registers.slot_at(entry_vm_base - 1) {
+        match registers.slot_at(entry_vm_base - 1).as_deref() {
             Some(Some(Value::Object(this))) => {
                 fast_stack.alloc_heap(Value::Object(Rc::clone(this)))
             }
@@ -5040,6 +5044,33 @@ pub(crate) fn run_fast(
                                 }
                                 t[recv_r] = TAG_UNINIT;
                             }
+                            ip += 1;
+                        }
+                        SiteOutcome::Expression {
+                            function,
+                            expression,
+                        } => {
+                            let extra = usize::from(matches!(
+                                expression,
+                                crate::unit_caches::MethodExpression::Forward { .. }
+                            ));
+                            if fast_stack.frames.len() + extra >= max_fast_frames
+                                || (extra != 0 && work + 1 >= YIELD_AFTER_STEPS)
+                                || !oop::integer_method(
+                                    code,
+                                    classes,
+                                    &cur_oop,
+                                    op,
+                                    window!(),
+                                    function,
+                                    expression,
+                                )
+                            {
+                                break 'frame_loop;
+                            }
+                            // Account for entering the wrapper. Its inner
+                            // expression is a leaf in this tier.
+                            work += extra;
                             ip += 1;
                         }
                         SiteOutcome::LeafLiteral { function, literal } => {

@@ -172,13 +172,19 @@ impl Compiler<'_> {
         target: &ast::Expression,
         value: &ast::Expression,
         line: usize,
+        used: bool,
     ) -> Result<Reg, CompileError> {
         if *operator != ast::BinaryOperator::NullCoalesce {
             let mut indexes = Vec::new();
             let place = self.assignment_place(target, &mut indexes)?;
             let source = self.compile_expression(value)?;
             self.read_deferred_indexes(&indexes);
-            let dst = self.allocate_register()?;
+            let dst =
+                if !used && place.scope == crate::ir::PlaceScope::Local && place.path.is_empty() {
+                    place.base
+                } else {
+                    self.allocate_register()?
+                };
             let operator =
                 binary(*operator).ok_or_else(|| self.error("Operator not supported yet", line))?;
             self.emit(

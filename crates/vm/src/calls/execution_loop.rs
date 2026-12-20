@@ -15,6 +15,7 @@
 //! `Vm::execute` and starts the loop again where the frame now is.
 
 mod debug_step;
+mod range;
 
 use std::cell::Cell;
 
@@ -29,9 +30,8 @@ use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::{Registers, WINDOW};
 use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
-use crate::fast::{
-    ScalarStep, array_index_step, assign_literal, scalar_step, scalar_step_with_reads,
-};
+use crate::fast::scalar_step_with_reads;
+use crate::fast::{ScalarStep, array_index_step, assign_literal, scalar_step};
 use crate::unit_caches::{PropSite, SiteRecord};
 
 /// How many loop rounds or calls a script may run before it lets other tasks
@@ -104,6 +104,10 @@ enum LoopExit {
     Error,
     /// The instruction pointer left the function's code.
     Invalid,
+    /// The current frame, at its first instruction, has an AOT 2.0 body.
+    Aot2,
+    /// [`Machine::run_range`] is where it was asked to stop, or in a callee.
+    Outside,
 }
 
 /// The parts of the VM the loop borrows, and its counters.
@@ -128,6 +132,8 @@ pub(crate) struct Machine<'a> {
     pub(super) fast_stack: &'a mut Option<Box<crate::fast_tier::FastStack>>,
     /// Loop rounds and calls since the last hand-over.
     pub(crate) work: usize,
+    /// The next AOT 2.0 body is interpreted: the VM did not enter it.
+    skip_aot2: bool,
     /// Instructions run, for `Vm::executed_instructions`: counted by the
     /// loop only when `Vm::count_instructions` is set (`run`'s `COUNT`).
     executed: u64,
@@ -283,6 +289,7 @@ impl Vm {
                 registers: &mut self.registers,
                 fast_stack: &mut self.fast_stack,
                 work: *work,
+                skip_aot2: std::mem::take(&mut self.aot2.skip),
                 executed: 0,
                 stop,
                 frame_limit: self.frame_limit,
@@ -346,6 +353,11 @@ impl Vm {
                         Some(HandedBack::NativeLoop(value)) => {
                             // The built-in's next step (`calls::native_loops`).
                             self.resume_native_loop(value)?;
+                            if self.call_stack.depth() <= stop {
+                                // The built-in is done, and compiled code
+                                // made the call (`crate::aot2::calls`).
+                                return Ok(BatchExit::Returned(Value::Null));
+                            }
                             if self.destructors_due() {
                                 return Ok(BatchExit::Destructors);
                             }
@@ -371,7 +383,16 @@ impl Vm {
                     return Err(*pending_error
                         .unwrap_or_else(|| Box::new(internal_error!("missing pending error"))));
                 }
-                LoopExit::Invalid => return Err(internal_error!("invalid IP")),
+                LoopExit::Invalid | LoopExit::Outside => {
+                    return Err(internal_error!("invalid IP"));
+                }
+                LoopExit::Aot2 => {
+                    *work += 1;
+                    match self.run_aot2(stop) {
+                        Some(leave) => return leave,
+                        None => continue,
+                    }
+                }
             };
             let exit = match instruction {
                 // A call of a native function goes straight to it: the
@@ -503,7 +524,7 @@ impl<'a> Machine<'a> {
         base: usize,
         ip: &mut usize,
     ) -> ScalarStep {
-        let slots = self.registers.tail_mut(base);
+        let slots = &mut self.registers.tail_mut(base);
         if guarded {
             match scalar_step::<true, _>(instruction, slots, ip) {
                 ScalarStep::Fallback => match *instruction {
@@ -641,12 +662,13 @@ impl<'a> Machine<'a> {
                     }
                     ip = next_ip;
                 }
-                Step::Switched(next) => {
+                Step::Switched(next_ip) => {
                     if guarded && self.ids.has_doomed() {
                         self.executed += executed;
                         self.work = work;
                         return destructors_due();
                     }
+                    let next = self.switched_position(next_ip);
                     let same_function = next.frame.function == frame.function
                         && next.frame.kind() != CallKind::Closure;
                     frame = next.frame;
@@ -750,81 +772,114 @@ impl<'a> Machine<'a> {
         }
         let mut work = self.work;
 
+        // A non-scalar step can reallocate the register stack, but the
+        // instruction slice stays valid until we switch functions.
+        let mut windowed = facts.registers as usize <= WINDOW;
+        let mut stream: &'a [Instruction] = &facts.instructions;
         'frames: loop {
-            let instructions: &'a [Instruction] = &facts.instructions;
-            let windowed = facts.registers as usize <= WINDOW;
-
-            let non_simple: &'a Instruction = if !windowed {
-                match instructions.get(ip) {
-                    Some(instruction) => {
-                        ip += 1;
-                        instruction
-                    }
-                    None => {
-                        self.work = work;
-                        self.publish(ip);
-                        return LoopExit::Invalid;
-                    }
-                }
+            let op = if !windowed {
+                let Some(op) = stream.get(ip) else {
+                    self.work = work;
+                    self.publish(ip);
+                    return LoopExit::Invalid;
+                };
+                ip += 1;
+                op
             } else {
-                let Some((prefix, slots)) = self.registers.window_at(frame.base()) else {
+                let Some(ref mut slots) = self.registers.window_at(frame.base()) else {
                     self.work = work;
                     self.publish(ip);
                     return LoopExit::Invalid;
                 };
                 loop {
-                    let Some(instruction) = instructions.get(ip) else {
+                    let Some(current) = stream.get(ip) else {
                         self.work = work;
                         self.publish(ip);
                         return LoopExit::Invalid;
                     };
                     let previous = ip;
                     ip += 1;
-                    let step = match scalar_step_with_reads::<GUARDED, _>(
-                        instruction,
-                        slots,
-                        &mut ip,
-                        || {
-                            if frame.kind() == CallKind::Function {
-                                return None;
-                            }
-                            let Some(Some(Value::Object(this))) = prefix.last() else {
-                                return None;
-                            };
-                            Some(Value::Object(this.clone()))
-                        },
-                        |constant| self.code.literals(facts).get(constant.index()).cloned(),
-                    ) {
-                        ScalarStep::Fallback => match *instruction {
-                            // Stay in the scalar loop for a proven global binding.
-                            // The guard must run before any argument side effects.
-                            Instruction::GuardBuiltin { .. } => {
-                                if !facts.builtin_bound(ip) {
-                                    let Some(next) = self.code.guard_target(
-                                        self.functions,
-                                        self.registry,
-                                        frame.function,
-                                        ip,
-                                    ) else {
-                                        break instruction;
-                                    };
-                                    ip = next;
+                    let receiver = |window: &super::registers::Window| {
+                        if frame.kind() == CallKind::Function {
+                            return None;
+                        }
+                        let Some(Value::Object(this)) = window.receiver() else {
+                            return None;
+                        };
+                        Some(Value::Object(this.clone()))
+                    };
+                    let literal = |constant: phera_bytecode::ConstId| {
+                        self.code
+                            .unit_cache(facts)
+                            .constants
+                            .get(constant.index())
+                            .cloned()
+                    };
+                    // A closure here loads the registry, state, code and
+                    // reference holders before *every* opcode dispatch.
+                    // Borrow those fields only at a sequence entry.
+                    macro_rules! run_sequence {
+                        () => {
+                            super::sequences::run(
+                                self.registry,
+                                self.state,
+                                self.code,
+                                facts,
+                                (!frame.has_extras()
+                                    && !self.count_instructions
+                                    && self.echo.is_some())
+                                .then_some((frame.function, self.property_references)),
+                                previous,
+                                slots,
+                            )
+                        };
+                    }
+                    let step = 'scalar: {
+                        let instruction = current;
+                        let scalar = scalar_step_with_reads::<GUARDED, _>(
+                            instruction,
+                            slots,
+                            &mut ip,
+                            receiver,
+                            literal,
+                        );
+                        match scalar {
+                            ScalarStep::Fallback => match *instruction {
+                                // Stay in the scalar loop for a proven global binding.
+                                // The guard must run before any argument side effects.
+                                Instruction::GuardBuiltin { .. } => {
+                                    let global = ip;
+                                    if !facts.builtin_bound(ip) {
+                                        let Some(next) = self.code.guard_target(
+                                            self.functions,
+                                            self.registry,
+                                            frame.function,
+                                            ip,
+                                        ) else {
+                                            break 'scalar ScalarStep::Fallback;
+                                        };
+                                        ip = next;
+                                    }
+                                    if !GUARDED && ip == global && self.lean {
+                                        // The entry guard itself has already run.
+                                        ip = run_sequence!().max(global);
+                                    }
+                                    ScalarStep::Complete
                                 }
-                                ScalarStep::Complete
-                            }
-                            Instruction::FetchIndex {
-                                dst,
-                                base,
-                                index,
-                                mode,
-                                ..
-                            } => array_index_step::<GUARDED, _>(dst, base, index, mode, slots),
-                            _ => ScalarStep::Fallback,
-                        },
-                        complete => complete,
+                                Instruction::FetchIndex {
+                                    dst,
+                                    base,
+                                    index,
+                                    mode,
+                                    ..
+                                } => array_index_step::<GUARDED, _>(dst, base, index, mode, slots),
+                                _ => ScalarStep::Fallback,
+                            },
+                            complete => complete,
+                        }
                     };
                     if step == ScalarStep::Fallback {
-                        break instruction;
+                        break current;
                     }
                     // Only the guarded loop's writes answer `Released`: freeing
                     // what a register held may have queued a destructor.
@@ -846,7 +901,9 @@ impl<'a> Machine<'a> {
                 }
             };
 
-            let step = self.step::<GUARDED>(non_simple, Position { frame, ip }, facts, &mut work);
+            // Calls may grow the register file. End the fixed-window borrow
+            // before dispatching the call, including for large frames.
+            let step = self.step::<GUARDED>(op, Position { frame, ip }, facts, &mut work);
 
             match step {
                 Step::Done(next_ip) => {
@@ -857,11 +914,12 @@ impl<'a> Machine<'a> {
                     }
                     ip = next_ip;
                 }
-                Step::Switched(next) => {
+                Step::Switched(next_ip) => {
                     if GUARDED && self.ids.has_doomed() {
                         self.work = work;
                         return destructors_due();
                     }
+                    let next = self.switched_position(next_ip);
                     let same_function = next.frame.function == frame.function
                         && next.frame.kind() != CallKind::Closure;
                     frame = next.frame;
@@ -905,12 +963,14 @@ impl<'a> Machine<'a> {
                                 }
                             }
                         }
+                        windowed = facts.registers as usize <= WINDOW;
+                        stream = &facts.instructions;
                     }
                 }
                 Step::Slow => {
                     self.work = work;
                     self.publish(ip);
-                    return LoopExit::Slow(*non_simple);
+                    return LoopExit::Slow(*op);
                 }
                 Step::Yield => {
                     self.work = work;
@@ -937,7 +997,7 @@ impl<'a> Machine<'a> {
                 let Some(iterators) = self.stack.current_iterators_present() else {
                     return Step::Slow;
                 };
-                let slots = self.registers.tail_mut(base);
+                let slots = &mut self.registers.tail_mut(base);
                 match crate::iteration::snapshot_step(iter, value, end, iterators, slots, &mut ip) {
                     true => Step::Done(ip),
                     false => Step::Slow,
@@ -948,29 +1008,7 @@ impl<'a> Machine<'a> {
                 key,
                 value,
                 end,
-            } if position.frame.has_iterators() => {
-                if !GUARDED
-                    && let Some(step) =
-                        self.try_keyed_add_loop(iter, (key, value), end, position, &mut ip)
-                {
-                    return step;
-                }
-                let Some(iterators) = self.stack.current_iterators_present() else {
-                    return Step::Slow;
-                };
-                let slots = self.registers.tail_mut(base);
-                match crate::iteration::keyed_step(
-                    iter,
-                    (key, value),
-                    end,
-                    iterators,
-                    slots,
-                    &mut ip,
-                ) {
-                    true => Step::Done(ip),
-                    false => Step::Slow,
-                }
-            }
+            } => self.next_keyed::<GUARDED>(position, (iter, key, value, end)),
             Instruction::AppendLocal { local, src } => {
                 self.write_native_dimension(position, local, None, src)
             }
@@ -1087,7 +1125,7 @@ impl<'a> Machine<'a> {
                     .get(constant.index());
                 match literal {
                     Some(literal) => {
-                        let slots = self.registers.tail_mut(base);
+                        let slots = &mut self.registers.tail_mut(base);
                         match assign_literal::<GUARDED, _>(slots, local, literal) {
                             ScalarStep::Fallback => Step::Slow,
                             _ => Step::Done(position.ip),
@@ -1135,6 +1173,13 @@ impl<'a> Machine<'a> {
             let Some(body) = self.code.compiled_body(position.frame.function) else {
                 return Ok(position);
             };
+            if body.hosted && !GUARDED && position.ip == 0 {
+                if std::mem::take(&mut self.skip_aot2) {
+                    return Ok(position);
+                }
+                self.publish(0);
+                return Err(LoopExit::Aot2);
+            }
             if !body.runs_at::<GUARDED>(position.ip)
                 || (!GUARDED && body.yields_to_fast_tier(self.code.facts(position.frame.function)))
             {
@@ -1147,11 +1192,11 @@ impl<'a> Machine<'a> {
             match exit {
                 CompiledExit::Return(src) => {
                     match self.leave_plain::<GUARDED>(top, src, self.code.facts(top.function)) {
-                        Step::Switched(next) => {
+                        Step::Switched(next_ip) => {
                             if GUARDED && self.ids.has_doomed() {
                                 return Err(destructors_due());
                             }
-                            position = next;
+                            position = self.switched_position(next_ip);
                         }
                         Step::Yield => return Err(LoopExit::Yield),
                         Step::Done(next_ip) => {
@@ -1234,7 +1279,7 @@ impl<'a> Machine<'a> {
             self.executed += 1;
         }
         let step = {
-            let slots = self.registers.tail_mut(frame.base());
+            let slots = &mut self.registers.tail_mut(frame.base());
             match scalar_step::<GUARDED, _>(&instruction, slots, &mut next_ip) {
                 ScalarStep::Fallback => match instruction {
                     Instruction::FetchIndex {
@@ -1283,11 +1328,11 @@ impl<'a> Machine<'a> {
                     ip: after_ip,
                 })
             }
-            Step::Switched(next) => {
+            Step::Switched(next_ip) => {
                 if GUARDED && self.ids.has_doomed() {
                     return Err(destructors_due());
                 }
-                Ok(next)
+                Ok(self.switched_position(next_ip))
             }
             Step::Slow => {
                 self.publish(next_ip);
@@ -1309,9 +1354,10 @@ impl<'a> Machine<'a> {
         compiled: bool,
         count: bool,
     ) -> Result<Position, LoopExit> {
+        let start = position;
         loop {
             let Some(exit) = self.try_run_fast(position) else {
-                return self.after_fast_chain(position, compiled, count);
+                return self.after_fast_chain(position, start, compiled, count);
             };
             match exit {
                 crate::fast_tier::FastExit::Returned(next) => {
@@ -1322,7 +1368,7 @@ impl<'a> Machine<'a> {
                     {
                         continue;
                     }
-                    return self.after_fast_chain(position, compiled, count);
+                    return self.after_fast_chain(position, start, compiled, count);
                 }
                 crate::fast_tier::FastExit::Deopt {
                     position: next,
@@ -1341,18 +1387,21 @@ impl<'a> Machine<'a> {
                     if yield_now {
                         return Err(LoopExit::Yield);
                     }
-                    return self.after_fast_chain(position, compiled, count);
+                    return self.after_fast_chain(position, start, compiled, count);
                 }
             }
         }
     }
 
     /// Where Tier 2 stopped: the interpreter goes on at `position`, or, with
-    /// `compiled`, the compiled chain when the frame has a compiled body.
+    /// `compiled`, the compiled chain when the frame has a compiled body. The
+    /// VM has refused the AOT 2.0 body of a frame that Tier 2 left where it
+    /// was, at `start`, and would refuse it for ever.
     #[inline(always)]
     fn after_fast_chain(
         &mut self,
         position: Position,
+        start: Position,
         compiled: bool,
         count: bool,
     ) -> Result<Position, LoopExit> {
@@ -1361,6 +1410,17 @@ impl<'a> Machine<'a> {
                 .code
                 .runs_compiled::<false>(position.frame.function, position.ip)
         {
+            let function = position.frame.function;
+            if position.ip == 0
+                && start.ip == 0
+                && position.frame.base() == start.frame.base()
+                && self
+                    .code
+                    .compiled_body(function)
+                    .is_some_and(|body| body.hosted)
+            {
+                return Ok(position);
+            }
             return self.try_run_compiled_chain::<false>(position, count);
         }
         Ok(position)
@@ -1574,7 +1634,7 @@ impl<'a> Machine<'a> {
                 self.leave_plain::<GUARDED>(position.frame, source, facts)
             }
             Instruction::MakeReference { dst, path } => {
-                self.make_local_reference(position, dst, path)
+                self.make_local_reference(position, dst, path, !GUARDED)
             }
             Instruction::CallNativeDirect {
                 function,
@@ -1582,7 +1642,7 @@ impl<'a> Machine<'a> {
                 count,
                 dst,
                 ..
-            } => self.call_native_direct::<GUARDED>(position, function, (args, count), dst),
+            } => self.call_native_direct::<GUARDED>(position, facts, function, (args, count), dst),
             // The value operators (`crate::fast_values`), straight to their
             // own out-of-line step.
             Instruction::Binary { .. }
@@ -1637,48 +1697,57 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// Out-of-line fast path for `foreach ($src as $k => $v) { $dst[$k] += $v; }`
-    /// so `cold_step` stays compact.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn try_keyed_add_loop(
+    /// Advance the same iterator for interpreted and compiled keyed loops.
+    #[inline]
+    pub(crate) fn next_keyed<const GUARDED: bool>(
         &mut self,
-        iter: phera_bytecode::IterId,
-        (key, value): (Reg, Reg),
-        end: Target,
         position: Position,
-        ip: &mut usize,
-    ) -> Option<Step> {
-        let iter_ip = (*ip).checked_sub(1)?;
-        let func = self.code.function(position.frame.function);
-        let (dst_arr, expr_dst, clear_dst) = match_keyed_add_loop_fn(func, iter_ip, key, value)?;
-        let budget = YIELD_AFTER_STEPS.saturating_sub(self.work).max(1);
-        let iterators = self.stack.current_iterators_present()?;
-        let slots = self.registers.tail_mut(position.frame.base());
-        match crate::iteration::keyed_add_loop_step(
-            iter,
-            (key, value),
-            end,
-            dst_arr,
-            expr_dst,
-            clear_dst,
-            iter_ip,
-            iterators,
-            slots,
-            ip,
-            budget,
-        ) {
-            crate::iteration::KeyedAddStep::Done(spent) => {
-                self.work += spent.div_ceil(crate::iteration::BULK_ADDS_PER_WORK);
-                self.executed += (spent * 3) as u64;
-                Some(Step::Done(*ip))
+        (iter, key, value, end): (phera_bytecode::IterId, Reg, Reg, Target),
+    ) -> Step {
+        if !position.frame.has_iterators() {
+            return Step::Slow;
+        }
+        let Some(state) = self
+            .stack
+            .current_iterators_present()
+            .and_then(|it| it.get_mut(iter.0))
+        else {
+            return Step::Slow;
+        };
+        let mut ip = position.ip;
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        // Once an ordinary step has run, the loop cannot enter the bulk
+        // operation. Only a bulk yield can resume one partway through.
+        if !GUARDED
+            && (!state.started || state.bulk_resume)
+            && let Some(iter_ip) = ip.checked_sub(1)
+        {
+            let budget = YIELD_AFTER_STEPS.saturating_sub(self.work).max(1);
+            match crate::iteration::keyed_add_loop_step(
+                (key, value),
+                end,
+                (self.code.function(position.frame.function), iter_ip),
+                state,
+                slots,
+                &mut ip,
+                budget,
+            ) {
+                crate::iteration::KeyedAddStep::Done(spent) => {
+                    self.work += spent.div_ceil(crate::iteration::BULK_ADDS_PER_WORK);
+                    self.executed += (spent * 3) as u64;
+                    return Step::Done(ip);
+                }
+                crate::iteration::KeyedAddStep::Yield => {
+                    self.work = 0;
+                    self.publish(ip);
+                    return Step::Yield;
+                }
+                crate::iteration::KeyedAddStep::Fallback => {}
             }
-            crate::iteration::KeyedAddStep::Yield => {
-                self.work = 0;
-                self.publish(*ip);
-                Some(Step::Yield)
-            }
-            crate::iteration::KeyedAddStep::Fallback => None,
+        }
+        match crate::iteration::keyed_step((key, value), end, state, slots, &mut ip) {
+            true => Step::Done(ip),
+            false => Step::Slow,
         }
     }
 
@@ -1702,12 +1771,31 @@ impl<'a> Machine<'a> {
     }
 }
 
+impl Machine<'_> {
+    /// A frame switch always leaves a live frame on the stack. Read it
+    /// once here, including any marks set after the frame was pushed.
+    #[inline(always)]
+    pub(crate) fn switched_position(&self, ip: usize) -> Position {
+        Position {
+            frame: *self.stack.current().expect("frame after VM step"),
+            ip,
+        }
+    }
+}
+
+// Return even the out-of-line steps in two machine words. Returning a
+// second copy of the active frame here forces every step to use a result
+// buffer, including native calls that never change frames.
+const _: () = assert!(size_of::<Step>() <= 2 * size_of::<usize>());
+
 /// What a non-simple step did.
 pub(crate) enum Step {
     /// Finished; continue at this instruction.
     Done(usize),
-    /// Entered or left a frame; continue there.
-    Switched(Position),
+    /// The stack now holds the new or updated frame. Only the resume
+    /// offset travels back to the loop (foreach can change frame flags
+    /// without publishing the running instruction pointer).
+    Switched(usize),
     /// Needs the VM.
     Slow,
     /// A call spent the rest of the budget and published the next frame.

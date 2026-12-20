@@ -166,7 +166,7 @@ impl Vm {
         arguments.reserve(call.sent as usize);
         let mut missing = None;
         for index in 0..call.sent as usize {
-            let value = self.registers.window_mut(slots.slot(index), 1)[0].take();
+            let value = self.registers.take_defined(slots.slot(index));
             let value = value.unwrap_or_else(|| match self.fill_gap_of(callee, index) {
                 Ok(value) => value,
                 Err(error) => {
@@ -379,7 +379,7 @@ impl Vm {
                     extra.next();
                     continue;
                 }
-                if let Some(value) = self.registers.window_mut(slots.slot(index), 1)[0].take() {
+                if let Some(value) = self.registers.take_defined(slots.slot(index)) {
                     arguments.push(value);
                 }
             }

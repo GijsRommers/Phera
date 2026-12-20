@@ -133,6 +133,9 @@ echo cold_fn(20), "\n";
             out_dir.to_str().unwrap(),
             "--hot",
             hot_json.to_str().unwrap(),
+            // Else the hot function gets a whole-program body instead.
+            "--aot2-budget",
+            "0",
             "--target",
             "cli",
             "--entry",
@@ -244,4 +247,57 @@ chmod 755 "$6/release/phera-app"
         assert_eq!(application.stdout, b"linked\n");
     }
     assert!(!dir.path().join("var/phera/app.phb").exists());
+}
+
+/// Whole-program bodies are for functions that gain from them: a loop does, a
+/// getter that only other code calls does not, and recursion on integers has
+/// a faster interpreter. A profile that saw the getter run gives it a body too.
+#[test]
+fn whole_program_bodies_go_to_the_functions_that_gain() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("app.php");
+    let php = r#"<?php
+function total(array $rows): int {
+    $total = 0;
+    foreach ($rows as $row) {
+        if ($row['kind'] === 'a' && isset($row['n'])) { $total += strlen($row['kind']) + $row['n']; }
+    }
+    return $total;
+}
+function getter(object $o) { return $o->x; }
+function fib($n) { if ($n < 2) { return $n; } return fib($n - 1) + fib($n - 2); }
+echo total([['kind' => 'a', 'n' => 2]]), getter((object) ['x' => 1]), fib(5);
+"#;
+    fs::write(&script, php).expect("write script");
+    let bodies = |flags: &[&str]| -> Vec<&str> {
+        let out = dir.path().join("crate");
+        let output = Command::new(phera_bin())
+            .args(["build", "--emit-rust-only", "--native-out"])
+            .arg(&out)
+            .args(flags)
+            .arg(&script)
+            .output()
+            .expect("run phera build");
+        assert!(output.status.success(), "{output:?}");
+        let Ok(source) = fs::read_to_string(out.join("src/generated/aot2.rs")) else {
+            return Vec::new();
+        };
+        let names = ["total", "getter", "fib"].into_iter();
+        names
+            .filter(|name| source.contains(&format!(", \"{name}\", aot2_")))
+            .collect()
+    };
+    assert_eq!(bodies(&[]), ["total"]);
+    assert_eq!(bodies(&["--aot2-all"]), ["total", "getter", "fib"]);
+    assert!(bodies(&["--aot2-budget", "0"]).is_empty());
+
+    let hot = dir.path().join("hot.json");
+    let recorded = Command::new(phera_bin())
+        .args(["run", "--hot-coverage", "100", "--record-hot"])
+        .args([&hot, &script])
+        .output()
+        .expect("record a profile");
+    assert!(recorded.status.success(), "{recorded:?}");
+    let hot = hot.to_str().expect("a path in UTF-8");
+    assert_eq!(bodies(&["--hot", hot]), ["total", "getter"]);
 }

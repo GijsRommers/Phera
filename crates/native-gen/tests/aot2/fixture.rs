@@ -36,7 +36,15 @@ impl Fixture {
 
     /// Where the generated code is committed.
     pub fn path(&self) -> PathBuf {
-        directory().join(format!("{}.rs", self.name))
+        let dir = directory();
+        let dir = if phera_bytecode::SPLIT_BUILTIN_FALLBACKS
+            && matches!(self.name, "strings" | "bench_framework_patterns")
+        {
+            dir.join("split")
+        } else {
+            dir
+        };
+        dir.join(format!("{}.rs", self.name))
     }
 }
 

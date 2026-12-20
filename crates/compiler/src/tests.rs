@@ -654,3 +654,29 @@ fn foreach_key_waits_for_a_value_that_is_assigned_afterwards() {
         );
     }
 }
+
+#[test]
+fn discarded_local_compounds_skip_result_snapshots_even_with_handlers() {
+    use phera_bytecode::Instruction as I;
+    let unit = compile(
+        "<?php
+        function append($s, $piece) { try { $s .= $piece; } finally { echo $s; } }
+        function consume($s, $piece) { try { echo ($s .= $piece); } finally { echo $s; } }",
+        "compound.php",
+    )
+    .expect("valid PHP");
+    for (name, used) in [("append", false), ("consume", true)] {
+        let f = unit.functions.iter().find(|f| f.name == name).unwrap();
+        let pair = f
+            .instructions
+            .windows(2)
+            .find(|pair| matches!(pair[0], I::AssignOp { .. }))
+            .unwrap();
+        assert_eq!(matches!(pair[1], I::Move { src: Reg(0), .. }), used);
+        // A later peephole could remove the move but leave a dead slot in
+        // the handler. No temporary should be allocated in the first place.
+        if !used {
+            assert!(f.handlers[0].cleanup.is_empty());
+        }
+    }
+}

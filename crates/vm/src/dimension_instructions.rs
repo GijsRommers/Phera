@@ -112,7 +112,10 @@ impl Vm {
         // single-step access on a plain `Value::Array` (never an `ArrayAccess` object).
         if second.is_none()
             && let Some(frame) = self.current()
-            && let Some(Some(slot)) = frame.slots(&self.registers).get(register.index())
+            && let Some(Some(slot)) = frame
+                .slots(&self.registers)
+                .get(register.index())
+                .as_deref()
             && matches!(slot, Value::Array(_))
         {
             return Ok(false);
@@ -158,6 +161,7 @@ impl Vm {
                 let value = self
                     .current()
                     .and_then(|frame| frame.slots(&self.registers).get(src.index()))
+                    .as_deref()
                     .and_then(Option::as_ref)
                     .cloned()
                     .unwrap_or_default();

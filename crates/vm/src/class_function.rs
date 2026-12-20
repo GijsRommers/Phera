@@ -3,7 +3,7 @@
 use phera_extension_api::{Param, ParamType};
 
 /// Class functions are resolved once alongside the other request intrinsics.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ClassFunction {
     GetClass,
     GetParentClass,

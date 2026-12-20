@@ -80,7 +80,7 @@ pub(crate) fn fuse_inc_local_jump(function: &mut Function) {
         let Instruction::Jump { target } = function.instructions[index + 1] else {
             continue;
         };
-        if dst.index() < locals || !dead_after_from(function, vec![target.index()], dst) {
+        if dst.index() < locals || !dead_after_from(function, vec![target.index()], dst, false) {
             continue;
         }
         let delta: i8 = match mode {
@@ -98,7 +98,18 @@ pub(crate) fn fuse_inc_local_jump(function: &mut Function) {
 
 /// A deliberately conservative proof: only straight-line overwrites are accepted.
 pub(crate) fn dead_after(function: &Function, index: usize, register: phera_bytecode::Reg) -> bool {
-    dead_after_from(function, vec![index + 1], register)
+    dead_after_from(function, vec![index + 1], register, false)
+}
+
+/// A cast can invoke user code. A string in a private temporary has no
+/// observable destructor or reference cell, so a later cast may overwrite
+/// it. Keep the barrier for other rewrites, especially reference returns.
+pub(super) fn string_dead_after(
+    function: &Function,
+    index: usize,
+    register: phera_bytecode::Reg,
+) -> bool {
+    dead_after_from(function, vec![index + 1], register, true)
 }
 
 /// Same proof, but the instruction at `index` is a jump being removed with its
@@ -111,13 +122,14 @@ pub(crate) fn dead_after_jump(
     register: phera_bytecode::Reg,
     target: phera_bytecode::Target,
 ) -> bool {
-    dead_after_from(function, vec![index + 1, target.index()], register)
+    dead_after_from(function, vec![index + 1, target.index()], register, false)
 }
 
 fn dead_after_from(
     function: &Function,
     mut pending: Vec<usize>,
     register: phera_bytecode::Reg,
+    string: bool,
 ) -> bool {
     // Sorted; at most DEAD_AFTER_SCAN entries, so searching it is cheaper
     // than hashing every position.
@@ -171,6 +183,14 @@ fn dead_after_from(
                 }
                 Instruction::BinaryInt { dst, lhs, .. } => {
                     if lhs == register {
+                        return false;
+                    }
+                    if dst == register {
+                        break;
+                    }
+                }
+                Instruction::Cast { dst, src, .. } if string => {
+                    if src == register {
                         return false;
                     }
                     if dst == register {

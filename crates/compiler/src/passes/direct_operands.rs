@@ -369,8 +369,15 @@ pub(super) fn retarget(
             |_| {},
         )
         || aliases
-        || !dead_after(function, ip + 1, from)
     {
+        return false;
+    }
+    let dead = if super::takes::string_result(instruction) == Some(from) {
+        super::integer_operands::string_dead_after(function, ip + 1, from)
+    } else {
+        dead_after(function, ip + 1, from)
+    };
+    if !dead {
         return false;
     }
     function.instructions[ip] = new;

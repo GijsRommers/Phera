@@ -280,7 +280,7 @@ pub(super) fn quiet_translate(
             // longest matching key is unique, so no sort or scratch list
             // is needed and the replacement is never scanned again.
             for (key, value) in pairs.iter() {
-                if key.as_str_bytes()?.is_empty() || !value.is_string() {
+                if key.as_str_bytes()?.is_empty() || value.as_str_bytes().is_none() {
                     return None;
                 }
             }

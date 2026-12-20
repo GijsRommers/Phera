@@ -51,14 +51,10 @@ impl Vm {
         let frame = self
             .current()
             .ok_or_else(|| internal_error!("operator frame"))?;
-        let left = frame
-            .slots(&self.registers)
-            .get(lhs.index())
-            .and_then(Option::as_ref);
-        let right = frame
-            .slots(&self.registers)
-            .get(rhs.index())
-            .and_then(Option::as_ref);
+        let lhs_slot = frame.slots(&self.registers).get(lhs.index());
+        let left = lhs_slot.as_deref().and_then(Option::as_ref);
+        let rhs_slot = frame.slots(&self.registers).get(rhs.index());
+        let right = rhs_slot.as_deref().and_then(Option::as_ref);
         let (Some(left), Some(right)) = (left, right) else {
             return Ok(Some(BatchExit::UndefinedBinary {
                 dst: destination,
@@ -174,10 +170,10 @@ impl Vm {
 
     /// Append directly to strings, including referenced strings, to retain amortized growth.
     pub(crate) fn assign_concat(&mut self, local: Reg, source: Reg) -> Result<bool, NativeError> {
-        use crate::fast_values::{assign_concat_plain, assign_concat_strings};
+        use crate::fast_values::{append_operand, assign_concat_plain};
 
         if let Some(frame) = self.current()
-            && assign_concat_plain(self.registers.tail_mut(frame.base()), local, source)
+            && assign_concat_plain(&mut self.registers.tail_mut(frame.base()), local, source)
                 == crate::fast::ScalarStep::Complete
         {
             return Ok(true);
@@ -193,9 +189,9 @@ impl Vm {
                 let mut target = reference
                     .try_borrow_mut()
                     .map_err(|_| internal_error!("borrowed string"))?;
-                assign_concat_strings(&mut target, &source)
+                append_operand(&mut target, &source)
             }
-            Some(target) => assign_concat_strings(target, &source),
+            Some(target) => append_operand(target, &source),
             None => false,
         };
         drop(diagnostics);
@@ -377,6 +373,13 @@ impl Vm {
         let Value::Object(object) = &*operand else {
             return None;
         };
+        self.plain_array_of(object)
+    }
+
+    pub(crate) fn plain_array_of(
+        &self,
+        object: &phera_value::Object,
+    ) -> Option<phera_value::PhpArray> {
         let class = object
             .class
             .as_any()
@@ -579,12 +582,21 @@ impl Vm {
         let unassigned = |vm: &Self, register: Reg| {
             vm.current()
                 .and_then(|frame| frame.slots(&vm.registers).get(register.index()))
-                .is_some_and(Option::is_none)
+                .is_some_and(|x| x.is_none())
         };
         // `$missing += 1` reads a variable that was never assigned. The
         // slow path warns for it and lets an error handler run before the
         // result is stored, as PHP does.
-        if unassigned(self, local) {
+        // A conversion warning can run PHP. Snapshot both operands and let
+        // the handler run before committing the assignment. In particular,
+        // do not convert the RHS speculatively and again on fallback.
+        if unassigned(self, local)
+            || (operator == BinaryOp::Concat
+                && (unassigned(self, source)
+                    || self.operand(local).is_array()
+                    || self.operand(source).is_array()
+                    || self.concat_uses_object(local, source)))
+        {
             return Ok(Some(BatchExit::Instruction(Instruction::AssignOp {
                 op: operator,
                 local,
@@ -598,28 +610,20 @@ impl Vm {
         let reference = self
             .current()
             .and_then(|frame| frame.slots(&self.registers).get(local.index()))
+            .as_deref()
             .and_then(Option::as_ref)
             .is_some_and(Value::is_reference);
         if operator != phera_bytecode::BinaryOp::Concat && !reference {
             if operator == BinaryOp::Add
                 && let Some(frame) = self.current()
-                && assign_array_union(self.registers.tail_mut(frame.base()), local, source)
+                && assign_array_union(&mut self.registers.tail_mut(frame.base()), local, source)
             {
                 return Ok(None);
             }
             return self.execute_binary(operator, local, local, source);
         }
-        if operator == BinaryOp::Concat {
-            if self.concat_uses_object(local, source) {
-                return Ok(Some(BatchExit::Instruction(Instruction::AssignOp {
-                    op: operator,
-                    local,
-                    src: source,
-                })));
-            }
-            if self.assign_concat(local, source)? {
-                return Ok(None);
-            }
+        if operator == BinaryOp::Concat && self.assign_concat(local, source)? {
+            return Ok(None);
         }
         // Only an object operand can overload the operator; the common case
         // keeps borrowing its operands.
@@ -671,13 +675,21 @@ impl Vm {
 /// Array `+=` extends the left array in place when it has a single owner.
 /// A shared left side separates before the merge, just as on an element write.
 #[inline(never)]
-pub(crate) fn assign_array_union(slots: &mut [Option<Value>], local: Reg, source: Reg) -> bool {
+pub(crate) fn assign_array_union(
+    slots: &mut crate::calls::registers::Tail<'_>,
+    local: Reg,
+    source: Reg,
+) -> bool {
     if local == source {
-        return matches!(slots.get(local.index()), Some(Some(Value::Array(_))));
+        return matches!(
+            slots.get(local.index()).as_deref(),
+            Some(Some(Value::Array(_)))
+        );
     }
-    let Ok([Some(Value::Array(left)), Some(right)]) =
-        slots.get_disjoint_mut([local.index(), source.index()])
-    else {
+    let Some((Value::Array(left), operand)) = slots.target_source(local, source) else {
+        return false;
+    };
+    let Some(right) = operand.as_ref() else {
         return false;
     };
     let right = right.deref();

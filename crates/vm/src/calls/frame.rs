@@ -232,6 +232,17 @@ impl Frame {
         (self.flags.0 & FrameFlags::CALLBACK == 0).then_some(self.destination)
     }
 
+    /// A frame native code called returns to a register instead. With
+    /// `object`, a constructor's: what it returns is its `$this`.
+    pub(crate) fn return_to(&mut self, destination: Reg, object: bool) {
+        self.flags.0 &= !FrameFlags::CALLBACK;
+        self.destination = destination;
+        if object && self.kind() == CallKind::Method {
+            self.flags.0 = (self.flags.0 & !FrameFlags::KIND_MASK)
+                | FrameFlags::of_kind(CallKind::Constructor);
+        }
+    }
+
     /// Mark whether this frame can take the untyped fast-return path.
     #[inline(always)]
     pub(crate) fn with_fast_return(mut self, fast: bool) -> Self {
@@ -310,7 +321,7 @@ impl Frame {
         self.flags.0 |= FrameFlags::DISCARD_RESULT;
     }
 
-    pub(super) fn discards_result(&self) -> bool {
+    pub(crate) fn discards_result(&self) -> bool {
         self.flags.0 & FrameFlags::DISCARD_RESULT != 0
     }
 }

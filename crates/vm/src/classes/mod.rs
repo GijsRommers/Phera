@@ -12,7 +12,7 @@ mod inheritance_checks;
 pub(crate) mod instantiation;
 mod link_members;
 mod linking;
-mod magic;
+pub(crate) mod magic;
 pub(crate) mod magic_calls;
 pub(crate) mod method_lookup;
 pub(crate) mod method_table;

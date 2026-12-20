@@ -55,7 +55,8 @@ impl Machine<'_> {
         }
         let right = match self
             .registers
-            .window(position.frame.base() + source.index(), 1)
+            .one(position.frame.base() + source.index())
+            .as_slice()
         {
             [Some(value)] => duplicate(&value.deref()),
             _ => return Step::Slow,
@@ -112,7 +113,8 @@ impl Machine<'_> {
         // Once the place has changed, the result must be stored.
         if self
             .registers
-            .window(base + destination.index(), 1)
+            .one(base + destination.index())
+            .as_slice()
             .is_empty()
         {
             return Step::Slow;
@@ -144,7 +146,7 @@ impl Machine<'_> {
         };
         // Outside the guarded loop, into a register checked above, a store
         // completes.
-        let _ = store::<false, _>(self.registers.tail_mut(base), destination, result);
+        let _ = store::<false, _>(&mut self.registers.tail_mut(base), destination, result);
         Step::Done(position.ip)
     }
 
@@ -194,26 +196,17 @@ impl Machine<'_> {
         if let [PathStep::Index(key_reg)] = steps {
             let key = read_fast_key(
                 self.registers
-                    .window(position.frame.base() + key_reg.index(), 1),
+                    .one(position.frame.base() + key_reg.index())
+                    .as_slice(),
             )?;
             let slot = position.frame.base() + root.index();
-            return match self.registers.window_mut(slot, 1) {
-                [Some(Value::Array(array))] => update_single_array(array, key, update),
-                [Some(Value::Reference(cell))] => {
-                    let mut borrowed = cell.try_borrow_mut().ok()?;
-                    match &mut *borrowed {
-                        Value::Array(array) => update_single_array(array, key, update),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
+            return self
+                .registers
+                .update_array(slot, |array| update_single_array(array, key, update))?;
         }
         let keys = self.write_keys(position, steps)?;
         let slot = position.frame.base() + root.index();
-        let [Some(Value::Array(array))] = self.registers.window_mut(slot, 1) else {
-            return None;
-        };
+        let array = self.registers.array_mut_at(slot)?;
         if matches!(keys.target, Target::Append) {
             return None;
         }

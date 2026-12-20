@@ -59,6 +59,12 @@ pub enum PropertyView {
 /// method is required, so that no environment answers with a default that
 /// is silently wrong for it.
 pub trait NativeEnv {
+    /// Validate an array result before overwriting an output parameter
+    /// that may alias a typed PHP property.
+    fn check_array_output(&self, _cell: &Rc<RefCell<Value>>) -> Result<(), NativeError> {
+        Ok(())
+    }
+
     /// Where warnings, notices and deprecations go.
     fn diagnostics(&mut self) -> &mut dyn Diagnostics;
 

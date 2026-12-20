@@ -13,11 +13,12 @@ impl Vm {
         &mut self,
         register: Reg,
     ) -> Result<bool, NativeError> {
-        if self
-            .current()
-            .and_then(|frame| frame.slots(&self.registers).get(register.index()))
-            .is_some_and(Option::is_some)
-        {
+        if self.current().is_some_and(|frame| {
+            frame
+                .slots(&self.registers)
+                .get(register.index())
+                .is_some_and(|slot| slot.is_some())
+        }) {
             return Ok(false);
         }
         self.read_local(register);
@@ -28,10 +29,11 @@ impl Vm {
     /// The value of a local variable, or `None` when it was never assigned.
     /// A PHP reference is followed to the value it points at.
     pub(crate) fn read_defined_local(&self, register: Reg) -> Option<Value> {
-        self.current()
-            .and_then(|frame| frame.slots(&self.registers).get(register.index()))
-            .and_then(Option::as_ref)
-            .map(|value| value.deref().clone())
+        let slot = self
+            .current()?
+            .slots(&self.registers)
+            .get(register.index())?;
+        Some(slot.as_ref().as_ref()?.deref().clone())
     }
 
     /// Like `read_defined_local`, but an unassigned variable warns
@@ -65,7 +67,7 @@ impl Vm {
             return;
         }
         let slots = self.registers.window(frame.base(), frame.count());
-        if let Some(Some(subject)) = slots.get(register.index()) {
+        if let Some(Some(subject)) = slots.get(register.index()).as_deref() {
             let iterators = self.call_stack.current_iterators_mut();
             iterators.restart_for(subject, slots);
         }
@@ -74,15 +76,15 @@ impl Vm {
     /// Assignment updates the shared cell when a local already holds a PHP reference.
     #[inline]
     pub(crate) fn assign_local(&mut self, register: Reg, value: Value) -> Result<(), NativeError> {
-        if let Some(reference) = self
-            .current()
-            .and_then(|frame| frame.slots(&self.registers).get(register.index()))
-            .and_then(Option::as_ref)
-            .and_then(|value| match value {
-                Value::Reference(reference) => Some(reference.clone()),
+        let reference = self.current().and_then(|frame| {
+            match self.registers.stored_at(frame.base() + register.index())? {
+                Some(Value::Reference(reference)) if register.index() < frame.count() => {
+                    Some(reference.clone())
+                }
                 _ => None,
-            })
-        {
+            }
+        });
+        if let Some(reference) = reference {
             let value = self.check_reference_assignment(&reference, value)?;
             *reference
                 .try_borrow_mut()
@@ -94,40 +96,41 @@ impl Vm {
     }
 }
 
-/// The register stack of a request: every frame's registers, one after the
-/// other, with the arguments of calls being prepared on top.
-///
-/// An empty slot is an undefined variable; PHP null is a present
-/// `Value::Null`. Every slot at or above `top` is empty, so a new frame's
-/// registers need no clearing: returning empties them instead, and the
-/// vector keeps its length.
+mod storage;
+
+use storage::Slot;
+pub(crate) use storage::{Arguments, Operand, OperandRef};
+
+const _: () = assert!(size_of::<Slot>() == 16);
+
+impl std::ops::Deref for Operand<'_> {
+    type Target = Option<Value>;
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        self.as_ref()
+    }
+}
+
+/// A single register stack shared by calls. The storage module defines the
+/// slot representation, including how values cross the native slice ABI.
+#[derive(Default)]
 pub(crate) struct Registers {
-    slots: Vec<Option<Value>>,
+    slots: Vec<Slot>,
     top: usize,
 }
 
 impl Registers {
-    /// The bytes of the register file, for a fork's footprint.
     #[cfg(debug_assertions)]
     pub(crate) fn heap_bytes(&self) -> usize {
-        self.slots.capacity() * std::mem::size_of::<Option<Value>>()
+        self.slots.capacity() * size_of::<Slot>()
     }
-
-    /// Each request owns a single contiguous value stack.
     pub(crate) fn new() -> Self {
-        Self {
-            slots: Vec::new(),
-            top: 0,
-        }
+        Self::default()
     }
-
-    /// The first slot that no frame or prepared call uses.
     #[inline]
     pub(crate) fn len(&self) -> usize {
         self.top
     }
-
-    /// Make the slots below `end` part of the stack. They are empty already.
     #[inline(always)]
     pub(crate) fn grow_to(&mut self, end: usize) {
         if self.top < end {
@@ -137,151 +140,131 @@ impl Registers {
             self.top = end;
         }
     }
-
     #[cold]
-    #[inline(never)]
     fn grow_backing(&mut self, end: usize) {
-        self.slots.resize_with(end + 64, || None);
+        self.slots.resize(end + 64, Slot::default());
     }
-
-    /// Dynamic variables grow before reserved windows; their bases move with the insertion.
     pub(crate) fn insert_undefined(&mut self, index: usize) {
-        self.slots.insert(index, None);
+        self.slots.insert(index, Slot::default());
         self.top += 1;
     }
-
-    /// Included dynamic variables extend the current window.
     pub(crate) fn push_undefined(&mut self) {
         self.grow_to(self.top + 1);
     }
-
-    /// Empty every slot from `base` up, releasing what they held: a frame
-    /// or a prepared call leaves the stack.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn truncate(&mut self, base: usize) {
         if base < self.top {
-            for slot in &mut self.slots[base..self.top] {
-                if slot.is_some() {
-                    crate::fast::write_slot(slot, None);
-                }
-            }
+            self.clear_arguments(base, self.top - base);
             self.top = base;
         }
     }
-
-    /// Release a checked native argument window in evaluation order.
-    /// Plain scalars only need their initialized tag cleared.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn clear_arguments(&mut self, base: usize, count: usize) {
-        for slot in self.window_mut(base, count) {
-            crate::fast::write_slot(slot, None);
+        if let Some(words) = self.slots.get_mut(base..base + count) {
+            for word in words {
+                if word.is_some() {
+                    crate::fast::write_slot(word, None);
+                }
+            }
         }
     }
-
-    /// A plain positional call has initialized arguments only up to `end`.
-    /// Its remaining reservation is already empty. Drop the prefix in order.
-    #[inline]
     pub(crate) fn release_prepared(&mut self, start: usize, end: usize) {
         debug_assert!(self.slots[end..self.top].iter().all(Option::is_none));
         self.top = end;
         self.truncate(start);
     }
-
-    /// Empty the registers of a frame that the interpreter loop returns
-    /// from, its result already taken: its variables from `base` up, in
-    /// order, then what it keeps below `base` (`$this`, the closure). That
-    /// is the order PHP releases them in (see [`Registers::release_frame`]),
-    /// so a destructor this queues runs when it would in PHP, and a return
-    /// needs no look at who holds `$this` first.
-    ///
-    /// The variables cost what `truncate` costs (an empty slot is only
-    /// tested); a method's `$this`, the usual prefix, is dropped by its
-    /// `Rc` without the general drop glue.
+    /// Release locals in PHP order, then the saved receiver or closure.
     #[inline(always)]
     pub(crate) fn release_returned(&mut self, start: usize, base: usize) {
-        let top = self.top;
-        if start >= top {
-            return;
-        }
-        if base < top {
-            for slot in &mut self.slots[base..top] {
-                if slot.is_some() {
-                    crate::fast::write_slot(slot, None);
-                }
-            }
-        }
-        if start + 1 == base {
-            match self.slots[start].take() {
+        self.truncate(base);
+        if start + 1 == self.top {
+            // A method's receiver is the only prefix slot on the common path.
+            match self.take_defined(start) {
                 Some(Value::Object(object)) => drop(object),
                 other => drop(other),
             }
-        } else {
-            for slot in &mut self.slots[start..base.min(top)] {
-                if slot.is_some() {
-                    crate::fast::write_slot(slot, None);
-                }
-            }
-        }
-        self.top = start;
-    }
-
-    /// Empty the registers of a frame that ends, from `start` (its window,
-    /// with `$this` or the closure below `base`) up. PHP releases a
-    /// function's variables first, in order, and `$this` after them, so a
-    /// destructor of a local runs before the destructor of `$this`.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn release_frame(&mut self, start: usize, base: usize) {
-        let prefix = [start, start + 1].map(|slot| {
-            if slot < base {
-                self.slots.get_mut(slot).and_then(Option::take)
-            } else {
-                None
-            }
-        });
-        let clear_from = if base <= start + 2 { base } else { start };
-        self.truncate(clear_from);
-        if start < self.top {
             self.top = start;
+        } else {
+            self.truncate(start);
         }
-        drop(prefix);
     }
-
-    /// Move the active tail into a generator without retaining the stack's capacity.
-    pub(crate) fn detach(
-        &mut self,
-        start: usize,
-        registers: &mut Vec<Option<Value>>,
-    ) -> Result<(), NativeError> {
-        let window = self
-            .slots
-            .get_mut(start..self.top)
-            .ok_or_else(|| internal_error!("generator register window"))?;
-        registers.extend(window.iter_mut().map(Option::take));
-        if registers.capacity() > 2 * registers.len().max(1) {
-            registers.shrink_to_fit();
+    #[cold]
+    pub(crate) fn release_frame(&mut self, start: usize, base: usize) {
+        self.release_returned(start, base);
+    }
+    pub(crate) fn detach(&mut self, start: usize, out: &mut Registers) -> Result<(), NativeError> {
+        if start > self.top {
+            return Err(internal_error!("generator register window"));
+        }
+        let dest = out.top;
+        out.grow_to(dest + self.top - start);
+        for i in start..self.top {
+            if let Some(value) = self.take_defined(i) {
+                out.put(dest + i - start, value);
+            }
         }
         self.top = start;
         Ok(())
     }
-
-    /// Restore a generator's registers above the caller's prepared calls.
-    pub(crate) fn attach(&mut self, slots: &mut Vec<Option<Value>>) {
+    pub(crate) fn attach(&mut self, src: &mut Registers) {
         let start = self.top;
-        self.grow_to(start + slots.len());
-        for (slot, value) in self.slots[start..self.top].iter_mut().zip(slots.drain(..)) {
-            *slot = value;
+        self.grow_to(start + src.top);
+        for i in 0..src.top {
+            if let Some(value) = src.take_defined(i) {
+                self.put(start + i, value);
+            }
         }
+        src.top = 0;
     }
-
-    /// Move an argument into an empty slot of a newly reserved frame.
     #[inline(always)]
     pub(crate) fn move_slot(&mut self, from: usize, to: usize) {
         self.slots.swap(from, to);
     }
+    /// Defined, and usable as a by-value argument or return without
+    /// dereferencing a PHP reference.
+    #[inline(always)]
+    pub(crate) fn plain_value(&self, index: usize) -> bool {
+        matches!(self.slots.get(index), Some(Some(value)) if !value.is_reference())
+    }
 
-    /// Transfer an already checked argument slice into the new frame. The
-    /// argument slots precede the frame and the destination slots are empty.
+    /// The caller allocated this entire window at once. Check its bounds
+    /// once too. On a decline the caller truncates the partial copies before
+    /// retrying the original sends, with every source register still intact.
+    #[inline]
+    pub(super) fn copy_site_window(
+        &mut self,
+        caller: usize,
+        first: usize,
+        args: &[phera_bytecode::SiteArgument],
+        first_mask: Option<phera_bytecode::TypeMask>,
+        masks: &[phera_bytecode::TypeMask],
+    ) -> bool {
+        let (source, window) = self.slots.split_at_mut(first);
+        let source = &source[caller..];
+        let target = &mut window[..args.len()];
+        for (i, (arg, dst)) in args.iter().zip(target).enumerate() {
+            let Some(src) = source.get(arg.register().index()) else {
+                return false;
+            };
+            let mask = if i == 0 {
+                first_mask
+            } else {
+                masks.get(i).copied()
+            };
+            debug_assert!(dst.is_none());
+            let Some(value) = src else {
+                return false;
+            };
+            if value.is_reference()
+                || mask.is_some_and(|m| !m.intersects(crate::types::own_type(value)))
+            {
+                return false;
+            }
+            storage::write_new(dst, crate::fast::duplicate(value));
+        }
+        true
+    }
+
     #[inline]
     pub(crate) fn transfer_arguments(
         &mut self,
@@ -294,153 +277,236 @@ impl Registers {
         let source = &mut caller[from..from + count];
         let target = &mut callee[..count];
         if copy {
-            for (source, target) in source.iter().zip(target) {
-                if let Some(value) = source {
-                    let value = crate::fast::duplicate(value);
-                    match target {
-                        slot @ None => *slot = Some(value),
-                        slot => Self::put_replace(slot, value),
-                    }
-                }
+            for (src, dst) in source.iter().zip(target) {
+                storage::copy_slot(src, dst);
             }
         } else {
             source.swap_with_slice(target);
         }
     }
 
-    /// Take the value out of a slot, leaving it empty.
     #[inline(always)]
     pub(crate) fn take(&mut self, index: usize) -> Value {
-        self.slots[index].take().unwrap_or_default()
+        self.take_defined(index).unwrap_or_default()
     }
-
-    /// Empty a slot, giving back what it held, if anything.
     #[inline(always)]
     pub(crate) fn take_defined(&mut self, index: usize) -> Option<Value> {
-        self.slots.get_mut(index).and_then(Option::take)
+        self.slots.get_mut(index)?.take()
     }
-
-    /// Take a defined non-reference value out of `index` in a single lookup;
-    /// returns `None` (leaving the slot untouched) if empty, out of bounds, or
-    /// holding a PHP reference.
     #[inline(always)]
     pub(crate) fn take_non_ref(&mut self, index: usize) -> Option<Value> {
-        self.take_non_ref_if(index, |_| true)
+        if matches!(self.stored_at(index), Some(Some(Value::Reference(_)))) {
+            return None;
+        }
+        self.take_defined(index)
     }
-
-    /// Validate and take a non-reference value with one slot lookup.
     #[inline(always)]
     pub(crate) fn take_non_ref_if(
         &mut self,
         index: usize,
         accepts: impl FnOnce(&Value) -> bool,
     ) -> Option<Value> {
-        let slot = self.slots.get_mut(index)?;
-        let value = slot.as_ref()?;
+        let operand = self.slot_at(index)?;
+        let value = operand.as_ref().as_ref()?;
         if value.is_reference() || !accepts(value) {
             return None;
         }
-        slot.take()
+        self.take_defined(index)
     }
-
-    /// Exchange what a slot holds with `value`, so that a value can be lent
-    /// out of the slot and back without a copy or a drop.
-    #[inline(always)]
     pub(crate) fn swap_value(&mut self, index: usize, value: &mut Option<Value>) {
-        if let Some(slot) = self.slots.get_mut(index) {
+        if let Some(slot) = self.slot_mut_at(index) {
             std::mem::swap(slot, value);
         }
     }
-
-    /// Store a value in a slot, dropping what it held.
     #[inline(always)]
     pub(crate) fn put(&mut self, index: usize, value: Value) {
-        self.slots[index] = Some(value);
+        crate::fast::write_slot(&mut self.slots[index], Some(value));
     }
-
-    /// Store a value in a slot known to be empty (`None`, e.g. a freshly grown
-    /// callee window), avoiding inline drop glue on the hot path.
     #[inline(always)]
     pub(crate) fn put_empty(&mut self, index: usize, value: Value) {
-        match &mut self.slots[index] {
-            slot @ None => *slot = Some(value),
-            slot => Self::put_replace(slot, value),
-        }
+        storage::write_new(&mut self.slots[index], value);
     }
 
-    /// Store a return value into a caller destination slot without inline drop
-    /// glue when the destination is empty or already holds an integer.
+    /// The caller has just grown a fresh method window. No receiver slot
+    /// is shared with the caller, even if an argument names the receiver.
+    #[inline]
+    pub(super) fn put_receiver(&mut self, index: usize, object: std::rc::Rc<phera_value::Object>) {
+        self.put_empty(index, Value::Object(object));
+    }
     #[inline(always)]
     pub(crate) fn put_fast(&mut self, index: usize, value: Value) {
-        match (&mut self.slots[index], value) {
-            (Some(Value::Int(target)), Value::Int(integer)) => *target = integer,
-            (slot @ None, value) => *slot = Some(value),
-            (slot, value) => Self::put_replace(slot, value),
+        storage::write_return(&mut self.slots[index], value);
+    }
+    #[inline(always)]
+    pub(crate) fn string_at(&self, index: usize) -> Option<phera_value::StrRef<'_>> {
+        storage::string(self.slots.get(index)?)
+    }
+
+    /// Keep a numeric-looking string intact until the array lookup. Dynamic
+    /// property names use string_at instead and never normalize integer keys.
+    #[inline]
+    pub(super) fn array_key_at(
+        &self,
+        index: usize,
+    ) -> Option<super::fast_property_elements::FastKey<'_>> {
+        use super::fast_property_elements::FastKey;
+        let slot = self.slots.get(index)?;
+        match slot.as_ref()? {
+            Value::Int(n) => Some(FastKey::Int(*n)),
+            Value::InternedStr(s) => Some(FastKey::Interned(s)),
+            Value::String(s) => Some(FastKey::Str(s)),
+            _ => None,
         }
     }
 
-    #[cold]
-    #[inline(never)]
-    fn put_replace(slot: &mut Option<Value>, value: Value) {
-        *slot = Some(value);
-    }
-
-    /// Bounded slices keep callers separate from unfinished callees.
     #[inline(always)]
-    pub(crate) fn window(&self, base: usize, count: usize) -> &[Option<Value>] {
-        self.slots.get(base..base + count).unwrap_or(&[])
+    pub(crate) fn slot_at(&self, index: usize) -> Option<Operand<'_>> {
+        self.slots.get(index).map(Operand)
     }
-
-    /// Mutations are restricted to a single reserved region.
     #[inline(always)]
-    pub(crate) fn window_mut(&mut self, base: usize, count: usize) -> &mut [Option<Value>] {
-        self.slots.get_mut(base..base + count).unwrap_or(&mut [])
+    pub(super) fn array_mut_at(
+        &mut self,
+        index: usize,
+    ) -> Option<&mut std::rc::Rc<phera_value::PhpArray>> {
+        storage::array_mut(self.slots.get_mut(index)?)
     }
 
-    /// The scalar loop keeps the current frame's tail borrowed between slow instructions.
-    #[inline(always)]
-    pub(crate) fn tail_mut(&mut self, base: usize) -> &mut [Option<Value>] {
-        &mut self.slots[base..]
+    /// The callback can change the array, but cannot change the slot's type.
+    /// A borrowed reference cell is a decline, just like a non-array.
+    #[inline]
+    pub(super) fn update_array<R>(
+        &mut self,
+        index: usize,
+        update: impl FnOnce(&mut std::rc::Rc<phera_value::PhpArray>) -> R,
+    ) -> Option<R> {
+        if let Some(Some(Value::Reference(cell))) = self.stored_at(index) {
+            let mut value = cell.try_borrow_mut().ok()?;
+            let Value::Array(array) = &mut *value else {
+                return None;
+            };
+            return Some(update(array));
+        }
+        Some(update(self.array_mut_at(index)?))
     }
 
-    /// Direct immutable lookup of one register slot.
-    #[inline(always)]
-    pub(crate) fn slot_at(&self, index: usize) -> Option<&Option<Value>> {
-        self.slots.get(index)
-    }
-
-    /// Direct mutable lookup of one register slot.
     #[inline(always)]
     pub(crate) fn slot_mut_at(&mut self, index: usize) -> Option<&mut Option<Value>> {
         self.slots.get_mut(index)
     }
-
-    /// The scalar loop borrows the frame's fixed window once per entry, so
-    /// register accesses inside it need no bounds check.
     #[inline(always)]
-    pub(crate) fn window_at(&mut self, base: usize) -> Option<(&[Option<Value>], &mut Window)> {
+    pub(crate) fn stored_at(&self, index: usize) -> Option<&Option<Value>> {
+        self.slots.get(index)
+    }
+    #[inline(always)]
+    pub(crate) fn one(&self, index: usize) -> Single<'_> {
+        Single(self.slot_at(index))
+    }
+    #[inline(always)]
+    pub(crate) fn one_mut(&mut self, index: usize) -> &mut [Option<Value>] {
+        self.slot_mut_at(index)
+            .map_or(&mut [], std::slice::from_mut)
+    }
+    /// Lend the caller’s contiguous register slice directly to the native handler.
+    #[inline]
+    pub(crate) fn with_arguments<R>(
+        &self,
+        base: usize,
+        count: usize,
+        read: impl FnOnce(&[Option<Value>]) -> R,
+    ) -> R {
+        read(self.window(base, count).slots)
+    }
+
+    pub(crate) fn values(&self, base: usize, count: usize) -> Arguments<'_> {
+        self.window(base, count).values()
+    }
+    #[inline(always)]
+    pub(crate) fn window(&self, base: usize, count: usize) -> Read<'_> {
+        Read {
+            slots: self.slots.get(base..base + count).unwrap_or_default(),
+        }
+    }
+    #[inline(always)]
+    pub(crate) fn tail_mut(&mut self, base: usize) -> Tail<'_> {
+        Tail {
+            slots: &mut self.slots[base..],
+            receiver: None,
+        }
+    }
+    #[inline(always)]
+    pub(crate) fn window_at(&mut self, base: usize) -> Option<Window<'_>> {
         let end = base + WINDOW;
         if self.slots.len() < end {
             self.grow_backing(end);
         }
-        // The receiver, when present, is immediately below the window.
-        // Keep it disjoint from all register writes, including r0.
-        let (prefix, window) = self
-            .slots
-            .get_mut(..end)?
-            .split_last_chunk_mut::<WINDOW>()?;
-        Some((prefix, window))
+        let (prefix, slots) = self.slots.get_mut(..end)?.split_at_mut(base);
+        let receiver = prefix.last();
+        Some(Tail { slots, receiver })
     }
 }
 
-/// How many registers a frame's window has: a register is named by a `u16`,
-/// and code that uses at most this many runs on a window indexed by the
-/// low byte, which cannot be out of bounds by type.
+/// One borrowed operand exposed as a zero- or one-element slice.
+pub(crate) struct Single<'a>(Option<Operand<'a>>);
+impl Single<'_> {
+    #[inline(always)]
+    pub(crate) fn as_slice(&self) -> &[Option<Value>] {
+        self.0.as_deref().map_or(&[], std::slice::from_ref)
+    }
+}
+#[derive(Clone, Copy)]
+pub(crate) struct Read<'a> {
+    slots: &'a [Slot],
+}
+impl<'a> Read<'a> {
+    #[inline(always)]
+    pub(crate) fn integer(&self, index: usize) -> Option<i64> {
+        storage::integer(self.slots.get(index)?)
+    }
+
+    #[inline(always)]
+    pub(crate) fn get(&self, index: usize) -> Option<Operand<'a>> {
+        self.slots.get(index).map(Operand)
+    }
+    pub(crate) fn iter(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = Operand<'a>> + ExactSizeIterator + 'a {
+        self.slots.iter().map(Operand)
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
+    }
+}
 pub(crate) const WINDOW: usize = 256;
-
-/// A frame's register window (see [`Registers::window_at`]).
-pub(crate) type Window = [Option<Value>; WINDOW];
-
+pub(crate) type Window<'a> = Tail<'a, true>;
+pub(crate) struct Tail<'a, const FIXED: bool = false> {
+    slots: &'a mut [Slot],
+    receiver: Option<&'a Slot>,
+}
+impl<const FIXED: bool> Tail<'_, FIXED> {
+    #[inline(always)]
+    pub(crate) fn get(&self, index: usize) -> Option<Operand<'_>> {
+        self.slots.get(index).map(Operand)
+    }
+    #[inline(always)]
+    pub(crate) fn get_mut(&mut self, index: usize) -> Option<&mut Option<Value>> {
+        self.slots.get_mut(index)
+    }
+    #[inline]
+    pub(crate) fn target_source(
+        &mut self,
+        target: Reg,
+        source: Reg,
+    ) -> Option<(&mut Value, Operand<'_>)> {
+        storage::target_source(
+            self.slots
+                .get_disjoint_mut([Self::index(target), Self::index(source)])
+                .ok()?,
+        )
+    }
+    pub(crate) fn receiver(&self) -> Option<&Value> {
+        self.receiver?.as_ref()
+    }
+}
 /// The window position of register `register`: its low byte, always below
 /// [`WINDOW`], so that indexing the window needs no bounds check.
 #[inline(always)]
@@ -448,53 +514,153 @@ pub(crate) fn slot(register: phera_bytecode::Reg) -> usize {
     usize::from(register.0 as u8)
 }
 
-/// Registers as the scalar steps read and write them: a frame's fixed
-/// window (no bounds check), or the tail of the register file (checked),
-/// for the callers that have only that.
-pub(crate) trait Slots {
-    /// Whether `fast::scalar_step` runs `ClearSet` on these slots. Only the
-    /// interpreter loop's window does: the other loops that run
-    /// `scalar_step` (generators resumed in place, constant initializers)
-    /// compile as if the instruction did not exist, and handle it where
-    /// `scalar_step` falls back.
-    const RUNS_CLEAR_SETS: bool = false;
-    fn slot(&self, register: phera_bytecode::Reg) -> Option<&Option<Value>>;
-    fn slot_mut(&mut self, register: phera_bytecode::Reg) -> Option<&mut Option<Value>>;
+impl<const FIXED: bool> Tail<'_, FIXED> {
+    #[inline(always)]
+    fn index(register: Reg) -> usize {
+        if FIXED {
+            slot(register)
+        } else {
+            register.index()
+        }
+    }
+    #[inline(always)]
+    pub(crate) fn string(&self, register: Reg) -> Option<phera_value::StrRef<'_>> {
+        storage::string(self.slots.get(Self::index(register))?)
+    }
+
+    #[inline(always)]
+    pub(crate) fn stored(&self, register: Reg) -> Option<&Value> {
+        self.slots.get(Self::index(register))?.as_ref()
+    }
+
+    #[inline(always)]
+    pub(crate) fn slot(&self, register: Reg) -> Option<Operand<'_>> {
+        self.get(Self::index(register))
+    }
+    #[inline(always)]
+    pub(crate) fn array_mut(
+        &mut self,
+        register: Reg,
+    ) -> Option<&mut std::rc::Rc<phera_value::PhpArray>> {
+        storage::array_mut(self.slots.get_mut(Self::index(register))?)
+    }
+
+    #[inline(always)]
+    pub(crate) fn slot_mut(&mut self, register: Reg) -> Option<&mut Option<Value>> {
+        self.get_mut(Self::index(register))
+    }
+    #[inline(always)]
+    pub(crate) fn empty_range(&self, base: usize, count: usize) -> bool {
+        self.slots
+            .get(base..base + count)
+            .is_some_and(|slots| slots.iter().all(Option::is_none))
+    }
+
+    #[inline(always)]
+    pub(crate) fn holds_reference(&self, reg: Reg) -> bool {
+        let Some(slot) = self.slots.get(Self::index(reg)) else {
+            return false;
+        };
+        matches!(slot, Some(Value::Reference(_)))
+    }
+
+    /// Keep a scalar condition in its register representation. Interned
+    /// strings still need the PHP string test, including the special "0".
+    #[inline(always)]
+    pub(crate) fn truthy(&self, reg: Reg) -> Option<bool> {
+        let operand = self.slot(reg)?;
+        Some(match operand.as_ref().as_ref()? {
+            Value::Bool(value) => *value,
+            // A NaN condition warns at the branch, including through an alias.
+            Value::Float(value) if value.is_nan() => return None,
+            Value::Reference(_) => return None,
+            other => phera_value::to_bool(other),
+        })
+    }
+
+    /// The temporary has a single owner. Move its slot and release the old
+    /// destination in place.
+    #[inline(always)]
+    pub(crate) fn assign_take<const GUARDED: bool>(
+        &mut self,
+        dst: Reg,
+        src: Reg,
+    ) -> crate::fast::ScalarStep {
+        use crate::fast::ScalarStep;
+        let (from, to) = (Self::index(src), Self::index(dst));
+        let Some(source) = self.slots.get(from) else {
+            return ScalarStep::Fallback;
+        };
+        if to >= self.slots.len()
+            || matches!(source, None | Some(Value::Reference(_)))
+            || self.holds_reference(dst)
+        {
+            return ScalarStep::Fallback;
+        }
+        if from == to {
+            return ScalarStep::Complete;
+        }
+        self.slots.swap(from, to);
+        self.clear::<GUARDED>(src)
+    }
+
+    #[inline(always)]
+    pub(crate) fn integer(&self, register: Reg) -> Option<i64> {
+        storage::integer(self.slots.get(Self::index(register))?)
+    }
+    #[inline(always)]
+    pub(crate) fn store<const GUARDED: bool>(
+        &mut self,
+        register: Reg,
+        value: Value,
+    ) -> crate::fast::ScalarStep {
+        use crate::fast::ScalarStep;
+        let Some(word) = self.slots.get_mut(Self::index(register)) else {
+            return ScalarStep::Fallback;
+        };
+        let released = GUARDED && crate::fast::frees_on_drop(word);
+        crate::fast::write_slot(word, Some(value));
+        if released {
+            ScalarStep::Released
+        } else {
+            ScalarStep::Complete
+        }
+    }
+    #[inline(always)]
+    pub(crate) fn clear<const GUARDED: bool>(&mut self, register: Reg) -> crate::fast::ScalarStep {
+        use crate::fast::ScalarStep;
+        let Some(word) = self.slots.get_mut(Self::index(register)) else {
+            return ScalarStep::Fallback;
+        };
+        let released = GUARDED && crate::fast::frees_on_drop(word);
+        crate::fast::write_slot(word, None);
+        if released {
+            ScalarStep::Released
+        } else {
+            ScalarStep::Complete
+        }
+    }
 }
 
-impl Slots for [Option<Value>] {
-    #[inline(always)]
-    fn slot(&self, register: phera_bytecode::Reg) -> Option<&Option<Value>> {
-        self.get(register.index())
-    }
-    #[inline(always)]
-    fn slot_mut(&mut self, register: phera_bytecode::Reg) -> Option<&mut Option<Value>> {
-        self.get_mut(register.index())
-    }
-}
-
-impl Slots for Window {
-    const RUNS_CLEAR_SETS: bool = true;
-    #[inline(always)]
-    fn slot(&self, register: phera_bytecode::Reg) -> Option<&Option<Value>> {
-        Some(&self[slot(register)])
-    }
-    #[inline(always)]
-    fn slot_mut(&mut self, register: phera_bytecode::Reg) -> Option<&mut Option<Value>> {
-        Some(&mut self[slot(register)])
+impl Drop for Registers {
+    fn drop(&mut self) {
+        // Explicitly release live registers in PHP order.
+        self.truncate(0);
     }
 }
 
 impl crate::snapshot::ForkCopy for Registers {
     fn fork_copy(&self, fork: &mut phera_value::Fork<'_>) -> Self {
-        let live = self.top.min(self.slots.len());
-        Registers {
-            slots: self.slots[..live]
-                .iter()
-                .map(|slot| slot.fork_copy(fork))
-                .collect(),
-            top: live,
+        let mut copy = Self {
+            slots: vec![Slot::default(); self.top],
+            top: self.top,
+        };
+        for (index, slot) in self.window(0, self.top).iter().enumerate() {
+            if let Some(value) = slot.as_ref().fork_copy(fork) {
+                copy.put(index, value);
+            }
         }
+        copy
     }
 }
 
@@ -529,6 +695,65 @@ mod tests {
     }
 
     #[test]
+    fn a_declined_method_window_releases_only_the_partial_copies() {
+        use phera_bytecode::{Reg, SiteArgument, TypeMask};
+        use phera_value::PhpArray;
+
+        let mut regs = Registers::new();
+        regs.grow_to(5);
+        let array = Rc::new(PhpArray::from_values([Value::Int(7)], 1));
+        regs.put(1, Value::Array(array.clone()));
+        *regs.slot_mut_at(2).unwrap() = Some(Value::Int(9));
+        let reference = Rc::new(std::cell::RefCell::new(Value::Int(9)));
+        regs.put(3, Value::Reference(reference.clone()));
+        let _held = reference.borrow_mut();
+        let masks = [TypeMask::ARRAY, TypeMask::INT];
+        // The second argument is a reference, undefined, missing or mistyped.
+        for second in [2, 3, 500, 0] {
+            regs.grow_to(8);
+            let args = [
+                SiteArgument::Local(Reg(0)),
+                SiteArgument::Value(Reg(second)),
+            ];
+            assert!(!regs.copy_site_window(1, 6, &args, Some(masks[0]), &masks));
+            assert_eq!(Rc::strong_count(&array), 3);
+            regs.truncate(5);
+            assert_eq!(Rc::strong_count(&array), 2);
+        }
+        regs.grow_to(9);
+        let args = [
+            SiteArgument::Local(Reg(0)),
+            SiteArgument::Value(Reg(1)),
+            SiteArgument::Local(Reg(0)),
+        ];
+        assert!(regs.copy_site_window(1, 6, &args, Some(masks[0]), &masks));
+        assert_eq!(Rc::strong_count(&array), 4);
+        assert_eq!(regs.take(7), Value::Int(9));
+        regs.release_returned(5, 6);
+        assert_eq!(Rc::strong_count(&array), 2);
+        assert_eq!(regs.take(2), Value::Int(9));
+        assert_eq!(Rc::strong_count(&reference), 2);
+    }
+
+    #[test]
+    fn only_defined_non_references_can_move_as_plain_values() {
+        let mut regs = Registers::new();
+        regs.grow_to(4);
+        regs.put(0, Value::Int(i64::MAX));
+        regs.put(1, Value::Null);
+        let reference = Rc::new(std::cell::RefCell::new(Value::Int(3)));
+        regs.put(2, Value::Reference(reference.clone()));
+        let _borrow = reference.borrow_mut();
+        assert!(regs.plain_value(0));
+        assert!(regs.plain_value(1));
+        assert!(!regs.plain_value(2));
+        assert!(!regs.plain_value(3));
+        assert!(regs.slot_mut_at(3).unwrap().is_none());
+        assert!(!regs.plain_value(3));
+        assert!(!regs.plain_value(usize::MAX));
+    }
+
+    #[test]
     fn fork_copy_trims_unused_register_tail() {
         let mut registers = Registers::new();
         registers.grow_to(512);
@@ -541,6 +766,6 @@ mod tests {
         let copied = registers.fork_copy(&mut fork);
         assert_eq!(copied.len(), 1);
         assert_eq!(copied.slots.len(), 1);
-        assert_eq!(copied.window(0, 1), &[Some(Value::Int(42))]);
+        assert_eq!(copied.one(0).as_slice(), &[Some(Value::Int(42))]);
     }
 }

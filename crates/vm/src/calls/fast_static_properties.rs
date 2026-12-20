@@ -151,9 +151,14 @@ impl Machine<'_> {
             return None;
         }
         let base = position.frame.base();
-        let value = self.registers.slot_at(base + src.index())?.as_ref()?;
+        let operand = self.registers.slot_at(base + src.index());
+        let value = operand.as_deref()?.as_ref()?;
         if !packed.accepts_write(crate::types::own_type(value))
-            || self.registers.slot_at(base + scratch.index())?.is_some()
+            || self
+                .registers
+                .slot_at(base + scratch.index())
+                .as_deref()?
+                .is_some()
         {
             return None;
         }

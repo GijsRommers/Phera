@@ -5,6 +5,18 @@ authors.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Experimental until string-heavy gains also hold on framework requests.
+borrowed-string-calls = []
+# Prepare constant string inputs for borrowed output calls at snapshot time.
+borrowed-output-calls = ["borrowed-string-calls"]
+# Keep class queries and unions of their results in AOT bodies.
+aot2-class-queries = []
+# Share AOT entry code for smaller binaries. This can cost throughput.
+compact-direct-entries = []
+# Lower forward native-call regions into operations on the caller's window.
+compiled-sequences = ["borrowed-string-calls", "phera-bytecode/compiled-sequences"]
+
 [dependencies]
 phera-source.workspace = true
 chrono.workspace = true
@@ -19,7 +31,7 @@ rustix.workspace = true
 indexmap.workspace = true
 smallvec.workspace = true
 
-phera-bytecode.workspace = true
+phera-bytecode = { workspace = true, features = ["compiled-sequences"] }
 phera-compiler.workspace = true
 
 [lints]

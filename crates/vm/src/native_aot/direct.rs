@@ -263,7 +263,53 @@ pub enum DirectThis {
     Caller,
 }
 
+/// Let the native app select the shared entry code at compile time. The
+/// extra indirect call can cost throughput, so keep it opt-in.
+pub const COMPACT_ENTRIES: bool = cfg!(feature = "compact-direct-entries");
+
+// Keep one copy of register transfer and restart handling per common
+// signature. A function pointer here is intentional: a generic closure
+// would specialize the whole entry sequence for every generated body.
+// Direct calls between generated bodies bypass these adapters.
+macro_rules! borrowed_entry {
+    (@ty $arg:ident) => { Option<&Value> };
+    ($name:ident $(, $arg:ident: $index:literal)*) => {
+        /// Enter a direct form whose parameters are all borrowed.
+        #[inline(never)]
+        #[allow(clippy::type_complexity)]
+        pub fn $name(
+            &mut self,
+            ip: u32,
+            restarts: &Restarts,
+            body: fn(&mut Self, DirectFn, Option<&Value>, DirectClass, u32,
+                     $(borrowed_entry!(@ty $arg),)*) -> Option<Value>,
+        ) -> CompiledExit {
+            let depth = self.direct_depth();
+            if !self.direct_room(depth) {
+                restarts.give_up();
+                return CompiledExit::InterpretFrame { ip: 0 };
+            }
+            let f = self.direct_here();
+            let called = self.direct_called();
+            let this = self.direct_lend_this();
+            $(let $arg = self.direct_lend(Reg($index));)*
+            let result = body(self, f, this.get(), called, depth, $($arg.get(),)*);
+            restarts.tally(result.is_some());
+            $(self.direct_unlend(Reg($index), $arg);)*
+            self.direct_unlend_this(this);
+            match result {
+                Some(value) => self.finish_direct(ip, value),
+                None => CompiledExit::InterpretFrame { ip: 0 },
+            }
+        }
+    };
+}
+
 impl<const G: bool> NativeAotCtx<'_, '_, G> {
+    borrowed_entry!(direct_borrowed_0);
+    borrowed_entry!(direct_borrowed_1, a: 0);
+    borrowed_entry!(direct_borrowed_2, a: 0, b: 1);
+
     // -------------------------------------------------------------------------
     // Entering a direct body from a canonical one
     // -------------------------------------------------------------------------
@@ -300,7 +346,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// register is unset, which the canonical send warns about.
     #[inline(always)]
     pub fn direct_copy(&self, reg: Reg) -> Option<Value> {
-        match self.slot(reg)? {
+        match self.slot(reg).as_deref()? {
             Some(Value::Reference(cell)) => {
                 let inner = cell.try_borrow().ok()?;
                 Some(crate::fast::duplicate(&inner))
@@ -366,7 +412,12 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         if self.frame.kind() == CallKind::Function {
             return None;
         }
-        match self.machine.registers.slot_at(self.base.checked_sub(1)?)? {
+        match self
+            .machine
+            .registers
+            .slot_at(self.base.checked_sub(1)?)
+            .as_deref()?
+        {
             Some(this @ Value::Object(_)) => Some(this.clone()),
             _ => None,
         }
@@ -384,6 +435,13 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// leaving through the register of its first parameter or temporary.
     #[inline(never)]
     pub fn direct_entered(&mut self, ip: u32, value: Value) -> CompiledExit {
+        self.finish_direct(ip, value)
+    }
+
+    // Inline into the three shared entry functions. Mixed signatures
+    // still share the out-of-line direct_entered above.
+    #[inline(always)]
+    fn finish_direct(&mut self, ip: u32, value: Value) -> CompiledExit {
         if self.slot(Reg(0)).is_none() {
             if value.is_null() {
                 return self.return_at(ip, None);
@@ -462,6 +520,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         }
         let function = match record.outcome {
             SiteOutcome::EnterPlain { function, .. }
+            | SiteOutcome::Expression { function, .. }
             | SiteOutcome::PropGetter { function, .. }
             | SiteOutcome::IssetElement { function, .. }
             | SiteOutcome::LeafParam { function, .. }
@@ -693,7 +752,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
                         _ => None,
                     })
                     .flatten()?;
-                self.machine.plain_class_answer(function, args)
+                self.machine.classes.plain_class_answer(function, args)
             }
             NamedTarget::Unknown | NamedTarget::Php(_) => None,
         }
@@ -1599,7 +1658,7 @@ fn holds_general(op: BinaryOp, lhs: &Value, rhs: &Value) -> Option<bool> {
 #[inline(never)]
 pub fn unary(op: UnaryOp, value: &Value) -> Option<Value> {
     if op == UnaryOp::Not {
-        return Some(Value::Bool(!truthy(value)));
+        return Some(Value::Bool(!condition(value)?));
     }
     crate::fast_values::quiet_unary(op, value)
 }
@@ -1612,7 +1671,7 @@ pub fn cast(kind: CastKind, value: &Value) -> Option<Value> {
         (CastKind::Bool, Value::Object(_) | Value::Resource(_) | Value::Reference(_)) => {
             return None;
         }
-        (CastKind::Bool, value) => Value::Bool(truthy(value)),
+        (CastKind::Bool, value) => Value::Bool(condition(value)?),
         (CastKind::Int, Value::Int(integer)) => Value::Int(*integer),
         (CastKind::Int, Value::Bool(boolean)) => Value::Int(i64::from(*boolean)),
         (CastKind::Int, Value::Null) => Value::Int(0),
@@ -1623,7 +1682,17 @@ pub fn cast(kind: CastKind, value: &Value) -> Option<Value> {
     })
 }
 
-/// Whether a value is truthy (`if ($value)`).
+/// Decline before a NaN coercion can invoke the PHP error handler.
+#[inline(always)]
+pub fn condition(value: &Value) -> Option<bool> {
+    match value {
+        Value::Float(number) if number.is_nan() => None,
+        Value::Reference(_) => None,
+        _ => Some(truthy(value)),
+    }
+}
+
+/// Silent truthiness for previously generated callers.
 #[inline(always)]
 pub fn truthy(value: &Value) -> bool {
     match value {

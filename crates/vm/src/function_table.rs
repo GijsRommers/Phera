@@ -60,11 +60,16 @@ impl FunctionTable {
 
 impl FunctionTable {
     /// Byte identity includes casing and namespace prefixes; resolution handles those on a miss.
-    pub(crate) fn resolved(
-        &self,
-        name: &phera_value::PhpString,
-    ) -> Option<crate::calls::call_state::Callee> {
+    pub(crate) fn resolved(&self, name: &[u8]) -> Option<crate::calls::call_state::Callee> {
         self.resolved.borrow().get(name).cloned()
+    }
+
+    /// A callback loop can use the native id without owning the signature.
+    pub(crate) fn resolved_native(&self, name: &[u8]) -> Option<phera_extension_api::NativeId> {
+        match self.resolved.borrow().get(name)?.target {
+            crate::calls::call_state::CallTarget::Native(id) => Some(id),
+            _ => None,
+        }
     }
 
     /// Insertion invalidates this request-local cache, so later declarations cannot be hidden.

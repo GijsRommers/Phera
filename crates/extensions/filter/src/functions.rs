@@ -10,7 +10,7 @@ use std::rc::Rc;
 use phera_extension_api::value::to_int;
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
-    Registry, Value, args, prepare_call,
+    Registry, Value, args, finish_now, prepare_call,
 };
 
 use crate::apply;
@@ -30,6 +30,11 @@ const ARRAY: &[Param] = &[
 
 pub fn register(registry: &mut Registry) {
     registry.function(FunctionEntry::asynchronous("filter_var", VAR, var));
+    registry.register_sync_selector("filter_var", |slots| {
+        is_plain(slots).then_some(|context, arguments| {
+            finish_now(filter(context, arguments[0].clone(), &arguments[1..]))
+        })
+    });
     registry.function(FunctionEntry::asynchronous(
         "filter_var_array",
         ARRAY,
@@ -37,27 +42,43 @@ pub fn register(registry: &mut Registry) {
     ));
 }
 
+/// Neither an object to convert nor a callback to call.
+fn is_plain(slots: &[Option<Value>]) -> bool {
+    let value = match slots.first() {
+        Some(Some(value)) => value,
+        _ => return false,
+    };
+    let filter = match slots.get(1) {
+        Some(Some(Value::Int(id))) => *id,
+        Some(_) => return false,
+        None => DEFAULT,
+    };
+    !matches!(value, Value::Object(_) | Value::Array(_)) && filter != CALLBACK
+}
+
 fn var(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
-        let id = args::int(&arguments, 1).unwrap_or(DEFAULT);
-        let definition = if let Some(value) = arguments.get(2) {
-            Call::Var.union(context, value)?
-        } else {
-            Value::Int(0)
-        };
-
-        if !known(id) {
-            warn(context, Call::Var, id);
-            return Ok(Value::Bool(false));
-        }
-        let options = Options::new(context, Call::Var, id, REQUIRE_SCALAR, &definition)?;
-        apply::value(
-            context,
-            arguments.into_iter().next().unwrap_or_default(),
-            &options,
-        )
-        .await
+        let mut arguments = arguments.into_iter();
+        let value = arguments.next().unwrap_or_default();
+        filter(context, value, arguments.as_slice()).await
     })
+}
+
+/// `filter_var($value, ...$rest)`.
+async fn filter(context: &mut dyn Context, value: Value, rest: &[Value]) -> NativeResult {
+    let id = args::int(rest, 0).unwrap_or(DEFAULT);
+    let definition = if let Some(value) = rest.get(1) {
+        Call::Var.union(context, value)?
+    } else {
+        Value::Int(0)
+    };
+
+    if !known(id) {
+        warn(context, Call::Var, id);
+        return Ok(Value::Bool(false));
+    }
+    let options = Options::new(context, Call::Var, id, REQUIRE_SCALAR, &definition)?;
+    apply::value(context, value, &options).await
 }
 
 fn array(context: &mut dyn Context, mut arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {

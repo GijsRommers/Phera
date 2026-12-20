@@ -37,7 +37,7 @@ impl Vm {
         for (index, parameter) in function.parameters[..passed].iter().enumerate() {
             if !parameter.has_default
                 && !parameter.variadic
-                && self.registers.window(slots.slot(index), 1)[0].is_none()
+                && self.registers.one(slots.slot(index)).as_slice()[0].is_none()
             {
                 return Err(NativeError::argument_count_error(format!(
                     "{}(): Argument #{} (${}) not passed",
@@ -54,7 +54,7 @@ impl Vm {
                 break;
             }
             let has_default = parameter.has_default;
-            let value = self.registers.window(slots.slot(index), 1)[0].clone();
+            let value = self.registers.one(slots.slot(index)).as_slice()[0].clone();
             let Some(value) = value else {
                 if has_default {
                     continue;
@@ -79,7 +79,7 @@ impl Vm {
         let mut values = PhpArray::new();
         let mut failure = None;
         for offset in index..call.sent as usize {
-            let value = self.registers.window(slots.slot(offset), 1)[0]
+            let value = self.registers.one(slots.slot(offset)).as_slice()[0]
                 .clone()
                 .unwrap_or_default();
             let checked = if call.flags.contains(CallFlags::DEFERRED_CHECKS) {
@@ -221,8 +221,9 @@ impl Vm {
             let base = self.registers.len();
             self.registers.grow_to(base + counted);
             for index in 0..counted {
-                let value = self.registers.window(slots.slot(index), 1)[0].clone();
-                self.registers.window_mut(base + index, 1)[0] = value;
+                if let Some(value) = self.registers.one(slots.slot(index)).as_slice()[0].clone() {
+                    self.registers.put_empty(base + index, value);
+                }
             }
             facts.saved = Some(base);
         }

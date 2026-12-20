@@ -7,6 +7,10 @@ use phera_compiler::{NativeFunction, NativeFunctions};
 /// The instructions of function `f` in `source`, compiled with every native
 /// function enabled.
 fn function_instructions(source: &str) -> Vec<Instruction> {
+    function(source).instructions.to_vec()
+}
+
+fn function(source: &str) -> phera_bytecode::Function {
     let lookup = |_: &str| Some(NativeFunction::General);
     let fold = |_: &str, _: &[u8]| None;
     let natives = NativeFunctions {
@@ -16,11 +20,9 @@ fn function_instructions(source: &str) -> Vec<Instruction> {
     let unit = phera_compiler::compile_bytes_with_natives(source.as_bytes(), "test.php", &natives)
         .expect("valid PHP");
     unit.functions
-        .iter()
+        .into_iter()
         .find(|function| function.name.ends_with('f'))
         .expect("function f")
-        .instructions
-        .to_vec()
 }
 
 /// The kind of each instruction, for comparing shapes.
@@ -277,4 +279,119 @@ fn namespaced_direct_native_calls_are_guarded() {
         code.iter()
             .any(|i| matches!(i, Instruction::ArrayKeyExists { .. }))
     );
+}
+
+#[test]
+fn loop_falls_through_both_global_calls_and_rejoins_after_each_override() {
+    use Instruction as I;
+    let code = function_instructions(
+        "<?php namespace App; function f($x, $n) {
+            for ($i = 0; $i < $n; ++$i) {
+                $a = is_null($x);
+                $b = is_string($x);
+            }
+            return $a || $b;
+        }",
+    );
+    let last_return = code
+        .iter()
+        .rposition(|op| matches!(op, I::Return { .. } | I::ReturnNull))
+        .unwrap();
+    let mut guards = 0;
+    for (pc, op) in code.iter().enumerate() {
+        let I::GuardBuiltin { function, call } = *op else {
+            continue;
+        };
+        guards += 1;
+        let slow = call.index();
+        if !phera_bytecode::SPLIT_BUILTIN_FALLBACKS {
+            assert!(matches!(code[slow - 1], I::Jump { target } if target.index() > slow));
+            continue;
+        }
+        assert!(slow > last_return, "{code:?}");
+        assert_eq!(code[slow], I::InitCall { function });
+        let join = code[slow..]
+            .iter()
+            .find_map(|op| match op {
+                I::Jump { target } => Some(target.index()),
+                _ => None,
+            })
+            .expect("override returns to the loop");
+        assert!((pc + 2..=last_return).contains(&join));
+        assert!(
+            !code[pc + 1..join]
+                .iter()
+                .any(|op| matches!(op, I::Jump { .. }))
+        );
+    }
+    assert_eq!(guards, 2);
+}
+
+#[test]
+fn protected_override_stays_in_its_try_region() {
+    use Instruction as I;
+    let code = function_instructions(
+        "<?php namespace App; function f($x, $n) {
+            while ($n--) {
+                try { $a = is_null($x); } catch (\\Throwable $e) { return false; }
+            }
+            return $a;
+        }",
+    );
+    let call = code
+        .iter()
+        .find_map(|op| match op {
+            I::GuardBuiltin { call, .. } => Some(call.index()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(matches!(code[call - 1], I::Jump { target } if target.index() > call));
+}
+
+#[test]
+fn moved_calls_keep_their_lines_and_leave_later_method_and_handler_targets_intact() {
+    use Instruction as I;
+    let f = function(
+        "<?php namespace App;
+        function f($items, $reporter) {
+            foreach ($items as $item) {
+                $flag = is_null($item);
+                $reporter->show($flag);
+                try {
+                    $reporter->check();
+                } catch (\\Throwable $e) {
+                    return false;
+                }
+            }
+            return true;
+        }",
+    );
+    let code = &f.instructions;
+    let slow = code
+        .iter()
+        .find_map(|op| match op {
+            I::GuardBuiltin { call, .. } => Some(call.index()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(matches!(code[slow], I::InitCall { .. }));
+    assert_eq!(f.lines.len(), code.len());
+    assert_eq!(f.lines[slow], 4);
+    let hot_end = if phera_bytecode::SPLIT_BUILTIN_FALLBACKS {
+        assert_eq!(f.lines.last(), Some(&4));
+        slow
+    } else {
+        code.len()
+    };
+    assert_eq!(f.method_sites.len(), 2);
+    for site in &f.method_sites {
+        assert!(site.after.index() < hot_end);
+        assert!(matches!(code[site.after.index() - 1], I::Call { .. }));
+    }
+    let h = &f.handlers[0];
+    assert_eq!(f.lines[h.start.index()], 7);
+    assert!(
+        matches!(code[h.catch.unwrap().index()], I::InstanceOf { src, .. } if src == h.exception)
+    );
+    assert!(h.start.index() < h.end.index() && h.end.index() <= hot_end);
 }

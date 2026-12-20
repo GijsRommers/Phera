@@ -1,0 +1,29 @@
+//! The runtime side of AOT 2.0: the contract with generated bodies.
+
+pub mod abi;
+mod arrays;
+mod bridge;
+mod calls;
+mod frames;
+mod getters;
+mod heap;
+mod host;
+mod natives;
+mod program;
+mod targets;
+mod world;
+
+pub use crate::fast_tier::{Kernel, kernel_functions};
+pub use natives::{NativeFacts, native_facts};
+pub use program::{
+    Aot2Entry, Aot2Program, ClassRow, CopyRow, ProgramTables, UnitRow, fallback_sites, layout_hash,
+};
+pub(crate) use world::{Aot2Code, Aot2State};
+
+/// The text of [`abi`], for a build that compiles generated code on its own.
+pub const ABI_SOURCE: &str = concat!(
+    include_str!("abi.rs"),
+    "\nmod phera_value { pub mod val8 {\n",
+    include_str!("../../../value/src/val8/val.rs"),
+    "\n} }\n",
+);

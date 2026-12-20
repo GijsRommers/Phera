@@ -6,20 +6,21 @@
 /// 0x0000..=0xFFF8  double (a NaN with a larger pattern becomes 0xFFF8 << 48)
 /// 0xFFF9           undef, null, false, true, the empty array, a decline
 /// 0xFFFA           integer of 48 bits
-/// 0xFFFB           string without a count: interned (bit 47 clear, the id in
-///                  bits 0..32) or up to five bytes inline (bit 47 set, the
+/// 0xFFFB           string without a count: interned (bits 46 and 47 clear),
+///                  pinned in the host (bit 46 set, id in bits 0..32),
+///                  or up to five bytes inline (bit 47 set, the
 ///                  length in bits 40..43, byte `i` in bits 8i..8i+8)
 /// 0xFFFC           object: handle in bits 0..32, bit 47 = has `__destruct`
 /// 0xFFFD           array
 /// 0xFFFE           string on the heap
-/// 0xFFFF           other: wide integer, reference, resource or legacy value,
+/// 0xFFFF           other: wide integer, reference, resource, iterator or legacy value,
 ///                  told apart by bits 45..47
 /// ```
 ///
 /// Everything at or above `0xFFFC << 48` is counted, so [`Val::is_rc`] is one
 /// comparison, and the low two bits of a counted tag number its reference
 /// count table.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Val(pub u64);
 
@@ -39,6 +40,9 @@ impl Val {
     pub const TAG_INT48: u64 = 0xFFFA << 48;
     pub const TAG_INTERNED: u64 = 0xFFFB << 48;
     pub const TAG_SMALLSTR: u64 = Self::TAG_INTERNED | 1 << 47;
+    /// A request-local constant that could not be interned. Its handle is
+    /// valid for this heap only. Inline strings use a different bit.
+    pub const TAG_PINNED_STR: u64 = Self::TAG_INTERNED | 1 << 46;
     /// Every counted value is at or above this.
     pub const RC_BASE: u64 = 0xFFFC << 48;
     pub const TAG_OBJECT: u64 = Self::RC_BASE;
@@ -54,7 +58,7 @@ impl Val {
     pub const TAG_REF: u64 = Self::TAG_OTHER | 1 << 46;
     pub const TAG_RESOURCE: u64 = Self::TAG_OTHER | 2 << 46;
     /// A [`Value`](crate::Value) that has no form of its own here, such as
-    /// an object with native state. The Word VM uses 0b110 for iterators.
+    /// an object with native state.
     pub const TAG_LEGACY: u64 = Self::TAG_OTHER | 0b111 << 45;
     const OTHER_KIND: u64 = !((1 << 45) - 1);
 
@@ -68,6 +72,11 @@ impl Val {
 
     /// The longest string that fits in the word.
     pub const SMALL_STR_MAX: usize = 5;
+
+    pub const OTHER_ITER: u64 = Self::TAG_OTHER | 0b110 << 45;
+    pub const OTHER_REF: u64 = Self::TAG_REF;
+    pub const OTHER_RESOURCE: u64 = Self::TAG_RESOURCE;
+    pub const EMPTY_STR: Self = Self(Self::TAG_SMALLSTR);
 
     // ----- Making one -----------------------------------------------------
 
@@ -147,6 +156,56 @@ impl Val {
         Self(tag | handle as u64)
     }
 
+    // Spelling used by compact instructions and generated code.
+    #[inline(always)]
+    pub const fn inline_str(bytes: &[u8]) -> Option<Self> {
+        Self::small_str(bytes)
+    }
+    #[inline(always)]
+    pub const fn interned(id: u32) -> Self {
+        Self::interned_str(id)
+    }
+    #[inline(always)]
+    pub const fn interned_id(self) -> Option<u32> {
+        if self.is_interned_str() {
+            Some(self.handle())
+        } else {
+            None
+        }
+    }
+    #[inline(always)]
+    pub const fn is_pinned_str(self) -> bool {
+        self.0 >> 46 == Self::TAG_PINNED_STR >> 46
+    }
+    #[inline(always)]
+    pub const fn is_heap_string(self) -> bool {
+        self.is_heap_str()
+    }
+    #[inline(always)]
+    pub const fn is_inline_string(self) -> bool {
+        self.is_small_str()
+    }
+    #[inline(always)]
+    pub const fn is_int(self) -> bool {
+        self.is_int48() || self.is_wide_int()
+    }
+    #[inline(always)]
+    pub fn is_nan(self) -> bool {
+        self.is_float() && self.as_float().is_nan()
+    }
+    #[inline(always)]
+    pub const fn is_iterator(self) -> bool {
+        self.0 & Self::OTHER_KIND == Self::OTHER_ITER
+    }
+    #[inline(always)]
+    pub const fn has_destructor(self) -> bool {
+        self.is_object() && self.has_dtor()
+    }
+    #[inline(always)]
+    pub const fn kind(self) -> usize {
+        self.lane()
+    }
+
     // ----- Asking what it is ----------------------------------------------
 
     #[inline(always)]
@@ -196,7 +255,7 @@ impl Val {
     }
     #[inline(always)]
     pub const fn is_interned_str(self) -> bool {
-        self.0 >> 47 == Self::TAG_INTERNED >> 47
+        self.0 >> 46 == Self::TAG_INTERNED >> 46
     }
     #[inline(always)]
     pub const fn is_heap_str(self) -> bool {
@@ -261,11 +320,76 @@ impl Val {
         if self.is_undef() { Self::NULL } else { self }
     }
 
+    /// Both words are 48-bit integers.
+    #[inline(always)]
+    pub const fn both_int48(self, other: Self) -> bool {
+        (self.0 ^ Self::TAG_INT48) | (other.0 ^ Self::TAG_INT48) <= PAYLOAD
+    }
+
+    /// The bytes of an inline string and how many there are.
+    #[inline(always)]
+    pub const fn inline_bytes(self) -> ([u8; 8], usize) {
+        (self.0.to_le_bytes(), (self.0 >> 40) as usize & 7)
+    }
+
+    // A register whose type is proven holds the bare machine value. These
+    // only rename the bits; `RepSet` says which registers they apply to.
+    #[inline(always)]
+    pub const fn raw_int(value: i64) -> Self {
+        Self(value as u64)
+    }
+    #[inline(always)]
+    pub const fn raw_bool(value: bool) -> Self {
+        Self(value as u64)
+    }
+    #[inline(always)]
+    pub const fn raw_float(value: f64) -> Self {
+        Self(value.to_bits())
+    }
+    #[inline(always)]
+    pub const fn to_raw_int(self) -> i64 {
+        self.0 as i64
+    }
+    #[inline(always)]
+    pub const fn to_raw_bool(self) -> bool {
+        self.0 != 0
+    }
+    #[inline(always)]
+    pub const fn to_raw_float(self) -> f64 {
+        f64::from_bits(self.0)
+    }
+
     /// Which reference count table a counted value is in: 0 objects, 1
     /// arrays, 2 strings, 3 others.
     #[inline(always)]
     pub(super) const fn lane(self) -> usize {
         (self.0 >> 48) as usize & 3
+    }
+}
+
+impl std::fmt::Debug for Val {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::UNDEF => f.write_str("undef"),
+            Self::NULL => f.write_str("null"),
+            Self::FALSE => f.write_str("false"),
+            Self::TRUE => f.write_str("true"),
+            Self::EMPTY_ARR => f.write_str("[]"),
+            Self::DECLINED => f.write_str("declined"),
+            value if value.is_float() => write!(f, "{:?}", value.as_float()),
+            value if value.is_int48() => write!(f, "{}", value.small_int()),
+            value if value.is_inline_string() => {
+                let (bytes, length) = value.inline_bytes();
+                write!(f, "{:?}", String::from_utf8_lossy(&bytes[..length]))
+            }
+            value if value.is_string() && !value.is_rc() => {
+                write!(f, "interned#{}", value.handle())
+            }
+            value if value.is_object() => write!(f, "object#{}", value.handle()),
+            value if value.is_array() => write!(f, "array#{}", value.handle()),
+            value if value.is_string() => write!(f, "string#{}", value.handle()),
+            value => write!(f, "other#{:x}", value.0),
+        }
     }
 }
 

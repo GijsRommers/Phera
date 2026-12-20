@@ -51,7 +51,7 @@ impl Vm {
         if self
             .current()
             .and_then(|frame| frame.slots(&self.registers).get(param.index()))
-            .is_some_and(Option::is_some)
+            .is_some_and(|x| x.is_some())
         {
             self.jump(passed)?;
         }
@@ -76,6 +76,7 @@ impl Vm {
             return Err(self.fatal_error(1, message, location));
         }
         self.function_table.insert(name, index);
+        self.functions_declared();
         Ok(())
     }
 }

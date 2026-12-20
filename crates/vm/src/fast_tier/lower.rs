@@ -3332,6 +3332,13 @@ mod tests {
             fibo.ops
         );
 
+        // An `if` without `else` leaves a jump behind its `return`.
+        let fib = lower_fn(
+            "<?php function fib($n) { if ($n < 2) return $n; return fib($n - 1) + fib($n - 2); }",
+            "fib",
+        );
+        assert!(fib.int_rec.as_ref().is_some_and(|rec| rec.is_unary()));
+
         let ack = lower_fn(
             "<?php function Ack($m, $n) { if ($m == 0) return $n + 1; if ($n == 0) return Ack($m - 1, 1); return Ack($m - 1, Ack($m, $n - 1)); }",
             "Ack",

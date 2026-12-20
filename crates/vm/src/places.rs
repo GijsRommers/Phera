@@ -167,6 +167,7 @@ impl Vm {
         let slot = self
             .current()
             .and_then(|frame| frame.slots(&self.registers).get(register.0 as usize))
+            .as_deref()
             .and_then(Option::as_ref)
             .map(|value| value.deref().clone());
         match slot {

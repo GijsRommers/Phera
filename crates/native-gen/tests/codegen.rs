@@ -150,6 +150,30 @@ echo run(10);
     let u0_rs = std::fs::read_to_string(dir.path().join("src/generated/u0.rs")).unwrap();
 
     assert!(cargo_toml.contains("unsafe_code = \"forbid\""));
+    assert_eq!(
+        cargo_toml.contains(r#""split-builtin-fallbacks""#),
+        phera_bytecode::SPLIT_BUILTIN_FALLBACKS
+    );
+    assert_eq!(
+        cargo_toml.contains(r#""borrowed-string-calls""#),
+        cfg!(feature = "borrowed-string-calls")
+    );
+    assert_eq!(
+        cargo_toml.contains(r#""borrowed-output-calls""#),
+        cfg!(feature = "borrowed-output-calls")
+    );
+    assert_eq!(
+        cargo_toml.contains(r#""compact-direct-entries""#),
+        cfg!(feature = "compact-direct-entries")
+    );
+    assert_eq!(
+        cargo_toml.contains(r#""compiled-sequences""#),
+        cfg!(feature = "compiled-sequences")
+    );
+    assert_eq!(
+        cargo_toml.contains(r#""aot2-class-queries""#),
+        cfg!(feature = "aot2-class-queries")
+    );
     assert!(main_rs.starts_with("#![forbid(unsafe_code)]"));
     assert!(main_rs.contains("phera_cli::main_with_native(Some(generated::registry()))"));
     assert!(mod_rs.contains("pub fn registry() -> Arc<NativeAotRegistry>"));
@@ -399,7 +423,8 @@ echo middle(10);
     // adds the guarded one.
     assert!(generated.mod_rs.contains("CompiledBodyPair::lowered("));
     assert!(generated.mod_rs.contains("::<false>") && !generated.mod_rs.contains("::<true>"));
-    let guarded = phera_native_gen::render_generated_mod(native_abi(), &generated.units, true);
+    let guarded =
+        phera_native_gen::render_generated_mod(native_abi(), &generated.units, true, false);
     assert!(guarded.contains("CompiledBodyPair::lowered_with_guarded("));
     assert!(guarded.contains("::<false>") && guarded.contains("::<true>"));
 }

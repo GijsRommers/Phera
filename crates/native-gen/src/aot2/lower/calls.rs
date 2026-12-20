@@ -10,7 +10,7 @@
 //! The callee owns its arguments: the caller copies the ones it keeps. The
 //! receiver is borrowed, since the caller holds it until the call is over.
 
-use phera_bytecode::facts::{ClassBound, ClassFlags, ClassRef, FunctionRef, SoundMask, SoundType};
+use phera_bytecode::facts::{ClassBound, ClassRef, FunctionRef, SoundMask, SoundType, UnitRef};
 use phera_bytecode::{
     CallResult, ConstId, Instruction as I, MethodSiteId, Parameter, PathId, Reg, SiteArgument,
     SymbolId,
@@ -18,7 +18,7 @@ use phera_bytecode::{
 
 use super::super::abi::{Aot2Site, ShadowFrame};
 use super::super::flow::{Arg, Kind, Plan};
-use super::super::resolve::{Callee, Constructor, MethodTargets};
+use super::super::resolve::{CLASSES_PER_ARM, Callee, Constructor, MethodTargets};
 use super::ops::discarded;
 use super::{Body, Next, Operand, Rep, Slot, State, body_name, eligible, parameter, result_of};
 
@@ -38,6 +38,8 @@ enum Given {
 struct Direct {
     /// The classes of receiver it is for; empty when it needs no test.
     classes: Vec<ClassRef>,
+    /// It is for every class with a number that is not tested before.
+    others: bool,
     target: FunctionRef,
     /// What the callee gets as `this`.
     this: String,
@@ -47,14 +49,16 @@ struct Direct {
 #[derive(Debug, Clone)]
 enum Slow {
     Method { receiver: String },
+    Named { receiver: String, name: String },
     Function,
-    Body { this: String },
+    Body { this: String, target: FunctionRef },
     Static { class: String },
     Value { callee: String },
     Construct { object: String },
 }
 
 /// One call, whatever instructions it is written as.
+#[derive(Debug, Clone)]
 struct Call {
     arms: Vec<Direct>,
     /// Absent when the arms cover every case.
@@ -88,7 +92,7 @@ impl Body<'_> {
         } = op
         {
             let target = FunctionRef {
-                unit: self.target.unit,
+                unit: UnitRef(self.home as u32),
                 function: function.0 + 1,
             };
             let args = window(args, count, !by_copy);
@@ -126,16 +130,21 @@ impl Body<'_> {
             if repeat != self.pc() {
                 return match self.direct_references(function) {
                     Some(references) => {
-                        self.reference_call(state, function, references, repeat, args, dst, result)
+                        self.reference_call(state, function, references, repeat, &args, dst, result)
                     }
                     None => self.side_exit(state),
                 };
             }
-            let unit = self.target.unit.0 as usize;
+            let unit = self.home;
             return match self.world.callee(unit, function) {
                 Callee::Native(name) => self.native_call(state, function, &name, args, dst, result),
                 _ => self.side_exit(state),
             };
+        }
+        if let I::SendSpread { src } = op {
+            // The call reads the array.
+            self.defined(state, src.index());
+            return Next::Continue;
         }
         let Some((plan, arg)) = self.flow.plan_of(index) else {
             return self.side_exit(state);
@@ -160,7 +169,7 @@ impl Body<'_> {
     fn begin(&mut self, state: &mut State, plan: &Plan, op: I) -> Option<()> {
         match op {
             I::InitCall { function } => {
-                let certain = match self.world.callee(self.target.unit.0 as usize, function) {
+                let certain = match self.world.callee(self.home, function) {
                     Callee::Php { function, loaded } => self.takes_values(function)? && loaded,
                     Callee::Native(name) => self.world.native(&name).is_some(),
                     Callee::Unknown => false,
@@ -182,7 +191,15 @@ impl Body<'_> {
                 if !targets.exhaustive && !plan.quiet {
                     let value = self.boxed(state, Operand::Reg(receiver.index())).0;
                     let name = self.name_id(method);
-                    self.decline_if(state, &format!("!rt.can_call_method({value}, {name})"));
+                    let func = self.func();
+                    let unknown = match targets.known {
+                        true => format!("rt.class_of({value}) == NO_CLASS && "),
+                        false => String::new(),
+                    };
+                    self.decline_if(
+                        state,
+                        &format!("{unknown}!rt.can_call_method({value}, {name}, {func})"),
+                    );
                 }
                 self.keep_receiver(state, plan, receiver);
             }
@@ -195,6 +212,20 @@ impl Body<'_> {
                     let guard = self.can_call_static(state, class, method)?;
                     self.decline_if(state, &guard);
                 }
+            }
+            I::DynamicMethodCall { receiver, method } => {
+                self.defined(state, receiver.index());
+                self.defined(state, method.index());
+                if !plan.quiet {
+                    let value = self.boxed(state, Operand::Reg(receiver.index())).0;
+                    let name = self.boxed(state, Operand::Reg(method.index())).0;
+                    let func = self.func();
+                    self.decline_if(
+                        state,
+                        &format!("!rt.can_call_named({value}, {name}, {func})"),
+                    );
+                }
+                self.keep_receiver(state, plan, receiver);
             }
             I::InitDynamicCall { callee } => {
                 self.defined(state, callee.index());
@@ -280,10 +311,7 @@ impl Body<'_> {
 
     /// A class with only PHP ancestors, so no exception.
     fn is_plain_class(&self, class: ClassRef) -> bool {
-        self.world
-            .class(class)
-            .flags
-            .contains(ClassFlags::LAYOUT_EXACT)
+        self.world.linked(class).slots.is_some()
     }
 
     /// `Some` when every parameter is by value, with a constant to chain on.
@@ -334,7 +362,7 @@ impl Body<'_> {
         let Kind::Op(I::InitCall { function }) = self.flow.steps[plan.init].kind else {
             return 0;
         };
-        match self.world.callee(self.target.unit.0 as usize, function) {
+        match self.world.callee(self.home, function) {
             Callee::Native(name) => self
                 .world
                 .native(&name)
@@ -370,9 +398,32 @@ impl Body<'_> {
         let Kind::Op(init) = self.flow.steps[plan.init].kind else {
             return self.side_exit(state);
         };
+        if let Some(spread) = plan.spread {
+            return self.spread_call(state, (init, spread, held), args, dst, result);
+        }
         match init {
+            I::DynamicMethodCall { receiver, method } => {
+                let slot = held.unwrap_or(receiver.index());
+                let receiver = self.boxed(state, Operand::Reg(slot)).0;
+                let name = self.boxed(state, Operand::Reg(method.index())).0;
+                self.perform(
+                    state,
+                    Call {
+                        arms: Vec::new(),
+                        slow: Some(Slow::Named { receiver, name }),
+                        callee: 0,
+                        receiver: Some(slot),
+                        args,
+                        dst: dst.index(),
+                        result,
+                        answer: Slot::VALUE,
+                        after: held.into_iter().collect(),
+                        object: None,
+                    },
+                )
+            }
             I::InitCall { function } => {
-                let unit = self.target.unit.0 as usize;
+                let unit = self.home;
                 match self.world.callee(unit, function) {
                     Callee::Php {
                         function: target,
@@ -401,21 +452,32 @@ impl Body<'_> {
             I::InitDynamicCall { callee } => {
                 let slot = held.unwrap_or(callee.index());
                 let callee = self.boxed(state, Operand::Reg(slot)).0;
-                self.perform(
-                    state,
-                    Call {
-                        arms: Vec::new(),
-                        slow: Some(Slow::Value { callee }),
-                        callee: 0,
-                        receiver: Some(slot),
-                        args,
-                        dst: dst.index(),
-                        result,
-                        answer: Slot::VALUE,
-                        after: held.into_iter().collect(),
-                        object: None,
-                    },
-                )
+                let refused = format!("{callee}.is_object() && !rt.can_call_value({callee})");
+                let call = Call {
+                    arms: Vec::new(),
+                    slow: Some(Slow::Value { callee }),
+                    callee: 0,
+                    receiver: Some(slot),
+                    args,
+                    dst: dst.index(),
+                    result,
+                    answer: Slot::VALUE,
+                    after: held.into_iter().collect(),
+                    object: None,
+                };
+                // `function (&$stack)` binds the variable itself.
+                let sends = |&send: &usize| {
+                    matches!(self.flow.steps[send].kind, Kind::Op(I::SendLocal { .. }))
+                };
+                if held.is_none()
+                    && plan.sends.iter().any(sends)
+                    && let Some(next) = self.call_or_bridge(state, plan, &refused, |body, state| {
+                        body.perform(state, call.clone())
+                    })
+                {
+                    return next;
+                }
+                self.perform(state, call)
             }
             I::New { class } => match held {
                 Some(object) => self.construct(state, class, object, args, dst, result),
@@ -423,6 +485,106 @@ impl Body<'_> {
             },
             _ => self.side_exit(state),
         }
+    }
+
+    /// A call whose last arguments are the elements of an array:
+    /// `$this->$method(...$parameters)`.
+    fn spread_call(
+        &mut self,
+        state: &mut State,
+        (init, spread, held): (I, usize, Option<usize>),
+        args: Vec<Given>,
+        dst: Reg,
+        result: CallResult,
+    ) -> Next {
+        let Kind::Op(I::SendSpread { src }) = self.flow.steps[spread].kind else {
+            return self.side_exit(state);
+        };
+        let value = |body: &mut Self, reg: Reg| {
+            let slot = held.unwrap_or(reg.index());
+            body.boxed(state, Operand::Reg(slot)).0
+        };
+        let (slow, callee) = match init {
+            I::InitCall { function } => (Slow::Function, self.symbol_id(function)),
+            I::InitMethodCall { receiver, method } => {
+                let receiver = value(self, receiver);
+                (Slow::Method { receiver }, self.name_id(method))
+            }
+            I::DynamicMethodCall { receiver, method } => {
+                let receiver = value(self, receiver);
+                let name = self.boxed(state, Operand::Reg(method.index())).0;
+                (Slow::Named { receiver, name }, 0)
+            }
+            I::InitDynamicCall { callee } => {
+                let callee = value(self, callee);
+                (Slow::Value { callee }, 0)
+            }
+            I::InitStaticCall { class, method, .. } => {
+                let Some(class) = self.class_operand(state, class) else {
+                    return self.side_exit(state);
+                };
+                (Slow::Static { class }, self.symbol_id(method))
+            }
+            _ => return self.side_exit(state),
+        };
+        // What declines is done again from the send of the array on.
+        let call = std::mem::replace(&mut self.at, spread);
+        let refused = self.site(state);
+        self.at = call;
+        let (list, count) = (self.temp(), self.temp());
+        let first = args.len();
+        let (texts, take, boxes) = self.boxed_args(state, &args);
+        let source = self.boxed(state, Operand::Reg(src.index())).0;
+        self.line(&format!(
+            "let mut {list} = [Aot2Val::UNDEF; {}];",
+            super::bridge::SPREAD
+        ));
+        self.line(&format!(
+            "let Some({count}) = rt.spread({source}, &mut {list}, {first}) else {{"
+        ));
+        self.depth += 1;
+        self.drop_boxes(&boxes);
+        let leave = self.break_decline(refused);
+        self.line(&leave);
+        self.depth -= 1;
+        self.line("};");
+        for (index, text) in texts.iter().enumerate() {
+            self.line(&format!("{list}[{index}] = {text};"));
+        }
+        let pc = self.pc();
+        let moved = take | 0xFFFF & (u32::MAX << first);
+        let taken = taken(&args);
+        let flags = self.handled(pc);
+        let site = self.site_at(state, pc, callee, flags, moved, &taken);
+        let (name, extra) = slow_text(&slow);
+        self.slow_calls = true;
+        let exit = self.temp();
+        self.line(&format!(
+            "let {exit} = {name}(rt, &{}, {site}, this, {extra}&{list}[..{count}], {});",
+            self.static_name(),
+            self.parameters()
+        ));
+        self.drop_boxes(&boxes);
+        self.line(&format!("if {exit} == Aot2Exit::DECLINED {{"));
+        self.depth += 1;
+        self.line(&format!("drop_spread(rt, &{list}[{first}..{count}]);"));
+        let leave = self.break_decline(refused);
+        self.line(&leave);
+        self.depth -= 1;
+        self.line("}");
+        let mut after = state.clone();
+        take_args(&mut after, &args);
+        let value = self.result(&after, (site, site), &exit, None);
+        *state = after;
+        let held: Vec<usize> = held.into_iter().collect();
+        self.finish_boxed(
+            state,
+            Slot::VALUE,
+            &value,
+            dst.index(),
+            discarded(result),
+            &held,
+        )
     }
 
     // What is called.
@@ -488,6 +650,7 @@ impl Body<'_> {
         let MethodTargets {
             mut arms,
             mut exhaustive,
+            mut known,
         } = self.world.method_targets(ty, name, self.scope);
         let this = match receiver {
             Some(slot) => format!("{}.handle()", self.bare(state, slot)),
@@ -501,14 +664,15 @@ impl Body<'_> {
                 arms: if direct {
                     vec![Direct {
                         classes: Vec::new(),
+                        others: false,
                         target,
                         this: this.clone(),
                     }]
                 } else {
                     Vec::new()
                 },
-                slow: (!direct).then_some(Slow::Body { this }),
-                callee: self.world.layout.function_id(target),
+                slow: (!direct).then_some(Slow::Body { this, target }),
+                callee: self.body_id(target),
                 receiver,
                 args,
                 dst: dst.index(),
@@ -521,7 +685,12 @@ impl Body<'_> {
         }
         let before = arms.len();
         arms.retain(|arm| self.fits(state, arm.target, &args));
-        exhaustive &= arms.len() == before && !arms.is_empty();
+        known &= arms.len() == before;
+        exhaustive &= known;
+        if !known {
+            arms.retain(|arm| arm.classes.len() <= CLASSES_PER_ARM);
+        }
+        let others = arms.len().wrapping_sub(1);
         let value = match receiver {
             Some(slot) => self.bare(state, slot),
             None => {
@@ -541,8 +710,10 @@ impl Body<'_> {
         let call = Call {
             arms: arms
                 .into_iter()
-                .map(|arm| Direct {
+                .enumerate()
+                .map(|(index, arm)| Direct {
                     classes: arm.classes,
+                    others: known && index == others,
                     target: arm.target,
                     this: this.clone(),
                 })
@@ -562,6 +733,15 @@ impl Body<'_> {
         self.perform(state, call)
     }
 
+    /// What [`Slow::Body`] calls `target` by.
+    fn body_id(&self, target: FunctionRef) -> u32 {
+        let is_static = match self.world.is_static(target) {
+            true => Aot2Site::STATIC_CALLEE,
+            false => 0,
+        };
+        self.world.layout.function_id(target) | is_static
+    }
+
     /// A PHP function that is certain to be the one called.
     fn known_call(
         &mut self,
@@ -577,17 +757,21 @@ impl Body<'_> {
         }
         let direct = self.fits(state, target, &args);
         let call = Call {
-            slow: (!direct).then(|| Slow::Body { this: this.clone() }),
+            slow: (!direct).then(|| Slow::Body {
+                this: this.clone(),
+                target,
+            }),
             arms: if direct {
                 vec![Direct {
                     classes: Vec::new(),
+                    others: false,
                     target,
                     this,
                 }]
             } else {
                 Vec::new()
             },
-            callee: self.world.layout.function_id(target),
+            callee: self.body_id(target),
             receiver: None,
             args,
             dst: dst.index(),
@@ -631,6 +815,11 @@ impl Body<'_> {
     ) -> Option<(FunctionRef, Option<ClassRef>, bool)> {
         let name = &self.unit.symbols.get(method.index())?.name;
         let word = self.class_word(class);
+        if word == Some("static") {
+            // The called class of a body has a number: the build knew it.
+            let target = self.world.late_static_target(name, self.scope?)?;
+            return self.takes_values(target)?.then_some((target, None, true));
+        }
         let found = match word {
             Some("self") => self.scope?,
             Some("parent") => self.world.class(self.scope?).parent?,
@@ -733,6 +922,7 @@ impl Body<'_> {
             {
                 arms.push(Direct {
                     classes: Vec::new(),
+                    others: false,
                     target,
                     this: format!("{}.handle()", self.bare(state, object)),
                 });
@@ -769,7 +959,7 @@ impl Body<'_> {
 
     /// The program-wide number of a native a word operation names.
     pub(super) fn word_native(&self, native: u32) -> Option<u32> {
-        let unit = &self.world.program.units[self.target.unit.0 as usize];
+        let unit = &self.world.program.units[self.home];
         let symbol = *unit.words.natives.get(native as usize)?;
         let symbol = self.unit.symbols.get(symbol.index())?;
         let name = symbol.fallback.as_ref().unwrap_or(&symbol.name);
@@ -789,15 +979,194 @@ impl Body<'_> {
             return self.symbol_call(state, function, args, dst, result);
         };
         let native = &self.config.natives[id as usize];
-        if native.references != 0 {
-            let references = native.references;
+        // `preg_replace($pattern, $text, $subject)`: what is left out binds
+        // nothing. The last bit stands for every parameter from there on.
+        let sent = u32::MAX
+            .checked_shr(32 - args.len().min(32) as u32)
+            .unwrap_or(0);
+        let references = native.references & sent;
+        if references != 0 {
             let pc = self.pc();
-            return self.reference_call(state, function, references, pc, args, dst, result);
+            return self.reference_call(state, function, references, pc, &args, dst, result);
         }
         if native.frameless && args.len() <= 3 {
             return self.frameless(state, id, &args, dst.index(), discarded(result));
         }
+        self.line(super::super::worth::NATIVE);
         self.symbol_call(state, function, args, dst, result)
+    }
+
+    /// Lend the inputs of a straight-line native argument window. Nothing
+    /// between the reads and the call can change a source or observe the
+    /// copies. A refusal resumes at the first read, before any copies exist.
+    pub(super) fn borrowed_window(
+        &mut self,
+        state: &mut State,
+        start: usize,
+    ) -> Option<(usize, Next)> {
+        let steps = &self.flow.steps;
+        let Kind::Op(I::Move { dst: first, .. } | I::LoadConst { dst: first, .. }) =
+            steps[start].kind
+        else {
+            return None;
+        };
+        let base = first.index();
+        if !self.is_temp(base) {
+            return None;
+        }
+        let mut call = start;
+        let (native, dst, result) = loop {
+            let step = steps.get(call)?;
+            let offset = call - start;
+            match step.kind {
+                Kind::Frameless {
+                    native,
+                    args,
+                    count,
+                    dst,
+                    result,
+                } if args == first && usize::from(count) == offset => break (native, dst, result),
+                Kind::Op(
+                    I::Move { dst, .. } | I::LoadInt { dst, .. } | I::LoadConst { dst, .. },
+                ) if offset < 3
+                    && dst.index() == base + offset
+                    && !state.get(dst.index())?.holds() => {}
+                Kind::Op(I::MakeReference { .. }) if (1..=3).contains(&offset) => {
+                    return self.borrow_output(state, start, call, first);
+                }
+                _ => return None,
+            }
+            if step.next != call + 1 || self.flow.is_start(step.next) {
+                return None;
+            }
+            call = step.next;
+        };
+        let id = self.word_native(native)?;
+        let window = base..base + (call - start);
+        for step in &steps[start..call] {
+            if let Kind::Op(I::Move { src, .. }) = step.kind
+                && (window.contains(&src.index())
+                    || state.get(src.index())?.rep() == Rep::Empty
+                    || state[src.index()].may_be(SoundMask::UNDEF))
+            {
+                return None;
+            }
+        }
+        let mut texts = [const { String::new() }; 3];
+        let mut boxes = [const { None }; 3];
+        for index in start..call {
+            let (text, made) = match self.flow.steps[index].kind {
+                Kind::Op(I::Move { src, .. }) => self.boxed(state, Operand::Reg(src.index())),
+                Kind::Op(I::LoadInt { value, .. }) => self.boxed(state, Operand::Int(value)),
+                Kind::Op(I::LoadConst { constant, .. }) => {
+                    let (slot, text) = self.constant(constant);
+                    self.constant_box(slot, text)
+                }
+                _ => unreachable!(),
+            };
+            texts[index - start] = text;
+            boxes[index - start] = made;
+        }
+        let count = call - start;
+        let answer = self.emit_frameless(state, id, &texts[..count], 0, &boxes[..count]);
+        // After success a destructor on the old destination resumes at
+        // the call with its result ready, exactly as with a copied window.
+        self.at = call;
+        state[window].fill(Slot::EMPTY);
+        self.finish_frameless(state, id, &answer, dst.index(), discarded(result));
+        Some((call, Next::Continue))
+    }
+
+    /// The last operand binds a local for output. Earlier moves and
+    /// constant loads only populate an otherwise unused argument window.
+    /// Keep the inputs in their original slots until the native returns.
+    fn borrow_output(
+        &mut self,
+        state: &mut State,
+        start: usize,
+        make: usize,
+        first: Reg,
+    ) -> Option<(usize, Next)> {
+        let steps = &self.flow.steps;
+        let call = make + 1;
+        let Kind::Op(I::CallNativeDirect {
+            function,
+            args,
+            count,
+            dst,
+            result,
+        }) = steps.get(call)?.kind
+        else {
+            return None;
+        };
+        let inputs = make - start;
+        let window = first.index()..first.index() + inputs + 1;
+        if args != first
+            || usize::from(count) != inputs + 1
+            || steps[start].pc >= steps[call].pc
+            || steps[make].next != call
+            || self.flow.is_start(call)
+            || window.contains(&dst.index())
+            || state.get(dst.index())?.holds()
+            || state.get(window.end - 1)?.holds()
+        {
+            return None;
+        }
+        let bound = self
+            .flow
+            .references
+            .iter()
+            .find(|r| r.make == make && r.call == call)?;
+        let local = bound.local;
+        let references = self.direct_references(function)?;
+        if references != 1 << inputs
+            || bound.argument != window.end - 1
+            || local < self.f.parameters.len()
+            || local == dst.index()
+            || window.contains(&local)
+        {
+            return None;
+        }
+
+        // There are at most three inputs. Keep the output separate from
+        // every source, including when a source is also used after the call.
+        let mut given = [Given::Reg {
+            reg: local,
+            take: false,
+        }; 4];
+        for (arg, step) in given.iter_mut().zip(&steps[start..make]) {
+            *arg = match step.kind {
+                Kind::Op(I::LoadConst { constant, .. }) => Given::Const(constant),
+                Kind::Op(I::Move { src, .. })
+                    if !window.contains(&src.index())
+                        && src != dst
+                        && src.index() != local
+                        && state.get(src.index())?.rep() != Rep::Empty
+                        && !state[src.index()].may_be(SoundMask::UNDEF) =>
+                {
+                    Given::Reg {
+                        reg: src.index(),
+                        take: false,
+                    }
+                }
+                _ => return None,
+            };
+        }
+        // Only a refusal can replay the reads. Exceptions, suspensions and
+        // completed calls must publish the real call PC and write back once.
+        let repeat = steps[start].pc;
+        self.at = call;
+        state[window].fill(Slot::EMPTY);
+        let done = self.reference_call(
+            state,
+            function,
+            references,
+            repeat,
+            &given[..=inputs],
+            dst,
+            result,
+        );
+        Some((call, done))
     }
 
     pub(super) fn frameless_step(
@@ -807,12 +1176,13 @@ impl Body<'_> {
         first: Reg,
         count: u16,
         dst: Reg,
+        result: CallResult,
     ) -> Next {
         let Some(id) = self.word_native(native) else {
             return self.side_exit(state);
         };
         let args = window(first, count, true);
-        self.frameless(state, id, &args, dst.index(), false)
+        self.frameless(state, id, &args, dst.index(), discarded(result))
     }
 
     fn frameless(
@@ -825,20 +1195,43 @@ impl Body<'_> {
     ) -> Next {
         self.release_early(state, dst, args, &[]);
         let (texts, take, boxes) = self.boxed_args(state, args);
+        let answer = self.emit_frameless(state, id, &texts, take, &boxes);
+        take_args(state, args);
+        self.finish_frameless(state, id, &answer, dst, discard)
+    }
+
+    fn emit_frameless(
+        &mut self,
+        state: &State,
+        id: u32,
+        texts: &[String],
+        take: u32,
+        boxes: &[Option<String>],
+    ) -> String {
         let temp = self.temp();
         let list: String = texts.iter().map(|text| format!(", {text}")).collect();
-        let take = if args.is_empty() {
+        let take = if texts.is_empty() {
             String::new()
         } else {
             format!(", {take}")
         };
         self.line(&format!(
             "let {temp} = rt.call_frameless_{}({id}{list}{take});",
-            args.len()
+            texts.len()
         ));
-        self.drop_boxes(&boxes);
+        self.drop_boxes(boxes);
         self.decline_if(state, &format!("{temp}.declined()"));
-        take_args(state, args);
+        temp
+    }
+
+    fn finish_frameless(
+        &mut self,
+        state: &mut State,
+        id: u32,
+        temp: &str,
+        dst: usize,
+        discard: bool,
+    ) -> Next {
         let mask = self.config.natives[id as usize].returns;
         let value = Slot::of(if mask == SoundMask::NONE {
             super::VALUE
@@ -846,11 +1239,11 @@ impl Body<'_> {
             mask
         });
         self.line(&format!("let {temp} = {temp}.val();"));
-        self.finish_boxed(state, value, &temp, dst, discard, &[])
+        self.finish_boxed(state, value, temp, dst, discard, &[])
     }
 
     fn direct_references(&self, function: SymbolId) -> Option<u32> {
-        match self.world.callee(self.target.unit.0 as usize, function) {
+        match self.world.callee(self.home, function) {
             Callee::Native(name) => {
                 let id = self.world.native(&name)?;
                 Some(self.config.natives[id as usize].references)
@@ -869,7 +1262,7 @@ impl Body<'_> {
         function: SymbolId,
         references: u32,
         repeat: u32,
-        args: Vec<Given>,
+        args: &[Given],
         dst: Reg,
         result: CallResult,
     ) -> Next {
@@ -895,7 +1288,7 @@ impl Body<'_> {
                 bound.push((index, reg));
             }
         }
-        self.release_early(state, dst.index(), &args, &[]);
+        self.release_early(state, dst.index(), args, &[]);
         for &(_, reg) in &bound {
             let text = self.owned_copy(state, reg);
             let any = Slot::of(SoundMask(super::VALUE.0 | SoundMask::UNDEF.0));
@@ -904,9 +1297,9 @@ impl Body<'_> {
             }
             state[reg] = any;
         }
-        let (texts, take, boxes) = self.boxed_args(state, &args);
+        let (texts, take, boxes) = self.boxed_args(state, args);
         let pc = self.pc();
-        let taken = taken(&args);
+        let taken = taken(args);
         let flags = self.handled(pc);
         let callee = self.symbol_id(function);
         let site = self.site_at(state, pc, callee, flags, take, &taken);
@@ -929,7 +1322,7 @@ impl Body<'_> {
             self.line(&format!("r{reg} = {list}[{index}];"));
         }
         let mut after = state.clone();
-        take_args(&mut after, &args);
+        take_args(&mut after, args);
         let value = self.result(&after, (site, refused), &exit, None);
         *state = after;
         for &(_, reg) in &bound {
@@ -956,13 +1349,13 @@ impl Body<'_> {
 
     /// Whether the call can go straight to the compiled body.
     fn fits(&self, state: &State, target: FunctionRef, args: &[Given]) -> bool {
-        let Some((_, f)) = self.world.function(target) else {
+        let Some((unit, f)) = self.world.function(target) else {
             return false;
         };
         self.compiled
             .get(&target)
             .is_some_and(|info| info.body || info.leaf && lends(state, args))
-            && eligible(f).is_ok()
+            && eligible(unit, f).is_ok()
             && args.len() <= f.parameters.len()
             && f.parameters.iter().enumerate().all(|(index, parameter)| {
                 !parameter.variadic
@@ -1119,11 +1512,14 @@ impl Body<'_> {
                 self.line(&format!("let {class} = rt.class_of({receiver});"));
                 let mut start = format!("let {exit} = ");
                 for (index, arm) in arms.iter().enumerate() {
-                    let test: Vec<String> = arm
-                        .classes
-                        .iter()
-                        .map(|known| format!("{class} == {}", known.0))
-                        .collect();
+                    let test: Vec<String> = match arm.others {
+                        true => vec![format!("{class} != NO_CLASS")],
+                        false => arm
+                            .classes
+                            .iter()
+                            .map(|known| format!("{class} == {}", known.0))
+                            .collect(),
+                    };
                     if slow.is_none() && index + 1 == arms.len() {
                         self.line("} else {");
                     } else {
@@ -1141,6 +1537,21 @@ impl Body<'_> {
         }
         let mut after = state.clone();
         take_args(&mut after, &call.args);
+        if self.forwards_result(&call, &after) {
+            // The caller must remain observable until the callee actually
+            // returns. A decline or suspension still needs the call site.
+            let leave = self.break_exit(site, &exit);
+            self.line(&format!(
+                "if !matches!({exit}, Aot2Exit::Return(_)) {{ {leave} }}"
+            ));
+            for (reg, slot) in after.iter().enumerate() {
+                if slot.holds() {
+                    self.line(&format!("drop_ref(rt, r{reg});"));
+                }
+            }
+            self.line(&format!("return {exit};"));
+            return Next::Ends;
+        }
         let failed = call
             .object
             .filter(|_| call.slow.is_none())
@@ -1159,6 +1570,24 @@ impl Body<'_> {
         }
     }
 
+    /// Forward an already boxed answer through `return f(...)` without
+    /// writing the result register, unboxing it or building a return frame.
+    fn forwards_result(&self, call: &Call, after: &State) -> bool {
+        let next = self.flow.steps[self.at].next;
+        let Some(step) = self.flow.steps.get(next) else {
+            return false;
+        };
+        matches!(step.kind, Kind::Op(I::Return { src }) if src.index() == call.dst)
+            && !self.flow.is_start(next)
+            && call.object.is_none()
+            && call.result == CallResult::Used
+            && self.f.handlers.is_empty()
+            && !after.iter().any(|slot| slot.can_destruct())
+            && self
+                .world
+                .admits(self.unit, self.f.return_type, self.scope, call.answer.ty())
+    }
+
     fn nested(&mut self, emit: impl FnOnce(&mut Self)) {
         self.depth += 1;
         emit(self);
@@ -1166,8 +1595,8 @@ impl Body<'_> {
     }
 
     /// Takes apart how a call ended, and names the value it returned. The two
-    /// sites are for an exception and for everything else that leaves.
-    fn result(
+    /// sites distinguish a completed call from a refusal before any effect.
+    pub(super) fn result(
         &mut self,
         after: &State,
         (site, refused): (usize, usize),
@@ -1195,7 +1624,16 @@ impl Body<'_> {
             self.depth -= 1;
             self.line("}");
         }
-        let leave = self.break_exit(refused, "exit");
+        // A suspended native has already consumed its arguments. Only a
+        // refusal may restart at the send with those registers still live.
+        if site != refused {
+            let leave = self.break_exit(refused, "Aot2Exit::DECLINED");
+            self.line(&format!(
+                "Aot2Exit::DECLINED => {},",
+                leave.trim_end_matches(';')
+            ));
+        }
+        let leave = self.break_exit(site, "exit");
         self.line(&format!("exit => {}", leave.trim_end_matches(';')));
         self.depth -= 1;
         self.line("};");
@@ -1316,6 +1754,7 @@ impl Body<'_> {
         }
         let observes = self.compiled[&arm.target].observes;
         self.callees.insert(arm.target);
+        self.targets.push(arm.target);
         self.admit_all(state, call, arm.target, site);
         if observes {
             let leave = self.break_decline(site);
@@ -1343,15 +1782,11 @@ impl Body<'_> {
 
     fn slow(&mut self, state: &State, call: &Call, site: usize, slow: &Slow) {
         self.slow_calls = true;
+        if let &Slow::Body { target, .. } = slow {
+            self.named.insert(target);
+        }
         let (texts, _, boxes) = self.boxed_args(state, &call.args);
-        let (name, extra) = match slow {
-            Slow::Method { receiver } => ("slow_method", format!("{receiver}, ")),
-            Slow::Function => ("slow_function", String::new()),
-            Slow::Body { this } => ("slow_body", format!("{this}, ")),
-            Slow::Static { class } => ("slow_static", format!("{class}, ")),
-            Slow::Value { callee } => ("slow_value", format!("{callee}, ")),
-            Slow::Construct { object } => ("slow_construct", format!("{object}, ")),
-        };
+        let (name, extra) = slow_text(slow);
         let text = format!(
             "{name}(rt, &{}, {site}, this, {extra}&[{}], {})",
             self.static_name(),
@@ -1367,6 +1802,23 @@ impl Body<'_> {
         self.line(&exit);
     }
 
+    /// `clone`, which calls `__clone` on the copy.
+    pub(super) fn clone_call(&mut self, state: &mut State, dst: usize, src: usize, made: Slot) {
+        self.slow_calls = true;
+        let site = self.site(state);
+        let object = self.bare(state, src);
+        let exit = self.temp();
+        self.line(&format!(
+            "let {exit} = slow_clone(rt, &{}, {site}, this, {object}, &[], {});",
+            self.static_name(),
+            self.parameters()
+        ));
+        let leave = self.break_decline(site);
+        self.line(&format!("if {exit} == Aot2Exit::DECLINED {{ {leave} }}"));
+        let value = self.result(&state.clone(), (site, site), &exit, None);
+        self.replace(state, dst, made, &value);
+    }
+
     /// A getter as one of several arms: its answer, boxed like the others'.
     fn inline_arm(&mut self, state: &State, call: &Call, site: usize, arm: &Direct) {
         self.leaves.insert(arm.target);
@@ -1380,8 +1832,14 @@ impl Body<'_> {
         };
         let leave = self.break_decline(site);
         let leave = leave.trim_end_matches(';');
+        let drops = leaf_drops(state, &call.args);
+        let answer = if drops.is_empty() {
+            format!("Aot2Exit::Return({boxed})")
+        } else {
+            format!("{{ {drops} Aot2Exit::Return({boxed}) }}")
+        };
         self.line(&format!(
-            "match {}_leaf(rt, {}{args}) {{ Some(v) => Aot2Exit::Return({boxed}), None => {leave} }}",
+            "match {}_leaf(rt, {}{args}) {{ Some(v) => {answer}, None => {leave} }}",
             body_name(arm.target),
             arm.this
         ));
@@ -1402,6 +1860,10 @@ impl Body<'_> {
         ));
         self.nested_decline(state);
         self.line("};");
+        let drops = leaf_drops(state, &call.args);
+        if !drops.is_empty() {
+            self.line(&drops);
+        }
         take_args(state, &call.args);
         self.finish(
             state,
@@ -1497,6 +1959,19 @@ impl Body<'_> {
     }
 }
 
+/// The helper for a way through the runtime, and its first arguments.
+fn slow_text(slow: &Slow) -> (&'static str, String) {
+    match slow {
+        Slow::Method { receiver } => ("slow_method", format!("{receiver}, ")),
+        Slow::Named { receiver, name } => ("slow_named", format!("{receiver}, {name}, ")),
+        Slow::Function => ("slow_function", String::new()),
+        Slow::Body { this, .. } => ("slow_body", format!("{this}, ")),
+        Slow::Static { class } => ("slow_static", format!("{class}, ")),
+        Slow::Value { callee } => ("slow_value", format!("{callee}, ")),
+        Slow::Construct { object } => ("slow_construct", format!("{object}, ")),
+    }
+}
+
 /// Arguments in consecutive registers.
 fn window(first: Reg, count: u16, take: bool) -> Vec<Given> {
     (0..usize::from(count))
@@ -1517,9 +1992,21 @@ fn taken(args: &[Given]) -> Vec<usize> {
         .collect()
 }
 
-/// Whether the call leaves every argument's reference with the caller.
+/// An inlined leaf borrows its arguments. The caller can release a
+/// transferred scalar itself, provided doing so cannot run user code.
 fn lends(state: &State, args: &[Given]) -> bool {
-    !taken(args).into_iter().any(|reg| state[reg].holds())
+    !taken(args).into_iter().any(|reg| state[reg].can_destruct())
+}
+
+/// The leaf owns its answer, even when it returns a borrowed argument.
+/// Release moved inputs only on success. A decline restarts the call.
+fn leaf_drops(state: &State, args: &[Given]) -> String {
+    taken(args)
+        .into_iter()
+        .filter(|&reg| state[reg].holds())
+        .map(|reg| format!("drop_ref(rt, r{reg});"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn take_args(state: &mut State, args: &[Given]) {

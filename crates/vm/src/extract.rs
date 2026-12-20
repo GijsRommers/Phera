@@ -98,7 +98,10 @@ impl Vm {
             if register.is_none() && self.in_global_scope() && self.globals.get(name).is_some() {
                 return SymbolStatus::Defined;
             }
-            match register.and_then(|register| frame.slots(&self.registers).get(register.index())) {
+            match register
+                .and_then(|register| frame.slots(&self.registers).get(register.index()))
+                .as_deref()
+            {
                 Some(Some(_)) => SymbolStatus::Defined,
                 Some(None) => SymbolStatus::Undefined,
                 None => SymbolStatus::Missing,

@@ -28,9 +28,12 @@
 //! `rc_mask` of an exit is a constant in its site, not something the body
 //! keeps up to date.
 
+mod bridge;
 mod calls;
+mod constants;
 mod ops;
 mod paths;
+mod statics;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -41,7 +44,10 @@ use phera_bytecode::facts::{
 use phera_bytecode::{CompiledUnit, Function, Instruction as I, SymbolId};
 
 use super::flow::{Arg, Flow, landing_of};
-use super::resolve::World;
+use phera_vm::aot2::fallback_sites;
+
+use super::resolve::{Namespaced, World};
+use super::worth::{DECLINED, Worth};
 use super::{Aot2Config, abi};
 
 /// A site's slots are one `u64` each way.
@@ -61,7 +67,6 @@ pub enum SkipReason {
     /// `$$name`, `extract`, `include`: variables reachable by name.
     DynamicScope,
     /// `func_get_args` and its relatives.
-    ObservesArguments,
     /// A closure with `use` variables.
     Captures,
     TooManyParameters,
@@ -71,6 +76,9 @@ pub enum SkipReason {
     Irreducible,
     /// The first block always leaves for the interpreter at this instruction.
     Unsupported(u32),
+    /// It calls `strlen()` in a namespace where the program also has
+    /// `App\strlen`: which one is meant is settled when the call first runs.
+    Shadowed,
     /// `self` and `$this` differ per class that uses the trait.
     TraitMethod,
     Malformed,
@@ -272,10 +280,13 @@ pub(super) struct Lowered {
     pub callees: BTreeSet<FunctionRef>,
     /// Functions it has inline.
     pub leaves: BTreeSet<FunctionRef>,
+    /// Functions it has called by their number.
+    pub named: BTreeSet<FunctionRef>,
     /// It hands control to code the generator does not know.
     pub slow_calls: bool,
     pub words: usize,
     pub sites: usize,
+    pub worth: Worth,
 }
 
 pub(super) struct Body<'a> {
@@ -283,9 +294,13 @@ pub(super) struct Body<'a> {
     config: &'a Aot2Config,
     compiled: &'a CompiledSet,
     target: FunctionRef,
+    /// The file its instructions are in.
+    home: usize,
     unit: &'a CompiledUnit,
     f: &'a Function,
     flow: Flow,
+    /// Static variables that are read again before each use.
+    statics: Vec<statics::WrittenStatic>,
     scope: Option<ClassRef>,
     is_static: bool,
     mode: Mode,
@@ -314,8 +329,19 @@ pub(super) struct Body<'a> {
     exits: bool,
     callees: BTreeSet<FunctionRef>,
     leaves: BTreeSet<FunctionRef>,
+    named: BTreeSet<FunctionRef>,
     slow_calls: bool,
+    worth: Worth,
+    /// The functions the step being lowered may call directly.
+    targets: Vec<FunctionRef>,
+    /// The block being lowered ends in the interpreter or in a `throw`.
+    is_cold: bool,
+    /// Where the blocks are that the step being lowered has inside it.
+    nested: Vec<std::ops::Range<usize>>,
     failure: Option<SkipReason>,
+    /// Inside an attempt ([`Body::attempt`]): its label, where a decline
+    /// goes instead of to the interpreter.
+    fallback: Option<usize>,
 }
 
 /// Blocks in the nesting order generated code gives them: reverse postorder,
@@ -329,6 +355,8 @@ struct Graph {
     merges: Vec<Vec<usize>>,
     is_merge: Vec<bool>,
     is_loop: Vec<bool>,
+    /// In how many loops each block is.
+    depth: Vec<u32>,
 }
 
 impl Graph {
@@ -415,11 +443,28 @@ impl Graph {
                 merges[dominator[block]].push(block);
             }
         }
+        // A loop is what reaches a jump back to its head without the head.
+        let mut depth = vec![0; blocks];
+        for &head in sequence.iter().filter(|&&block| is_loop[block]) {
+            let mut inside = vec![false; blocks];
+            inside[head] = true;
+            let back = predecessors[head].iter().copied();
+            let mut open: Vec<usize> = back.filter(|&from| order[from] >= order[head]).collect();
+            while let Some(block) = open.pop() {
+                if !std::mem::replace(&mut inside[block], true) {
+                    open.extend(&predecessors[block]);
+                }
+            }
+            for (depth, _) in depth.iter_mut().zip(inside).filter(|(_, inside)| *inside) {
+                *depth += 1;
+            }
+        }
         Ok(Self {
             order,
             merges,
             is_merge,
             is_loop,
+            depth,
         })
     }
 }
@@ -452,15 +497,13 @@ pub(super) fn body_name(target: FunctionRef) -> String {
 }
 
 /// Functions no body can stand for, whatever their instructions.
-pub(super) fn eligible(f: &Function) -> Result<(), SkipReason> {
+pub(super) fn eligible(unit: &CompiledUnit, f: &Function) -> Result<(), SkipReason> {
     if f.is_generator {
         Err(SkipReason::Generator)
     } else if f.returns_reference {
         Err(SkipReason::ReturnsReference)
-    } else if f.dynamic_scope {
+    } else if f.dynamic_scope && reads_names(unit, f) {
         Err(SkipReason::DynamicScope)
-    } else if f.observes_arguments {
-        Err(SkipReason::ObservesArguments)
     } else if f.captures > 0 {
         Err(SkipReason::Captures)
     } else if f.parameters.iter().any(|parameter| parameter.by_reference) {
@@ -472,23 +515,57 @@ pub(super) fn eligible(f: &Function) -> Result<(), SkipReason> {
     }
 }
 
+/// The lowercase name of the function a call finds, as far as its own
+/// namespace can tell.
+pub(super) fn called_name(unit: &CompiledUnit, op: I) -> Option<String> {
+    let I::InitCall { function } = op else {
+        return None;
+    };
+    let symbol = unit.symbols.get(function.index())?;
+    let name = symbol.fallback.as_ref().unwrap_or(&symbol.name);
+    Some(name.trim_start_matches('\\').to_ascii_lowercase())
+}
+
+/// Whether variables can be changed by name, or read in a way
+/// [`bridge::reads_scope`] does not know. The compiler also says so of a
+/// function that asks for its arguments with `func_get_args()`, which the
+/// interpreter answers from the waiting frame.
+fn reads_names(unit: &CompiledUnit, f: &Function) -> bool {
+    use phera_bytecode::PathBase;
+    let known = |op: &I| {
+        matches!(op, I::BuiltinFrame { .. })
+            || called_name(unit, *op).is_some_and(|name| {
+                let asks = ["func_get_args", "func_get_arg", "func_num_args"];
+                asks.contains(&&*name) || bridge::SCOPE_READERS.contains(&&*name)
+            })
+    };
+    let named = |path: &phera_bytecode::Path| matches!(path.base, PathBase::Named(_));
+    let reaches = |op: &I| {
+        matches!(
+            op,
+            I::Eval { .. } | I::Include { .. } | I::BindDynamicGlobal { .. }
+        ) || called_name(unit, *op).is_some_and(|name| ["extract", "parse_str"].contains(&&*name))
+    };
+    !f.instructions.iter().any(known)
+        || f.paths.iter().any(named)
+        || f.instructions.iter().any(reaches)
+}
+
 /// A function short enough to evaluate inside its callers, and without any
 /// effect: if it meets something unusual it is simply called, by PHP's rules.
 ///
 /// The facts tag the ones whose `$this` has an exact class. Reading a slot
 /// all subclasses share is just as pure, so a short body is enough here.
 pub(super) fn is_leaf(world: &World<'_>, target: FunctionRef) -> bool {
-    let Some((_, f)) = world.function(target) else {
+    let Some((unit, f)) = world.function(target) else {
         return false;
     };
-    let tagged = world.program.units[target.unit.0 as usize]
-        .facts
-        .functions
-        .get(target.function as usize)
+    let tagged = world
+        .facts(target)
         .is_some_and(|facts| facts.flags.contains(FunctionFlags::INLINE_LEAF));
     (tagged || f.instructions.len() <= MAX_LEAF)
         && f.handlers.is_empty()
-        && eligible(f).is_ok()
+        && eligible(unit, f).is_ok()
         && f.parameters.iter().all(|p| !p.variadic && !p.has_default)
         && f.instructions.iter().all(|op| {
             matches!(
@@ -522,27 +599,42 @@ impl<'a> Body<'a> {
         mode: Mode,
     ) -> Result<Lowered, SkipReason> {
         let (unit, f) = world.function(target).ok_or(SkipReason::Malformed)?;
-        eligible(f)?;
+        eligible(unit, f)?;
         if world.is_trait_method(target) {
             return Err(SkipReason::TraitMethod);
         }
-        let words = world.program.units[target.unit.0 as usize]
+        let source = world.source(target);
+        let is_shadowed = |op: &I| match *op {
+            I::InitCall { function } | I::GuardBuiltin { function, .. } => {
+                world.namespaced(source.unit.0 as usize, function) == Namespaced::Either
+            }
+            _ => false,
+        };
+        if f.instructions.iter().any(is_shadowed) {
+            return Err(SkipReason::Shadowed);
+        }
+        let words = world.program.units[source.unit.0 as usize]
             .words
             .functions
-            .get(target.function as usize)
+            .get(source.function as usize)
             .ok_or(SkipReason::Malformed)?;
-        let flow = Flow::new(f, words)?;
+        let owner = world.owner(target).map(|(class, _)| class);
+        let home = source.unit.0 as usize;
+        let flow = Flow::new(f, words, |plan, steps| {
+            mode == Mode::Body && bridge::is_foreign((world, config), (home, f, owner), plan, steps)
+        })?;
         let blocks = flow.starts.len() + f.handlers.len();
         let slots = flow.slots;
-        let owner = world.owner(target).map(|(class, _)| class);
         let mut body = Self {
             world,
             config,
             compiled,
             target,
+            home: source.unit.0 as usize,
             unit,
             f,
             flow,
+            statics: Vec::new(),
             scope: owner,
             is_static: world.is_static(target),
             mode,
@@ -564,9 +656,16 @@ impl<'a> Body<'a> {
             exits: false,
             callees: BTreeSet::new(),
             leaves: BTreeSet::new(),
+            named: BTreeSet::new(),
             slow_calls: false,
+            worth: Worth::default(),
+            targets: Vec::new(),
+            is_cold: false,
+            nested: Vec::new(),
             failure: None,
+            fallback: None,
         };
+        body.statics = body.written_statics();
         body.analyze()?;
         body.graph = Graph::new(blocks, &body.edges)?;
         body.emit()
@@ -599,6 +698,7 @@ impl<'a> Body<'a> {
         self.out.clear();
         self.callees.clear();
         self.leaves.clear();
+        self.named.clear();
         self.slow_calls = false;
         Ok(())
     }
@@ -619,9 +719,11 @@ impl<'a> Body<'a> {
             source,
             callees: self.callees,
             leaves: self.leaves,
+            named: self.named,
             slow_calls: self.slow_calls,
             words: self.flow.words,
             sites: self.sites.len(),
+            worth: self.worth,
         })
     }
 
@@ -656,6 +758,20 @@ impl<'a> Body<'a> {
     }
 
     fn block(&mut self, block: usize) {
+        // Blocks nest in the step that jumps to them, which has an account of
+        // its own.
+        let start = self.out.len();
+        let nested = std::mem::take(&mut self.nested);
+        let targets = std::mem::take(&mut self.targets);
+        let is_cold = std::mem::replace(&mut self.is_cold, false);
+        self.steps_of(block);
+        self.nested = nested;
+        self.nested.push(start..self.out.len());
+        self.targets = targets;
+        self.is_cold = is_cold;
+    }
+
+    fn steps_of(&mut self, block: usize) {
         let Some(mut state) = self.entry[block].clone() else {
             self.failure = Some(SkipReason::Malformed);
             return;
@@ -665,9 +781,45 @@ impl<'a> Body<'a> {
             return self.landing(handler, &mut state);
         }
         let mut index = self.flow.starts[block];
+        let depth = self.graph.depth.get(block).copied().unwrap_or(0);
+        let mut worth = Worth::default();
         loop {
             self.at = index;
-            let next = match self.step(&mut state, index) {
+            let mut start = self.out.len();
+            self.nested.clear();
+            self.targets.clear();
+            self.passes_site();
+            let next = if let Some(next) = self.statics_before(&mut state, index) {
+                next
+            } else if let Some(last) = self.joined_constants(&mut state, index) {
+                index = last;
+                Next::Continue
+            } else if self.statics.is_empty()
+                && let Some((call, next)) = self.borrowed_window(&mut state, index)
+            {
+                index = call;
+                next
+            } else {
+                self.step(&mut state, index)
+            };
+            if self.emitting {
+                let source = self.world.source(self.target);
+                let kernel = self.config.kernels.contains(&source).then_some(self.target);
+                let mut text = String::new();
+                for nested in &self.nested {
+                    text.push_str(&self.out[start..nested.start]);
+                    start = nested.end;
+                }
+                text.push_str(&self.out[start..]);
+                worth.step((depth, kernel), &text, &self.targets);
+                // A `throw` or a way out is what rarely happens.
+                let ends =
+                    matches!(next, Next::Ends) || self.flow.is_start(self.flow.steps[index].next);
+                if ends && !self.is_cold {
+                    self.worth.add(std::mem::take(&mut worth));
+                }
+            }
+            let next = match next {
                 Next::Ends => return,
                 Next::Continue => self.flow.steps[index].next,
             };
@@ -682,6 +834,33 @@ impl<'a> Body<'a> {
         }
     }
 
+    /// Notes that a call in a namespace ran, for which PHP then keeps the
+    /// global function it found.
+    fn passes_site(&mut self) {
+        let pc = self.flow.steps[self.at].pc;
+        let (I::InitCall { function } | I::GuardBuiltin { function, .. }) =
+            self.f.instructions[pc as usize]
+        else {
+            return;
+        };
+        if self.world.namespaced(self.home, function) != Namespaced::Global {
+            return;
+        }
+        let source = self.world.source(self.target);
+        let is_copy = source != self.target;
+        let layout = &self.world.layout;
+        let first = match is_copy {
+            true => layout.copy_sites[self.target.function as usize],
+            false => layout.sites[self.home],
+        };
+        let site = fallback_sites(self.unit)
+            .filter(|&(function, _)| !is_copy || function == source.function)
+            .position(|site| site == (source.function, pc));
+        if let Some(site) = site {
+            self.line(&format!("rt.passes({});", first + site as u32));
+        }
+    }
+
     /// Where an exception arrives: drops what the `try` block had under way
     /// and gives the handler its exception.
     fn landing(&mut self, handler: usize, state: &mut State) {
@@ -689,8 +868,15 @@ impl<'a> Body<'a> {
         let handler_data = &f.handlers[handler];
         let pc = self.throwers[handler];
         self.at = self.flow.steps.partition_point(|step| step.pc < pc);
-        let registers = usize::from(f.registers);
-        let under_way = (registers..state.len()).filter(|&slot| state[slot].holds());
+        let caught = handler_data
+            .catch
+            .and_then(|target| self.flow.step_at(target));
+        let kept = |slot: usize| {
+            slot < self.flow.first_pending
+                && caught.is_some_and(|step| self.flow.live.contains(step, slot))
+        };
+        let under_way = (self.flow.first_iterator..state.len())
+            .filter(|&slot| state[slot].holds() && !kept(slot));
         let abandoned: Vec<usize> = handler_data
             .cleanup
             .iter()
@@ -769,19 +955,7 @@ impl<'a> Body<'a> {
             self.failure = Some(SkipReason::Malformed);
             return;
         };
-        for (slot, (&old, &new)) in state.iter().zip(&to).enumerate() {
-            let absent = old.rep() == Rep::Empty || old == Slot::UNDEF;
-            let same = old.rep() == new.rep() && !absent;
-            if same || new.rep() == Rep::Empty || new == Slot::UNDEF {
-                continue;
-            }
-            let value = if absent {
-                "Aot2Val::UNDEF".to_owned()
-            } else {
-                self.owned_copy(state, slot)
-            };
-            self.line(&format!("r{slot} = {value};"));
-        }
+        self.adapt(state, &to);
         if self.graph.order[block] <= self.graph.order[from] {
             let outer = self.at;
             if let Some(step) = step {
@@ -801,6 +975,24 @@ impl<'a> Body<'a> {
             self.tree(block);
             self.at = outer;
             self.current = from;
+        }
+    }
+
+    /// Turns the registers of one state into the representations of a state
+    /// it was joined into.
+    fn adapt(&mut self, state: &State, to: &State) {
+        for (slot, (&old, &new)) in state.iter().zip(to).enumerate() {
+            let absent = old.rep() == Rep::Empty || old == Slot::UNDEF;
+            let same = old.rep() == new.rep() && !absent;
+            if same || new.rep() == Rep::Empty || new == Slot::UNDEF {
+                continue;
+            }
+            let value = if absent {
+                "Aot2Val::UNDEF".to_owned()
+            } else {
+                self.owned_copy(state, slot)
+            };
+            self.line(&format!("r{slot} = {value};"));
         }
     }
 
@@ -874,6 +1066,11 @@ impl<'a> Body<'a> {
     fn set(&mut self, state: &mut State, slot: usize, value: Slot, text: &str) {
         self.note_rep(slot, value);
         state[slot] = value;
+        // Readers know this from the state, and a register that never holds
+        // anything else has no local.
+        if value == Slot::UNDEF {
+            return;
+        }
         // What a step computes can already be in the right place.
         let place = match value.rep() {
             Rep::Int => format!("i{slot}"),
@@ -983,8 +1180,15 @@ impl<'a> Body<'a> {
 
     // Exits.
 
+    /// Where the interpreter goes on when this step leaves. Nothing made
+    /// the references of a native call yet, so that repeats from the first.
     fn pc(&self) -> u32 {
-        self.flow.steps[self.at].pc
+        let at = self.at;
+        let made = self.flow.references.iter();
+        let first = made
+            .filter(|bound| bound.make < at && at < bound.call)
+            .fold(at, |first, bound| first.min(bound.make));
+        self.flow.steps[first].pc
     }
 
     fn site(&mut self, state: &State) -> usize {
@@ -1059,6 +1263,9 @@ impl<'a> Body<'a> {
 
     /// The statement that leaves at `site` without having had an effect.
     fn break_decline(&mut self, site: usize) -> String {
+        if let Some(label) = self.fallback {
+            return format!("break 'q{label};");
+        }
         self.declines = true;
         match self.mode {
             Mode::Body => format!("break 'd {site};"),
@@ -1067,6 +1274,9 @@ impl<'a> Body<'a> {
     }
 
     fn decline(&mut self, state: &State) {
+        if let Some(label) = self.fallback {
+            return self.line(&format!("break 'q{label};"));
+        }
         let site = self.site(state);
         if self.mode == Mode::Leaf {
             for (slot, value) in state.iter().enumerate() {
@@ -1131,15 +1341,15 @@ impl<'a> Body<'a> {
     }
 
     fn constant_id(&self, id: phera_bytecode::ConstId) -> u32 {
-        self.world.layout.constants[self.target.unit.0 as usize] + id.0
+        self.world.layout.constants[self.home] + id.0
     }
 
     fn name_id(&self, id: phera_bytecode::NameId) -> u32 {
-        self.world.layout.names[self.target.unit.0 as usize] + id.0
+        self.world.layout.names[self.home] + id.0
     }
 
     fn symbol_id(&self, id: SymbolId) -> u32 {
-        self.world.layout.symbols[self.target.unit.0 as usize] + id.0
+        self.world.layout.symbols[self.home] + id.0
     }
 
     /// The running function's dense number.
@@ -1375,11 +1585,12 @@ impl<'a> Body<'a> {
             0
         };
         format!(
-            "static {}: Aot2Fn = Aot2Fn {{\n    func_id: {},\n    frame_flags: {flags},\n    params: {},\n    slots: &{slots:?},\n    sites: &[\n{sites}    ],\n    reps: &[\n{sets}    ],\n    pending: &[{}],\n}};\n",
+            "static {}: Aot2Fn = Aot2Fn {{\n    func_id: {},\n    frame_flags: {flags},\n    params: {},\n    slots: &{slots:?},\n    sites: &[\n{sites}    ],\n    reps: &[\n{sets}    ],\n    pending: &[{}],\n    statics: &{:?},\n}};\n",
             self.static_name(),
             self.world.layout.function_id(self.target),
             self.f.parameters.len(),
-            pending.join(", ")
+            pending.join(", "),
+            self.statics.iter().map(|it| it.row()).collect::<Vec<_>>()
         )
     }
 }
@@ -1392,11 +1603,7 @@ fn result_of(world: &World<'_>, f: &Function, target: FunctionRef) -> Slot {
     if f.return_type.is_some() {
         return Slot::typed(world.declared_in(target, f.return_type));
     }
-    let facts = world.program.units[target.unit.0 as usize]
-        .facts
-        .functions
-        .get(target.function as usize);
-    match facts {
+    match world.facts(target) {
         Some(facts)
             if facts.returns.mask.intersects(VALUE)
                 && world

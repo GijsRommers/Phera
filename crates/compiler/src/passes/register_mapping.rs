@@ -352,6 +352,155 @@ impl Instruction {
     }
 }
 
+fn branch_target(op: &Instruction) -> Option<usize> {
+    use Instruction as I;
+    Some(match op {
+        I::Jump(t)
+        | I::Branch { target: t, .. }
+        | I::BranchNull { target: t, .. }
+        | I::BranchNotNull { target: t, .. }
+        | I::BranchCompare { target: t, .. }
+        | I::BranchCompareInt { target: t, .. }
+        | I::BranchInstanceOf { target: t, .. }
+        | I::BranchDynamicInstanceOf { target: t, .. }
+        | I::GuardBuiltin { call: t, .. }
+        | I::IterNext { end: t, .. }
+        | I::DefaultCheck { passed: t, .. }
+        | I::StaticCheck { initialized: t, .. } => t.0,
+        _ => return None,
+    })
+}
+
+/// Pack registers from mutually exclusive arms in the same frame slots.
+/// The bit for a temporary stays set from *any* mention until an explicit
+/// clear. Thus even a read, a delayed argument path or a conditional write
+/// conservatively reserves its slot. A clear must itself conflict with every
+/// other occupied slot, including on paths where its operand was empty.
+///
+/// Keep registers in ascending order whenever they can coexist: unwinding
+/// an interrupted expression must release its objects in the original order.
+fn pack_branches(function: &mut crate::ir::Function) -> bool {
+    use Instruction as I;
+    let locals = function.locals.len();
+    let temps = function.registers - locals;
+    let code = &mut function.instructions;
+    // Bound scratch space and compile time. Finally subroutines resume at
+    // dynamic targets, which the ordinary branch graph does not describe.
+    if !(8..=128).contains(&temps)
+        || code.len() > 8192
+        || function.handlers.len() > 4
+        || function.handlers.iter().any(|h| h.finally.is_some())
+    {
+        return false;
+    }
+    let bit = |reg: Reg| reg.index().checked_sub(locals).map_or(0, |i| 1u128 << i);
+    let mut pinned = 0;
+    for handler in &function.handlers {
+        pinned |= bit(handler.exception);
+        for &reg in &handler.cleanup {
+            pinned |= bit(reg);
+        }
+    }
+    let mut operands = Vec::with_capacity(code.len());
+    for op in code.iter_mut() {
+        let mut touched = 0;
+        op.map_registers(|reg| {
+            touched |= bit(reg);
+            reg
+        });
+        operands.push(touched);
+    }
+    let mut incoming = vec![0u128; code.len() + 1];
+    let mut conflicts = [pinned; 128];
+    for pass in 0..8 {
+        let mut changed = false;
+        for (ip, op) in code.iter().enumerate() {
+            let touched = operands[ip];
+            let during = incoming[ip] | touched;
+            let mut bits = touched;
+            while bits != 0 {
+                let i = bits.trailing_zeros() as usize;
+                conflicts[i] |= during;
+                bits &= bits - 1;
+            }
+            // Catch entry may see the state before or after a failing
+            // instruction. Exception and cleanup registers are never shared.
+            for handler in &function.handlers {
+                if (handler.start.index()..handler.end.index()).contains(&ip)
+                    && let Some(target) = handler.catch
+                {
+                    let entry = &mut incoming[target.index()];
+                    changed |= target.index() <= ip && during & !*entry != 0;
+                    *entry |= during;
+                }
+            }
+            let after = if matches!(op, I::Clear { .. }) {
+                during & !touched
+            } else {
+                during
+            };
+            if let Some(target) = branch_target(op) {
+                changed |= target <= ip && after & !incoming[target] != 0;
+                incoming[target] |= after;
+            }
+            if !matches!(
+                op,
+                I::Jump(_)
+                    | I::Return(_)
+                    | I::ReturnNull
+                    | I::ReturnMissing
+                    | I::ReturnReference(_)
+                    | I::Throw { .. }
+                    | I::Exit(_)
+            ) {
+                incoming[ip + 1] |= after;
+            }
+        }
+        if !changed {
+            break;
+        }
+        if pass == 7 {
+            return false;
+        }
+    }
+    // A lower-numbered register may have been touched after a higher one.
+    // Symmetrize before assigning the lowest slot above all earlier neighbors.
+    for i in 0..temps {
+        let mut bits = conflicts[i];
+        while bits != 0 {
+            conflicts[bits.trailing_zeros() as usize] |= 1u128 << i;
+            bits &= bits - 1;
+        }
+    }
+    let mut mapping = [Reg(0); 128];
+    let mut slots = locals;
+    for i in 0..temps {
+        let mut earlier = conflicts[i] & ((1u128 << i) - 1);
+        let mut next = locals;
+        while earlier != 0 {
+            next = next.max(mapping[earlier.trailing_zeros() as usize].index() + 1);
+            earlier &= earlier - 1;
+        }
+        mapping[i] = Reg(next as u16);
+        slots = slots.max(next + 1);
+    }
+    if slots >= function.registers {
+        return false;
+    }
+    let map = |reg: Reg| reg.index().checked_sub(locals).map_or(reg, |i| mapping[i]);
+    for op in code {
+        op.map_registers(map);
+    }
+    for handler in &mut function.handlers {
+        handler.exception = map(handler.exception);
+        for reg in &mut handler.cleanup {
+            *reg = map(*reg);
+        }
+    }
+    function.registers = slots;
+    true
+}
+
 /// Neighboring temporaries with disjoint, explicitly cleared lifetimes can
 /// occupy the same slot. Keeping the map monotone preserves release order
 /// even if an instruction aborts before the end of one of those lifetimes.
@@ -365,6 +514,7 @@ pub(crate) fn coalesce(function: &mut crate::ir::Function) {
     if count <= locals + 1
         || function.dynamic_scope
         || function.is_generator
+        || pack_branches(function)
         || !function.handlers.is_empty()
     {
         return;
@@ -372,20 +522,8 @@ pub(crate) fn coalesce(function: &mut crate::ir::Function) {
     let code = &mut function.instructions;
     let mut boundaries = vec![0u64; (code.len() + 1).div_ceil(64)];
     for (ip, op) in code.iter().enumerate() {
-        let target = match op {
-            I::Jump(t)
-            | I::Branch { target: t, .. }
-            | I::BranchNull { target: t, .. }
-            | I::BranchNotNull { target: t, .. }
-            | I::BranchCompare { target: t, .. }
-            | I::BranchCompareInt { target: t, .. }
-            | I::BranchInstanceOf { target: t, .. }
-            | I::BranchDynamicInstanceOf { target: t, .. }
-            | I::GuardBuiltin { call: t, .. }
-            | I::IterNext { end: t, .. }
-            | I::DefaultCheck { passed: t, .. }
-            | I::StaticCheck { initialized: t, .. } => t.0,
-            _ => continue,
+        let Some(target) = branch_target(op) else {
+            continue;
         };
         for edge in [target, ip + 1] {
             boundaries[edge / 64] |= 1 << (edge % 64);
@@ -438,6 +576,111 @@ pub(crate) fn coalesce(function: &mut crate::ir::Function) {
 mod tests {
     use super::*;
     use crate::ir::{Function, Target};
+
+    fn load(index: u16) -> Instruction {
+        Instruction::Load {
+            destination: Reg(index),
+            constant: 0,
+        }
+    }
+
+    fn destination(function: &Function, ip: usize) -> Reg {
+        let Instruction::Load { destination, .. } = function.instructions[ip] else {
+            panic!("expected load");
+        };
+        destination
+    }
+
+    #[test]
+    fn exclusive_returns_share_registers_but_keep_release_order() {
+        let mut f = Function {
+            registers: 8,
+            instructions: vec![
+                load(0),
+                Instruction::Branch {
+                    value: Reg(0),
+                    target: Target(5),
+                    when: true,
+                },
+                load(2),
+                load(1),
+                Instruction::Return(Reg(1)),
+                load(3),
+                load(4),
+                Instruction::Return(Reg(4)),
+            ],
+            ..Function::default()
+        };
+        coalesce(&mut f);
+        assert_eq!(f.registers, 3);
+        assert_eq!(destination(&f, 3), destination(&f, 5));
+        assert_eq!(destination(&f, 2), destination(&f, 6));
+        assert!(destination(&f, 3).index() < destination(&f, 2).index());
+    }
+
+    #[test]
+    fn a_backedge_keeps_the_previous_iterations_value_alive() {
+        let mut f = Function {
+            registers: 8,
+            instructions: vec![
+                load(0),
+                Instruction::Clear { register: Reg(0) },
+                load(1),
+                Instruction::Jump(Target(0)),
+            ],
+            ..Function::default()
+        };
+        coalesce(&mut f);
+        assert_ne!(destination(&f, 0), destination(&f, 2));
+    }
+
+    #[test]
+    fn an_empty_clear_cannot_clobber_another_value() {
+        let mut f = Function {
+            registers: 8,
+            instructions: vec![
+                load(7),
+                Instruction::Clear { register: Reg(0) },
+                Instruction::Return(Reg(7)),
+            ],
+            ..Function::default()
+        };
+        coalesce(&mut f);
+        let Instruction::Clear { register } = f.instructions[1] else {
+            unreachable!()
+        };
+        assert_ne!(destination(&f, 0), register);
+    }
+
+    #[test]
+    fn catch_keeps_outer_values_and_separate_exception_and_cleanup_slots() {
+        let mut f = Function {
+            registers: 8,
+            instructions: vec![
+                load(0),
+                load(4),
+                Instruction::Throw { source: Reg(4) },
+                load(6),
+                Instruction::Return(Reg(0)),
+            ],
+            handlers: vec![phera_bytecode::Handler {
+                start: phera_bytecode::Target(1),
+                end: phera_bytecode::Target(3),
+                catch: Some(phera_bytecode::Target(3)),
+                finally: None,
+                exception: Reg(3),
+                cleanup: vec![Reg(4)],
+            }],
+            ..Function::default()
+        };
+        coalesce(&mut f);
+        assert_eq!(f.registers, 4);
+        assert_eq!(destination(&f, 0), Reg(0));
+        assert_eq!(f.handlers[0].exception, Reg(1));
+        assert_eq!(f.handlers[0].cleanup, [destination(&f, 1)]);
+        assert_eq!(destination(&f, 1), Reg(2));
+        assert_eq!(destination(&f, 3), Reg(3));
+    }
 
     #[test]
     fn disjoint_cleared_intervals_can_share_a_slot() {

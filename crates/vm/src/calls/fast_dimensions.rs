@@ -25,8 +25,11 @@ impl Machine<'_> {
         position: Position,
         (destination, base, index, mode): (Reg, Reg, Reg, phera_bytecode::FetchMode),
     ) -> Step {
-        let slots = self.registers.tail_mut(position.frame.base());
-        if matches!(slots.get(base.index()), Some(Some(Value::Object(_)))) {
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        if matches!(
+            slots.get(base.index()).as_deref(),
+            Some(Some(Value::Object(_)))
+        ) {
             return match mode {
                 phera_bytecode::FetchMode::Read => {
                     self.fetch_native_dimension(position, destination, base, index)
@@ -51,19 +54,20 @@ impl Machine<'_> {
         index: Reg,
     ) -> Step {
         let frame = position.frame.base();
-        let slots = self.registers.tail_mut(frame);
+        let slots = &mut self.registers.tail_mut(frame);
         let result = (|| {
-            let Value::Object(object) = slots.get(base.index())?.as_ref()? else {
+            let operand = slots.get(base.index());
+            let Value::Object(object) = operand.as_deref()?.as_ref()? else {
                 return None;
             };
-            let offset = slots.get(index.index())?.as_ref()?;
+            let operand = slots.get(index.index());
+            let offset = operand.as_deref()?.as_ref()?;
             let native = dimensions::native(object, NativeDimension::Get)?.direct?;
             (native.read)(object, offset)
         })();
         if let Some(value) = result
-            && let Some(slot) = slots.get_mut(destination.index())
+            && slots.store::<false>(destination, value) != crate::fast::ScalarStep::Fallback
         {
-            *slot = Some(value);
             Step::Done(position.ip)
         } else {
             Step::Slow
@@ -81,12 +85,14 @@ impl Machine<'_> {
         mode: phera_bytecode::FetchMode,
     ) -> Step {
         let frame = position.frame.base();
-        let slots = self.registers.tail_mut(frame);
+        let slots = &mut self.registers.tail_mut(frame);
         let result = (|| {
-            let Value::Object(object) = slots.get(base.index())?.as_ref()? else {
+            let operand = slots.get(base.index());
+            let Value::Object(object) = operand.as_deref()?.as_ref()? else {
                 return None;
             };
-            let offset = slots.get(index.index())?.as_ref()?;
+            let operand = slots.get(index.index());
+            let offset = operand.as_deref()?.as_ref()?;
             let exists = dimensions::native(object, NativeDimension::Exists)?
                 .direct?
                 .exists?;
@@ -100,9 +106,8 @@ impl Machine<'_> {
             (native.read)(object, offset)
         })();
         if let Some(value) = result
-            && let Some(slot) = slots.get_mut(destination.index())
+            && slots.store::<false>(destination, value) != crate::fast::ScalarStep::Fallback
         {
-            *slot = Some(value);
             Step::Done(position.ip)
         } else {
             Step::Slow
@@ -126,10 +131,12 @@ impl Machine<'_> {
             }
             _ => return Step::Slow,
         };
-        let slots = self.registers.tail_mut(position.frame.base());
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        let other_operand = slots.get(base.index());
+        let operand = slots.get(index.index());
         let (Some(Value::Object(object)), Some(offset)) = (
-            slots.get(base.index()).and_then(Option::as_ref),
-            slots.get(index.index()).and_then(Option::as_ref),
+            other_operand.as_deref().and_then(Option::as_ref),
+            operand.as_deref().and_then(Option::as_ref),
         ) else {
             return Step::Slow;
         };
@@ -178,16 +185,20 @@ impl Machine<'_> {
         index: Option<Reg>,
         source: Reg,
     ) -> Step {
-        let slots = self.registers.tail_mut(position.frame.base());
-        let Some(Value::Object(object)) = slots.get(base.index()).and_then(Option::as_ref) else {
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        let operand = slots.get(base.index());
+        let Some(Value::Object(object)) = operand.as_deref().and_then(Option::as_ref) else {
             return Step::Slow;
         };
-        let Some(value) = slots.get(source.index()).and_then(Option::as_ref) else {
+        let operand = slots.get(source.index());
+        let Some(value) = operand.as_deref().and_then(Option::as_ref) else {
             return Step::Slow;
         };
+        let index_operand;
         let offset = match index {
             Some(index) => {
-                let Some(offset) = slots.get(index.index()).and_then(Option::as_ref) else {
+                index_operand = slots.get(index.index());
+                let Some(offset) = index_operand.as_deref().and_then(Option::as_ref) else {
                     return Step::Slow;
                 };
                 offset
@@ -225,14 +236,13 @@ impl Machine<'_> {
 /// read, an element that is not an array below it) is left to the VM.
 impl Machine<'_> {
     /// The value in `register` of the running frame.
-    fn register_value(&self, position: Position, register: Reg) -> Option<&Value> {
-        match self
-            .registers
-            .window(position.frame.base() + register.index(), 1)
-        {
-            [Some(value)] => Some(value),
-            _ => None,
-        }
+    fn register_value(
+        &self,
+        position: Position,
+        register: Reg,
+    ) -> Option<crate::calls::registers::Operand<'_>> {
+        self.registers
+            .slot_at(position.frame.base() + register.index())
     }
 
     /// The object in property `name` of `holder`, read plainly.
@@ -271,7 +281,7 @@ impl Machine<'_> {
         let holder = self.property_object(position, path.base)?;
         let object = self.native_dimension_property(position, holder, *name)?;
         let value = self.read_native_elements(position, &object, steps, quiet)?;
-        let slots = self.registers.tail_mut(position.frame.base());
+        let slots = &mut self.registers.tail_mut(position.frame.base());
         match crate::fast::store::<GUARDED, _>(slots, destination, value) {
             crate::fast::ScalarStep::Fallback => None,
             _ => Some(Step::Done(position.ip)),
@@ -294,7 +304,8 @@ impl Machine<'_> {
         let (PathStep::Index(register), rest) = steps.split_first()? else {
             return None;
         };
-        let offset = self.register_value(position, *register)?;
+        let operand = self.register_value(position, *register)?;
+        let offset = operand.as_ref().as_ref()?;
         if quiet {
             let exists = dimensions::native(object, NativeDimension::Exists)?
                 .direct?
@@ -331,7 +342,8 @@ impl Machine<'_> {
             return None;
         };
         let object = self.native_dimension_property(position, holder, name)?;
-        let offset = self.register_value(position, *register)?;
+        let operand = self.register_value(position, *register)?;
+        let offset = operand.as_ref().as_ref()?;
         if rest.is_empty() {
             let write = dimensions::native(&object, NativeDimension::Set)?
                 .direct?
@@ -363,7 +375,8 @@ impl Machine<'_> {
         let unset = || {
             let holder = self.property_object(position, base)?;
             let object = self.native_dimension_property(position, holder, name)?;
-            let offset = self.register_value(position, index)?;
+            let operand = self.register_value(position, index)?;
+            let offset = operand.as_ref().as_ref()?;
             let unset = dimensions::native(&object, NativeDimension::Unset)?
                 .direct?
                 .unset?;

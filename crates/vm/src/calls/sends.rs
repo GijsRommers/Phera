@@ -76,7 +76,12 @@ impl Vm {
                 // Not `get`, which reads through a reference.
                 let held = self
                     .current()
-                    .and_then(|frame| frame.slots(&self.registers).get(source.index()).cloned())
+                    .and_then(|frame| {
+                        frame
+                            .slots(&self.registers)
+                            .get(source.index())
+                            .map(crate::calls::registers::Operand::into_owned)
+                    })
                     .flatten()
                     .unwrap_or_default();
                 match held {
@@ -219,7 +224,8 @@ impl Vm {
                 .is_some_and(|named| named.extra.iter().any(|(_, key)| key == name)),
             false => self
                 .registers
-                .window(slot, 1)
+                .one(slot)
+                .as_slice()
                 .first()
                 .is_some_and(Option::is_some),
         };

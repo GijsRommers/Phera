@@ -56,6 +56,9 @@ impl Body<'_> {
                 dst, path, mode, ..
             }
             | I::Fetch { dst, path, mode } => {
+                if let Some(next) = self.attempt_fetch(state, dst.index(), path, mode) {
+                    return next;
+                }
                 if let Some(next) = self.fetch_and_test(state, index, dst, path, mode) {
                     return next;
                 }
@@ -202,6 +205,11 @@ impl Body<'_> {
             return None;
         }
         let found = self.read(state, path, mode, false)?;
+        // A borrowed read can be replayed. Leave at the fetch while its
+        // input is still live so the VM warns at the following branch.
+        if !on_null && found.value.may_be(SoundMask::FLOAT) {
+            self.decline_if(state, &format!("{}.is_nan()", found.text));
+        }
         state[dst.index()] = Slot::EMPTY;
         let text = &found.text;
         let condition = match (on_null, found.value.rep()) {
@@ -210,7 +218,7 @@ impl Body<'_> {
             (false, Rep::Bool) => format!("{text}.is_true()"),
             (false, Rep::Int) => format!("as_int(rt, {text}) != 0"),
             (false, Rep::Float) => format!("{text}.as_float() != 0.0"),
-            (false, _) => format!("rt.truthy({text})"),
+            (false, _) => format!("truthy(rt, {text})"),
         };
         Some(self.branch(state, next, &condition, when, target))
     }
@@ -239,23 +247,39 @@ impl Body<'_> {
     ) -> Option<Found> {
         let path = self.f.paths.get(path.index())?;
         if let PathBase::NamedStaticProperty { class, name, .. } = path.base {
-            if !path.steps.is_empty() {
-                return None;
-            }
             let class = self.class_operand(state, class)?;
+            let owned = own && path.steps.is_empty();
+            let method = if owned {
+                "static_prop"
+            } else {
+                "peek_static_prop"
+            };
             let call = format!(
-                "rt.static_prop({class}, {}, {})",
+                "rt.{method}({class}, {}, {})",
                 self.name_id(name),
                 self.func()
             );
-            return Some(Found {
+            let found = Found {
                 text: self.answer(state, &call),
                 value: Slot::VALUE,
-                owned: true,
-            });
+                owned,
+            };
+            return match self.along(state, At::Value(found), &path.steps, mode, own)? {
+                At::This => None,
+                At::Value(found) => Some(found),
+            };
         }
         match self.walk(state, path.base, &path.steps, mode, own)? {
-            At::This => None,
+            At::This => {
+                // `get_class($this)`
+                let temp = self.temp();
+                self.line(&format!("let {temp} = rt.this_value(this);"));
+                Some(Found {
+                    text: temp,
+                    value: Slot::typed(self.world.this_type(self.scope)),
+                    owned: false,
+                })
+            }
             At::Value(found) => Some(found),
         }
     }
@@ -268,7 +292,7 @@ impl Body<'_> {
         mode: FetchMode,
         own: bool,
     ) -> Option<At> {
-        let mut at = match base {
+        let at = match base {
             PathBase::This { .. } if self.scope.is_some() && !self.is_static => At::This,
             PathBase::Register(reg) => {
                 let slot = reg.index();
@@ -293,6 +317,17 @@ impl Body<'_> {
             }
             _ => return None,
         };
+        self.along(state, at, steps, mode, own)
+    }
+
+    fn along(
+        &mut self,
+        state: &mut State,
+        mut at: At,
+        steps: &[Step],
+        mode: FetchMode,
+        own: bool,
+    ) -> Option<At> {
         for (position, step) in steps.iter().enumerate() {
             let own = own && position + 1 == steps.len();
             at = At::Value(match *step {
@@ -309,7 +344,22 @@ impl Body<'_> {
                         owned: own,
                     }
                 }
-                Step::DynamicProperty(_) | Step::Append => return None,
+                Step::DynamicProperty(name) => {
+                    self.defined(state, name.index());
+                    let object = self.object_value(&at);
+                    let name = self.boxed(state, Operand::Reg(name.index())).0;
+                    let call = format!(
+                        "rt.peek_prop_of({object}, {name}, {}, {})",
+                        mode_number(mode),
+                        self.func()
+                    );
+                    Found {
+                        text: self.answer(state, &call),
+                        value: Slot::VALUE,
+                        owned: false,
+                    }
+                }
+                Step::Append => return None,
             });
         }
         Some(at)
@@ -403,7 +453,7 @@ impl Body<'_> {
         Some(temp)
     }
 
-    fn path_reads(&self, path: PathId, reg: usize) -> bool {
+    pub(super) fn path_reads(&self, path: PathId, reg: usize) -> bool {
         let Some(path) = self.f.paths.get(path.index()) else {
             return true;
         };
@@ -411,7 +461,7 @@ impl Body<'_> {
             || path
                 .steps
                 .iter()
-                .any(|step| matches!(step, Step::Index(key) if key.index() == reg))
+                .any(|step| matches!(step, Step::Index(key) | Step::DynamicProperty(key) if key.index() == reg))
     }
 
     // Writes.

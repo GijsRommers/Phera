@@ -73,7 +73,7 @@ impl Machine<'_> {
         &self,
         function: FunctionIndex,
         facts: &FunctionFacts,
-        arguments: &[Option<Value>],
+        arguments: super::registers::Read<'_>,
     ) -> Option<Value> {
         let body = self.code.function(function);
         if arguments.len() != usize::from(facts.parameters)
@@ -82,26 +82,26 @@ impl Machine<'_> {
         {
             return None;
         }
-        let argument = |index: usize| arguments.get(index)?.as_ref();
         let value = match facts.leaf {
-            FunctionLeaf::ReturnParam(index) => argument(usize::from(index))?.clone(),
+            FunctionLeaf::ReturnParam(index) => arguments.get(usize::from(index))?.into_owned()?,
             FunctionLeaf::ReturnNonObjectParam => {
-                let value = argument(0)?;
+                let value = arguments.get(0)?.into_owned()?;
                 if matches!(value, Value::Object(_) | Value::Reference(_)) {
                     return None;
                 }
-                value.clone()
+                value
             }
             FunctionLeaf::ReturnBinaryInt(op, literal) => {
                 return evaluate_binary(
                     op,
                     facts.return_mask,
-                    argument(0)?,
+                    arguments.get(0)?.as_ref().as_ref()?,
                     &Value::Int(i64::from(literal)),
                 );
             }
             FunctionLeaf::ReturnBinary(..) => {
-                return BinaryLeaf::of(facts)?.evaluate(argument, &[]);
+                let args = arguments.values();
+                return BinaryLeaf::of(facts)?.evaluate(|index| args.get(index)?.as_ref(), &[]);
             }
             FunctionLeaf::ReturnInt(value) => Value::Int(i64::from(value)),
             FunctionLeaf::ReturnExplicitNull => Value::Null,
@@ -131,7 +131,7 @@ impl Machine<'_> {
         &self,
         function: FunctionIndex,
         facts: &FunctionFacts,
-        arguments: &[Option<Value>],
+        arguments: super::registers::Read<'_>,
     ) -> Option<Value> {
         use Instruction as I;
         let code = self.code.instructions(function);
@@ -171,7 +171,7 @@ impl Machine<'_> {
         }
         let operand = |reg: Reg| {
             if let Some(value) = arguments.get(reg.index()) {
-                return value.clone();
+                return value.into_owned();
             }
             match defaults.get(2 * reg.index().checked_sub(required)? + 1)? {
                 I::LoadInt { value, .. } => Some(Value::Int(i64::from(*value))),
@@ -211,7 +211,7 @@ impl Machine<'_> {
         }
         let code = self.code.instructions(position.frame.function);
         let mut value = value;
-        if matches!(self.registers.slot_at(slot), Some(None)) {
+        if matches!(self.registers.slot_at(slot).as_deref(), Some(None)) {
             match code.get(position.ip) {
                 Some(I::SendTake { src, .. }) if *src == destination && !value.is_reference() => {
                     let after = Position {
@@ -226,7 +226,10 @@ impl Machine<'_> {
                 Some(I::JumpIf { condition, target } | I::JumpIfNot { condition, target })
                     if *condition == destination
                         && target.index() > position.ip
-                        && !matches!(value, Value::Object(_) | Value::Reference(_)) =>
+                        // A NaN float warns when coerced: leave it to the
+                        // general branch handler.
+                        && !matches!(value, Value::Object(_) | Value::Reference(_))
+                        && !matches!(&value, Value::Float(float) if float.is_nan()) =>
                 {
                     let positive = matches!(code[position.ip], I::JumpIf { .. });
                     let next = if phera_value::to_bool(&value) == positive {
@@ -300,13 +303,17 @@ impl Machine<'_> {
             (FunctionLeaf::ReturnNonObjectParam, [send, Instruction::Call { dst, .. }, ..])
                 if facts.takes_value(0) && facts.required == 1 =>
             {
+                let operand;
                 let (value, take) = match *send {
                     Instruction::SendLocal { local: src }
                     | Instruction::SendValue { src, .. }
                     | Instruction::SendTake { src, .. } => {
                         let slot = position.frame.base() + src.index();
                         (
-                            self.registers.slot_at(slot)?.as_ref()?,
+                            {
+                                operand = self.registers.slot_at(slot);
+                                operand.as_deref()?.as_ref()?
+                            },
                             matches!(send, Instruction::SendTake { .. }).then_some(slot),
                         )
                     }

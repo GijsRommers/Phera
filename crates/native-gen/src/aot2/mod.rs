@@ -24,28 +24,31 @@
 //! hold; and what the body has tested itself. Never a doc comment, and never
 //! what a profile saw.
 
-pub mod abi;
+pub use phera_vm::aot2::{ABI_SOURCE, abi};
 pub mod budget;
+mod classes;
+pub mod emit;
 mod flow;
 mod lower;
 mod resolve;
 pub mod verify;
+mod worth;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use phera_bytecode::CompiledUnit;
-use phera_bytecode::facts::{FunctionRef, ProgramFacts, SoundMask, UnitBuildFacts, UnitRef};
+use phera_bytecode::facts::{
+    ClassRef, FunctionRef, ProgramFacts, SoundMask, UnitBuildFacts, UnitRef,
+};
 use phera_bytecode::word_op::WordUnit;
 
 use budget::{Candidates, HelperSet, HelperSizes, Selection};
+pub use classes::TraitCopy;
 pub use lower::SkipReason;
 use lower::{Body, Compiled, CompiledSet, Lowered, Mode};
 pub use resolve::ProgramLayout;
 use resolve::World;
-
-/// The text of [`abi`], for a build that compiles generated code on its own.
-pub const ABI_SOURCE: &str = include_str!("abi.rs");
 
 /// One compiled file with its word operations and facts, in the order of
 /// [`ProgramFacts::units`].
@@ -79,25 +82,40 @@ pub struct Native {
 #[derive(Debug, Clone)]
 pub struct Aot2Config {
     pub natives: Vec<Native>,
+    /// The lowercase names of every function the runtime has built in.
+    pub builtins: BTreeSet<String>,
     /// For the bodies and the shared helpers they call, together.
     pub budget: u32,
-    /// Instructions the interpreter fetched per function in a profile. Empty:
-    /// every function counts as often as it is long.
-    pub fetches: BTreeMap<FunctionRef, u64>,
+    /// How often each function was called in a profile. Functions outside it
+    /// get no body. Empty: there is no profile.
+    pub calls: BTreeMap<FunctionRef, u64>,
+    /// The functions the runtime has a faster interpreter for
+    /// ([`phera_vm::aot2::kernel_functions`]).
+    pub kernels: BTreeSet<FunctionRef>,
+    /// Also compile what is expected to lose ([`worth`]).
+    pub everything: bool,
     /// Sizes in the previous link, where there was one.
     pub measured: Vec<verify::Symbol>,
     /// The path generated code imports the ABI from.
     pub abi_path: String,
+    /// The host runs no body once a class or function name of the program
+    /// means something else, so names count as settled in a hybrid build
+    /// too. Classes the build does not know may still extend its own.
+    pub host_checks_names: bool,
 }
 
 impl Default for Aot2Config {
     fn default() -> Self {
         Self {
             natives: Vec::new(),
+            builtins: BTreeSet::new(),
             budget: budget::DEFAULT_BUDGET,
-            fetches: BTreeMap::new(),
+            calls: BTreeMap::new(),
+            everything: false,
+            kernels: BTreeSet::new(),
             measured: Vec::new(),
             abi_path: "super::abi".to_owned(),
+            host_checks_names: false,
         }
     }
 }
@@ -126,12 +144,28 @@ pub struct Aot2Module {
     pub selection: Selection,
     /// The numbering the runtime needs to understand the module's indices.
     pub layout: ProgramLayout,
+    /// The methods classes got from traits, by `FunctionRef::function`.
+    pub copies: Vec<TraitCopy>,
+    /// By dense class number: the instance property slots in one number (see
+    /// [`phera_vm::aot2::layout_hash`]), zero where they are not known.
+    pub slots: Vec<u64>,
+    /// Functions without a body that bodies call by their number.
+    pub named: BTreeSet<FunctionRef>,
+}
+
+impl Aot2Module {
+    /// The trait method a function is the copy of, if it is one.
+    pub fn source_of(&self, function: FunctionRef) -> Option<FunctionRef> {
+        let is_copy = function.unit.0 as usize + 1 == self.layout.functions.len();
+        is_copy.then(|| self.copies[function.function as usize].source)
+    }
 }
 
 /// Compiles the functions the budget has room for.
 pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
-    let world = World::new(program, config);
-    let functions = all_functions(program);
+    let mut world = World::new(program, config);
+    let mut functions = all_functions(program);
+    functions.extend(shared_copies(&world));
     let leaves: BTreeSet<FunctionRef> = functions
         .iter()
         .copied()
@@ -154,21 +188,28 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
     let measured = verify::body_sizes(&config.measured);
     let mut charged = BTreeMap::new();
     let mut candidates = Candidates::default();
-    for (function, lowered) in &drafts {
-        let fetches = if config.fetches.is_empty() {
-            lowered.words as u64
-        } else {
-            config.fetches.get(function).copied().unwrap_or(0)
-        };
+    let gains = Gains::new(&world, config, &drafts);
+    let all: Vec<usize> = (0..drafts.len()).collect();
+    let mut expected = vec![0; drafts.len()];
+    for (index, gain) in gains.of(&all) {
+        expected[index] = gain;
+    }
+    for ((function, lowered), gain) in drafts.iter().zip(expected) {
         let bytes = measured
             .get(&(function.unit.0, function.function))
             .copied()
             .unwrap_or(budget::estimated_bytes(lowered.words));
         charged.insert(*function, bytes);
-        candidates.push(fetches, bytes, HelperSet::used_by(&lowered.source));
+        candidates.push(gain, bytes, HelperSet::used_by(&lowered.source));
     }
     let sizes = HelperSizes::new(|name| verify::helper_size(&config.measured, name));
     let mut selection = budget::select(&candidates, &sizes, config.budget);
+    // What the budget left out makes crossings of calls that were none.
+    let kept: BTreeSet<usize> = gains
+        .of(&selection.chosen)
+        .map(|(index, _)| index)
+        .collect();
+    selection.retain(&candidates, |index| kept.contains(&index));
 
     // The drafts called each other directly. Where the budget left a callee
     // out, its callers need the helper that runs it in the interpreter, so
@@ -182,6 +223,12 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
         }
         selection.drop_last(&candidates);
     };
+    // The runtime has a table entry for every number, so only files with code
+    // here get any. That changes the numbers, hence the second time.
+    let used = code.functions();
+    world.layout = ProgramLayout::new(program, world.copies(), Some(&used));
+    let chosen = selection.chosen.iter().map(|&index| drafts[index].0);
+    let code = Code::lower(&world, config, &leaves, chosen);
     let source = code.render(config, &world.layout);
     let Code {
         bodies: lowered,
@@ -189,6 +236,12 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
         ..
     } = code;
 
+    let named = lowered
+        .values()
+        .flat_map(|body| &body.named)
+        .filter(|&function| !lowered.contains_key(function))
+        .copied()
+        .collect();
     let bodies = lowered
         .iter()
         .map(|(&function, body)| Aot2Body {
@@ -208,7 +261,87 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
         bodies,
         skipped,
         selection,
+        copies: world.copies().to_vec(),
+        slots: (0..program.facts.classes.len() as u32)
+            .map(|class| {
+                let slots = world.linked(ClassRef(class)).slots.as_ref();
+                slots.map_or(0, |slots| {
+                    phera_vm::aot2::layout_hash(slots.iter().map(|slot| &*slot.key))
+                })
+            })
+            .collect(),
         layout: world.layout.clone(),
+        named,
+    }
+}
+
+/// What the candidates gain in each other's company.
+///
+/// [`worth`] has to guess how often a loop goes round, which a profile of
+/// calls does not say either. What it does say is which functions a program
+/// spends its requests in, and those gain most from each other: a function
+/// left out turns every call from a body into one that leaves it. So with a
+/// profile, every function that ran is wanted, and only the ones Tier 2 has a
+/// kernel for must still prove that they beat it.
+struct Gains<'a> {
+    drafts: &'a [(FunctionRef, Lowered)],
+    /// In the profile, if there is one. One for every candidate.
+    calls: Option<BTreeMap<FunctionRef, i64>>,
+    /// By draft: whether it is judged by [`worth`].
+    judged: Vec<bool>,
+}
+
+impl<'a> Gains<'a> {
+    fn new(world: &World<'_>, config: &Aot2Config, drafts: &'a [(FunctionRef, Lowered)]) -> Self {
+        // A profile knows a trait's method, not the class that ran it.
+        let mut shares: BTreeMap<FunctionRef, i64> = BTreeMap::new();
+        for (function, _) in drafts {
+            *shares.entry(world.source(*function)).or_default() += 1;
+        }
+        let calls = drafts.iter().map(|&(function, _)| {
+            let source = world.source(function);
+            let calls = config.calls.get(&source).copied().unwrap_or(0);
+            let calls = i64::try_from(calls).unwrap_or(i64::MAX);
+            // Rounded up: one of the classes did run it.
+            let share = calls / shares[&source] + i64::from(calls % shares[&source] != 0);
+            (function, share)
+        });
+        let profiled = !config.calls.is_empty();
+        let judged = |&(function, _): &(FunctionRef, Lowered)| {
+            let kernel = || config.kernels.contains(&world.source(function));
+            !config.everything && (!profiled || kernel())
+        };
+        Self {
+            drafts,
+            calls: profiled.then(|| calls.collect()),
+            judged: drafts.iter().map(judged).collect(),
+        }
+    }
+
+    /// The ones worth having when only `members` are compiled.
+    fn of(&self, members: &[usize]) -> impl Iterator<Item = (usize, u64)> {
+        let calls = |function: FunctionRef| self.calls.as_ref().map_or(1, |calls| calls[&function]);
+        let mut found = Vec::new();
+        if members.iter().any(|&index| self.judged[index]) {
+            let list: Vec<_> = members
+                .iter()
+                .map(|&index| (self.drafts[index].0, &self.drafts[index].1.worth))
+                .collect();
+            let profile = self.calls.as_ref().map(|_| &calls as &dyn Fn(_) -> _);
+            found = worth::worthwhile(&list, profile);
+            for (index, _) in &mut found {
+                *index = members[*index];
+            }
+            found.retain(|&(index, _)| self.judged[index]);
+        }
+        let wanted = members.iter().filter(|&&index| !self.judged[index]);
+        found.extend(wanted.map(|&index| {
+            let (function, lowered) = &self.drafts[index];
+            (index, calls(*function).saturating_mul(lowered.words as i64))
+        }));
+        found
+            .into_iter()
+            .map(|(index, gain)| (index, gain.unsigned_abs()))
     }
 }
 
@@ -252,6 +385,12 @@ impl Code {
         code.map(|lowered| lowered.source.as_str())
     }
 
+    /// The functions there is code of.
+    fn functions(&self) -> BTreeSet<FunctionRef> {
+        let leaves = self.bodies.values().flat_map(|body| &body.leaves);
+        self.bodies.keys().chain(leaves).copied().collect()
+    }
+
     fn helpers(&self) -> HelperSet {
         self.sources().fold(HelperSet::default(), |set, source| {
             set.union(HelperSet::used_by(source))
@@ -286,6 +425,23 @@ fn all_functions(program: &Aot2Program<'_>) -> Vec<FunctionRef> {
                     function: 1 + index as u32,
                 })
         })
+        .collect()
+}
+
+/// A trait method is worth a body per class while few classes use it. The
+/// profile knows the method, not the class it ran in.
+const CLASSES_PER_TRAIT: usize = 4;
+
+fn shared_copies(world: &World<'_>) -> Vec<FunctionRef> {
+    let mut users: BTreeMap<FunctionRef, usize> = BTreeMap::new();
+    for copy in world.copies() {
+        *users.entry(copy.source).or_default() += 1;
+    }
+    let unit = UnitRef(world.program.units.len() as u32);
+    (0..)
+        .zip(world.copies())
+        .filter(|(_, copy)| users[&copy.source] <= CLASSES_PER_TRAIT)
+        .map(|(function, _)| FunctionRef { unit, function })
         .collect()
 }
 

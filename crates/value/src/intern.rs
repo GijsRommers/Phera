@@ -34,12 +34,44 @@ pub struct InternedStr {
     hash: u64,
     numeric: i64,
     bytes: &'static [u8],
+    /// The string's place in the process table, for [`InternedStr::from_id`].
+    id: u32,
     is_numeric: bool,
     truthy: bool,
     text: TextKind,
 }
 
+/// Every interned string by its number, in chunks that never move: one
+/// process-wide array that readers index without a lock.
+const ID_CHUNK: usize = 4_096;
+/// The cap, and the strings that are interned whatever the cap says (the
+/// empty one and the single bytes).
+const ID_CHUNKS: usize = MAX_INTERNED_STRINGS / ID_CHUNK + 1;
+
+type IdChunk = Box<[OnceLock<&'static InternedStr>]>;
+static BY_ID: [OnceLock<IdChunk>; ID_CHUNKS] = [const { OnceLock::new() }; ID_CHUNKS];
+
 impl InternedStr {
+    /// The string's number: dense, and the same for the whole process.
+    #[inline(always)]
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// The string with number `id`, which came from [`InternedStr::id`].
+    #[inline(always)]
+    pub fn from_id(id: u32) -> &'static InternedStr {
+        let id = id as usize;
+        match BY_ID
+            .get(id / ID_CHUNK)
+            .and_then(OnceLock::get)
+            .and_then(|chunk| chunk[id % ID_CHUNK].get())
+        {
+            Some(string) => string,
+            None => Self::empty(),
+        }
+    }
+
     /// Interns `bytes` in the process-wide table, returning a canonical
     /// `&'static InternedStr`, or `None` if `bytes` is too long or the table
     /// cap has been reached.
@@ -234,11 +266,39 @@ impl fmt::Display for InternedStr {
     }
 }
 
-/// Borrowed view of either an interned or dynamic PHP string.
+/// The bytes of a string that has no storage of its own, like the one to
+/// five bytes a word of compiled code holds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ShortStr {
+    bytes: [u8; 7],
+    len: u8,
+}
+
+impl ShortStr {
+    /// `None` for more than seven bytes.
+    #[inline]
+    pub fn new(bytes: &[u8]) -> Option<Self> {
+        let mut short = Self {
+            bytes: [0; 7],
+            len: bytes.len() as u8,
+        };
+        short.bytes.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        Some(short)
+    }
+
+    #[inline(always)]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
+}
+
+/// Borrowed view of a PHP string: an interned one, a dynamic one, or a few
+/// bytes that were never allocated.
 #[derive(Clone, Copy)]
 pub enum StrRef<'a> {
     Interned(&'static InternedStr),
     Dynamic(&'a PhpString),
+    Short(&'a ShortStr),
 }
 
 impl<'a> StrRef<'a> {
@@ -247,6 +307,7 @@ impl<'a> StrRef<'a> {
         match self {
             Self::Interned(s) => s.as_bytes(),
             Self::Dynamic(s) => s.as_bytes(),
+            Self::Short(s) => s.as_bytes(),
         }
     }
 
@@ -270,16 +331,19 @@ impl<'a> StrRef<'a> {
         match self {
             Self::Interned(s) => s.text(),
             Self::Dynamic(s) => s.text(),
+            Self::Short(s) => TextKind::of(s.as_bytes()),
         }
     }
 
     /// What the bytes are as text if that is known without a scan: always
-    /// for an interned string, once asked for a dynamic one.
+    /// for an interned string, once asked for a dynamic one. Looking at a
+    /// short one costs no more than asking.
     #[inline]
     pub fn known_text(self) -> Option<TextKind> {
         match self {
             Self::Interned(s) => Some(s.text()),
             Self::Dynamic(s) => s.known_text(),
+            Self::Short(s) => Some(TextKind::of(s.as_bytes())),
         }
     }
 
@@ -287,6 +351,7 @@ impl<'a> StrRef<'a> {
         match self {
             Self::Interned(s) => s.to_php_string(),
             Self::Dynamic(s) => s.clone(),
+            Self::Short(s) => PhpString::from(s.as_bytes()),
         }
     }
 
@@ -295,6 +360,7 @@ impl<'a> StrRef<'a> {
         match self {
             Self::Interned(s) => Value::InternedStr(s),
             Self::Dynamic(s) => Value::String(s.clone()),
+            Self::Short(s) => Value::from_bytes(s.as_bytes()),
         }
     }
 
@@ -303,6 +369,7 @@ impl<'a> StrRef<'a> {
         match self {
             Self::Interned(s) => s.to_array_key(),
             Self::Dynamic(s) => ArrayKey::from_string(s.clone()),
+            Self::Short(s) => ArrayKey::from_string(PhpString::from(s.as_bytes())),
         }
     }
 }
@@ -332,6 +399,7 @@ impl PartialEq for StrRef<'_> {
             (Self::Interned(a), Self::Dynamic(b)) | (Self::Dynamic(b), Self::Interned(a)) => {
                 b.eq_interned(a)
             }
+            (Self::Short(_), _) | (_, Self::Short(_)) => self.as_bytes() == other.as_bytes(),
         }
     }
 }
@@ -410,14 +478,20 @@ impl InternTable {
         };
         let numeric = numeric_string_key(leaked_bytes);
         let truthy = !(leaked_bytes.is_empty() || leaked_bytes == b"0");
+        let id = self.entries.len();
         let entry: &'static InternedStr = Box::leak(Box::new(InternedStr {
             hash,
             numeric: numeric.unwrap_or(0),
             bytes: leaked_bytes,
+            id: id as u32,
             is_numeric: numeric.is_some(),
             truthy,
             text: TextKind::of(leaked_bytes),
         }));
+        let chunk =
+            BY_ID[id / ID_CHUNK].get_or_init(|| (0..ID_CHUNK).map(|_| OnceLock::new()).collect());
+        // The table's lock is held, so nobody else has this number.
+        let _ = chunk[id % ID_CHUNK].set(entry);
         self.total_bytes += leaked_bytes.len();
         self.entries.insert_unique(hash, entry, |other| other.hash);
         entry
@@ -482,6 +556,30 @@ fn find_shared(hash: u64, bytes: &[u8]) -> Option<&'static InternedStr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_finds_its_string() {
+        for text in [&b""[..], b"x", b"a_number_finds_its_string"] {
+            let string = InternedStr::try_intern(text).unwrap();
+            assert!(std::ptr::eq(InternedStr::from_id(string.id()), string));
+        }
+        assert!(InternedStr::from_id(u32::MAX).as_bytes().is_empty());
+    }
+
+    #[test]
+    fn a_short_string_is_like_the_same_string_anywhere_else() {
+        let short = ShortStr::new(b"12").unwrap();
+        let (short, dynamic) = (StrRef::Short(&short), PhpString::from(&b"12"[..]));
+        let interned = InternedStr::try_intern(b"12").unwrap();
+        for other in [StrRef::Interned(interned), StrRef::Dynamic(&dynamic)] {
+            assert!(short == other && other == short);
+            assert_eq!(short.to_array_key(), other.to_array_key());
+            assert_eq!(short.known_text(), Some(other.text()));
+        }
+        assert!(short != StrRef::Short(&ShortStr::new(b"13").unwrap()));
+        assert!(ShortStr::new(b"1234567").is_some());
+        assert!(ShortStr::new(b"12345678").is_none());
+    }
 
     #[test]
     fn finding_never_interns() {

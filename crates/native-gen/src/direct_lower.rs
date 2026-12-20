@@ -2448,7 +2448,7 @@ impl Direct<'_> {
                 ..
             } => {
                 let src = self.read(src);
-                format!("!direct::truthy({src})")
+                format!("!direct::condition({src})?")
             }
             I::Binary { op, lhs, rhs, .. } if is_comparison(op) => {
                 let (lhs, rhs) = (self.read(lhs), self.read(rhs));
@@ -2583,7 +2583,7 @@ impl Direct<'_> {
                     Some(test) => test,
                     None => {
                         let condition = self.read(condition);
-                        format!("direct::truthy({condition})")
+                        format!("direct::condition({condition})?")
                     }
                 };
                 let test = if matches!(inst, I::JumpIfNot { .. }) {

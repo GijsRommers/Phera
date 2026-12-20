@@ -125,6 +125,8 @@ pub(crate) struct CodeTable {
     /// Whether any of those bodies has a guarded form; without one the
     /// guarded loop runs as plain interpretation.
     has_guarded_bodies: bool,
+    /// The build's AOT 2.0 program, as far as this request has loaded it.
+    aot2: Option<Box<crate::aot2::Aot2Code>>,
     hot_recorder: Option<Box<std::cell::RefCell<crate::hot_profile::HotRecorder>>>,
 }
 
@@ -170,6 +172,7 @@ impl CodeTable {
             compiled_bodies: Vec::new(),
             has_compiled_bodies: false,
             has_guarded_bodies: false,
+            aot2: None,
             hot_recorder: None,
         }
     }
@@ -236,6 +239,9 @@ impl CodeTable {
         &mut self,
         registry: Arc<crate::native_aot::NativeAotRegistry>,
     ) {
+        self.aot2 = registry
+            .aot2()
+            .map(|program| Box::new(crate::aot2::Aot2Code::new(program.clone())));
         self.native_registry = Some(registry);
         if !self.units.is_empty() {
             let loaded: Vec<(Arc<CompiledUnit>, FunctionIndex)> = self
@@ -250,7 +256,7 @@ impl CodeTable {
                 .compiled_bodies
                 .iter()
                 .flatten()
-                .any(|body| !body.defers_to_fast_tier)
+                .any(|body| !body.defers_to_fast_tier && !body.hosted)
             {
                 for loaded in &mut self.units {
                     loaded.cache.forget_leaf_sites();
@@ -312,11 +318,26 @@ impl CodeTable {
         let Some(source_hash) = unit.source_hash else {
             return;
         };
+        let total = 1 + unit.functions.len();
+        let start = first.index();
+        if let Some(aot2) = &mut self.aot2 {
+            aot2.bind(&source_hash, first, total);
+            let end = start + total;
+            if (start..end).any(|index| aot2.enters(FunctionIndex(index as u32))) {
+                self.compiled_bodies
+                    .resize(end.max(self.compiled_bodies.len()), None);
+                for index in start..end {
+                    if aot2.enters(FunctionIndex(index as u32)) {
+                        self.compiled_bodies[index] =
+                            Some(crate::native_aot::CompiledBodyPair::HOSTED);
+                        self.has_compiled_bodies = true;
+                    }
+                }
+            }
+        }
         let Some(entries) = registry.unit_entries(&source_hash) else {
             return;
         };
-        let total = 1 + unit.functions.len();
-        let start = first.index();
         let end = start + total;
         if self.compiled_bodies.len() < end {
             self.compiled_bodies.resize(end, None);
@@ -325,6 +346,9 @@ impl CodeTable {
             let ordinal = entry.ordinal as usize;
             if ordinal < total {
                 let index = start + ordinal;
+                if self.compiled_bodies[index].is_some_and(|body| body.hosted) {
+                    continue;
+                }
                 self.compiled_bodies[index] = Some(entry.body);
                 // A hand-written ABI body owns entry even when its PHP source
                 // is a leaf. Generated bodies may defer to the interpreter.
@@ -336,6 +360,105 @@ impl CodeTable {
                 self.has_compiled_bodies = true;
                 self.has_guarded_bodies |= entry.body.guarded.is_some();
             }
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn aot2(&self) -> Option<&crate::aot2::Aot2Code> {
+        self.aot2.as_deref()
+    }
+
+    #[inline(always)]
+    pub(crate) fn enters_aot2(&self) -> bool {
+        self.aot2.as_ref().is_some_and(|code| !code.is_off())
+    }
+
+    /// Gives the methods `class` got from traits their own AOT 2.0 bodies.
+    #[cold]
+    pub(crate) fn host_copies(
+        &mut self,
+        class: &crate::classes::Class,
+        copies: &[crate::aot2::CopyRow],
+    ) {
+        for method in class.methods.values() {
+            let crate::classes::MethodBody::User(function) = method.body else {
+                continue;
+            };
+            let original = self.original_function(function);
+            if original == function || self.facts(function).class() != Some(class.index) {
+                continue;
+            }
+            let Some(code) = &mut self.aot2 else { return };
+            let Some(source) = code.number(original) else {
+                continue;
+            };
+            let Ok(found) = copies.binary_search_by_key(&source, |copy| copy.source) else {
+                continue;
+            };
+            if code.bind_copy(copies[found].function, function) {
+                let index = function.index();
+                if self.compiled_bodies.len() <= index {
+                    self.compiled_bodies.resize(index + 1, None);
+                }
+                self.compiled_bodies[index] = Some(crate::native_aot::CompiledBodyPair::HOSTED);
+                self.has_compiled_bodies = true;
+            }
+        }
+    }
+
+    /// Something was declared that the AOT 2.0 bodies rule out.
+    #[cold]
+    pub(crate) fn stop_aot2(&mut self) {
+        if let Some(code) = &mut self.aot2 {
+            code.turn_off();
+        }
+        for index in 0..self.compiled_bodies.len() {
+            if self.compiled_bodies[index].is_some_and(|body| body.hosted) {
+                self.compiled_bodies[index] = None;
+                self.allow_fast_tier(index);
+            }
+        }
+    }
+
+    /// The interpreter has to run a frame of `function`, which has an AOT 2.0
+    /// body: from now on Tier 2 may help it.
+    #[inline]
+    pub(crate) fn share_with_fast_tier(&mut self, function: FunctionIndex) {
+        if let Some(Some(body)) = self.compiled_bodies.get_mut(function.index())
+            && body.hosted
+            && !body.defers_to_fast_tier
+        {
+            body.defers_to_fast_tier = true;
+            self.allow_fast_tier(function.index());
+        }
+    }
+
+    /// Takes back that the function's compiled body kept Tier 2 away. What
+    /// Tier 2 itself gave up has `fast_disabled` set as well.
+    #[cold]
+    fn allow_fast_tier(&mut self, index: usize) {
+        use crate::fast_tier::FastEntry;
+        let facts = self.functions.get(index);
+        let gave_up = facts.is_some_and(|facts| facts.fast_disabled.get());
+        if let Some(entry) = self.fast_tier.get_mut().get_mut(index)
+            && matches!(entry, FastEntry::Ineligible)
+            && !gave_up
+        {
+            *entry = FastEntry::Unchecked;
+        }
+    }
+
+    /// The interpreter runs this function from now on.
+    #[cold]
+    pub(crate) fn disable_aot2(&mut self, function: FunctionIndex) {
+        if let Some(code) = &mut self.aot2 {
+            code.disable(function);
+        }
+        if let Some(body) = self.compiled_bodies.get_mut(function.index())
+            && body.is_some_and(|body| body.hosted)
+        {
+            *body = None;
+            self.allow_fast_tier(function.index());
         }
     }
 
@@ -413,6 +536,89 @@ impl CodeTable {
         self.functions.len()
     }
 
+    /// Extend only the snapshot's literal tables. A decline executes the
+    /// original expression, including any class loading and diagnostics.
+    pub(crate) fn link_string_arguments(
+        &mut self,
+        classes: &crate::classes::ClassTable,
+        states: &crate::classes::class_state::ClassStates,
+        cases: &crate::classes::enums::EnumCases,
+    ) {
+        use phera_bytecode::{ConstId, PathBase};
+        let mut remaining = 64 * 1024usize;
+        for loaded in &mut self.units {
+            let constants = &loaded.cache.constants;
+            let mut added = Vec::new();
+            for (index, function) in loaded.unit.functions.iter().enumerate() {
+                if function.instructions.len() < 11
+                    || function.dynamic_scope
+                    || function.is_generator
+                {
+                    continue;
+                }
+                let facts = &mut self.functions[loaded.first.index() + 1 + index];
+                facts.instructions.link_string_arguments(|arg| {
+                    let path = function.paths.get(arg.call.path.index())?;
+                    let PathBase::Register(local) = path.base else {
+                        return None;
+                    };
+                    if !path.steps.is_empty() || local.index() >= function.locals.len() {
+                        return None;
+                    }
+                    let key = *loaded.symbol_keys.get(arg.class.index())?;
+                    if key.is_relative() {
+                        return None;
+                    }
+                    let linked = classes.by_key(key)?;
+                    let property = *loaded.prop_keys.get(arg.name.index())?;
+                    let reader = crate::calls::fast_class_constants::ConstantReader {
+                        classes,
+                        states,
+                        cases,
+                    };
+                    let value = reader.read(None, linked, property)?;
+                    let left = constants.get(arg.prefix.index())?.as_str_bytes()?;
+                    let middle = value.as_str_bytes()?;
+                    let right = constants.get(arg.suffix.index())?.as_str_bytes()?;
+                    if left.is_empty() || middle.is_empty() || right.is_empty() {
+                        return None;
+                    }
+                    let budget = remaining.checked_sub(left.len() + middle.len() + right.len())?;
+                    for r in arg.scratch {
+                        if !phera_compiler::string_scratch_dead(function, arg.call.next.into(), r) {
+                            return None;
+                        }
+                    }
+                    let id = ConstId((constants.len() + added.len()).try_into().ok()?);
+                    remaining = budget;
+                    added.push(phera_value::Value::String(
+                        [left, middle, right].concat().into(),
+                    ));
+                    Some(id)
+                });
+            }
+            if !added.is_empty() {
+                let mut all = Vec::with_capacity(constants.len() + added.len());
+                all.extend_from_slice(constants);
+                all.append(&mut added);
+                loaded.cache.constants = all.into();
+            }
+        }
+        // Composition copied the original Code handle before snapshot
+        // linking. Share the replacement plan as well. Relative class
+        // names were excluded above, so this preserves the imported scope.
+        for &(number, _) in self.trait_method_names.iter() {
+            let source = self.original_function(FunctionIndex(number));
+            let code = &self.facts(source).instructions;
+            if !std::ptr::eq(
+                code.as_ptr(),
+                self.functions[number as usize].instructions.as_ptr(),
+            ) {
+                self.functions[number as usize].instructions = code.clone();
+            }
+        }
+    }
+
     pub(crate) fn trait_method_names(&self) -> std::rc::Rc<Vec<(u32, std::rc::Rc<str>)>> {
         self.trait_method_names.clone()
     }
@@ -459,6 +665,9 @@ impl CodeTable {
             self.compiled_bodies.truncate(functions_len);
             self.has_compiled_bodies = self.compiled_bodies.iter().any(Option::is_some);
         }
+        if let Some(code) = &mut self.aot2 {
+            code.truncate(functions_len);
+        }
         if self.has_fast_tier.get() {
             let mut fast = self.fast_tier.borrow_mut();
             if fast.len() > functions_len {
@@ -499,6 +708,7 @@ impl CodeTable {
             compiled_bodies: Vec::new(),
             has_compiled_bodies: false,
             has_guarded_bodies: false,
+            aot2: None,
             hot_recorder: None,
         }
     }
@@ -820,6 +1030,7 @@ impl CodeTable {
         self.put_facts(index, (facts, cold));
         if self.has_compiled_bodies
             && let Some(compiled) = self.compiled_body(source)
+            && !compiled.hosted
         {
             if self.compiled_bodies.len() <= index {
                 self.compiled_bodies.resize(index + 1, None);
@@ -986,8 +1197,8 @@ impl CodeTable {
 
     /// The dispatch loop already holds the active function's facts.
     #[inline]
-    pub(crate) fn literals(&self, facts: &FunctionFacts) -> &[phera_value::Value] {
-        &self.units[facts.unit.0 as usize].cache.constants
+    pub(crate) fn unit_cache(&self, facts: &FunctionFacts) -> &UnitCache {
+        &self.units[facts.unit.0 as usize].cache
     }
 
     /// The function's number within its file; `None` for top-level code.
@@ -1278,6 +1489,7 @@ impl crate::snapshot::ForkCopy for CodeTable {
             },
             has_compiled_bodies: self.has_compiled_bodies,
             has_guarded_bodies: self.has_guarded_bodies,
+            aot2: self.aot2.clone(),
             hot_recorder: self.hot_recorder.as_ref().map(|recorder| {
                 Box::new(std::cell::RefCell::new(
                     crate::hot_profile::HotRecorder::new(recorder.borrow().worker.clone()),

@@ -776,14 +776,27 @@ impl Properties {
             PropertySlots::Inline { len, values } => {
                 let count = usize::from(*len);
                 let mut out = [const { None }; INLINE_SLOTS];
+                let mut leaf = true;
+                let mut counted = false;
                 for (dst, src) in out[..count].iter_mut().zip(&values[..count]) {
                     if let Some(value) = src {
                         *dst = Some(fork.value(value));
+                        leaf &= fork.is_trivially_shared(value);
+                        counted |= matches!(value, Value::Array(_) | Value::String(_));
                     }
                 }
-                PropertySlots::Inline {
-                    len: *len,
-                    values: out,
+                // Freeze pure payloads once. Subsequent requests share this
+                // slab until a write. Plain numeric slots stay inline.
+                if leaf && counted {
+                    PropertySlots::Heap(HeapSlots::Shared {
+                        slots: Rc::from_iter(out.into_iter().take(count)),
+                        leaf: true,
+                    })
+                } else {
+                    PropertySlots::Inline {
+                        len: *len,
+                        values: out,
+                    }
                 }
             }
             PropertySlots::Heap(HeapSlots::Shared { slots, leaf: true }) => {

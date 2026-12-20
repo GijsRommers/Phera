@@ -38,6 +38,7 @@ pub(crate) const LEAN_ARGUMENTS: usize = 8;
 /// The environment of a lean native function run by the interpreter loop.
 pub(crate) struct LoopEnv<'a> {
     state: &'a mut RequestState,
+    property_references: &'a std::cell::RefCell<crate::reference_holders::ReferenceHolders>,
     ini: IniView<'a>,
     strict_types: bool,
     pending: Option<Box<PendingDiagnostics>>,
@@ -53,9 +54,15 @@ struct PendingDiagnostics {
 }
 
 impl<'a> LoopEnv<'a> {
-    pub(super) fn new(state: &'a mut RequestState, ini: IniView<'a>, strict_types: bool) -> Self {
+    pub(super) fn new(
+        state: &'a mut RequestState,
+        ini: IniView<'a>,
+        strict_types: bool,
+        property_references: &'a std::cell::RefCell<crate::reference_holders::ReferenceHolders>,
+    ) -> Self {
         Self {
             state,
+            property_references,
             ini,
             strict_types,
             pending: None,
@@ -87,6 +94,13 @@ impl Diagnostics for LoopEnv<'_> {
 }
 
 impl NativeEnv for LoopEnv<'_> {
+    fn check_array_output(
+        &self,
+        cell: &std::rc::Rc<std::cell::RefCell<Value>>,
+    ) -> Result<(), phera_extension_api::NativeError> {
+        crate::typed_references::check_array_output(cell, self.property_references)
+    }
+
     fn diagnostics(&mut self) -> &mut dyn Diagnostics {
         self
     }
@@ -162,8 +176,8 @@ fn take_arguments(
     count: usize,
 ) -> [Value; LEAN_ARGUMENTS] {
     let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
-    for (out, slot) in arguments.iter_mut().zip(registers.window_mut(base, count)) {
-        *out = slot.take().unwrap_or_default();
+    for (i, out) in arguments.iter_mut().take(count).enumerate() {
+        *out = registers.take(base + i);
     }
     arguments
 }
@@ -180,57 +194,102 @@ macro_rules! loop_env {
             .echo
             .and_then(|echo| echo.output.web_diagnostics_dev());
         let ini = IniView::new($machine.registry, $machine.ini_overrides, web_dev);
-        LoopEnv::new($machine.state, ini, strict_types)
+        LoopEnv::new(
+            $machine.state,
+            ini,
+            strict_types,
+            $machine.property_references,
+        )
     }};
 }
 
+/// The handler selected while the argument window is borrowed.
+pub(super) enum Selected {
+    Body(LeanBody),
+    Quiet(fn(&mut dyn phera_extension_api::MethodEnv, &[Option<Value>]) -> Option<Value>),
+}
+
+enum Invocation {
+    Answer(Value),
+    Called(NativeResult, Option<Box<PendingDiagnostics>>),
+    Owned(phera_extension_api::LeanFn),
+}
+
 impl Machine<'_> {
-    /// Run checked arguments in their registers when the body accepts a
-    /// window. Diagnostics retain the original arguments for the native frame.
-    ///
-    /// Everything the call needs was settled when it was linked: the body
-    /// (register window or value slice) comes with the link, and the
-    /// calling file's `strict_types` is a bit of the caller's facts, so the
-    /// quiet case is the body's call, one look at what it raised, and the
-    /// result's store. Inlined into its two callers, each of which is a
-    /// single out-of-line step of the loop.
+    /// Check, select and invoke under one argument borrow. End the borrow
+    /// before clearing the arguments or publishing diagnostics.
     #[inline(always)]
     pub(super) fn run_lean(
         &mut self,
         position: Position,
-        (body, id): (LeanBody, NativeId),
+        id: NativeId,
         (base, count): (usize, usize),
         prepared: Option<usize>,
         destination: Reg,
-    ) -> Step {
-        let result = match body {
-            LeanBody::Window(window_body) => {
-                let mut env = loop_env!(self, position);
-                let result = window_body(&mut env, self.registers.window(base, count));
-                (result, env.pending)
+        select: impl FnOnce(&[Option<Value>], &RequestState) -> Option<Selected>,
+    ) -> Option<Step> {
+        let target = position.frame.base() + destination.index();
+        if target >= self.registers.len() {
+            return None;
+        }
+        let call = self.registers.with_arguments(base, count, |values| {
+            if values.len() != count {
+                return None;
             }
-            LeanBody::Slice(body) => match self.registers.window(base, count) {
-                [] => {
-                    let mut env = loop_env!(self, position);
-                    (body(&mut env, &[]), env.pending)
+            let body = match select(values, self.state)? {
+                Selected::Body(body) => body,
+                Selected::Quiet(handler) => {
+                    // A quiet selector can decline. Keep the prepared call
+                    // intact until it has actually supplied a result.
+                    let mut env = super::fast_native_methods::QuietEnv {
+                        native: loop_env!(self, position),
+                        code: self.code,
+                        classes: self.classes,
+                        reflection: self.reflection,
+                    };
+                    return handler(&mut env, values).map(Invocation::Answer);
                 }
-                // A single initialized slot is already a contiguous Value slice.
-                [Some(value)] => {
-                    let mut env = loop_env!(self, position);
-                    (body(&mut env, std::slice::from_ref(value)), env.pending)
+            };
+            if matches!(body, LeanBody::Slice(_)) && matches!(values, [None]) {
+                return None;
+            }
+            if prepared.is_some() {
+                self.stack.pop_plain();
+            }
+            let mut env = loop_env!(self, position);
+            let result = match body {
+                LeanBody::Window(handler) => handler(&mut env, values),
+                LeanBody::Slice(handler) => match values {
+                    [] => handler(&mut env, &[]),
+                    [Some(single)] => handler(&mut env, std::slice::from_ref(single)),
+                    _ => return Some(Invocation::Owned(handler)),
+                },
+            };
+            Some(Invocation::Called(result, env.pending))
+        })?;
+        let result = match call {
+            Invocation::Answer(value) => {
+                if let Some(start) = prepared {
+                    self.stack.pop_plain();
+                    self.registers.truncate(start);
+                } else {
+                    self.registers.clear_arguments(base, count);
                 }
-                _ => {
-                    return self.run_lean_owned(
-                        position,
-                        (body, id),
-                        (base, count),
-                        prepared,
-                        destination,
-                    );
-                }
-            },
+                self.registers.put_fast(target, value);
+                return Some(Step::Done(position.ip));
+            }
+            Invocation::Owned(body) => {
+                return Some(self.run_lean_owned(
+                    position,
+                    (body, id),
+                    (base, count),
+                    prepared,
+                    destination,
+                ));
+            }
+            Invocation::Called(result, pending) => (result, pending),
         };
-        match result {
+        Some(match result {
             (Ok(value), None) => {
                 match prepared {
                     Some(start) => self.registers.release_prepared(start, base + count),
@@ -250,7 +309,7 @@ impl Machine<'_> {
                 raised,
                 destination,
             ),
-        }
+        })
     }
 
     /// [`Machine::run_lean`] of a body that takes its arguments as a slice
@@ -333,7 +392,75 @@ impl Machine<'_> {
     }
 }
 
+/// What a lean function run outside the loop raised, or its error.
+pub(crate) struct Raised {
+    result: NativeResult,
+    pending: PendingDiagnostics,
+}
+
+impl Raised {
+    /// For [`Vm::replay_lean`], from the frame that made the call.
+    pub(crate) fn replay(
+        self,
+        name: &'static str,
+        values: &[Option<Value>],
+        destination: Reg,
+    ) -> LeanReplay {
+        let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
+        for (argument, value) in arguments.iter_mut().zip(values) {
+            *argument = value.clone().unwrap_or_default();
+        }
+        LeanReplay {
+            name,
+            arguments,
+            count: values.len(),
+            result: self.result,
+            raised: self.pending.raised,
+            failed: self.pending.failed,
+            destination,
+        }
+    }
+}
+
 impl Vm {
+    /// Runs a lean function on checked arguments, for compiled code. `Err`
+    /// when there is something to publish.
+    #[inline]
+    pub(crate) fn run_lean_quietly(
+        &mut self,
+        body: LeanBody,
+        values: &[Option<Value>],
+        strict_types: bool,
+    ) -> Result<Value, Box<Raised>> {
+        let web_dev = self.output_writer.web_diagnostics_dev();
+        let ini = IniView::new(&self.registry, &self.ini_overrides, web_dev);
+        let mut env = LoopEnv::new(
+            &mut self.state,
+            ini,
+            strict_types,
+            &self.property_references,
+        );
+        let result = match (body, values) {
+            (LeanBody::Window(body), values) => body(&mut env, values),
+            (LeanBody::Slice(body), []) => body(&mut env, &[]),
+            (LeanBody::Slice(body), [Some(value)]) => body(&mut env, std::slice::from_ref(value)),
+            (LeanBody::Slice(body), values) => {
+                let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
+                for (argument, value) in arguments.iter_mut().zip(values) {
+                    *argument = value.clone().unwrap_or_default();
+                }
+                body(&mut env, &arguments[..values.len()])
+            }
+        };
+        match (result, env.pending) {
+            (Ok(value), None) => Ok(value),
+            (result, pending) => Err(Box::new(Raised {
+                result,
+                pending: pending.map(|pending| *pending).unwrap_or_default(),
+            })),
+        }
+    }
+
     /// The batch loop's step after a lean call that raised something:
     /// publish it (see [`Vm::replay_lean`]), then leave the batch for what
     /// that made due, or `None` to build the loop again. Out of line, so

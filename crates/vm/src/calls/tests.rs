@@ -213,3 +213,74 @@ async fn alternating_receivers_keep_both_method_outcomes() {
     assert_ne!(other.class, 0);
     assert_ne!(primary.class, other.class);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn forwarded_method_keeps_the_wrapper_as_its_fallback() {
+    use crate::unit_caches::{ForwardedMethod, MethodExpression, SiteOutcome};
+
+    let source = r#"<?php
+        class Calc {
+            public int $n = 0;
+            function outer(int $a, int $b): int { return $this->inner($a, $b); }
+            function inner(int $a, int $b): int { return $a - $b; }
+            function apply(int $a): void { $this->add($a); }
+            function add(int $a): void { $this->n += $a; }
+        }
+        function show($object, $a, $b) {
+            $sum = 0;
+            try {
+                for ($i = 0; $i < 70000; $i++) {
+                    $sum += $object->outer($a, $b);
+                    $object->apply($b);
+                }
+            } finally { echo $sum, "/", $object->n; }
+        }
+        show(new Calc, 5, 1);
+    "#;
+    let unit = Arc::new(phera_compiler::compile(source, "forward.php").unwrap());
+    let mut vm = Vm::new(Arc::new(Registry::new()));
+    assert_eq!(vm.run(unit.clone()).await, 0);
+    assert_eq!(vm.output, b"280000/70000");
+    let local = unit
+        .functions
+        .iter()
+        .position(|f| f.name == "show")
+        .unwrap();
+    let (body, cache, facts) = vm.code.function_parts(vm.code.index_in(&unit, Some(local)));
+    let record = cache
+        .site_record(
+            facts,
+            body.method_sites.len(),
+            phera_bytecode::MethodSiteId(0),
+        )
+        .unwrap();
+    let SiteOutcome::Expression {
+        function,
+        expression: MethodExpression::Forward { target, .. },
+    } = record.get().outcome
+    else {
+        panic!("forwarding site did not resolve both methods");
+    };
+    assert_eq!(vm.code.function(function).name, "Calc::outer");
+    assert_eq!(vm.code.function(target).name, "Calc::inner");
+    let write = cache
+        .site_record(
+            facts,
+            body.method_sites.len(),
+            phera_bytecode::MethodSiteId(1),
+        )
+        .unwrap();
+    let SiteOutcome::Expression {
+        function,
+        expression:
+            MethodExpression::Forward {
+                target,
+                plan: ForwardedMethod::Write(_),
+            },
+    } = write.get().outcome
+    else {
+        panic!("forwarded property write did not retain its plan");
+    };
+    assert_eq!(vm.code.function(function).name, "Calc::apply");
+    assert_eq!(vm.code.function(target).name, "Calc::add");
+}

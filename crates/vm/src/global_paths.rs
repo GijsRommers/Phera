@@ -33,21 +33,20 @@ impl Vm {
     }
 
     /// Symbols without a register live in the request table.
-    pub(crate) fn request_global_value(&self, name: &str) -> Option<&Value> {
+    pub(crate) fn request_global_value(&self, name: &str) -> Option<Value> {
         if let Some((base, register)) = self.global_slot(name) {
             self.registers
-                .window(base + register.index(), 1)
-                .first()?
-                .as_ref()
+                .slot_at(base + register.index())?
+                .into_owned()
         } else {
-            self.globals.get(name)
+            self.globals.get(name).cloned()
         }
     }
 
     pub(crate) fn take_request_global(&mut self, name: &str) -> Option<Value> {
         if let Some((base, register)) = self.global_slot(name) {
             self.registers
-                .window_mut(base + register.index(), 1)
+                .one_mut(base + register.index())
                 .first_mut()?
                 .take()
         } else {
@@ -57,7 +56,7 @@ impl Vm {
 
     pub(crate) fn store_request_global(&mut self, name: String, value: Option<Value>) {
         if let Some((base, register)) = self.global_slot(&name) {
-            self.registers.window_mut(base + register.index(), 1)[0] = value;
+            self.registers.one_mut(base + register.index())[0] = value;
         } else if let Some(value) = value {
             self.globals.insert(name, value);
         } else {
@@ -67,7 +66,7 @@ impl Vm {
 
     pub(crate) fn global_reference(&mut self, name: String) -> Value {
         if let Some((base, register)) = self.global_slot(&name) {
-            let slot = &mut self.registers.window_mut(base + register.index(), 1)[0];
+            let slot = &mut self.registers.one_mut(base + register.index())[0];
             let value = slot.get_or_insert(Value::Null);
             if !value.is_reference() {
                 *value = Value::Reference(Rc::new(RefCell::new(std::mem::take(value))));
@@ -101,9 +100,7 @@ impl Vm {
         let value = if leaf {
             // A direct access can read or replace the symbol without turning it
             // into an alias. An explicit reference binding still promotes it.
-            self.request_global_value(&name)
-                .cloned()
-                .unwrap_or_default()
+            self.request_global_value(&name).unwrap_or_default()
         } else {
             self.global_reference(name)
         };
@@ -114,7 +111,7 @@ impl Vm {
     /// File-scope registers give ownership back to the request table while parked.
     pub(crate) fn park_global_registers(&mut self) {
         for (name, register) in self.global_register_names() {
-            if let Some(value) = self.registers.window_mut(register, 1)[0].take() {
+            if let Some(value) = self.registers.one_mut(register)[0].take() {
                 self.globals.insert(name, value);
             }
         }
@@ -122,7 +119,7 @@ impl Vm {
 
     pub(crate) fn restore_global_registers(&mut self) {
         for (name, register) in self.global_register_names() {
-            self.registers.window_mut(register, 1)[0] = self.globals.take(&name);
+            self.registers.one_mut(register)[0] = self.globals.take(&name);
         }
     }
 
@@ -143,7 +140,11 @@ impl Vm {
         }
         if let Some(frame) = self.global_frame() {
             for (name, register) in frame.named_registers() {
-                if let Some(Some(value)) = frame.slots(&self.registers).get(register.index()) {
+                if let Some(Some(value)) = frame
+                    .slots(&self.registers)
+                    .get(register.index())
+                    .as_deref()
+                {
                     values.insert(ArrayKey::str(name.as_str()), self.copy_global_value(value));
                 }
             }
@@ -169,7 +170,7 @@ impl Vm {
                     .dynamic
                     .iter()
                     .any(|(_, register)| register.index() == index)
-                    && matches!(slot, Some(Value::Reference(cell)) if Rc::ptr_eq(cell, reference))
+                    && matches!(slot.as_ref(), Some(Value::Reference(cell)) if Rc::ptr_eq(cell, reference))
                 {
                     internal_owners += 1;
                 }

@@ -48,7 +48,8 @@ impl Machine<'_> {
         method: Reg,
     ) -> Step {
         let base = position.frame.base();
-        let [Some(receiver)] = self.registers.window(base + receiver.index(), 1) else {
+        let operand = self.registers.one(base + receiver.index());
+        let [Some(receiver)] = operand.as_slice() else {
             return Step::Slow;
         };
         let Ok(receiver) = receiver.try_deref() else {
@@ -65,7 +66,8 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        let [Some(name)] = self.registers.window(base + method.index(), 1) else {
+        let operand = self.registers.one(base + method.index());
+        let [Some(name)] = operand.as_slice() else {
             return Step::Slow;
         };
         let Ok(name_value) = name.try_deref() else {
@@ -140,7 +142,8 @@ impl Machine<'_> {
         name: NameId,
     ) -> Step {
         let slot = position.frame.base() + receiver.index();
-        let object = match self.registers.window(slot, 1) {
+        let operand = self.registers.one(slot);
+        let object = match operand.as_slice() {
             [Some(Value::Object(object))] => object,
             _ => return Step::Slow,
         };
@@ -163,7 +166,7 @@ impl Machine<'_> {
                 };
                 let scope = self.caller_scope(position);
                 if !may_call(packed, scope, self.classes)
-                    || self.shadowed_by_private(scope, key, packed)
+                    || Self::shadowed_by_private(self.classes, scope, key, packed)
                 {
                     return Step::Slow;
                 }
@@ -185,7 +188,8 @@ impl Machine<'_> {
         packed: PackedMethod,
         key: NameKey,
     ) -> Step {
-        let object = match self.registers.window(slot, 1) {
+        let operand = self.registers.one(slot);
+        let object = match operand.as_slice() {
             [Some(Value::Object(object))] => object,
             _ => return Step::Slow,
         };
@@ -248,7 +252,7 @@ impl Machine<'_> {
         let Some(receiver) = site_receiver(position, site) else {
             return Step::Done(position.ip);
         };
-        let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver) else {
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) else {
             return Step::Done(position.ip);
         };
         let address = SiteRecord::address(&object.class);
@@ -262,7 +266,6 @@ impl Machine<'_> {
                 }
             }
             if cached.class == address && cached.scope == scope_index {
-                resolved = Some(cached.outcome);
                 let slow_enter_function = match cached.outcome {
                     SiteOutcome::Vm => return Step::Slow,
                     SiteOutcome::PropGetter {
@@ -317,13 +320,7 @@ impl Machine<'_> {
                                         if site.receiver_taken {
                                             drop(self.registers.take_defined(receiver));
                                         }
-                                        match self.registers.slot_mut_at(dst_idx) {
-                                            Some(Some(Value::Float(target))) => *target = float,
-                                            Some(slot @ None) => *slot = Some(Value::Float(float)),
-                                            _ => self
-                                                .registers
-                                                .put_fast(dst_idx, Value::Float(float)),
-                                        }
+                                        self.registers.put_fast(dst_idx, Value::Float(float));
                                         true
                                     }
                                     SlotRead::Value(value)
@@ -353,32 +350,45 @@ impl Machine<'_> {
                         }
                         Some(function)
                     }
-                    SiteOutcome::BinaryProperties {
+                    SiteOutcome::Expression {
                         function,
-                        left,
-                        right,
-                        op,
+                        expression,
                     } => {
+                        let extra = usize::from(matches!(
+                            expression,
+                            crate::unit_caches::MethodExpression::Forward { .. }
+                        ));
+                        // A temporary depth or work limit must not disable the
+                        // site after the scheduler resumes the ordinary call.
                         if !GUARDED
-                            && self.stack.depth() < self.frame_limit
-                            && let Some(value) =
-                                self.binary_properties(object, function, left, right, op)
+                            && self.stack.depth() + extra < self.frame_limit
+                            && *work + extra < super::execution_loop::YIELD_AFTER_STEPS
                         {
-                            if site.receiver_taken {
-                                drop(self.registers.take_defined(receiver));
-                            }
-                            self.work = *work;
-                            let step = self.finish_leaf(
-                                Position {
-                                    ip: site.after.index(),
-                                    ..position
-                                },
-                                destination,
-                                value,
+                            if let Some(value) = self.method_expression(
+                                object,
                                 function,
-                            );
-                            *work = self.work;
-                            return step;
+                                expression,
+                                base,
+                                site,
+                                site_arguments,
+                            ) {
+                                if site.receiver_taken {
+                                    drop(self.registers.take_defined(receiver));
+                                }
+                                self.work = *work + extra;
+                                let step = self.finish_leaf(
+                                    Position {
+                                        ip: site.after.index(),
+                                        ..position
+                                    },
+                                    destination,
+                                    value,
+                                    function,
+                                );
+                                *work = self.work;
+                                return step;
+                            }
+                            SiteRecord::use_frame(self.code, record, function);
                         }
                         Some(function)
                     }
@@ -492,61 +502,33 @@ impl Machine<'_> {
                             && count <= parameters as usize
                             && self.stack.depth() < self.frame_limit
                         {
-                            let arg0 = if count == 0 {
-                                Some(None)
-                            } else if count == 1
-                                && (flags & SiteOutcome::PLAIN_VALUES_ONLY) != 0
-                                && let Some(&argument) =
-                                    site_arguments.get(site.first_argument as usize)
+                            let start = self.registers.len();
+                            let first = start + CallKind::Method.prefix();
+                            let window = (registers.max(u16::from(parameters)) as usize).max(1);
+                            let keep = (!site.receiver_taken).then(|| object.clone());
+                            self.registers.grow_to(first + window);
+                            // Fill the final window before consuming the receiver.
+                            // On a miss only copies exist in the new frame. Discard
+                            // those and let the ordinary sends bind or coerce.
+                            if count == 0
+                                || (flags & SiteOutcome::PLAIN_VALUES_ONLY != 0
+                                    && site_arguments.get(site.argument_range()).is_some_and(
+                                        |args| {
+                                            self.copy_site_arguments(
+                                                args,
+                                                base,
+                                                first,
+                                                function,
+                                                (flags & SiteOutcome::PLAIN_UNTYPED == 0)
+                                                    .then_some(param0_mask),
+                                            )
+                                        },
+                                    ))
                             {
-                                let arg_slot = base + argument.register().index();
-                                match self.registers.slot_at(arg_slot) {
-                                    Some(Some(Value::Int(integer)))
-                                        if (flags & SiteOutcome::PLAIN_UNTYPED) != 0
-                                            || param0_mask.intersects(TypeMask::INT) =>
-                                    {
-                                        Some(Some(Value::Int(*integer)))
-                                    }
-                                    Some(Some(Value::Float(float)))
-                                        if (flags & SiteOutcome::PLAIN_UNTYPED) != 0
-                                            || param0_mask.intersects(TypeMask::FLOAT) =>
-                                    {
-                                        Some(Some(Value::Float(*float)))
-                                    }
-                                    Some(Some(value))
-                                        if !value.is_reference()
-                                            && ((flags & SiteOutcome::PLAIN_UNTYPED) != 0
-                                                || param0_mask
-                                                    .intersects(crate::types::own_type(value))) =>
-                                    {
-                                        Some(Some(crate::fast::duplicate(value)))
-                                    }
-                                    _ => None,
-                                }
-                            } else {
-                                None
-                            };
-                            if let Some(arg0) = arg0 {
-                                let object = if site.receiver_taken {
-                                    match self.registers.take_defined(receiver) {
-                                        Some(Value::Object(object)) => object,
-                                        other => {
-                                            if let Some(value) = other {
-                                                self.registers.put(receiver, value);
-                                            }
-                                            return Step::Done(position.ip);
-                                        }
-                                    }
+                                if let Some(object) = keep {
+                                    self.registers.put_receiver(start, object);
                                 } else {
-                                    object.clone()
-                                };
-                                let start = self.registers.len();
-                                let first = start + CallKind::Method.prefix();
-                                let window = (registers.max(u16::from(parameters)) as usize).max(1);
-                                self.registers.grow_to(first + window);
-                                self.registers.put_empty(start, Value::Object(object));
-                                if let Some(arg_value) = arg0 {
-                                    self.registers.put_empty(first, arg_value);
+                                    self.registers.move_slot(receiver, start);
                                 }
                                 self.publish(site.after.index());
                                 let mut frame = Frame::of_kind(
@@ -565,12 +547,16 @@ impl Machine<'_> {
                                     *work = 0;
                                     return Step::Yield;
                                 }
-                                return Step::Switched(Position { frame, ip: 0 });
+                                return Step::Switched(0);
                             }
+                            self.registers.truncate(start);
                         }
                         Some(function)
                     }
-                    _ => None,
+                    _ => {
+                        resolved = Some(cached.outcome);
+                        None
+                    }
                 };
                 if let Some(function) = slow_enter_function {
                     self.work = *work;
@@ -724,14 +710,14 @@ impl Machine<'_> {
             && site.arguments == 1
             && parameters == 1
             && self.stack.depth() < self.frame_limit
-            && let Some(Some(Value::Object(object))) = self.registers.slot_at(receiver)
+            && let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver)
             && !(self.classes.has_lazy_objects && object.lazy().is_some())
             && let Some(&argument) = site_arguments.get(site.first_argument as usize)
         {
             let arg_slot = base + argument.register().index();
             let untyped_p0 = (flags & SiteOutcome::LEAF_UNTYPED_PARAM0) != 0;
             let untyped_ret = (flags & SiteOutcome::LEAF_UNTYPED_RETURN) != 0;
-            let leaf_val = match self.registers.slot_at(arg_slot) {
+            let leaf_val = match self.registers.slot_at(arg_slot).as_deref() {
                 Some(Some(Value::Int(integer)))
                     if (untyped_p0 || param0_mask.intersects(TypeMask::INT))
                         && (untyped_ret || return_mask.intersects(TypeMask::INT)) =>
@@ -867,6 +853,26 @@ impl Machine<'_> {
         true
     }
 
+    /// The site supplies parameter zero's type. Only a typed call with
+    /// further arguments needs to consult the function's mask table.
+    #[inline]
+    fn copy_site_arguments(
+        &mut self,
+        args: &[phera_bytecode::SiteArgument],
+        caller: usize,
+        first: usize,
+        function: FunctionIndex,
+        first_mask: Option<TypeMask>,
+    ) -> bool {
+        let masks = if first_mask.is_some() && args.len() > 1 {
+            self.code.parameter_masks(function)
+        } else {
+            &[]
+        };
+        self.registers
+            .copy_site_window(caller, first, args, first_mask, masks)
+    }
+
     #[inline(never)]
     fn call_method_slow_enter(
         &mut self,
@@ -877,27 +883,15 @@ impl Machine<'_> {
         function: FunctionIndex,
         destination: Reg,
     ) -> Step {
-        let take = site.receiver_taken && site_arguments.get(site.argument_range()).is_some();
-        let object = match take {
-            true => match self.registers.take_defined(receiver) {
-                Some(Value::Object(object)) => object,
-                other => {
-                    if let Some(value) = other {
-                        self.registers.put(receiver, value);
-                    }
-                    return Step::Done(position.ip);
-                }
-            },
-            false => match self.registers.window(receiver, 1) {
-                [Some(Value::Object(object))] => object.clone(),
-                _ => return Step::Done(position.ip),
-            },
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) else {
+            return Step::Done(position.ip);
         };
+        let keep = (!site.receiver_taken).then(|| object.clone());
         self.enter_site_method(
             position,
             (site_arguments, site),
             function,
-            object,
+            (receiver, keep),
             destination,
         )
     }
@@ -923,9 +917,8 @@ impl Machine<'_> {
         let Some(receiver) = site_receiver(position, site) else {
             return Step::Done(position.ip);
         };
-        let object = match self.registers.window(receiver, 1) {
-            [Some(Value::Object(object))] => object,
-            _ => return Step::Done(position.ip),
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) else {
+            return Step::Done(position.ip);
         };
         let outcome = if let Some(outcome) = resolved {
             outcome
@@ -957,30 +950,17 @@ impl Machine<'_> {
             ),
             SiteOutcome::EnterPlain { function, .. }
             | SiteOutcome::PropGetter { function, .. }
-            | SiteOutcome::BinaryProperties { function, .. }
+            | SiteOutcome::Expression { function, .. }
             | SiteOutcome::IssetElement { function, .. }
             | SiteOutcome::LeafParam { function, .. }
             | SiteOutcome::LeafInt { function, .. }
             | SiteOutcome::Enter(function) => {
-                let take =
-                    site.receiver_taken && body.site_arguments.get(site.argument_range()).is_some();
-                let object = match take {
-                    true => match self.registers.take_defined(receiver) {
-                        Some(Value::Object(object)) => object,
-                        other => {
-                            if let Some(value) = other {
-                                self.registers.put(receiver, value);
-                            }
-                            return Step::Done(position.ip);
-                        }
-                    },
-                    false => object.clone(),
-                };
+                let keep = (!site.receiver_taken).then(|| object.clone());
                 self.enter_site_method(
                     position,
                     (&body.site_arguments, site),
                     function,
-                    object,
+                    (receiver, keep),
                     destination,
                 )
             }
@@ -1059,110 +1039,7 @@ impl Machine<'_> {
         class: SymbolId,
         method: SymbolId,
     ) -> Option<phera_extension_api::MethodEntry> {
-        let scope = self.classes.class(self.code.facts(function).class()?);
-        let key = self.code.unit_symbol_key(function, class);
-        let target = if key == phera_bytecode::name_keys::key_parent() {
-            scope.parent.as_deref()?
-        } else if key == phera_bytecode::name_keys::key_self() {
-            scope.as_ref()
-        } else {
-            return None;
-        };
-        let methods = self.classes.method_table(target);
-        let packed = methods.get(self.code.unit_symbol_key(function, method))?;
-        if packed.visibility() != Visibility::Public || packed.is_static() || packed.is_abstract() {
-            return None;
-        }
-        let MethodBody::Native(entry) = methods.extra(packed)?.method.body else {
-            return None;
-        };
-        if !entry.direct_reads_only || entry.preparation.is_some() {
-            return None;
-        }
-        Some(entry)
-    }
-
-    /// Resolve both reads in the declaring scope. A hook, dynamic lookup
-    /// or missing slot leaves the entire method to ordinary frame entry.
-    #[cold]
-    fn binary_property_site(&self, function: FunctionIndex, class: &Class) -> Option<SiteOutcome> {
-        use Instruction as I;
-        let [
-            I::FetchProp {
-                dst: a,
-                path: first,
-                mode: phera_bytecode::FetchMode::Read,
-                is_this: true,
-                ..
-            },
-            I::FetchProp {
-                dst: b,
-                path: second,
-                mode: phera_bytecode::FetchMode::Read,
-                is_this: true,
-                ..
-            },
-            I::Binary { op, dst, lhs, rhs },
-            I::Return { src },
-            I::ReturnNull,
-        ] = self.code.instructions(function)
-        else {
-            return None;
-        };
-        let body = self.code.function(function);
-        let table = class.property_table();
-        if body.returns_reference
-            || table.has_native_props()
-            || a == b
-            || a != lhs
-            || b != rhs
-            || dst != src
-        {
-            return None;
-        }
-        let scope = self.code.facts(function).class();
-        let slot = |path: phera_bytecode::PathId| {
-            let path = body.paths.get(path.index())?;
-            let [PathStep::Property(name)] = path.steps.as_slice() else {
-                return None;
-            };
-            let property = table.resolve(self.code.unit_prop_key(function, *name), scope)?;
-            if !property.visible_to(scope, self.classes) || !property.is_plain_readable() {
-                return None;
-            }
-            u16::try_from(property.slot()).ok()
-        };
-        Some(SiteOutcome::BinaryProperties {
-            function,
-            left: slot(*first)?,
-            right: slot(*second)?,
-            op: *op,
-        })
-    }
-
-    #[inline(never)]
-    fn binary_properties(
-        &self,
-        object: &Object,
-        function: FunctionIndex,
-        left: u16,
-        right: u16,
-        op: phera_bytecode::BinaryOp,
-    ) -> Option<Value> {
-        if self.classes.has_lazy_objects && object.lazy().is_some() {
-            return None;
-        }
-        let read = |slot: u16| match object.read_slot_fast(usize::from(slot)) {
-            SlotRead::Int(n) => Some(Value::Int(n)),
-            SlotRead::Float(f) => Some(Value::Float(f)),
-            _ => None,
-        };
-        super::fast_leaf::evaluate_binary(
-            op,
-            self.code.facts(function).return_mask,
-            &read(left)?,
-            &read(right)?,
-        )
+        super::native_signature::relative_reader(self.code, self.classes, function, class, method)
     }
 
     /// What method site `site` does for a receiver of class `class`: the
@@ -1188,7 +1065,7 @@ impl Machine<'_> {
                 };
                 let scope = self.caller_scope(position);
                 if may_call(packed, scope, self.classes)
-                    && !self.shadowed_by_private(scope, key, packed)
+                    && !Self::shadowed_by_private(self.classes, scope, key, packed)
                 {
                     let callee_facts = self.code.facts(function);
                     if callee_facts.shape == FunctionShape::Plain
@@ -1202,11 +1079,17 @@ impl Machine<'_> {
                         } else {
                             0
                         };
-                        if site.arguments == 0
-                            && callee_facts.parameters == 0
-                            && let Some(outcome) = self.binary_property_site(function, class)
-                        {
-                            return outcome;
+                        if let Some(expression) = crate::unit_caches::MethodExpression::resolve(
+                            self.code,
+                            self.classes,
+                            function,
+                            site,
+                            class,
+                        ) {
+                            return SiteOutcome::Expression {
+                                function,
+                                expression,
+                            };
                         }
                         match callee_facts.leaf {
                             FunctionLeaf::ReturnIsset(path) => {
@@ -1308,33 +1191,7 @@ impl Machine<'_> {
                                 }
                             }
                         }
-                        let mut flags = 0u8;
-                        if callee_facts.typed_parameters() == 0 {
-                            flags |= SiteOutcome::PLAIN_UNTYPED;
-                        }
-                        if callee_facts.takes_values_only() {
-                            flags |= SiteOutcome::PLAIN_VALUES_ONLY;
-                        }
-                        if callee_facts.is_fast_return() {
-                            flags |= SiteOutcome::PLAIN_FAST_RETURN;
-                        }
-                        let param0_mask = if callee_facts.is_typed(0) {
-                            self.code
-                                .parameter_masks(function)
-                                .first()
-                                .copied()
-                                .unwrap_or(TypeMask(0))
-                        } else {
-                            TypeMask::MIXED
-                        };
-                        SiteOutcome::EnterPlain {
-                            function,
-                            registers: callee_facts.registers,
-                            param0_mask,
-                            parameters: callee_facts.parameters as u8,
-                            required: callee_facts.required as u8,
-                            flags,
-                        }
+                        SiteOutcome::plain(self.code, function)
                     } else {
                         SiteOutcome::Enter(function)
                     }
@@ -1358,14 +1215,24 @@ impl Machine<'_> {
                 if site.arguments == 0
                     && entry.params.is_empty()
                     && packed.visibility() == Visibility::Public
-                    && !self.shadowed_by_private(self.caller_scope(position), key, packed)
+                    && !Self::shadowed_by_private(
+                        self.classes,
+                        self.caller_scope(position),
+                        key,
+                        packed,
+                    )
                     && let Some(getter) = entry.direct
                 {
                     return SiteOutcome::Getter(getter);
                 }
                 // A direct handler with arguments, as `call_site_direct` runs it.
                 if packed.visibility() == Visibility::Public
-                    && !self.shadowed_by_private(self.caller_scope(position), key, packed)
+                    && !Self::shadowed_by_private(
+                        self.classes,
+                        self.caller_scope(position),
+                        key,
+                        packed,
+                    )
                     && let Some((handler, masks)) = direct_site(entry, site.arguments as usize)
                 {
                     return SiteOutcome::Direct(handler, masks);
@@ -1427,7 +1294,11 @@ impl Machine<'_> {
         };
         let base = position.frame.base();
         for (index, argument) in arguments.iter().enumerate() {
-            let accepted = match self.registers.window(base + argument.register().index(), 1) {
+            let accepted = match self
+                .registers
+                .one(base + argument.register().index())
+                .as_slice()
+            {
                 [Some(value)] => self.other_accepts(call.callee, index, &value.deref()),
                 _ => false,
             };
@@ -1437,7 +1308,11 @@ impl Machine<'_> {
         }
         // All passed: each goes where `send` would put it, by value.
         for (index, argument) in arguments.iter().enumerate() {
-            let value = match self.registers.window(base + argument.register().index(), 1) {
+            let value = match self
+                .registers
+                .one(base + argument.register().index())
+                .as_slice()
+            {
                 [Some(value)] => value.deref().clone(),
                 _ => return Step::Done(sends.ip),
             };
@@ -1466,8 +1341,8 @@ impl Machine<'_> {
         }
     }
 
-    /// Enter the PHP method `function` of method site `site` with `object`
-    /// as `$this`: plain in shape, with arguments that are defined, not
+    /// Enter a method with a shared or consumed receiver as `$this`.
+    /// The method must be plain in shape, with arguments that are defined, not
     /// references, passed by value and accepted by their types. Otherwise
     /// the call becomes the prepared call the following `InitMethodCall`
     /// makes, and the sends after it run next.
@@ -1477,7 +1352,7 @@ impl Machine<'_> {
         position: Position,
         (site_arguments, site): (&[phera_bytecode::SiteArgument], &MethodSite),
         function: FunctionIndex,
-        object: Rc<Object>,
+        (receiver, keep): (usize, Option<Rc<Object>>),
         destination: Reg,
     ) -> Step {
         // The sends, after the `InitMethodCall` that follows `CallMethod`.
@@ -1493,7 +1368,11 @@ impl Machine<'_> {
         let first = start + CallKind::Method.prefix();
         let window = (facts.registers.max(facts.parameters) as usize).max(1);
         self.registers.grow_to(first + window);
-        self.registers.put_empty(start, Value::Object(object));
+        if let Some(object) = keep {
+            self.registers.put_empty(start, Value::Object(object));
+        } else {
+            self.registers.move_slot(receiver, start);
+        }
         if facts.shape != FunctionShape::Plain
             || count < facts.required as usize
             || count > facts.parameters as usize
@@ -1507,7 +1386,8 @@ impl Machine<'_> {
             if !facts.takes_value(index) {
                 return self.record_site_call(function, start, sends);
             }
-            let value = match self.registers.window(base + argument.register().index(), 1) {
+            let operand = self.registers.one(base + argument.register().index());
+            let value = match operand.as_slice() {
                 [Some(value)] if !value.is_reference() => value,
                 _ => return self.record_site_call(function, start, sends),
             };
@@ -1531,7 +1411,7 @@ impl Machine<'_> {
         if self.spend_work() {
             return Step::Yield;
         }
-        Step::Switched(Position { frame, ip: 0 })
+        Step::Switched(0)
     }
 
     /// Resolves a missing method on `class` to `SiteOutcome::MagicCall` when
@@ -1562,37 +1442,9 @@ impl Machine<'_> {
         let Some(magic) = class.magic.as_deref().and_then(|magic| magic.call.as_ref()) else {
             return SiteOutcome::Vm;
         };
-        if magic.visibility != Visibility::Public {
-            return SiteOutcome::Vm;
-        }
-        let MethodBody::User(function) = magic.body else {
+        let Some(function) = crate::classes::magic::plain_handler(self.code, magic) else {
             return SiteOutcome::Vm;
         };
-        let facts = self.code.facts(function);
-        if facts.shape != FunctionShape::Plain
-            || facts.parameters != 2
-            || !facts.takes_values_only()
-        {
-            return SiteOutcome::Vm;
-        }
-        if facts.is_typed(0)
-            && !self
-                .code
-                .parameter_masks(function)
-                .first()
-                .is_some_and(|mask| mask.intersects(phera_bytecode::TypeMask::STRING))
-        {
-            return SiteOutcome::Vm;
-        }
-        if facts.is_typed(1)
-            && !self
-                .code
-                .parameter_masks(function)
-                .get(1)
-                .is_some_and(|mask| mask.intersects(phera_bytecode::TypeMask::ARRAY))
-        {
-            return SiteOutcome::Vm;
-        }
         SiteOutcome::MagicCall(function)
     }
 
@@ -1629,7 +1481,7 @@ impl Machine<'_> {
         let base = position.frame.base();
         let (array, dst, length) = match code {
             [I::SendSpread { src }, I::Call { dst, .. }, ..] => {
-                let Some(Some(Value::Array(array))) = self.registers.slot_at(base + src.index())
+                let Some(Some(Value::Array(array))) = self.registers.stored_at(base + src.index())
                 else {
                     return Step::Slow;
                 };
@@ -1652,7 +1504,8 @@ impl Machine<'_> {
                 let mut values = smallvec::SmallVec::<[Value; 6]>::new();
                 for op in code.iter().take(6) {
                     let I::SendLocal { local } = op else { break };
-                    let Some(Some(value)) = self.registers.slot_at(base + local.index()) else {
+                    let operand = self.registers.slot_at(base + local.index());
+                    let Some(Some(value)) = operand.as_deref() else {
                         return Step::Slow;
                     };
                     if value.is_reference() {
@@ -1681,19 +1534,18 @@ impl Machine<'_> {
         self.registers.put_empty(base, written);
         self.registers.put_empty(base + 1, args);
         self.publish(position.ip + length);
-        let mut frame = Frame::of_kind(function, CallKind::Method, base, Some(dst))
+        let frame = Frame::of_kind(function, CallKind::Method, base, Some(dst))
             .with_fast_return(facts.is_fast_return());
         self.stack.push(frame);
         if let Some(called) = called
             && Some(called) != facts.class()
         {
             self.stack.set_called(called);
-            frame.mark_called();
         }
         if self.spend_work() {
             Step::Yield
         } else {
-            Step::Switched(Position { frame, ip: 0 })
+            Step::Switched(0)
         }
     }
 
@@ -1720,14 +1572,19 @@ impl Machine<'_> {
         // Verify receiver (non-lazy) and every argument before mutating state
         // so any fallback cleanly re-enters the written-out `InitMethodCall`.
         {
-            let [Some(Value::Object(object))] = self.registers.window(receiver, 1) else {
+            let operand = self.registers.one(receiver);
+            let [Some(Value::Object(object))] = operand.as_slice() else {
                 return Step::Done(position.ip);
             };
             if self.classes.has_lazy_objects && object.lazy().is_some() {
                 return Step::Done(position.ip);
             }
             for argument in arguments {
-                match self.registers.window(base + argument.register().index(), 1) {
+                match self
+                    .registers
+                    .one(base + argument.register().index())
+                    .as_slice()
+                {
                     [Some(value)] if !value.is_reference() => {}
                     _ => return Step::Done(position.ip),
                 }
@@ -1747,8 +1604,8 @@ impl Machine<'_> {
         } else {
             let mut values = Vec::with_capacity(arguments.len());
             for argument in arguments {
-                let [Some(value)] = self.registers.window(base + argument.register().index(), 1)
-                else {
+                let operand = self.registers.one(base + argument.register().index());
+                let [Some(value)] = operand.as_slice() else {
                     return Step::Done(position.ip);
                 };
                 values.push(crate::fast::duplicate(value));
@@ -1766,7 +1623,8 @@ impl Machine<'_> {
                 }
             }
         } else {
-            let [Some(Value::Object(object))] = self.registers.window(receiver, 1) else {
+            let operand = self.registers.one(receiver);
+            let [Some(Value::Object(object))] = operand.as_slice() else {
                 return Step::Done(position.ip);
             };
             object.clone()
@@ -1786,7 +1644,7 @@ impl Machine<'_> {
         if self.spend_work() {
             return Step::Yield;
         }
-        Step::Switched(Position { frame, ip: 0 })
+        Step::Switched(0)
     }
 
     /// A method site whose PHP method cannot be entered here: its window
@@ -1890,19 +1748,27 @@ impl Machine<'_> {
         object: &phera_value::Object,
     ) -> Option<crate::code_table::FunctionIndex> {
         let class = object.class.as_any().downcast_ref::<Class>()?;
-        let key = self.code.unit_name_key(caller, name);
-        let packed = self.classes.method_table(class).get(key)?;
+        Self::named_method_on(self.code, self.classes, caller, name, class)
+    }
+
+    pub(super) fn named_method_on(
+        code: &crate::code_table::CodeTable,
+        classes: &ClassTable,
+        caller: FunctionIndex,
+        name: NameId,
+        class: &Class,
+    ) -> Option<FunctionIndex> {
+        let key = code.unit_name_key(caller, name);
+        let packed = classes.method_table(class).get(key)?;
         if packed.is_abstract() || packed.is_static() || !matches!(packed.kind(), MethodKind::User)
         {
             return None;
         }
         let function = packed.user_function()?;
-        let scope = self
-            .code
-            .facts(caller)
-            .class()
-            .map(|index| self.classes.class(index));
-        if !may_call(packed, scope, self.classes) || self.shadowed_by_private(scope, key, packed) {
+        let scope = code.facts(caller).class().map(|index| classes.class(index));
+        if !may_call(packed, scope, classes)
+            || Self::shadowed_by_private(classes, scope, key, packed)
+        {
             return None;
         }
         Some(function)
@@ -1936,7 +1802,7 @@ impl Machine<'_> {
         let destination = *dst;
         if packed.visibility() != Visibility::Public
             || (self.classes.has_lazy_objects && object.lazy().is_some())
-            || self.shadowed_by_private(self.caller_scope(position), key, packed)
+            || Self::shadowed_by_private(self.classes, self.caller_scope(position), key, packed)
         {
             return None;
         }
@@ -1960,7 +1826,7 @@ impl Machine<'_> {
             || class.name == "Closure"
             || class.name == "Generator"
             || (self.classes.has_lazy_objects && object.lazy().is_some())
-            || self.shadowed_by_private(self.running_scope(), key, packed)
+            || Self::shadowed_by_private(self.classes, self.running_scope(), key, packed)
         {
             return None;
         }
@@ -1994,7 +1860,7 @@ impl Machine<'_> {
                             CallKind::Method | CallKind::Constructor
                         )
                         && let Some(Some(Value::Object(this))) =
-                            self.registers.slot_at(position.frame.base() - 1)
+                            self.registers.stored_at(position.frame.base() - 1)
                         && SiteRecord::address(&this.class)
                             == Rc::as_ptr(self.classes.class(cached.called)).cast::<()>() as usize
                     {
@@ -2013,7 +1879,7 @@ impl Machine<'_> {
                     // Check `$this` exists; if this is a 0-arg leaf constant call,
                     // elide the frame AND skip cloning/dropping `$this`.
                     let Some(Some(Value::Object(_))) =
-                        self.registers.slot_at(position.frame.base() - 1)
+                        self.registers.stored_at(position.frame.base() - 1)
                     else {
                         return Step::Slow;
                     };
@@ -2022,7 +1888,7 @@ impl Machine<'_> {
                     {
                         return step;
                     }
-                    let receiver = match self.registers.slot_at(position.frame.base() - 1) {
+                    let receiver = match self.registers.stored_at(position.frame.base() - 1) {
                         Some(Some(Value::Object(this))) => Some(this.clone()),
                         _ => return Step::Slow,
                     };
@@ -2185,7 +2051,7 @@ impl Machine<'_> {
             };
             // The general native window needs the same visibility, receiver
             // and forwarding checks as a direct parent call.
-            if self.shadowed_by_private(scope, key, packed) {
+            if Self::shadowed_by_private(self.classes, scope, key, packed) {
                 return Step::Slow;
             }
             let Some(context) =
@@ -2219,7 +2085,9 @@ impl Machine<'_> {
             }
             Some(this.clone())
         };
-        if !may_call(packed, scope, self.classes) || self.shadowed_by_private(scope, key, packed) {
+        if !may_call(packed, scope, self.classes)
+            || Self::shadowed_by_private(self.classes, scope, key, packed)
+        {
             return Step::Slow;
         }
         let class_index = class_ref.index;
@@ -2232,7 +2100,9 @@ impl Machine<'_> {
         {
             let mode = if receiver.is_some() {
                 StaticCallMode::Instance
-            } else if binding == ClassBinding::Forward {
+            } else if !is_late_static && binding == ClassBinding::Forward {
+                // A static:: hit already requires the identical called class.
+                // Only self:: and parent:: need to forward a different one.
                 StaticCallMode::Forward
             } else {
                 StaticCallMode::Static
@@ -2341,7 +2211,8 @@ impl Machine<'_> {
         binding: ClassBinding,
     ) -> Step {
         let base = position.frame.base();
-        let method_bytes = match self.registers.window(base + method_reg.index(), 1) {
+        let operand = self.registers.one(base + method_reg.index());
+        let method_bytes = match operand.as_slice() {
             [Some(Value::InternedStr(string))] => string.as_bytes(),
             [Some(Value::String(string))] => string.as_bytes(),
             _ => return Step::Slow,
@@ -2362,7 +2233,8 @@ impl Machine<'_> {
         } else {
             return Step::Slow;
         };
-        let class_ref: &Class = match self.registers.window(base + class_reg.index(), 1) {
+        let operand = self.registers.one(base + class_reg.index());
+        let class_ref: &Class = match operand.as_slice() {
             [Some(Value::Object(object))] => match object.class.as_any().downcast_ref::<Class>() {
                 Some(class) => class,
                 None => return Step::Slow,
@@ -2462,7 +2334,8 @@ impl Machine<'_> {
             | Instruction::SendLocal { local: src }
             | Instruction::SendTake { src, .. } => {
                 let take = matches!(send, Instruction::SendTake { .. });
-                let [Some(value)] = self.registers.window(base + src.index(), 1) else {
+                let operand = self.registers.one(base + src.index());
+                let [Some(value)] = operand.as_slice() else {
                     return None;
                 };
                 if value.is_reference() {
@@ -2501,13 +2374,13 @@ impl Machine<'_> {
             None if matches!(operation, crate::classes::enums::EnumMethod::TryFrom) => Value::Null,
             None => return None,
         };
-        if self.registers.window(base + dst.index(), 1).is_empty() {
+        if self.registers.one(base + dst.index()).as_slice().is_empty() {
             return None;
         }
         if let Some(src) = clear_src {
             drop(self.registers.take_defined(base + src.index()));
         }
-        let slots = self.registers.tail_mut(base);
+        let slots = &mut self.registers.tail_mut(base);
         match crate::fast::store::<GUARDED, _>(slots, dst, result) {
             crate::fast::ScalarStep::Complete | crate::fast::ScalarStep::Released => {
                 Some(Step::Done(position.ip + 2))
@@ -2618,12 +2491,11 @@ impl Machine<'_> {
                 && Some(called) != facts.class()
             {
                 self.stack.set_called(called);
-                frame.mark_called();
             }
             if self.spend_work() {
                 return Step::Yield;
             }
-            return Step::Switched(Position { frame, ip: 0 });
+            return Step::Switched(0);
         }
         if !GUARDED {
             return self.enter_with_sends(position, function, CallKind::Method, this, called);
@@ -2680,13 +2552,13 @@ impl Machine<'_> {
     /// name, which a call from inside that class reaches instead.
     #[inline(always)]
     fn shadowed_by_private(
-        &self,
+        classes: &ClassTable,
         scope: Option<&Rc<Class>>,
         key: NameKey,
         packed: PackedMethod,
     ) -> bool {
         scope.is_some_and(|scope| {
-            self.classes
+            classes
                 .method_table(scope)
                 .private(key)
                 .is_some_and(|private_method| private_method.declaring != packed.declaring)

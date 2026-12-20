@@ -15,15 +15,19 @@
 //! already resolves in the request is equally safe. Leave misses that
 //! may autoload, named arguments and coercion to the VM.
 
+use std::rc::Rc;
+
 use phera_bytecode::Reg;
 use phera_value::Value;
 
 use super::call_state::CallTarget;
-use super::execution_loop::{Machine, Position, Step};
+use super::execution_loop::{BatchExit, Machine, Position, Step};
 use super::prepared_call::PreparedCall;
+use crate::Vm;
 use crate::class_function::ClassFunction;
 use crate::class_listings::class_relations;
 use crate::class_relation_queries::{RelationQuery, relation_holds};
+use crate::classes::{Class, ClassTable};
 use crate::fast::store;
 use crate::intrinsics::Intrinsic;
 
@@ -53,21 +57,22 @@ impl Machine<'_> {
             return None;
         };
         let count = call.sent as usize;
-        let window = self.registers.window(call.base(), count);
+        let window = &self.registers.values(call.base(), count)[..];
         if window.len() != count {
             return None;
         }
-        let answer = self.plain_class_answer(function, window)?;
+        let answer = self.classes.plain_class_answer(function, window)?;
         if self
             .registers
-            .window(position.frame.base() + destination.index(), 1)
+            .one(position.frame.base() + destination.index())
+            .as_slice()
             .is_empty()
         {
             return None;
         }
         self.stack.pop_plain();
         self.registers.truncate(call.start());
-        let slots = self.registers.tail_mut(position.frame.base());
+        let slots = &mut self.registers.tail_mut(position.frame.base());
         let _ = store::<true, _>(slots, destination, answer);
         if self.spend_work() {
             self.publish(position.ip);
@@ -75,7 +80,9 @@ impl Machine<'_> {
         }
         Some(Step::Done(position.ip))
     }
+}
 
+impl ClassTable {
     /// The answer of class query `function` to `args` whose first argument
     /// is an object: it needs nothing but the class table.
     pub(crate) fn object_class_answer(
@@ -85,10 +92,9 @@ impl Machine<'_> {
     ) -> Option<Value> {
         Some(match (function, args) {
             (ClassFunction::GetClass, [Some(Value::Object(object))]) => {
-                self.classes.borrow_for_object(object)?.name_value.clone()
+                self.borrow_for_object(object)?.name_value.clone()
             }
             (ClassFunction::GetParentClass, [Some(Value::Object(object))]) => self
-                .classes
                 .borrow_for_object(object)?
                 .parent
                 .as_ref()
@@ -100,13 +106,13 @@ impl Machine<'_> {
                 [Some(Value::Object(object))] | [Some(Value::Object(object)), Some(Value::Bool(_))],
             ) => {
                 // `autoload` matters only for a class name.
-                let class = self.classes.for_object(object)?;
+                let class = self.for_object(object)?;
                 class_relations(function, &class)
             }
             (ClassFunction::MethodExists, [Some(Value::Object(object)), Some(name)]) => {
                 // Only a valid UTF-8 name, as in `Vm::member_answer`.
                 let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-                let class = self.classes.for_object(object)?;
+                let class = self.for_object(object)?;
                 let mut buffer = [0; 64];
                 let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
                 Value::Bool(crate::class_member_queries::method_exists(
@@ -131,8 +137,8 @@ impl Machine<'_> {
                 };
                 // `allow_string` matters only for a class name.
                 let target = std::str::from_utf8(target.as_str_bytes()?).ok()?;
-                let class = self.classes.for_object(object);
-                Value::Bool(relation_holds(self.classes, query, class, target))
+                let class = self.for_object(object);
+                Value::Bool(relation_holds(self, query, class, target))
             }
             _ => return None,
         })
@@ -170,7 +176,7 @@ impl Machine<'_> {
                 [Some(name)] | [Some(name), Some(Value::Bool(_))],
             ) => {
                 let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-                let Some(class) = self.classes.get_ref(name) else {
+                let Some(class) = self.get_ref(name) else {
                     return matches!(args, [_, Some(Value::Bool(false))])
                         .then_some(Value::Bool(false));
                 };
@@ -198,6 +204,48 @@ impl Machine<'_> {
                 )))
             }
             _ => None,
+        }
+    }
+
+    /// Only classes already present in the request. A miss may autoload a
+    /// class or raise a warning, through the general call.
+    pub(crate) fn loaded_class<'a>(&'a self, value: &'a Value) -> Option<&'a Class> {
+        match value {
+            Value::Object(object) => object.class.as_any().downcast_ref::<Class>(),
+            name => {
+                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+                self.get_ref(name).map(Rc::as_ref)
+            }
+        }
+    }
+}
+
+impl Vm {
+    /// [`ClassTable::plain_class_answer`] for a prepared call that did not
+    /// run in the loop.
+    #[inline(never)]
+    pub(super) fn class_answer_call(
+        &mut self,
+        function: ClassFunction,
+        call: PreparedCall,
+        destination: Reg,
+    ) -> Option<BatchExit> {
+        let named = self.call_stack.top_named();
+        let plain = call.is_plain() && named.is_none_or(|named| named.is_empty());
+        let count = call.sent as usize;
+        let classes = &self.classes;
+        let answer = self.registers.with_arguments(call.base(), count, |window| {
+            (plain && window.len() == count)
+                .then(|| classes.plain_class_answer(function, window))
+                .flatten()
+        });
+        match answer {
+            Some(value) if self.call_stack.pop_call().is_ok() => {
+                self.registers.truncate(call.start());
+                self.set(destination, value);
+                None
+            }
+            _ => Some(BatchExit::NativeCall(destination)),
         }
     }
 }

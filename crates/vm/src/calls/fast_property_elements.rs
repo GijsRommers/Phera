@@ -28,30 +28,20 @@ impl FastKey<'_> {
 }
 
 impl Machine<'_> {
-    /// An integer or string key in a register, borrowed without cloning [`PhpString`].
+    /// An integer or string key in a register, borrowed without cloning
+    /// [`PhpString`] or decoding an immediate in the register word.
     #[inline]
     pub(super) fn array_key_ref(&self, position: Position, register: Reg) -> Option<FastKey<'_>> {
-        match self
-            .registers
-            .slot_at(position.frame.base() + register.index())?
-        {
-            Some(Value::Int(integer)) => Some(FastKey::Int(*integer)),
-            Some(Value::InternedStr(string)) => Some(FastKey::Interned(string)),
-            Some(Value::String(string)) => Some(FastKey::Str(string)),
-            _ => None,
-        }
+        self.registers
+            .array_key_at(position.frame.base() + register.index())
     }
 
     /// An integer or string key in a register, as PHP converts it.
     pub(super) fn array_key(&self, position: Position, register: Reg) -> Option<ArrayKey> {
-        match self
-            .registers
-            .slot_at(position.frame.base() + register.index())?
-        {
-            Some(Value::Int(integer)) => Some(ArrayKey::Int(*integer)),
-            Some(Value::InternedStr(string)) => Some(string.to_array_key()),
-            Some(Value::String(string)) => Some(ArrayKey::from_string(string.clone())),
-            _ => None,
+        match self.array_key_ref(position, register)? {
+            FastKey::Int(n) => Some(ArrayKey::Int(n)),
+            FastKey::Interned(s) => Some(s.to_array_key()),
+            FastKey::Str(s) => Some(ArrayKey::from_string(s.clone())),
         }
     }
 }

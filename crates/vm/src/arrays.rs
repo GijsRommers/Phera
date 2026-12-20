@@ -42,8 +42,10 @@ impl Vm {
             .current()
             .ok_or_else(|| internal_error!("array frame"))?
             .slots(&diagnostics.vm.registers);
-        let value = slots.get(source.index()).and_then(Option::as_ref);
-        let key_value = key.and_then(|key| slots.get(key.index()).and_then(Option::as_ref));
+        let operand = slots.get(source.index());
+        let value = operand.as_deref().and_then(Option::as_ref);
+        let key_operand = key.and_then(|key| slots.get(key.index()));
+        let key_value = key_operand.as_deref().and_then(Option::as_ref);
         if key.is_some() && (value.is_none() || key_value.is_none()) {
             return Ok(false);
         }
@@ -77,6 +79,7 @@ impl Vm {
             array_element_value(
                 self.current()
                     .and_then(|frame| frame.slots(&self.registers).get(source.index()))
+                    .as_deref()
                     .and_then(Option::as_ref),
                 mode,
             )
