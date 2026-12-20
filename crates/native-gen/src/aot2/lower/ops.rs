@@ -491,6 +491,12 @@ impl Body<'_> {
             }
             I::Return { src } => return self.give_back(state, src),
             I::ReturnNull => return self.give_back_null(state),
+            I::CheckReturn { source } => {
+                self.defined(state, source.index());
+                if !self.check_return(state, source.index()) {
+                    return self.side_exit(state);
+                }
+            }
             I::FetchProp { .. }
             | I::AssignProp { .. }
             | I::IncDecProp { .. }
@@ -1453,6 +1459,80 @@ impl Body<'_> {
             tests.push(format!("rt.instance_of({value}, {class})"));
         }
         Some(format!("({})", tests.join(" || ")))
+    }
+
+    /// `CheckReturn`: the pending return must satisfy the declared return type
+    /// as it is, an integer widening to a declared float. A coercion, a warning
+    /// or a `TypeError` is the interpreter's, so the body leaves before any
+    /// effect when the value does not already pass.
+    fn check_return(&mut self, state: &mut State, slot: usize) -> bool {
+        let value = state[slot];
+        if value.rep() == Rep::Empty {
+            return false;
+        }
+        let Some(id) = self.f.return_type else {
+            // Nothing declared: there is nothing to validate.
+            return true;
+        };
+        let Some(ty) = self.unit.types.get(id.index()) else {
+            return false;
+        };
+        // An integer is a valid float in both typing modes, and the check
+        // itself replaces it, as the interpreter does.
+        if value.rep() == Rep::Int
+            && ty.mask.intersects(TypeMask::FLOAT)
+            && !ty.mask.intersects(TypeMask::INT)
+        {
+            let bare = self.bare(state, slot);
+            let text = format!("({bare} as f64)");
+            self.set(state, slot, Slot::FLOAT, &text);
+            return true;
+        }
+        if self
+            .world
+            .admits(self.unit, Some(id), self.scope, value.ty())
+        {
+            return true;
+        }
+        let says_static = ty.classes.iter().any(|name| {
+            self.unit
+                .names
+                .get(name.index())
+                .is_some_and(|name| name == "static")
+        });
+        // Whether the test can be built never depends on the value's text,
+        // so a placeholder asks before a box or a class operand is emitted:
+        // either would outlive the leave a `false` return makes.
+        if says_static && self.scope.is_none() {
+            return false;
+        }
+        let placeholder = if says_static {
+            Some("DENSE_CLASS | 0".to_owned())
+        } else {
+            None
+        };
+        if self
+            .declared_test(self.target, id, placeholder, "Aot2Val::UNDEF")
+            .is_none()
+        {
+            return false;
+        }
+        let called = if says_static {
+            self.called_class(state)
+        } else {
+            None
+        };
+        let (boxed, made) = self.boxed(state, Operand::Reg(slot));
+        let Some(test) = self.declared_test(self.target, id, called, &boxed) else {
+            // The placeholder above already answered this.
+            self.drop_boxes(&[made]);
+            return false;
+        };
+        let temp = self.temp();
+        self.line(&format!("let {temp} = {test};"));
+        self.drop_boxes(&[made]);
+        self.decline_if(state, &format!("!{temp}"));
+        true
     }
 
     fn give_back(&mut self, state: &mut State, src: Reg) -> Next {

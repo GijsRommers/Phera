@@ -44,6 +44,9 @@ enum Place {
     PropertyElements(String, resolve::Slot, Vec<String>),
     /// A static property: a class operand and the name's number.
     Static(String, u32),
+    /// An element of a static property's array: the class operand, the
+    /// name's number and the keys.
+    StaticElements(String, u32, Vec<String>),
 }
 
 impl Body<'_> {
@@ -473,11 +476,23 @@ impl Body<'_> {
         }
         let path = self.f.paths.get(path.index())?;
         if let PathBase::NamedStaticProperty { class, name, .. } = path.base {
-            if !path.steps.is_empty() {
+            if path.steps.is_empty() {
+                let class = self.class_operand(state, class)?;
+                return Some(Place::Static(class, self.name_id(name)));
+            }
+            // `static::$cache[$key] = $value`: the dims are written into a
+            // copy of the array read with a reference of its own, which is
+            // then stored back.
+            if !path
+                .steps
+                .iter()
+                .all(|step| matches!(step, Step::Index(_) | Step::Append))
+            {
                 return None;
             }
             let class = self.class_operand(state, class)?;
-            return Some(Place::Static(class, self.name_id(name)));
+            let keys = self.keys(state, &path.steps)?;
+            return Some(Place::StaticElements(class, self.name_id(name), keys));
         }
         let elements = path
             .steps
@@ -552,6 +567,9 @@ impl Body<'_> {
             Place::Static(class, name) => {
                 format!("rt.write_static_prop({class}, {name}, {text}, {func})")
             }
+            Place::StaticElements(class, name, keys) => {
+                return self.store_static_elements(state, class, *name, keys, text, boxes);
+            }
             Place::Elements(base, keys) => {
                 let old = self.boxed(state, Operand::Reg(*base)).0;
                 let call = format!("rt.write_dims({old}, &[{}], {text})", keys.join(", "));
@@ -563,6 +581,51 @@ impl Body<'_> {
         self.line(&format!("let {temp} = {call};"));
         self.drop_boxes(boxes);
         self.decline_if(state, &format!("!{temp}"));
+    }
+
+    /// `static::$prop[$key] = $value`: the array is read with a reference of
+    /// its own, the dims are written into it, and it is stored back. Every
+    /// step declines before its own effect, so a leave repeats the whole
+    /// assignment in the interpreter.
+    fn store_static_elements(
+        &mut self,
+        state: &mut State,
+        class: &str,
+        name: u32,
+        keys: &[String],
+        text: &str,
+        boxes: &[Option<String>],
+    ) {
+        let func = self.func();
+        let read = self.temp();
+        self.line(&format!(
+            "let {read} = rt.static_prop({class}, {name}, {func});"
+        ));
+        self.line(&format!("if {read}.declined() {{"));
+        self.depth += 1;
+        self.drop_boxes(boxes);
+        self.decline(state);
+        self.depth -= 1;
+        self.line("}");
+        let written = self.temp();
+        self.line(&format!(
+            "let {written} = rt.write_dims({read}.val(), &[{}], {text});",
+            keys.join(", ")
+        ));
+        self.drop_boxes(boxes);
+        self.line(&format!("if {written}.declined() {{"));
+        self.depth += 1;
+        // A declined write kept its base: give the read reference back.
+        self.line(&format!("drop_ref(rt, {read}.val());"));
+        self.decline(state);
+        self.depth -= 1;
+        self.line("}");
+        let stored = self.temp();
+        self.line(&format!(
+            "let {stored} = rt.write_static_prop({class}, {name}, {written}.val(), {func});"
+        ));
+        self.line(&format!("drop_ref(rt, {written}.val());"));
+        self.decline_if(state, &format!("!{stored}"));
     }
 
     /// The value at a place that is about to be written again.
@@ -585,6 +648,10 @@ impl Body<'_> {
                 Slot::VALUE,
                 true,
             ),
+            // A read-modify-write of a static property's element stays with
+            // the interpreter: the read copy would need dropping on every
+            // way out.
+            Place::StaticElements(..) => return None,
             Place::Elements(_, keys) | Place::PropertyElements(_, _, keys) => {
                 let mut base = match place {
                     Place::PropertyElements(handle, slot, _) => {

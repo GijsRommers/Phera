@@ -993,12 +993,12 @@ static AOT2_U0_F13: Aot2Fn = Aot2Fn {
     sites: &[
         Aot2Site::new(2, 0, 0, 0, 0, 0, 0x3, 0x0),
         Aot2Site::new(4, 4, 16, 0, 1, 1, 0x7, 0x0),
-        Aot2Site::new(6, 0, 0, 0, 2, 2, 0x3, 0x0),
+        Aot2Site::new(7, 0, 0, 0, 2, 2, 0x3, 0x0),
     ],
     reps: &[
         RepSet { boxed: 0xb, int: 0x0, boolean: 0x0, float: 0x0 },
         RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x3, int: 0xc, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x3, int: 0x8, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[PendingCall { init_pc: 0, receiver: PendingValue::Copy(0), args: &[] }], &[PendingCall { init_pc: 0, receiver: PendingValue::Copy(0), args: &[PendingValue::Copy(4)] }], &[]],
     statics: &[],
