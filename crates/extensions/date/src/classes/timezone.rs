@@ -8,6 +8,18 @@ use super::{transition_list, zone_kind::ZoneKind};
 const CLASS: &str = "DateTimeZone";
 
 pub(super) fn parse(input: &[u8]) -> Result<ZoneKind, String> {
+    // Abbreviations take precedence over identifiers except for UTC.
+    // They never contain a slash. Resolve these names once, without an
+    // intermediate owned ParsedZone or a second database lookup.
+    if input == b"UTC" {
+        return Ok(ZoneKind::Identifier(crate::zone::Zone::default()));
+    }
+    if input.contains(&b'/')
+        && !input.contains(&0)
+        && let Some(zone) = crate::zone::Zone::named(input)
+    {
+        return Ok(ZoneKind::Identifier(zone));
+    }
     let mut end = 0;
     let (parsed, found) = crate::parse_format::zone::parse(input, &mut end);
     if let Some(zone) = ZoneKind::parsed(&parsed) {

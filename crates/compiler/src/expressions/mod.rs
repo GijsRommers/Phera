@@ -249,6 +249,7 @@ pub(crate) mod operators;
 mod parent_hooks;
 pub(crate) mod paths;
 pub(crate) mod places;
+mod scope_calls;
 pub(crate) mod spine;
 pub(crate) mod values;
 

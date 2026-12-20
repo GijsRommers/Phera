@@ -19,23 +19,17 @@ impl Compiler<'_> {
         use ast::ExpressionKind;
         if let ExpressionKind::Name(name) = &callee.kind
             && callee.span == name.span
-            && matches!(
-                name.text.to_ascii_lowercase().as_str(),
-                "extract"
-                    | "compact"
-                    | "get_defined_vars"
-                    | "func_num_args"
-                    | "func_get_args"
-                    | "func_get_arg"
-            )
+            && super::scope_calls::is_scope_function(&name.text)
         {
             self.function.dynamic_scope = true;
         }
         let name = match &callee.kind {
             ExpressionKind::Name(name) if callee.span == name.span => name,
             _ => {
-                let callee = self.compile_expression(callee)?;
-                self.emit(Instruction::StartDynamicCall { callee }, line);
+                if !self.start_literal_scope_call(callee, line) {
+                    let callee = self.compile_expression(callee)?;
+                    self.emit(Instruction::StartDynamicCall { callee }, line);
+                }
                 return self.compile_arguments(arguments, opening_line);
             }
         };
@@ -210,7 +204,12 @@ impl Compiler<'_> {
         Ok(destination)
     }
 
-    fn finish_call_to(&mut self, temporary_objects: Vec<Reg>, destination: Reg, line: usize) {
+    pub(super) fn finish_call_to(
+        &mut self,
+        temporary_objects: Vec<Reg>,
+        destination: Reg,
+        line: usize,
+    ) {
         self.emit(
             Instruction::FinishCall {
                 destination,

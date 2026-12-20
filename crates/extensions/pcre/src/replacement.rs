@@ -49,19 +49,14 @@ pub(crate) fn expand(
 /// `$1`, `$12`, `${12}`, `\1` or `\12`.
 fn group_reference(text: &[u8]) -> Option<(usize, usize)> {
     let braces = text.starts_with(b"${");
-    let digits_start = if braces { 2 } else { 1 };
-    let digits = text[digits_start..]
-        .iter()
-        .take(2)
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    if digits == 0 {
-        return None;
+    let mut length = if braces { 2 } else { 1 };
+    let digit = |byte: &u8| byte.is_ascii_digit().then(|| usize::from(*byte - b'0'));
+    let mut group = digit(text.get(length)?)?;
+    length += 1;
+    if let Some(second) = text.get(length).and_then(digit) {
+        group = group * 10 + second;
+        length += 1;
     }
-    let group = text[digits_start..digits_start + digits]
-        .iter()
-        .fold(0, |number, digit| number * 10 + usize::from(digit - b'0'));
-    let mut length = digits_start + digits;
     if braces {
         if text.get(length) != Some(&b'}') {
             return None;

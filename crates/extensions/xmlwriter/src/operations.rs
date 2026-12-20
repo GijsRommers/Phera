@@ -147,21 +147,19 @@ fn validate_name(
     if std::str::from_utf8(name).is_ok_and(phera_ext_dom::xml::valid_name) {
         return Ok(());
     }
-    // PHP's shared implementation includes its procedural writer argument
-    // when reporting a ValueError from a method.
-    let params = if method {
-        binding.method.params
+    // The procedural functions take the writer as their first argument.
+    let (params, position) = if method {
+        (binding.method.params, index)
     } else {
-        binding.function.params
+        (binding.function.params, index + 1)
     };
-    let php_index = index + 1;
     let parameter = params
-        .get(php_index)
+        .get(position)
         .map(|param| format!(" (${})", param.name))
         .unwrap_or_default();
     Err(NativeError::value_error(format!(
         "{called}(): Argument #{}{parameter} must be a valid {description}, \"{}\" given",
-        php_index + 1,
+        position + 1,
         String::from_utf8_lossy(name),
     )))
 }

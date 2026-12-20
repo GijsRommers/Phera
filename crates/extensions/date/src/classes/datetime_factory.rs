@@ -11,6 +11,7 @@ use super::{
     zone_kind::ZoneKind,
 };
 use crate::{
+    calendar::{Civil, month_days},
     parse::{self, state::State, token::WeekdayBehavior},
     parse_format::{self, result::Parsed},
     zone,
@@ -155,11 +156,20 @@ pub(super) fn parse_in_zone(
     timezone: Result<Option<ZoneKind>, NativeError>,
     format: Option<&[u8]>,
 ) -> Result<Result<Instant, FirstError>, NativeError> {
-    let input = if input.is_empty() && format.is_none() {
-        b"now"
-    } else {
-        input
-    };
+    // These complete inputs need neither relative-date state nor defaults
+    // from today's local calendar. A successful parse still clears diagnostics.
+    let now = format.is_none() && matches!(input, b"" | b"now");
+    let complete = complete_datetime(format, input);
+    if now || complete.is_some() {
+        context.state().slot_or_default::<LastErrors>().0 = None;
+        let zone = timezone?.unwrap_or_else(|| ZoneKind::Identifier(zone::current(context)));
+        let (timestamp, micros) = if let Some((civil, micros)) = complete {
+            (zone.resolve(civil, None), micros)
+        } else {
+            clock()
+        };
+        return Ok(Ok(Instant::new(timestamp, micros, zone)));
+    }
     let parsed = if let Some(format) = format {
         let parsed = parse_format::parse(format, input);
         State {
@@ -183,23 +193,58 @@ pub(super) fn parse_in_zone(
     } else {
         ZoneKind::Identifier(zone::current(context))
     };
-    Ok(Ok(resolve(
-        parsed,
-        base,
-        explicit,
-        input == b"now" && format.is_none(),
-    )))
+    Ok(Ok(resolve(parsed, base, explicit)))
 }
 
-fn resolve(mut parsed: State, base: ZoneKind, explicit: Option<ZoneKind>, now: bool) -> Instant {
+/// Only accept canonical, in-range fields. Leave variable widths, overflow
+/// normalization and warning positions to the full grammar.
+fn complete_datetime(format: Option<&[u8]>, input: &[u8]) -> Option<(Civil, i64)> {
+    let (date, fraction) = input.split_at_checked(19)?;
+    if date[4] != b'-'
+        || date[7] != b'-'
+        || date[10] != b' '
+        || date[13] != b':'
+        || date[16] != b':'
+    {
+        return None;
+    }
+    let pair = |i: usize| {
+        let a = input[i].wrapping_sub(b'0');
+        let b = input[i + 1].wrapping_sub(b'0');
+        (a < 10 && b < 10).then(|| i64::from(a * 10 + b))
+    };
+    let micros = match (format, fraction) {
+        (None | Some(b"Y-m-d H:i:s"), []) => 0,
+        (None | Some(b"Y-m-d H:i:s.u"), [b'.', _, _, _, _, _, _]) => {
+            pair(20)? * 10_000 + pair(22)? * 100 + pair(24)?
+        }
+        _ => return None,
+    };
+    let date = Civil {
+        year: pair(0)? * 100 + pair(2)?,
+        month: pair(5)?,
+        day: pair(8)?,
+        hour: pair(11)?,
+        minute: pair(14)?,
+        second: pair(17)?,
+    };
+    ((1..=12).contains(&date.month)
+        && (1..=month_days(date.year, date.month)).contains(&date.day)
+        && date.hour < 24
+        && date.minute < 60
+        && date.second < 60)
+        .then_some((date, micros))
+}
+
+fn clock() -> (i64, i64) {
     let clock = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let timestamp = clock.as_secs() as i64;
-    let micros = i64::from(clock.subsec_micros());
-    if now {
-        return Instant::new(timestamp, micros, explicit.unwrap_or(base));
-    }
+    (clock.as_secs() as i64, i64::from(clock.subsec_micros()))
+}
+
+fn resolve(mut parsed: State, base: ZoneKind, explicit: Option<ZoneKind>) -> Instant {
+    let (timestamp, micros) = clock();
     let base_civil = local_civil(timestamp, base.local_offset(timestamp).seconds);
     let daylight = matches!(explicit, Some(ZoneKind::Identifier(_))).then_some(true);
     let zone = explicit.unwrap_or(base);

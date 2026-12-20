@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rusqlite::types::{ToSql, ToSqlOutput, ValueRef};
+use rusqlite::types::{Assign, ToSql, ValueRef};
 
 #[derive(Clone, Debug)]
 pub enum Cell {
@@ -54,14 +54,15 @@ impl Cell {
 }
 
 impl ToSql for Cell {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::Borrowed(match self {
+    fn to_sql(&self, target: Assign<'_>) -> rusqlite::Result<()> {
+        match self {
             Self::Null => ValueRef::Null,
             Self::Integer(value) => ValueRef::Integer(*value),
             Self::Real(value) => ValueRef::Real(*value),
             Self::Text(value) => ValueRef::Text(value),
             Self::Blob(value) => ValueRef::Blob(value),
-        }))
+        }
+        .to_sql(target)
     }
 }
 
@@ -155,11 +156,11 @@ impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Self {
         match error {
             rusqlite::Error::SqliteFailure(code, message) => Self {
-                code: code.extended_code,
+                code: code.extended_code.get(),
                 message: message.unwrap_or_else(|| code.to_string()),
             },
             rusqlite::Error::SqlInputError { error, msg, .. } => Self {
-                code: error.extended_code,
+                code: error.extended_code.get(),
                 message: msg,
             },
             rusqlite::Error::InvalidParameterName(_)

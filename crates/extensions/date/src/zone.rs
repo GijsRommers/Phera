@@ -170,6 +170,13 @@ impl Zone {
     }
 
     pub fn offset(&self, timestamp: i64) -> Offset {
+        if self.id.0 == ZoneId::UTC.0 {
+            return Offset {
+                seconds: 0,
+                daylight: false,
+                abbreviation: Cow::Borrowed("UTC"),
+            };
+        }
         self.id.rules().offset(timestamp)
     }
 

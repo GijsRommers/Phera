@@ -155,7 +155,7 @@ async fn parse_multipart(
     context
         .state()
         .get_or_default::<UploadedFiles>()
-        .replace_active(temporary);
+        .extend(temporary);
     match issue {
         Some(issue) => Err(NativeError::throw(EXCEPTION, issue.message())),
         None => pair(post, files),

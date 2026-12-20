@@ -626,6 +626,10 @@ impl Vm {
                 CallTarget::Intrinsic(crate::intrinsics::Intrinsic::GetDefinedVars)
                     if call.is_plain()
                         && call.sent == 0
+                        && !matches!(
+                            callee.argument_binding,
+                            crate::calls::callback_binding::ArgumentBinding::Dynamic
+                        )
                         && self
                             .call_stack
                             .top_named()
@@ -633,7 +637,7 @@ impl Vm {
                 {
                     self.call_stack.pop_call()?;
                     self.registers.truncate(call.start());
-                    let variables = self.defined_variables()?;
+                    let variables = self.defined_variables(Vec::new(), false)?;
                     self.set(destination, variables);
                     Ok(None)
                 }

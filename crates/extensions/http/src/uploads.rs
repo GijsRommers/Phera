@@ -27,35 +27,26 @@ use phera_extension_api::{
 #[derive(Default)]
 pub struct UploadedFiles {
     waiting: Vec<TempPath>,
-    first_active: usize,
 }
 
 impl UploadedFiles {
     pub fn new(waiting: Vec<TempPath>) -> UploadedFiles {
-        UploadedFiles {
-            waiting,
-            first_active: 0,
-        }
+        UploadedFiles { waiting }
     }
 
-    /// Only the latest parse is active. All unclaimed files live until request teardown.
-    pub fn replace_active(&mut self, files: Vec<TempPath>) {
-        self.first_active = self.waiting.len();
+    /// Add the files of another `request_parse_body()` call. Files from
+    /// earlier calls remain uploads, as in PHP 8.5.14.
+    pub fn extend(&mut self, files: Vec<TempPath>) {
         self.waiting.extend(files);
     }
 
     fn holds(&self, path: &Path) -> bool {
-        self.waiting[self.first_active..]
-            .iter()
-            .any(|waiting| &**waiting == path)
+        self.waiting.iter().any(|waiting| &**waiting == path)
     }
 
     fn forget(&mut self, path: &Path) {
-        if let Some(index) = self.waiting[self.first_active..]
-            .iter()
-            .position(|file| &**file == path)
-        {
-            let mut file = self.waiting.remove(self.first_active + index);
+        if let Some(index) = self.waiting.iter().position(|file| &**file == path) {
+            let mut file = self.waiting.remove(index);
             file.disable_cleanup(true);
         }
     }
