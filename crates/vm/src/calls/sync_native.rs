@@ -626,10 +626,7 @@ impl Vm {
                 CallTarget::Intrinsic(crate::intrinsics::Intrinsic::GetDefinedVars)
                     if call.is_plain()
                         && call.sent == 0
-                        && !matches!(
-                            callee.argument_binding,
-                            crate::calls::callback_binding::ArgumentBinding::Dynamic
-                        )
+                        && !callee.argument_binding.is_dynamic()
                         && self
                             .call_stack
                             .top_named()
