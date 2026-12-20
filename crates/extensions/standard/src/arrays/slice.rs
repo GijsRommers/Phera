@@ -50,6 +50,21 @@ pub fn slice(
     preserve: bool,
 ) -> Result<PhpArray, phera_extension_api::NativeError> {
     let range = clamped_range(array.len(), offset, length);
+    // With no holes, ordinals are physical offsets even when the first
+    // integer key is nonzero. Build the result without synthesizing keys.
+    if let Some((base, slots)) = array.list_slots()
+        && slots.len() == array.len()
+    {
+        let start = if preserve {
+            base + range.start as i64
+        } else {
+            0
+        };
+        let values = slots[range]
+            .iter()
+            .map(|value| value.as_ref().expect("dense list").clone());
+        return Ok(PhpArray::from_indexed_values(start, values)?);
+    }
     let keys = IntegerKeys::preserve_if(preserve);
     let mut result = PhpArray::with_capacity(range.len());
     if !range.is_empty()
@@ -89,6 +104,10 @@ pub fn reverse(
     array: &PhpArray,
     preserve: bool,
 ) -> Result<PhpArray, phera_extension_api::NativeError> {
+    if !preserve && let Some((_, slots)) = array.list_slots() {
+        let values = slots.iter().rev().flatten().cloned();
+        return Ok(PhpArray::from_values(values, array.len()));
+    }
     let keys = IntegerKeys::preserve_if(preserve);
     let mut result = PhpArray::with_capacity(array.len());
     for (key, value) in (0..array.end_position())
@@ -98,4 +117,36 @@ pub fn reverse(
         append_entry(&mut result, key, value, keys)?;
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use phera_extension_api::ArrayKey;
+
+    #[test]
+    fn packed_keys_and_holes() {
+        let mut input =
+            PhpArray::from_indexed_values(-3, [0, 1, 2, 3, 4].into_iter().map(Value::Int)).unwrap();
+        let kept = slice(&input, 1, Some(2), true).unwrap();
+        assert_eq!(
+            kept.keys().collect::<Vec<_>>(),
+            [ArrayKey::Int(-2), ArrayKey::Int(-1)]
+        );
+        assert_eq!(kept.next_free_index(), Some(0));
+        assert!(slice(&input, -3, None, false).unwrap().is_list());
+
+        input.remove_int(-2);
+        let reversed = reverse(&input, false).unwrap();
+        assert!(reversed.is_list());
+        assert_eq!(
+            reversed.values().cloned().collect::<Vec<_>>(),
+            [4, 3, 2, 0].map(Value::Int)
+        );
+        let kept = slice(&input, 1, Some(2), true).unwrap();
+        assert_eq!(
+            kept.keys().collect::<Vec<_>>(),
+            [ArrayKey::Int(-1), ArrayKey::Int(0)]
+        );
+    }
 }
