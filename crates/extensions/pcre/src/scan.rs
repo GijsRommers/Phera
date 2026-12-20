@@ -136,12 +136,14 @@ impl Cursor {
     }
 
     /// With `/u`, the subject from `position` on must be UTF-8, and
-    /// `position` must not fall inside a character.
+    /// `position` must not fall inside a character. A subject that itself
+    /// starts with a continuation byte is malformed, not badly offset.
     fn validate(&self, compiled: &Compiled, subject: &[u8]) -> Result<(), Error> {
         if compiled.utf {
-            if subject
-                .get(self.position)
-                .is_some_and(|&byte| is_continuation(byte))
+            if self.position > 0
+                && subject
+                    .get(self.position)
+                    .is_some_and(|&byte| is_continuation(byte))
             {
                 return Err(Error::Utf8Offset);
             }

@@ -1,0 +1,103 @@
+Circle: new
+Square: new
+Square: new
+circle=7.07 [circle=7.07] 0
+shape=9.00 [shape=9.00] 4
+shape=4.00 [shape=4.00] 4
+3
+bool(true)
+object(Square)#2 (2) {
+  ["name":protected]=>
+  string(5) "shape"
+  ["side"]=>
+  int(3)
+}
+[shape=4.00] [circle=7.07] [shape=9.00] 
+get a
+1
+set b
+get b
+set b
+get b
+601
+0foo(1,2)static bar5
+2,3
+42
+991
+Cannot modify readonly property Account::$id
+Cannot access private property Account::$balance
+Cannot assign string to property Account::$visits of type int
+7nobody
+Account Object
+(
+    [visits] => 1
+    [id] => 5
+    [balance:Account:private] => 2
+    [parent] => Account Object
+        (
+            [visits] => 7
+            [id] => 5
+            [balance:Account:private] => 2
+            [parent] => 
+        )
+
+)
+bool(false)
+object(Account)#5 (4) {
+  ["visits"]=>
+  int(1)
+  ["id"]=>
+  int(5)
+  ["balance":"Account":private]=>
+  int(2)
+  ["parent"]=>
+  object(Account)#8 (4) {
+    ["visits"]=>
+    int(7)
+    ["id"]=>
+    int(5)
+    ["balance":"Account":private]=>
+    int(2)
+    ["parent"]=>
+    NULL
+  }
+}
+object(stdClass)#7 (2) {
+  ["a"]=>
+  int(1)
+  ["b c"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b c"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+object(stdClass)#11 (1) {
+  ["q"]=>
+  int(1)
+}
+2noneY2
+0=1 x=2 1
+left3=30 left2=20 left1=10 
+array(1) {
+  ["word"]=>
+  string(6) "hidden"
+}
+array(1) {
+  ["word"]=>
+  string(5) "shown"
+}
+105
+22
+4
+23
+1223112
+129221

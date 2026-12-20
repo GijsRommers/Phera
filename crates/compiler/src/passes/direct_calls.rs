@@ -282,7 +282,9 @@ fn find_direct_calls(
                     call.sends.push(index);
                 }
             }
-            Instruction::SendSpread { .. } | Instruction::NameArgument { .. } => {
+            Instruction::SendSpread { .. }
+            | Instruction::NameArgument { .. }
+            | Instruction::SendUserCallback { .. } => {
                 if let Some(call) = open.last_mut() {
                     call.general = true;
                 }

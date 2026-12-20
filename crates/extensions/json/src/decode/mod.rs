@@ -110,7 +110,7 @@ fn depth(depth: i64, function: &str, argument: usize) -> Result<usize, NativeErr
     let reason = if depth <= 0 {
         "must be greater than 0"
     } else if depth > i64::from(i32::MAX) {
-        "must be less than 2147483647"
+        "must be less than or equal to 2147483647"
     } else {
         return Ok(depth as usize);
     };

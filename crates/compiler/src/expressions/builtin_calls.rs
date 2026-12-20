@@ -48,17 +48,19 @@ impl Compiler<'_> {
         if let Some(kind) = callback_arguments
             && let [callback, arguments @ ..] = arguments.as_slice()
         {
-            let callback_value = self.builtin_operand(&callback.value, line)?;
-            self.emit(
-                Instruction::InitUserCallback {
-                    callback: callback_value,
-                    arguments: kind,
-                },
-                line,
-            );
             let mut temporary_objects = Vec::new();
-            if matches!(callback.value.kind, ExpressionKind::New { .. }) {
-                temporary_objects.push(callback_value);
+            if !self.start_scope_callback(&callback.value, line) {
+                let callback_value = self.builtin_operand(&callback.value, line)?;
+                self.emit(
+                    Instruction::InitUserCallback {
+                        callback: callback_value,
+                        arguments: kind,
+                    },
+                    line,
+                );
+                if matches!(callback.value.kind, ExpressionKind::New { .. }) {
+                    temporary_objects.push(callback_value);
+                }
             }
             for argument in arguments {
                 let source = self.builtin_operand(&argument.value, line)?;

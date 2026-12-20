@@ -1,0 +1,57 @@
+finally1
+~guarded1
+returned1
+finally2
+~guarded2
+RuntimeException failed2 2 36
+#0 %DIR%/exceptions-and-destructors.php(96): guarded(2)
+#1 {main}
+finally
+1
+after 1
+after 2
+3
+after 3
+~deep0
+~deep1
+~deep2
+~deep3
+at the bottom 4
+second after first
+custom4253
+TypeError: typed(): Argument #1 ($n) must be of type int, string given, called in exceptions-and-destructors.php on line 125
+ArgumentCountError: Too few arguments to function typed(), 0 passed in exceptions-and-destructors.php on line 126 and exactly 1 expected
+~argument
+TypeError: typed(): Argument #1 ($n) must be of type int, array given, called in exceptions-and-destructors.php on line 127
+Error: Call to undefined function undefined_function()
+~receiver
+Error: Call to undefined method Noisy::missing()
+Error: Call to a member function method() on null
+UnhandledMatchError: Unhandled match case 5
+DateMalformedStringException: Failed to parse time string (not a date) at position 0 (n): The timezone could not be found in the database
+DomainException: at 1
+int(5)
+~a
+after a
+~one
+~two
+~outer
+~middle
+~inner
+~unused
+leaving
+~local
+~other
+2traceouter1702
+handled 2: Undefined variable $undefined
+handled 2: Undefined array key 5
+
+Warning: Undefined array key 6 in %DIR%/exceptions-and-destructors.php on line 180
+
+Fatal error: Uncaught Exception: uncaught in %DIR%/exceptions-and-destructors.php:182
+Stack trace:
+#0 {main}
+  thrown in %DIR%/exceptions-and-destructors.php on line 182
+~last
+~b
+~cycle

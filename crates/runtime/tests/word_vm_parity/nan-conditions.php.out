@@ -1,0 +1,20 @@
+
+Warning: unexpected NAN value was coerced to bool in %DIR%/nan-conditions.php on line 5
+true
+
+Warning: unexpected NAN value was coerced to bool in %DIR%/nan-conditions.php on line 6
+taken
+
+Warning: unexpected NAN value was coerced to bool in %DIR%/nan-conditions.php on line 9
+
+Warning: unexpected NAN value was coerced to bool in %DIR%/nan-conditions.php on line 9
+
+Warning: unexpected NAN value was coerced to bool in %DIR%/nan-conditions.php on line 9
+bool(false)
+bool(true)
+bool(true)
+true
+taken
+bool(false)
+bool(true)
+bool(true)

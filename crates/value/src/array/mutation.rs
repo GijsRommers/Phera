@@ -572,7 +572,10 @@ impl PhpArray {
         if let ArrayKey::Int(key) = key
             && self.next_free_index() == Some(key.saturating_add(1))
         {
-            self.set_next_free(key);
+            // Zend uses PHP_INT_MIN as its unset next-index sentinel.
+            // Popping that key restores the initial append state.
+            self.next_free = key;
+            self.has_next_free = key != i64::MIN;
         }
         self.maybe_compact();
         value

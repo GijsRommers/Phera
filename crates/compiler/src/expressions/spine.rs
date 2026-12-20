@@ -223,8 +223,12 @@ impl Compiler<'_> {
         right: &ast::Expression,
         line: usize,
     ) -> Result<Reg, CompileError> {
-        let name = self.compile_expression(right)?;
         let dst = lhs;
+        if self.start_scope_pipe(lhs, right, line) {
+            self.finish_call_to(Vec::new(), dst, line);
+            return Ok(dst);
+        }
+        let name = self.compile_expression(right)?;
         self.emit(
             Instruction::Call {
                 result: phera_bytecode::CallResult::Used,

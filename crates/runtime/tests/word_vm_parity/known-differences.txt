@@ -1,0 +1,25 @@
+# Fixtures whose output on the word VM is not the one they expect, and why.
+# The test fails for a fixture that differs and is not here, and for one that
+# is here and does not differ any more.
+
+# PHP prints the place of an anonymous class after a null byte, and so does
+# the word VM. The fixture was written down without it.
+anonymous-classes/relative-type-error
+
+# The warning names the closure itself instead of `Closure::__invoke()`.
+closures/closure_invoke_reference_warning
+
+# Reads `example.inc` next to itself, which the test does not copy.
+ini/file
+
+# `$a->b->c = $value` reads `$value` before it calls `__get` for `b`. That is
+# the order of the bytecode, and PHP has it the other way around.
+magic-methods/property-nested-write-local-after-get
+
+# PHP answers `defined(23)` while it compiles, before `strict_types` counts.
+# The word VM makes the call, and that is a TypeError.
+native-calls/persistent_constant_folds
+
+# Expects Phera's own error for a class constant that PHP deprecated. The
+# word VM says that the class does not exist.
+not-supported/phera-unsupported-class-constant-dynamic

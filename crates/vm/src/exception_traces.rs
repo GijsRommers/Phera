@@ -445,15 +445,19 @@ fn native_method(name: &str) -> Option<(&str, &str, &str)> {
     }
 }
 
-/// `Class::method` (or `Class->method`, with `separator` "->") as its two
-/// names. A class or function name has no `:` or `-`, so the first byte of
-/// the separator finds it; `str::split_once` would set up a substring
-/// search for every frame.
+/// Anonymous class names contain a path and line number, so scan from the right
+/// to find the method separator. Property hooks use `Class::$prop::get` /
+/// `Class::$prop::set`, whose method part includes `$prop::`.
 fn split_name<'a>(name: &'a str, separator: &str) -> Option<(&'a str, &'a str)> {
-    let at = name.find(separator.as_bytes()[0] as char)?;
-    name[at..]
-        .starts_with(separator)
-        .then(|| (&name[..at], &name[at + separator.len()..]))
+    let (left, right) = name.rsplit_once(separator)?;
+    if separator == "::"
+        && matches!(right, "get" | "set")
+        && let Some((class, prop)) = left.rsplit_once("::")
+        && prop.starts_with('$')
+    {
+        return Some((class, &name[class.len() + separator.len()..]));
+    }
+    Some((left, right))
 }
 
 /// A function, class or operator name in a trace. Interned: a program has

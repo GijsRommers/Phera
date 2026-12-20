@@ -17,6 +17,7 @@ mod object;
 mod ops;
 mod properties;
 mod string;
+pub mod val8;
 mod value;
 mod weak_object;
 
