@@ -144,6 +144,6 @@ fn is_failure(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 }
 
 fn error_name(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    let code = args::int(arguments, 0).unwrap_or(0) as i32;
-    Ok(Value::from(name(code)))
+    let code = args::int(arguments, 0).unwrap_or(0);
+    Ok(Value::from(name(i32::try_from(code).unwrap_or(i32::MAX))))
 }

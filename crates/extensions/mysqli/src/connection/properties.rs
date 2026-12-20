@@ -8,8 +8,8 @@ use phera_extension_api::{
 use super::initialize;
 use crate::errors;
 
-pub const CLIENT_INFO: &str = "mysqlnd 8.5.13";
-pub const CLIENT_VERSION: i64 = 80513;
+pub const CLIENT_INFO: &str = "mysqlnd 8.5.14";
+pub const CLIENT_VERSION: i64 = 80514;
 
 pub static ACCESS: NativePropertyAccess = NativePropertyAccess::new(read, mutate);
 
