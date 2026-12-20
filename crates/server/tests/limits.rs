@@ -176,6 +176,49 @@ fn time_until_closed(stream: &mut TcpStream) -> Duration {
     started.elapsed()
 }
 
+/// The idle timer of a keep-alive connection starts over after every
+/// request: gaps shorter than the limit keep the connection open however
+/// long the whole conversation takes, and a gap longer than it closes it.
+#[test]
+fn each_request_restarts_the_idle_timer() {
+    let limit = Duration::from_millis(400);
+    let config = ServerConfig {
+        idle_timeout: limit,
+        ..common::test_config()
+    };
+    let (server, addr, _) = start(config);
+
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let started = Instant::now();
+    for round in 0..6 {
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
+            .unwrap();
+        let mut answer = [0u8; 512];
+        let read = stream.read(&mut answer).unwrap();
+        assert!(
+            answer[..read].starts_with(b"HTTP/1.1 200"),
+            "request {round}: {:?}",
+            String::from_utf8_lossy(&answer[..read])
+        );
+        // Well inside the limit each time; six rounds together outlast it.
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    assert!(started.elapsed() > limit, "{:?}", started.elapsed());
+
+    // Then really idle: closed after the limit, counted from the last answer
+    // (150 ms of it passed in the last sleep).
+    let waited = time_until_closed(&mut stream);
+    assert!(
+        waited >= limit - Duration::from_millis(300) && waited < Duration::from_secs(2),
+        "{waited:?}"
+    );
+    server.shutdown();
+}
+
 #[test]
 fn a_silent_connection_is_closed() {
     let config = ServerConfig {

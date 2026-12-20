@@ -489,7 +489,12 @@ pub(super) async fn from_handler_result(
     context: &mut dyn Context,
     result: Value,
 ) -> Result<HttpResponse, NativeError> {
-    let result = result.deref().clone();
+    // Own the value: a clone would give the object a second holder, and
+    // `take_response` would copy the response instead of moving it out.
+    let result = match result {
+        Value::Reference(_) => result.deref().clone(),
+        owned => owned,
+    };
     match result {
         Value::Object(object) => match take_response(object) {
             Some(data) => Ok(data.into_http_response()),
