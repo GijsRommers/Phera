@@ -17,17 +17,17 @@ pub struct TestCertificates {
 }
 
 pub fn certificates(host: &str) -> TestCertificates {
-    let ca_key = KeyPair::generate().unwrap();
+    let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut ca = CertificateParams::new(Vec::new()).unwrap();
     ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let root = ca.self_signed(&ca_key).unwrap();
     let issuer = Issuer::from_params(&ca, &ca_key);
-    let leaf_key = KeyPair::generate().unwrap();
+    let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let leaf = CertificateParams::new(vec![host.into()])
         .unwrap()
         .signed_by(&leaf_key, &issuer)
         .unwrap();
-    let client_key = KeyPair::generate().unwrap();
+    let client_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let client = CertificateParams::default()
         .signed_by(&client_key, &issuer)
         .unwrap();
