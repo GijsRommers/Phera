@@ -1025,6 +1025,22 @@ impl Aot2Runtime for Vm {
         crate::fast_values::identical(heap.view(lhs, &mut a), heap.view(rhs, &mut b))
     }
     fn truthy(&mut self, value: Aot2Val) -> bool {
+        // The abi helper already handles bool and int48 inline; cover the
+        // other scalars here before going through a `Value`.
+        if value.is_null() || value.is_undef() {
+            return false;
+        }
+        if value.is_float() {
+            return value.as_float() != 0.0;
+        }
+        if value.is_small_str() {
+            let (bytes, len) = value.small_str_bytes();
+            let text = &bytes[..len];
+            return !text.is_empty() && text != b"0";
+        }
+        if value == Aot2Val::EMPTY_ARR {
+            return false;
+        }
         let mut temp = Value::Null;
         phera_value::to_bool(self.request_heap().view(value, &mut temp))
     }
@@ -1057,15 +1073,19 @@ impl Aot2Runtime for Vm {
         self.found(value)
     }
 
+    #[inline(always)]
     fn call_frameless_0(&mut self, native: u32) -> Aot2Res {
         self.call_frameless(native, [], 0)
     }
+    #[inline(always)]
     fn call_frameless_1(&mut self, native: u32, a: Aot2Val, take: u32) -> Aot2Res {
         self.call_frameless(native, [a], take)
     }
+    #[inline(always)]
     fn call_frameless_2(&mut self, native: u32, a: Aot2Val, b: Aot2Val, take: u32) -> Aot2Res {
         self.call_frameless(native, [a, b], take)
     }
+    #[inline(always)]
     fn call_frameless_3(
         &mut self,
         native: u32,

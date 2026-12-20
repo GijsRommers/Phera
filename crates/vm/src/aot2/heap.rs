@@ -567,7 +567,9 @@ impl Heap {
         self.iters.get_mut(value.handle() as usize)?.as_mut()
     }
 
-    #[inline(never)]
+    /// Decrement an iterator's reference count. The common case (other
+    /// references remain) is one decrement; the free list push is cold.
+    #[inline]
     fn dec_iter(&mut self, value: Aot2Val) {
         let Some(iter) = self.iter_mut(value) else {
             return;
@@ -578,6 +580,8 @@ impl Heap {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub(super) fn take_iter(&mut self, value: Aot2Val) -> Option<ArrayIter> {
         let iter = self.iters.get_mut(value.handle() as usize)?.take();
         self.free_iters.push(value.handle());

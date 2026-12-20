@@ -315,14 +315,26 @@ impl Vm {
         {
             return None;
         }
-        let mut list = Vec::with_capacity(args.len());
-        for (index, &arg) in args.iter().enumerate() {
-            list.push(self.take_argument(arg, take >> index & 1 != 0));
-        }
-        let count = list.len();
-        let list = match count {
-            0 => PhpArray::new(),
-            _ => PhpArray::from_values(list, count),
+        // The argument list of a magic method is a PHP array. Build it from a
+        // stack array for the handful of arguments a magic call takes, so the
+        // common case needs no Vec allocation; more arguments use a Vec.
+        let count = args.len();
+        let list = if count <= ARGUMENTS {
+            let mut small = [const { Value::Null }; ARGUMENTS];
+            for (index, (slot, &arg)) in small.iter_mut().zip(args.iter()).enumerate() {
+                *slot = self.take_argument(arg, take >> index & 1 != 0);
+            }
+            match count {
+                0 => PhpArray::new(),
+                _ => PhpArray::from_values(small[..count].iter().cloned(), count),
+            }
+        } else {
+            let list: Vec<Value> = args
+                .iter()
+                .enumerate()
+                .map(|(index, &arg)| self.take_argument(arg, take >> index & 1 != 0))
+                .collect();
+            PhpArray::from_values(list, count)
         };
         let list = self.request_heap_mut().import(Value::from(list));
         // A trace shows the two arguments of the magic method.
