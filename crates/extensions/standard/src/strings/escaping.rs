@@ -43,6 +43,13 @@ const ADDSLASHES: FunctionEntry = FunctionEntry::lean(
 
 fn addslashes(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
+    // Fast path: none of the four escaped bytes means no change.
+    if !string
+        .iter()
+        .any(|&byte| matches!(byte, 0 | b'\'' | b'"' | b'\\'))
+    {
+        return Ok(arguments[0].clone());
+    }
     let mut result = buffer(string.len().saturating_mul(2))?;
     for &byte in string {
         match byte {
@@ -70,6 +77,10 @@ const STRIPSLASHES: FunctionEntry = FunctionEntry::lean(
 
 fn stripslashes(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
+    // Fast path: no backslash means nothing is stripped.
+    if !string.contains(&b'\\') {
+        return Ok(arguments[0].clone());
+    }
     let mut result = buffer(string.len())?;
     let mut bytes = string.iter();
     while let Some(&byte) = bytes.next() {
@@ -96,6 +107,10 @@ const QUOTEMETA: FunctionEntry = FunctionEntry::lean(
 
 fn quotemeta(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
+    // Fast path: no meta-characters means no change.
+    if !string.iter().any(|byte| b".\\+*?[^]($)".contains(byte)) {
+        return Ok(arguments[0].clone());
+    }
     let mut result = buffer(string.len().saturating_mul(2))?;
     for &byte in string {
         if b".\\+*?[^]($)".contains(&byte) {
@@ -133,6 +148,10 @@ fn addcslashes(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
         return Ok(Value::from(""));
     }
     let escape = character_mask(context, "addcslashes", args::bytes(arguments, 1));
+    // Fast path: no byte in the string is in the mask, so nothing changes.
+    if !string.iter().any(|&byte| escape.contains(byte)) {
+        return Ok(arguments[0].clone());
+    }
     let mut result = buffer(string.len().saturating_mul(4))?;
     for &byte in string {
         if !escape.contains(byte) {
@@ -171,6 +190,10 @@ const STRIPCSLASHES: FunctionEntry = FunctionEntry::lean(
 
 fn stripcslashes(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
+    // Fast path: no backslash means no escapes to read.
+    if !string.contains(&b'\\') {
+        return Ok(arguments[0].clone());
+    }
     let mut result = buffer(string.len())?;
     let mut cursor = 0;
     while cursor < string.len() {

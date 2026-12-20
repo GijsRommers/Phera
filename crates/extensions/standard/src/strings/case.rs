@@ -35,9 +35,12 @@ const STRTOUPPER: FunctionEntry = FunctionEntry::lean(
 );
 
 fn strtoupper(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    Ok(Value::from(frameless::strtoupper(args::bytes(
-        arguments, 0,
-    ))))
+    let string = args::bytes(arguments, 0);
+    // Fast path: already uppercase, return the original without copying.
+    if !string.iter().any(|byte| byte.is_ascii_lowercase()) {
+        return Ok(arguments[0].clone());
+    }
+    Ok(Value::from(frameless::strtoupper(string)))
 }
 
 /// `strtolower(string $string): string`
@@ -52,9 +55,12 @@ const STRTOLOWER: FunctionEntry = FunctionEntry::lean(
 );
 
 fn strtolower(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    Ok(Value::from(frameless::strtolower(args::bytes(
-        arguments, 0,
-    ))))
+    let string = args::bytes(arguments, 0);
+    // Fast path: already lowercase, return the original without copying.
+    if !string.iter().any(|byte| byte.is_ascii_uppercase()) {
+        return Ok(arguments[0].clone());
+    }
+    Ok(Value::from(frameless::strtolower(string)))
 }
 
 /// `ucfirst(string $string): string`, the first byte in upper case.
@@ -69,11 +75,14 @@ const UCFIRST: FunctionEntry = FunctionEntry::lean(
 );
 
 fn ucfirst(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let mut string = args::bytes(arguments, 0).to_vec();
-    if let Some(first) = string.first_mut() {
-        first.make_ascii_uppercase();
+    let string = args::bytes(arguments, 0);
+    // Fast path: empty or first byte already uppercase (or not a letter).
+    if string.first().is_none_or(|byte| !byte.is_ascii_lowercase()) {
+        return Ok(arguments[0].clone());
     }
-    Ok(Value::from(string))
+    let mut owned = string.to_vec();
+    owned[0].make_ascii_uppercase();
+    Ok(Value::from(owned))
 }
 
 /// `lcfirst(string $string): string`, the first byte in lower case.
@@ -88,11 +97,14 @@ const LCFIRST: FunctionEntry = FunctionEntry::lean(
 );
 
 fn lcfirst(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let mut string = args::bytes(arguments, 0).to_vec();
-    if let Some(first) = string.first_mut() {
-        first.make_ascii_lowercase();
+    let string = args::bytes(arguments, 0);
+    // Fast path: empty or first byte already lowercase (or not a letter).
+    if string.first().is_none_or(|byte| !byte.is_ascii_uppercase()) {
+        return Ok(arguments[0].clone());
     }
-    Ok(Value::from(string))
+    let mut owned = string.to_vec();
+    owned[0].make_ascii_lowercase();
+    Ok(Value::from(owned))
 }
 
 /// `ucwords(string $string, string $separators = " \t\r\n\f\v"): string`,
@@ -117,8 +129,18 @@ fn ucwords(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     } else {
         b" \t\r\n\x0c\x0b"
     };
+    let string = args::bytes(arguments, 0);
     let mut after_separator = true;
-    let result: Vec<u8> = args::bytes(arguments, 0)
+    // Fast path: scan first; when no byte would change, return the original.
+    if !string.iter().any(|&byte| {
+        let changed = after_separator && byte.is_ascii_lowercase();
+        after_separator = separators.contains(&byte);
+        changed
+    }) {
+        return Ok(arguments[0].clone());
+    }
+    let mut after_separator = true;
+    let result: Vec<u8> = string
         .iter()
         .map(|&byte| {
             let changed = if after_separator {
