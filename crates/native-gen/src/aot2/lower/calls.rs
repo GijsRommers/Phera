@@ -1052,6 +1052,15 @@ impl Body<'_> {
                 return None;
             }
         }
+        if call == start + 1
+            && let Kind::Op(I::Move { src, .. }) = steps[start].kind
+            && let Some((value, text)) = self.scalar_abs(state, id, src.index())
+        {
+            self.at = call;
+            state[window].fill(Slot::EMPTY);
+            let next = self.finish(state, value, &text, dst.index(), discarded(result), &[]);
+            return Some((call, next));
+        }
         let mut texts = [const { String::new() }; 3];
         let mut boxes = [const { None }; 3];
         for index in start..call {
@@ -1185,6 +1194,33 @@ impl Body<'_> {
         self.frameless(state, id, &args, dst.index(), discarded(result))
     }
 
+    /// Avoid boxing a known number just to unpack it again in the
+    /// resolved native. On overflow leave before consuming the argument,
+    /// since abs(PHP_INT_MIN) produces a float.
+    fn scalar_abs(&mut self, state: &State, id: u32, reg: usize) -> Option<(Slot, String)> {
+        if self.config.natives[id as usize].name != "abs" {
+            return None;
+        }
+        let input = self.bare(state, reg);
+        let result = self.temp();
+        let value = match state[reg].rep() {
+            Rep::Int => {
+                self.line(&format!(
+                    "let Some({result}) = {input}.checked_abs() else {{"
+                ));
+                self.nested_decline(state);
+                self.line("};");
+                Slot::INT
+            }
+            Rep::Float => {
+                self.line(&format!("let {result} = {input}.abs();"));
+                Slot::FLOAT
+            }
+            _ => return None,
+        };
+        Some((value, result))
+    }
+
     fn frameless(
         &mut self,
         state: &mut State,
@@ -1194,6 +1230,12 @@ impl Body<'_> {
         discard: bool,
     ) -> Next {
         self.release_early(state, dst, args, &[]);
+        if let [Given::Reg { reg, .. }] = args
+            && let Some((value, result)) = self.scalar_abs(state, id, *reg)
+        {
+            take_args(state, args);
+            return self.finish(state, value, &result, dst, discard, &[]);
+        }
         let (texts, take, boxes) = self.boxed_args(state, args);
         let answer = self.emit_frameless(state, id, &texts, take, &boxes);
         take_args(state, args);
@@ -1215,10 +1257,20 @@ impl Body<'_> {
         } else {
             format!(", {take}")
         };
-        self.line(&format!(
-            "let {temp} = rt.call_frameless_{}({id}{list}{take});",
-            texts.len()
-        ));
+        let call = format!("rt.call_frameless_{}({id}{list}{take})", texts.len());
+        if let [arg] = texts
+            && self.config.natives[id as usize].name == "abs"
+        {
+            // Inline numbers own no cell. The runtime still receives the
+            // original take mask for every other representation.
+            let input = self.temp();
+            self.line(&format!("let {input} = {arg};"));
+            self.line(&format!(
+                "let {temp} = if {input}.is_int48() {{ Aot2Res::new(box_int(rt, {input}.small_int().abs())) }} else {{ rt.call_frameless_1({id}, {input}{take}) }};"
+            ));
+        } else {
+            self.line(&format!("let {temp} = {call};"));
+        }
         self.drop_boxes(boxes);
         self.decline_if(state, &format!("{temp}.declined()"));
         temp

@@ -56,7 +56,7 @@ const MAX_SLOTS: usize = 64;
 const MAX_PARAMETERS: usize = 12;
 
 /// The longest body, in instructions, that is copied into its callers.
-const MAX_LEAF: usize = 8;
+const MAX_LEAF: usize = 12;
 
 /// Why a function has no AOT 2.0 body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -578,6 +578,15 @@ pub(super) fn is_leaf(world: &World<'_>, target: FunctionRef) -> bool {
                     | I::Clear { .. }
                     | I::Return { .. }
                     | I::ReturnNull
+                    | I::CheckReturn { .. }
+                    | I::ArrayKeyExists { .. }
+                    | I::InLiteralArray { .. }
+                    | I::Cast {
+                        to: phera_bytecode::CastKind::Bool
+                            | phera_bytecode::CastKind::Int
+                            | phera_bytecode::CastKind::Float,
+                        ..
+                    }
                     | I::Unary { .. }
                     | I::Binary { .. }
                     | I::BinaryInt { .. }

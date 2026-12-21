@@ -505,6 +505,7 @@ pub fn aot2_u0_f7_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             }
             r1 = t19.val();
             let t20 = Aot2Exit::Return(r1);
+            if !(r2.is_rc()) { return t20; }
             break 'x (3, t20);
         };
         (site, Aot2Exit::DECLINED)
@@ -556,6 +557,7 @@ pub fn aot2_u0_f8_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
             let t9 = rt.this_value(this);
             r2 = own(rt, t9);
             let t10 = Aot2Exit::Return(r2);
+            if !(r0.is_rc() || r1.is_rc()) { return t10; }
             break 'x (1, t10);
         };
         (site, Aot2Exit::DECLINED)
@@ -600,6 +602,7 @@ pub fn aot2_u0_f9_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
                 Aot2Exit::Return(t6) => t6,
                 exit => break 'x (0, exit)
             };
+            if !(r0.is_rc() || r1.is_rc()) { return Aot2Exit::Return(Aot2Val::NULL); }
             break 'x (1, Aot2Exit::Return(Aot2Val::NULL));
         };
         (site, Aot2Exit::DECLINED)
@@ -660,6 +663,7 @@ pub fn aot2_u0_f10_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
                 }
                 r3 = Aot2Val::raw_int(take_int(rt, r3));
                 let t11 = Aot2Exit::Return(box_int(rt, r3.to_raw_int()));
+                if !(r0.is_rc() || r1.is_rc()) { return t11; }
                 break 'x (2, t11);
             }
             r3 = Aot2Val::UNDEF;
@@ -1336,6 +1340,7 @@ pub fn aot2_u0_f14_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             if !t2 {
                 break 'd 0;
             }
+            if !(r0.is_rc()) { return Aot2Exit::Return(Aot2Val::NULL); }
             break 'x (1, Aot2Exit::Return(Aot2Val::NULL));
         };
         (site, Aot2Exit::DECLINED)
@@ -1412,6 +1417,7 @@ pub fn aot2_u0_f15_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
             }
             r2 = t15.val();
             let t16 = Aot2Exit::Return(r2);
+            if !(r0.is_rc() || r1.is_rc() || r4.is_rc()) { return t16; }
             break 'x (7, t16);
         };
         (site, Aot2Exit::DECLINED)

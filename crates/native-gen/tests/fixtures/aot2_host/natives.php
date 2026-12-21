@@ -234,3 +234,35 @@ echo widest(3, 9, 4), ' ', json_encode(variadics(['a' => 1, 2], ['a' => 3])), "\
 foreach (['7', '007', '12345', '-5', '1e2', ' 8', 'x', ''] as $text) {
     echo json_encode(digits($text)), "\n";
 }
+
+function padded(string $text, int $width, string $fill, int $side): string
+{
+    return str_pad($text, $width, $fill, $side);
+}
+
+function magnitude(int $n): int|float
+{
+    return abs($n);
+}
+
+function magnitudeOf($n)
+{
+    return abs($n);
+}
+
+function fromBool(bool $flag): float
+{
+    return (int) $flag + (float) $flag;
+}
+
+foreach ([0, -1, -140737488355328, PHP_INT_MIN] as $n) {
+    var_dump(magnitude($n), magnitudeOf($n));
+}
+var_dump(fromBool(true), fromBool(false), magnitudeOf('-3'), magnitudeOf(-2.5));
+foreach ([STR_PAD_LEFT, STR_PAD_RIGHT, STR_PAD_BOTH] as $side) {
+    echo bin2hex(padded('XY', 5, "a\0", $side)), "\n";
+}
+echo padded('X', 5, 'long enough', STR_PAD_LEFT), padded('ABCDE', 5, '', 42), "\n";
+echo padded('x', 7, '-', STR_PAD_RIGHT), "\n";
+echo thrown(fn () => padded('x', 2, '', STR_PAD_LEFT)), "\n";
+echo thrown(fn () => padded('x', 2, '0', 42)), "\n";

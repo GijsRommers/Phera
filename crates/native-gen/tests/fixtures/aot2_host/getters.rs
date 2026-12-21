@@ -65,6 +65,7 @@ pub fn aot2_u0_f2_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                 break 'b2;
             }
             let t6 = Aot2Exit::Return(Aot2Val::bool(b1));
+            if !(r0.is_rc()) { return t6; }
             break 'x (1, t6);
         };
         (site, Aot2Exit::DECLINED)
@@ -123,6 +124,7 @@ pub fn aot2_u0_f3_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
                 break 'b4;
             }
             let t6 = Aot2Exit::Return(r4);
+            if !(r0.is_rc() || r1.is_rc()) { return t6; }
             break 'x (1, t6);
         };
         (site, Aot2Exit::DECLINED)
@@ -227,6 +229,7 @@ pub fn aot2_u0_f5_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                 }
                 r2 = t18.val();
                 let t19 = Aot2Exit::Return(r2);
+                if !(r0.is_rc()) { return t19; }
                 break 'x (5, t19);
             }
             if !release(rt, r2) {
@@ -245,6 +248,7 @@ pub fn aot2_u0_f5_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
             }
             r1 = t21.val();
             let t22 = Aot2Exit::Return(r1);
+            if !(r0.is_rc()) { return t22; }
             break 'x (9, t22);
         };
         (site, Aot2Exit::DECLINED)
@@ -546,6 +550,7 @@ pub fn aot2_u0_f13_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
                     break 'd 2;
                 }
                 let t27 = Aot2Exit::Return(r7);
+                if !(r0.is_rc() || r1.is_rc()) { return t27; }
                 break 'x (3, t27);
             }
             if !release(rt, r4) {
@@ -581,6 +586,7 @@ pub fn aot2_u0_f13_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
                 break 'd 6;
             }
             let t34 = Aot2Exit::Return(r4);
+            if !(r0.is_rc() || r1.is_rc()) { return t34; }
             break 'x (7, t34);
         };
         (site, Aot2Exit::DECLINED)
@@ -688,6 +694,7 @@ pub fn aot2_u0_f14_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             }
             r5 = Aot2Val::raw_int(take_int(rt, r5));
             let t22 = Aot2Exit::Return(box_int(rt, r5.to_raw_int()));
+            if !(r0.is_rc()) { return t22; }
             break 'x (5, t22);
         };
         (site, Aot2Exit::DECLINED)

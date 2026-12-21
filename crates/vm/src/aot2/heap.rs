@@ -197,10 +197,11 @@ impl Heap {
         })
     }
 
-    /// The word of a value that needs no cell.
+    /// Copy an element or property before releasing its borrow. Only a
+    /// value that needs a new cell has to be duplicated.
     #[inline(always)]
-    pub(super) fn word(value: &Value) -> Option<Aot2Val> {
-        Self::classify(value).ok()
+    pub(super) fn read_value(value: &Value) -> Result<Aot2Val, (u64, Value)> {
+        Self::classify(value).map_err(|tag| (tag, crate::fast::duplicate(value)))
     }
 
     /// Takes over a value, which is not a PHP reference.
@@ -227,6 +228,15 @@ impl Heap {
             Ok(word) => return word,
             Err(tag) => tag,
         };
+        self.import_cell(tag, value, true)
+    }
+
+    /// Finish a read after the array or property has been released.
+    #[inline]
+    pub(super) fn import_cell(&mut self, tag: u64, value: Value, scratch: bool) -> Aot2Val {
+        if !scratch {
+            return Aot2Val(tag | u64::from(self.alloc(value, 1)));
+        }
         let place = self.ring_next % RING;
         self.ring_next = place + 1;
         if self.ringed >> place & 1 != 0 {
@@ -367,7 +377,11 @@ impl Heap {
     /// Borrow bytes from the word or its backing storage. No PHP string
     /// allocation for a short word, even if the result grows out of line.
     #[inline]
-    fn bytes<'a>(&'a self, word: Aot2Val, temp: &'a mut [u8; Aot2Val::SMALL_STR_MAX]) -> &'a [u8] {
+    pub(super) fn bytes<'a>(
+        &'a self,
+        word: Aot2Val,
+        temp: &'a mut [u8; Aot2Val::SMALL_STR_MAX],
+    ) -> &'a [u8] {
         debug_assert!(word.is_string());
         if word.is_small_str() {
             let (bytes, len) = word.small_str_bytes();
@@ -385,7 +399,7 @@ impl Heap {
     /// Strict equality uses bytes, even for numeric-looking strings. The
     /// process interner gives each byte sequence a unique ID. Inline words
     /// also have a unique encoding that includes the length.
-    #[inline]
+    #[inline(always)]
     pub(super) fn identical_strings(&self, lhs: Aot2Val, rhs: Aot2Val) -> bool {
         if lhs == rhs {
             return true;
@@ -395,6 +409,11 @@ impl Heap {
         {
             return false;
         }
+        self.same_bytes(lhs, rhs)
+    }
+
+    #[inline(never)]
+    fn same_bytes(&self, lhs: Aot2Val, rhs: Aot2Val) -> bool {
         let mut a = [0; Aot2Val::SMALL_STR_MAX];
         let mut b = [0; Aot2Val::SMALL_STR_MAX];
         self.bytes(lhs, &mut a) == self.bytes(rhs, &mut b)
@@ -425,6 +444,7 @@ impl Heap {
 
     /// Only a uniquely held accumulator can keep its handle. A distinct
     /// source cell can still share its PHP string, which separates on write.
+    #[inline(never)]
     pub(super) fn append_string(&mut self, target: Aot2Val, rhs: Aot2Val) -> bool {
         if !target.is_heap_str() {
             return false;
@@ -433,34 +453,45 @@ impl Heap {
         if self.rcs[index] != 1 {
             return false;
         }
-        if rhs.is_rc() || rhs.is_pinned_str() {
+        let bytes;
+        let digits;
+        let (cell, more) = if rhs.is_rc() || rhs.is_pinned_str() {
             let source = self.live_index(rhs.handle());
             let Ok([cell, source]) = self.cells.get_disjoint_mut([index, source]) else {
                 return false;
             };
-            return crate::fast_values::append_operand(
-                cell.as_mut().expect("string cell"),
-                source.as_ref().expect("owned heap cell"),
-            );
-        }
-        if rhs.is_small_str() {
-            let (bytes, len) = rhs.small_str_bytes();
-            let Some(Value::String(text)) = &mut self.cells[index] else {
+            let source = source.as_ref().expect("owned heap cell");
+            if let Some(text) = source.as_str_bytes() {
+                (cell, text)
+            } else if let Value::Int(number) = source {
+                digits = phera_value::integer_digits(*number);
+                (cell, &digits.0[digits.1..])
+            } else {
+                return false;
+            }
+        } else {
+            // Inline and interned bytes require no temporary PHP string.
+            let more = if rhs.is_small_str() {
+                let len;
+                (bytes, len) = rhs.small_str_bytes();
+                &bytes[..len]
+            } else if rhs.is_interned_str() {
+                InternedStr::from_id(rhs.handle()).as_bytes()
+            } else if rhs.is_int48() {
+                digits = phera_value::integer_digits(rhs.small_int());
+                &digits.0[digits.1..]
+            } else {
                 return false;
             };
-            if len != 0 {
-                text.append_growing(&bytes[..len]);
-            }
-            return true;
-        }
-        if !rhs.is_int48() && !rhs.is_interned_str() {
+            (&mut self.cells[index], more)
+        };
+        let Some(Value::String(text)) = cell else {
             return false;
+        };
+        if !more.is_empty() {
+            text.append_growing(more);
         }
-        let source = self.plain(rhs);
-        crate::fast_values::append_operand(
-            self.cells[index].as_mut().expect("string cell"),
-            &source,
-        )
+        true
     }
 
     /// The value of a word that is not counted.
@@ -717,10 +748,12 @@ mod tests {
         assert!(heap.append_string(target, source));
         assert!(heap.append_string(target, pinned));
         assert!(heap.append_string(target, wide));
+        assert!(heap.append_string(target, Aot2Val::small(-17)));
+        assert!(heap.append_string(target, Aot2Val::EMPTY_STR));
         assert!(!heap.append_string(target, Aot2Val::TRUE));
         assert_eq!(
             heap.take(target),
-            string("sharedsharedsuffix-9223372036854775808")
+            string("sharedsharedsuffix-9223372036854775808-17")
         );
         assert_eq!(heap.take(source), original);
         assert_eq!(heap.take(wide), Value::Int(i64::MIN));
