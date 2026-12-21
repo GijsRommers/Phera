@@ -100,8 +100,16 @@ fn sole_object_owner(value: &Value) -> bool {
 
 impl crate::snapshot::ForkCopy for Globals {
     fn fork_copy(&self, fork: &mut phera_value::Fork<'_>) -> Self {
-        Globals {
-            values: self.values.fork_copy(fork),
+        // `IndexMap::clone` copies the index table verbatim (no re-hash, same
+        // seed); each value is then replaced in place. This avoids the
+        // re-hash of every key that `collect()` would do.
+        let mut values = self.values.clone();
+        for (key, value) in self.values.iter() {
+            let copied = value.fork_copy(fork);
+            if let Some(slot) = values.get_mut(key) {
+                *slot = copied;
+            }
         }
+        Globals { values }
     }
 }

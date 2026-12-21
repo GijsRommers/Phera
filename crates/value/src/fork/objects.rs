@@ -26,13 +26,14 @@ use crate::weak_object::WeakObject;
 impl Fork<'_> {
     /// The copy of an object, made empty and filled later.
     pub fn object(&mut self, original: &Rc<Object>) -> Rc<Object> {
-        let address = Rc::as_ptr(original) as usize;
+        let original_ptr = Rc::as_ptr(original);
+        let address = original_ptr as usize;
         let index = original.id.saturating_sub(1) as usize;
         let dense = self
             .layout
             .and_then(|layout| layout.indexed_objects.get(index))
             .and_then(Option::as_ref)
-            .is_some_and(|source| source.as_ptr() == Rc::as_ptr(original));
+            .is_some_and(|source| source.as_ptr() == original_ptr);
         let existing = if dense {
             self.object_copies[index].as_ref()
         } else {

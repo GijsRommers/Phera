@@ -780,7 +780,15 @@ impl Properties {
                 let mut counted = false;
                 for (dst, src) in out[..count].iter_mut().zip(&values[..count]) {
                     if let Some(value) = src {
-                        *dst = Some(fork.value(value));
+                        // Inline `fork.value`'s dispatch: scalars and strings
+                        // clone directly without a function call.
+                        *dst = Some(match value {
+                            Value::Array(array) => Value::Array(fork.array(array)),
+                            Value::Object(object) => Value::Object(fork.object(object)),
+                            Value::Reference(cell) => Value::Reference(fork.reference(cell)),
+                            Value::Resource(resource) => Value::Resource(fork.resource(resource)),
+                            other => other.clone(),
+                        });
                         leaf &= fork.is_trivially_shared(value);
                         counted |= matches!(value, Value::Array(_) | Value::String(_));
                     }
@@ -818,11 +826,17 @@ impl Properties {
                             }
                             Some(Value::Array(copied))
                         }
-                        Some(
-                            value @ (Value::Object(_) | Value::Reference(_) | Value::Resource(_)),
-                        ) => {
+                        Some(Value::Object(object)) => {
                             is_leaf = false;
-                            Some(fork.value(value))
+                            Some(Value::Object(fork.object(object)))
+                        }
+                        Some(Value::Reference(cell)) => {
+                            is_leaf = false;
+                            Some(Value::Reference(fork.reference(cell)))
+                        }
+                        Some(Value::Resource(resource)) => {
+                            is_leaf = false;
+                            Some(Value::Resource(fork.resource(resource)))
                         }
                         Some(scalar_or_str) => Some(scalar_or_str.clone()),
                     };
