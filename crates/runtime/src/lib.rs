@@ -123,6 +123,7 @@ pub struct WebWorker {
     index: usize,
     native: Rc<NativeTables>,
     environment: Rc<PhpArray>,
+    server_storage: Rc<std::cell::RefCell<http::ServerStorage>>,
     snapshots: Rc<snapshots::WorkerSnapshots>,
     /// Whether this worker runs on a `LocalSet`, where a boot can run in
     /// the background (`phera serve`); see [`WebWorker::with_background_boots`].
@@ -499,6 +500,7 @@ impl Runtime {
             index,
             native: Rc::new(NativeTables::new(self.web_registry.clone())),
             environment: self.inherited_environment(),
+            server_storage: Default::default(),
             snapshots: Default::default(),
             background_boots: false,
             code: Rc::new(WorkerCodeCache::new(self.web_cache.clone())),
@@ -710,14 +712,8 @@ impl Runtime {
         let mut vm = ManagedVm(vm);
         let forked = vm.is_fork();
         vm.set_local_loader(code);
-        let uploads = http::define_superglobals(
-            &mut vm,
-            &request,
-            script,
-            document_root,
-            worker.environment.as_ref().clone(),
-            form,
-        );
+        let uploads =
+            http::define_superglobals(&mut vm, &request, script, document_root, worker, form);
         if let Some(carried) = carried {
             carried.apply(&mut vm);
         }
