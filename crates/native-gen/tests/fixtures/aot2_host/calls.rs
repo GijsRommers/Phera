@@ -1819,4 +1819,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (17, "first", aot2_u0_f17::<Vm>),
         (18, "order", aot2_u0_f18::<Vm>),
     ],
+    observers: &[
+        1, 6, 7, 8, 9, 10, 11, 12, 13, 18,
+    ],
 };

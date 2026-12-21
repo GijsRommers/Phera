@@ -2101,4 +2101,8 @@ pub static TABLES: ProgramTables = ProgramTables {
         (27, "fewer", aot2_u0_f27::<Vm>),
         (28, "spreadFewer", aot2_u0_f28::<Vm>),
     ],
+    observers: &[
+        4, 6, 8, 10, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27,
+        28,
+    ],
 };

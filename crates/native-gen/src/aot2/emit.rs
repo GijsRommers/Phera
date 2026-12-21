@@ -305,5 +305,13 @@ fn render_tables(out: &mut String, build: &Build<'_>, hashes: &[[u8; 16]], modul
             lower::body_name(body.function)
         );
     }
-    out.push_str("    ],\n};\n");
+    out.push_str("    ],\n    observers: &[");
+    let observers = module.bodies.iter().filter(|body| body.observes);
+    let mut observers: Vec<u32> = observers.map(|body| body.func_id).collect();
+    observers.sort_unstable();
+    for (index, function) in observers.iter().enumerate() {
+        let gap = if index % 16 == 0 { "\n        " } else { " " };
+        let _ = write!(out, "{gap}{function},");
+    }
+    out.push_str("\n    ],\n};\n");
 }

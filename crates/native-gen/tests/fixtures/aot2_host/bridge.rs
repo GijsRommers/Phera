@@ -4374,4 +4374,8 @@ pub static TABLES: ProgramTables = ProgramTables {
         (58, "SeekableRows::seek", aot2_u0_f58::<Vm>),
         (59, "digits", aot2_u0_f59::<Vm>),
     ],
+    observers: &[
+        4, 9, 11, 12, 17, 18, 19, 22, 23, 24, 25, 26, 27, 28, 32, 34,
+        35, 36, 37, 39, 42,
+    ],
 };

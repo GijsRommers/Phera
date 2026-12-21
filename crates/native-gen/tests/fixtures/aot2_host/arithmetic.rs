@@ -981,4 +981,6 @@ pub static TABLES: ProgramTables = ProgramTables {
         (10, "nanQuiet", aot2_u0_f10::<Vm>),
         (11, "{closure:index.php:34}", aot2_u0_f11::<Vm>),
     ],
+    observers: &[
+    ],
 };

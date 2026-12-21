@@ -271,6 +271,30 @@ pub struct ShadowParams<'a> {
     pub reps: &'static RepSet,
 }
 
+/// What a runtime may do with a body that has just handed over its frame.
+///
+/// ```text
+/// body A ──enter, call──> body B ──decline──> deopt(B)
+///                                            └─ finish_left: B ends in the
+///                                               interpreter, A goes on
+/// ```
+///
+/// A body whose caller announced itself on the shadow stack does not have
+/// to take that caller with it: the interpreter can finish the body on top
+/// of the caller's frame and hand the caller the result, as it does for a
+/// slow call. Only the body that left then runs interpreted.
+pub trait Aot2Finish {
+    /// Called by [`deopt`] after [`Aot2Runtime::materialize`] handed over
+    /// the frame of function `func_id`. `Some`: the runtime ran the rest of
+    /// the body, and this is how it ended. `None`: the body leaves, and its
+    /// caller hands over its own frame in turn.
+    #[inline(always)]
+    fn finish_left(&mut self, func_id: u32) -> Option<Aot2Exit> {
+        let _ = func_id;
+        None
+    }
+}
+
 /// What generated code asks of the runtime.
 ///
 /// Numbers are dense program-wide indices: constants, names, symbols and
@@ -285,7 +309,7 @@ pub struct ShadowParams<'a> {
 /// A method that can decline must do so before any effect when the operation
 /// would emit a diagnostic, throw, coerce, or run PHP code: a magic method, a
 /// property hook, the initializer of a lazy object, a destructor.
-pub trait Aot2Runtime {
+pub trait Aot2Runtime: Aot2Finish {
     // Ownership. `value.is_rc()` holds for both of the first two.
     fn inc_ref(&mut self, value: Aot2Val);
     /// Gives up one reference. `false`, with nothing done, when that would
@@ -933,6 +957,9 @@ pub fn deopt<R: Aot2Runtime>(
         pending: f.pending[site.pending as usize],
         statics: f.statics,
     });
+    if let Some(exit) = rt.finish_left(f.func_id) {
+        return exit;
+    }
     Aot2Exit::Deopt { pc: site.pc }
 }
 

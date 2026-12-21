@@ -987,4 +987,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (15, "Matcher::grow", aot2_u0_f15::<Vm>),
         (16, "Matcher::missing", aot2_u0_f16::<Vm>),
     ],
+    observers: &[
+        6, 14,
+    ],
 };

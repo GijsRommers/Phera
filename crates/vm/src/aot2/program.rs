@@ -112,6 +112,9 @@ pub struct ProgramTables {
     pub natives: &'static [&'static str],
     /// Every compiled function with its name, ascending by number.
     pub entries: &'static [(u32, &'static str, Aot2Entry<Vm>)],
+    /// The compiled functions whose callers announce themselves on the
+    /// shadow stack before a direct call, ascending.
+    pub observers: &'static [u32],
 }
 
 /// How often a function was entered, and left before its end.
@@ -147,6 +150,8 @@ pub struct Aot2Program {
     function_units: Box<[u16]>,
     site_units: Box<[u16]>,
     entries: Box<[Option<Aot2Entry<Vm>>]>,
+    /// By function number, one bit each: [`ProgramTables::observers`].
+    observers: Box<[u64]>,
     tallies: Box<[Tally]>,
     /// The VMs that entered a body so far.
     vms: AtomicU32,
@@ -195,6 +200,12 @@ impl Aot2Program {
                 .enumerate()
                 .map(|(i, row)| (row.hash, i as u32)),
         );
+        let mut observers = vec![0u64; functions.div_ceil(64)];
+        for &function in tables.observers {
+            if let Some(word) = observers.get_mut(function as usize / 64) {
+                *word |= 1 << (function % 64);
+            }
+        }
         let numbered = || tables.classes.iter().enumerate();
         Self {
             by_hash,
@@ -214,6 +225,7 @@ impl Aot2Program {
             function_units: spread(|row| row.functions),
             site_units: spread(|row| row.sites),
             entries: entries.into(),
+            observers: observers.into(),
             tallies: (0..functions).map(|_| Tally::default()).collect(),
             vms: AtomicU32::new(0),
             leaves: OnceLock::new(),
@@ -307,6 +319,14 @@ impl Aot2Program {
     #[inline]
     pub(crate) fn entry(&self, number: u32) -> Option<Aot2Entry<Vm>> {
         *self.entries.get(number as usize)?
+    }
+
+    /// Whether every direct caller of body `number` waits on the shadow
+    /// stack while it runs.
+    #[inline]
+    pub(crate) fn observes(&self, number: u32) -> bool {
+        let word = self.observers.get(number as usize / 64).copied();
+        word.is_some_and(|word| word >> (number % 64) & 1 != 0)
     }
 
     /// Counts an entry of a body. The counters are shared between threads, so

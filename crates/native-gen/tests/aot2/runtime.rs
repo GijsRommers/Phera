@@ -979,6 +979,9 @@ pub const BINARY: [BinaryOp; 23] = {
     ]
 };
 
+/// Every leaving body takes its callers along, as a runtime may always do.
+impl Aot2Finish for Machine<'_> {}
+
 impl Aot2Runtime for Machine<'_> {
     fn inc_ref(&mut self, value: Aot2Val) {
         self.heap.own(value);

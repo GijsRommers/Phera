@@ -1525,4 +1525,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (19, "Locked::ask", aot2_u0_f19::<Vm>),
         (20, "Opened::secret", aot2_u0_f20::<Vm>),
     ],
+    observers: &[
+        3, 6, 8, 12, 13, 14, 16, 19,
+    ],
 };

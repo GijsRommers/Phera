@@ -1036,4 +1036,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (17, "Wave2C\\coercive", aot2_u0_f17::<Vm>),
         (18, "Wave2C\\uncoercible", aot2_u0_f18::<Vm>),
     ],
+    observers: &[
+        5, 9, 12, 13, 14,
+    ],
 };

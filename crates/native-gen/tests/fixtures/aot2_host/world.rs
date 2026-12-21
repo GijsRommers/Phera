@@ -747,4 +747,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (8, "App\\total", aot2_u0_f8::<Vm>),
         (9, "App\\round_trip", aot2_u0_f9::<Vm>),
     ],
+    observers: &[
+        3, 8, 9,
+    ],
 };

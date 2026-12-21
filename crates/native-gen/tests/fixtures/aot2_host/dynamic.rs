@@ -2489,4 +2489,8 @@ pub static TABLES: ProgramTables = ProgramTables {
         (75, "NoMagic::p", aot2_u0_f75::<Vm>),
         (76, "NoMagic::go0", aot2_u0_f76::<Vm>),
     ],
+    observers: &[
+        17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 32, 38, 39,
+        40, 41, 74, 75, 76,
+    ],
 };
