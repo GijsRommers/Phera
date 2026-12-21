@@ -21,6 +21,8 @@
 //! empty, Dotenv does not override a variable that is already set), so
 //! under PHP-FPM a request that has the key keeps its own value.
 
+use std::rc::Rc;
+
 use phera_value::{ArrayKey, PhpArray, Value};
 use phera_vm::{Snapshot, Vm};
 
@@ -30,44 +32,67 @@ const REQUEST_SUPERGLOBALS: [&str; 6] =
 
 /// The keys the boot set or removed, per superglobal, each with whether
 /// the boot added it.
+///
+/// Flat, in the order a request applies them: one list of keys for all the
+/// superglobals, a span end per superglobal, and one bit per key for
+/// "added". A request reads these and clones none of them.
 #[derive(Default)]
-pub(crate) struct BootChanges(Vec<(&'static str, Vec<(ArrayKey, bool)>)>);
-
-/// A key's value in a fork (`None` for a key the boot removed), and whether
-/// the boot added it.
-type KeyValue = (ArrayKey, Option<Value>, bool);
+pub(crate) struct BootChanges {
+    names: Vec<&'static str>,
+    /// Where each superglobal's keys end in `keys`.
+    ends: Vec<u32>,
+    keys: Vec<ArrayKey>,
+    /// Bit `n` is set when the boot added `keys[n]`.
+    added: Vec<u64>,
+}
 
 /// The values of those keys in one fork, read before its request's
-/// superglobals replace them.
-pub(crate) struct Carried(Vec<(&'static str, Vec<KeyValue>)>);
+/// superglobals replace them: one slot per key of the changes it was read
+/// for (`None` for a key the boot removed).
+pub(crate) struct Carried {
+    changes: Rc<BootChanges>,
+    values: Vec<Option<Value>>,
+}
 
 impl BootChanges {
     /// What the boot changed: `before` holds the superglobals it started with.
     pub(crate) fn between(before: &[(&'static str, PhpArray)], snapshot: &Snapshot) -> Self {
-        let mut changes = Vec::new();
+        let mut changes = BootChanges::default();
         for (name, initial) in before {
             let current = match snapshot.global(name) {
                 Some(Value::Array(array)) => array,
                 _ => continue,
             };
-            let mut changed: Vec<(ArrayKey, bool)> = current
-                .iter()
-                .filter_map(|(key, value)| match initial.get(&key) {
-                    None => Some((key, true)),
-                    Some(old) => (!same(old, value)).then_some((key, false)),
-                })
-                .collect();
-            changed.extend(
-                initial
-                    .keys()
-                    .filter(|key| !current.contains_key(key))
-                    .map(|key| (key, false)),
-            );
-            if !changed.is_empty() {
-                changes.push((*name, changed));
+            let first = changes.keys.len();
+            for (key, value) in current.iter() {
+                match initial.get(&key) {
+                    None => changes.push(key, true),
+                    Some(old) if !same(old, value) => changes.push(key, false),
+                    Some(_) => {}
+                }
+            }
+            for key in initial.keys().filter(|key| !current.contains_key(key)) {
+                changes.push(key, false);
+            }
+            if changes.keys.len() > first {
+                changes.names.push(name);
+                changes.ends.push(changes.keys.len() as u32);
             }
         }
-        BootChanges(changes)
+        changes
+    }
+
+    fn push(&mut self, key: ArrayKey, added: bool) {
+        let index = self.keys.len();
+        if index.is_multiple_of(64) {
+            self.added.push(0);
+        }
+        self.added[index / 64] |= u64::from(added) << (index % 64);
+        self.keys.push(key);
+    }
+
+    fn was_added(&self, index: usize) -> bool {
+        (self.added[index / 64] >> (index % 64)) & 1 != 0
     }
 
     /// The superglobals of a boot run, as the boot started with them.
@@ -83,50 +108,61 @@ impl BootChanges {
 
     /// The values the changed keys have in a fork, before its request's
     /// superglobals are set.
-    pub(crate) fn carry(&self, vm: &Vm) -> Carried {
-        let values = self
-            .0
-            .iter()
-            .map(|(name, keys)| {
-                let array = match vm.global(name) {
-                    Some(Value::Array(array)) => Some(array),
-                    _ => None,
-                };
-                let values = keys
-                    .iter()
-                    .map(|(key, added)| {
-                        let value = array.as_ref().and_then(|array| array.get(key)).cloned();
-                        (key.clone(), value, *added)
-                    })
-                    .collect();
-                (*name, values)
-            })
-            .collect();
-        Carried(values)
+    pub(crate) fn carry(self: &Rc<Self>, vm: &Vm) -> Carried {
+        let mut values = Vec::with_capacity(self.keys.len());
+        let mut start = 0;
+        for (name, &end) in self.names.iter().zip(&self.ends) {
+            let array = match vm.global(name) {
+                Some(Value::Array(array)) => Some(array),
+                _ => None,
+            };
+            let keys = &self.keys[start..end as usize];
+            values.extend(
+                keys.iter()
+                    .map(|key| array.as_ref().and_then(|array| array.get(key)).cloned()),
+            );
+            start = end as usize;
+        }
+        Carried {
+            changes: Rc::clone(self),
+            values,
+        }
     }
 }
 
 impl Carried {
     /// Makes the boot's changes on a fork whose superglobals are set.
     pub(crate) fn apply(self, vm: &mut Vm) {
-        for (name, changes) in self.0 {
+        let Carried { changes, values } = self;
+        let mut values = values.into_iter();
+        let mut start = 0;
+        for (name, &end) in changes.names.iter().zip(&changes.ends) {
             let mut array = match vm.global(name) {
-                Some(Value::Array(array)) => (*array).clone(),
+                Some(Value::Array(shared)) => {
+                    // The fork holds the array too, so editing `shared` would
+                    // copy all of it. Let go of the fork's hold first: the
+                    // array is then ours alone, and the changes are made in
+                    // place. The last `set_global` puts it back.
+                    vm.set_global(name, Value::Array(PhpArray::empty_rc()));
+                    Rc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone())
+                }
                 _ => PhpArray::new(),
             };
-            for (key, value, added) in changes {
-                if added && array.contains_key(&key) {
+            for (index, key) in changes.keys[start..end as usize].iter().enumerate() {
+                let value = values.next().flatten();
+                if changes.was_added(start + index) && array.contains_key(key) {
                     continue;
                 }
                 match value {
                     Some(value) => {
-                        array.insert(key, value);
+                        array.insert(key.clone(), value);
                     }
                     None => {
-                        array.remove(&key);
+                        array.remove(key);
                     }
                 }
             }
+            start = end as usize;
             vm.set_global(name, Value::from(array));
         }
     }

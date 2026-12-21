@@ -20,7 +20,6 @@
 //! snapshot until the new one is ready.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -130,13 +129,17 @@ pub(crate) enum Plan {
 }
 
 /// The snapshots of one worker thread.
+///
+/// A worker serves one entry script (sometimes a handful), so the tables
+/// are flat `Vec`s scanned linearly: a request never hashes its script's
+/// path, it just compares the few paths it has.
 #[derive(Default)]
 pub(crate) struct WorkerSnapshots {
-    scripts: RefCell<HashMap<PathBuf, ScriptState>>,
+    scripts: RefCell<Vec<(PathBuf, ScriptState)>>,
     /// Scripts whose boot is running now.
     booting: RefCell<Vec<PathBuf>>,
     /// Per script, the classes its requests autoloaded.
-    warmup: RefCell<HashMap<PathBuf, Warmup>>,
+    warmup: RefCell<Vec<(PathBuf, Warmup)>>,
 }
 
 impl WorkerSnapshots {
@@ -151,41 +154,56 @@ impl WorkerSnapshots {
     ) -> (Plan, bool) {
         let mut scripts = self.scripts.borrow_mut();
         let booting = self.booting.borrow().iter().any(|path| path == script);
-        match scripts.get_mut(script) {
-            Some(ScriptState::Ready(snapshot, files, changes)) => {
+        let Some(index) = scripts.iter().position(|(path, _)| path == script) else {
+            return (Plan::Classic, false);
+        };
+        let (plan, reboot, remove) = match &mut scripts[index].1 {
+            ScriptState::Ready(snapshot, files, changes) => {
                 let changed = !booting && files.changed(policy);
                 if changed && stale == Stale::RunFromTheTop {
-                    scripts.remove(script);
-                    return (Plan::Classic, true);
+                    (Plan::Classic, true, true)
+                } else {
+                    (
+                        Plan::Fork(snapshot.clone(), changes.clone()),
+                        changed,
+                        false,
+                    )
                 }
-                (Plan::Fork(snapshot.clone(), changes.clone()), changed)
             }
-            Some(ScriptState::Classic(files)) => {
+            ScriptState::Classic(files) => {
                 let stale = !booting && files.changed(policy);
-                if stale {
-                    scripts.remove(script);
-                }
-                (Plan::Classic, stale)
+                (Plan::Classic, stale, stale)
             }
-            Some(ScriptState::Failed(at)) => {
+            ScriptState::Failed(at) => {
                 count_from_the_top();
-                (Plan::Classic, !booting && at.elapsed() >= RETRY_AFTER)
+                (
+                    Plan::Classic,
+                    !booting && at.elapsed() >= RETRY_AFTER,
+                    false,
+                )
             }
-            None => (Plan::Classic, false),
+        };
+        if remove {
+            scripts.remove(index);
         }
+        (plan, reboot)
     }
 
     /// The snapshot of `script`, if its boot finished with one.
     pub(crate) fn snapshot(&self, script: &Path) -> Option<Rc<Snapshot>> {
-        match self.scripts.borrow().get(script) {
-            Some(ScriptState::Ready(snapshot, ..)) => Some(snapshot.clone()),
-            _ => None,
-        }
+        self.scripts
+            .borrow()
+            .iter()
+            .find(|(path, _)| path == script)
+            .and_then(|(_, state)| match state {
+                ScriptState::Ready(snapshot, ..) => Some(snapshot.clone()),
+                _ => None,
+            })
     }
 
     /// Whether this worker knows the script (booted it, or tried).
     pub(crate) fn knows(&self, script: &Path) -> bool {
-        self.scripts.borrow().contains_key(script)
+        self.scripts.borrow().iter().any(|(path, _)| path == script)
             || self.booting.borrow().iter().any(|path| path == script)
     }
 
@@ -202,28 +220,35 @@ impl WorkerSnapshots {
     /// The result of a boot replaces what was there.
     pub(crate) fn finish_boot(&self, script: &Path, state: ScriptState) {
         self.booting.borrow_mut().retain(|path| path != script);
-        self.scripts
-            .borrow_mut()
-            .insert(script.to_path_buf(), state);
+        let mut scripts = self.scripts.borrow_mut();
+        if let Some(entry) = scripts.iter_mut().find(|(path, _)| path == script) {
+            entry.1 = state;
+        } else {
+            scripts.push((script.to_path_buf(), state));
+        }
     }
 
     /// The sink a fork of `script` records the classes its requests
     /// autoload into.
     pub(crate) fn warmup_sink(&self, script: &Path) -> phera_vm::WarmupSink {
-        self.warmup
-            .borrow_mut()
-            .entry(script.to_path_buf())
-            .or_default()
-            .classes
-            .clone()
+        let mut warmup = self.warmup.borrow_mut();
+        let index = match warmup.iter().position(|(path, _)| path == script) {
+            Some(index) => index,
+            None => {
+                warmup.push((script.to_path_buf(), Warmup::default()));
+                warmup.len() - 1
+            }
+        };
+        warmup[index].1.classes.clone()
     }
 
     /// The classes collected for `script` so far.
     pub(crate) fn warmup_classes(&self, script: &Path) -> Vec<String> {
         self.warmup
             .borrow()
-            .get(script)
-            .map(|warmup| warmup.classes.borrow().clone())
+            .iter()
+            .find(|(path, _)| path == script)
+            .map(|(_, warmup)| warmup.classes.borrow().clone())
             .unwrap_or_default()
     }
 
@@ -232,8 +257,9 @@ impl WorkerSnapshots {
     pub(crate) fn warmup_boots(&self, script: &Path) -> u32 {
         self.warmup
             .borrow()
-            .get(script)
-            .map(|warmup| warmup.boots.get())
+            .iter()
+            .find(|(path, _)| path == script)
+            .map(|(_, warmup)| warmup.boots.get())
             .unwrap_or(0)
     }
 
@@ -241,7 +267,11 @@ impl WorkerSnapshots {
     /// warm-up list: the length the last boot declared.
     pub(crate) fn note_declared(&self, script: &Path, len: usize) {
         let mut warmup = self.warmup.borrow_mut();
-        let Some(entry) = warmup.get_mut(script) else {
+        let Some(entry) = warmup
+            .iter_mut()
+            .find(|(path, _)| path == script)
+            .map(|(_, warmup)| warmup)
+        else {
             return;
         };
         if len > entry.declared_len.get() {
@@ -261,7 +291,11 @@ impl WorkerSnapshots {
     pub(crate) fn note_forked_request(&self, script: &Path, grew: bool) -> bool {
         let booting = self.booting.borrow().iter().any(|path| path == script);
         let mut warmup = self.warmup.borrow_mut();
-        let Some(entry) = warmup.get_mut(script) else {
+        let Some(entry) = warmup
+            .iter_mut()
+            .find(|(path, _)| path == script)
+            .map(|(_, warmup)| warmup)
+        else {
             return false;
         };
         if grew {

@@ -273,6 +273,8 @@ pub(crate) async fn serve_connection(
     let mut first_request = true;
     let mut buf = Vec::new();
     let mut offset = 0;
+    // Allocated at the first idle wait, so a connection that never idles has none.
+    let mut idle_timer: Option<Pin<Box<tokio::time::Sleep>>> = None;
 
     // Pin ONE shutdown waiter per connection so keep-alive requests never pay
     // per-request `watch::changed` subscribe/unsubscribe overhead.
@@ -303,14 +305,27 @@ pub(crate) async fn serve_connection(
                             .limits
                             .idle_timeout
                             .min(worker.limits.request_read_timeout);
+                        // One timer per connection, pushed back on every wait:
+                        // moving a registered deadline later is a single atomic
+                        // store, where a fresh `timeout` per request inserted an
+                        // entry into the timer wheel and removed it again.
+                        let deadline = idle_deadline(read_limit);
+                        let idle = match idle_timer.as_mut() {
+                            Some(timer) => {
+                                timer.as_mut().reset(deadline);
+                                timer
+                            }
+                            None => idle_timer.insert(Box::pin(tokio::time::sleep_until(deadline))),
+                        };
                         let idle_ready = tokio::select! {
                             biased;
-                            ready = tokio::time::timeout(read_limit, stream.readable()) => ready,
+                            ready = stream.readable() => ready,
+                            _ = idle.as_mut() => return,
                             _ = &mut shutdown_fut => return,
                         };
                         match idle_ready {
-                            Ok(Ok(())) => continue,
-                            Ok(Err(_)) | Err(_) => return,
+                            Ok(()) => continue,
+                            Err(_) => return,
                         }
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
@@ -523,6 +538,14 @@ pub(crate) async fn serve_connection(
             return;
         }
     }
+}
+
+/// `limit` from now, or about thirty years when that is beyond the clock
+/// (as `tokio::time::timeout` treats it).
+fn idle_deadline(limit: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(limit)
+        .unwrap_or_else(|| now + Duration::from_secs(86400 * 365 * 30))
 }
 
 #[inline]
