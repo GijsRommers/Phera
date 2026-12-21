@@ -3030,4 +3030,8 @@ pub static TABLES: ProgramTables = ProgramTables {
         (38, "{closure:index.php:267}", aot2_u0_f38::<Vm>),
         (39, "{closure:index.php:268}", aot2_u0_f39::<Vm>),
     ],
+    observers: &[
+        1, 2, 3, 7, 9, 10, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+        25, 26, 27, 32,
+    ],
 };

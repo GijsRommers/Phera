@@ -659,4 +659,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (11, "App\\Titles::title", aot2_u1_f0::<Vm>),
         (12, "App\\Titles::title", aot2_u1_f1::<Vm>),
     ],
+    observers: &[
+        5,
+    ],
 };

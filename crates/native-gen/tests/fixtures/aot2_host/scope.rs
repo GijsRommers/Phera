@@ -1379,4 +1379,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (17, "{closure:index.php:124}", aot2_u0_f17::<Vm>),
         (18, "missing", aot2_u0_f18::<Vm>),
     ],
+    observers: &[
+        1, 2, 3, 5, 6, 7, 8, 9, 10, 16, 18,
+    ],
 };

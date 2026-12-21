@@ -2021,4 +2021,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (27, "Slots::read", aot2_u0_f27::<Vm>),
         (28, "Slots::none", aot2_u0_f28::<Vm>),
     ],
+    observers: &[
+        1, 3, 4, 6, 7, 8, 9, 11, 13, 17, 18, 19, 20, 21, 22, 26,
+    ],
 };

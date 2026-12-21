@@ -1406,4 +1406,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (16, "PreviousOutput::__destruct", aot2_u0_f16::<Vm>),
         (17, "replaceOutput", aot2_u0_f17::<Vm>),
     ],
+    observers: &[
+        3, 4, 5, 6, 11, 13, 15, 16, 17,
+    ],
 };

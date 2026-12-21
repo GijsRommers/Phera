@@ -20,7 +20,7 @@ pub struct Measured {
 /// trait itself.
 fn stub_runtime() -> String {
     let (_, methods) = ABI_SOURCE
-        .split_once("pub trait Aot2Runtime {")
+        .split_once("pub trait Aot2Runtime: Aot2Finish {")
         .expect("the trait");
     let (methods, _) = methods.split_once("\n}\n").expect("its end");
     let code: String = methods
@@ -29,7 +29,7 @@ fn stub_runtime() -> String {
         .collect::<Vec<_>>()
         .join("\n");
     let mut text = String::from(
-        "pub struct Stub { pub flag: bool }\nimpl Aot2Runtime for Stub {\n\
+        "pub struct Stub { pub flag: bool }\nimpl Aot2Finish for Stub {}\nimpl Aot2Runtime for Stub {\n\
          #[inline(always)]\nfn interrupted(&mut self) -> bool { self.flag }\n",
     );
     for method in code.split("fn ").skip(1) {
