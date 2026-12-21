@@ -181,6 +181,10 @@ pub fn aot2_u0_f5_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: bool) -> Aot2Exi
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
     let mut r3 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F5.func_id) {
+        let t = [Aot2Val::bool(a0)];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F5, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'b3: {

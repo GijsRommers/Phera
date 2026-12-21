@@ -50,6 +50,7 @@ code!(finish, "fixtures/aot2_host/finish.rs");
 code!(getters, "fixtures/aot2_host/getters.rs");
 code!(magic, "fixtures/aot2_host/magic.rs");
 code!(namespaces, "fixtures/aot2_host/namespaces.rs");
+code!(offcall, "fixtures/aot2_host/offcall.rs");
 code!(natives, "fixtures/aot2_host/natives.rs");
 code!(scope, "fixtures/aot2_host/scope.rs");
 code!(statics, "fixtures/aot2_host/statics.rs");
@@ -291,4 +292,59 @@ fn a_body_that_leaves_ends_in_the_interpreter_and_its_caller_goes_on() {
         "speller left\n{report}"
     );
     assert!(handed_over("asker", "missing") > 0, "asker left\n{report}");
+}
+
+#[test]
+fn a_switched_off_body_runs_in_the_interpreter_for_its_direct_callers() {
+    check("offcall", offcall::TABLES);
+    let registry = Arc::new(NativeAotRegistry::new(native_abi()).with_aot2(offcall::TABLES));
+    let program = registry.aot2().expect("bodies").clone();
+    program.record_leaves();
+    let runtime = Runtime::new()
+        .try_with_native_registry(registry)
+        .expect("matching runtime ABI hash");
+    let first = runtime
+        .run_file_blocking(fixture("offcall.php"), &[], None)
+        .expect("run the script in Phera");
+    let statistics = program.statistics();
+    let report = program.report();
+    let counts = |name: &str| {
+        let &(number, ..) = offcall::TABLES
+            .entries
+            .iter()
+            .find(|entry| entry.1 == name)
+            .unwrap_or_else(|| panic!("a body for {name}\n{report}"));
+        let row = statistics.iter().find(|row| row.0 == number);
+        row.map_or((0, 0), |&(_, entered, left)| (entered, left))
+    };
+    // Each callee left until it was switched off, and was then called
+    // through the interpreter: far fewer leaves than calls, and its callers
+    // never handed over their frames.
+    // (`release` makes a destructor due, which its caller hands over for.)
+    // The exception `Box::pick` throws into the `try` of each of the two
+    // calls of `Box::many` is caught by the interpreter, in the frame of
+    // `Box::many`, as for any callee the interpreter runs.
+    for (caller, callee, calls, thrown) in [
+        ("caller", "walk", 300, 0),
+        ("Box::many", "Box::pick", 200, 2),
+    ] {
+        let (_, left) = counts(callee);
+        assert!(left > 0, "{callee} left\n{report}");
+        assert!(left < calls / 2, "{callee} was switched off\n{report}");
+        assert_eq!(
+            counts(caller).1,
+            thrown,
+            "{caller} stays compiled\n{report}"
+        );
+    }
+    // The world of the next run has the bodies again, but the program keeps
+    // them switched off: calls of them from the runtime go to the
+    // interpreter, not back into the prologue that sent them there.
+    let again = runtime
+        .run_file_blocking(fixture("offcall.php"), &[], None)
+        .expect("run the script in Phera again");
+    assert_eq!(
+        String::from_utf8_lossy(&again.output),
+        String::from_utf8_lossy(&first.output)
+    );
 }

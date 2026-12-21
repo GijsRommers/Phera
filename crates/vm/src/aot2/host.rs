@@ -1421,4 +1421,12 @@ impl Aot2Runtime for Vm {
     fn materialize(&mut self, frame: DeoptFrame<'_>) {
         self.record_frame(frame);
     }
+    #[inline(always)]
+    fn is_switched_off(&mut self, func_id: u32) -> bool {
+        let Some(code) = self.code.aot2() else {
+            return false;
+        };
+        code.program.count_call(func_id, &mut self.aot2.until_call);
+        code.program.switched_off(func_id)
+    }
 }

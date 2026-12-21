@@ -589,6 +589,49 @@ pub trait Aot2Runtime: Aot2Finish {
     /// Takes over an activation. Frames arrive innermost first: a body that
     /// sees its callee deoptimize hands over its own frame and returns.
     fn materialize(&mut self, frame: DeoptFrame<'_>);
+
+    /// Counts a call of body `func_id`, whose callers wait on the shadow
+    /// stack, and tells whether it was switched off for leaving on nearly
+    /// every call. A direct call of it then goes through
+    /// [`Self::call_body_slow`], as a call from the interpreter would.
+    #[inline(always)]
+    fn is_switched_off(&mut self, _func_id: u32) -> bool {
+        false
+    }
+}
+
+/// The arguments a direct call passed: a missing optional one is `UNDEF`,
+/// and only trailing ones can be missing.
+#[inline(always)]
+pub fn passed(args: &[Aot2Val]) -> &[Aot2Val] {
+    let count = args
+        .iter()
+        .rposition(|arg| !arg.is_undef())
+        .map_or(0, |at| at + 1);
+    &args[..count]
+}
+
+/// A switched-off body called directly runs in the interpreter, called by
+/// the waiting caller. `None` when the runtime refused before any effect:
+/// the body then runs compiled after all. Out of line: the body only tests.
+#[cold]
+#[inline(never)]
+pub fn enter_off<R: Aot2Runtime>(
+    rt: &mut R,
+    f: &'static Aot2Fn,
+    this: u32,
+    args: &[Aot2Val],
+) -> Option<Aot2Exit> {
+    let args = passed(args);
+    let callee = match f.frame_flags & ShadowFrame::STATIC_CLASS {
+        0 => f.func_id,
+        _ => f.func_id | Aot2Site::STATIC_CALLEE,
+    };
+    let take = (1u32 << args.len()) - 1;
+    match rt.call_body_slow(callee, this, args, take) {
+        Aot2Exit::DECLINED => None,
+        exit => Some(exit),
+    }
 }
 
 /// A new reference to `value`.

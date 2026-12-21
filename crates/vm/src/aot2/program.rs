@@ -7,7 +7,7 @@
 //! their source: a changed file has no bodies.
 
 use foldhash::{HashMap, HashMapExt};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::abi::{Aot2Exit, Aot2Runtime, Aot2Val};
@@ -122,6 +122,9 @@ pub struct ProgramTables {
 struct Tally {
     entered: AtomicU32,
     left: AtomicU32,
+    /// Calls of an observing body, direct ones included: its prologue
+    /// counts them.
+    called: AtomicU32,
 }
 
 /// A body that leaves this often is measured against how often it ran.
@@ -152,6 +155,11 @@ pub struct Aot2Program {
     entries: Box<[Option<Aot2Entry<Vm>>]>,
     /// By function number, one bit each: [`ProgramTables::observers`].
     observers: Box<[u64]>,
+    /// By function number, one bit each: observing bodies that leave on
+    /// nearly every call. Set once, by [`Aot2Program::count_leave`], and read
+    /// by their prologues ([`Aot2Program::switched_off`]): direct calls of
+    /// them go through the interpreter, as the runtime's calls do.
+    off: Box<[AtomicU64]>,
     tallies: Box<[Tally]>,
     /// The VMs that entered a body so far.
     vms: AtomicU32,
@@ -226,6 +234,9 @@ impl Aot2Program {
             site_units: spread(|row| row.sites),
             entries: entries.into(),
             observers: observers.into(),
+            off: (0..functions.div_ceil(64))
+                .map(|_| AtomicU64::new(0))
+                .collect(),
             tallies: (0..functions).map(|_| Tally::default()).collect(),
             vms: AtomicU32::new(0),
             leaves: OnceLock::new(),
@@ -334,6 +345,18 @@ impl Aot2Program {
     /// at a different one than the VM before it. `until` is its countdown.
     #[inline]
     pub(super) fn count_entry(&self, number: u32, until: &mut u32) {
+        self.count(number, until, |tally| &tally.entered);
+    }
+
+    /// Counts a call of an observing body, by whoever made it. See
+    /// [`Self::count_entry`]; `until` is a countdown of its own.
+    #[inline]
+    pub(crate) fn count_call(&self, number: u32, until: &mut u32) {
+        self.count(number, until, |tally| &tally.called);
+    }
+
+    #[inline(always)]
+    fn count(&self, number: u32, until: &mut u32, counter: impl Fn(&Tally) -> &AtomicU32) {
         match *until {
             0 => self.start_count(until),
             1 => {}
@@ -345,8 +368,8 @@ impl Aot2Program {
         if *until == 1 {
             let is_exact = self.leaves.get().is_some();
             *until = if is_exact { 1 } else { STRIDE };
-            let entered = &self.tallies[number as usize].entered;
-            entered.fetch_add(*until, Ordering::Relaxed);
+            let counter = counter(&self.tallies[number as usize]);
+            counter.fetch_add(*until, Ordering::Relaxed);
         }
     }
 
@@ -366,7 +389,28 @@ impl Aot2Program {
         let tally = &self.tallies[number as usize];
         let left = tally.left.load(Ordering::Relaxed).wrapping_add(1);
         tally.left.store(left, Ordering::Relaxed);
+        // Running compiled up to a late leave still pays for most bodies:
+        // their direct callers keep calling them, unless they leave nearly
+        // every time. Each VM may not have written up to a stride of calls
+        // down yet: that many more are assumed.
+        let pending = STRIDE.saturating_mul(self.vms.load(Ordering::Relaxed));
+        let called = tally.called.load(Ordering::Relaxed).saturating_add(pending);
+        let always = left >= LEAVES_BEFORE_JUDGEMENT && left >= called - called / 8;
+        if always
+            && self.observes(number)
+            && let Some(word) = self.off.get(number as usize / 64)
+        {
+            word.fetch_or(1 << (number % 64), Ordering::Relaxed);
+        }
         self.is_off(number)
+    }
+
+    /// Whether body `number` was switched off in any VM. Unlike
+    /// [`Self::is_off`], which follows the counters, it stays so.
+    #[inline(always)]
+    pub(crate) fn switched_off(&self, number: u32) -> bool {
+        let word = self.off.get(number as usize / 64);
+        word.is_some_and(|word| word.load(Ordering::Relaxed) >> (number % 64) & 1 != 0)
     }
 
     pub(crate) fn is_off(&self, number: u32) -> bool {
@@ -445,9 +489,13 @@ impl Aot2Program {
             .zip(&self.tallies)
             .map(|(number, tally)| {
                 let read = |count: &AtomicU32| count.load(Ordering::Relaxed);
-                (number, read(&tally.entered), read(&tally.left))
+                let entered = read(&tally.entered);
+                // Only its prologue saw the calls of a body called directly.
+                let ran = entered != 0 || read(&tally.called) != 0;
+                (number, entered, read(&tally.left), ran)
             })
-            .filter(|&(_, entered, _)| entered != 0)
+            .filter(|&(.., ran)| ran)
+            .map(|(number, entered, left, _)| (number, entered, left))
             .collect()
     }
 }
