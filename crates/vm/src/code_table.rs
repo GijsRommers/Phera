@@ -731,69 +731,39 @@ impl CodeTable {
         let (first_num, fast_candidates) =
             self.worker.number_with_fast(unit, count, self.own_leases());
         let first = FunctionIndex(first_num);
-        let mut facts = Vec::with_capacity(count as usize);
-        let (name_keys, prop_keys, symbol_keys, class_keys) = if let Some(metadata) = &unit.metadata
+        // A file this thread loaded before for the same numbers: its facts
+        // and request-local values are copied, not made again.
+        let parts = match unit
+            .metadata
+            .as_ref()
+            .and_then(|metadata| LoadParts::recall(metadata.id, unit, first_num))
         {
-            let has_fast = !fast_candidates.is_none();
-            facts.extend(metadata.functions.iter().cloned().enumerate().map(
-                |(offset, signature)| {
-                    let local = offset.checked_sub(1).map(|local| local as u32);
-                    let body = body(unit, local.map(|local| local as usize));
-                    let mut entry = FunctionFacts::bind(
-                        (index, first, local),
-                        signature,
-                        (body.instructions.clone(), body.strict_types),
-                    );
-                    if has_fast {
-                        entry.0.fast_candidate = fast_candidates.get(offset);
-                    }
-                    entry
-                },
-            ));
-            (
-                metadata.name_keys.clone(),
-                metadata.prop_keys.clone(),
-                metadata.symbol_keys.clone(),
-                metadata.class_keys.clone(),
-            )
-        } else {
-            let bodies = std::iter::once(&unit.main).chain(&unit.functions);
-            facts.extend(bodies.enumerate().map(|(offset, body)| {
-                let local = offset.checked_sub(1).map(|local| local as u32);
-                let mut entry = FunctionFacts::bind(
-                    (index, first, local),
-                    FunctionSignature::new(body, &unit.types),
-                    (body.instructions.clone(), body.strict_types),
-                );
-                entry.0.fast_candidate =
-                    crate::fast_tier::lower::classify_fast_candidate(body, local);
-                entry
-            }));
-            let names: Vec<String> = unit
-                .names
-                .iter()
-                .map(|name| name.to_ascii_lowercase())
-                .collect();
-            let symbols: Vec<String> = unit
-                .symbols
-                .iter()
-                .map(|symbol| symbol.name.to_ascii_lowercase())
-                .collect();
-            (
-                phera_bytecode::name_keys::keys(names.iter().map(String::as_str)),
-                phera_bytecode::name_keys::prop_keys(unit.names.iter().map(String::as_str)),
-                phera_bytecode::name_keys::keys(symbols.iter().map(String::as_str)),
-                phera_bytecode::class_keys(unit),
-            )
+            Some(parts) => parts,
+            None => {
+                let parts = LoadParts::make(unit, (index, first), &fast_candidates);
+                if let Some(metadata) = &unit.metadata {
+                    parts.remember(metadata.id, unit, first_num);
+                }
+                parts
+            }
         };
+        let LoadParts {
+            cache,
+            facts,
+            name_keys,
+            prop_keys,
+            symbol_keys,
+            class_keys,
+        } = parts;
         let start = first.index();
         self.cover(start + facts.len());
-        for (offset, facts) in facts.into_iter().enumerate() {
-            self.put_facts(start + offset, facts);
+        for (offset, (mut facts, cold)) in facts.into_vec().into_iter().enumerate() {
+            facts.unit = index;
+            self.put_facts(start + offset, (facts, cold));
         }
         self.units.push(LoadedUnit {
             unit: unit.clone(),
-            cache: UnitCache::new(unit),
+            cache,
             first,
             name_keys,
             prop_keys,
@@ -1421,6 +1391,177 @@ impl CodeTable {
                     + self.slots.capacity() * size_of::<u32>(),
             ),
         ]
+    }
+}
+
+/// What loading a file makes: its function facts and the values made from
+/// its names and literals. None of it depends on the request except the
+/// facts' file number ([`FunctionFacts::unit`]), which a load sets.
+///
+/// A worker thread loads the same revision in every request of a classic
+/// site, so the first load keeps a copy per thread and a later one clones it
+/// instead of scanning the file's bytecode and interning its names again.
+struct LoadParts {
+    cache: UnitCache,
+    facts: Box<[(FunctionFacts, ColdFacts)]>,
+    name_keys: Arc<[NameKey]>,
+    prop_keys: Arc<[phera_bytecode::PropKey]>,
+    symbol_keys: Arc<[NameKey]>,
+    class_keys: Arc<[NameKey]>,
+}
+
+/// A file revision's parts as the first load on this thread made them. The
+/// facts name their function numbers, so the template is for these numbers.
+struct LoadTemplate {
+    unit: std::sync::Weak<CompiledUnit>,
+    first: u32,
+    /// Never given to a request: loads take [`UnitCache::without_cells`].
+    parts: LoadParts,
+}
+
+/// The templates of a thread, by the file revision's process number.
+struct LoadTemplates {
+    slots: Vec<Option<LoadTemplate>>,
+    /// How many templates there are, and how many there may be before the
+    /// next sweep for revisions that nothing holds any more.
+    live: usize,
+    sweep_at: usize,
+}
+
+thread_local! {
+    static LOAD_TEMPLATES: std::cell::RefCell<LoadTemplates> =
+        const { std::cell::RefCell::new(LoadTemplates { slots: Vec::new(), live: 0, sweep_at: 64 }) };
+}
+
+impl LoadParts {
+    fn make(
+        unit: &Arc<CompiledUnit>,
+        (index, first): (UnitIndex, FunctionIndex),
+        fast_candidates: &crate::worker_code::FastCandidates,
+    ) -> Self {
+        let mut facts = Vec::with_capacity(1 + unit.functions.len());
+        let (name_keys, prop_keys, symbol_keys, class_keys) = if let Some(metadata) = &unit.metadata
+        {
+            let has_fast = !fast_candidates.is_none();
+            facts.extend(metadata.functions.iter().cloned().enumerate().map(
+                |(offset, signature)| {
+                    let local = offset.checked_sub(1).map(|local| local as u32);
+                    let body = body(unit, local.map(|local| local as usize));
+                    let mut entry = FunctionFacts::bind(
+                        (index, first, local),
+                        signature,
+                        (body.instructions.clone(), body.strict_types),
+                    );
+                    if has_fast {
+                        entry.0.fast_candidate = fast_candidates.get(offset);
+                    }
+                    entry
+                },
+            ));
+            (
+                metadata.name_keys.clone(),
+                metadata.prop_keys.clone(),
+                metadata.symbol_keys.clone(),
+                metadata.class_keys.clone(),
+            )
+        } else {
+            let bodies = std::iter::once(&unit.main).chain(&unit.functions);
+            facts.extend(bodies.enumerate().map(|(offset, body)| {
+                let local = offset.checked_sub(1).map(|local| local as u32);
+                let mut entry = FunctionFacts::bind(
+                    (index, first, local),
+                    FunctionSignature::new(body, &unit.types),
+                    (body.instructions.clone(), body.strict_types),
+                );
+                entry.0.fast_candidate =
+                    crate::fast_tier::lower::classify_fast_candidate(body, local);
+                entry
+            }));
+            let names: Vec<String> = unit
+                .names
+                .iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect();
+            let symbols: Vec<String> = unit
+                .symbols
+                .iter()
+                .map(|symbol| symbol.name.to_ascii_lowercase())
+                .collect();
+            (
+                phera_bytecode::name_keys::keys(names.iter().map(String::as_str)),
+                phera_bytecode::name_keys::prop_keys(unit.names.iter().map(String::as_str)),
+                phera_bytecode::name_keys::keys(symbols.iter().map(String::as_str)),
+                phera_bytecode::class_keys(unit),
+            )
+        };
+        LoadParts {
+            cache: UnitCache::new(unit),
+            facts: facts.into_boxed_slice(),
+            name_keys,
+            prop_keys,
+            symbol_keys,
+            class_keys,
+        }
+    }
+
+    /// A copy with every cache cell empty.
+    fn copy(&self) -> Self {
+        LoadParts {
+            cache: self.cache.without_cells(),
+            facts: self.facts.clone(),
+            name_keys: self.name_keys.clone(),
+            prop_keys: self.prop_keys.clone(),
+            symbol_keys: self.symbol_keys.clone(),
+            class_keys: self.class_keys.clone(),
+        }
+    }
+
+    /// The template for revision `id` of the file, when this thread made
+    /// one for these function numbers.
+    fn recall(id: u32, unit: &Arc<CompiledUnit>, first: u32) -> Option<Self> {
+        LOAD_TEMPLATES.with(|templates| {
+            let templates = templates.borrow();
+            let template = templates.slots.get(id as usize)?.as_ref()?;
+            (template.first == first
+                && std::ptr::eq(template.unit.as_ptr(), Arc::as_ptr(unit))
+                && template.unit.strong_count() > 0)
+                .then(|| template.parts.copy())
+        })
+    }
+
+    /// Keeps a copy as the template for revision `id`.
+    fn remember(&self, id: u32, unit: &Arc<CompiledUnit>, first: u32) {
+        LOAD_TEMPLATES.with(|templates| {
+            let mut templates = templates.borrow_mut();
+            let templates = &mut *templates;
+            if templates.slots.len() <= id as usize {
+                templates.slots.resize_with(id as usize + 1, || None);
+            }
+            if templates.slots[id as usize].is_none() {
+                templates.live += 1;
+            }
+            templates.slots[id as usize] = Some(LoadTemplate {
+                unit: Arc::downgrade(unit),
+                first,
+                parts: self.copy(),
+            });
+            // Revisions that nothing holds any more are dropped as new ones
+            // come in, so that an edited file does not pile up; the sweep
+            // runs each time the count doubles, so a boot that loads
+            // thousands of files does not rescan them for each one.
+            if templates.live >= templates.sweep_at {
+                for slot in &mut templates.slots {
+                    if slot
+                        .as_ref()
+                        .is_some_and(|template| template.unit.strong_count() == 0)
+                    {
+                        *slot = None;
+                        templates.live -= 1;
+                    }
+                }
+                templates.sweep_at = (templates.live * 2).max(64);
+            }
+        });
     }
 }
 
