@@ -95,6 +95,9 @@ pub fn class_display_name(name: &str) -> &str {
 /// every variable holding the object sees the same properties.
 pub struct Object {
     pub id: u32,
+    /// Set only after a snapshot copy is complete. A mutable property or
+    /// attachment borrow invalidates the prepared contents, never a read.
+    pub(crate) pristine: Cell<bool>,
     pub class: Rc<dyn ClassHandle>,
     /// Reached only through the methods below, so the representation can
     /// change (to slots indexed by declaration order, for example) without
@@ -144,6 +147,7 @@ impl Object {
             class,
             properties: RefCell::new(properties),
             native: RefCell::new(None),
+            pristine: Cell::new(false),
             destruction: Cell::new(Destruction::Never),
             attachments: Cell::new(None),
             pool: None,
@@ -185,6 +189,7 @@ impl Object {
             class,
             properties: RefCell::new(properties),
             native: RefCell::new(None),
+            pristine: Cell::new(false),
             destruction: Cell::new(Destruction::Never),
             attachments: Cell::new(None),
             pool: Some(PoolHold {
@@ -260,6 +265,7 @@ impl Object {
     /// would raise.
     #[inline]
     pub fn update<R>(&self, change: impl FnOnce(&mut Properties) -> R) -> Option<R> {
+        self.pristine.set(false);
         let mut properties = self.properties.try_borrow_mut().ok()?;
         Some(change(&mut properties))
     }
@@ -292,6 +298,7 @@ impl Object {
             return false;
         }
         drop(native);
+        self.pristine.set(false);
         let Ok(mut properties) = self.properties.try_borrow_mut() else {
             return false;
         };
@@ -301,6 +308,7 @@ impl Object {
     /// Re-initialize a recycled object shell from its class's property template.
     #[inline]
     pub fn init_recycled_from_template(&self, template: &Properties) -> bool {
+        self.pristine.set(false);
         let Ok(mut properties) = self.properties.try_borrow_mut() else {
             return false;
         };
@@ -310,6 +318,7 @@ impl Object {
     /// Re-initialize a recycled object shell with explicit inline slot values.
     #[inline(always)]
     pub fn init_recycled_inline(&self, len: u8, values: [Option<Value>; 4]) -> bool {
+        self.pristine.set(false);
         let Ok(mut properties) = self.properties.try_borrow_mut() else {
             return false;
         };
@@ -355,6 +364,7 @@ impl Object {
     /// (zero drop glue, single borrow).
     #[inline(always)]
     pub fn write_slot_int_fast(&self, slot: usize, value: i64, fill_missing: bool) -> bool {
+        self.pristine.set(false);
         let Ok(mut properties) = self.properties.try_borrow_mut() else {
             return false;
         };
@@ -376,6 +386,7 @@ impl Object {
     /// (zero drop glue, single borrow).
     #[inline(always)]
     pub fn write_slot_float_fast(&self, slot: usize, value: f64, fill_missing: bool) -> bool {
+        self.pristine.set(false);
         let Ok(mut properties) = self.properties.try_borrow_mut() else {
             return false;
         };
@@ -402,6 +413,7 @@ impl Object {
         value: Value,
         fill_missing: bool,
     ) -> Result<Option<Value>, Value> {
+        self.pristine.set(false);
         let Ok(mut properties) = self.properties.try_borrow_mut() else {
             return Err(value);
         };
@@ -419,6 +431,7 @@ impl Object {
     /// Increment or decrement an integer declared property slot in place.
     #[inline(always)]
     pub fn inc_dec_slot_int_fast(&self, slot: usize, delta: i64, post: bool) -> Option<i64> {
+        self.pristine.set(false);
         let Ok(mut properties) = self.properties.try_borrow_mut() else {
             return None;
         };
@@ -572,6 +585,20 @@ impl ObjectIds {
             doomed: DoomedObjects::default(),
             incarnations: RefCell::default(),
         })
+    }
+
+    /// Restore the snapshot's allocation order after the last request
+    /// using this pool and all its non-snapshot objects have gone away.
+    pub(crate) fn restart(&self, source: &Self) {
+        let source = source.state.borrow();
+        let mut state = self.state.borrow_mut();
+        state.highest = source.highest;
+        state.free.clone_from(&source.free);
+        state.no_reuse = false;
+        self.free_len.set(state.free.len() as u32);
+        self.free_epoch.set(0);
+        self.incarnations.borrow_mut().clear();
+        self.doomed.restart();
     }
 
     /// From now on every object gets a new id.

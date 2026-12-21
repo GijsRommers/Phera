@@ -46,6 +46,7 @@ impl Fork<'_> {
             class: original.class.clone(),
             properties: RefCell::new(crate::Properties::default()),
             native: RefCell::new(None),
+            pristine: Cell::new(false),
             destruction: Cell::new(Destruction::Never),
             attachments: Cell::new(None),
             pool: Some(PoolHold {
@@ -97,6 +98,17 @@ impl Fork<'_> {
     /// A weak handle on the copy of the handle's object, or a dead handle
     /// when the object is gone.
     pub fn weak(&mut self, handle: &WeakObject) -> WeakObject {
+        // A map may have thousands of keys already registered by strong
+        // roots. Downgrade the dense copy without taking two strong handles.
+        let (index, address) = handle.snapshot_slot();
+        if let Some(Some(copy)) = self.object_copies.get(index)
+            && self
+                .layout
+                .and_then(|l| l.indexed_objects[index].as_ref())
+                .is_some_and(|source| source.as_ptr() == address)
+        {
+            return WeakObject::new(copy);
+        }
         match handle.upgrade() {
             Some(object) => WeakObject::new(&self.object(&object)),
             None => WeakObject::default(),
@@ -118,6 +130,14 @@ impl Fork<'_> {
             .map(|properties| properties.fork_with(self))
             .unwrap_or_default();
         *copy.properties.borrow_mut() = properties;
+        self.fill_native(original, copy);
+        if original.has_attachments() {
+            self.unfilled_attachments
+                .push((original.clone(), copy.clone()));
+        }
+    }
+
+    pub(super) fn fill_native(&mut self, original: &Rc<Object>, copy: &Rc<Object>) {
         let native = match original.native.try_borrow() {
             Ok(native) => native.as_deref().map(|state| {
                 crate::lazy_object::fork_storage(original, state, self)
@@ -130,10 +150,6 @@ impl Fork<'_> {
         };
         if let Some(Some(native)) = native {
             *copy.native.borrow_mut() = Some(native);
-        }
-        if original.has_attachments() {
-            self.unfilled_attachments
-                .push((original.clone(), copy.clone()));
         }
     }
 
@@ -201,6 +217,7 @@ impl Fork<'_> {
                 copy.mark_destructed();
                 continue;
             }
+            copy.pristine.set(true);
             let handle = Rc::downgrade(&copy);
             let index = copy.id.saturating_sub(1) as usize;
             if let Some(slot) = weak.get_mut(index)

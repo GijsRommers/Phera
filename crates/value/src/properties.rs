@@ -767,6 +767,12 @@ impl Properties {
         self.others.as_mut().map(Rc::make_mut)
     }
 
+    /// Only inline edges have an owner count that cannot be hidden
+    /// behind shared storage. Other non-leaf slabs are rebuilt on demand.
+    pub(crate) fn snapshot_inline(&self) -> bool {
+        matches!(self.slots, PropertySlots::Inline { .. }) && self.others.is_none()
+    }
+
     /// One-pass fork copy of an object's properties: shares leaf heap
     /// slabs and leaf dynamic `others` arrays in O(1) via `Rc::clone`, and
     /// maps non-leaf slots directly without cloning-then-overwriting.

@@ -136,6 +136,38 @@ async fn forks_share_nothing_with_each_other_or_the_snapshot() {
         .await;
 }
 
+/// Exercise repeated clean requests before and after each mutation. Compare
+/// the complete output, including shutdown, with a fresh PHP process.
+#[tokio::test(flavor = "current_thread")]
+async fn recycled_object_graphs_match_fresh_requests() {
+    for (name, source) in [
+        ("object-graph", include_str!("snapshots/object_graph.php")),
+        ("lazy-cycle", include_str!("snapshots/lazy_cycle.php")),
+    ] {
+        let site = Site::new(&format!("{name}-oracle"));
+        let script = site.root.join("oracle.php");
+        std::fs::write(&script, source).unwrap();
+        let (Some(clean), Some(changed)) = (php_output(&script, false), php_output(&script, true))
+        else {
+            eprintln!("skipped: no PHP to compare with");
+            return;
+        };
+        assert_ne!(clean, changed);
+        let answers = boot_and_answer(
+            name,
+            source,
+            &["/", "/", "/?mutate=1", "/", "/", "/?mutate=1", "/"],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            answers,
+            [&clean, &clean, &changed, &clean, &clean, &changed, &clean].map(String::as_str),
+            "{name}"
+        );
+    }
+}
+
 /// Boots `source` as a site's index.php and answers `targets` from forks
 /// of it, or reports why it did not keep a snapshot.
 async fn boot_and_answer(

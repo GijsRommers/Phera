@@ -14,7 +14,7 @@
 //! the end of the script without the call tells the runtime that this
 //! application does not snapshot.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -33,8 +33,23 @@ use crate::function_table::FunctionTable;
 /// idle memory.
 const MAX_RECYCLED_TABLES: usize = 32;
 
+type GraphSlot = Rc<Cell<Option<phera_value::PreparedGraph>>>;
+
+/// The table pool can be refilled before the request drops its globals.
+/// Keep a second handle until the VM drops its extension state and roots.
+/// An overlapping checkout cannot unwrap the slot and takes a fresh fork.
+pub(super) struct GraphGuard(pub(super) GraphSlot);
+
+impl Drop for GraphGuard {
+    fn drop(&mut self) {
+        let graph = self.0.take().and_then(phera_value::PreparedGraph::seal);
+        self.0.set(graph);
+    }
+}
+
 /// Immutable-world tables reused across clean forks of the same snapshot.
 pub(crate) struct RecycledTables {
+    pub(super) graph: Option<GraphSlot>,
     pub(crate) code: CodeTable,
     pub(crate) local_classes: Vec<Option<Rc<Class>>>,
 }
@@ -43,6 +58,9 @@ pub(crate) struct RecycledTables {
 /// back to the originating snapshot's recycle pool. Uses a `Weak` handle so a
 /// replaced snapshot frees immediately with zero cycles.
 pub(crate) struct CodeRecycle {
+    plan: Option<Rc<phera_value::RecyclePlan>>,
+    pub(super) graph: Option<GraphSlot>,
+    pub(super) arrays: Vec<Weak<phera_value::PhpArray>>,
     pool: Weak<RefCell<Vec<RecycledTables>>>,
     units_len: usize,
     functions_len: usize,
@@ -89,7 +107,14 @@ impl CodeRecycle {
         let recycled_code = std::mem::replace(code, placeholder);
         let local_classes =
             classes.rollback_local_for_recycle(self.declared_classes, self.local_classes_len);
+        let graph = self.graph.and_then(|slot| {
+            let ids = classes.ids_handle();
+            let graph = self.plan?.collect(&mut classes.objects, ids, self.arrays)?;
+            slot.set(Some(graph));
+            Some(slot)
+        });
         pool.push(RecycledTables {
+            graph,
             code: recycled_code,
             local_classes,
         });
@@ -255,6 +280,9 @@ impl Snapshot {
     pub fn fork(&self) -> Result<Vm, String> {
         let recycled = self.recycled.borrow_mut().pop();
         let recycle = CodeRecycle {
+            plan: self.layout.recycle.clone(),
+            graph: self.layout.recycle.as_ref().map(|_| Rc::default()),
+            arrays: Vec::new(),
             pool: Rc::downgrade(&self.recycled),
             units_len: self.frozen.code.units_len(),
             functions_len: self.frozen.code.functions_len(),
@@ -393,5 +421,64 @@ mod tests {
         assert_eq!(snapshot.recycled.borrow().len(), 0);
         assert_eq!(clean.resume().await, 0);
         assert_eq!(clean.output, b"no");
+    }
+
+    #[tokio::test]
+    async fn prepared_objects_are_exclusive_and_keep_their_edges() {
+        let source = r#"<?php
+            class Link { public ?Link $next = null; public int $n = 2; }
+            $head = new Link;
+            $head->next = new Link;
+            $head->next->next = $head;
+            $list = [$head, $head->next];
+            Phera\snapshot();
+            if (!empty($GLOBALS['CHANGE'])) ++$list[1]->n;
+            echo $head->next === $list[1] && $list[1]->next === $head ? $head->next->n : 0;
+        "#;
+        let unit = Arc::new(phera_compiler::compile(source, "prepared.php").unwrap());
+        let mut boot = Vm::new(Arc::new(Registry::new()));
+        let BootOutcome::Snapshot(snapshot) = boot.boot(unit).await else {
+            panic!("expected snapshot");
+        };
+        let mut first = snapshot.fork().unwrap();
+        let pointer = first.classes.objects[0].as_ptr();
+        assert_eq!(first.resume().await, 0);
+        assert_eq!(first.output, b"2");
+        first.recycle();
+        drop(first);
+        assert!(snapshot.recycled.borrow()[0].graph.is_some());
+        let mut second = snapshot.fork().unwrap();
+        assert_eq!(pointer, second.classes.objects[0].as_ptr());
+        let mut concurrent = snapshot.fork().unwrap();
+        assert_ne!(pointer, concurrent.classes.objects[0].as_ptr());
+        second.set_global("CHANGE", Value::Bool(true));
+        assert_eq!(second.resume().await, 0);
+        assert_eq!(second.output, b"3");
+        second.recycle();
+        drop(second);
+        assert_eq!(concurrent.resume().await, 0);
+        assert_eq!(concurrent.output, b"2");
+
+        // A host can retain PHP values after the request. They must never
+        // become handles on the next request, even through the same list.
+        let escaped = concurrent.global("list").unwrap();
+        concurrent.recycle();
+        drop(concurrent);
+        let mut third = snapshot.fork().unwrap();
+        let Value::Array(list) = escaped else {
+            panic!()
+        };
+        let Some(Value::Object(head)) = list.values().next() else {
+            panic!()
+        };
+        assert_ne!(Rc::as_ptr(head), third.classes.objects[0].as_ptr());
+        let weak = third.classes.objects[0].clone();
+        assert_eq!(third.resume().await, 0);
+        assert_eq!(third.output, b"2");
+        third.recycle();
+        drop(third);
+        assert!(weak.upgrade().is_none());
+        let fourth = snapshot.fork().unwrap();
+        assert_ne!(weak.as_ptr(), fourth.classes.objects[0].as_ptr());
     }
 }

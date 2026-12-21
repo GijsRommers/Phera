@@ -121,6 +121,13 @@ pub(crate) struct DoomedObjects {
 }
 
 impl DoomedObjects {
+    pub(crate) fn restart(&self) {
+        debug_assert!(self.queue.borrow().is_empty());
+        self.due.set(0);
+        self.waiting.set(false);
+        self.closed.set(false);
+    }
+
     /// Whether something waits in the queue for the interpreter (not only
     /// a wake-up for other work). Cheap while nothing does: one flag.
     #[inline]
@@ -210,6 +217,7 @@ impl Object {
             class: self.class.clone(),
             properties: RefCell::new(self.properties.take()),
             native: RefCell::new(self.native.take()),
+            pristine: Cell::new(false),
             destruction: Cell::new(Destruction::Done),
             attachments: Cell::new(self.attachments.take()),
             pool: Some(hold),
