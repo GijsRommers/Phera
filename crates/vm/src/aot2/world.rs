@@ -119,6 +119,11 @@ impl Aot2Code {
             return None;
         }
         let number = self.number(function)?;
+        // Switched off in another VM, or before this world was copied: its
+        // prologue would send the call straight back here.
+        if self.program.switched_off(number) {
+            return None;
+        }
         Some((number, self.program.entry(number)?))
     }
 
@@ -250,6 +255,8 @@ pub(crate) struct Aot2State {
     pub(super) rounds: u32,
     /// See [`Aot2Program::count_entry`].
     pub(super) until_count: u32,
+    /// See [`Aot2Program::count_call`].
+    pub(super) until_call: u32,
     /// The next entry of compiled code is skipped: the interpreter has to
     /// run the instruction it left at.
     pub(crate) skip: bool,

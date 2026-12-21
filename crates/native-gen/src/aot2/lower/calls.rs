@@ -1543,7 +1543,7 @@ impl Body<'_> {
         match (call.arms.as_slice(), &call.slow) {
             ([arm], None) => {
                 self.line(&format!("let {exit} = {{"));
-                self.nested(|body| body.direct(state, &call, site, arm));
+                self.nested(|body| body.direct(state, &call, site, arm, None));
                 self.line("};");
             }
             ([], Some(slow)) => {
@@ -1577,7 +1577,7 @@ impl Body<'_> {
                     } else {
                         self.line(&format!("{start}if {} {{", test.join(" || ")));
                     }
-                    self.nested(|body| body.direct(state, &call, site, arm));
+                    self.nested(|body| body.direct(state, &call, site, arm, slow.as_ref()));
                     "} else ".clone_into(&mut start);
                 }
                 if let Some(slow) = slow {
@@ -1800,9 +1800,17 @@ impl Body<'_> {
 
     /// A call of a compiled body, as the last expression of a block. All
     /// that can leave comes first, so that leaving finds no reference taken.
-    fn direct(&mut self, state: &State, call: &Call, site: usize, arm: &Direct) {
+    /// `slow`: the call through the runtime the other receivers get.
+    fn direct(
+        &mut self,
+        state: &State,
+        call: &Call,
+        site: usize,
+        arm: &Direct,
+        slow: Option<&Slow>,
+    ) {
         if self.inlines(state, call, arm) {
-            return self.inline_arm(state, call, site, arm);
+            return self.inline_arm(state, call, site, arm, slow);
         }
         let observes = self.compiled[&arm.target].observes;
         self.callees.insert(arm.target);
@@ -1872,7 +1880,17 @@ impl Body<'_> {
     }
 
     /// A getter as one of several arms: its answer, boxed like the others'.
-    fn inline_arm(&mut self, state: &State, call: &Call, site: usize, arm: &Direct) {
+    /// A getter that declines did nothing yet, so where the other receivers
+    /// are called through the runtime (`slow`), so is this one: the call is
+    /// made as the interpreter would make it, and the body goes on.
+    fn inline_arm(
+        &mut self,
+        state: &State,
+        call: &Call,
+        site: usize,
+        arm: &Direct,
+        slow: Option<&Slow>,
+    ) {
         self.leaves.insert(arm.target);
         self.admit_all(state, call, arm.target, site);
         let args = self.pass_all(state, call, arm.target, false);
@@ -1882,19 +1900,28 @@ impl Body<'_> {
             Rep::Float => "Aot2Val::float(v)",
             _ => "v",
         };
-        let leave = self.break_decline(site);
-        let leave = leave.trim_end_matches(';');
         let drops = leaf_drops(state, &call.args);
         let answer = if drops.is_empty() {
             format!("Aot2Exit::Return({boxed})")
         } else {
             format!("{{ {drops} Aot2Exit::Return({boxed}) }}")
         };
-        self.line(&format!(
-            "match {}_leaf(rt, {}{args}) {{ Some(v) => {answer}, None => {leave} }}",
-            body_name(arm.target),
-            arm.this
-        ));
+        let leaf = format!("{}_leaf(rt, {}{args})", body_name(arm.target), arm.this);
+        let Some(slow) = slow else {
+            let leave = self.break_decline(site);
+            let leave = leave.trim_end_matches(';');
+            return self.line(&format!(
+                "match {leaf} {{ Some(v) => {answer}, None => {leave} }}"
+            ));
+        };
+        self.line(&format!("match {leaf} {{"));
+        self.nested(|body| {
+            body.line(&format!("Some(v) => {answer},"));
+            body.line("None => {");
+            body.nested(|body| body.slow(state, call, site, slow));
+            body.line("}");
+        });
+        self.line("}");
     }
 
     /// A getter, evaluated here. It answers `None` when the interpreter has

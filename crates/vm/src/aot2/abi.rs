@@ -271,6 +271,30 @@ pub struct ShadowParams<'a> {
     pub reps: &'static RepSet,
 }
 
+/// What a runtime may do with a body that has just handed over its frame.
+///
+/// ```text
+/// body A ──enter, call──> body B ──decline──> deopt(B)
+///                                            └─ finish_left: B ends in the
+///                                               interpreter, A goes on
+/// ```
+///
+/// A body whose caller announced itself on the shadow stack does not have
+/// to take that caller with it: the interpreter can finish the body on top
+/// of the caller's frame and hand the caller the result, as it does for a
+/// slow call. Only the body that left then runs interpreted.
+pub trait Aot2Finish {
+    /// Called by [`deopt`] after [`Aot2Runtime::materialize`] handed over
+    /// the frame of function `func_id`. `Some`: the runtime ran the rest of
+    /// the body, and this is how it ended. `None`: the body leaves, and its
+    /// caller hands over its own frame in turn.
+    #[inline(always)]
+    fn finish_left(&mut self, func_id: u32) -> Option<Aot2Exit> {
+        let _ = func_id;
+        None
+    }
+}
+
 /// What generated code asks of the runtime.
 ///
 /// Numbers are dense program-wide indices: constants, names, symbols and
@@ -285,7 +309,7 @@ pub struct ShadowParams<'a> {
 /// A method that can decline must do so before any effect when the operation
 /// would emit a diagnostic, throw, coerce, or run PHP code: a magic method, a
 /// property hook, the initializer of a lazy object, a destructor.
-pub trait Aot2Runtime {
+pub trait Aot2Runtime: Aot2Finish {
     // Ownership. `value.is_rc()` holds for both of the first two.
     fn inc_ref(&mut self, value: Aot2Val);
     /// Gives up one reference. `false`, with nothing done, when that would
@@ -565,6 +589,49 @@ pub trait Aot2Runtime {
     /// Takes over an activation. Frames arrive innermost first: a body that
     /// sees its callee deoptimize hands over its own frame and returns.
     fn materialize(&mut self, frame: DeoptFrame<'_>);
+
+    /// Counts a call of body `func_id`, whose callers wait on the shadow
+    /// stack, and tells whether it was switched off for leaving on nearly
+    /// every call. A direct call of it then goes through
+    /// [`Self::call_body_slow`], as a call from the interpreter would.
+    #[inline(always)]
+    fn is_switched_off(&mut self, _func_id: u32) -> bool {
+        false
+    }
+}
+
+/// The arguments a direct call passed: a missing optional one is `UNDEF`,
+/// and only trailing ones can be missing.
+#[inline(always)]
+pub fn passed(args: &[Aot2Val]) -> &[Aot2Val] {
+    let count = args
+        .iter()
+        .rposition(|arg| !arg.is_undef())
+        .map_or(0, |at| at + 1);
+    &args[..count]
+}
+
+/// A switched-off body called directly runs in the interpreter, called by
+/// the waiting caller. `None` when the runtime refused before any effect:
+/// the body then runs compiled after all. Out of line: the body only tests.
+#[cold]
+#[inline(never)]
+pub fn enter_off<R: Aot2Runtime>(
+    rt: &mut R,
+    f: &'static Aot2Fn,
+    this: u32,
+    args: &[Aot2Val],
+) -> Option<Aot2Exit> {
+    let args = passed(args);
+    let callee = match f.frame_flags & ShadowFrame::STATIC_CLASS {
+        0 => f.func_id,
+        _ => f.func_id | Aot2Site::STATIC_CALLEE,
+    };
+    let take = (1u32 << args.len()) - 1;
+    match rt.call_body_slow(callee, this, args, take) {
+        Aot2Exit::DECLINED => None,
+        exit => Some(exit),
+    }
 }
 
 /// A new reference to `value`.
@@ -933,6 +1000,9 @@ pub fn deopt<R: Aot2Runtime>(
         pending: f.pending[site.pending as usize],
         statics: f.statics,
     });
+    if let Some(exit) = rt.finish_left(f.func_id) {
+        return exit;
+    }
     Aot2Exit::Deopt { pc: site.pc }
 }
 

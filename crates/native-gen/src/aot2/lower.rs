@@ -1474,6 +1474,7 @@ impl<'a> Body<'a> {
             "/// {}\n#[inline(never)]\npub fn {name}_a{arity}<R: Aot2Runtime>(rt: &mut R, this: u32{parameters}) -> Aot2Exit {{\n{locals}",
             doc(&self.f.name)
         );
+        text.push_str(&self.switch_off_check());
         if self.sites.is_empty() {
             let _ = write!(text, "{code}}}\n{}", self.entry_wrapper());
             return Ok(text);
@@ -1518,6 +1519,38 @@ impl<'a> Body<'a> {
         text.push_str(&self.entry_wrapper());
         text.push_str(&self.render_table(&slots));
         Ok(text)
+    }
+
+    /// An observing body that left too often is called through the
+    /// interpreter, even by the compiled callers that call it directly.
+    /// Their frames wait on the shadow stack, as for any slow call.
+    fn switch_off_check(&self) -> String {
+        if !self
+            .compiled
+            .get(&self.target)
+            .is_some_and(|it| it.observes)
+        {
+            return String::new();
+        }
+        let table = self.static_name();
+        let mut boxed = Vec::new();
+        let mut drops = String::new();
+        for index in 0..self.f.parameters.len() {
+            let slot = parameter(self.world, self.target, self.f, index);
+            boxed.push(match slot.rep() {
+                Rep::Int => {
+                    let _ = writeln!(drops, "        drop_ref(rt, t[{index}]);");
+                    format!("box_int(rt, a{index})")
+                }
+                Rep::Bool => format!("Aot2Val::bool(a{index})"),
+                Rep::Float => format!("Aot2Val::float(a{index})"),
+                _ => format!("a{index}"),
+            });
+        }
+        format!(
+            "    if rt.is_switched_off({table}.func_id) {{\n        let t = [{}];\n        if let Some(exit) = enter_off(rt, &{table}, this, &t) {{ return exit; }}\n{drops}    }}\n",
+            boxed.join(", ")
+        )
     }
 
     /// The entry the interpreter uses: one value per parameter, `UNDEF` for

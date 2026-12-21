@@ -278,6 +278,10 @@ static AOT2_U0_F6: Aot2Fn = Aot2Fn {
 pub fn aot2_u0_f7_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r0 = Aot2Val::UNDEF;
     let mut r1 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F7.func_id) {
+        let t = [];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F7, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'm7: {
@@ -850,6 +854,10 @@ pub fn aot2_u0_f20_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r4 = Aot2Val::UNDEF;
     let mut r6 = Aot2Val::UNDEF;
     let mut r12 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F20.func_id) {
+        let t = [a0];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F20, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             f3 = f64::from_bits(0x0);
@@ -883,7 +891,12 @@ pub fn aot2_u0_f20_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 let t16 = if t17 == 1 {
                     aot2_u0_f14_a0(rt, r2.handle())
                 } else if t17 != NO_CLASS {
-                    match aot2_u0_f9_leaf(rt, r2.handle()) { Some(v) => Aot2Exit::Return(Aot2Val::float(v)), None => break 'd 5 }
+                    match aot2_u0_f9_leaf(rt, r2.handle()) {
+                        Some(v) => Aot2Exit::Return(Aot2Val::float(v)),
+                        None => {
+                            slow_method(rt, &AOT2_U0_F20, 5, this, r2, &[], &[r0])
+                        }
+                    }
                 } else {
                     slow_method(rt, &AOT2_U0_F20, 5, this, r2, &[], &[r0])
                 };
@@ -963,6 +976,11 @@ pub fn aot2_u0_f21_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
     let mut r16 = Aot2Val::UNDEF;
     let mut i17 = 0i64;
     let mut r18 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F21.func_id) {
+        let t = [box_int(rt, a0)];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F21, this, &t) { return exit; }
+        drop_ref(rt, t[0]);
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             let t67 = rt.instantiate(5, 21);

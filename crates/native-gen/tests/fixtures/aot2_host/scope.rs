@@ -16,6 +16,11 @@ pub fn aot2_u0_f1_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64, a1: Aot2Val
     let mut r7 = Aot2Val::UNDEF;
     let mut r8 = Aot2Val::UNDEF;
     let mut r9 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F1.func_id) {
+        let t = [box_int(rt, a0), a1];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F1, this, &t) { return exit; }
+        drop_ref(rt, t[0]);
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'b2: {
@@ -111,6 +116,11 @@ pub fn aot2_u0_f2_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64, a1: Aot2Val
     let mut r6 = Aot2Val::UNDEF;
     let mut r8 = Aot2Val::UNDEF;
     let mut r16 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F2.func_id) {
+        let t = [box_int(rt, a0), a1];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F2, this, &t) { return exit; }
+        drop_ref(rt, t[0]);
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             i5 = r0.to_raw_int();
@@ -215,6 +225,11 @@ pub fn aot2_u0_f3_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64, a1: Aot2Val
     let mut r1 = a1;
     let mut r2 = Aot2Val::UNDEF;
     let mut r3 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F3.func_id) {
+        let t = [box_int(rt, a0), a1];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F3, this, &t) { return exit; }
+        drop_ref(rt, t[0]);
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'b2: {
@@ -327,6 +342,10 @@ pub fn aot2_u0_f5_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
     let mut r8 = Aot2Val::UNDEF;
     let mut r9 = Aot2Val::UNDEF;
     let mut r10 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F5.func_id) {
+        let t = [a0];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F5, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r3 = rt.new_array(65535);
@@ -404,6 +423,10 @@ pub fn aot2_u0_f6_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
     let mut i2 = 0i64;
     let mut r3 = Aot2Val::UNDEF;
     let mut r4 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F6.func_id) {
+        let t = [a0];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F6, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             let t8 = rt.builtin_unary(1, r0);
@@ -468,6 +491,10 @@ pub fn aot2_u0_f7_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
     let mut r1 = a1;
     let mut r2 = Aot2Val::UNDEF;
     let mut r3 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F7.func_id) {
+        let t = [a0, a1];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F7, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             if !rt.can_call_function(17) {
@@ -553,6 +580,10 @@ pub fn aot2_u0_f8_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
     let mut r0 = a0;
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F8.func_id) {
+        let t = [a0];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F8, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r1 = rt.new_array(2);
@@ -623,6 +654,10 @@ static AOT2_U0_F8: Aot2Fn = Aot2Fn {
 #[inline(never)]
 pub fn aot2_u0_f9_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r0 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F9.func_id) {
+        let t = [];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F9, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             if !rt.can_call_function(18) {
@@ -688,6 +723,11 @@ pub fn aot2_u0_f10_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
     let mut r3 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F10.func_id) {
+        let t = [box_int(rt, a0)];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F10, this, &t) { return exit; }
+        drop_ref(rt, t[0]);
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r2 = Aot2Val::UNDEF;
@@ -997,6 +1037,10 @@ pub fn aot2_u0_f16_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
     let mut r3 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F16.func_id) {
+        let t = [a0];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F16, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             let t11 = {
@@ -1173,6 +1217,10 @@ pub fn aot2_u0_f18_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut i0 = 0i64;
     let mut i1 = 0i64;
     let mut r2 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F18.func_id) {
+        let t = [];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F18, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             i1 = 1;
@@ -1378,5 +1426,8 @@ pub static TABLES: ProgramTables = ProgramTables {
         (16, "shown", aot2_u0_f16::<Vm>),
         (17, "{closure:index.php:124}", aot2_u0_f17::<Vm>),
         (18, "missing", aot2_u0_f18::<Vm>),
+    ],
+    observers: &[
+        1, 2, 3, 5, 6, 7, 8, 9, 10, 16, 18,
     ],
 };

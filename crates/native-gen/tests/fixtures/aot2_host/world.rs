@@ -150,6 +150,11 @@ pub fn aot2_u0_f3_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exit
     let mut i0 = a0;
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F3.func_id) {
+        let t = [box_int(rt, a0)];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F3, this, &t) { return exit; }
+        drop_ref(rt, t[0]);
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             if !enter(rt, &AOT2_U0_F3, 0, this, &[Aot2Val::raw_int(i0)]) { break 'd 0; }
@@ -357,6 +362,10 @@ pub fn aot2_u0_f8_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
     let mut r6 = Aot2Val::UNDEF;
     let mut r7 = Aot2Val::UNDEF;
     let mut r13 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F8.func_id) {
+        let t = [a0];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F8, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             i3 = 0;
@@ -407,7 +416,12 @@ pub fn aot2_u0_f8_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                 }
                 let t35 = rt.class_of(r2);
                 let t34 = if t35 == 1 {
-                    match aot2_u0_f2_leaf(rt, r2.handle()) { Some(v) => Aot2Exit::Return(box_int(rt, v)), None => break 'd 6 }
+                    match aot2_u0_f2_leaf(rt, r2.handle()) {
+                        Some(v) => Aot2Exit::Return(box_int(rt, v)),
+                        None => {
+                            slow_method(rt, &AOT2_U0_F8, 6, this, r2, &[], &[r0])
+                        }
+                    }
                 } else {
                     slow_method(rt, &AOT2_U0_F8, 6, this, r2, &[], &[r0])
                 };
@@ -494,6 +508,11 @@ pub fn aot2_u0_f9_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exit
     let mut r5 = Aot2Val::UNDEF;
     let mut r6 = Aot2Val::UNDEF;
     let mut r8 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F9.func_id) {
+        let t = [box_int(rt, a0)];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F9, this, &t) { return exit; }
+        drop_ref(rt, t[0]);
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r1 = Aot2Val::EMPTY_ARR;
@@ -750,5 +769,8 @@ pub static TABLES: ProgramTables = ProgramTables {
         (7, "App\\late", aot2_u0_f7::<Vm>),
         (8, "App\\total", aot2_u0_f8::<Vm>),
         (9, "App\\round_trip", aot2_u0_f9::<Vm>),
+    ],
+    observers: &[
+        3, 8, 9,
     ],
 };

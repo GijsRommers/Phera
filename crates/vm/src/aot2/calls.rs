@@ -476,7 +476,9 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn resume_body(&mut self, exit: Aot2Exit, function: FunctionIndex, number: u32) -> Aot2Exit {
-        if exit == Aot2Exit::DECLINED && self.aot2.recorded.is_empty() {
+        // It refused to start, or the interpreter already finished it where
+        // it left (`Aot2Finish`) and had to stop there.
+        if self.aot2.recorded.is_empty() {
             return exit;
         }
         self.count_aot2_leave(function, number);

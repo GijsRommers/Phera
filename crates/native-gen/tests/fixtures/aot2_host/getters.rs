@@ -194,13 +194,22 @@ pub fn aot2_u0_f5_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
     let mut r3 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F5.func_id) {
+        let t = [a0];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F5, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             let t12 = rt.this_value(this);
             let t15 = rt.this_value(this);
             let t14 = rt.class_of(t15);
             let t13 = if t14 != NO_CLASS {
-                match aot2_u0_f2_leaf(rt, this, r0) { Some(v) => Aot2Exit::Return(Aot2Val::bool(v)), None => break 'd 0 }
+                match aot2_u0_f2_leaf(rt, this, r0) {
+                    Some(v) => Aot2Exit::Return(Aot2Val::bool(v)),
+                    None => {
+                        slow_method(rt, &AOT2_U0_F5, 0, this, t12, &[r0], &[r0])
+                    }
+                }
             } else {
                 slow_method(rt, &AOT2_U0_F5, 0, this, t12, &[r0], &[r0])
             };
@@ -385,6 +394,10 @@ static AOT2_U0_F8: Aot2Fn = Aot2Fn {
 pub fn aot2_u0_f9_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r0 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F9.func_id) {
+        let t = [];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F9, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             rt.passes(5);
@@ -392,7 +405,12 @@ pub fn aot2_u0_f9_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             let t10 = rt.this_value(this);
             let t9 = rt.class_of(t10);
             let t8 = if t9 != NO_CLASS {
-                match aot2_u0_f8_leaf(rt, this) { Some(v) => Aot2Exit::Return(v), None => break 'd 0 }
+                match aot2_u0_f8_leaf(rt, this) {
+                    Some(v) => Aot2Exit::Return(v),
+                    None => {
+                        slow_method(rt, &AOT2_U0_F9, 0, this, t7, &[], &[])
+                    }
+                }
             } else {
                 slow_method(rt, &AOT2_U0_F9, 0, this, t7, &[], &[])
             };
@@ -443,6 +461,10 @@ static AOT2_U0_F9: Aot2Fn = Aot2Fn {
 pub fn aot2_u0_f12_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r0 = Aot2Val::UNDEF;
     let mut r1 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F12.func_id) {
+        let t = [];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F12, this, &t) { return exit; }
+    }
     let (site, exit): (u32, Aot2Exit) = 'x: {
         {
             'm7: {
@@ -502,6 +524,10 @@ pub fn aot2_u0_f13_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
     let mut r2 = Aot2Val::UNDEF;
     let mut r4 = Aot2Val::UNDEF;
     let mut r7 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F13.func_id) {
+        let t = [a0, a1];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F13, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'm18: {
@@ -627,6 +653,10 @@ pub fn aot2_u0_f14_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r0 = a0;
     let mut r3 = Aot2Val::UNDEF;
     let mut r5 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F14.func_id) {
+        let t = [a0];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F14, this, &t) { return exit; }
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'b2: {
@@ -1042,5 +1072,8 @@ pub static TABLES: ProgramTables = ProgramTables {
         (16, "Wave2C\\widenToFloat", aot2_u0_f16::<Vm>),
         (17, "Wave2C\\coercive", aot2_u0_f17::<Vm>),
         (18, "Wave2C\\uncoercible", aot2_u0_f18::<Vm>),
+    ],
+    observers: &[
+        5, 9, 12, 13, 14,
     ],
 };

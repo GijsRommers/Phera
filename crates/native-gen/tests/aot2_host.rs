@@ -46,9 +46,11 @@ code!(calls, "fixtures/aot2_host/calls.rs");
 code!(chain, "fixtures/aot2_host/chain.rs");
 code!(clone, "fixtures/aot2_host/clone.rs");
 code!(dynamic, "fixtures/aot2_host/dynamic.rs");
+code!(finish, "fixtures/aot2_host/finish.rs");
 code!(getters, "fixtures/aot2_host/getters.rs");
 code!(magic, "fixtures/aot2_host/magic.rs");
 code!(namespaces, "fixtures/aot2_host/namespaces.rs");
+code!(offcall, "fixtures/aot2_host/offcall.rs");
 code!(natives, "fixtures/aot2_host/natives.rs");
 code!(scope, "fixtures/aot2_host/scope.rs");
 code!(statics, "fixtures/aot2_host/statics.rs");
@@ -211,4 +213,138 @@ fn missing_methods_and_replaced_receivers_are_called_as_php_does() {
 #[test]
 fn calls_with_few_targets_still_find_the_methods_of_unseen_classes() {
     check("arms", arms::TABLES);
+}
+
+#[test]
+fn a_body_that_leaves_ends_in_the_interpreter_and_its_caller_goes_on() {
+    check("finish", finish::TABLES);
+    let registry = Arc::new(NativeAotRegistry::new(native_abi()).with_aot2(finish::TABLES));
+    let program = registry.aot2().expect("bodies").clone();
+    program.record_leaves();
+    let runtime = Runtime::new()
+        .try_with_native_registry(registry)
+        .expect("matching runtime ABI hash");
+    runtime
+        .run_file_blocking(fixture("finish.php"), &[], None)
+        .expect("run the script in Phera");
+    let statistics = program.statistics();
+    let counts = |name: &str| {
+        let &(number, ..) = finish::TABLES
+            .entries
+            .iter()
+            .find(|entry| entry.1 == name)
+            .unwrap_or_else(|| panic!("a body for {name}"));
+        let row = statistics.iter().find(|row| row.0 == number);
+        row.map_or((0, 0), |&(_, entered, left)| (entered, left))
+    };
+    // How often `body` handed over its frame while it waited on `callee`.
+    let report = program.report();
+    let handed_over = |body: &str, callee: &str| -> u64 {
+        let call = format!(") {callee}");
+        let mut total = 0;
+        for line in report.lines() {
+            let Some(rest) = line.strip_prefix("aot2: left") else {
+                continue;
+            };
+            let Some((count, rest)) = rest.trim_start().split_once(' ') else {
+                continue;
+            };
+            let Some((name, rest)) = rest.split_once(" at ") else {
+                continue;
+            };
+            let flags = rest
+                .split(" flags ")
+                .nth(1)
+                .and_then(|rest| rest.split(' ').next());
+            let waited = flags
+                .and_then(|flags| flags.parse::<u32>().ok())
+                .is_some_and(|flags| flags & 1 != 0);
+            let called = rest.contains("CallDirect") || rest.trim_end().ends_with(call.as_str());
+            if name == body && waited && called {
+                total += count.parse::<u64>().expect("a count");
+            }
+        }
+        total
+    };
+    // `lookup` leaves wherever it walks an object, and the interpreter
+    // finishes it there: `caller` itself never hands over its frame.
+    let (entered, left) = counts("caller");
+    assert!(entered > 0, "caller ran compiled\n{report}");
+    assert_eq!(left, 0, "caller stays in compiled code\n{report}");
+    assert!(report.contains(" lookup at "), "lookup left\n{report}");
+    for (body, callee) in [
+        ("caller", "lookup"),
+        ("outer", "holder"),
+        ("guarded", "check"),
+        ("Child::run", "make"),
+        ("Shelf::both", "get"),
+    ] {
+        assert_eq!(
+            handed_over(body, callee),
+            0,
+            "{body} waits for {callee}\n{report}"
+        );
+    }
+    // A `__toString` or a warning's handler runs first, in the outer
+    // interpreter.
+    assert!(
+        handed_over("speller", "spell") > 0,
+        "speller left\n{report}"
+    );
+    assert!(handed_over("asker", "missing") > 0, "asker left\n{report}");
+}
+
+#[test]
+fn a_switched_off_body_runs_in_the_interpreter_for_its_direct_callers() {
+    check("offcall", offcall::TABLES);
+    let registry = Arc::new(NativeAotRegistry::new(native_abi()).with_aot2(offcall::TABLES));
+    let program = registry.aot2().expect("bodies").clone();
+    program.record_leaves();
+    let runtime = Runtime::new()
+        .try_with_native_registry(registry)
+        .expect("matching runtime ABI hash");
+    let first = runtime
+        .run_file_blocking(fixture("offcall.php"), &[], None)
+        .expect("run the script in Phera");
+    let statistics = program.statistics();
+    let report = program.report();
+    let counts = |name: &str| {
+        let &(number, ..) = offcall::TABLES
+            .entries
+            .iter()
+            .find(|entry| entry.1 == name)
+            .unwrap_or_else(|| panic!("a body for {name}\n{report}"));
+        let row = statistics.iter().find(|row| row.0 == number);
+        row.map_or((0, 0), |&(_, entered, left)| (entered, left))
+    };
+    // Each callee left until it was switched off, and was then called
+    // through the interpreter: far fewer leaves than calls, and its callers
+    // never handed over their frames.
+    // (`release` makes a destructor due, which its caller hands over for.)
+    // The exception `Box::pick` throws into the `try` of each of the two
+    // calls of `Box::many` is caught by the interpreter, in the frame of
+    // `Box::many`, as for any callee the interpreter runs.
+    for (caller, callee, calls, thrown) in [
+        ("caller", "walk", 300, 0),
+        ("Box::many", "Box::pick", 200, 2),
+    ] {
+        let (_, left) = counts(callee);
+        assert!(left > 0, "{callee} left\n{report}");
+        assert!(left < calls / 2, "{callee} was switched off\n{report}");
+        assert_eq!(
+            counts(caller).1,
+            thrown,
+            "{caller} stays compiled\n{report}"
+        );
+    }
+    // The world of the next run has the bodies again, but the program keeps
+    // them switched off: calls of them from the runtime go to the
+    // interpreter, not back into the prologue that sent them there.
+    let again = runtime
+        .run_file_blocking(fixture("offcall.php"), &[], None)
+        .expect("run the script in Phera again");
+    assert_eq!(
+        String::from_utf8_lossy(&again.output),
+        String::from_utf8_lossy(&first.output)
+    );
 }

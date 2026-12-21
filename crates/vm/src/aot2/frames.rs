@@ -26,8 +26,8 @@ use phera_value::{Object, Value};
 use std::rc::Rc;
 
 use super::abi::{
-    Aot2Exit, Aot2Val, DeoptFrame, NO_THIS, PendingCall, PendingValue, RepSet, ShadowFrame,
-    ShadowParams, SlotValue,
+    Aot2Exit, Aot2Finish, Aot2Val, DeoptFrame, NO_THIS, PendingCall, PendingValue, RepSet,
+    ShadowFrame, ShadowParams, SlotValue,
 };
 use super::heap::Heap;
 use super::program::Kind;
@@ -234,6 +234,21 @@ pub(super) fn begun_at(
 /// More arguments than any function has parameters.
 const SPREAD: usize = usize::MAX;
 
+/// [`begun_at`] for the call a waiting frame makes, with the arguments an
+/// array spread counted as the runtime counted them.
+fn sent_by(
+    code: &CodeTable,
+    calling: FunctionIndex,
+    caller: ShadowFrame,
+) -> Option<(usize, usize)> {
+    let (begun, sent) = begun_at(code, calling, caller.resume_pc as usize)?;
+    let sent = match caller.flags >> ShadowFrame::SENT_SHIFT {
+        0 => sent,
+        spread => spread as usize - 1,
+    };
+    Some((begun, sent))
+}
+
 impl Vm {
     // Shadows.
 
@@ -351,9 +366,12 @@ impl Vm {
             && let Some(calling) = self.aot2_function(caller.func_id)
         {
             let pc = caller.resume_pc as usize;
-            destination = call_at(&self.code, calling, pc).map(|call| call.dst);
+            // A flushed frame is popped again, never returned into.
+            if returns {
+                destination = call_at(&self.code, calling, pc).map(|call| call.dst);
+            }
             if (returns || optional)
-                && let Some((begun, sent)) = begun_at(&self.code, calling, pc)
+                && let Some((begun, sent)) = sent_by(&self.code, calling, caller)
             {
                 if matches!(
                     self.code.instructions(calling)[begun],
@@ -361,10 +379,6 @@ impl Vm {
                 ) {
                     kind = CallKind::Constructor;
                 }
-                let sent = match caller.flags >> ShadowFrame::SENT_SHIFT {
-                    0 => sent,
-                    spread => spread as usize - 1,
-                };
                 passed = (optional && sent < usize::from(facts.parameters)).then_some(sent);
             }
         }
@@ -1035,6 +1049,54 @@ impl Vm {
             self.code.disable_aot2(function);
         }
         self.code.share_with_fast_tier(function);
+    }
+}
+
+impl Aot2Finish for Vm {
+    /// A body whose caller waits on the shadow stack ends in the interpreter
+    /// right where it left, so that the caller stays in compiled code. A
+    /// body the interpreter entered leaves to that interpreter, and one that
+    /// leaves because the outer interpreter has to act first (a class to
+    /// load, a destructor, a declaration) takes its callers along.
+    #[inline]
+    fn finish_left(&mut self, func_id: u32) -> Option<Aot2Exit> {
+        let state = &self.aot2;
+        if state.shadows.len() <= state.entry
+            || state.leave.is_some()
+            || state.lifted.is_some()
+            || state.answer.is_some()
+            || !self.code.aot2()?.program.observes(func_id)
+        {
+            return None;
+        }
+        self.finish_here(func_id)
+    }
+}
+
+impl Vm {
+    #[cold]
+    #[inline(never)]
+    fn finish_here(&mut self, number: u32) -> Option<Aot2Exit> {
+        if self.due_work().is_some() || self.object_ids.has_due() || !self.aot2_world_holds() {
+            return None;
+        }
+        let function = self.aot2_function(number)?;
+        let caller = self.aot2.shadows.last()?.frame;
+        // For `func_num_args()` and a trace: what the caller's code sent.
+        let facts = self.code.facts(function);
+        if facts.required < facts.parameters
+            && let Some(calling) = self.aot2_function(caller.func_id)
+            && let Some((_, sent)) = sent_by(&self.code, calling, caller)
+            && sent < usize::from(facts.parameters)
+        {
+            self.record_passed(sent);
+        }
+        self.count_aot2_leave(function, number);
+        self.flush_shadows();
+        let place = (self.call_stack.depth(), self.registers.len());
+        let first = self.rebuild(false);
+        let exit = self.run_callee(place, first, None);
+        Some(exit)
     }
 }
 
