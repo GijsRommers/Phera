@@ -1401,7 +1401,7 @@ impl UnitCache {
 
     /// A cache for the same file with nothing filled: the values made from
     /// the file are shared, every cell is empty.
-    fn without_cells(&self) -> Self {
+    pub(crate) fn without_cells(&self) -> Self {
         UnitCache {
             trace_file: self.trace_file.clone(),
             names: self.names.clone(),
