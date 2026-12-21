@@ -366,7 +366,10 @@ impl Vm {
             && let Some(calling) = self.aot2_function(caller.func_id)
         {
             let pc = caller.resume_pc as usize;
-            destination = call_at(&self.code, calling, pc).map(|call| call.dst);
+            // A flushed frame is popped again, never returned into.
+            if returns {
+                destination = call_at(&self.code, calling, pc).map(|call| call.dst);
+            }
             if (returns || optional)
                 && let Some((begun, sent)) = sent_by(&self.code, calling, caller)
             {

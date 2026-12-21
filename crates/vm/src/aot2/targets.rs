@@ -106,6 +106,9 @@ pub(super) struct Targets {
     /// `Name::method()`, by class operand, caller, and instruction or
     /// [`ASKED`] name.
     statics: Vec<Place>,
+    /// `Name::$property` read, by class operand, name and reading function:
+    /// the slot of its value plus one.
+    props: Vec<Place>,
     natives: Vec<Rc<Method>>,
 }
 
@@ -122,6 +125,8 @@ impl Targets {
         self.methods.resize(PLACES, Place::default());
         self.statics.clear();
         self.statics.resize(PLACES, Place::default());
+        self.props.clear();
+        self.props.resize(PLACES, Place::default());
         self.natives.clear();
     }
 
@@ -177,6 +182,28 @@ impl Targets {
 }
 
 impl Vm {
+    // Static properties.
+
+    /// The value slot of static property `name` of a class operand, as
+    /// function `func` sees it, once per request and place. The answer only
+    /// changes with the classes declared, which clears the table.
+    #[inline]
+    pub(super) fn static_value_slot(
+        &mut self,
+        (class, name, func): (u32, u32, u32),
+        find: impl FnOnce(&Self) -> Option<u32>,
+    ) -> Option<crate::classes::class_state::StaticSlot> {
+        let key = (class, name, func);
+        if let Some(found) = Targets::get(&self.aot2.targets.props, key) {
+            return Some(crate::classes::class_state::StaticSlot(found.number()));
+        }
+        let slot = find(self)?;
+        if let Some(found) = Found::new(slot, 0) {
+            Targets::put(&mut self.aot2.targets.props, key, found);
+        }
+        Some(crate::classes::class_state::StaticSlot(slot))
+    }
+
     // Instance methods.
 
     /// What a call of `name` on an object reaches from inside function

@@ -337,8 +337,10 @@ impl Vm {
 
     /// The value of an initialized static property.
     fn static_value(&mut self, class: u32, name: u32, func: u32, scratch: bool) -> Option<Aot2Val> {
-        let packed = self.static_slot(class, name, func)?;
-        let storage = self.class_states.existing_slot(packed.slot())?;
+        let slot = self.static_value_slot((class, name, func), |vm| {
+            Some(vm.static_slot(class, name, func)?.slot().0)
+        })?;
+        let storage = self.class_states.existing_slot(slot)?;
         if !storage.initialized.get() || !storage.value_initialized.get() {
             return None;
         }
