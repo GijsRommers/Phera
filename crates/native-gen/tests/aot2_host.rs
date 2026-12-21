@@ -46,6 +46,7 @@ code!(calls, "fixtures/aot2_host/calls.rs");
 code!(chain, "fixtures/aot2_host/chain.rs");
 code!(clone, "fixtures/aot2_host/clone.rs");
 code!(dynamic, "fixtures/aot2_host/dynamic.rs");
+code!(getters, "fixtures/aot2_host/getters.rs");
 code!(magic, "fixtures/aot2_host/magic.rs");
 code!(namespaces, "fixtures/aot2_host/namespaces.rs");
 code!(natives, "fixtures/aot2_host/natives.rs");
@@ -180,6 +181,11 @@ fn compiled_calls_keep_moved_strings_and_write_back_captures() {
 #[test]
 fn a_missing_property_is_asked_of_the_getter() {
     check("magic", magic::TABLES);
+}
+
+#[test]
+fn getters_inline_and_static_elements_and_return_checks_stay_exact() {
+    check("getters", getters::TABLES);
 }
 
 #[test]

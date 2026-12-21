@@ -37,6 +37,7 @@ final class Counter {
     public $mixed;
     private array $seen = [];
     private string $log = '';
+    private static array $cache = [];
     public function count(): int { return $this->n; }
     public function isEmpty(): bool { return $this->n === 0; }
     public function hit(string $key, int $by = 1): int {
@@ -51,6 +52,13 @@ final class Counter {
     public function forget(string $key): void { unset($this->seen[$key]); }
     public function link(?Counter $next): static { $this->next = $next; return $this; }
     public function depth(): int { return $this->next === null ? 1 : 1 + $this->next->depth(); }
+    public static function remember(string $key, string $value): string {
+        if (isset(self::$cache[$key])) { return self::$cache[$key]; }
+        return self::$cache[$key] = $value;
+    }
+    public static function nest(string $key, string $sub, int $value): int {
+        return self::$cache[$key][$sub] = $value;
+    }
 }
 
 final class Noisy {
@@ -150,4 +158,6 @@ echo magic(new Magic), "\n";
 write($counter, [1, $rect]);
 write($counter, new Noisy('held'));
 write($counter, null);
+echo Counter::remember('k', 'first'), ' ', Counter::remember('k', 'second'), ' ';
+echo Counter::nest('n', 'x', 7), Counter::nest('n', 'y', 8), ' ', Counter::remember('s', 'seen'), "\n";
 echo "\n";

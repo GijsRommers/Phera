@@ -911,19 +911,22 @@ pub fn aot2_u0_f18_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r4 = own(rt, r1);
-            r2 = Aot2Val::UNDEF;
-            let mut t12 = [r2, r0, r4];
-            let t13 = bridge(rt, &AOT2_U0_F18, 0, this, 2, 1, &[2, 0, 4], &mut t12, &[r0, r1]);
-            r2 = t12[0];
-            let t14 = match t13 {
-                Aot2Exit::Return(t14) => t14,
-                exit => break 'x (0, exit)
-            };
-            if !release(rt, r2) {
-                break 'd 1;
+            let t12 = rt.static_prop(DENSE_CLASS | this, 27, 18);
+            if t12.declined() {
+                break 'd 0;
+            }
+            let t13 = rt.write_dims(t12.val(), &[r0, Aot2Val::UNDEF], r4);
+            if t13.declined() {
+                drop_ref(rt, t12.val());
+                break 'd 0;
+            }
+            let t14 = rt.write_static_prop(DENSE_CLASS | this, 27, t13.val(), 18);
+            drop_ref(rt, t13.val());
+            if !t14 {
+                break 'd 0;
             }
             if !release(rt, r4) {
-                break 'd 2;
+                break 'd 1;
             }
             'm15: {
                 'q15: {
@@ -943,27 +946,27 @@ pub fn aot2_u0_f18_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
                 r2 = Aot2Val::UNDEF;
                 r4 = Aot2Val::UNDEF;
                 let mut t16 = [r2, r4, r0];
-                let t17 = bridge(rt, &AOT2_U0_F18, 3, this, 4, 2, &[2, 4, 0], &mut t16, &[r0, r1]);
+                let t17 = bridge(rt, &AOT2_U0_F18, 2, this, 4, 2, &[2, 4, 0], &mut t16, &[r0, r1]);
                 r2 = t16[0];
                 r4 = t16[1];
                 let t18 = match t17 {
                     Aot2Exit::Return(t18) => t18,
-                    exit => break 'x (3, exit)
+                    exit => break 'x (2, exit)
                 };
             }
             if !release(rt, r2) {
-                break 'd 4;
+                break 'd 3;
             }
             let t21 = rt.builtin_unary(1, r4);
             if t21.declined() {
-                break 'd 5;
+                break 'd 4;
             }
             i5 = take_int(rt, t21.val());
             if !release(rt, r4) {
-                break 'd 6;
+                break 'd 5;
             }
             let t22 = Aot2Exit::Return(box_int(rt, i5));
-            break 'x (7, t22);
+            break 'x (6, t22);
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -979,18 +982,17 @@ static AOT2_U0_F18: Aot2Fn = Aot2Fn {
     params: 2,
     slots: &[0, 1, 2, 4, 5],
     sites: &[
-        Aot2Site::new(1, 0, 0, 0, 0, 0, 0xf, 0x0),
-        Aot2Site::new(2, 0, 0, 0, 0, 0, 0xf, 0x0),
-        Aot2Site::new(2, 0, 0, 0, 1, 0, 0xb, 0x0),
-        Aot2Site::new(3, 0, 0, 0, 0, 0, 0xf, 0x0),
-        Aot2Site::new(4, 0, 0, 0, 0, 0, 0xf, 0x0),
-        Aot2Site::new(5, 0, 0, 0, 1, 0, 0xb, 0x0),
+        Aot2Site::new(1, 0, 0, 0, 0, 0, 0xb, 0x0),
+        Aot2Site::new(2, 0, 0, 0, 0, 0, 0xb, 0x0),
+        Aot2Site::new(3, 0, 0, 0, 1, 0, 0xf, 0x0),
+        Aot2Site::new(4, 0, 0, 0, 1, 0, 0xf, 0x0),
+        Aot2Site::new(5, 0, 0, 0, 0, 0, 0xb, 0x0),
         Aot2Site::new(6, 0, 0, 0, 2, 0, 0xb, 0x0),
         Aot2Site::new(7, 0, 0, 0, 3, 0, 0x3, 0x0),
     ],
     reps: &[
-        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0 },
         RepSet { boxed: 0xb, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0 },
         RepSet { boxed: 0xb, int: 0x10, boolean: 0x0, float: 0x0 },
         RepSet { boxed: 0x3, int: 0x10, boolean: 0x0, float: 0x0 },
     ],

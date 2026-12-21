@@ -875,6 +875,7 @@ pub(super) fn is_bridged(kind: Kind) -> bool {
                 | I::FetchDynamicClassConstant { .. }
                 | I::FetchClassName { .. }
                 | I::CheckType { .. }
+                | I::CheckReturn { .. }
                 | I::ArraySpread { .. }
                 | I::MakeClosure { .. }
                 | I::InstanceOf { .. }

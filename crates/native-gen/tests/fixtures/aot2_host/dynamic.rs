@@ -1405,33 +1405,35 @@ static AOT2_U0_F29: Aot2Fn = Aot2Fn {
 pub fn aot2_u0_f30_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot2Val) -> Aot2Exit {
     let mut r0 = a0;
     let mut r1 = a1;
-    let mut r2 = Aot2Val::UNDEF;
     let mut r4 = Aot2Val::UNDEF;
     let mut r5 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r4 = rt.constant(30);
             r5 = own(rt, r1);
-            r2 = Aot2Val::UNDEF;
-            let mut t4 = [r2, r0, r4, r5];
-            let t5 = bridge(rt, &AOT2_U0_F30, 0, this, 3, 1, &[2, 0, 4, 5], &mut t4, &[r0, r1]);
-            r2 = t4[0];
-            let t6 = match t5 {
-                Aot2Exit::Return(t6) => t6,
-                exit => break 'x (0, exit)
-            };
-            if !release(rt, r2) {
-                break 'd 1;
+            let t4 = rt.static_prop(DENSE_CLASS | this, 21, 30);
+            if t4.declined() {
+                break 'd 0;
+            }
+            let t5 = rt.write_dims(t4.val(), &[r0, r4], r5);
+            if t5.declined() {
+                drop_ref(rt, t4.val());
+                break 'd 0;
+            }
+            let t6 = rt.write_static_prop(DENSE_CLASS | this, 21, t5.val(), 30);
+            drop_ref(rt, t5.val());
+            if !t6 {
+                break 'd 0;
             }
             if !release(rt, r5) {
-                break 'd 2;
+                break 'd 1;
             }
             if !(r0.is_rc() || r1.is_rc()) { return Aot2Exit::Return(Aot2Val::NULL); }
-            break 'x (3, Aot2Exit::Return(Aot2Val::NULL));
+            break 'x (2, Aot2Exit::Return(Aot2Val::NULL));
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F30, site, this, exit, &[r0, r1, r2, r4, r5])
+    leave(rt, &AOT2_U0_F30, site, this, exit, &[r0, r1, r4, r5])
 }
 pub fn aot2_u0_f30<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0, a1] = args else { return Aot2Exit::DECLINED };
@@ -1441,17 +1443,15 @@ static AOT2_U0_F30: Aot2Fn = Aot2Fn {
     func_id: 30,
     frame_flags: 8,
     params: 2,
-    slots: &[0, 1, 2, 4, 5],
+    slots: &[0, 1, 4, 5],
     sites: &[
-        Aot2Site::new(2, 0, 0, 0, 0, 0, 0x17, 0x0),
-        Aot2Site::new(3, 0, 0, 0, 0, 0, 0x17, 0x0),
-        Aot2Site::new(3, 0, 0, 0, 1, 0, 0x13, 0x0),
-        Aot2Site::new(4, 0, 0, 0, 2, 0, 0x3, 0x0),
+        Aot2Site::new(2, 0, 0, 0, 0, 0, 0xb, 0x0),
+        Aot2Site::new(3, 0, 0, 0, 0, 0, 0xb, 0x0),
+        Aot2Site::new(4, 0, 0, 0, 1, 0, 0x3, 0x0),
     ],
     reps: &[
-        RepSet { boxed: 0x1f, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x1b, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0xb, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x7, int: 0x0, boolean: 0x0, float: 0x0 },
     ],
     pending: &[&[]],
     statics: &[],

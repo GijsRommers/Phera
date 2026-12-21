@@ -586,6 +586,15 @@ pub(super) fn is_leaf(world: &World<'_>, target: FunctionRef) -> bool {
                     | I::FetchIndex { .. }
                     | I::Fetch { .. }
                     | I::IssetPath { .. }
+                    | I::IssetLocal { .. }
+                    | I::JumpIf { .. }
+                    | I::JumpIfNot { .. }
+                    | I::JumpIfNull { .. }
+                    | I::JumpIfNotNull { .. }
+                    | I::BinaryBranch { .. }
+                    | I::BinaryBranchIf { .. }
+                    | I::BinaryIntBranch { .. }
+                    | I::BinaryIntBranchIf { .. }
             )
         })
 }

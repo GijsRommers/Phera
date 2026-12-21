@@ -18,8 +18,10 @@ use phera_vm::aot2::fallback_sites;
 use super::classes::{Classes, Linked, PropertySlot, TraitCopy};
 use super::{Aot2Config, Aot2Program};
 
-/// The most classes one inline class test may list for a target.
-pub(super) const CLASSES_PER_ARM: usize = 4;
+/// The most classes one inline class test may list for a target. Hot
+/// polymorphic sites — a container's getters called on every subclass — list
+/// them all in one arm rather than falling back to the runtime's lookup.
+pub(super) const CLASSES_PER_ARM: usize = 16;
 /// The most bodies one call goes to directly.
 const ARMS: usize = 3;
 

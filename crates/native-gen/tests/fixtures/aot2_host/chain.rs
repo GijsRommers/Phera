@@ -577,7 +577,7 @@ static AOT2_U0_F10: Aot2Fn = Aot2Fn {
     slots: &[0, 3, 4],
     sites: &[
         Aot2Site::new(0, 2, 16, 0, 0, 0, 0x1, 0x0),
-        Aot2Site::new(2, 0, 0, 0, 1, 0, 0x7, 0x0),
+        Aot2Site::new(3, 0, 0, 0, 1, 0, 0x7, 0x0),
     ],
     reps: &[
         RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0 },
