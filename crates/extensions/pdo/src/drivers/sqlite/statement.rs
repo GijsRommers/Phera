@@ -113,7 +113,6 @@ pub async fn execute(
                 .is_some_and(|previous| Arc::ptr_eq(previous, columns));
             if same_arc {
                 statement.rows.values.reset_for_execute();
-                statement.sqlite_kinds.clear();
                 statement.cursor = 0;
             } else {
                 let previous = &statement.rows.columns;
@@ -138,7 +137,6 @@ pub async fn execute(
                     });
                 } else {
                     statement.rows.values.reset_for_execute();
-                    statement.sqlite_kinds.clear();
                     statement.cursor = 0;
                 }
                 statement.sqlite_columns = Some(Arc::clone(columns));
@@ -153,10 +151,6 @@ pub async fn execute(
                 }
             }
             if let Some(row) = execution.first {
-                // Record the per-cell kinds before the cells become PHP
-                // values, so `getColumnMeta()` can report the current row's
-                // types even when rows are batch-fetched.
-                statement.sqlite_kinds.extend(row.iter().map(Cell::kind));
                 statement.rows.values.push(row.into_iter().map(value));
             } else {
                 statement.rows.affected = execution.changes;

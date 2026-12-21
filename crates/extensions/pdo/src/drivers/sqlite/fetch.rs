@@ -1,13 +1,9 @@
 //! `fetch()` awaits the next SQLite row; MySQL and PostgreSQL retain their existing paths.
 
 use crate::drivers::Prepared;
-use crate::statement::{Statement, state};
+use crate::statement::state;
 use phera_extension_api::{Context, LocalFuture, NativeResult, Object, Value};
 use std::rc::Rc;
-
-/// Number of rows fetched per thread hop when the PDO row buffer runs dry.
-/// Batching amortises the channel round-trip across many `fetch()` calls.
-const FETCH_BATCH: usize = 64;
 
 async fn fill(context: &mut dyn Context, this: Option<&Rc<Object>>, all: bool) -> NativeResult {
     let state = state(this)?;
@@ -27,13 +23,9 @@ async fn fill(context: &mut dyn Context, this: Option<&Rc<Object>>, all: bool) -
                 let mut statement = state.borrow_mut();
                 if statement.cursor == statement.rows.values.len() {
                     statement.rows.values.clear();
-                    statement.sqlite_kinds.clear();
                     statement.cursor = 0;
                 }
                 for row in rows {
-                    statement
-                        .sqlite_kinds
-                        .extend(row.iter().map(phera_sqlite::Cell::kind));
                     statement.rows.values.push(
                         row.into_iter()
                             .map(crate::drivers::sqlite::statement::value),
@@ -60,31 +52,30 @@ async fn fill(context: &mut dyn Context, this: Option<&Rc<Object>>, all: bool) -
         if state.borrow().cursor < state.borrow().rows.values.len() {
             break;
         }
-        match handle.fetch_batch(FETCH_BATCH).await {
-            Ok(rows) if rows.is_empty() => {
+        match handle.fetch().await {
+            Ok(Some(row)) => {
+                let mut statement = state.borrow_mut();
+                if statement.cursor == statement.rows.values.len() {
+                    statement.rows.values.clear();
+                    statement.cursor = 0;
+                }
+                for (column, cell) in statement.rows.columns.iter_mut().zip(&row) {
+                    if let crate::metadata::Metadata::Sqlite(_, kind) = &mut column.metadata {
+                        *kind = cell.kind();
+                    }
+                }
+                statement.rows.values.push(
+                    row.into_iter()
+                        .map(crate::drivers::sqlite::statement::value),
+                );
+            }
+            Ok(None) => {
                 for column in &mut state.borrow_mut().rows.columns {
                     if let crate::metadata::Metadata::Sqlite(_, kind) = &mut column.metadata {
                         *kind = 5;
                     }
                 }
                 break;
-            }
-            Ok(rows) => {
-                let mut statement = state.borrow_mut();
-                if statement.cursor == statement.rows.values.len() {
-                    statement.rows.values.clear();
-                    statement.sqlite_kinds.clear();
-                    statement.cursor = 0;
-                }
-                for row in rows {
-                    statement
-                        .sqlite_kinds
-                        .extend(row.iter().map(phera_sqlite::Cell::kind));
-                    statement.rows.values.push(
-                        row.into_iter()
-                            .map(crate::drivers::sqlite::statement::value),
-                    );
-                }
             }
             Err(error) => {
                 return crate::statement_execute::fail(
@@ -93,27 +84,6 @@ async fn fill(context: &mut dyn Context, this: Option<&Rc<Object>>, all: bool) -
                     crate::drivers::sqlite::error(error),
                     "PDOStatement::fetch",
                 );
-            }
-        }
-    }
-    // Reflect the row at the cursor in the column kind metadata, so
-    // `getColumnMeta()` reports the current row's types regardless of how
-    // many rows were batch-fetched ahead of it.
-    {
-        let mut statement = state.borrow_mut();
-        let cursor = statement.cursor;
-        let Statement {
-            rows, sqlite_kinds, ..
-        } = &mut *statement;
-        let width = rows.columns.len();
-        if width > 0 && cursor < rows.values.len() {
-            let base = cursor * width;
-            if base + width <= sqlite_kinds.len() {
-                for (index, column) in rows.columns.iter_mut().enumerate() {
-                    if let crate::metadata::Metadata::Sqlite(_, kind) = &mut column.metadata {
-                        *kind = sqlite_kinds[base + index];
-                    }
-                }
             }
         }
     }
