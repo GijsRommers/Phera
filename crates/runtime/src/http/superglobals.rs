@@ -13,6 +13,8 @@
 //! headers give one cookie string, and two `Content-Type` headers describe a
 //! form only when the form type comes first.
 
+use std::cell::RefCell;
+use std::path::PathBuf;
 use std::{path::Path, rc::Rc};
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,6 +25,57 @@ use phera_vm::Vm;
 
 use super::query::{Duplicates, parse_pairs};
 use super::{Form, HttpRequest, is_urlencoded};
+
+/// Per-thread cache of `$_SERVER` entries that are constant for a
+/// `(script, document_root)` pair. Building the path strings and script name
+/// once avoids re-allocating them on every request; cloning the cached
+/// `Value`s is an `Rc` bump. The cache is only populated when the script is
+/// under the document root: the fallback script name depends on the request
+/// path and cannot be cached.
+struct ServerTemplate {
+    script: PathBuf,
+    document_root: PathBuf,
+    document_root_value: Value,
+    script_filename_value: Value,
+    script_name_value: Value,
+}
+
+thread_local! {
+    static SERVER_TEMPLATE: RefCell<Option<ServerTemplate>> = const { RefCell::new(None) };
+}
+
+/// Returns the cached constant `$_SERVER` values for this `(script,
+/// document_root)`, building them on first use. `None` when the script is
+/// outside the document root (the caller falls back to the request path).
+fn server_template(script: &Path, document_root: &Path) -> Option<(Value, Value, Value)> {
+    SERVER_TEMPLATE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let stale = borrow
+            .as_ref()
+            .is_none_or(|t| t.script != script || t.document_root != document_root);
+        if stale {
+            if let Ok(relative) = script.strip_prefix(document_root) {
+                let script_name = format!("/{}", relative.to_string_lossy());
+                *borrow = Some(ServerTemplate {
+                    script: script.to_path_buf(),
+                    document_root: document_root.to_path_buf(),
+                    document_root_value: Value::from(document_root.to_string_lossy().into_owned()),
+                    script_filename_value: Value::from(script.to_string_lossy().into_owned()),
+                    script_name_value: Value::from(script_name),
+                });
+            } else {
+                *borrow = None;
+            }
+        }
+        borrow.as_ref().map(|t| {
+            (
+                t.document_root_value.clone(),
+                t.script_filename_value.clone(),
+                t.script_name_value.clone(),
+            )
+        })
+    })
+}
 
 /// Defines the superglobals for one request before its script starts.
 pub(crate) fn define_superglobals(
@@ -72,7 +125,14 @@ pub(crate) fn define_superglobals(
         document_root,
         environment,
     ));
-    let get = Rc::new(get);
+    // Empty superglobals share the pristine thread-local empty array; PHP
+    // copy-on-write separates it on the script's first write. The filter
+    // extension's `capture_http_inputs` keeps no reference to empty arrays.
+    let get = if get.is_empty() {
+        PhpArray::empty_rc()
+    } else {
+        Rc::new(get)
+    };
     let merged = if post.is_empty() {
         get.clone()
     } else {
@@ -82,15 +142,30 @@ pub(crate) fn define_superglobals(
         }
         Rc::new(merged)
     };
-    let post = Rc::new(post);
-    let cookie = Rc::new(cookie);
+    let post = if post.is_empty() {
+        PhpArray::empty_rc()
+    } else {
+        Rc::new(post)
+    };
+    let cookie = if cookie.is_empty() {
+        PhpArray::empty_rc()
+    } else {
+        Rc::new(cookie)
+    };
     phera_ext_filter::capture_http_inputs(vm.state_mut(), &get, &post, &cookie, &server);
     vm.set_global("_SERVER", Value::Array(server));
     vm.set_global("_GET", Value::Array(get));
     vm.set_global("_POST", Value::Array(post));
     vm.set_global("_COOKIE", Value::Array(cookie));
     vm.set_global("_REQUEST", Value::Array(merged));
-    vm.set_global("_FILES", Value::from(files));
+    vm.set_global(
+        "_FILES",
+        if files.is_empty() {
+            Value::empty_array()
+        } else {
+            Value::from(files)
+        },
+    );
     temporary_files
 }
 
@@ -139,70 +214,133 @@ fn server(
     document_root: &Path,
     mut server: PhpArray,
 ) -> PhpArray {
-    let mut set = |name: &str, value: Value| {
-        server.insert(ArrayKey::str(name), value);
-    };
-
-    let script_name = script
-        .strip_prefix(document_root)
-        .map(|relative| format!("/{}", relative.to_string_lossy()))
-        .unwrap_or_else(|_| request.path.clone());
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
 
-    set("SERVER_SOFTWARE", Value::from("Phera"));
-    set("SERVER_PROTOCOL", Value::from(request.protocol.as_str()));
-    set(
-        "SERVER_ADDR",
+    // Constant entries use pre-interned keys and values: no per-request
+    // heap allocation or hashing for the key strings.
+    server.insert(
+        ArrayKey::interned_str(b"SERVER_SOFTWARE"),
+        Value::interned(b"Phera"),
+    );
+    server.insert(
+        ArrayKey::interned_str(b"SERVER_PROTOCOL"),
+        Value::from(request.protocol.as_str()),
+    );
+    server.insert(
+        ArrayKey::interned_str(b"SERVER_ADDR"),
         Value::from(request.local_addr.ip().to_string()),
     );
-    set(
-        "SERVER_PORT",
+    server.insert(
+        ArrayKey::interned_str(b"SERVER_PORT"),
         Value::from(request.local_addr.port().to_string()),
     );
-    set(
-        "REMOTE_ADDR",
+    server.insert(
+        ArrayKey::interned_str(b"REMOTE_ADDR"),
         Value::from(request.remote_addr.ip().to_string()),
     );
-    set(
-        "REMOTE_PORT",
+    server.insert(
+        ArrayKey::interned_str(b"REMOTE_PORT"),
         Value::from(request.remote_addr.port().to_string()),
     );
     if request.https {
         // The key is absent for plain HTTP, which is what scripts test.
-        set("HTTPS", Value::from("on"));
+        server.insert(ArrayKey::interned_str(b"HTTPS"), Value::interned(b"on"));
     }
-    set("REQUEST_METHOD", Value::from(request.method.as_str()));
-    set("REQUEST_URI", Value::from(request.target.as_str()));
-    set("QUERY_STRING", Value::from(request.query.as_str()));
-    set(
-        "DOCUMENT_ROOT",
-        Value::from(document_root.to_string_lossy().into_owned()),
+    server.insert(
+        ArrayKey::interned_str(b"REQUEST_METHOD"),
+        Value::from(request.method.as_str()),
     );
-    set(
-        "SCRIPT_FILENAME",
-        Value::from(script.to_string_lossy().into_owned()),
+    server.insert(
+        ArrayKey::interned_str(b"REQUEST_URI"),
+        Value::from(request.target.as_str()),
     );
-    set("SCRIPT_NAME", Value::from(script_name.as_str()));
-    set("PHP_SELF", Value::from(script_name.as_str()));
-    set("REQUEST_TIME", Value::Int(now.as_secs() as i64));
-    set("REQUEST_TIME_FLOAT", Value::Float(now.as_secs_f64()));
+    server.insert(
+        ArrayKey::interned_str(b"QUERY_STRING"),
+        Value::from(request.query.as_str()),
+    );
+
+    // Paths and the script name are constant per (script, document_root):
+    // reuse the cached values when the script is under the document root.
+    let (document_root_value, script_filename_value, script_name_value) =
+        match server_template(script, document_root) {
+            Some(cached) => cached,
+            None => {
+                let script_name = request.path.clone();
+                (
+                    Value::from(document_root.to_string_lossy().into_owned()),
+                    Value::from(script.to_string_lossy().into_owned()),
+                    Value::from(script_name),
+                )
+            }
+        };
+    server.insert(
+        ArrayKey::interned_str(b"DOCUMENT_ROOT"),
+        document_root_value,
+    );
+    server.insert(
+        ArrayKey::interned_str(b"SCRIPT_FILENAME"),
+        script_filename_value,
+    );
+    server.insert(
+        ArrayKey::interned_str(b"SCRIPT_NAME"),
+        script_name_value.clone(),
+    );
+    server.insert(ArrayKey::interned_str(b"PHP_SELF"), script_name_value);
+    server.insert(
+        ArrayKey::interned_str(b"REQUEST_TIME"),
+        Value::Int(now.as_secs() as i64),
+    );
+    server.insert(
+        ArrayKey::interned_str(b"REQUEST_TIME_FLOAT"),
+        Value::Float(now.as_secs_f64()),
+    );
 
     // The host without its port, as the client named it.
     let host = request.header("Host").unwrap_or_default();
     let name = host.split(|&byte| byte == b':').next().unwrap_or_default();
-    set("SERVER_NAME", Value::from(name));
+    server.insert(ArrayKey::interned_str(b"SERVER_NAME"), Value::from(name));
 
+    // CGI's convention: `Accept-Language` becomes `HTTP_ACCEPT_LANGUAGE`.
+    // The two headers that describe the body are also set without the
+    // prefix, as PHP's own server does. The uppercased name and the
+    // `HTTP_`-prefixed key are built in a stack buffer, avoiding the heap
+    // `String` allocations of `to_ascii_uppercase().replace()` + `format!`.
+    let mut buf = [0u8; 128];
     for header in headers {
-        // CGI's convention: `Accept-Language` becomes `HTTP_ACCEPT_LANGUAGE`.
-        // The two headers that describe the body are also set without the
-        // prefix, as PHP's own server does.
-        let upper = header.name.to_ascii_uppercase().replace('-', "_");
-        if matches!(upper.as_str(), "CONTENT_TYPE" | "CONTENT_LENGTH") {
-            set(&upper, Value::from(header.value.as_ref()));
+        let name_bytes = header.name.as_bytes();
+        if name_bytes.len() > buf.len() - 5 {
+            // Very long header name: fall back to the heap path.
+            let upper = header.name.to_ascii_uppercase().replace('-', "_");
+            if matches!(upper.as_str(), "CONTENT_TYPE" | "CONTENT_LENGTH") {
+                server.insert(
+                    ArrayKey::str(upper.as_str()),
+                    Value::from(header.value.as_ref()),
+                );
+            }
+            server.insert(
+                ArrayKey::str(format!("HTTP_{upper}").as_str()),
+                Value::from(header.value.as_ref()),
+            );
+            continue;
         }
-        set(&format!("HTTP_{upper}"), Value::from(header.value.as_ref()));
+        buf[..5].copy_from_slice(b"HTTP_");
+        for (index, &byte) in name_bytes.iter().enumerate() {
+            buf[5 + index] = if byte == b'-' {
+                b'_'
+            } else {
+                byte.to_ascii_uppercase()
+            };
+        }
+        let upper = &buf[5..5 + name_bytes.len()];
+        if upper == b"CONTENT_TYPE" || upper == b"CONTENT_LENGTH" {
+            server.insert(ArrayKey::str(upper), Value::from(header.value.as_ref()));
+        }
+        server.insert(
+            ArrayKey::str(&buf[..5 + name_bytes.len()]),
+            Value::from(header.value.as_ref()),
+        );
     }
     server
 }
@@ -226,24 +364,36 @@ pub(crate) fn define_boot_superglobals(
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let mut set = |name: &str, value: Value| {
-        server.insert(ArrayKey::str(name), value);
-    };
-    set("SERVER_SOFTWARE", Value::from("Phera"));
-    set(
-        "DOCUMENT_ROOT",
+    server.insert(
+        ArrayKey::interned_str(b"SERVER_SOFTWARE"),
+        Value::interned(b"Phera"),
+    );
+    server.insert(
+        ArrayKey::interned_str(b"DOCUMENT_ROOT"),
         Value::from(document_root.to_string_lossy().into_owned()),
     );
-    set(
-        "SCRIPT_FILENAME",
+    server.insert(
+        ArrayKey::interned_str(b"SCRIPT_FILENAME"),
         Value::from(script.to_string_lossy().into_owned()),
     );
-    set("SCRIPT_NAME", Value::from(script_name.as_str()));
-    set("PHP_SELF", Value::from(script_name.as_str()));
-    set("REQUEST_TIME", Value::Int(now.as_secs() as i64));
-    set("REQUEST_TIME_FLOAT", Value::Float(now.as_secs_f64()));
+    server.insert(
+        ArrayKey::interned_str(b"SCRIPT_NAME"),
+        Value::from(script_name.as_str()),
+    );
+    server.insert(
+        ArrayKey::interned_str(b"PHP_SELF"),
+        Value::from(script_name.as_str()),
+    );
+    server.insert(
+        ArrayKey::interned_str(b"REQUEST_TIME"),
+        Value::Int(now.as_secs() as i64),
+    );
+    server.insert(
+        ArrayKey::interned_str(b"REQUEST_TIME_FLOAT"),
+        Value::Float(now.as_secs_f64()),
+    );
     vm.set_global("_SERVER", Value::from(server));
     for name in ["_GET", "_POST", "_COOKIE", "_REQUEST", "_FILES"] {
-        vm.set_global(name, Value::from(PhpArray::new()));
+        vm.set_global(name, Value::empty_array());
     }
 }

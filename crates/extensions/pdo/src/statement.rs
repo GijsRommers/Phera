@@ -38,6 +38,10 @@ pub struct Statement {
     /// SQLite: whether the statement ran since it was prepared or its
     /// cursor closed, which `getColumnMeta()` needs.
     pub sqlite_executed: bool,
+    /// SQLite: the column metadata `Arc` from the last execute. When the
+    /// next execute returns the same `Arc` (pointer equality), the columns
+    /// are known unchanged without comparing every name.
+    pub sqlite_columns: Option<Arc<[phera_sqlite::Column]>>,
 }
 
 impl Statement {
@@ -203,6 +207,7 @@ async fn create(
         row_class,
         error,
         sqlite_executed: false,
+        sqlite_columns: None,
     }))));
     Ok(result)
 }
