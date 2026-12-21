@@ -14,6 +14,37 @@ async fn execute(source: &str, limit: usize) -> (i32, Vec<u8>) {
     (status, vm.output)
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn nested_property_reads_recheck_the_inner_receiver() {
+    let source = r#"<?php
+class Box {
+    public $child;
+    public function __get($key) { echo "get($key)"; return $this->child->n; }
+    public function read($key) { return $this->$key; }
+}
+class Plain { public int $n = 2; }
+class Hook { public int $n { get { echo 'hook'; return 5; } } }
+class Magic { public function __get($name) { echo 'magic'; return 9; } }
+function nested($box) { echo $box->child->n, ','; }
+$b = new Box;
+$b->child = new Plain;
+nested($b);
+$n =& $b->child->n;
+$n = 4;
+nested($b);
+echo $b->read('a'), ',', $b->read('child')->n, ',', $b->read('b'), ',';
+$b->child = new Hook;
+nested($b);
+$b->child = new Magic;
+nested($b);
+$b->child = new Plain;
+nested($b);
+"#;
+    let (status, output) = execute(source, 20).await;
+    assert_eq!(status, 0);
+    assert_eq!(output, b"2,4,get(a)4,4,get(b)4,hook5,magic9,2,");
+}
+
 /// Long expression chains must execute without consuming an unbounded Rust stack.
 #[tokio::test(flavor = "current_thread")]
 async fn deep_chains() {
