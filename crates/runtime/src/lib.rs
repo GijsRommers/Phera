@@ -123,7 +123,7 @@ pub struct WebWorker {
     index: usize,
     native: Rc<NativeTables>,
     environment: Rc<PhpArray>,
-    server_storage: Rc<std::cell::RefCell<http::ServerStorage>>,
+    server_storage: Rc<std::cell::Cell<http::ServerStorage>>,
     snapshots: Rc<snapshots::WorkerSnapshots>,
     /// Whether this worker runs on a `LocalSet`, where a boot can run in
     /// the background (`phera serve`); see [`WebWorker::with_background_boots`].
@@ -712,8 +712,16 @@ impl Runtime {
         let mut vm = ManagedVm(vm);
         let forked = vm.is_fork();
         vm.set_local_loader(code);
-        let uploads =
-            http::define_superglobals(&mut vm, &request, script, document_root, worker, form);
+        let mut server = worker.server_storage.take();
+        let uploads = http::define_superglobals(
+            &mut vm,
+            &request,
+            script,
+            document_root,
+            &worker.environment,
+            &mut server,
+            form,
+        );
         if let Some(carried) = carried {
             carried.apply(&mut vm);
         }
@@ -777,6 +785,8 @@ impl Runtime {
             .take::<websocket::PendingWebSocketAccept>()
             .and_then(|pending| pending.0);
         let body = std::mem::take(&mut vm.output);
+        server.reclaim();
+        worker.server_storage.set(server);
         // Free the forked VM before waking the next parked request.
         drop(vm);
         drop(_vm_permit);
