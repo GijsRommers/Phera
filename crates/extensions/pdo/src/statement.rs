@@ -38,6 +38,16 @@ pub struct Statement {
     /// SQLite: whether the statement ran since it was prepared or its
     /// cursor closed, which `getColumnMeta()` needs.
     pub sqlite_executed: bool,
+    /// SQLite: the column metadata `Arc` from the last execute. When the
+    /// next execute returns the same `Arc` (pointer equality), the columns
+    /// are known unchanged without comparing every name.
+    pub sqlite_columns: Option<Arc<[phera_sqlite::Column]>>,
+    /// SQLite: per-cell kind codes for buffered rows, parallel to
+    /// `rows.values`' internal cells (`row * width + column`). Batch
+    /// fetching pushes several rows at once; `getColumnMeta()` must still
+    /// report the kinds of the row at the cursor, so the kinds are stored
+    /// per row and applied when the row becomes current.
+    pub sqlite_kinds: Vec<i64>,
 }
 
 impl Statement {
@@ -49,6 +59,7 @@ impl Statement {
         );
         self.rows = rows;
         self.cursor = 0;
+        self.sqlite_kinds.clear();
     }
 }
 
@@ -203,6 +214,8 @@ async fn create(
         row_class,
         error,
         sqlite_executed: false,
+        sqlite_columns: None,
+        sqlite_kinds: Vec::new(),
     }))));
     Ok(result)
 }
@@ -287,6 +300,7 @@ pub fn close(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nat
     let mut statement = state.borrow_mut();
     statement.sqlite_executed = false;
     statement.rows.values.clear();
+    statement.sqlite_kinds.clear();
     statement.cursor = 0;
     Ok(Value::Bool(true))
 }

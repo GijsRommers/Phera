@@ -10,6 +10,7 @@ use phera_sqlite::{Cell, kind};
 
 use crate::constants::{PARAM_INT, PARAM_NULL, PARAM_STR};
 use std::cell::RefCell;
+use std::sync::Arc;
 
 pub async fn execute(
     context: &mut dyn Context,
@@ -101,30 +102,46 @@ pub async fn execute(
             let mut statement = state.borrow_mut();
             // SQLite may reprepare SELECT * after a schema change. Reuse
             // metadata only when the complete column descriptions still match.
+            // When the description's column `Arc` is the same allocation as
+            // the last execute's, the columns are known unchanged without
+            // comparing every name; the full comparison only runs when the
+            // cursor re-read its column metadata.
             let columns = &execution.description.columns;
-            let previous = &statement.rows.columns;
-            if previous.len() != columns.len()
-                || !previous.iter().zip(columns.iter()).all(|(old, new)| {
-                    matches!(&old.metadata, Metadata::Sqlite(col, _) if col.name == new.name
-                    && col.declared == new.declared && col.table == new.table)
-                })
-            {
-                let affected = statement.rows.affected;
-                statement.set_rows(Rows {
-                    columns: columns
-                        .iter()
-                        .map(|column| Column {
-                            name: column.name.clone(),
-                            metadata: Metadata::Sqlite(column.clone(), kind::NULL),
-                        })
-                        .collect(),
-                    values: RowBuffer::with_capacity(columns.len(), 1),
-                    affected,
-                    has_pending_rows: false,
-                });
-            } else {
+            let same_arc = statement
+                .sqlite_columns
+                .as_ref()
+                .is_some_and(|previous| Arc::ptr_eq(previous, columns));
+            if same_arc {
                 statement.rows.values.reset_for_execute();
+                statement.sqlite_kinds.clear();
                 statement.cursor = 0;
+            } else {
+                let previous = &statement.rows.columns;
+                if previous.len() != columns.len()
+                    || !previous.iter().zip(columns.iter()).all(|(old, new)| {
+                        matches!(&old.metadata, Metadata::Sqlite(col, _) if col.name == new.name
+                        && col.declared == new.declared && col.table == new.table)
+                    })
+                {
+                    let affected = statement.rows.affected;
+                    statement.set_rows(Rows {
+                        columns: columns
+                            .iter()
+                            .map(|column| Column {
+                                name: column.name.clone(),
+                                metadata: Metadata::Sqlite(column.clone(), kind::NULL),
+                            })
+                            .collect(),
+                        values: RowBuffer::with_capacity(columns.len(), 1),
+                        affected,
+                        has_pending_rows: false,
+                    });
+                } else {
+                    statement.rows.values.reset_for_execute();
+                    statement.sqlite_kinds.clear();
+                    statement.cursor = 0;
+                }
+                statement.sqlite_columns = Some(Arc::clone(columns));
             }
             for (index, column) in statement.rows.columns.iter_mut().enumerate() {
                 if let Metadata::Sqlite(_, kind) = &mut column.metadata {
@@ -136,6 +153,10 @@ pub async fn execute(
                 }
             }
             if let Some(row) = execution.first {
+                // Record the per-cell kinds before the cells become PHP
+                // values, so `getColumnMeta()` can report the current row's
+                // types even when rows are batch-fetched.
+                statement.sqlite_kinds.extend(row.iter().map(Cell::kind));
                 statement.rows.values.push(row.into_iter().map(value));
             } else {
                 statement.rows.affected = execution.changes;
