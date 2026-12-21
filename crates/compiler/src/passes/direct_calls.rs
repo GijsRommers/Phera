@@ -178,7 +178,8 @@ pub(crate) fn write_arguments_in_place(function: &mut Function, area: usize) -> 
 }
 
 /// The same instruction writing `to` instead of `from`, for instructions
-/// whose only effect on registers is writing their destination.
+/// whose only register write is their destination and which read every
+/// operand before writing it.
 fn retarget(instruction: Instruction, from: Reg, to: Reg) -> Option<Instruction> {
     use Instruction as I;
     let retargeted = match instruction {
@@ -198,6 +199,51 @@ fn retarget(instruction: Instruction, from: Reg, to: Reg) -> Option<Instruction>
             dst: to,
             lhs,
             rhs,
+        },
+        I::Unary { op, dst, src } if dst == from => I::Unary { op, dst: to, src },
+        I::Cast { to: kind, dst, src } if dst == from => I::Cast {
+            to: kind,
+            dst: to,
+            src,
+        },
+        I::BuiltinUnary { op, dst, src } if dst == from => I::BuiltinUnary { op, dst: to, src },
+        I::NamespacedBuiltin { op, dst, src } if dst == from => {
+            I::NamespacedBuiltin { op, dst: to, src }
+        }
+        I::NewArray { dst, capacity } if dst == from => I::NewArray { dst: to, capacity },
+        I::BuiltinFrame { op, dst } if dst == from => I::BuiltinFrame { op, dst: to },
+        I::FetchClassName { dst, class } if dst == from => I::FetchClassName { dst: to, class },
+        I::FetchConstant { dst, constant } if dst == from => I::FetchConstant { dst: to, constant },
+        I::FetchNamedClassConstant { dst, class, name } if dst == from => {
+            I::FetchNamedClassConstant {
+                dst: to,
+                class,
+                name,
+            }
+        }
+        I::FetchThis { dst } if dst == from => I::FetchThis { dst: to },
+        I::ThisOrNull { dst } if dst == from => I::ThisOrNull { dst: to },
+        I::IssetLocal { dst, local } if dst == from => I::IssetLocal { dst: to, local },
+        I::ArrayKeyExists { dst, key, array } if dst == from => I::ArrayKeyExists {
+            dst: to,
+            key,
+            array,
+        },
+        I::InstanceOf { dst, src, class } if dst == from => I::InstanceOf {
+            dst: to,
+            src,
+            class,
+        },
+        I::InLiteralArray {
+            dst,
+            needle,
+            haystack,
+            strict,
+        } if dst == from => I::InLiteralArray {
+            dst: to,
+            needle,
+            haystack,
+            strict,
         },
         I::Call { dst, result } if dst == from => I::Call { dst: to, result },
         I::CallDirect {

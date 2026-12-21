@@ -204,8 +204,8 @@ fn entries(function: &Function) -> HashSet<usize> {
 }
 
 /// The `LoadConst` that filled `register` before its reader at `index`,
-/// and its constant, if only other literal loads, sends and `Clear`s come
-/// between and no jump lands there or on the reader.
+/// and its constant, if only instructions that neither read nor write
+/// `register` come between and no jump lands there or on the reader.
 fn load_before(
     function: &Function,
     index: usize,
@@ -217,19 +217,14 @@ fn load_before(
         if targets.contains(&(previous + 1)) {
             return None;
         }
-        match function.instructions[previous] {
-            I::LoadConst { dst, constant } if dst == register => return Some((previous, constant)),
-            I::Nop | I::SendConst { .. } => {}
-            I::Clear { reg: other }
-            | I::SendValue { src: other, .. }
-            | I::SendTake { src: other, .. }
-            | I::SendLocal { local: other }
-            | I::LoadInt { dst: other, .. }
-            | I::LoadConst { dst: other, .. }
-            | I::LoadNull { dst: other }
-            | I::LoadBool { dst: other, .. }
-                if other != register => {}
-            _ => return None,
+        let instruction = function.instructions[previous];
+        if let I::LoadConst { dst, constant } = instruction
+            && dst == register
+        {
+            return Some((previous, constant));
+        }
+        if !untouched(instruction, register) {
+            return None;
         }
     }
     None
@@ -257,8 +252,9 @@ fn clear_after(
 }
 
 /// Whether `instruction` certainly neither reads nor writes `register`.
-/// Only the instructions that come between a send and its `Clear` are
-/// known here; any other answers no.
+/// Only instructions that cannot transfer control away from the next one
+/// and whose register operands are all explicit are listed; any other
+/// answers no.
 fn untouched(instruction: Instruction, register: Reg) -> bool {
     use Instruction as I;
     match instruction {
@@ -272,6 +268,35 @@ fn untouched(instruction: Instruction, register: Reg) -> bool {
         | I::LoadNull { dst }
         | I::LoadBool { dst, .. } => dst != register,
         I::Call { dst, .. } | I::CallMethod { dst, .. } => dst != register,
+        // Simple value producers and consumers with only explicit register
+        // operands: they neither transfer control nor touch the register
+        // when every operand differs from it.
+        I::Move { dst, src } => dst != register && src != register,
+        I::Binary { dst, lhs, rhs, .. } => dst != register && lhs != register && rhs != register,
+        I::BinaryInt { dst, lhs, .. } => dst != register && lhs != register,
+        I::Unary { dst, src, .. } | I::Cast { dst, src, .. } => dst != register && src != register,
+        I::Assign { local, src } | I::AssignTake { local, src } => {
+            local != register && src != register
+        }
+        I::AssignOp { local, src, .. } | I::AssignOpTake { local, src, .. } => {
+            local != register && src != register
+        }
+        I::IncDecLocal { dst, local, .. } => dst != register && local != register,
+        I::IssetLocal { dst, local } => dst != register && local != register,
+        I::InstanceOf { dst, src, .. } => dst != register && src != register,
+        I::ArrayKeyExists { dst, key, array } => {
+            dst != register && key != register && array != register
+        }
+        I::InLiteralArray { dst, needle, .. } => dst != register && needle != register,
+        I::FetchClassName { dst, .. }
+        | I::FetchConstant { dst, .. }
+        | I::FetchNamedClassConstant { dst, .. }
+        | I::NewArray { dst, .. }
+        | I::BuiltinFrame { dst, .. }
+        | I::FetchThis { dst }
+        | I::ThisOrNull { dst } => dst != register,
+        I::AssignConst { local, .. } => local != register,
+        I::Echo { src } | I::DeclareConstant { src, .. } => src != register,
         _ => false,
     }
 }

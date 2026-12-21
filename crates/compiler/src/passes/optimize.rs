@@ -232,6 +232,34 @@ fn update_facts(function: &Function, facts: &mut [Fact], instruction: Instructio
             let value = arithmetic(op, fact(facts, lhs), fact(facts, rhs));
             set_fact(facts, dst, value)
         }
+        // The right operand is an immediate integer, always a scalar.
+        Instruction::BinaryInt { op, dst, lhs, .. } => {
+            let value = arithmetic(op, fact(facts, lhs), Scalar);
+            set_fact(facts, dst, value)
+        }
+        // These casts always produce a scalar (or throw, which unwinds).
+        Instruction::Cast {
+            to:
+                phera_bytecode::CastKind::Int
+                | phera_bytecode::CastKind::Float
+                | phera_bytecode::CastKind::Bool
+                | phera_bytecode::CastKind::Void,
+            dst,
+            ..
+        } => set_fact(facts, dst, Scalar),
+        // `!`, unary `+` and `-` always produce a scalar (or throw).
+        Instruction::Unary {
+            op:
+                phera_bytecode::UnaryOp::Not
+                | phera_bytecode::UnaryOp::Plus
+                | phera_bytecode::UnaryOp::Negate,
+            dst,
+            ..
+        } => set_fact(facts, dst, Scalar),
+        Instruction::IssetLocal { dst, .. } | Instruction::InstanceOf { dst, .. } => {
+            set_fact(facts, dst, Scalar)
+        }
+        Instruction::AssignConst { local, .. } => set_fact(facts, local, Shared),
         Instruction::AssignOp { op, local, src } | Instruction::AssignOpTake { op, local, src } => {
             let value = arithmetic(op, fact(facts, local), fact(facts, src));
             set_fact(facts, local, value);

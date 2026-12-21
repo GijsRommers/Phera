@@ -380,6 +380,8 @@ fn retarget(
         I::FetchClassName { dst, class } if dst == temporary => {
             I::FetchClassName { dst: local, class }
         }
+        I::FetchThis { dst } if dst == temporary => I::FetchThis { dst: local },
+        I::ThisOrNull { dst } if dst == temporary => I::ThisOrNull { dst: local },
         I::FetchNamedClassConstant { dst, class, name } if dst == temporary => {
             I::FetchNamedClassConstant {
                 dst: local,
