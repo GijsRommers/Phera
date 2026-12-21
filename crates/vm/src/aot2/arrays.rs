@@ -178,9 +178,39 @@ pub(super) fn is_quiet(mode: u32) -> bool {
     mode != FetchMode::Read as u32 && mode != FetchMode::Destructure as u32
 }
 
+#[inline(always)]
+fn missing(mode: u32) -> Aot2Res {
+    if is_quiet(mode) {
+        Aot2Res::new(Aot2Val::NULL)
+    } else {
+        Aot2Res::DECLINED
+    }
+}
+
 impl Heap {
+    /// The exact key path also works for null and referenced elements.
+    pub(super) fn has_key(&self, base: Aot2Val, key: Aot2Val) -> Option<bool> {
+        let key = if key.is_bool() {
+            Aot2Val::small(i32::from(key.is_true()))
+        } else if is_key(key) || key.is_wide_int() {
+            key
+        } else {
+            return None;
+        };
+        if base == Aot2Val::EMPTY_ARR {
+            return Some(false);
+        }
+        if !base.is_heap_array() {
+            return None;
+        }
+        let Value::Array(array) = self.cell(base.handle()) else {
+            return None;
+        };
+        Some(element_at(self, array, key).is_some())
+    }
+
     /// `base[key]`, borrowed (`scratch`) or with a reference for the body.
-    #[inline(always)]
+    #[inline]
     pub(super) fn read_element(
         &mut self,
         base: Aot2Val,
@@ -188,54 +218,59 @@ impl Heap {
         mode: u32,
         scratch: bool,
     ) -> Aot2Res {
-        // What has no cell needs no copy of the value either.
-        if base.is_rc()
-            && key.is_int48()
-            && let Value::Array(array) = self.cell(base.handle())
-            && let Some(found) = array.get_int(key.small_int())
-            && let Some(word) = Self::word(found)
-        {
-            return Aot2Res::new(word);
+        if !base.is_heap_array() {
+            return self.read_offset(base, key, mode);
         }
-        match self.element(base, key, mode) {
-            Some(value) if scratch => Aot2Res::new(self.import_scratch(value)),
-            Some(value) => Aot2Res::new(self.import(value)),
-            None => Aot2Res::DECLINED,
+        if !is_key(key) {
+            return Aot2Res::DECLINED;
+        }
+        let Value::Array(array) = self.cell(base.handle()) else {
+            return Aot2Res::DECLINED;
+        };
+        // Look up the element once, even when it needs a cell of its own.
+        let read = match element_at(self, array, key) {
+            None => return missing(mode),
+            Some(Value::Reference(cell)) => {
+                let Ok(value) = cell.try_borrow() else {
+                    return Aot2Res::DECLINED;
+                };
+                Self::read_value(&value)
+            }
+            Some(found) => Self::read_value(found),
+        };
+        Aot2Res::new(match read {
+            Ok(word) => word,
+            Err((tag, value)) => self.import_cell(tag, value, scratch),
+        })
+    }
+
+    /// A string offset is one byte, including for non-UTF-8 strings.
+    #[inline(never)]
+    fn read_offset(&self, base: Aot2Val, key: Aot2Val, mode: u32) -> Aot2Res {
+        if base.is_unset() || (base == Aot2Val::EMPTY_ARR && is_key(key)) {
+            return missing(mode);
+        }
+        if !base.is_string() || !key.is_int48() || mode == FetchMode::Destructure as u32 {
+            return Aot2Res::DECLINED;
+        }
+        let mut temp = [0; Aot2Val::SMALL_STR_MAX];
+        let bytes = self.bytes(base, &mut temp);
+        let index = key.small_int();
+        let pos = if index < 0 {
+            bytes.len() as i64 + index
+        } else {
+            index
+        };
+        match usize::try_from(pos).ok().and_then(|i| bytes.get(i)) {
+            Some(&byte) => Aot2Res::new(Aot2Val::small_str(&[byte]).expect("one byte")),
+            None => missing(mode),
         }
     }
 
-    /// `base[key]` as a value of its own, `None` to decline.
-    #[inline]
-    pub(super) fn element(&self, base: Aot2Val, key: Aot2Val, mode: u32) -> Option<Value> {
-        let quiet = is_quiet(mode);
-        if base.is_array() && base.is_rc() {
-            let Value::Array(array) = self.cell(base.handle()) else {
-                return None;
-            };
-            if !is_key(key) {
-                return None;
-            }
-            return match element_at(self, array, key) {
-                Some(Value::Reference(cell)) => cell.try_borrow().ok().map(|value| value.clone()),
-                Some(value) => Some(crate::fast::duplicate(value)),
-                None => quiet.then_some(Value::Null),
-            };
-        }
-        if base == Aot2Val::EMPTY_ARR || base.is_unset() {
-            let known = is_key(key) || base.is_unset();
-            return (quiet && known).then_some(Value::Null);
-        }
-        if base.is_string() && key.is_int48() && mode != FetchMode::Destructure as u32 {
-            let mut temp = Value::Null;
-            let bytes = match self.view(base, &mut temp) {
-                Value::InternedStr(string) => string.as_bytes(),
-                Value::String(string) => string.as_bytes(),
-                _ => return None,
-            };
-            let index = Value::Int(key.small_int());
-            return crate::fast_values::string_offset_element(bytes, &index, quiet);
-        }
-        None
+    #[cfg(test)]
+    fn element(&mut self, base: Aot2Val, key: Aot2Val, mode: u32) -> Option<Value> {
+        let result = self.read_element(base, key, mode, false);
+        (!result.declined()).then(|| self.take(result.val()))
     }
 
     /// `base[keys...] = value`: consumes `base` unless it declines.
@@ -256,6 +291,11 @@ impl Heap {
         {
             return answer;
         }
+        self.store_path(base, keys, value)
+    }
+
+    #[inline(never)]
+    fn store_path(&mut self, base: Aot2Val, keys: &[Aot2Val], value: Aot2Val) -> Aot2Res {
         if base.is_rc() {
             let Value::Array(array) = self.cell(base.handle()) else {
                 return Aot2Res::DECLINED;
@@ -350,13 +390,8 @@ impl Heap {
     }
 
     /// `$array[$key] = $value`.
-    #[inline]
+    #[inline(always)]
     pub(super) fn set_element(&mut self, array: Aot2Val, key: Aot2Val, value: Aot2Val) -> Aot2Res {
-        if key.is_int48()
-            && let Some(answer) = self.set_in_place(array, key.small_int(), value)
-        {
-            return answer;
-        }
         self.write_dims(array, &[key], value)
     }
 
@@ -428,13 +463,48 @@ mod tests {
         let word = heap.import(original.clone());
         let written = heap.write_dims(word, &[Aot2Val::small(0)], Aot2Val::small(9));
         assert!(!written.declined());
-        let read = |heap: &Heap, word| heap.element(word, Aot2Val::small(0), 0);
-        assert!(matches!(read(&heap, written.val()), Some(Value::Int(9))));
+        let read = |heap: &mut Heap, word| heap.element(word, Aot2Val::small(0), 0);
+        assert!(matches!(
+            read(&mut heap, written.val()),
+            Some(Value::Int(9))
+        ));
         let Value::Array(original) = &original else {
             unreachable!()
         };
         assert!(matches!(original.get_int(0), Some(Value::Int(1))));
         assert_eq!(written.val(), word, "the cell keeps its place");
+    }
+
+    #[test]
+    fn string_offsets_are_binary_and_decline_before_a_warning() {
+        let mut heap = Heap::default();
+        for bytes in [b"\0\xff".as_slice(), b"longer\0\xff"] {
+            let text = heap.import(Value::from_bytes(bytes));
+            for (offset, expected) in [(-1, 255), (-2, 0)] {
+                let key = Aot2Val::small(offset);
+                let read = heap.read_element(text, key, FetchMode::Read as u32, false);
+                assert_eq!(read.val(), Aot2Val::small_str(&[expected]).unwrap());
+            }
+            let key = Aot2Val::small(-20);
+            assert!(
+                heap.read_element(text, key, FetchMode::Read as u32, false)
+                    .declined()
+            );
+            assert_eq!(
+                heap.read_element(text, key, FetchMode::Quiet as u32, true)
+                    .val(),
+                Aot2Val::NULL
+            );
+            assert!(
+                heap.read_element(
+                    text,
+                    Aot2Val::small(0),
+                    FetchMode::Destructure as u32,
+                    false
+                )
+                .declined()
+            );
+        }
     }
 
     #[test]

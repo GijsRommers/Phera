@@ -1066,6 +1066,11 @@ impl Body<'_> {
         if mask == kind {
             return self.copy(state, dst.index(), slot);
         }
+        if state[slot].rep() == Rep::Bool && matches!(to, CastKind::Int | CastKind::Float) {
+            let ty = if to == CastKind::Int { "i64" } else { "f64" };
+            let text = format!("{ty}::from({})", self.bare(state, slot));
+            return self.put(state, dst, value, &text, &[slot]);
+        }
         if to == CastKind::Float && state[slot].rep() == Rep::Int {
             let text = format!("{} as f64", self.bare(state, slot));
             return self.put(state, dst, Slot::FLOAT, &text, &[slot]);
@@ -1615,8 +1620,9 @@ impl Body<'_> {
             .filter(|&slot| Some(slot) != result && state[slot].holds())
             .map(|slot| format!("r{slot}.is_rc()"))
             .collect();
-        // One that always is: a string, an array or an object.
-        let always = SoundMask::STRING.0 | SoundMask::ARRAY.0 | SoundMask::OBJECT.0;
+        // Short, interned and pinned strings and the shared empty array
+        // need no release. Only an object or resource always has a cell.
+        let always = SoundMask::OBJECT.0 | SoundMask::RESOURCE.0;
         let certain = (0..state.len()).any(|slot| {
             Some(slot) != result && state[slot].holds() && state[slot].mask.0 & !always == 0
         });

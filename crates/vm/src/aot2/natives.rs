@@ -247,10 +247,56 @@ fn is_quiet(entry: &FunctionEntry) -> bool {
         || crate::calls::sync_native::PureNative::for_name(entry.name).is_some()
 }
 
+/// A short str_pad result fits entirely in a word. Read only exact
+/// arguments, so that validation, coercions and errors stay with PHP.
+fn short_pad(heap: &Heap, args: &[Aot2Val]) -> Option<Aot2Val> {
+    let (&[text, width], rest) = args.split_first_chunk::<2>()?;
+    if !text.is_string() || !width.is_int48() {
+        return None;
+    }
+    let mut pad_bytes = [0; Aot2Val::SMALL_STR_MAX];
+    let (pad, side) = match *rest {
+        [] => (b" ".as_slice(), 1),
+        [pad] if pad.is_string() => (heap.bytes(pad, &mut pad_bytes), 1),
+        [pad, side] if pad.is_string() && side.is_int48() => {
+            (heap.bytes(pad, &mut pad_bytes), side.small_int())
+        }
+        _ => return None,
+    };
+    let width = usize::try_from(width.small_int()).ok()?;
+    let mut buf = [0; Aot2Val::SMALL_STR_MAX];
+    let result = buf.get_mut(..width)?;
+    let mut bytes = [0; Aot2Val::SMALL_STR_MAX];
+    let input = heap.bytes(text, &mut bytes);
+    if input.len() >= width {
+        return Aot2Val::small_str(input);
+    }
+    if pad.is_empty() {
+        return None;
+    }
+    let missing = width - input.len();
+    let before = match side {
+        0 => missing,     // STR_PAD_LEFT
+        1 => 0,           // STR_PAD_RIGHT
+        2 => missing / 2, // STR_PAD_BOTH
+        _ => return None,
+    };
+    let (left, rest) = result.split_at_mut(before);
+    let (middle, right) = rest.split_at_mut(input.len());
+    middle.copy_from_slice(input);
+    for part in [left, right] {
+        for (byte, &fill) in part.iter_mut().zip(pad.iter().cycle()) {
+            *byte = fill;
+        }
+    }
+    Aot2Val::small_str(result)
+}
+
 /// A frameless native as the VM calls it.
 #[derive(Clone, Copy)]
 pub(super) enum Frameless {
     Pure(NativeLink),
+    Pad(NativeLink),
     String { arities: u8, body: StringWindowFn },
     Missing,
 }
@@ -275,7 +321,11 @@ impl Vm {
                     }
                     Frameless::String { arities, body }
                 } else if FRAMELESS.iter().any(|&(pure, _)| pure == *name) && is_quiet(entry) {
-                    Frameless::Pure(link)
+                    if *name == "str_pad" {
+                        Frameless::Pad(link)
+                    } else {
+                        Frameless::Pure(link)
+                    }
                 } else {
                     Frameless::Missing
                 }
@@ -295,6 +345,15 @@ impl Vm {
     ) -> Aot2Res {
         let link = match self.aot2.natives.get(native as usize).copied() {
             Some(Frameless::Pure(link)) => link,
+            Some(Frameless::Pad(link)) => {
+                if link.takes(N)
+                    && let Some(answer) = short_pad(self.request_heap(), &args)
+                {
+                    self.release_taken(&args, take);
+                    return Aot2Res::new(answer);
+                }
+                link
+            }
             Some(Frameless::String { arities, body }) if arities & (1 << N) != 0 => {
                 let Some(answer) = self.borrowed_string(body, &args) else {
                     return Aot2Res::DECLINED;
@@ -364,6 +423,16 @@ impl Vm {
                 self.request_heap_mut().dec(arg);
             }
         }
+    }
+
+    /// Four arguments exceed the generated frameless ABI. The quiet hook
+    /// already has the resolved native and the original word window.
+    pub(super) fn quiet_pad(&self, link: NativeLink, args: &[Aot2Val]) -> Option<Aot2Val> {
+        let entry = self.registry.function_at(link.id)?;
+        if entry.name != "str_pad" || !is_quiet(entry) {
+            return None;
+        }
+        short_pad(self.request_heap(), args)
     }
 
     pub(super) fn quiet_link(&mut self, id: NativeId) -> Option<NativeLink> {

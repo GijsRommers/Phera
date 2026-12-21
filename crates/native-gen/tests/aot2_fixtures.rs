@@ -81,3 +81,20 @@ fn sizes_of_real_bodies_fit_the_joint_budget() {
         assert_eq!(size::measure(&smaller).drop_calls, 0);
     }
 }
+
+#[test]
+fn scalar_casts_in_leaves_and_borrowed_abs_stay_unboxed() {
+    let program = program::Program::new(
+        r#"<?php
+        function score(bool $ok): int { return (int) $ok; }
+        function magnitude(int $n): int|float { return abs($n); }
+        function cost(bool $ok, int $n): int { return score($ok) + $n; }
+        echo cost(true, 4), magnitude(-42);
+        "#,
+    );
+    let module = program.generate(|_| {});
+    assert!(module.source.contains("score` inside its callers"));
+    assert!(module.source.contains("i64::from("));
+    assert!(module.source.contains(".checked_abs()"));
+    assert!(!module.source.contains("rt.call_frameless_1("));
+}

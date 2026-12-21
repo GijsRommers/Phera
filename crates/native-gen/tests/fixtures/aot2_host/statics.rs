@@ -733,6 +733,7 @@ pub fn aot2_u0_f15_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             }
             r5 = t15.val();
             let t16 = Aot2Exit::Return(r5);
+            if !(r0.is_rc() || r1.is_rc()) { return t16; }
             break 'x (7, t16);
         };
         (site, Aot2Exit::DECLINED)

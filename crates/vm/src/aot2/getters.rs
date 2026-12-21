@@ -12,7 +12,7 @@
 use std::rc::Rc;
 
 use phera_bytecode::{FetchMode, Instruction, PathBase, PathId, Reg, Step};
-use phera_value::{ArrayKey, Object, Value};
+use phera_value::{ArrayKey, InternedStr, Object, Value};
 
 use super::abi::{Aot2Exit, Aot2Val, ShadowFrame};
 use super::calls::{PhpCall, This};
@@ -28,6 +28,7 @@ struct Getter {
     object: Rc<Object>,
     handle: u32,
     key: ArrayKey,
+    argument: Option<Aot2Val>,
     function: FunctionIndex,
 }
 
@@ -71,9 +72,15 @@ impl Vm {
             object,
             handle,
             key,
+            argument,
             function: callee,
         } = self.getter((function, frame), path, (slots, regs))?;
-        let name = self.request_heap_mut().import(key.to_name_value());
+        // The guard owns its key. A computed name is already in the
+        // caller's window and can be lent to PHP as is.
+        let (name, take) = match argument {
+            Some(word) => (word, 0),
+            None => (self.request_heap_mut().import(key.to_name_value()), 1),
+        };
         let guards = self.property_guards.len();
         self.property_guards.push(PropertyGuard {
             object: Rc::downgrade(&object),
@@ -86,7 +93,7 @@ impl Vm {
             this: This::Object(handle),
             kind: CallKind::Method,
         };
-        let exit = self.call_php(call, &[name], 1);
+        let exit = self.call_php(call, &[name], take);
         match exit {
             Aot2Exit::Return(value) => {
                 self.property_guards.truncate(guards);
@@ -145,16 +152,28 @@ impl Vm {
         if self.classes.has_lazy_objects && object.lazy().is_some() {
             return None;
         }
-        let key = match *step {
+        let (key, argument) = match *step {
             Step::Property(name) => {
                 let cache = self.code.cache(function);
-                cache.names.get(name.index())?.key.clone()
+                let key = cache.names.get(name.index())?.key.clone();
+                let argument = match key {
+                    ArrayKey::Interned(name) => Some(Aot2Val::interned_str(name.id())),
+                    _ => None,
+                };
+                (key, argument)
             }
-            Step::DynamicProperty(reg) => match self.request_heap().export(word(reg)?) {
-                Value::InternedStr(name) => ArrayKey::Interned(name),
-                Value::String(name) => ArrayKey::String(name),
-                _ => return None,
-            },
+            Step::DynamicProperty(reg) => {
+                let name = word(reg)?;
+                let key = if let Some(id) = name.interned_id() {
+                    ArrayKey::Interned(InternedStr::from_id(id))
+                } else {
+                    let Value::String(text) = self.request_heap().export(name) else {
+                        return None;
+                    };
+                    ArrayKey::String(text)
+                };
+                (key, Some(name))
+            }
             _ => return None,
         };
         let depth = self.call_stack.depth() + self.aot2.shadows.len();
@@ -181,6 +200,7 @@ impl Vm {
             object,
             handle,
             key,
+            argument,
             function,
         })
     }
