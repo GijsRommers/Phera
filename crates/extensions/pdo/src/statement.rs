@@ -38,9 +38,7 @@ pub struct Statement {
     /// SQLite: whether the statement ran since it was prepared or its
     /// cursor closed, which `getColumnMeta()` needs.
     pub sqlite_executed: bool,
-    /// SQLite: the column metadata `Arc` from the last execute. When the
-    /// next execute returns the same `Arc` (pointer equality), the columns
-    /// are known unchanged without comparing every name.
+    /// Replaced when SQLite recompiles the statement during execution.
     pub sqlite_columns: Option<Arc<[phera_sqlite::Column]>>,
 }
 
@@ -91,13 +89,6 @@ pub fn query<'a>(
         let Value::Object(object) = &result else {
             return Ok(result);
         };
-        let executed = execute_named(context, Some(object.clone()), Vec::new(), "PDO::query").await;
-        if executed.is_err() || matches!(&executed, Ok(Value::Bool(false))) {
-            let statement = state(Some(object))?;
-            let statement = statement.borrow();
-            *statement.connection.error.borrow_mut() = statement.error.clone();
-            return executed;
-        }
         initialize(context, object).await?;
         Ok(result)
     })
@@ -157,6 +148,7 @@ async fn create(
         Ok(sql) => sql,
         Err(error) => return connection.fail(context, error, method),
     };
+    let mut first = None;
     let prepared = if attributes.emulate {
         Prepared::Emulated
     } else if attributes.pgsql_disable_prepares {
@@ -165,6 +157,17 @@ async fn create(
         let number = connection.statement_sequence.get() + 1;
         connection.statement_sequence.set(number);
         Prepared::PostgresDeferred { number }
+    } else if query
+        && connection.name == crate::dsn::DriverName::Sqlite
+        && attributes.statement_class.name.as_ref() == "PDOStatement"
+    {
+        match connection.driver.prepare_sqlite_query(&sql).await {
+            Ok(query) => {
+                first = query.first;
+                Prepared::Sqlite(Rc::new(query.statement))
+            }
+            Err(error) => return connection.fail(context, error, method),
+        }
     } else {
         let result = connection.driver.prepare(&sql, 0).await;
         match result {
@@ -209,6 +212,24 @@ async fn create(
         sqlite_executed: false,
         sqlite_columns: None,
     }))));
+    if query {
+        let executed = if let Some(execution) = first {
+            crate::drivers::sqlite::statement::finish(
+                context,
+                state(Some(object))?.as_ref(),
+                execution,
+                method,
+            )
+        } else {
+            execute_named(context, Some(object.clone()), Vec::new(), method).await
+        };
+        if executed.is_err() || matches!(&executed, Ok(Value::Bool(false))) {
+            let statement = state(Some(object))?;
+            let statement = statement.borrow();
+            *statement.connection.error.borrow_mut() = statement.error.clone();
+            return executed;
+        }
+    }
     Ok(result)
 }
 

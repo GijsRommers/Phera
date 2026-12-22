@@ -24,7 +24,7 @@ pub async fn execute(
             None => Bindings::from_execute(params)?,
         };
     }
-    let (handle, bindings, extended) = {
+    let (handle, bindings) = {
         let statement = state.borrow();
         let Prepared::Sqlite(handle) = &statement.prepared else {
             return Err(phera_extension_api::NativeError::error(
@@ -91,55 +91,33 @@ pub async fn execute(
                 }
             }
         }
-        (
-            handle.clone(),
-            bindings,
-            statement.connection.attributes.borrow().extended,
-        )
+        (handle.clone(), bindings)
     };
-    match handle.execute(bindings).await {
+    finish(context, state, handle.execute(bindings).await, method)
+}
+
+pub fn finish(
+    context: &mut dyn Context,
+    state: &RefCell<Statement>,
+    execution: Result<phera_sqlite::Execution, phera_sqlite::Error>,
+    method: &str,
+) -> NativeResult {
+    match execution {
         Ok(execution) => {
             let mut statement = state.borrow_mut();
-            // SQLite may reprepare SELECT * after a schema change. Reuse
-            // metadata only when the complete column descriptions still match.
-            // When the description's column `Arc` is the same allocation as
-            // the last execute's, the columns are known unchanged without
-            // comparing every name; the full comparison only runs when the
-            // cursor re-read its column metadata.
-            let columns = &execution.description.columns;
-            let same_arc = statement
-                .sqlite_columns
-                .as_ref()
-                .is_some_and(|previous| Arc::ptr_eq(previous, columns));
-            if same_arc {
+            let columns = execution.description.columns;
+            if statement.rows.columns.len() != columns.len() {
+                describe(&mut statement, columns);
+            } else if !columns.is_empty() {
+                if !statement
+                    .sqlite_columns
+                    .as_ref()
+                    .is_some_and(|previous| Arc::ptr_eq(previous, &columns))
+                {
+                    describe(&mut statement, columns);
+                }
                 statement.rows.values.reset_for_execute();
                 statement.cursor = 0;
-            } else {
-                let previous = &statement.rows.columns;
-                if previous.len() != columns.len()
-                    || !previous.iter().zip(columns.iter()).all(|(old, new)| {
-                        matches!(&old.metadata, Metadata::Sqlite(col, _) if col.name == new.name
-                        && col.declared == new.declared && col.table == new.table)
-                    })
-                {
-                    let affected = statement.rows.affected;
-                    statement.set_rows(Rows {
-                        columns: columns
-                            .iter()
-                            .map(|column| Column {
-                                name: column.name.clone(),
-                                metadata: Metadata::Sqlite(column.clone(), kind::NULL),
-                            })
-                            .collect(),
-                        values: RowBuffer::with_capacity(columns.len(), 1),
-                        affected,
-                        has_pending_rows: false,
-                    });
-                } else {
-                    statement.rows.values.reset_for_execute();
-                    statement.cursor = 0;
-                }
-                statement.sqlite_columns = Some(Arc::clone(columns));
             }
             for (index, column) in statement.rows.columns.iter_mut().enumerate() {
                 if let Metadata::Sqlite(_, kind) = &mut column.metadata {
@@ -160,14 +138,43 @@ pub async fn execute(
             Ok(Value::Bool(true))
         }
         Err(error) => {
-            let code = error.code;
-            let mut error = crate::drivers::sqlite::error(error);
-            if extended {
-                error.code = Some(i64::from(code));
-            }
-            crate::statement_execute::fail(state, context, error, method)
+            // fail() applies ATTR_EXTENDED_RESULT_CODES to the driver error.
+            crate::statement_execute::fail(
+                state,
+                context,
+                crate::drivers::sqlite::error(error),
+                method,
+            )
         }
     }
+}
+
+/// PDO describes names once per result width. SQLite can recompile during
+/// step; keep the PHP keys on a same-width rename but take declared types
+/// and table names from the new program.
+fn describe(statement: &mut Statement, columns: Arc<[phera_sqlite::Column]>) {
+    if statement.rows.columns.len() == columns.len() {
+        for (old, new) in statement.rows.columns.iter_mut().zip(columns.iter()) {
+            if let Metadata::Sqlite(column, _) = &mut old.metadata {
+                column.declared.clone_from(&new.declared);
+                column.table.clone_from(&new.table);
+            }
+        }
+    } else {
+        statement.set_rows(Rows {
+            columns: columns
+                .iter()
+                .map(|column| Column {
+                    name: column.name.clone(),
+                    metadata: Metadata::Sqlite(column.clone(), kind::NULL),
+                })
+                .collect(),
+            values: RowBuffer::with_capacity(columns.len(), 1),
+            affected: statement.rows.affected,
+            has_pending_rows: false,
+        });
+    }
+    statement.sqlite_columns = Some(columns);
 }
 
 pub fn value(cell: Cell) -> Value {

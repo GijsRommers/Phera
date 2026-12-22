@@ -54,10 +54,26 @@ pub fn read(context: &mut dyn Context, binding: &Binding) -> Result<Cell, Native
 /// Converts one positional `execute([...])` parameter directly into a SQLite
 /// `Cell` without allocating a `HashMap` or `Binding` wrapper.
 pub fn read_execute_value(context: &mut dyn Context, value: &Value) -> Result<Cell, NativeError> {
+    use phera_extension_api::value::{float_repr_with_precision, integer_digits};
+
+    // Positional execute parameters use PARAM_STR. Format scalars directly
+    // into the bytes sent to SQLite. Leave conversions with observable
+    // diagnostics (including NaN) and object casts to the normal PHP path.
     let value = value.deref();
-    if value.is_null() {
-        return Ok(Cell::Null);
-    }
-    let text = to_php_string(&value, context.diagnostics())?;
-    Ok(Cell::Text(text.as_bytes().to_vec()))
+    let bytes = match &*value {
+        Value::Null => return Ok(Cell::Null),
+        Value::String(text) => text.as_bytes().to_vec(),
+        Value::InternedStr(text) => text.as_bytes().to_vec(),
+        Value::Int(number) => {
+            let (digits, start) = integer_digits(*number);
+            digits[start..].to_vec()
+        }
+        Value::Float(number) if !number.is_nan() => {
+            float_repr_with_precision(*number, context.diagnostics().float_precision()).into_bytes()
+        }
+        Value::Bool(true) => vec![b'1'],
+        Value::Bool(false) => Vec::new(),
+        _ => to_php_string(&value, context.diagnostics())?.into_bytes(),
+    };
+    Ok(Cell::Text(bytes))
 }
