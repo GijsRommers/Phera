@@ -39,17 +39,17 @@ pub(crate) fn register(registry: &mut Registry) {
             &[
                 MethodEntry::public("__construct", &[], |_, _, _| Ok(Value::Null))
                     .with_visibility(Visibility::Private),
-                MethodEntry::public("getName", &[], |_, o, _| {
-                    Ok(Value::from(attribute(o)?.info.name.as_str()))
-                })
+                getter!("getName", |a: &ReflectedAttribute| Value::from(
+                    a.info.name.as_str()
+                ))
                 .returning("string"),
-                MethodEntry::public("getTarget", &[], |_, o, _| {
-                    Ok(Value::Int(attribute(o)?.info.target as i64))
-                })
+                getter!("getTarget", |a: &ReflectedAttribute| Value::Int(
+                    a.info.target as i64
+                ))
                 .returning("int"),
-                MethodEntry::public("isRepeated", &[], |_, o, _| {
-                    Ok(Value::Bool(attribute(o)?.repeated))
-                })
+                getter!("isRepeated", |a: &ReflectedAttribute| Value::Bool(
+                    a.repeated
+                ))
                 .returning("bool"),
                 MethodEntry::public_async("getArguments", &[], |c, o, _| {
                     Box::pin(async move {
@@ -57,6 +57,7 @@ pub(crate) fn register(registry: &mut Registry) {
                         Ok(Value::from(arguments(c, &info.info).await?))
                     })
                 })
+                .with_reading_direct(literal_arguments)
                 .returning("array"),
                 MethodEntry::public_async("newInstance", &[], instantiate)
                     .with_ready(instantiate_ready)
@@ -367,6 +368,40 @@ async fn argument_value(context: &mut dyn Context, argument: &AttributeValue) ->
     }
 }
 
+/// Literal arguments need only a fresh PHP array. An expression can run PHP,
+/// so leave the entire list to the evaluator on encountering one.
+fn literal_arguments(object: &Object, args: &[Option<Value>]) -> Option<Value> {
+    if !args.is_empty() {
+        return None;
+    }
+    let native = object.native.try_borrow().ok()?;
+    let attribute = native.as_ref()?.downcast_ref::<ReflectedAttribute>()?;
+    let mut result = PhpArray::with_capacity(attribute.info.arguments.len());
+    for (name, value) in &attribute.info.arguments {
+        let AttributeValue::Literal(value) = value else {
+            return None;
+        };
+        append_argument(&mut result, name.as_deref(), value.clone()).ok()?;
+    }
+    Some(result.into())
+}
+
+fn append_argument(
+    result: &mut PhpArray,
+    name: Option<&str>,
+    value: Value,
+) -> Result<(), NativeError> {
+    match name {
+        Some(name) => {
+            result.insert(ArrayKey::str(name), value);
+        }
+        None => {
+            result.push(value)?;
+        }
+    }
+    Ok(())
+}
+
 async fn arguments(
     context: &mut dyn Context,
     attribute: &AttributeInfo,
@@ -374,14 +409,7 @@ async fn arguments(
     let mut result = PhpArray::with_capacity(attribute.arguments.len());
     for (name, argument) in &attribute.arguments {
         let value = argument_value(context, argument).await?;
-        match name {
-            Some(name) => {
-                result.insert(ArrayKey::str(name.as_str()), value);
-            }
-            None => {
-                result.push(value)?;
-            }
-        }
+        append_argument(&mut result, name.as_deref(), value)?;
     }
     Ok(result)
 }

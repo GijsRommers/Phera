@@ -1,28 +1,10 @@
-//! SQLite binds `PARAM_BOOL` floats as integers; PDO normalizes integer inputs first.
+//! SQLite binds `PARAM_BOOL` floats as integers; PDO converts integer inputs while registering them.
 
 use crate::parameters::{Binding, ParameterType};
 use phera_extension_api::Flag;
-use phera_extension_api::value::{to_bool, to_int, to_php_string};
+use phera_extension_api::value::{to_int, to_php_string};
 use phera_extension_api::{Context, NativeError, Value};
 use phera_sqlite::Cell;
-
-pub fn normalize(context: &mut dyn Context, binding: &mut Binding) -> Result<(), NativeError> {
-    let value = binding.value.deref().clone();
-    let normalized = match (binding.kind, &value) {
-        (ParameterType::String, value) if !value.is_null() => {
-            Value::String(to_php_string(value, context.diagnostics())?)
-        }
-        (ParameterType::Int, Value::Boolean(value)) => Value::Int(i64::from(value.get())),
-        (ParameterType::Bool, Value::Int(_)) => Value::Bool(to_bool(&value)),
-        _ => value,
-    };
-    if let Value::Reference(reference) = &binding.value {
-        *reference.borrow_mut() = normalized;
-    } else {
-        binding.value = normalized;
-    }
-    Ok(())
-}
 
 pub fn read(context: &mut dyn Context, binding: &Binding) -> Result<Cell, NativeError> {
     let value = binding.value.deref().clone();

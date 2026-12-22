@@ -19,6 +19,38 @@ use super::{
 };
 use crate::{This, receiver};
 
+/// A fresh array-backed instance has no iterator class to resolve, existing
+/// state to release or sorting guard to check. Reinitialization, aliases and
+/// object backing still go through replace_storage.
+pub(super) fn construct_array(
+    _: &mut dyn phera_extension_api::MethodEnv,
+    this: This<'_>,
+    _: &str,
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    let (array, flags) = match arguments {
+        [Some(Value::Array(array))] => (array, 0),
+        [Some(Value::Array(array)), Some(Value::Int(flags))] => (array, *flags),
+        _ => return None,
+    };
+    let object = this?;
+    if object.native.try_borrow().ok()?.is_some() {
+        return None;
+    }
+    crate::native_state::store(
+        object,
+        State {
+            storage: Storage::Array(array.clone()),
+            flags: Flags::new(flags),
+            iterator_class: None,
+            position: Position::Initial,
+            sorting: false,
+        },
+    )
+    .ok()?;
+    Some(Value::Null)
+}
+
 pub(super) fn construct_iterator(
     context: &mut dyn Context,
     this: This<'_>,

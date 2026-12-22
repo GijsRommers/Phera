@@ -7,7 +7,7 @@ use phera_extension_api::{
 };
 
 use super::combine_recursive::combine_pair;
-use super::{IntegerKeys, append_entry};
+use super::{IntegerKeys, append_copy};
 use crate::arguments::required_array;
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
@@ -49,11 +49,8 @@ pub fn merge_pair(
     a: &PhpArray,
     b: &PhpArray,
 ) -> Result<PhpArray, phera_extension_api::NativeError> {
-    if a.is_list() && b.is_list() {
-        return Ok(PhpArray::from_values(
-            a.values().chain(b.values()).cloned(),
-            a.len() + b.len(),
-        ));
+    if let Some(result) = a.merge_lists(b) {
+        return Ok(result);
     }
     merge([a, b])
 }
@@ -64,7 +61,7 @@ fn merge<'a>(
     let mut result = PhpArray::new();
     for array in arrays {
         for (key, value) in array.iter() {
-            append_entry(&mut result, key, value, IntegerKeys::Renumber)?;
+            append_copy(array, &mut result, key, value, IntegerKeys::Renumber)?;
         }
     }
     Ok(result)

@@ -3,9 +3,9 @@
 use crate::drivers::{Column, Prepared, RowBuffer, Rows};
 use crate::errors::{DbError, ErrorState};
 use crate::metadata::Metadata;
-use crate::parameters::Bindings;
+use crate::parameters::{Binding, Bindings};
 use crate::statement::Statement;
-use phera_extension_api::{ArrayKey, Context, NativeResult, PhpArray, Value};
+use phera_extension_api::{ArrayKey, Context, NativeResult, PhpArray, Value, WorkingDirectory};
 use phera_sqlite::{Cell, kind};
 
 use crate::constants::{PARAM_INT, PARAM_NULL, PARAM_STR};
@@ -18,12 +18,15 @@ pub async fn execute(
     arguments: &[Value],
     method: &str,
 ) -> NativeResult {
-    if let Some(params) = arguments.first().filter(|v| !v.is_null()) {
+    if let Some(params) = arguments.first().filter(|v| !v.is_null())
+        && !crate::registering::register_all(context, state, params).await?
+    {
         state.borrow_mut().bindings = match Bindings::packed(params) {
             Some(packed) => packed,
             None => Bindings::from_execute(params)?,
         };
     }
+    crate::registering::keep_converted(context, state, Binding::runs_php).await?;
     let (handle, bindings) = {
         let statement = state.borrow();
         let Prepared::Sqlite(handle) = &statement.prepared else {
@@ -31,6 +34,15 @@ pub async fn execute(
                 "this statement is not a SQLite statement",
             ));
         };
+        if handle.is_empty() {
+            drop(statement);
+            // Not an error: SQLite has nothing to report.
+            state.borrow_mut().error = ErrorState::Success;
+            return Ok(Value::Bool(false));
+        }
+        if handle.names_files() {
+            handle.set_directory(context.state().get_or_default::<WorkingDirectory>().path());
+        }
         let mut bindings;
         match &statement.bindings {
             Bindings::Packed(array) => {

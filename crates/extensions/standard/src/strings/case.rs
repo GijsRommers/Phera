@@ -123,36 +123,42 @@ const UCWORDS: FunctionEntry = FunctionEntry::lean(
     ucwords,
 );
 
-fn ucwords(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let separators = if args::given(arguments, 1) {
-        args::bytes(arguments, 1)
-    } else {
-        b" \t\r\n\x0c\x0b"
-    };
+fn ucwords(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
-    let mut after_separator = true;
-    // Fast path: scan first; when no byte would change, return the original.
-    if !string.iter().any(|&byte| {
-        let changed = after_separator && byte.is_ascii_lowercase();
-        after_separator = separators.contains(&byte);
-        changed
-    }) {
+    if string.is_empty() {
         return Ok(arguments[0].clone());
     }
-    let mut after_separator = true;
-    let result: Vec<u8> = string
-        .iter()
-        .map(|&byte| {
-            let changed = if after_separator {
-                byte.to_ascii_uppercase()
-            } else {
-                byte
-            };
-            after_separator = separators.contains(&byte);
-            changed
-        })
-        .collect();
-    Ok(Value::from(result))
+    if args::given(arguments, 1) {
+        let mask = super::trim::charmask(args::bytes(arguments, 1), |reason| {
+            context.warning(format!("ucwords(): Invalid '..'-range{reason}"))
+        });
+        return Ok(uppercase_words(&arguments[0], string, |b| mask.contains(b)));
+    }
+    Ok(uppercase_words(&arguments[0], string, |b| {
+        matches!(b, b' ' | 9..=13)
+    }))
+}
+
+fn uppercase_words(original: &Value, bytes: &[u8], separator: impl Fn(u8) -> bool) -> Value {
+    // Defer copying until a byte changes. PHP tests the preceding byte
+    // after uppercasing it, which matters for custom alphabetic separators.
+    let mut at_start = true;
+    let Some(first) = bytes.iter().position(|&b| {
+        let change = at_start && b.is_ascii_lowercase();
+        at_start = separator(b);
+        change
+    }) else {
+        return original.clone();
+    };
+    let mut out = bytes.to_vec();
+    at_start = true;
+    for byte in &mut out[first..] {
+        if at_start {
+            byte.make_ascii_uppercase();
+        }
+        at_start = separator(*byte);
+    }
+    Value::from(out)
 }
 
 /// `strrev(string $string): string`, the bytes in reverse order.

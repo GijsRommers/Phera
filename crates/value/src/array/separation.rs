@@ -82,14 +82,16 @@ impl PhpArray {
     }
 
     #[inline(always)]
-    fn copy_slot(&self, slot: &Option<Value>) -> Option<Value> {
+    pub(super) fn copy_slot(&self, slot: &Option<Value>) -> Option<Value> {
         slot.as_ref().map(|value| self.copy_element(value))
     }
 
+    /// Copy an element into a fresh PHP array, retaining shared references
+    /// and unwrapping an unaliased reference as on array separation.
     // Keep the tag check in the copy loop. Returning a Value from a call
     // for every element forces a stack round trip before the list store.
     #[inline(always)]
-    fn copy_element(&self, value: &Value) -> Value {
+    pub fn copy_element(&self, value: &Value) -> Value {
         if let Value::Reference(reference) = value
             && Rc::strong_count(reference) == 1
             && let Ok(inner) = reference.try_borrow()

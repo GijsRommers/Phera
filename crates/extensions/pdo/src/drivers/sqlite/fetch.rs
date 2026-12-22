@@ -3,7 +3,7 @@
 use crate::drivers::Prepared;
 use crate::statement::state;
 use phera_extension_api::Flag;
-use phera_extension_api::{Context, LocalFuture, NativeResult, Object, Value};
+use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, Object, Value};
 use std::rc::Rc;
 
 async fn fill(context: &mut dyn Context, this: Option<&Rc<Object>>, all: bool) -> NativeResult {
@@ -103,29 +103,50 @@ pub fn fetch<'a>(
         ) {
             return Ok(Value::Bool(false));
         }
-        let (mode, row_class) = {
-            let state = state(this.as_ref())?;
-            let statement = state.borrow();
-            (statement.fetch, statement.row_class.clone())
-        };
-        if matches!(
-            crate::fetch::FetchMode::parse(
-                phera_extension_api::args::int(&args, 0).unwrap_or(0),
-                mode
-            )?,
-            crate::fetch::FetchMode::Class
-        ) {
-            let row_class = row_class.ok_or_else(|| {
-                crate::errors::exception(
-                    "SQLSTATE[HY000]: General error: No fetch class specified",
-                    None,
-                    0,
-                )
-            })?;
-            return row_class.next(context, this.as_ref()).await;
-        }
-        crate::fetch::fetch(context, this.as_ref(), &args)
+        filled(context, this.as_ref(), &args).await
     })
+}
+
+/// The next row in the statement's fetch mode, or `None` after the last one.
+/// `fetch()` cannot tell that end from a column that holds `false`.
+pub async fn next_row(
+    context: &mut dyn Context,
+    this: &Rc<Object>,
+) -> Result<Option<Value>, NativeError> {
+    if matches!(
+        fill(context, Some(this), false).await?,
+        Value::Boolean(Flag::False)
+    ) || !state(Some(this))?.borrow().has_row()
+    {
+        return Ok(None);
+    }
+    filled(context, Some(this), &[]).await.map(Some)
+}
+
+async fn filled(
+    context: &mut dyn Context,
+    this: Option<&Rc<Object>>,
+    args: &[Value],
+) -> NativeResult {
+    let (mode, row_class) = {
+        let state = state(this)?;
+        let statement = state.borrow();
+        (statement.fetch, statement.row_class.clone())
+    };
+    if matches!(
+        crate::fetch::FetchMode::parse(phera_extension_api::args::int(args, 0).unwrap_or(0), mode)?,
+        crate::fetch::FetchMode::Class
+    ) {
+        let row_class = row_class.ok_or_else(|| {
+            crate::errors::exception(
+                "SQLSTATE[HY000]: General error: No fetch class specified",
+                None,
+                0,
+            )
+        })?;
+        return row_class.next(context, this).await;
+    }
+    crate::fetch::fetch(context, this, args)
 }
 
 pub fn column<'a>(

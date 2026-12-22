@@ -24,6 +24,7 @@
 //! numbers the integer keys again and can turn a map back into a list.
 //! Copy-on-write is `Rc::make_mut` on the `Rc<PhpArray>` inside a `Value`.
 
+mod bulk;
 mod drop;
 mod iteration;
 mod key;

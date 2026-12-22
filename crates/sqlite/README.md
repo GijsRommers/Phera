@@ -61,11 +61,7 @@ PHP's builds do.
   allows idle ones.
 - **Setting the explain mode**: `Pdo\Sqlite::ATTR_EXPLAIN_STATEMENT` and
   `SQLite3Stmt::setExplain` (rusqlite has no safe setter).
-- `SQLite3::query()` and `querySingle()` run only the first statement, also
-  when PHP would run a whole batch because the result is unused (the native
-  API does not know whether it is). `exec()` runs batches.
 - Error state is kept by the wrapper, as rusqlite exposes no
   `sqlite3_errcode`: ordinary failures, extended codes, warnings and row/done
-  codes match, but not every stale-error combination. `getSQL(false)` returns
-  the SQL as submitted; SQL text and file names that are not UTF-8 are
-  converted lossily (bound values keep their bytes).
+  codes match, but not every stale-error combination. SQL text and file names
+  that are not UTF-8 are converted lossily (bound values keep their bytes).

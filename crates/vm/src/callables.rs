@@ -20,6 +20,14 @@ impl CallableUse<'_> {
     }
 }
 
+/// A successful is_callable() query only needs the declaration. Leave
+/// allocation of the call context until the method is actually bound.
+pub(crate) struct ArrayMethod<'a> {
+    class: &'a crate::classes::Class,
+    method: &'a Rc<crate::classes::Method>,
+    receiver: Option<&'a Rc<phera_value::Object>>,
+}
+
 fn mark_dynamic_callee(callee: &mut Callee) {
     if matches!(
         callee.argument_binding,
@@ -129,12 +137,79 @@ impl Vm {
         }
     }
 
+    /// A public PHP method on a linked class needs no prepared call just to
+    /// take it apart again. Preserve lexical private shadowing. Legacy names,
+    /// traits, magic methods and implicit receivers use normal resolution.
+    #[inline(never)]
+    pub(crate) fn array_method<'a>(
+        &'a self,
+        array: &'a phera_value::PhpArray,
+    ) -> Option<ArrayMethod<'a>> {
+        use crate::classes::method_lookup::instance_method;
+        if array.len() != 2 {
+            return None;
+        }
+        let target = array.get(&ArrayKey::Int(0))?;
+        let name = std::str::from_utf8(array.get(&ArrayKey::Int(1))?.as_str_bytes()?).ok()?;
+        if name.contains(':') {
+            return None;
+        }
+        let (class, receiver) = match target {
+            Value::Object(object) => (self.classes.borrow_for_object(object)?, Some(object)),
+            other => {
+                let name = std::str::from_utf8(other.as_str_bytes()?).ok()?;
+                if crate::callable_classes::relative_scope(name).is_some() {
+                    return None;
+                }
+                (self.classes.get_ref(name)?.as_ref(), None)
+            }
+        };
+        if class.kind == phera_bytecode::ClassKind::Trait {
+            return None;
+        }
+        let mut buffer = [0; 64];
+        let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
+        let caller = self
+            .current()
+            .and_then(|frame| frame.scope())
+            .map(Rc::as_ref);
+        let method = instance_method(class, lower, caller)?;
+        if method.visibility != phera_bytecode::Visibility::Public
+            || method.is_abstract
+            || (!method.is_static && receiver.is_none())
+            || !matches!(method.body, crate::classes::MethodBody::User(_))
+        {
+            return None;
+        }
+        Some(ArrayMethod {
+            class,
+            method,
+            receiver,
+        })
+    }
+
+    fn public_array_method(&self, array: &phera_value::PhpArray) -> Option<Callee> {
+        let ArrayMethod {
+            class,
+            method,
+            receiver,
+        } = self.array_method(array)?;
+        let class = self.classes.numbered(class.index.number())?;
+        let scope = crate::classes::method_lookup::declaring_class(&class, method)?;
+        Some(self.reflection_callee(class, scope, method.clone(), receiver.cloned()))
+    }
+
     /// Array structure errors precede method lookup, regardless of the callback API.
     fn resolve_callable_array(
         &mut self,
         array: &phera_value::PhpArray,
         usage: CallableUse<'_>,
     ) -> Result<Callee, NativeError> {
+        if matches!(usage, CallableUse::Callback)
+            && let Some(callee) = self.public_array_method(array)
+        {
+            return Ok(callee);
+        }
         if array.len() != 2 {
             return Err(NativeError::error(
                 "Array callback must have exactly two elements",

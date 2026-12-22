@@ -44,8 +44,12 @@ fn formatting_falls_back_before_conversion() {
         b"\xff:-9223372036854775808:18446744073709551615%"
     );
     assert!(sprintf(b"%d", [Bytes(b"1")]).is_none());
-    assert!(sprintf(b"%03d", [Int(1)]).is_none());
-    assert!(sprintf(b"%s", [Bytes(&[1; 257])]).is_none());
+    assert_eq!(sprintf(b"%03d", [Int(1)]).unwrap().as_bytes(), b"001");
+    assert_eq!(
+        sprintf(b"%s", [Bytes(&[1; 257])]).unwrap().as_bytes(),
+        &[1; 257]
+    );
+    assert!(sprintf(b"%03.2f", [Int(1)]).is_none());
 }
 
 #[test]

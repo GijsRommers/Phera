@@ -148,31 +148,37 @@ impl Vm {
         call: PreparedCall,
         destination: Reg,
     ) -> Result<Option<BatchExit>, phera_extension_api::NativeError> {
+        let Some(window) = self.plain_window(call, &[1]) else {
+            return Ok(Some(BatchExit::NativeCall(destination)));
+        };
+        let [Some(value)] = window.as_slice() else {
+            return Ok(Some(BatchExit::NativeCall(destination)));
+        };
+        if let Value::Array(array) = value
+            && self.array_method(array).is_some()
+        {
+            return Ok(self.finish_query(Some(Value::Bool(true)), call, destination));
+        }
         let names_class = |name: &Value| {
             let name = name.as_str_bytes();
             name.is_none_or(|name| name.contains(&b':'))
         };
-        let value = self.plain_window(call, &[1]).and_then(|window| {
-            let [Some(value)] = window.as_slice() else {
-                return None;
-            };
-            let known = match value {
-                Value::Reference(_) => false,
-                Value::InternedStr(_) | Value::String(_) => !names_class(value),
-                Value::Array(array) => match (
-                    array.get(&phera_value::ArrayKey::Int(0)),
-                    array.get(&phera_value::ArrayKey::Int(1)),
-                ) {
-                    (Some(Value::Object(_)), Some(method)) => !names_class(method),
-                    _ => false,
-                },
-                _ => true,
-            };
-            known.then(|| value.clone())
-        });
-        let Some(value) = value else {
-            return Ok(Some(BatchExit::NativeCall(destination)));
+        let known = match value {
+            Value::Reference(_) => false,
+            Value::InternedStr(_) | Value::String(_) => !names_class(value),
+            Value::Array(array) => match (
+                array.get(&phera_value::ArrayKey::Int(0)),
+                array.get(&phera_value::ArrayKey::Int(1)),
+            ) {
+                (Some(Value::Object(_)), Some(method)) => !names_class(method),
+                _ => false,
+            },
+            _ => true,
         };
+        if !known {
+            return Ok(Some(BatchExit::NativeCall(destination)));
+        }
+        let value = value.clone();
         self.call_stack.pop_call()?;
         self.registers.truncate(call.start());
         let answer = self.resolve_callable(&value).is_ok();
@@ -246,7 +252,7 @@ impl Vm {
                 let Value::Object(object) = first else {
                     return None;
                 };
-                Some(self.classes.for_object(object)?.name_value.clone())
+                Some(self.classes.borrow_for_object(object)?.name_value.clone())
             }
             ClassNameQuery::GetParentClass => {
                 let class = match first {
