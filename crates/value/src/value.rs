@@ -1,5 +1,6 @@
 //! PHP value model. See `docs/architecture.md`, section 3.
 
+use crate::scalar::Word;
 use crate::{Double, Flag};
 use std::cell::{Ref, RefCell};
 use std::fmt;
@@ -39,6 +40,25 @@ pub enum Value {
 
 const _: () = assert!(std::mem::size_of::<Value>() == 16);
 const _: () = assert!(std::mem::size_of::<Option<Value>>() == 16);
+
+// The sizes alone do not keep a value in two registers: with a `bool` or an
+// `f64` in it, it has the same 16 bytes and travels through memory. So a new
+// kind, or another payload for one, compiles only with a [`Word`] in it.
+const _: fn(&Value) = |value| {
+    fn word<T: Word>(_: &T) {}
+    match value {
+        Value::Null => {}
+        Value::Boolean(payload) => word(payload),
+        Value::Int(payload) => word(payload),
+        Value::Double(payload) => word(payload),
+        Value::InternedStr(payload) => word(payload),
+        Value::String(payload) => word(payload),
+        Value::Array(payload) => word(payload),
+        Value::Object(payload) => word(payload),
+        Value::Resource(payload) => word(payload),
+        Value::Reference(payload) => word(payload),
+    }
+};
 
 /// What [`Value::deref`] hands out: either the value itself, or the guarded
 /// contents of a `Reference` cell.

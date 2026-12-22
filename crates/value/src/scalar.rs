@@ -9,6 +9,9 @@
 //! [`Value`](crate::Value) keeps both as a word.
 
 use std::fmt;
+use std::rc::Rc;
+
+use crate::PhpString;
 
 /// A `bool` as wide as a register.
 #[repr(u64)]
@@ -46,6 +49,21 @@ impl Double {
         f64::from_bits(self.0)
     }
 }
+
+/// What a [`Value`](crate::Value) may hold: one integer or one pointer of
+/// eight bytes. Not `bool`, and not `f64`, which rustc passes in a register
+/// of the other kind.
+pub(crate) trait Word {}
+
+impl Word for Flag {}
+impl Word for Double {}
+impl Word for i64 {}
+impl Word for PhpString {}
+impl<T> Word for Rc<T> {}
+impl<T> Word for &T {}
+
+const _: () = assert!(size_of::<Flag>() == 8);
+const _: () = assert!(size_of::<Double>() == 8);
 
 impl fmt::Debug for Flag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
