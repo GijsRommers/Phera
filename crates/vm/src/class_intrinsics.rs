@@ -281,14 +281,10 @@ fn check_object_or_class(function: ClassFunction, value: &Value) -> Result<(), N
     ) {
         return Ok(());
     }
-    let given = match value {
-        Value::Boolean(Flag::True) => "true".into(),
-        Value::Boolean(Flag::False) => "false".into(),
-        value => value.type_name(),
-    };
     Err(NativeError::type_error(format!(
-        "{}(): Argument #1 ($object_or_class) must be of type object|string, {given} given",
+        "{}(): Argument #1 ($object_or_class) must be of type object|string, {} given",
         function.name(),
+        value.value_name(),
     )))
 }
 
@@ -296,7 +292,7 @@ fn invalid_class_argument(function: ClassFunction, value: &Value) -> NativeError
     NativeError::type_error(format!(
         "{}(): Argument #1 ($object_or_class) must be an object or a valid class name, {} given",
         function.name(),
-        value.type_name()
+        value.value_name()
     ))
 }
 

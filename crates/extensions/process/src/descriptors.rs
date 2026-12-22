@@ -246,11 +246,7 @@ fn spec_error(message: &str) -> NativeError {
 }
 
 pub(crate) fn given(value: &Value) -> String {
-    match value.deref().clone() {
-        Value::Boolean(Flag::True) => "true".to_owned(),
-        Value::Boolean(Flag::False) => "false".to_owned(),
-        other => other.type_name(),
-    }
+    value.value_name()
 }
 
 async fn make_pty(pty: &mut Option<(OwnedFd, OwnedFd)>, number: i32) -> io::Result<Descriptor> {

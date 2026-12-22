@@ -58,11 +58,7 @@ impl Vm {
         } else {
             self.warn(format!(
                 "foreach() argument must be of type array|object, {} given",
-                match element {
-                    Value::Boolean(Flag::True) => "true".into(),
-                    Value::Boolean(Flag::False) => "false".into(),
-                    _ => element.type_name(),
-                }
+                element.value_name()
             ));
             None
         };
@@ -97,11 +93,7 @@ impl Vm {
         if !value.is_array() && !value.is_object() {
             self.warn(format!(
                 "foreach() argument must be of type array|object, {} given",
-                match value {
-                    Value::Boolean(Flag::True) => "true".into(),
-                    Value::Boolean(Flag::False) => "false".into(),
-                    _ => value.type_name(),
-                }
+                value.value_name()
             ));
         }
         self.call_stack.current_iterators_mut().insert(

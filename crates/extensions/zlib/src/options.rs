@@ -68,11 +68,7 @@ pub(crate) fn dictionary(
         given => Err(NativeError::type_error(format!(
             "{}(): Argument #2 ($options) must be of type zero-terminated string or array, {} given",
             function,
-            match given {
-                Value::Boolean(Flag::True) => "true".into(),
-                Value::Boolean(Flag::False) => "false".into(),
-                value => value.type_name(),
-            }
+            given.value_name()
         ))),
     }
 }

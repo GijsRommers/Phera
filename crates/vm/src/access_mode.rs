@@ -8,6 +8,17 @@ pub(crate) enum Missing {
     Isset,
 }
 
+impl Missing {
+    /// How the parents of an element are read: `isset($a[$x][$y])` asks
+    /// whether `$y` exists, and reads `$a[$x]` as `??` does.
+    pub(crate) fn of_step(self, last: bool) -> Self {
+        match self {
+            Self::Isset if !last => Self::Silent,
+            missing => missing,
+        }
+    }
+}
+
 /// Writing an ordinary value preserves a destination alias; binding replaces it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Binding {

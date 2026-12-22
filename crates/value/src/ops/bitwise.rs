@@ -75,28 +75,8 @@ pub fn bitwise_not(a: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError>
         ))),
         _ => Err(OpError::type_error(format!(
             "Cannot perform bitwise not on {}",
-            value_name(&a)
+            a.value_name()
         ))),
-    }
-}
-
-/// `zend_zval_value_name`: the word PHP puts into "Cannot increment X"
-/// style messages: `true`/`false` for bools, the class name for objects.
-pub(crate) fn value_name(v: &Value) -> String {
-    match &v {
-        Value::Boolean(Flag::True) => "true".to_string(),
-        Value::Boolean(Flag::False) => "false".to_string(),
-        Value::Null => "null".to_string(),
-        Value::Array(_) => "array".to_string(),
-        Value::Object(o) => o.class.name().to_string(),
-        Value::Resource(r) => {
-            if r.is_closed() {
-                "resource (closed)".to_string()
-            } else {
-                "resource".to_string()
-            }
-        }
-        _ => v.type_name(),
     }
 }
 

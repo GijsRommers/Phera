@@ -66,9 +66,5 @@ const ERRORS: &[ClassEntry] = &[
 /// How PHP names a wrong argument in a `TypeError`: `true` and `false`
 /// rather than `bool`, otherwise the type or the class.
 fn given(value: &Value) -> String {
-    match value {
-        Value::Boolean(Flag::True) => "true".to_string(),
-        Value::Boolean(Flag::False) => "false".to_string(),
-        other => other.type_name(),
-    }
+    value.value_name()
 }

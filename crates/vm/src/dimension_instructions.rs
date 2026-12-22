@@ -17,6 +17,7 @@ use crate::{
     AccessPath, Vm,
     access_mode::{Creation, Missing, Mutation},
     dimensions::DimensionPath,
+    path_update::{PathKey, PropertyWrite},
 };
 
 enum Write {
@@ -393,23 +394,37 @@ impl Vm {
         write: Write,
     ) -> NativeResult {
         let plain = root.deref().clone();
-        let read = |vm: &mut Self| {
-            steps.iter().try_fold(plain.clone(), |value, step| {
-                vm.ordinary_step(value, *step, Missing::Warn)
-            })
-        };
         let keys = self.property_keys_for(steps.iter().copied(), plain.clone())?;
+        let read = |vm: &mut Self, write: PropertyWrite| {
+            let mut remaining = steps.len();
+            steps
+                .iter()
+                .zip(keys.iter())
+                .try_fold(plain.clone(), |value, (step, key)| {
+                    remaining -= 1;
+                    if let PathKey::Property(name) = key
+                        && !value.is_object()
+                    {
+                        let write = match remaining {
+                            0 => write,
+                            _ => PropertyWrite::Modify,
+                        };
+                        return Err(write.error(name, &value));
+                    }
+                    vm.ordinary_step(value, *step, Missing::Warn)
+                })
+        };
         let (mut value, mutation, result) = match write {
             Write::Assign(value) => (value, Mutation::Assign, Value::Null),
             Write::Bind(value) => (value, Mutation::Bind, Value::Null),
             Write::Unset => (Value::Null, Mutation::Unset, Value::Null),
             Write::Compound(operator, rhs) => {
-                let old = read(self)?;
+                let old = read(self, PropertyWrite::Assign)?;
                 let value = self.dimension_binary(operator, &old, &rhs)?;
                 (value.clone(), Mutation::Assign, value)
             }
             Write::Increment(mode) => {
-                let old = read(self)?;
+                let old = read(self, PropertyWrite::Increment)?;
                 let (value, result) = self.increment_dimension(&old, mode)?;
                 if let Some(limit) =
                     crate::typed_increment::IntegerLimit::reached(&old, &value, mode)

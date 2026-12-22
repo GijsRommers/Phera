@@ -227,7 +227,7 @@ impl Site<'_> {
             self.number,
             self.name(),
             expected(self.param),
-            given_name(given)
+            given.value_name()
         ))
     }
 
@@ -297,16 +297,6 @@ fn expected(param: &Param) -> String {
         (false, _) => format!("of type {text}"),
         (true, false) => format!("of type ?{text}"),
         (true, true) => format!("of type {text}|null"),
-    }
-}
-
-/// How PHP names the offending argument: `true` and `false` rather than
-/// `bool`, and the class name for an object.
-fn given_name(value: &Value) -> String {
-    match value {
-        Value::Boolean(Flag::True) => "true".to_string(),
-        Value::Boolean(Flag::False) => "false".to_string(),
-        other => other.type_name(),
     }
 }
 

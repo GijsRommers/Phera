@@ -75,13 +75,9 @@ fn count_as(name: &str, context: &mut dyn Context, arguments: &[Value]) -> Nativ
     let mode = checked_mode(name, arguments)?;
     let value = args::value(arguments, 0);
     let Value::Array(array) = value else {
-        let given = match value {
-            Value::Boolean(Flag::True) => "true".to_string(),
-            Value::Boolean(Flag::False) => "false".to_string(),
-            other => other.type_name(),
-        };
         return Err(NativeError::type_error(format!(
-            "{name}(): Argument #1 ($value) must be of type Countable|array, {given} given"
+            "{name}(): Argument #1 ($value) must be of type Countable|array, {} given",
+            value.value_name()
         )));
     };
     Ok(Value::Int(if mode == COUNT_RECURSIVE {
