@@ -16,6 +16,7 @@ static CONNECTION: ClassHooks = ClassHooks {
 static STATEMENT: ClassHooks = ClassHooks {
     clone: Some(NativeClone::Forbidden),
     fork: Some(refuse_fork),
+    iterator: Some(crate::iteration::iterator),
     ..ClassHooks::EMPTY
 };
 
@@ -62,6 +63,7 @@ pub fn register(registry: &mut Registry) {
                 Visibility::Public,
             )]
         },
+        interfaces: &["IteratorAggregate"],
         methods: STATEMENT_METHODS,
         hooks: Some(&STATEMENT),
         ..ClassEntry::class("PDOStatement")
@@ -235,7 +237,7 @@ const STATEMENT_METHODS: &[MethodEntry] = &[
         &[Param::new("params", ParamType::Array).nullable().optional()],
         crate::statement_execute::execute,
     ),
-    MethodEntry::public(
+    MethodEntry::public_async(
         "bindValue",
         &[
             Param::new("param", ParamType::IntOrString),
@@ -243,8 +245,9 @@ const STATEMENT_METHODS: &[MethodEntry] = &[
             Param::new("type", ParamType::Int).optional(),
         ],
         statement::bind_value,
-    ),
-    MethodEntry::public(
+    )
+    .with_ready(statement::bind_value_now),
+    MethodEntry::public_async(
         "bindParam",
         &[
             Param::new("param", ParamType::IntOrString),
@@ -317,7 +320,8 @@ const STATEMENT_METHODS: &[MethodEntry] = &[
         crate::metadata::get,
     ),
     MethodEntry::public("nextRowset", &[], statement::unsupported_method),
-    MethodEntry::public("getIterator", &[], statement::unsupported_method),
+    MethodEntry::public_async("getIterator", &[], crate::iteration::get_iterator)
+        .returning("Iterator"),
     MethodEntry::public("debugDumpParams", &[], statement::unsupported_method),
     MethodEntry::public(
         "getAttribute",

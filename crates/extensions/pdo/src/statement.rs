@@ -43,6 +43,17 @@ pub struct Statement {
 }
 
 impl Statement {
+    /// Whether the next row was already read.
+    pub fn has_row(&self) -> bool {
+        self.cursor < self.rows.values.len()
+    }
+
+    pub fn close_cursor(&mut self) {
+        self.sqlite_executed = false;
+        self.rows.values.clear();
+        self.cursor = 0;
+    }
+
     pub fn set_rows(&mut self, rows: Rows) {
         self.keys.describe(
             &self.rows.columns,
@@ -148,6 +159,14 @@ async fn create(
         Ok(sql) => sql,
         Err(error) => return connection.fail(context, error, method),
     };
+    if connection.name == crate::dsn::DriverName::Sqlite
+        && let Err(error) = connection
+            .driver
+            .locate_sqlite_files(context, &source)
+            .await
+    {
+        return connection.fail(context, error, method);
+    }
     let mut first = None;
     let prepared = if attributes.emulate {
         Prepared::Emulated
@@ -183,7 +202,8 @@ async fn create(
             "PDOStatement allocation did not create an object",
         ));
     };
-    let error = if connection.name == crate::dsn::DriverName::Postgres {
+    // These two describe a new statement with the last error of the connection.
+    let error = if connection.name != crate::dsn::DriverName::Mysql {
         connection
             .last_error
             .borrow()
@@ -235,31 +255,72 @@ async fn create(
 
 pub fn bind_value(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
-    arguments: &[Value],
-) -> NativeResult {
-    bind(context, this, arguments, "PDOStatement::bindValue")
+    this: Option<Rc<Object>>,
+    arguments: Vec<Value>,
+) -> LocalFuture<'_, NativeResult> {
+    bind(context, this, arguments, BIND_VALUE)
 }
 
 pub fn bind_param(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
-    arguments: &[Value],
-) -> NativeResult {
-    bind(context, this, arguments, "PDOStatement::bindParam")
+    this: Option<Rc<Object>>,
+    arguments: Vec<Value>,
+) -> LocalFuture<'_, NativeResult> {
+    bind(context, this, arguments, BIND_PARAM)
 }
 
-fn bind(
+const BIND_VALUE: &str = "PDOStatement::bindValue";
+const BIND_PARAM: &str = "PDOStatement::bindParam";
+
+/// Only an object has to wait, for its `__toString()`.
+pub fn bind_value_now(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: &Rc<Object>,
     arguments: &[Value],
-    method: &str,
-) -> NativeResult {
+) -> Option<NativeResult> {
+    let bound = requested(arguments, BIND_VALUE).and_then(|(key, mut binding)| {
+        if !binding.register_now(context)? {
+            return Ok(None);
+        }
+        insert(context, Some(this), arguments, key, binding, BIND_VALUE).map(Some)
+    });
+    bound.transpose()
+}
+
+fn bind<'a>(
+    context: &'a mut dyn Context,
+    this: Option<Rc<Object>>,
+    arguments: Vec<Value>,
+    method: &'static str,
+) -> LocalFuture<'a, NativeResult> {
+    Box::pin(async move {
+        let (key, mut binding) = requested(&arguments, method)?;
+        binding.register(context).await?;
+        insert(context, this.as_ref(), &arguments, key, binding, method)
+    })
+}
+
+fn requested(arguments: &[Value], method: &str) -> Result<(String, Binding), NativeError> {
     if args::int(arguments, 3).unwrap_or(0) != 0 || !args::value(arguments, 4).is_null() {
         return Err(unsupported("Output parameter bindings"));
     }
-    let state = state(this)?;
     let key = parameters::key(args::value(arguments, 0), Some(method))?;
+    let binding = Binding {
+        value: args::value(arguments, 1).clone(),
+        kind: ParameterType::parse(args::int(arguments, 2).unwrap_or(PARAM_STR))?,
+    };
+    Ok((key, binding))
+}
+
+fn insert(
+    context: &mut dyn Context,
+    this: Option<&Rc<Object>>,
+    arguments: &[Value],
+    key: String,
+    binding: Binding,
+    method: &str,
+) -> NativeResult {
+    let state = state(this)?;
     let invalid = {
         let statement = state.borrow();
         if matches!(
@@ -284,18 +345,6 @@ fn bind(
     if let Some(error) = invalid {
         return fail(&state, context, error, method);
     }
-    let kind = ParameterType::parse(args::int(arguments, 2).unwrap_or(PARAM_STR))?;
-    let mut binding = Binding {
-        value: args::value(arguments, 1).clone(),
-        kind,
-    };
-    // Conversion errors are immediate for bindValue; references are read at
-    // execute time. pdo_sqlite converts the bound variable itself at once.
-    if state.borrow().connection.name == crate::dsn::DriverName::Sqlite {
-        crate::drivers::sqlite::bindings::normalize(context, &mut binding)?;
-    } else if !binding.value.is_reference() {
-        binding.read(context)?;
-    }
     state.borrow_mut().bindings.insert(key, binding);
     Ok(Value::Bool(true))
 }
@@ -309,11 +358,7 @@ pub fn column_count(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value])
 }
 
 pub fn close(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
-    let state = state(this)?;
-    let mut statement = state.borrow_mut();
-    statement.sqlite_executed = false;
-    statement.rows.values.clear();
-    statement.cursor = 0;
+    state(this)?.borrow_mut().close_cursor();
     Ok(Value::Bool(true))
 }
 

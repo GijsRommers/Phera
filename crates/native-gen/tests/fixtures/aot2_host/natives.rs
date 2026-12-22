@@ -2901,6 +2901,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         ClassRow { name: "parentiterator", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "parseerror", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "pdoexception", unit: 4294967295, class: 0, layout: 0 },
+        ClassRow { name: "pdostatement", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\grpc\\statusexception", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\http\\clientexception", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\notsupportedexception", unit: 4294967295, class: 0, layout: 0 },

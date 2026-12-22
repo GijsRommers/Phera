@@ -3,14 +3,17 @@
 use std::cell::Cell;
 #[cfg(unix)]
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::cursor::Start;
 use crate::data::{SQLITE_ERROR, SQLITE_LOCKED, SQLITE_MISUSE};
+use crate::paths::Files;
 use crate::{Error, Statement};
 
 /// Maximum idle SQLite worker threads kept parked for reuse. Each open
@@ -34,7 +37,7 @@ enum Request {
     Prepare {
         database: Database,
         sql: String,
-        query: bool,
+        start: Start,
         ready: crate::cursor::PreparedReply,
     },
     Close(oneshot::Sender<()>),
@@ -427,7 +430,7 @@ fn serve_connection(
                 Request::Prepare {
                     database,
                     sql,
-                    query,
+                    start,
                     ready,
                 } => {
                     let conn = connection.clone();
@@ -437,9 +440,18 @@ fn serve_connection(
                         task: std::sync::OnceLock::new(),
                     });
                     let cursor_lifetime = lifetime.clone();
+                    let files = lifetime.database.files.clone();
                     let task = tokio::task::spawn_local(async move {
-                        crate::cursor::serve(conn, cursor_lifetime, sql, query, ready, dirty_flag)
-                            .await;
+                        crate::cursor::serve(
+                            conn,
+                            cursor_lifetime,
+                            sql,
+                            start,
+                            ready,
+                            dirty_flag,
+                            files,
+                        )
+                        .await;
                     });
                     let _ = lifetime.task.set(task);
                 }
@@ -467,6 +479,9 @@ fn serve_connection(
             )
             && connection.changes() == 0
             && connection.last_insert_rowid() == 0
+            // Reading sqlite_temp_master opens the temporary database, which
+            // `PRAGMA database_list` then shows.
+            && connection.is_readonly("temp").is_err()
             && file_stamp(&filename) == Some(file);
         // Inspect the pager only once per physical connection. A journal
         // change by this session dirties it, and an external mode switch
@@ -525,6 +540,7 @@ fn serve_connection(
 #[derive(Clone)]
 pub struct Database {
     sender: mpsc::UnboundedSender<Request>,
+    files: Arc<Files>,
 }
 
 impl Database {
@@ -539,6 +555,7 @@ impl Database {
     pub async fn open(filename: String, flags: i32, timeout_ms: u64) -> Result<Self, Error> {
         let (sender, requests) = mpsc::unbounded_channel::<Request>();
         let (ready, opened) = oneshot::channel();
+        let files = Arc::new(Files::new(flags & OpenFlags::SQLITE_OPEN_URI.bits() != 0));
         let mut task = OpenTask {
             filename,
             flags,
@@ -550,7 +567,7 @@ impl Database {
             match worker.sender.send(WorkerMessage::Open(task)) {
                 Ok(()) => {
                     opened.await.map_err(|_| Error::closed())??;
-                    return Ok(Self { sender });
+                    return Ok(Self { sender, files });
                 }
                 Err(std::sync::mpsc::SendError(WorkerMessage::Open(returned))) => {
                     task = returned;
@@ -572,7 +589,13 @@ impl Database {
         .await
         .map_err(|_| Error::closed())??;
         opened.await.map_err(|_| Error::closed())??;
-        Ok(Self { sender })
+        Ok(Self { sender, files })
+    }
+
+    /// Where the relative names in `ATTACH` and `VACUUM INTO` start. To call
+    /// before a text for which `names_files` holds is prepared or run.
+    pub fn set_directory(&self, directory: Option<&Path>) {
+        self.files.set_directory(directory);
     }
 
     /// Runs `operation` with the connection on the database's thread and
@@ -603,15 +626,16 @@ impl Database {
         receiver.await.map_err(|_| Error::closed())?
     }
 
+    /// Prepares the first statement of `sql`.
     pub async fn prepare(&self, sql: String) -> Result<Statement, Error> {
-        Ok(self.start_statement(sql, false).await?.0)
+        Ok(self.start_statement(sql, Start::Prepare).await?.0)
     }
 
     /// Prepare a direct query and take the first step of a read-only query
     /// on the same worker turn. None means the caller must execute normally.
     /// Keep execution errors distinct from prepare errors for PDO diagnostics.
     pub async fn prepare_query(&self, sql: String) -> Result<crate::Query, Error> {
-        let (statement, first) = self.start_statement(sql, true).await?;
+        let (statement, first) = self.start_statement(sql, Start::Query).await?;
         let execution = match first {
             Some(receiver) => Some(receiver.await.map_err(|_| Error::closed())?),
             None => None,
@@ -625,14 +649,14 @@ impl Database {
     async fn start_statement(
         &self,
         sql: String,
-        query: bool,
+        start: Start,
     ) -> Result<crate::cursor::Prepared, Error> {
         let (sender, receiver) = oneshot::channel();
         self.sender
             .send(Request::Prepare {
                 database: self.clone(),
                 sql,
-                query,
+                start,
                 ready: sender,
             })
             .map_err(|_| Error::closed())?;
@@ -665,8 +689,14 @@ impl Database {
     }
 
     pub async fn exec(&self, sql: String) -> Result<u64, Error> {
+        let files = self.files.clone();
         self.call(move |connection| {
-            connection.execute_batch(&sql)?;
+            match files.locate(connection, &sql, true)? {
+                Some(located) => connection
+                    .execute_batch(&located.sql)
+                    .map_err(|error| files.restore(error.into()))?,
+                None => connection.execute_batch(&sql)?,
+            }
             Ok(connection.changes())
         })
         .await

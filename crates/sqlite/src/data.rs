@@ -82,6 +82,16 @@ pub struct Description {
 }
 
 impl Description {
+    /// Of a text without a statement.
+    pub(crate) fn empty() -> Self {
+        Self {
+            columns: Arc::new([]),
+            parameters: Vec::new(),
+            readonly: true,
+            explain: 0,
+        }
+    }
+
     pub(crate) fn read(statement: &rusqlite::Statement<'_>) -> Self {
         Self {
             columns: read_columns(statement),
@@ -132,6 +142,22 @@ pub struct Error {
 }
 
 impl Error {
+    /// What SQLite tells after it was asked to run no statement at all.
+    pub fn no_statement() -> Self {
+        Self {
+            code: 0,
+            message: "not an error".into(),
+        }
+    }
+
+    /// SQLite's answer to a call at the wrong moment.
+    pub fn misuse() -> Self {
+        Self {
+            code: SQLITE_MISUSE,
+            message: "bad parameter or other API misuse".into(),
+        }
+    }
+
     pub fn closed() -> Self {
         Self {
             code: SQLITE_MISUSE,
