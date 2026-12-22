@@ -12,6 +12,7 @@
 use super::scanner::{Container, Scanner, Token};
 use crate::{error::Error, flags::DecodeFlags};
 use phera_extension_api::{ArrayKey, PhpArray, Value};
+use std::borrow::Cow;
 
 /// Turns the members of a JSON object into a PHP object. The parser does
 /// not know how objects are made: the caller passes this in.
@@ -105,7 +106,11 @@ pub(super) fn parse(
                 accept(
                     &mut frames,
                     &mut root,
-                    string.map_or(Value::Null, Value::from),
+                    match string {
+                        Some(Cow::Borrowed(bytes)) => Value::from(bytes),
+                        Some(Cow::Owned(bytes)) => Value::from(bytes),
+                        None => Value::Null,
+                    },
                     flags,
                 )?;
             }
@@ -149,7 +154,11 @@ impl Frame {
     /// Takes the token if it is a comma, colon or key, which only move the
     /// state on; returns it if it is for the parser (a value, an opening or
     /// a closing bracket); fails if it does not belong here.
-    fn advance(&mut self, token: Token, flags: DecodeFlags) -> Result<Option<Token>, Error> {
+    fn advance<'a>(
+        &mut self,
+        token: Token<'a>,
+        flags: DecodeFlags,
+    ) -> Result<Option<Token<'a>>, Error> {
         match self.state {
             State::First if matches!(token, Token::Close(_)) => {}
             State::Comma => match token {
@@ -176,9 +185,12 @@ impl Frame {
                     return Err(Error::Syntax);
                 };
                 if let (Some(members), Some(name)) = (&mut self.values, name) {
-                    let name = name.into();
+                    let name = match name {
+                        Cow::Borrowed(bytes) => bytes.into(),
+                        Cow::Owned(bytes) => bytes.into(),
+                    };
                     members.key = Some(if flags.associative {
-                        ArrayKey::from_value(&Value::String(name)).map_err(|_| Error::Syntax)?
+                        ArrayKey::from_string(name)
                     } else {
                         ArrayKey::String(name)
                     });

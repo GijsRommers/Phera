@@ -1,9 +1,33 @@
 //! `#[Deprecated(message: 'Use newApi', since: '2')]` reports at the call site.
 
+use crate::calls::frame_view::FrameView;
 use crate::{Vm, diagnostics::SourceLocation};
 use phera_bytecode::reflection::{Attribute, Initializer};
 use phera_bytecode::{CallResult, Instruction};
 use phera_extension_api::NativeError;
+
+/// Whether the call that `caller` is making is a statement of its own, as in
+/// `f();`.
+pub(crate) fn discards_result(caller: FrameView<'_>) -> bool {
+    matches!(
+        caller
+            .function()
+            .instructions
+            .get(caller.ip().saturating_sub(1)),
+        Some(
+            Instruction::Call {
+                result: CallResult::Discarded,
+                ..
+            } | Instruction::CallDirect {
+                result: CallResult::Discarded,
+                ..
+            } | Instruction::CallMethod {
+                result: CallResult::Discarded,
+                ..
+            }
+        )
+    )
+}
 
 impl Vm {
     pub(crate) fn function_attribute_diagnostics(&mut self) -> Result<(), NativeError> {
@@ -16,26 +40,7 @@ impl Vm {
             file: caller.unit().file.clone(),
             line: caller.line(),
         });
-        let discard = caller.is_some_and(|caller| {
-            matches!(
-                caller
-                    .function()
-                    .instructions
-                    .get(caller.ip().saturating_sub(1)),
-                Some(
-                    Instruction::Call {
-                        result: CallResult::Discarded,
-                        ..
-                    } | Instruction::CallDirect {
-                        result: CallResult::Discarded,
-                        ..
-                    } | Instruction::CallMethod {
-                        result: CallResult::Discarded,
-                        ..
-                    }
-                )
-            )
-        });
+        let discard = caller.is_some_and(discards_result);
         let name = self.code.function_name(frame.frame.function);
         let is_method = name.contains("::") && !name.starts_with("{closure:");
         let kind = if is_method { "Method" } else { "Function" };

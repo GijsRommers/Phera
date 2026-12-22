@@ -391,7 +391,7 @@ pub fn aot2_u0_f5_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: i64
             i3 = 7;
             let t21 = {
                 let t22 = box_int(rt, i3);
-                let t23 = slow_static(rt, &AOT2_U0_F5, 1, this, DENSE_CLASS | 122, &[r0, t22], &[r0, Aot2Val::raw_int(i1)]);
+                let t23 = slow_static(rt, &AOT2_U0_F5, 1, this, DENSE_CLASS | 123, &[r0, t22], &[r0, Aot2Val::raw_int(i1)]);
                 drop_ref(rt, t22);
                 t23
             };
@@ -3556,7 +3556,7 @@ pub fn aot2_u0_f50_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 break 'd 0;
             }
             let t7 = rt.class_of(r0);
-            let t6 = if t7 == 98 {
+            let t6 = if t7 == 99 {
                 if !enter(rt, &AOT2_U0_F50, 1, this, &[]) { break 'd 1; }
                 let t8 = aot2_u0_f27_a0(rt, r0.handle());
                 rt.pop_shadow();
@@ -3611,7 +3611,7 @@ pub fn aot2_u0_f51_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 break 'd 0;
             }
             let t7 = rt.class_of(r0);
-            let t6 = if t7 == 98 {
+            let t6 = if t7 == 99 {
                 if !enter(rt, &AOT2_U0_F51, 1, this, &[]) { break 'd 1; }
                 let t8 = aot2_u0_f28_a0(rt, r0.handle());
                 rt.pop_shadow();
@@ -3879,7 +3879,7 @@ pub fn aot2_u0_f57_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r2 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t7 = rt.instantiate(DENSE_CLASS | 98, 57);
+            let t7 = rt.instantiate(DENSE_CLASS | 99, 57);
             if t7.declined() {
                 break 'd 0;
             }
@@ -5108,6 +5108,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         ClassRow { name: "parseerror", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "parserfailure", unit: 0, class: 3, layout: 0 },
         ClassRow { name: "pdoexception", unit: 4294967295, class: 0, layout: 0 },
+        ClassRow { name: "pdostatement", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\grpc\\statusexception", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\http\\clientexception", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\notsupportedexception", unit: 4294967295, class: 0, layout: 0 },
@@ -5366,8 +5367,8 @@ pub static TABLES: ProgramTables = ProgramTables {
         46, 49, 50, 51, 54, 55, 56, 57,
     ],
     loops: &[
-        LoopRow { function: 0, pc: 28, wants: &[Wanted { slot: 0, mask: 0x80, class: Some((true, 98)) }, Wanted { slot: 1, mask: 0x8, class: None }, Wanted { slot: 2, mask: 0x8, class: None }], entry: aot2_u0_f0_l28::<Vm> },
-        LoopRow { function: 0, pc: 107, wants: &[Wanted { slot: 0, mask: 0x80, class: Some((true, 98)) }, Wanted { slot: 1, mask: 0x8, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x80, class: Some((true, 98)) }, Wanted { slot: 4, mask: 0x80, class: Some((true, 67)) }, Wanted { slot: 5, mask: 0x20, class: None }], entry: aot2_u0_f0_l107::<Vm> },
+        LoopRow { function: 0, pc: 28, wants: &[Wanted { slot: 0, mask: 0x80, class: Some((true, 99)) }, Wanted { slot: 1, mask: 0x8, class: None }, Wanted { slot: 2, mask: 0x8, class: None }], entry: aot2_u0_f0_l28::<Vm> },
+        LoopRow { function: 0, pc: 107, wants: &[Wanted { slot: 0, mask: 0x80, class: Some((true, 99)) }, Wanted { slot: 1, mask: 0x8, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x80, class: Some((true, 99)) }, Wanted { slot: 4, mask: 0x80, class: Some((true, 67)) }, Wanted { slot: 5, mask: 0x20, class: None }], entry: aot2_u0_f0_l107::<Vm> },
         LoopRow { function: 3, pc: 2, wants: &[Wanted { slot: 0, mask: 0x3ff, class: None }, Wanted { slot: 8, mask: 0x100, class: None }], entry: aot2_u0_f3_l2::<Vm> },
         LoopRow { function: 12, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x8, class: None }, Wanted { slot: 2, mask: 0x8, class: None }], entry: aot2_u0_f12_l3::<Vm> },
     ],
@@ -5376,10 +5377,10 @@ pub static TABLES: ProgramTables = ProgramTables {
     ],
     collectors: &[],
     closures: &[
-        ClosureRow { function: 14, scope: Some(98), is_static: true, references: 0x0 },
-        ClosureRow { function: 15, scope: Some(98), is_static: true, references: 0x0 },
-        ClosureRow { function: 16, scope: Some(98), is_static: true, references: 0x0 },
-        ClosureRow { function: 26, scope: Some(98), is_static: true, references: 0x0 },
+        ClosureRow { function: 14, scope: Some(99), is_static: true, references: 0x0 },
+        ClosureRow { function: 15, scope: Some(99), is_static: true, references: 0x0 },
+        ClosureRow { function: 16, scope: Some(99), is_static: true, references: 0x0 },
+        ClosureRow { function: 26, scope: Some(99), is_static: true, references: 0x0 },
         ClosureRow { function: 42, scope: None, is_static: false, references: 0x0 },
         ClosureRow { function: 43, scope: None, is_static: false, references: 0x0 },
         ClosureRow { function: 44, scope: None, is_static: false, references: 0x0 },

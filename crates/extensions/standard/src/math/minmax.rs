@@ -11,8 +11,29 @@ use crate::arguments::given_type;
 pub(super) fn register(registry: &mut Registry) {
     registry.register_sync_selector("max", |slots| scalar_window(slots).then_some(max));
     registry.register_sync_selector("min", |slots| scalar_window(slots).then_some(min));
+    registry.register_quiet("min", |_, slots| integer_extremum(slots, Extremum::Minimum));
+    registry.register_quiet("max", |_, slots| integer_extremum(slots, Extremum::Maximum));
     registry.function_with_native_frame(MAX);
     registry.function_with_native_frame(MIN);
+}
+
+fn integer_extremum(slots: &[Option<Value>], extremum: Extremum) -> Option<Value> {
+    let [Some(Value::Array(array))] = slots else {
+        return None;
+    };
+    let mut values = array.values();
+    let Value::Int(mut best) = *values.next()? else {
+        return None;
+    };
+    for value in values {
+        let Value::Int(n) = value else {
+            return None;
+        };
+        if extremum.prefers(*n, best) {
+            best = *n;
+        }
+    }
+    Some(Value::Int(best))
 }
 
 fn scalar(value: &Value) -> bool {

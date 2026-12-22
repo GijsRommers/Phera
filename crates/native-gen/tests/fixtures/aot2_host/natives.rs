@@ -2400,7 +2400,7 @@ pub fn aot2_u0_f30_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 break 'd 0;
             }
             let t7 = rt.class_of(r0);
-            let t6 = if t7 == 155 {
+            let t6 = if t7 == 156 {
                 if !enter(rt, &AOT2_U0_F30, 1, this, &[]) { break 'd 1; }
                 let t8 = aot2_u0_f23_a0(rt, r0.handle());
                 rt.pop_shadow();
@@ -2455,7 +2455,7 @@ pub fn aot2_u0_f31_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 break 'd 0;
             }
             let t7 = rt.class_of(r0);
-            let t6 = if t7 == 155 {
+            let t6 = if t7 == 156 {
                 if !enter(rt, &AOT2_U0_F31, 1, this, &[]) { break 'd 1; }
                 let t8 = aot2_u0_f24_a0(rt, r0.handle());
                 rt.pop_shadow();
@@ -2744,7 +2744,7 @@ pub fn aot2_u0_f33_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 break 'd 0;
             }
             let t7 = rt.class_of(r0);
-            let t6 = if t7 == 155 {
+            let t6 = if t7 == 156 {
                 if !enter(rt, &AOT2_U0_F33, 1, this, &[]) { break 'd 1; }
                 let t8 = aot2_u0_f25_a0(rt, r0.handle());
                 rt.pop_shadow();
@@ -6933,6 +6933,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         ClassRow { name: "parentiterator", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "parseerror", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "pdoexception", unit: 4294967295, class: 0, layout: 0 },
+        ClassRow { name: "pdostatement", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\grpc\\statusexception", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\http\\clientexception", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\notsupportedexception", unit: 4294967295, class: 0, layout: 0 },

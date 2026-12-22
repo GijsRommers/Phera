@@ -2483,6 +2483,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         ClassRow { name: "parentiterator", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "parseerror", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "pdoexception", unit: 4294967295, class: 0, layout: 0 },
+        ClassRow { name: "pdostatement", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\grpc\\statusexception", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\http\\clientexception", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\notsupportedexception", unit: 4294967295, class: 0, layout: 0 },
@@ -2716,9 +2717,9 @@ pub static TABLES: ProgramTables = ProgramTables {
         26, 27,
     ],
     loops: &[
-        LoopRow { function: 0, pc: 196, wants: &[Wanted { slot: 0, mask: 0x80, class: Some((true, 88)) }, Wanted { slot: 1, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x280, class: None }, Wanted { slot: 3, mask: 0x20, class: None }, Wanted { slot: 4, mask: 0x20, class: None }, Wanted { slot: 5, mask: 0x1ff, class: None }, Wanted { slot: 6, mask: 0x3ff, class: None }, Wanted { slot: 80, mask: 0x100, class: None }], entry: aot2_u0_f0_l196::<Vm> },
+        LoopRow { function: 0, pc: 196, wants: &[Wanted { slot: 0, mask: 0x80, class: Some((true, 89)) }, Wanted { slot: 1, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x280, class: None }, Wanted { slot: 3, mask: 0x20, class: None }, Wanted { slot: 4, mask: 0x20, class: None }, Wanted { slot: 5, mask: 0x1ff, class: None }, Wanted { slot: 6, mask: 0x3ff, class: None }, Wanted { slot: 80, mask: 0x100, class: None }], entry: aot2_u0_f0_l196::<Vm> },
         LoopRow { function: 4, pc: 4, wants: &[Wanted { slot: 0, mask: 0x58, class: None }, Wanted { slot: 1, mask: 0x3ff, class: None }, Wanted { slot: 8, mask: 0x100, class: None }], entry: aot2_u0_f4_l4::<Vm> },
-        LoopRow { function: 6, pc: 4, wants: &[Wanted { slot: 0, mask: 0x80, class: Some((false, 88)) }, Wanted { slot: 1, mask: 0x8, class: None }, Wanted { slot: 2, mask: 0x58, class: None }, Wanted { slot: 3, mask: 0x8, class: None }], entry: aot2_u0_f6_l4::<Vm> },
+        LoopRow { function: 6, pc: 4, wants: &[Wanted { slot: 0, mask: 0x80, class: Some((false, 89)) }, Wanted { slot: 1, mask: 0x8, class: None }, Wanted { slot: 2, mask: 0x58, class: None }, Wanted { slot: 3, mask: 0x8, class: None }], entry: aot2_u0_f6_l4::<Vm> },
     ],
     wants: &[
         (12, &[Wanted { slot: 0, mask: 0x20, class: None }]),

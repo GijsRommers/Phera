@@ -90,6 +90,21 @@ pub(super) fn register_lean_selectors(registry: &mut phera_extension_api::Regist
     });
 }
 
+/// A run of consecutive integer keys can be installed directly. Check
+/// before allocating so a duplicate still overwrites its original slot.
+fn consecutive_keys(keys: &PhpArray) -> Option<i64> {
+    let (_, slots) = keys.dense_slots()?;
+    let Value::Int(start) = slots.first()?.as_ref()? else {
+        return None;
+    };
+    for (offset, slot) in slots.iter().enumerate().skip(1) {
+        if !matches!(slot, Some(Value::Int(n)) if start.checked_add(offset as i64) == Some(*n)) {
+            return None;
+        }
+    }
+    Some(*start)
+}
+
 fn combine_plain(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let keys = required_array(arguments, 0);
     let values = required_array(arguments, 1);
@@ -102,11 +117,16 @@ fn combine_plain(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResu
             ),
         ));
     }
+    if let Some(start) = consecutive_keys(keys)
+        && let Some(result) = values.copy_dense_range(0..values.len(), start)
+    {
+        return Ok(Value::from(result));
+    }
     let mut result = PhpArray::with_capacity(keys.len());
     for (key, value) in keys.values().zip(values.values()) {
         let key = plain_key(key)
             .map_err(|error| context.native_call_error("array_combine", arguments, error))?;
-        result.insert(key, value.clone());
+        result.insert(key, values.copy_element(value));
     }
     Ok(Value::from(result))
 }
@@ -133,7 +153,10 @@ async fn combine(context: &mut dyn Context, arguments: &[Value]) -> NativeResult
     }
     let mut result = PhpArray::with_capacity(keys.len());
     for (key, value) in keys.values().zip(values.values()) {
-        result.insert(key_from_string(context, key).await?, value.clone());
+        result.insert(
+            key_from_string(context, key).await?,
+            values.copy_element(value),
+        );
     }
     Ok(Value::from(result))
 }
@@ -158,6 +181,12 @@ pub fn flip(
     array: &PhpArray,
     diagnostics: &mut dyn phera_extension_api::Diagnostics,
 ) -> Result<PhpArray, NativeError> {
+    if let Some((base, slots)) = array.dense_slots()
+        && let Some(start) = consecutive_keys(array)
+    {
+        let keys = (0..slots.len()).map(|i| Value::Int(base + i as i64));
+        return Ok(PhpArray::from_indexed_values(start, keys)?);
+    }
     let mut result = PhpArray::with_capacity(array.len());
     for (key, value) in array.iter() {
         if matches!(
@@ -275,6 +304,9 @@ fn array_pad(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     }
     let padding = wanted - array.len() as u64;
     let value = &arguments[2];
+    if let Some(result) = array.pad_list(value, padding as usize, length < 0) {
+        return Ok(Value::from(result));
+    }
     let mut result = PhpArray::with_capacity(wanted as usize);
     if length < 0 {
         for _ in 0..padding {

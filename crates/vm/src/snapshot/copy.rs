@@ -55,7 +55,7 @@ impl Vm {
         &self,
         recycled: Option<RecycledTables>,
         layout: Option<&SnapshotLayout>,
-        code_recycle: Option<CodeRecycle>,
+        mut code_recycle: Option<CodeRecycle>,
     ) -> Result<(Vm, Option<SnapshotLayout>), SnapshotRefusal> {
         self.check_forkable()?;
         // Generators the boot made are released into the fork's own queue.
@@ -71,7 +71,14 @@ impl Vm {
         let tracked_slots = self.classes.objects.len();
         let mut fork = Fork::with_layout(self.classes.ids(), &natives, tracked_slots, layout);
         let (recycled_code, recycled_local_classes) = match recycled {
-            Some(tables) => (Some(tables.code), Some(tables.local_classes)),
+            Some(tables) => {
+                if let Some(slot) = tables.graph.and_then(Rc::into_inner)
+                    && let Some(graph) = slot.into_inner()
+                {
+                    fork.reuse(graph);
+                }
+                (Some(tables.code), Some(tables.local_classes))
+            }
             None => (None, None),
         };
         let globals = self.globals.fork_copy(&mut fork);
@@ -126,6 +133,11 @@ impl Vm {
                     })?;
                 }
             }
+        }
+        let mut snapshot = self.snapshot.forked();
+        if let Some(recycle) = &mut code_recycle {
+            snapshot.graph_guard = recycle.graph.clone().map(super::boot::GraphGuard);
+            recycle.arrays = fork.recycle_arrays();
         }
         let ids = fork.ids().clone();
         #[cfg(debug_assertions)]
@@ -206,7 +218,7 @@ impl Vm {
                 active_fiber: None,
                 fiber_bailout: false,
                 suspended_fibers: Default::default(),
-                snapshot: self.snapshot.forked(),
+                snapshot,
                 debugger: None,
                 debug_evaluating: false,
                 websocket_sink: self.websocket_sink.clone(),

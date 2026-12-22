@@ -26,9 +26,17 @@ pub fn push_literal(output: &mut String, value: &BoundValue, mysql: bool) {
         BoundValue::Bool(value) => output.push_str(match (mysql, value) {
             (true, true) => "1",
             (true, false) => "0",
-            (false, true) => "true",
-            (false, false) => "false",
+            (false, true) => "'t'",
+            (false, false) => "'f'",
         }),
+        // PostgreSQL's text form of bytea: `'\x76'`.
+        BoundValue::Blob(bytes) if !mysql => {
+            output.push_str("'\\x");
+            for byte in bytes {
+                let _ = write!(output, "{byte:02x}");
+            }
+            output.push('\'');
+        }
         BoundValue::String(bytes) | BoundValue::Blob(bytes) => push_quote(output, bytes, mysql),
     }
 }

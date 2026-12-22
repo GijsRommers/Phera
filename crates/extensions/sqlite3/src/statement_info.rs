@@ -54,23 +54,44 @@ pub fn sql<'a>(
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
-        let state = state(this.as_ref()).map_err(|_| {
-            NativeError::error(
-                "The SQLite3 object has not been correctly initialised or is already closed",
-            )
-        })?;
-        let (handle, bound) = {
-            let s = state.borrow();
-            (s.handle.clone().ok_or_else(closed)?, bindings(context, &s)?)
-        };
-        handle
-            .bind(bound)
-            .await
-            .map_err(|e| NativeError::error(e.message))?;
-        if !args::bool(&arguments, 0).unwrap_or(false) {
-            return Ok(Value::from(state.borrow().sql.clone()));
-        }
+        let state = state(this.as_ref())?;
         let handle = state.borrow().handle.clone().ok_or_else(closed)?;
+        let bound = bindings(context, &state).await?;
+        if state.borrow().stepped.get() {
+            // SQLite refuses each value while the statement runs.
+            let session = state.borrow().session.clone();
+            let mut thrown = None;
+            for (index, _) in bound {
+                let failed = session.fail_with(
+                    context,
+                    phera_sqlite::Error::misuse(),
+                    "SQLite3Stmt::getSQL",
+                    format!("Unable to bind parameter number {index}"),
+                );
+                if let Err(error) = failed {
+                    thrown = Some(match thrown {
+                        Some(previous) => context.chain_exception(error, previous),
+                        None => error,
+                    });
+                }
+            }
+            if let Some(error) = thrown {
+                return Err(error);
+            }
+        } else {
+            handle
+                .bind(bound)
+                .await
+                .map_err(|e| NativeError::error(e.message))?;
+        }
+        if !args::bool(&arguments, 0).unwrap_or(false) {
+            return Ok(Value::from(
+                handle
+                    .source()
+                    .await
+                    .map_err(|e| NativeError::error(e.message))?,
+            ));
+        }
         Ok(handle
             .expanded_sql()
             .await

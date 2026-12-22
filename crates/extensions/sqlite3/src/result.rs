@@ -1,6 +1,6 @@
 //! `fetchArray(SQLITE3_BOTH)` emits the numeric key before the column name.
 
-use crate::statement::State;
+use crate::statement::{State, rewind};
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value, args,
 };
@@ -96,6 +96,8 @@ pub fn fetch<'a>(
                 s.session.clone(),
             )
         };
+        state.statement.borrow().stepped.set(true);
+        state.statement.borrow().failed.replace(None);
         let result = if started {
             handle.fetch().await
         } else {
@@ -117,12 +119,19 @@ pub fn fetch<'a>(
                     None => Ok(Value::Bool(false)),
                 }
             }
-            Err(error) => session.fail(
-                context,
-                error,
-                "SQLite3Result::fetchArray",
-                "Unable to execute statement: ",
-            ),
+            Err(error) => {
+                {
+                    let s = state.statement.borrow();
+                    s.started.set(false);
+                    s.failed.replace(Some(error.clone()));
+                }
+                session.fail(
+                    context,
+                    error,
+                    "SQLite3Result::fetchArray",
+                    "Unable to execute statement: ",
+                )
+            }
         }
     })
 }
@@ -189,15 +198,7 @@ pub fn reset<'a>(
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
         let state = state(this.as_ref())?;
-        let handle = state.statement.borrow().handle.clone().ok_or_else(closed)?;
-        handle
-            .reset()
-            .await
-            .map_err(|e| NativeError::error(e.message))?;
-        state.statement.borrow().session.success();
-        state.statement.borrow().started.set(false);
-        state.statement.borrow().current.replace(None);
-        Ok(Value::Bool(true))
+        Ok(Value::Bool(rewind(&state.statement).await?.is_ok()))
     })
 }
 

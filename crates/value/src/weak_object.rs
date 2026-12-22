@@ -53,6 +53,12 @@ impl WeakObject {
         }
     }
 
+    /// An exact address check excludes a reused id. A destructor handover
+    /// needs the ordinary upgrade through the incarnation table.
+    pub(crate) fn snapshot_slot(&self) -> (usize, *const Object) {
+        (self.id.saturating_sub(1) as usize, self.object.as_ptr())
+    }
+
     /// The object, while PHP still considers it alive.
     pub fn upgrade(&self) -> Option<Rc<Object>> {
         if let Some(object) = self.object.upgrade() {

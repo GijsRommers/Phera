@@ -6,8 +6,8 @@ use foldhash::{HashSet, HashSetExt};
 use std::cmp::Ordering;
 
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeEnv, NativeResult, Param, ParamType, PhpArray,
-    Registry, Value, args, finish_now,
+    ArrayKey, Context, FunctionEntry, LocalFuture, NativeEnv, NativeResult, Param, ParamType,
+    PhpArray, Registry, Value, args, finish_now,
 };
 
 use super::ordering::SortFlags;
@@ -84,7 +84,7 @@ async fn difference(context: &mut dyn Context, arguments: &[Value]) -> NativeRes
     let mut result = PhpArray::new();
     for (key, value) in array.iter() {
         if !excluded.contains(&stringify(context, value).await?) {
-            result.insert(key, value.clone());
+            result.insert(key, array.copy_element(value));
         }
     }
     Ok(Value::from(result))
@@ -180,14 +180,36 @@ enum Keep {
 }
 
 fn keep_keys(arguments: &[Value], keep: Keep) -> NativeResult {
+    // With two dense integer ranges, intersection is one slice. So is
+    // difference unless it removes an interior range.
+    if let [Value::Array(a), Value::Array(b)] = arguments
+        && let Some((base, slots)) = a.dense_slots()
+        && let Some((other, right)) = b.dense_slots()
+    {
+        let len = slots.len();
+        let start = (other - base).clamp(0, len as i64) as usize;
+        let end = (other - base + right.len() as i64).clamp(0, len as i64) as usize;
+        let range = match keep {
+            Keep::InAll => Some(start..end),
+            Keep::InNone if start == 0 => Some(end..len),
+            Keep::InNone if end == len => Some(0..start),
+            _ => None,
+        };
+        if let Some(range) = range
+            && let Some(result) = a.copy_dense_range(range.clone(), base + range.start as i64)
+        {
+            return Ok(Value::from(result));
+        }
+    }
     let mut result = PhpArray::new();
-    'entries: for (key, value) in required_array(arguments, 0).iter() {
+    let array = required_array(arguments, 0);
+    'entries: for (key, value) in array.iter() {
         for other in other_arrays(arguments) {
             if other.contains_key(&key) != (keep == Keep::InAll) {
                 continue 'entries;
             }
         }
-        result.insert(key, value.clone());
+        result.insert(key, array.copy_element(value));
     }
     Ok(Value::from(result))
 }
@@ -242,15 +264,96 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
         if array.len() <= 1 {
             return Some(Value::Array(array.clone()));
         }
-        let mut seen = HashSet::new();
-        let mut result = PhpArray::new();
-        for (key, value) in array.iter() {
-            if seen.insert(value.as_str_bytes()?) {
-                result.insert(key, value.clone());
+        let mut seen = HashSet::with_capacity(array.len());
+        selected(array, |_, value| Some(seen.insert(string_key(value)?)))
+    });
+    registry.register_quiet("array_diff", |_, slots| plain_set(slots, Keep::InNone));
+    registry.register_quiet("array_intersect", |_, slots| plain_set(slots, Keep::InAll));
+    registry.register_quiet("array_diff_assoc", |_, slots| {
+        plain_assoc(slots, Keep::InNone)
+    });
+    registry.register_quiet("array_intersect_assoc", |_, slots| {
+        plain_assoc(slots, Keep::InAll)
+    });
+}
+
+/// An integer and its canonical decimal spelling have the same string
+/// representation. Array keys implement precisely this normalization, so
+/// mixed inputs need neither temporary decimal strings nor a second pass.
+fn string_key(value: &Value) -> Option<ArrayKey> {
+    Some(match value {
+        Value::Int(n) => ArrayKey::Int(*n),
+        Value::InternedStr(s) => s.to_array_key(),
+        Value::String(s) => ArrayKey::from_string(s.clone()),
+        Value::Bool(true) => ArrayKey::Int(1),
+        Value::Bool(false) | Value::Null => ArrayKey::interned(b""),
+        _ => return None,
+    })
+}
+
+/// The result is a fresh array. Only keys actually retained contribute to
+/// the next append index. Declining here cannot repeat a conversion or warning.
+fn selected(
+    array: &PhpArray,
+    mut keep: impl FnMut(&ArrayKey, &Value) -> Option<bool>,
+) -> Option<Value> {
+    if let Some((base, slots)) = array.dense_slots() {
+        let mut result = PhpArray::with_capacity(slots.len());
+        for (i, slot) in slots.iter().enumerate() {
+            let key = base + i as i64;
+            let value = slot.as_ref().expect("dense list");
+            if keep(&ArrayKey::Int(key), value)? {
+                result.insert_int(key, array.copy_element(value));
             }
         }
-        Some(Value::from(result))
-    });
+        return Some(Value::from(result));
+    }
+    let mut result = PhpArray::with_capacity(array.len());
+    for (key, value) in array.iter() {
+        if keep(&key, value)? {
+            result.insert(key, array.copy_element(value));
+        }
+    }
+    Some(Value::from(result))
+}
+
+fn plain_set(slots: &[Option<Value>], keep: Keep) -> Option<Value> {
+    let [Some(Value::Array(first)), Some(Value::Array(other))] = slots else {
+        return None;
+    };
+    if first.len() <= 1 || other.is_empty() {
+        return None;
+    }
+    let mut values = HashSet::with_capacity(other.len());
+    for value in other.values() {
+        values.insert(string_key(value)?);
+    }
+    if keep == Keep::InNone {
+        return selected(first, |_, v| Some(!values.contains(&string_key(v)?)));
+    }
+    // Intersection starts with a copy and unsets rejected entries. Its
+    // cursor and next free key therefore come from the original array.
+    let mut result = (**first).clone();
+    for (key, value) in first.iter() {
+        let value = value.try_deref().ok()?;
+        if !values.contains(&string_key(&value)?) {
+            result.remove(&key);
+        }
+    }
+    Some(Value::from(result))
+}
+
+fn plain_assoc(slots: &[Option<Value>], keep: Keep) -> Option<Value> {
+    let [Some(Value::Array(first)), Some(Value::Array(other))] = slots else {
+        return None;
+    };
+    selected(first, |key, value| {
+        let equal = match other.get(key) {
+            Some(other) => string_key(value)? == string_key(other)?,
+            None => false,
+        };
+        Some(equal == (keep == Keep::InAll))
+    })
 }
 
 /// The general body, which without objects never waits, so that its first
@@ -279,7 +382,7 @@ async fn unique(context: &mut dyn Context, arguments: &[Value]) -> NativeResult 
         let mut result = PhpArray::new();
         for (key, value) in array.iter() {
             if seen.insert(stringify(context, value).await?) {
-                result.insert(key, value.clone());
+                result.insert(key, array.copy_element(value));
             }
         }
         return Ok(Value::from(result));

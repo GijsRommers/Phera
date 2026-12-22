@@ -3330,6 +3330,7 @@ name = "phera-ext-pdo"
 version = "0.1.0"
 dependencies = [
  "foldhash",
+ "indexmap",
  "mysql_async",
  "phera-db-drivers",
  "phera-extension-api",

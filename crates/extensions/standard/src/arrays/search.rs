@@ -61,6 +61,9 @@ pub fn contains(
     strict: bool,
     diagnostics: &mut dyn phera_extension_api::Diagnostics,
 ) -> Result<bool, NativeError> {
+    if strict && let Some(key) = array.strict_scalar_search(needle) {
+        return Ok(key.is_some());
+    }
     let equality = Equality::from_strict(strict);
     for value in array.values() {
         if equality.equal_sync(diagnostics, needle, value)? {
@@ -87,6 +90,9 @@ pub fn search(
     strict: bool,
     diagnostics: &mut dyn phera_extension_api::Diagnostics,
 ) -> Result<Option<phera_extension_api::ArrayKey>, NativeError> {
+    if strict && let Some(key) = array.strict_scalar_search(needle) {
+        return Ok(key);
+    }
     let equality = Equality::from_strict(strict);
     for (key, value) in array.iter() {
         if equality.equal_sync(diagnostics, needle, value)? {

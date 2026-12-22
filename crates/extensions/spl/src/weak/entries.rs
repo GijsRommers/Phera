@@ -99,7 +99,7 @@ impl Entries {
     /// The entry at `index` of the insertion order, if it is live.
     pub(super) fn at(&self, index: usize) -> Option<(Rc<Object>, Value)> {
         let key = self.keys.get(index)?.as_ref()?.upgrade()?;
-        let value = key.with_attachment(self.owner, |attached| {
+        let value = key.read_attachment(self.owner, |attached| {
             (attached.slot as usize == index).then(|| attached.value.clone())
         })??;
         Some((key, value))
@@ -139,7 +139,7 @@ impl Entries {
             return false;
         };
         weak.upgrade().is_some_and(|key| {
-            key.with_attachment(self.owner, |attached| attached.slot as usize == index)
+            key.read_attachment(self.owner, |attached| attached.slot as usize == index)
                 .unwrap_or(false)
         })
     }

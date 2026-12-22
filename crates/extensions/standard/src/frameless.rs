@@ -83,43 +83,71 @@ impl<'a> From<&'a Value> for FormatArg<'a> {
     }
 }
 
-/// A miss (including stack capacity) resumes the full formatter before any effects.
+/// A miss resumes the full formatter before any observable effects.
+/// Handle literal bytes, strings and decimal integers, including field
+/// widths. Larger padding and nontrivial flags use the full parser.
 pub fn sprintf<'a>(
     format: &[u8],
     values: impl IntoIterator<Item = FormatArg<'a>>,
 ) -> Option<PhpString> {
-    use std::io::Write;
-    let mut bytes = [0u8; 256];
-    let mut out = &mut bytes[..];
+    use phera_extension_api::value::{StringBuilder, integer_digits};
+    let mut out = StringBuilder::new();
     let mut args = values.into_iter();
     let mut rest = format;
     while let Some(at) = memchr::memchr(b'%', rest) {
-        out.write_all(&rest[..at]).ok()?;
-        match *rest.get(at + 1)? {
-            b'%' => out.write_all(b"%").ok()?,
-            b's' => {
-                let FormatArg::Bytes(text) = args.next()? else {
-                    return None;
-                };
-                out.write_all(text).ok()?;
+        out.push(&rest[..at]);
+        rest = &rest[at + 1..];
+        if let Some(tail) = rest.strip_prefix(b"%") {
+            out.push(b"%");
+            rest = tail;
+            continue;
+        }
+        let zero = rest.first() == Some(&b'0');
+        let mut width = 0;
+        while let Some(&digit @ b'0'..=b'9') = rest.first() {
+            width = width * 10 + usize::from(digit - b'0');
+            if width > 64 {
+                return None;
             }
-            spec @ (b'd' | b'u') => {
-                let FormatArg::Int(number) = args.next()? else {
-                    return None;
-                };
-                if spec == b'd' {
-                    write!(out, "{number}").ok()?
-                } else {
-                    write!(out, "{}", number as u64).ok()?
-                }
+            rest = &rest[1..];
+        }
+        let (&spec, tail) = rest.split_first()?;
+        rest = tail;
+        let digits;
+        let mut text = match (spec, args.next()?) {
+            (b's', FormatArg::Bytes(text)) => text,
+            (b'u', FormatArg::Int(n)) if n < 0 => {
+                use std::io::Write;
+                let mut buf = [0; 20];
+                let mut dest = &mut buf[..];
+                write!(dest, "{}", n as u64).ok()?;
+                let len = 20 - dest.len();
+                digits = buf;
+                &digits[..len]
+            }
+            (b'd' | b'u', FormatArg::Int(n)) => {
+                let start;
+                (digits, start) = integer_digits(n);
+                &digits[start..]
             }
             _ => return None,
+        };
+        let padding = width.saturating_sub(text.len());
+        if padding > 0 {
+            if zero && spec == b'd' && text.starts_with(b"-") {
+                out.push(b"-");
+                text = &text[1..];
+            }
+            out.push(if zero {
+                &[b'0'; 64][..padding]
+            } else {
+                &[b' '; 64][..padding]
+            });
         }
-        rest = &rest[at + 2..];
+        out.push(text);
     }
-    out.write_all(rest).ok()?;
-    let len = 256 - out.len();
-    Some(PhpString::from(&bytes[..len]))
+    out.push(rest);
+    Some(out.finish())
 }
 
 pub fn strpos(s: &[u8], needle: &[u8], offset: i64) -> Result<Option<usize>, NativeError> {

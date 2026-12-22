@@ -1,27 +1,9 @@
-//! SQLite binds `PARAM_BOOL` floats as integers; PDO normalizes integer inputs first.
+//! SQLite binds `PARAM_BOOL` floats as integers; PDO converts integer inputs while registering them.
 
 use crate::parameters::{Binding, ParameterType};
-use phera_extension_api::value::{to_bool, to_int, to_php_string};
+use phera_extension_api::value::{to_int, to_php_string};
 use phera_extension_api::{Context, NativeError, Value};
 use phera_sqlite::Cell;
-
-pub fn normalize(context: &mut dyn Context, binding: &mut Binding) -> Result<(), NativeError> {
-    let value = binding.value.deref().clone();
-    let normalized = match (binding.kind, &value) {
-        (ParameterType::String, value) if !value.is_null() => {
-            Value::String(to_php_string(value, context.diagnostics())?)
-        }
-        (ParameterType::Int, Value::Bool(value)) => Value::Int(i64::from(*value)),
-        (ParameterType::Bool, Value::Int(_)) => Value::Bool(to_bool(&value)),
-        _ => value,
-    };
-    if let Value::Reference(reference) = &binding.value {
-        *reference.borrow_mut() = normalized;
-    } else {
-        binding.value = normalized;
-    }
-    Ok(())
-}
 
 pub fn read(context: &mut dyn Context, binding: &Binding) -> Result<Cell, NativeError> {
     let value = binding.value.deref().clone();
@@ -54,10 +36,26 @@ pub fn read(context: &mut dyn Context, binding: &Binding) -> Result<Cell, Native
 /// Converts one positional `execute([...])` parameter directly into a SQLite
 /// `Cell` without allocating a `HashMap` or `Binding` wrapper.
 pub fn read_execute_value(context: &mut dyn Context, value: &Value) -> Result<Cell, NativeError> {
+    use phera_extension_api::value::{float_repr_with_precision, integer_digits};
+
+    // Positional execute parameters use PARAM_STR. Format scalars directly
+    // into the bytes sent to SQLite. Leave conversions with observable
+    // diagnostics (including NaN) and object casts to the normal PHP path.
     let value = value.deref();
-    if value.is_null() {
-        return Ok(Cell::Null);
-    }
-    let text = to_php_string(&value, context.diagnostics())?;
-    Ok(Cell::Text(text.as_bytes().to_vec()))
+    let bytes = match &*value {
+        Value::Null => return Ok(Cell::Null),
+        Value::String(text) => text.as_bytes().to_vec(),
+        Value::InternedStr(text) => text.as_bytes().to_vec(),
+        Value::Int(number) => {
+            let (digits, start) = integer_digits(*number);
+            digits[start..].to_vec()
+        }
+        Value::Float(number) if !number.is_nan() => {
+            float_repr_with_precision(*number, context.diagnostics().float_precision()).into_bytes()
+        }
+        Value::Bool(true) => vec![b'1'],
+        Value::Bool(false) => Vec::new(),
+        _ => to_php_string(&value, context.diagnostics())?.into_bytes(),
+    };
+    Ok(Cell::Text(bytes))
 }

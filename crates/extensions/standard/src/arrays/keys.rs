@@ -81,7 +81,7 @@ fn array_keys_unfiltered(_: &mut dyn Context, arguments: &[Value]) -> NativeResu
 }
 
 pub fn keys(array: &PhpArray) -> PhpArray {
-    PhpArray::from_values(array.keys().map(Value::from), array.len())
+    array.keys_list()
 }
 
 async fn collect_keys(context: &mut dyn Context, arguments: Vec<Value>) -> NativeResult {

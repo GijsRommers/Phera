@@ -110,8 +110,13 @@ pub(crate) fn relation_holds(
     class: Option<std::rc::Rc<crate::classes::Class>>,
     target: &str,
 ) -> bool {
-    let target_class = classes.get_ref(target);
-    class.zip(target_class).is_some_and(|(class, target)| {
+    let Some(class) = class else {
+        return false;
+    };
+    if class.name == target {
+        return matches!(query, RelationQuery::IsA);
+    }
+    classes.get_ref(target).is_some_and(|target| {
         class.derives_from_index(target.index)
             && !(matches!(query, RelationQuery::IsSubclassOf) && class.index == target.index)
     })

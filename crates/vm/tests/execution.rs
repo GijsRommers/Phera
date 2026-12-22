@@ -384,10 +384,10 @@ async fn running_out_of_work_at_an_instanceof_repeats_no_step() {
     let source = r#"<?php
 class N {}
 function note(array &$log, int $i): void { $log[0] = $i; }
-function rounds(mixed $x, int $rounds): int {
+function rounds(mixed $x, array $rounds): int {
     $log = [0];
     $steps = 0;
-    foreach (range(1, $rounds) as $i) {
+    foreach ($rounds as $i) {
         note($log, $i);
         $steps++;
         if (!$x instanceof N) { continue; }
@@ -395,7 +395,12 @@ function rounds(mixed $x, int $rounds): int {
     }
     return $steps;
 }
-for ($shift = 0; $shift < 4; $shift++) echo rounds(1, 70001 + $shift), ' ';
+$rounds = [];
+for ($i = 0; $i < 70000; $i++) $rounds[] = $i;
+for ($turn = 0; $turn < 4; $turn++) {
+    $rounds[] = $i;
+    echo rounds(1, $rounds), ' ';
+}
 "#;
     let (status, output) = execute(source, 20).await;
     assert_eq!(status, 0, "{}", String::from_utf8_lossy(&output));

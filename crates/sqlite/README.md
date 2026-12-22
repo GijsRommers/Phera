@@ -6,7 +6,7 @@ $db = new SQLite3('/tmp/app.db');        // the SQLite3 classes
 ```
 
 Both PHP APIs stand on this crate, not on each other. It uses `rusqlite`
-(0.43) with SQLite compiled from its bundled amalgamation, never the system's
+(0.44) with SQLite compiled from its bundled amalgamation, never the system's
 library: a C dependency, accepted because nothing else reads and writes
 SQLite's file format with SQLite's locking and SQL. The crate itself has no
 `unsafe` and no FFI of its own.
@@ -26,10 +26,14 @@ SQLite's read locks until the last row or a reset. Dropping the last handle
 of a statement finalizes it before the database's next command; closing the
 database waits for that.
 
-**Handles are never pooled**, not even with `PDO::ATTR_PERSISTENT`: attached
-databases, temporary tables and pragmas cannot be reset completely, and an
-in-memory database is the data itself. Every open SQLite connection therefore
-costs a thread for as long as it is open.
+Each session has exclusive use of its thread and handle. On Unix an idle
+worker can retain a clean file connection for up to five seconds. It first
+finalizes all statements and checks for unfinished transactions. Only
+read-only query forms qualify. Calls that can change session state, explicit
+close, memory databases, SQLite URIs and shared-cache connections opt out.
+The next open checks the filename, flags, device, inode, timestamps and size.
+SQLite takes its usual locks on each query. The last user of a WAL database
+also closes any parked readers so SQLite can checkpoint and remove sidecars.
 
 ## Build options
 
@@ -57,11 +61,7 @@ PHP's builds do.
   allows idle ones.
 - **Setting the explain mode**: `Pdo\Sqlite::ATTR_EXPLAIN_STATEMENT` and
   `SQLite3Stmt::setExplain` (rusqlite has no safe setter).
-- `SQLite3::query()` and `querySingle()` run only the first statement, also
-  when PHP would run a whole batch because the result is unused (the native
-  API does not know whether it is). `exec()` runs batches.
 - Error state is kept by the wrapper, as rusqlite exposes no
   `sqlite3_errcode`: ordinary failures, extended codes, warnings and row/done
-  codes match, but not every stale-error combination. `getSQL(false)` returns
-  the SQL as submitted; SQL text and file names that are not UTF-8 are
-  converted lossily (bound values keep their bytes).
+  codes match, but not every stale-error combination. SQL text and file names
+  that are not UTF-8 are converted lossily (bound values keep their bytes).

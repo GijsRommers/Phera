@@ -9,6 +9,7 @@
 use crate::error::Error;
 use crate::flags::{DecodeFlags, InvalidUtf8};
 use phera_extension_api::Value;
+use std::borrow::Cow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Container {
@@ -17,9 +18,9 @@ pub(super) enum Container {
 }
 
 #[derive(Debug)]
-pub(super) enum Token {
+pub(super) enum Token<'a> {
     /// The text is kept only when decoding.
-    String(Option<Vec<u8>>),
+    String(Option<Cow<'a, [u8]>>),
     /// A number, `true`, `false` or `null`.
     Value(Value),
     Open(Container),
@@ -58,7 +59,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// Outside strings PHP accepts only the four JSON whitespace characters.
-    pub fn next(&mut self) -> Result<Token, Error> {
+    pub fn next(&mut self) -> Result<Token<'a>, Error> {
         while matches!(self.peek(), Some(b' ' | b'\t' | b'\r' | b'\n')) {
             self.pos += 1;
         }
@@ -131,37 +132,51 @@ impl<'a> Scanner<'a> {
         Err(Error::Utf8)
     }
 
-    /// The bytes of a string, after its opening quote, with escapes decoded.
-    fn string(&mut self) -> Result<Option<Vec<u8>>, Error> {
-        let mut output = self.build_values.then(Vec::new);
+    /// Keep a run in the input until an escape or invalid sequence
+    /// actually changes the bytes. Validation never needs a buffer.
+    fn string(&mut self) -> Result<Option<Cow<'a, [u8]>>, Error> {
+        let mut start = self.pos;
+        let mut output: Option<Vec<u8>> = None;
         loop {
-            match self.peek() {
-                None => return Err(Error::Control),
+            let at = self.pos;
+            match self.take() {
                 Some(b'"') => {
-                    self.pos += 1;
-                    return Ok(output);
+                    let tail = &self.bytes[start..at];
+                    return Ok(self.build_values.then(|| match output {
+                        None => Cow::Borrowed(tail),
+                        Some(mut bytes) => {
+                            bytes.extend_from_slice(tail);
+                            Cow::Owned(bytes)
+                        }
+                    }));
                 }
                 Some(b'\\') => {
-                    self.pos += 1;
-                    self.escape(output.as_mut())?;
+                    let dest = self.build_values.then(|| {
+                        let bytes = output.get_or_insert_with(Vec::new);
+                        bytes.extend_from_slice(&self.bytes[start..at]);
+                        bytes
+                    });
+                    self.escape(dest)?;
+                    start = self.pos;
                 }
-                Some(0..=31) => return Err(Error::Control),
-                Some(_) => match self.utf8() {
-                    Ok(bytes) => {
-                        if let Some(output) = &mut output {
-                            output.extend_from_slice(bytes);
+                None | Some(0..=31) => return Err(Error::Control),
+                Some(32..=127) => {}
+                Some(_) => {
+                    self.pos = at;
+                    if let Err(error) = self.utf8() {
+                        if matches!(self.flags.invalid_utf8, InvalidUtf8::Fail) {
+                            return Err(error);
                         }
-                    }
-                    Err(error) => match self.flags.invalid_utf8 {
-                        InvalidUtf8::Substitute => {
-                            if let Some(output) = &mut output {
-                                output.extend_from_slice("\u{fffd}".as_bytes());
+                        if self.build_values {
+                            let bytes = output.get_or_insert_with(Vec::new);
+                            bytes.extend_from_slice(&self.bytes[start..at]);
+                            if matches!(self.flags.invalid_utf8, InvalidUtf8::Substitute) {
+                                bytes.extend_from_slice("\u{fffd}".as_bytes());
                             }
                         }
-                        InvalidUtf8::Ignore => {}
-                        InvalidUtf8::Fail => return Err(error),
-                    },
-                },
+                        start = self.pos;
+                    }
+                }
             }
         }
     }

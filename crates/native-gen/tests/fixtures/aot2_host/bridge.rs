@@ -1145,7 +1145,7 @@ pub fn aot2_u0_f19_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 b3 = false;
                 'm22: {
                     'q22: {
-                        let t26 = rt.peek_static_prop(DENSE_CLASS | 117, 27, 19);
+                        let t26 = rt.peek_static_prop(DENSE_CLASS | 118, 27, 19);
                         if t26.declined() {
                             break 'q22;
                         }
@@ -5549,6 +5549,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         ClassRow { name: "parentiterator", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "parseerror", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "pdoexception", unit: 4294967295, class: 0, layout: 0 },
+        ClassRow { name: "pdostatement", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\grpc\\statusexception", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\http\\clientexception", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\notsupportedexception", unit: 4294967295, class: 0, layout: 0 },

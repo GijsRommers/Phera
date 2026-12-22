@@ -62,6 +62,7 @@ pub type WarmupSink = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 /// at the call.
 #[derive(Default)]
 pub(crate) struct SnapshotState {
+    graph_guard: Option<boot::GraphGuard>,
     pub(crate) mode: SnapshotMode,
     /// The register that receives the call's result when a fork resumes.
     pub(crate) resume: Option<phera_bytecode::Reg>,
@@ -98,6 +99,7 @@ impl Vm {
 impl SnapshotState {
     pub(crate) fn forked(&self) -> Self {
         SnapshotState {
+            graph_guard: None,
             mode: self.mode,
             resume: self.resume,
             taken: None,

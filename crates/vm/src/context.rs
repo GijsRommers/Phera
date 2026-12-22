@@ -1091,6 +1091,14 @@ impl phera_extension_api::NativeEnv for Vm {
         &mut self.state
     }
 
+    fn result_is_unused(&self) -> bool {
+        use crate::calls::callback_binding::ArgumentOrigin;
+        matches!(self.argument_origin, ArgumentOrigin::Php)
+            && self
+                .current()
+                .is_some_and(crate::attribute_diagnostics::discards_result)
+    }
+
     fn strict_types(&self) -> bool {
         use crate::calls::callback_binding::ArgumentOrigin;
         match self.argument_origin {

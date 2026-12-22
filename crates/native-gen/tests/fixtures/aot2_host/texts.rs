@@ -2088,7 +2088,7 @@ pub fn aot2_u0_f16_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'b3: {
-                let t31 = rt.instantiate(DENSE_CLASS | 137, 16);
+                let t31 = rt.instantiate(DENSE_CLASS | 138, 16);
                 if t31.declined() {
                     break 'd 0;
                 }
@@ -2114,7 +2114,7 @@ pub fn aot2_u0_f16_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 if !release(rt, r3) {
                     break 'd 3;
                 }
-                let t36 = rt.instantiate(DENSE_CLASS | 137, 16);
+                let t36 = rt.instantiate(DENSE_CLASS | 138, 16);
                 if t36.declined() {
                     break 'd 4;
                 }
@@ -2146,7 +2146,7 @@ pub fn aot2_u0_f16_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                     break 'd 8;
                 }
                 r3 = rt.new_map(1);
-                let t42 = rt.instantiate(DENSE_CLASS | 137, 16);
+                let t42 = rt.instantiate(DENSE_CLASS | 138, 16);
                 if t42.declined() {
                     break 'd 9;
                 }
@@ -3716,6 +3716,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         ClassRow { name: "parentiterator", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "parseerror", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "pdoexception", unit: 4294967295, class: 0, layout: 0 },
+        ClassRow { name: "pdostatement", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\grpc\\statusexception", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\http\\clientexception", unit: 4294967295, class: 0, layout: 0 },
         ClassRow { name: "phera\\notsupportedexception", unit: 4294967295, class: 0, layout: 0 },
