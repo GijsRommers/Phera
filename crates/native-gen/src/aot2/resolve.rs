@@ -460,7 +460,8 @@ impl<'a> World<'a> {
     pub fn either(&self, a: SoundType, b: SoundType) -> SoundType {
         let joined = a.union(b);
         let bound = |ty: SoundType| match ty.class {
-            ClassBound::Exact(class) | ClassBound::Within(class) if ty.mask.intersects(SoundMask::OBJECT) =>
+            ClassBound::Exact(class) | ClassBound::Within(class)
+                if ty.mask.intersects(SoundMask::OBJECT) =>
             {
                 Some(class)
             }

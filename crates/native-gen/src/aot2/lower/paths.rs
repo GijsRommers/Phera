@@ -594,7 +594,28 @@ impl Body<'_> {
                 Step::Property(name) => self.read_property(state, &at, name, mode, own)?,
                 Step::Index(key) => {
                     let At::Value(base) = &at else { return None };
+                    let is_text = base.value.mask == SoundMask::STRING;
                     let base = base.text.clone();
+                    if is_text
+                        && state[key.index()].rep() == Rep::Int
+                        && mode != FetchMode::Destructure
+                    {
+                        let call = format!(
+                            "rt.byte_at({base}, {}, {})",
+                            self.bare(state, key.index()),
+                            mode_number(mode)
+                        );
+                        let mut value = Slot::BYTE;
+                        if is_quiet(mode) {
+                            value.mask = value.mask.union(SoundMask::NULL);
+                        }
+                        at = At::Value(Found {
+                            text: self.answer(state, &call),
+                            value,
+                            owned: true,
+                        });
+                        continue;
+                    }
                     let key = self.key(state, key)?;
                     let method = if own { "dim" } else { "peek_dim" };
                     let call = format!("rt.{method}({base}, {key}, {})", mode_number(mode));
@@ -696,11 +717,25 @@ impl Body<'_> {
         format!("{temp}.val()")
     }
 
+    /// A key that is a string constant. The one in the constants comes with
+    /// its hash, the one in a word has to be looked up first.
+    pub(super) fn literal_key(&mut self, state: &State, slot: usize) -> Option<String> {
+        let literal = state[slot].literal;
+        if literal == super::LOADED {
+            return None;
+        }
+        let temp = self.temp();
+        self.line(&format!("let {temp} = rt.constant({literal});"));
+        Some(temp)
+    }
+
     /// An array key. An integer past 48 bits leaves, so that no key needs a
     /// box the rest of the instruction would have to drop.
     fn key(&mut self, state: &mut State, key: Reg) -> Option<String> {
         let slot = key.index();
-        self.load_text(state, slot);
+        if let Some(key) = self.literal_key(state, slot) {
+            return Some(key);
+        }
         self.defined(state, slot);
         if state[slot].rep() != Rep::Int {
             return Some(self.boxed(state, Operand::Reg(slot)).0);

@@ -4,6 +4,7 @@
 //! An operator answers `None` where PHP would warn, throw or call code. The
 //! runtime side turns that into a decline, the interpreter into PHP's error.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use phera_bytecode::{BinaryOp, CastKind, Constant, ConstantKey, TypeMask, UnaryOp};
@@ -320,15 +321,20 @@ impl Heap {
         }
     }
 
-    pub fn bytes(&self, value: Aot2Val) -> Option<&[u8]> {
+    pub fn bytes(&self, value: Aot2Val) -> Option<Cow<'_, [u8]>> {
         if !value.is_string() {
             return None;
         }
+        if value.is_small_str() {
+            let (bytes, len) = value.small_str_bytes();
+            return Some(Cow::Owned(bytes[..len].to_vec()));
+        }
         if !value.is_rc() {
-            return Some(&self.interned[(value.0 & 0xFFFF_FFFF) as usize]);
+            let text = &self.interned[(value.0 & 0xFFFF_FFFF) as usize];
+            return Some(Cow::Borrowed(text));
         }
         match self.data(value) {
-            Data::Text(text) => Some(text),
+            Data::Text(text) => Some(Cow::Borrowed(text)),
             other => panic!("a string tag on {other:?}"),
         }
     }
@@ -428,12 +434,12 @@ impl Heap {
         if let Some(number) = self.int(value) {
             return Some(Key::Int(number));
         }
-        self.bytes(value).map(text_key)
+        self.bytes(value).map(|text| text_key(&text))
     }
 
     pub fn truthy(&self, value: Aot2Val) -> bool {
         if let Some(text) = self.bytes(value) {
-            return !matches!(text, b"" | b"0");
+            return !matches!(&*text, b"" | b"0");
         }
         if let Some(table) = self.table(value) {
             return !table.entries.is_empty();
@@ -450,7 +456,7 @@ impl Heap {
     /// The text of a scalar, as `echo` writes it.
     pub fn to_text(&self, value: Aot2Val) -> Option<Vec<u8>> {
         if let Some(text) = self.bytes(value) {
-            return Some(text.to_vec());
+            return Some(text.into_owned());
         }
         if let Some(number) = self.int(value) {
             return Some(number.to_string().into_bytes());
@@ -582,9 +588,9 @@ impl Heap {
     /// `None` when this has to call code; `Some(None)` when neither is less.
     fn order(&self, a: Aot2Val, b: Aot2Val) -> Option<Option<Ordering>> {
         if let (Some(a), Some(b)) = (self.bytes(a), self.bytes(b)) {
-            let order = match (numeric(a), numeric(b)) {
+            let order = match (numeric(&a), numeric(&b)) {
                 (Some(a), Some(b)) => a.compare(b),
-                _ => Some(a.cmp(b)),
+                _ => Some(a.cmp(&b)),
             };
             return Some(order);
         }
@@ -594,14 +600,14 @@ impl Heap {
             if let Some(text) = text
                 && (a.is_null() || b.is_null())
             {
-                let order = b"".as_slice().cmp(text);
+                let order = b"".as_slice().cmp(&text);
                 return Some(Some(if a.is_null() { order } else { order.reverse() }));
             }
             return Some(Some(self.truthy(a).cmp(&self.truthy(b))));
         }
         match (self.bytes(a), self.bytes(b)) {
-            (Some(text), None) => self.text_order(text, b).map(|o| o.map(Ordering::reverse)),
-            (None, Some(text)) => self.text_order(text, a),
+            (Some(text), None) => self.text_order(&text, b).map(|o| o.map(Ordering::reverse)),
+            (None, Some(text)) => self.text_order(&text, a),
             _ => Some(self.number(a)?.compare(self.number(b)?)),
         }
     }

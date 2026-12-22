@@ -111,12 +111,16 @@ impl Guesses {
             }
             let declared = world.declared_in(
                 place.0,
-                world.function(place.0).and_then(|(_, f)| f.parameters[place.1].ty),
+                world
+                    .function(place.0)
+                    .and_then(|(_, f)| f.parameters[place.1].ty),
             );
             let known = self.parameters.get(&place).copied();
             let is_guess = |ty: SoundType| is_useful(world, ty, declared);
             let all = |types: &mut dyn Iterator<Item = SoundType>| {
-                types.reduce(|a, b| world.either(a, b)).map(|ty| settled(world, ty))
+                types
+                    .reduce(|a, b| world.either(a, b))
+                    .map(|ty| settled(world, ty))
             };
             let guess = match known {
                 None if round < ADDING => {
@@ -177,10 +181,9 @@ pub(super) fn is_within(world: &World<'_>, a: SoundType, b: SoundType) -> bool {
             || match (a.class, b.class) {
                 (_, ClassBound::Any) => true,
                 (ClassBound::Exact(a), ClassBound::Exact(b)) => a == b,
-                (
-                    ClassBound::Exact(a) | ClassBound::Within(a),
-                    ClassBound::Within(b),
-                ) => world.derives(a, b),
+                (ClassBound::Exact(a) | ClassBound::Within(a), ClassBound::Within(b)) => {
+                    world.derives(a, b)
+                }
                 _ => false,
             })
 }
@@ -270,7 +273,10 @@ pub(super) fn unseen(world: &World<'_>, function: FunctionRef, seen: &BTreeSet<u
             return false;
         }
         if let I::CallMethod { site, .. } = *op {
-            repeated = f.method_sites.get(site.index()).map_or(0, |site| site.after.0);
+            repeated = f
+                .method_sites
+                .get(site.index())
+                .map_or(0, |site| site.after.0);
         }
         true
     };

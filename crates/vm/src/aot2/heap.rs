@@ -448,6 +448,19 @@ impl Heap {
         self.bytes(lhs, &mut a) == self.bytes(rhs, &mut b)
     }
 
+    /// Two strings that fit in one word together.
+    #[inline(always)]
+    pub(super) fn join_short(lhs: Aot2Val, rhs: Aot2Val) -> Option<Aot2Val> {
+        const LENGTH: u32 = 40;
+        const BYTES: u64 = (1 << LENGTH) - 1;
+        if !lhs.is_small_str() || !rhs.is_small_str() {
+            return None;
+        }
+        let (first, second) = (lhs.0 >> LENGTH & 7, rhs.0 >> LENGTH & 7);
+        (first + second <= Aot2Val::SMALL_STR_MAX as u64)
+            .then(|| Aot2Val(lhs.0 + (second << LENGTH) + ((rhs.0 & BYTES) << (8 * first))))
+    }
+
     pub(super) fn concat_strings(&mut self, lhs: Aot2Val, rhs: Aot2Val) -> Aot2Val {
         let mut a = [0; Aot2Val::SMALL_STR_MAX];
         let mut b = [0; Aot2Val::SMALL_STR_MAX];

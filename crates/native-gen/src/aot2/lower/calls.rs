@@ -18,7 +18,7 @@ use phera_bytecode::{
 
 use phera_vm::aot2::often_declines;
 
-use super::super::abi::{Aot2Site, ShadowFrame};
+use super::super::abi::{self, Aot2Site, ShadowFrame};
 use super::super::flow::{Arg, Kind, Plan};
 use super::super::guesses::{Reached, Sent, arrival, is_within, names_callee};
 use super::super::resolve::{CLASSES_PER_ARM, Callee, Constructor, MethodTargets};
@@ -1107,7 +1107,7 @@ impl Body<'_> {
         }
         if call == start + 1
             && let Kind::Op(I::Move { src, .. }) = steps[start].kind
-            && let Some((value, text)) = self.scalar_abs(state, id, src.index())
+            && let Some((value, text)) = self.scalar_native(state, id, src.index())
         {
             self.at = call;
             state[window].fill(Slot::EMPTY);
@@ -1255,11 +1255,19 @@ impl Body<'_> {
     /// Avoid boxing a known number just to unpack it again in the
     /// resolved native. On overflow leave before consuming the argument,
     /// since abs(PHP_INT_MIN) produces a float.
-    fn scalar_abs(&mut self, state: &State, id: u32, reg: usize) -> Option<(Slot, String)> {
-        if self.config.natives[id as usize].name != "abs" {
+    fn scalar_native(&mut self, state: &State, id: u32, reg: usize) -> Option<(Slot, String)> {
+        let name = self.config.natives[id as usize].name.as_str();
+        let input = self.bare(state, reg);
+        if state[reg].byte && state[reg].mask == SoundMask::STRING {
+            if name == "ord" {
+                return Some((Slot::INT, format!("byte_of({input})")));
+            }
+            let class = abi::byte_class(name)?;
+            return Some((Slot::BOOL, format!("byte_in({input}, {class:#x})")));
+        }
+        if name != "abs" {
             return None;
         }
-        let input = self.bare(state, reg);
         let result = self.temp();
         let value = match state[reg].rep() {
             Rep::Int => {
@@ -1289,7 +1297,7 @@ impl Body<'_> {
     ) -> Next {
         self.release_early(state, dst, args, &[]);
         if let [Given::Reg { reg, .. }] = args
-            && let Some((value, result)) = self.scalar_abs(state, id, *reg)
+            && let Some((value, result)) = self.scalar_native(state, id, *reg)
         {
             take_args(state, args);
             return self.finish(state, value, &result, dst, discard, &[]);
@@ -1497,10 +1505,14 @@ impl Body<'_> {
             return false;
         };
         // What the declaration does not say, nothing in the way checks.
-        self.world.guesses.parameter(target, index).is_none_or(|guess| {
-            let is_bare = Slot::typed(guess).rep() != Rep::Boxed;
-            is_within(self.world, arriving, guess) && (!is_bare || guess.mask.contains(given.mask))
-        })
+        self.world
+            .guesses
+            .parameter(target, index)
+            .is_none_or(|guess| {
+                let is_bare = Slot::typed(guess).rep() != Rep::Boxed;
+                is_within(self.world, arriving, guess)
+                    && (!is_bare || guess.mask.contains(given.mask))
+            })
     }
 
     /// Writes down what a call sends, for the guesses of the next round.

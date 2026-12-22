@@ -112,6 +112,9 @@ pub(super) struct Slot {
     /// local does not have the value then: whoever needs it as a value loads
     /// it first ([`Body::load_text`]), and an exit names the constant.
     literal: u32,
+    /// The string, if it is one, is a single byte in the word itself, such
+    /// as `$text[$i]`: nothing counts it, and equal ones are equal words.
+    byte: bool,
 }
 
 /// Not only known as a constant: the register's local has the value.
@@ -148,6 +151,13 @@ impl Slot {
         counted: false,
         owned: false,
         literal: LOADED,
+        byte: false,
+    };
+    const BYTE: Self = Self {
+        counted: false,
+        owned: false,
+        byte: true,
+        ..Self::STRING
     };
     const INT: Self = Self::of(SoundMask::INT);
     const BOOL: Self = Self::of(SoundMask::BOOL);
@@ -173,6 +183,7 @@ impl Slot {
             counted,
             owned: counted,
             literal: LOADED,
+            byte: false,
         }
     }
 
@@ -244,6 +255,7 @@ impl Slot {
                     } else {
                         LOADED
                     },
+                    byte: a.byte && b.byte,
                 }
             }
         }
@@ -1350,8 +1362,13 @@ impl<'a> Body<'a> {
 
     /// Gives a register that stands for a constant its value.
     fn load_text(&mut self, state: &mut State, slot: usize) {
-        if state[slot].literal != LOADED {
-            self.line(&format!("r{slot} = rt.constant({});", state[slot].literal));
+        let literal = state[slot].literal;
+        if literal != LOADED {
+            let text = match self.literal_word(literal).as_str() {
+                "0x0" => format!("rt.constant({literal})"),
+                word => format!("Aot2Val({word})"),
+            };
+            self.line(&format!("r{slot} = {text};"));
             state[slot].literal = LOADED;
         }
     }
@@ -1364,9 +1381,34 @@ impl<'a> Body<'a> {
         let mut row = vec![0; self.flow.slots.div_ceil(64)];
         self.flow.reads(self.f, index, &mut row);
         for slot in 0..state.len() {
-            if row[slot / 64] >> (slot % 64) & 1 != 0 {
+            if row[slot / 64] >> (slot % 64) & 1 != 0 && !self.is_only_key(index, slot) {
                 self.load_text(state, slot);
             }
+        }
+    }
+
+    /// Whether a write only reads a register as the key it writes to, which
+    /// [`Self::key`] then takes from the constants.
+    fn is_only_key(&self, index: usize, slot: usize) -> bool {
+        let Kind::Op(op) = self.flow.steps[index].kind else {
+            return false;
+        };
+        match op {
+            I::ArraySet { array, key, src } => {
+                key.index() == slot && array.index() != slot && src.index() != slot
+            }
+            I::AssignPath { path, src } | I::AssignPathFromLocal { path, src, .. } => {
+                src.index() != slot
+                    && self.f.paths.get(path.index()).is_some_and(|path| {
+                        !matches!(path.base, phera_bytecode::PathBase::Register(base)
+                            if base.index() == slot)
+                            && path.steps.iter().all(|step| match step {
+                                phera_bytecode::Step::DynamicProperty(name) => name.index() != slot,
+                                _ => true,
+                            })
+                    })
+            }
+            _ => false,
         }
     }
 
@@ -1515,6 +1557,7 @@ impl<'a> Body<'a> {
             owned: old.owned,
             class: old.class,
             literal: old.literal,
+            byte: old.byte,
         };
         if new.rep() == old.rep() {
             state[slot] = new;

@@ -8,7 +8,7 @@
 
 use phera_bytecode::{BinaryOp, BuiltinUnary, CastKind, SymbolId, TypeMask, UnaryOp};
 use phera_bytecode::{ClassKind, Visibility};
-use phera_value::{ArrayKey, Object, ShortStr, SlotRead, Value};
+use phera_value::{ArrayKey, Object, PhpArray, ShortStr, SlotRead, Value};
 
 use super::abi::{
     Aot2Exit, Aot2Path, Aot2Res, Aot2Runtime, Aot2Val, COMPARE_DECLINED, DeoptFrame, ShadowFrame,
@@ -1036,6 +1036,29 @@ impl Aot2Runtime for Vm {
             None => Aot2Res::DECLINED,
         }
     }
+    #[inline]
+    fn byte_at(&mut self, text: Aot2Val, index: i64, mode: u32) -> Aot2Res {
+        self.request_heap().read_byte(text, index, mode)
+    }
+    #[inline]
+    fn strlen(&mut self, text: Aot2Val) -> i64 {
+        let mut temp = [0; Aot2Val::SMALL_STR_MAX];
+        self.request_heap().bytes(text, &mut temp).len() as i64
+    }
+    #[inline]
+    fn count(&mut self, array: Aot2Val) -> i64 {
+        if !array.is_heap_array() {
+            return 0;
+        }
+        match self.request_heap().cell(array.handle()) {
+            Value::Array(array) => array.len() as i64,
+            _ => 0,
+        }
+    }
+    fn new_map(&mut self, entries: u32) -> Aot2Val {
+        let array = PhpArray::with_map_capacity(entries as usize);
+        self.request_heap_mut().import(Value::from(array))
+    }
     fn new_array(&mut self, capacity: u32) -> Aot2Val {
         let capacity = u16::try_from(capacity).unwrap_or(phera_bytecode::UNRESERVED_ARRAY_CAPACITY);
         self.request_heap_mut()
@@ -1217,6 +1240,9 @@ impl Aot2Runtime for Vm {
         phera_value::to_bool(self.request_heap().view(value, &mut temp))
     }
     fn concat(&mut self, lhs: Aot2Val, rhs: Aot2Val) -> Aot2Res {
+        if let Some(joined) = Heap::join_short(lhs, rhs) {
+            return Aot2Res::new(joined);
+        }
         if lhs.is_string() && rhs.is_string() {
             return Aot2Res::new(self.request_heap_mut().concat_strings(lhs, rhs));
         }
@@ -1224,6 +1250,9 @@ impl Aot2Runtime for Vm {
     }
     #[inline]
     fn append(&mut self, target: Aot2Val, value: Aot2Val) -> Aot2Res {
+        if let Some(joined) = Heap::join_short(target, value) {
+            return Aot2Res::new(joined);
+        }
         let heap = self.request_heap_mut();
         heap.settle();
         if heap.append_string(target, value) {

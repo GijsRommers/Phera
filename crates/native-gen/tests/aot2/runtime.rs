@@ -6,6 +6,7 @@
 //! [`Plan::refuse`] any single helper call can be made to decline, which
 //! sends the body to the interpreter from that very instruction.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use phera_bytecode::{BinaryOp, CastKind, CompiledUnit, Function, TypeId, TypeMask, UnaryOp};
@@ -146,7 +147,9 @@ impl<'p> Machine<'p> {
                 let message = self.heap.slots(exception)[MESSAGE];
                 panic!(
                     "uncaught: {:?}",
-                    self.heap.bytes(message).map(String::from_utf8_lossy)
+                    self.heap
+                        .bytes(message)
+                        .map(|text| String::from_utf8_lossy(&text).into_owned())
                 );
             }
             Aot2Exit::Deopt { .. } => panic!("the script did not finish"),
@@ -838,7 +841,7 @@ impl<'p> Machine<'p> {
                 heap.text(&text)
             }
             ("str_starts_with", &[text, prefix]) => {
-                Aot2Val::bool(heap.bytes(text)?.starts_with(heap.bytes(prefix)?))
+                Aot2Val::bool(heap.bytes(text)?.starts_with(&heap.bytes(prefix)?))
             }
             ("implode", &[glue, list]) => {
                 let glue = heap.bytes(glue)?;
@@ -848,14 +851,14 @@ impl<'p> Machine<'p> {
                     .iter()
                     .map(|&(_, value)| heap.to_text(value))
                     .collect();
-                let text = parts?.join(glue);
+                let text = parts?.join(&*glue);
                 heap.text(&text)
             }
             ("max", &[a, b]) => {
                 let less = heap.binary(BinaryOp::Less, a, b)?.is_true();
                 heap.own(if less { b } else { a })
             }
-            ("sprintf", &[format, float, a, b]) if heap.bytes(format)? == b"%.2f|%d|%d" => {
+            ("sprintf", &[format, float, a, b]) if *heap.bytes(format)? == *b"%.2f|%d|%d" => {
                 let (a, b) = (heap.int(a)?, heap.int(b)?);
                 heap.text(format!("{:.2}|{a}|{b}", float.as_float()).as_bytes())
             }
@@ -1206,7 +1209,7 @@ impl Aot2Runtime for Machine<'_> {
         }
     }
     fn peek_prop_of(&mut self, object: Aot2Val, name: Aot2Val, mode: u32, _func: u32) -> Aot2Res {
-        let name = self.heap.bytes(name).map(<[u8]>::to_vec);
+        let name = self.heap.bytes(name).map(Cow::into_owned);
         let (true, Some(name)) = (!self.refuses(), name) else {
             return Aot2Res::DECLINED;
         };
@@ -1242,6 +1245,25 @@ impl Aot2Runtime for Machine<'_> {
         }
         let value = self.element(base, key, mode);
         self.answer(value)
+    }
+    fn byte_at(&mut self, text: Aot2Val, index: i64, mode: u32) -> Aot2Res {
+        let value = self.peek_dim(text, Aot2Val::small(index as i32), mode);
+        if value.declined() || !value.val().is_string() {
+            return value;
+        }
+        let byte = Aot2Val::small_str(&self.heap.bytes(value.val()).unwrap());
+        byte.map_or(Aot2Res::DECLINED, Aot2Res::new)
+    }
+    fn strlen(&mut self, text: Aot2Val) -> i64 {
+        self.heap.bytes(text).unwrap().len() as i64
+    }
+    fn count(&mut self, array: Aot2Val) -> i64 {
+        self.heap
+            .table(array)
+            .map_or(0, |table| table.entries.len() as i64)
+    }
+    fn new_map(&mut self, _: u32) -> Aot2Val {
+        self.heap.array(Table::default())
     }
     fn new_array(&mut self, capacity: u32) -> Aot2Val {
         if capacity == 0 {
@@ -1395,7 +1417,7 @@ impl Aot2Runtime for Machine<'_> {
         let name = self
             .heap
             .bytes(name)
-            .map(<[u8]>::to_vec)
+            .map(Cow::into_owned)
             .unwrap_or_default();
         let callee = self.find_method(receiver, &String::from_utf8_lossy(&name));
         self.slow(callee, receiver, args, take)
@@ -1497,7 +1519,7 @@ impl Aot2Runtime for Machine<'_> {
         let name = self
             .heap
             .bytes(name)
-            .map(<[u8]>::to_vec)
+            .map(Cow::into_owned)
             .unwrap_or_default();
         !self.refuses()
             && self

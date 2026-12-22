@@ -11,6 +11,8 @@ use super::super::resolve::Callee;
 use super::{Body, DESTRUCTIBLE, LOADED, Mode, Next, Operand, Rep, Slot, State, VALUE, abi};
 
 const SCALAR_NUMBER: SoundMask = SoundMask(SoundMask::INT.0 | SoundMask::FLOAT.0);
+/// How far ahead the elements of an array literal are counted.
+const MAP_REACH: usize = 64;
 
 impl Body<'_> {
     pub(super) fn step(&mut self, state: &mut State, index: usize) -> Next {
@@ -447,7 +449,10 @@ impl Body<'_> {
                 let text = if capacity == 0 {
                     "Aot2Val::EMPTY_ARR".to_owned()
                 } else {
-                    format!("rt.new_array({capacity})")
+                    match self.map_entries(index) {
+                        0 => format!("rt.new_array({capacity})"),
+                        entries => format!("rt.new_map({entries})"),
+                    }
                 };
                 self.release(state, dst.index());
                 self.set(state, dst.index(), Slot::ARRAY, &text);
@@ -461,7 +466,10 @@ impl Body<'_> {
             I::ArraySet { array, key, src } => {
                 self.defined(state, key.index());
                 self.defined(state, src.index());
-                let (key, a) = self.boxed(state, Operand::Reg(key.index()));
+                let (key, a) = match self.literal_key(state, key.index()) {
+                    Some(key) => (key, None),
+                    None => self.boxed(state, Operand::Reg(key.index())),
+                };
                 let (value, b) = self.boxed(state, Operand::Reg(src.index()));
                 let call = format!("rt.array_set(r{}, {key}, {value})", array.index());
                 self.consume(state, array.index(), Slot::ARRAY, &call, &[a, b]);
@@ -805,7 +813,11 @@ impl Body<'_> {
                 Slot::FLOAT,
                 format!("f64::from_bits({:#x})", value.to_bits()),
             ),
-            Some(Constant::String(_)) => (string, load),
+            Some(Constant::String(text)) => (
+                string,
+                abi::Aot2Val::small_str(text)
+                    .map_or(load, |word| format!("Aot2Val({:#x})", word.0)),
+            ),
             Some(Constant::Array(items)) if items.is_empty() => (
                 Slot {
                     counted: false,
@@ -1072,19 +1084,27 @@ impl Body<'_> {
         if state[value].rep() != Rep::Boxed {
             return None;
         }
+        let word = self.literal_word(literal.literal);
+        if state[value].byte {
+            let bare = self.bare(state, value);
+            return Some(match word.as_str() {
+                "0x0" => "false".to_owned(),
+                _ => format!("({bare}.0 == {word})"),
+            });
+        }
         let temp = self.temp();
         let line = format!(
             "let {temp} = is_literal(rt, {}, {}, {});",
             self.bare(state, value),
             literal.literal,
-            self.literal_word(literal.literal)
+            word
         );
         self.line(&line);
         Some(temp)
     }
 
     /// The text of a constant as a word, or zero if it does not fit in one.
-    fn literal_word(&self, constant: u32) -> String {
+    pub(super) fn literal_word(&self, constant: u32) -> String {
         let local = constant - self.world.layout.constants[self.home];
         let word = match self.unit.constants.get(local as usize) {
             Some(phera_bytecode::Constant::String(text)) => {
@@ -1175,6 +1195,17 @@ impl Body<'_> {
             let text = self.type_test(state, slot, kinds);
             return self.put(state, dst, Slot::BOOL, &text, &[slot]);
         }
+        let known = match (op, state[slot].mask) {
+            (BuiltinUnary::Strlen, SoundMask::STRING) => Some("strlen"),
+            (BuiltinUnary::Count | BuiltinUnary::Sizeof, SoundMask::ARRAY) => Some("count"),
+            _ => None,
+        };
+        if let Some(name) = known {
+            let (text, _) = self.boxed(state, Operand::Reg(slot));
+            let temp = self.temp();
+            self.line(&format!("let {temp} = rt.{name}({text});"));
+            return self.put(state, dst, Slot::INT, &temp, &[slot]);
+        }
         let value = match op {
             BuiltinUnary::Strlen
             | BuiltinUnary::Count
@@ -1189,6 +1220,27 @@ impl Body<'_> {
         let (text, boxes) = self.boxed(state, Operand::Reg(slot));
         let call = format!("rt.builtin_unary({}, {text})", unary_number(op));
         self.helper(state, dst.index(), value, &call, &[boxes], &[slot]);
+    }
+
+    /// With how many elements the literal that starts here is written, if
+    /// they have keys: `['id' => $id, 'name' => $name]`.
+    fn map_entries(&self, index: usize) -> usize {
+        let Kind::Op(I::NewArray { dst, .. }) = self.flow.steps[index].kind else {
+            return 0;
+        };
+        let steps = self.flow.steps[index + 1..].iter();
+        let mut entries = 0;
+        for step in steps.take(MAP_REACH) {
+            match step.kind {
+                Kind::Op(I::ArraySet { array, .. }) if array == dst => entries += 1,
+                Kind::Op(I::ArrayPush { array, .. }) if array == dst => return 0,
+                // The array is complete, or another one takes its place.
+                Kind::Op(I::NewArray { dst: other, .. }) if other == dst => break,
+                Kind::Op(I::Move { src, .. } | I::Return { src }) if src == dst => break,
+                _ => {}
+            }
+        }
+        entries
     }
 
     /// Whether a value has one of the kinds in `kinds`.

@@ -46,8 +46,8 @@ use phera_bytecode::word_op::WordUnit;
 
 use budget::{Candidates, HelperSet, HelperSizes, Selection};
 pub use classes::TraitCopy;
-pub use lower::SkipReason;
 use guesses::{Guesses, Sent};
+pub use lower::SkipReason;
 use lower::{Body, Compiled, CompiledSet, Lowered, Mode};
 pub use resolve::ProgramLayout;
 use resolve::World;
@@ -364,7 +364,11 @@ fn guess(
         unit: UnitRef(unit),
         function: 0,
     });
-    for function in all_functions(world.program).into_iter().chain(copies).chain(mains) {
+    for function in all_functions(world.program)
+        .into_iter()
+        .chain(copies)
+        .chain(mains)
+    {
         match lowered.get(&function) {
             Some(body) => look(function, &body.sent),
             // Its copies speak for it.

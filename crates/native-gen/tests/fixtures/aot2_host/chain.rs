@@ -16,11 +16,8 @@ pub fn aot2_u0_f1_leaf<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Op
 pub fn aot2_u0_f7_leaf<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Option<i64> {
     let mut r0 = a0;
     let mut i1 = 0i64;
-            let t3 = rt.builtin_unary(0, r0);
-            if t3.declined() {
-                return None;
-            }
-            i1 = take_int(rt, t3.val());
+            let t3 = rt.strlen(r0);
+            i1 = t3;
             let t4 = i1;
             return Some(t4);
 }
@@ -45,7 +42,7 @@ pub fn aot2_u0_f2_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r2 = rt.constant(21);
+            r2 = Aot2Val(0xfffb8300007a7978);
             let t4 = rt.concat(r0, r2);
             if t4.declined() {
                 break 'd 0;
@@ -290,7 +287,7 @@ pub fn aot2_u0_f5_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
             if !release(rt, r2) {
                 break 'd 2;
             }
-            r2 = rt.constant(24);
+            r2 = Aot2Val(0xfffb810000000020);
             let t14 = rt.echo(r2);
             if !t14 {
                 break 'd 3;
@@ -314,7 +311,7 @@ pub fn aot2_u0_f5_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
                 exit => break 'x (5, exit)
             };
             r4 = t18;
-            r3 = rt.constant(25);
+            r3 = Aot2Val(0xfffb81000000002f);
             let t19 = rt.call_frameless_2(47, r3, r4, 2);
             if t19.declined() {
                 break 'd 6;
@@ -326,7 +323,7 @@ pub fn aot2_u0_f5_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
                 break 'd 7;
             }
             drop_ref(rt, r2);
-            r2 = rt.constant(5);
+            r2 = Aot2Val(0xfffb81000000000a);
             let t21 = rt.echo(r2);
             if !t21 {
                 break 'd 8;
@@ -424,18 +421,14 @@ static AOT2_U0_F6: Aot2Fn = Aot2Fn {
 pub fn aot2_u0_f7_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
     let mut r0 = a0;
     let mut i1 = 0i64;
-    let (site, exit) = 'x: {
-        let site: u32 = 'd: {
-            let t3 = rt.builtin_unary(0, r0);
-            if t3.declined() {
-                break 'd 0;
-            }
-            i1 = take_int(rt, t3.val());
+    let (site, exit): (u32, Aot2Exit) = 'x: {
+        {
+            let t3 = rt.strlen(r0);
+            i1 = t3;
             let t4 = Aot2Exit::Return(box_int(rt, i1));
             if !(r0.is_rc()) { return t4; }
-            break 'x (1, t4);
-        };
-        (site, Aot2Exit::DECLINED)
+            break 'x (0, t4);
+        }
     };
     leave(rt, &AOT2_U0_F7, site, this, exit, &[r0, Aot2Val::raw_int(i1)])
 }
@@ -449,11 +442,9 @@ static AOT2_U0_F7: Aot2Fn = Aot2Fn {
     params: 1,
     slots: &[0, 1],
     sites: &[
-        Aot2Site::new(0, 0, 0, 0, 0, 0, 0x1, 0x0),
-        Aot2Site::new(1, 0, 0, 0, 1, 0, 0x1, 0x0),
+        Aot2Site::new(1, 0, 0, 0, 0, 0, 0x1, 0x0),
     ],
     reps: &[
-        RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
         RepSet { boxed: 0x1, int: 0x2, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[]],
@@ -721,7 +712,7 @@ pub fn aot2_u0_f12_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             if !release(rt, r1) {
                 break 'd 2;
             }
-            r1 = rt.constant(5);
+            r1 = Aot2Val(0xfffb81000000000a);
             let t7 = rt.echo(r1);
             if !t7 {
                 break 'd 3;
@@ -1096,7 +1087,7 @@ pub fn aot2_u0_f16_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             if !release(rt, r3) {
                 break 'd 5;
             }
-            r2 = rt.constant(5);
+            r2 = Aot2Val(0xfffb81000000000a);
             let t18 = rt.echo(r2);
             if !t18 {
                 break 'd 6;
@@ -1527,6 +1518,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     ],
     loops: &[
         LoopRow { function: 13, pc: 6, wants: &[Wanted { slot: 0, mask: 0x1ff, class: None }, Wanted { slot: 1, mask: 0x1ff, class: None }, Wanted { slot: 2, mask: 0x3ff, class: None }, Wanted { slot: 4, mask: 0x40, class: None }, Wanted { slot: 12, mask: 0x100, class: None }], entry: aot2_u0_f13_l6::<Vm> },
-    ],    wants: &[
+    ],
+    wants: &[
     ],
 };

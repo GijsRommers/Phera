@@ -48,6 +48,7 @@ code!(clone, "fixtures/aot2_host/clone.rs");
 code!(dynamic, "fixtures/aot2_host/dynamic.rs");
 code!(finish, "fixtures/aot2_host/finish.rs");
 code!(getters, "fixtures/aot2_host/getters.rs");
+code!(guesses, "fixtures/aot2_host/guesses.rs");
 code!(magic, "fixtures/aot2_host/magic.rs");
 code!(namespaces, "fixtures/aot2_host/namespaces.rs");
 code!(objects, "fixtures/aot2_host/objects.rs");
@@ -55,6 +56,7 @@ code!(offcall, "fixtures/aot2_host/offcall.rs");
 code!(natives, "fixtures/aot2_host/natives.rs");
 code!(scope, "fixtures/aot2_host/scope.rs");
 code!(statics, "fixtures/aot2_host/statics.rs");
+code!(texts, "fixtures/aot2_host/texts.rs");
 code!(turns, "fixtures/aot2_host/turns.rs");
 code!(world, "fixtures/aot2_host/world.rs");
 
@@ -220,6 +222,16 @@ fn missing_methods_and_replaced_receivers_are_called_as_php_does() {
 #[test]
 fn calls_with_few_targets_still_find_the_methods_of_unseen_classes() {
     check("arms", arms::TABLES);
+}
+
+#[test]
+fn a_guessed_type_only_decides_what_runs_compiled() {
+    check("guesses", guesses::TABLES);
+}
+
+#[test]
+fn short_texts_and_arrays_with_keys_stay_exact() {
+    check("texts", texts::TABLES);
 }
 
 #[test]

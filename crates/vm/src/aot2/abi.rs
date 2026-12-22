@@ -501,6 +501,11 @@ pub trait Aot2Runtime: Aot2Finish {
     fn dim(&mut self, base: Aot2Val, key: Aot2Val, mode: u32) -> Aot2Res;
     /// As `dim`, without a reference of its own.
     fn peek_dim(&mut self, base: Aot2Val, key: Aot2Val, mode: u32) -> Aot2Res;
+    /// `$text[$index]` of a string: a string in the word itself.
+    fn byte_at(&mut self, text: Aot2Val, index: i64, mode: u32) -> Aot2Res;
+    fn strlen(&mut self, text: Aot2Val) -> i64;
+    /// `count()` of an array.
+    fn count(&mut self, array: Aot2Val) -> i64;
     /// `array_key_exists($key, $array)` of an array and a plain key.
     fn key_exists(&mut self, array: Aot2Val, key: Aot2Val) -> Aot2Res;
 
@@ -576,6 +581,8 @@ pub trait Aot2Runtime: Aot2Finish {
     /// `in_array($needle, [...], $strict)` of a literal array of strings.
     fn in_literal(&mut self, haystack: Aot2Val, needle: Aot2Val, strict: bool) -> Aot2Res;
     fn new_array(&mut self, capacity: u32) -> Aot2Val;
+    /// An empty array that is about to get this many elements with keys.
+    fn new_map(&mut self, entries: u32) -> Aot2Val;
     fn array_push(&mut self, array: Aot2Val, value: Aot2Val) -> Aot2Res;
     fn array_set(&mut self, array: Aot2Val, key: Aot2Val, value: Aot2Val) -> Aot2Res;
     /// `$local[k1][k2] = $value`; an `UNDEF` key appends, an `UNDEF` or null
@@ -929,6 +936,64 @@ pub fn is_literal<R: Aot2Runtime>(rt: &mut R, value: Aot2Val, constant: u32, wor
     }
     value.is_string() && rt.is_text(value, constant, word != 0)
 }
+
+/// What `ord()` says of a string of one byte in the word itself.
+#[inline(always)]
+pub fn byte_of(text: Aot2Val) -> i64 {
+    i64::from(text.0 as u8)
+}
+
+/// Whether such a byte is of one of these classes, see [`byte_class`].
+#[inline(always)]
+pub fn byte_in(text: Aot2Val, class: u8) -> bool {
+    BYTE_CLASSES[usize::from(text.0 as u8)] & class != 0
+}
+
+/// The class of bytes a function such as `ctype_digit` asks about.
+pub fn byte_class(function: &str) -> Option<u8> {
+    let index = CLASS_TESTS.iter().position(|&name| name == function)?;
+    Some(1 << index)
+}
+
+/// In the order of their bits in [`BYTE_CLASSES`].
+const CLASS_TESTS: [&str; 8] = [
+    "ctype_alnum",
+    "ctype_alpha",
+    "ctype_digit",
+    "ctype_lower",
+    "ctype_punct",
+    "ctype_space",
+    "ctype_upper",
+    "ctype_xdigit",
+];
+
+/// By byte: one bit for each of [`CLASS_TESTS`].
+static BYTE_CLASSES: [u8; 256] = {
+    let mut classes = [0; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let at = byte as u8;
+        let of = [
+            at.is_ascii_alphanumeric(),
+            at.is_ascii_alphabetic(),
+            at.is_ascii_digit(),
+            at.is_ascii_lowercase(),
+            at.is_ascii_punctuation(),
+            matches!(at, 9..=13 | 32),
+            at.is_ascii_uppercase(),
+            at.is_ascii_hexdigit(),
+        ];
+        let mut bit = 0;
+        while bit < of.len() {
+            if of[bit] {
+                classes[byte] |= 1 << bit;
+            }
+            bit += 1;
+        }
+        byte += 1;
+    }
+    classes
+};
 
 #[inline(always)]
 pub fn truthy<R: Aot2Runtime>(rt: &mut R, value: Aot2Val) -> bool {

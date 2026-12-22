@@ -216,7 +216,7 @@ pub fn aot2_u0_f5_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                 if !release(rt, r2) {
                     break 'd 2;
                 }
-                r2 = rt.constant(17);
+                r2 = Aot2Val(0xfffb800000000000);
                 r3 = rt.constant(19);
                 let t17 = rt.append(r2, r3);
                 if t17.declined() {
@@ -235,8 +235,8 @@ pub fn aot2_u0_f5_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
             if !release(rt, r2) {
                 break 'd 6;
             }
-            r1 = rt.constant(17);
-            r2 = rt.constant(18);
+            r1 = Aot2Val(0xfffb800000000000);
+            r2 = Aot2Val(0xfffb840020736168);
             let t20 = rt.append(r1, r2);
             if t20.declined() {
                 break 'd 7;
@@ -1078,6 +1078,10 @@ pub static TABLES: ProgramTables = ProgramTables {
         5, 9, 12, 13, 14,
     ],
     loops: &[
-    ],    wants: &[
+    ],
+    wants: &[
+        (3, &[Wanted { slot: 1, mask: 0x220, class: None }]),
+        (13, &[Wanted { slot: 1, mask: 0x20, class: None }]),
+        (18, &[Wanted { slot: 0, mask: 0x40, class: None }]),
     ],
 };

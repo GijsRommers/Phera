@@ -272,7 +272,7 @@ impl Machine<'_> {
             PathBase::StaticProperty { class, name, .. } => {
                 let class = self.class_in(self.get(frame, class));
                 let name = self.heap.bytes(self.get(frame, name)).expect("a name");
-                (class, String::from_utf8_lossy(name).into_owned())
+                (class, String::from_utf8_lossy(&name).into_owned())
             }
             PathBase::NamedStaticProperty { class, name, .. } => {
                 let class = self.class_of_symbol(frame, class);
@@ -286,7 +286,7 @@ impl Machine<'_> {
     fn class_in(&self, value: Aot2Val) -> u32 {
         self.heap.class(value).unwrap_or_else(|| {
             let name = self.heap.bytes(value).expect("a class name");
-            let name = std::str::from_utf8(name).expect("UTF-8");
+            let name = std::str::from_utf8(&name).expect("UTF-8");
             self.class_named(name).expect("a declared class")
         })
     }

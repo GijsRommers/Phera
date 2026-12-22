@@ -253,16 +253,21 @@ impl Heap {
         if !base.is_string() || !key.is_int48() || mode == FetchMode::Destructure as u32 {
             return Aot2Res::DECLINED;
         }
+        self.read_byte(base, key.small_int(), mode)
+    }
+
+    /// `text[index]`, in the word itself.
+    #[inline]
+    pub(super) fn read_byte(&self, text: Aot2Val, index: i64, mode: u32) -> Aot2Res {
         let mut temp = [0; Aot2Val::SMALL_STR_MAX];
-        let bytes = self.bytes(base, &mut temp);
-        let index = key.small_int();
+        let bytes = self.bytes(text, &mut temp);
         let pos = if index < 0 {
             bytes.len() as i64 + index
         } else {
             index
         };
         match usize::try_from(pos).ok().and_then(|i| bytes.get(i)) {
-            Some(&byte) => Aot2Res::new(Aot2Val::interned_str(InternedStr::byte(byte).id())),
+            Some(&byte) => Aot2Val::small_str(&[byte]).map_or(Aot2Res::DECLINED, Aot2Res::new),
             None => missing(mode),
         }
     }
@@ -395,8 +400,8 @@ impl Heap {
         self.write_dims(array, &[key], value)
     }
 
-    /// A new value for an element the array has by a string key, where nobody
-    /// else has the array; `None` for anything else.
+    /// `$array[$key] = $value` with a string key, where nobody else has the
+    /// array; `None` for anything else.
     #[inline]
     fn replace_in_place(
         &mut self,
@@ -408,23 +413,17 @@ impl Heap {
             return None;
         }
         let exported = self.export(value);
-        let mut temp = Value::Null;
-        let owned = self.view(key, &mut temp).clone();
+        let key = array_key(self, key);
         let Some(Value::Array(cell)) = self.unique_cell(array) else {
             return None;
         };
-        let target = Rc::get_mut(cell)?;
-        let place = match &owned {
-            Value::InternedStr(string) => target.get_mut_interned(string),
-            Value::String(string) => target.get_mut_str(string),
-            _ => None,
-        }?;
-        if matches!(place, Value::Reference(_)) {
-            return Some(Aot2Res::DECLINED);
+        match Rc::get_mut(cell)?.insert_if_not_ref(key, exported) {
+            Ok(old) => {
+                drop(old);
+                Some(Aot2Res::new(array))
+            }
+            Err(_) => Some(Aot2Res::DECLINED),
         }
-        let old = std::mem::replace(place, exported);
-        drop(old);
-        Some(Aot2Res::new(array))
     }
 
     /// The write into an array nobody else has; `None` for any other.
