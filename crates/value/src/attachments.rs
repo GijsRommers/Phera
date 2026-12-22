@@ -43,7 +43,7 @@ pub struct Attachment {
 /// The entries of the maps an object is a key of. Most objects are the key
 /// of no map and most others of one, which then fits in the single
 /// allocation.
-type List = SmallVec<[Attachment; 1]>;
+pub(crate) type List = SmallVec<[Attachment; 1]>;
 
 /// The attached values of one object; `None` when it has none.
 pub(crate) type Attachments = Cell<Option<Box<List>>>;
@@ -51,7 +51,17 @@ pub(crate) type Attachments = Cell<Option<Box<List>>>;
 impl Object {
     /// The value attached for `owner`, if any.
     pub fn attachment(&self, owner: usize) -> Option<Value> {
-        self.with_attachment(owner, |attached| attached.value.clone())
+        self.read_attachment(owner, |attached| attached.value.clone())
+    }
+
+    /// Reading an entry (including a liveness check) leaves the snapshot
+    /// copy eligible for reuse.
+    pub fn read_attachment<R>(
+        &self,
+        owner: usize,
+        read: impl FnOnce(&Attachment) -> R,
+    ) -> Option<R> {
+        self.with_attachments(|list| list.iter().find(|entry| entry.owner == owner).map(read))
     }
 
     /// Runs `use_it` on the entry of `owner`; `None` if there is none.
@@ -61,6 +71,7 @@ impl Object {
         use_it: impl FnOnce(&mut Attachment) -> R,
     ) -> Option<R> {
         let mut list = self.attachments.take()?;
+        self.intact.set(false);
         let result = list
             .iter_mut()
             .find(|attached| attached.owner == owner)
@@ -73,6 +84,7 @@ impl Object {
     /// one keeps its own and gives back the value it held, for the caller
     /// to drop. So `None` says that the entry is new.
     pub fn attach(&self, owner: usize, slot: u32, value: Value) -> Option<Value> {
+        self.intact.set(false);
         let mut list = self.attachments.take().unwrap_or_default();
         let replaced = match list.iter_mut().find(|attached| attached.owner == owner) {
             Some(attached) => Some(std::mem::replace(&mut attached.value, value)),
@@ -89,6 +101,7 @@ impl Object {
     /// to drop.
     pub fn detach(&self, owner: usize) -> Option<Value> {
         let mut list = self.attachments.take()?;
+        self.intact.set(false);
         let removed = list
             .iter()
             .position(|attached| attached.owner == owner)
@@ -120,6 +133,7 @@ impl Object {
     /// Empties the attachments, for breaking a garbage cycle apart and for
     /// the end of a request; returns them, for the caller to drop.
     pub fn take_attachments(&self) -> Vec<Value> {
+        self.intact.set(false);
         self.attachments
             .take()
             .map(|list| list.into_iter().map(|attached| attached.value).collect())

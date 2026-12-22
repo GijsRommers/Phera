@@ -767,6 +767,42 @@ impl Properties {
         self.others.as_mut().map(Rc::make_mut)
     }
 
+    /// Only inline edges have an owner count that cannot be hidden
+    /// behind shared storage. Other non-leaf slabs are rebuilt on demand.
+    pub(crate) fn snapshot_inline(&self) -> bool {
+        matches!(self.slots, PropertySlots::Inline { .. }) && self.others.is_none()
+    }
+
+    /// The fast numeric setters can only initialize a missing slot or
+    /// replace a number of the same kind. A write to a shared slab detaches
+    /// it. Empty tables, including those cleared for refill, have no slots.
+    /// Structural changes and general writes invalidate Object::intact.
+    pub(crate) fn numeric_slots_match(&self, source: &Self) -> bool {
+        match (&self.slots, &source.slots) {
+            (PropertySlots::Empty, _) => true,
+            (
+                PropertySlots::Heap(HeapSlots::Shared { .. }),
+                PropertySlots::Heap(HeapSlots::Shared { .. }),
+            ) => true,
+            (
+                PropertySlots::Inline { len, values },
+                PropertySlots::Inline {
+                    values: original, ..
+                },
+            ) => values[..usize::from(*len)]
+                .iter()
+                .zip(original)
+                .all(|(a, b)| match (a, b) {
+                    (Some(Value::Int(x)), Some(Value::Int(y))) => x == y,
+                    (Some(Value::Float(x)), Some(Value::Float(y))) => x.to_bits() == y.to_bits(),
+                    (None, None) => true,
+                    (Some(x), Some(y)) => std::mem::discriminant(x) == std::mem::discriminant(y),
+                    _ => false,
+                }),
+            _ => false,
+        }
+    }
+
     /// One-pass fork copy of an object's properties: shares leaf heap
     /// slabs and leaf dynamic `others` arrays in O(1) via `Rc::clone`, and
     /// maps non-leaf slots directly without cloning-then-overwriting.

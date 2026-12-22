@@ -28,6 +28,8 @@
 
 mod arrays;
 mod objects;
+mod recycle;
+pub use recycle::{PreparedGraph, RecyclePlan};
 
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
@@ -89,6 +91,7 @@ struct NativeCopy {
 /// The graph layout observed while freezing a snapshot. It refers to the
 /// frozen values, which must stay alive and unchanged while it is used.
 pub struct SnapshotLayout {
+    pub recycle: Option<Rc<RecyclePlan>>,
     // A weak handle prevents address reuse if a native hook visited an
     // array that was ultimately absent from the frozen graph.
     pure_arrays: HashMap<usize, Weak<PhpArray>>,
@@ -201,7 +204,15 @@ impl<'n> Fork<'n> {
                 other_objects += 1;
             }
         }
+        let recycle = RecyclePlan::new(
+            &indexed_objects,
+            &object_slots,
+            &pure_arrays,
+            other_objects,
+            &self.arrays,
+        );
         SnapshotLayout {
+            recycle,
             indexed_objects,
             object_slots,
             other_objects,
