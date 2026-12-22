@@ -34,7 +34,8 @@ enum Request {
     Prepare {
         database: Database,
         sql: String,
-        ready: oneshot::Sender<Result<Statement, Error>>,
+        query: bool,
+        ready: crate::cursor::PreparedReply,
     },
     Close(oneshot::Sender<()>),
     FinishCursor(tokio::task::JoinHandle<()>),
@@ -71,25 +72,43 @@ struct CachedConnection {
     filename: String,
     flags: i32,
     timeout_ms: u64,
-    file_id: (u64, u64),
+    file: FileStamp,
+    rollback_journal: bool,
     connection: Rc<Connection>,
 }
 
 #[cfg(not(unix))]
 struct CachedConnection;
 
+// A retained pager must belong to the same unchanged regular file. In
+// particular, reopen on permissions changes, in-place writes or replacement.
+// SQLite still acquires its normal locks and checks the change counter on read.
 #[cfg(unix)]
-fn file_identity(path: &str) -> Option<(u64, u64)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    id: (u64, u64),
+    changed: (i64, i64),
+    modified: (i64, i64),
+    size: u64,
+}
+
+#[cfg(unix)]
+fn file_stamp(path: &str) -> Option<FileStamp> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).ok()?;
-    Some((meta.dev(), meta.ino()))
+    meta.is_file().then(|| FileStamp {
+        id: (meta.dev(), meta.ino()),
+        changed: (meta.ctime(), meta.ctime_nsec()),
+        modified: (meta.mtime(), meta.mtime_nsec()),
+        size: meta.len(),
+    })
 }
 
 fn cacheable_path(filename: &str, flags: OpenFlags) -> bool {
     !filename.is_empty()
         && filename != ":memory:"
         && !filename.starts_with("file:")
-        && !flags.contains(OpenFlags::SQLITE_OPEN_MEMORY)
+        && !flags.intersects(OpenFlags::SQLITE_OPEN_MEMORY | OpenFlags::SQLITE_OPEN_SHARED_CACHE)
 }
 
 fn idle_workers() -> &'static Mutex<PoolState> {
@@ -142,6 +161,7 @@ enum ReleaseOutcome {
 fn release_and_maybe_park(
     id: (u64, u64),
     can_cache: bool,
+    rollback_journal: bool,
     filename: &str,
     flags: i32,
 ) -> ReleaseOutcome {
@@ -159,8 +179,10 @@ fn release_and_maybe_park(
         }
         None => 0,
     };
-    if remaining > 0 {
-        if can_cache && file_identity(filename).is_some_and(|current| current == id) {
+    // A rollback-journal reader holds no locks after its final cursor
+    // resets. WAL readers must still leave together on last close.
+    if remaining > 0 || (can_cache && rollback_journal) {
+        if can_cache {
             if pool.workers.len() < MAX_IDLE_WORKERS {
                 let (sender, receiver) = std::sync::mpsc::sync_channel::<WorkerMessage>(1);
                 pool.workers.push(IdleWorker {
@@ -321,12 +343,19 @@ fn serve_connection(
     };
 
     #[cfg(unix)]
-    let (mut connection, file_id) = {
-        let mut reused: Option<(Rc<Connection>, (u64, u64))> = None;
+    let (mut connection, file, journal) = {
+        // Capture identity before opening as well as on return. A rename
+        // during open must not associate an old descriptor with a new file.
+        let file = if cacheable_path(&filename, open_flags) {
+            file_stamp(&filename)
+        } else {
+            None
+        };
+        let mut reused = None;
         if let Some(entry) = cached
             && entry.filename == filename
             && entry.flags == flags
-            && file_identity(&filename).is_some_and(|id| id == entry.file_id)
+            && file == Some(entry.file)
         {
             let ok = if entry.timeout_ms != timeout_ms {
                 entry
@@ -337,12 +366,12 @@ fn serve_connection(
                 true
             };
             if ok {
-                reused = Some((entry.connection, entry.file_id));
+                reused = Some((entry.connection, entry.file, entry.rollback_journal));
             }
         }
-        if let Some((conn, id)) = reused {
-            register_active_file(id);
-            (conn, Some(id))
+        if let Some((conn, file, rollback)) = reused {
+            register_active_file(file.id);
+            (conn, Some(file), Some(rollback))
         } else {
             let opened = Connection::open_with_flags(&filename, open_flags)
                 .map_err(Error::from)
@@ -352,15 +381,10 @@ fn serve_connection(
                 });
             match opened {
                 Ok(conn) => {
-                    let id = if cacheable_path(&filename, open_flags) {
-                        file_identity(&filename)
-                    } else {
-                        None
-                    };
-                    if let Some(id) = id {
-                        register_active_file(id);
+                    if let Some(file) = file {
+                        register_active_file(file.id);
                     }
-                    (Rc::new(conn), id)
+                    (Rc::new(conn), file, None)
                 }
                 Err(error) => {
                     let _ = ready.send(Err(error));
@@ -403,6 +427,7 @@ fn serve_connection(
                 Request::Prepare {
                     database,
                     sql,
+                    query,
                     ready,
                 } => {
                     let conn = connection.clone();
@@ -413,7 +438,8 @@ fn serve_connection(
                     });
                     let cursor_lifetime = lifetime.clone();
                     let task = tokio::task::spawn_local(async move {
-                        crate::cursor::serve(conn, cursor_lifetime, sql, ready, dirty_flag).await;
+                        crate::cursor::serve(conn, cursor_lifetime, sql, query, ready, dirty_flag)
+                            .await;
                     });
                     let _ = lifetime.task.set(task);
                 }
@@ -430,22 +456,38 @@ fn serve_connection(
     drop(local);
 
     #[cfg(unix)]
-    if let Some(id) = file_id {
+    if let Some(file) = file {
         let can_cache = closed.is_none()
             && !dirty.get()
             && Rc::strong_count(&connection) == 1
             && connection.is_autocommit()
+            && matches!(
+                connection.transaction_state(None::<&str>),
+                Ok(rusqlite::TransactionState::None)
+            )
             && connection.changes() == 0
             && connection.last_insert_rowid() == 0
-            && cacheable_path(&filename, open_flags);
-        match release_and_maybe_park(id, can_cache, &filename, flags) {
+            && file_stamp(&filename) == Some(file);
+        // Inspect the pager only once per physical connection. A journal
+        // change by this session dirties it, and an external mode switch
+        // rewrites the database header, invalidating the file stamp.
+        let rollback_journal = can_cache
+            && journal.unwrap_or_else(|| {
+                connection
+                    .query_row("PRAGMA main.journal_mode", [], |row| {
+                        Ok(row.get_ref(0)?.as_str() == Ok("delete"))
+                    })
+                    .unwrap_or(false)
+            });
+        match release_and_maybe_park(file.id, can_cache, rollback_journal, &filename, flags) {
             ReleaseOutcome::ParkedCached(receiver) => {
                 return Served::ParkedCached(
                     CachedConnection {
                         filename,
                         flags,
                         timeout_ms,
-                        file_id: id,
+                        file,
+                        rollback_journal,
                         connection,
                     },
                     receiver,
@@ -562,12 +604,35 @@ impl Database {
     }
 
     pub async fn prepare(&self, sql: String) -> Result<Statement, Error> {
+        Ok(self.start_statement(sql, false).await?.0)
+    }
+
+    /// Prepare a direct query and take the first step of a read-only query
+    /// on the same worker turn. None means the caller must execute normally.
+    /// Keep execution errors distinct from prepare errors for PDO diagnostics.
+    pub async fn prepare_query(&self, sql: String) -> Result<crate::Query, Error> {
+        let (statement, first) = self.start_statement(sql, true).await?;
+        let execution = match first {
+            Some(receiver) => Some(receiver.await.map_err(|_| Error::closed())?),
+            None => None,
+        };
+        Ok(crate::Query {
+            statement,
+            first: execution,
+        })
+    }
+
+    async fn start_statement(
+        &self,
+        sql: String,
+        query: bool,
+    ) -> Result<crate::cursor::Prepared, Error> {
         let (sender, receiver) = oneshot::channel();
-        let database = self.clone();
         self.sender
             .send(Request::Prepare {
-                database,
+                database: self.clone(),
                 sql,
+                query,
                 ready: sender,
             })
             .map_err(|_| Error::closed())?;
@@ -629,3 +694,6 @@ impl Database {
         .await
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests;

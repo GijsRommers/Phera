@@ -185,6 +185,20 @@ impl Lease {
             .await
     }
 
+    pub async fn prepare_sqlite_query(&self, sql: &Sql) -> Result<phera_sqlite::Query, DbError> {
+        self.run(async |driver| {
+            let Driver::Sqlite(driver) = driver else {
+                return Err(connection_error("Mismatched database driver"));
+            };
+            driver
+                .database
+                .prepare_query(sql.source.clone())
+                .await
+                .map_err(crate::drivers::sqlite::error)
+        })
+        .await
+    }
+
     pub async fn execute(
         &self,
         sql: &Sql,
