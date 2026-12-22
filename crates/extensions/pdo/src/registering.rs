@@ -2,8 +2,9 @@
 //! the statement itself, so nothing here holds a borrow of it while waiting.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
-use phera_extension_api::{Context, NativeError, Value};
+use phera_extension_api::{Context, NativeError, PhpArray, Value};
 
 use crate::errors::ErrorState;
 use crate::parameters::{Binding, Bindings, ParameterType, execute_key};
@@ -27,6 +28,16 @@ pub async fn register_all(
         }
         _ => return Ok(false),
     };
+    // Boxed, as every execution keeps room for the state of this call.
+    Box::pin(register_each(context, state, array)).await?;
+    Ok(true)
+}
+
+async fn register_each(
+    context: &mut dyn Context,
+    state: &RefCell<Statement>,
+    array: Rc<PhpArray>,
+) -> Result<(), NativeError> {
     {
         let mut statement = state.borrow_mut();
         statement.close_cursor();
@@ -42,7 +53,7 @@ pub async fn register_all(
         binding.register(context).await?;
         state.borrow_mut().bindings.insert(key, binding);
     }
-    Ok(true)
+    Ok(())
 }
 
 /// SQLite and native PostgreSQL statements keep the text of an object they
@@ -52,20 +63,35 @@ pub async fn keep_converted(
     state: &RefCell<Statement>,
     converts: fn(&Binding) -> bool,
 ) -> Result<(), NativeError> {
-    let mut index = 0;
-    loop {
-        let mut binding = {
-            let statement = state.borrow();
-            let Bindings::Keyed(bindings) = &statement.bindings else {
-                return Ok(());
-            };
-            let waiting = (index..bindings.len()).find(|index| converts(&bindings[*index]));
-            let Some(next) = waiting else {
-                return Ok(());
-            };
-            index = next;
-            bindings[index].clone()
-        };
+    match next_converted(state, 0, converts) {
+        Some(first) => Box::pin(convert_from(context, state, first, converts)).await,
+        None => Ok(()),
+    }
+}
+
+/// The first binding from `index` that has to be converted.
+fn next_converted(
+    state: &RefCell<Statement>,
+    index: usize,
+    converts: fn(&Binding) -> bool,
+) -> Option<(usize, Binding)> {
+    let statement = state.borrow();
+    let Bindings::Keyed(bindings) = &statement.bindings else {
+        return None;
+    };
+    (index..bindings.len())
+        .find(|index| converts(&bindings[*index]))
+        .map(|index| (index, bindings[index].clone()))
+}
+
+async fn convert_from(
+    context: &mut dyn Context,
+    state: &RefCell<Statement>,
+    first: (usize, Binding),
+    converts: fn(&Binding) -> bool,
+) -> Result<(), NativeError> {
+    let mut next = Some(first);
+    while let Some((index, mut binding)) = next {
         let text = binding.stringify(context).await?;
         binding.store(Value::String(text));
         if binding.kind != ParameterType::Blob {
@@ -76,6 +102,7 @@ pub async fn keep_converted(
         {
             *kept = binding;
         }
-        index += 1;
+        next = next_converted(state, index + 1, converts);
     }
+    Ok(())
 }
