@@ -1033,11 +1033,11 @@ impl Aot2Runtime for Machine<'_> {
         self.give_up(value);
         true
     }
-    fn release_rc_mask(&mut self, regs: &[Aot2Val], rc_mask: u64) -> bool {
+    fn release_rc_mask(&mut self, regs: &[Aot2Val], rc_mask: SlotMask) -> bool {
         let owned = regs
             .iter()
             .enumerate()
-            .filter(|(index, _)| rc_mask >> index & 1 != 0);
+            .filter(|(index, _)| rc_mask.has(*index));
         let owned: Vec<Aot2Val> = owned.map(|(_, &value)| value).collect();
         if self.refuses() || self.heap.would_destruct(&owned) {
             return false;

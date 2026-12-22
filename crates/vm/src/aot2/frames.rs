@@ -31,6 +31,7 @@ use super::abi::{
     ShadowFrame, ShadowParams, SlotValue,
 };
 use super::heap::Heap;
+use super::program::FRAMED;
 use super::program::Kind;
 use crate::Vm;
 use crate::calls::call_view::CallView;
@@ -321,6 +322,14 @@ impl Vm {
     #[inline]
     pub(super) fn flush_shadows(&mut self) {
         self.settle_objects();
+        if let Some(code) = self.code.aot2()
+            && code.program.records()
+            && let Some(shadow) = self.aot2.shadows.last()
+        {
+            let at = (shadow.frame.func_id, shadow.frame.resume_pc, FRAMED);
+            code.program
+                .note_leave(at, || self.describe_place(at.0, at.1));
+        }
         while self.aot2.flushed < self.aot2.shadows.len() {
             self.flush_next();
         }

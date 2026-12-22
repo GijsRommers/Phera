@@ -184,6 +184,10 @@ struct Tally {
     called: AtomicU32,
 }
 
+/// In place of the flags of a frame that was handed over, in the statistics:
+/// a call from there got real frames, for a callee in the interpreter.
+pub(super) const FRAMED: u32 = u32::MAX;
+
 /// A body that leaves this often is measured against how often it ran.
 const LEAVES_BEFORE_JUDGEMENT: u32 = 64;
 
@@ -583,6 +587,10 @@ impl Aot2Program {
         leaves.sort_unstable_by(|a, b| b.cmp(a));
         for (count, (function, pc, flags), what) in leaves.into_iter().take(1000) {
             let name = name(function);
+            if flags == FRAMED {
+                let _ = writeln!(text, "aot2: framed {count:>8} {name} at {pc} {what}");
+                continue;
+            }
             let _ = writeln!(
                 text,
                 "aot2: left {count:>8} {name} at {pc} flags {flags} {what}"

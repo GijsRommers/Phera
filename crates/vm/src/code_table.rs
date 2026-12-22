@@ -204,10 +204,30 @@ impl CodeTable {
     /// An instruction of `function` that is about to run.
     #[cold]
     #[inline(never)]
-    pub(crate) fn record_step(&self, function: FunctionIndex) {
-        if let Some(recorder) = &self.hot_recorder {
-            recorder.borrow_mut().of(function).steps += 1;
+    pub(crate) fn record_step(
+        &self,
+        function: FunctionIndex,
+        class_name: impl FnOnce(crate::classes::ClassIndex) -> String,
+    ) {
+        let Some(recorder) = &self.hot_recorder else {
+            return;
+        };
+        let mut recorder = recorder.borrow_mut();
+        let work = recorder.of(function);
+        work.steps += 1;
+        if work.steps == 1
+            && self.is_from_trait(function)
+            && let Some(class) = self.facts(function).class()
+        {
+            recorder.classes.insert(function.0, class_name(class));
         }
+    }
+
+    /// Whether this is the method of a trait in a class that uses it.
+    fn is_from_trait(&self, function: FunctionIndex) -> bool {
+        self.trait_method_names
+            .binary_search_by_key(&function.0, |(method, _)| *method)
+            .is_ok()
     }
 
     pub(crate) fn record_hot_if_enabled(&self, function: FunctionIndex) {
@@ -237,10 +257,15 @@ impl CodeTable {
                         work,
                         &self.function(function).name,
                         &unit.file,
+                        recorder_mut
+                            .classes
+                            .remove(&function.0)
+                            .map(|class| (class, work.calls)),
                     );
                 }
             }
         });
+        recorder_mut.classes.clear();
         self.hot_recorder = Some(recorder);
     }
 

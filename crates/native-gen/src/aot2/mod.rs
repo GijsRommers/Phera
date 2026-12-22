@@ -96,6 +96,9 @@ pub struct Aot2Config {
     pub calls: BTreeMap<FunctionRef, u64>,
     /// How many instructions of each function ran in the profile, if it says.
     pub steps: BTreeMap<FunctionRef, u64>,
+    /// How often a trait's method was called in each class that uses it, if
+    /// the profile says.
+    pub in_classes: BTreeMap<FunctionRef, BTreeMap<String, u64>>,
     /// The functions the runtime has a faster interpreter for
     /// ([`phera_vm::aot2::kernel_functions`]).
     pub kernels: BTreeSet<FunctionRef>,
@@ -119,6 +122,7 @@ impl Default for Aot2Config {
             budget: budget::DEFAULT_BUDGET,
             calls: BTreeMap::new(),
             steps: BTreeMap::new(),
+            in_classes: BTreeMap::new(),
             everything: false,
             kernels: BTreeSet::new(),
             measured: Vec::new(),
@@ -195,7 +199,7 @@ impl Aot2Module {
 pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
     let mut world = World::new(program, config);
     let mut functions = all_functions(program);
-    functions.extend(shared_copies(&world));
+    functions.extend(shared_copies(&world, config));
     let mut round = 0;
     let (leaves, everything, mut drafts, skipped) = loop {
         let leaves = leaves_of(&world, config, &functions);
@@ -482,8 +486,18 @@ impl<'a> Gains<'a> {
         let share = |counts: &BTreeMap<_, u64>, function| {
             let source = world.source(function);
             let count = counts.get(&source).copied().unwrap_or(0);
-            // Rounded up: one of the classes did run it.
-            i64::try_from(count.div_ceil(shares[&source])).unwrap_or(i64::MAX)
+            let known = (function != source)
+                .then(|| &world.copies()[function.function as usize])
+                .and_then(|copy| runs_in_class(world, config, copy));
+            let count = match known {
+                Some(calls) => {
+                    let all = config.calls.get(&source).copied().unwrap_or(1).max(1);
+                    (u128::from(count) * u128::from(calls) / u128::from(all)) as u64
+                }
+                // Rounded up: one of the classes did run it.
+                None => count.div_ceil(shares[&source]),
+            };
+            i64::try_from(count).unwrap_or(i64::MAX)
         };
         let calls = functions.iter().map(|&function| {
             let calls = share(&config.calls, function);
@@ -640,11 +654,18 @@ fn all_functions(program: &Aot2Program<'_>) -> Vec<FunctionRef> {
         .collect()
 }
 
-/// A trait method is worth a body per class while few classes use it. The
-/// profile knows the method, not the class it ran in.
+/// A trait method is worth a body per class while few classes use it, or in
+/// the classes the profile saw it run in.
 const CLASSES_PER_TRAIT: usize = 4;
 
-fn shared_copies(world: &World<'_>) -> Vec<FunctionRef> {
+/// How often the copy of a trait's method ran, if the profile says so.
+fn runs_in_class(world: &World<'_>, config: &Aot2Config, copy: &TraitCopy) -> Option<u64> {
+    let classes = config.in_classes.get(&copy.source)?;
+    let calls = classes.get(&*world.class(copy.class).name);
+    Some(calls.copied().unwrap_or(0))
+}
+
+fn shared_copies(world: &World<'_>, config: &Aot2Config) -> Vec<FunctionRef> {
     let mut users: BTreeMap<FunctionRef, usize> = BTreeMap::new();
     for copy in world.copies() {
         *users.entry(copy.source).or_default() += 1;
@@ -652,7 +673,10 @@ fn shared_copies(world: &World<'_>) -> Vec<FunctionRef> {
     let unit = UnitRef(world.program.units.len() as u32);
     (0..)
         .zip(world.copies())
-        .filter(|(_, copy)| users[&copy.source] <= CLASSES_PER_TRAIT)
+        .filter(|(_, copy)| match runs_in_class(world, config, copy) {
+            Some(calls) => calls > 0,
+            None => users[&copy.source] <= CLASSES_PER_TRAIT,
+        })
         .map(|(function, _)| FunctionRef { unit, function })
         .collect()
 }

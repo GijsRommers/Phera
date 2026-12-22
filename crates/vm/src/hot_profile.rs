@@ -1,6 +1,7 @@
 //! Function entries by request-local number, resolved to AOT keys at teardown.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -54,6 +55,7 @@ impl Drop for HotProfileWorker {
                     entry.work,
                     &entry.name,
                     &entry.unit,
+                    entry.classes,
                 );
             }
         }
@@ -63,6 +65,8 @@ impl Drop for HotProfileWorker {
 pub(crate) struct HotRecorder {
     pub(crate) worker: Rc<HotProfileWorker>,
     pub(crate) counts: Vec<Work>,
+    /// The class of every method that came from a trait.
+    pub(crate) classes: HashMap<u32, String>,
 }
 
 impl HotRecorder {
@@ -70,6 +74,7 @@ impl HotRecorder {
         Self {
             worker,
             counts: Vec::new(),
+            classes: HashMap::default(),
         }
     }
 
@@ -99,6 +104,9 @@ pub struct HotFunction {
     pub work: Work,
     pub name: String,
     pub unit: String,
+    /// For a trait's method, how often it was called in each class that has
+    /// it from the trait.
+    pub classes: BTreeMap<String, u64>,
 }
 
 impl HotProfile {
@@ -109,6 +117,7 @@ impl HotProfile {
         work: Work,
         name: &str,
         unit: &str,
+        classes: impl IntoIterator<Item = (String, u64)>,
     ) {
         let entry = self
             .functions
@@ -119,9 +128,13 @@ impl HotProfile {
                 work: Work::default(),
                 name: name.to_owned(),
                 unit: unit.to_owned(),
+                classes: BTreeMap::new(),
             });
         entry.work.calls += work.calls;
         entry.work.steps += work.steps;
+        for (class, calls) in classes {
+            *entry.classes.entry(class).or_default() += calls;
+        }
         // Two files with identical bytes share a native body. Pick their
         // display metadata consistently regardless of worker completion order.
         if (unit, name) < (&entry.unit, &entry.name) {
@@ -161,14 +174,14 @@ mod tests {
         let sink = HotProfileSink::default();
         let first = sink.worker();
         first.collect(|profile| {
-            profile.add([2; 16], 0, called(3), "{main}", "/z.php");
-            profile.add([1; 16], 2, called(3), "third", "/a.php");
-            profile.add([1; 16], 1, called(3), "second", "/a.php");
+            profile.add([2; 16], 0, called(3), "{main}", "/z.php", None);
+            profile.add([1; 16], 2, called(3), "third", "/a.php", None);
+            profile.add([1; 16], 1, called(3), "second", "/a.php", None);
         });
         let second = sink.worker();
         second.collect(|profile| {
-            profile.add([2; 16], 0, called(1), "{main}", "/b.php");
-            profile.add([3; 16], 1, called(1), "fourth", "/c.php");
+            profile.add([2; 16], 0, called(1), "{main}", "/b.php", None);
+            profile.add([3; 16], 1, called(1), "fourth", "/c.php", None);
         });
         drop(first);
         drop(second);
@@ -181,6 +194,7 @@ mod tests {
                 entry.work,
                 &entry.name,
                 &entry.unit,
+                None,
             );
         }
         let (total, entries) = full.into_coverage(100);
@@ -270,5 +284,23 @@ mod tests {
         assert_eq!((entries[0].ordinal, entries[0].work.calls), (1, 2));
         assert_eq!((entries[1].ordinal, entries[1].work.calls), (0, 1));
         assert!(entries.iter().all(|entry| entry.work.steps > 0));
+    }
+
+    #[tokio::test]
+    async fn a_method_of_a_trait_is_counted_by_class() {
+        let source =
+            "<?php trait T { function f() { echo 1; } } class A { use T; } class B { use T; }
+            (new A)->f(); (new B)->f(); (new B)->f();";
+        let unit = Arc::new(phera_compiler::compile(source, "traits.php").unwrap());
+        let sink = HotProfileSink::default();
+        let mut vm = crate::Vm::new(Arc::new(phera_extension_api::Registry::new()));
+        vm.set_hot_profile(sink.worker());
+        assert_eq!(vm.run(unit).await, 0);
+        drop(vm);
+        let (_, entries) = sink.take().into_coverage(100);
+        assert_eq!(entries[0].work.calls, 3);
+        let classes: Vec<_> = entries[0].classes.iter().collect();
+        assert_eq!(classes, [(&"A".to_owned(), &1), (&"B".to_owned(), &2)]);
+        assert!(entries[1].classes.is_empty());
     }
 }

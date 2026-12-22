@@ -12,7 +12,7 @@ use phera_value::{ArrayKey, Object, PhpArray, ShortStr, SlotRead, Value};
 
 use super::abi::{
     Aot2Exit, Aot2Path, Aot2Res, Aot2Runtime, Aot2Val, COMPARE_DECLINED, DeoptFrame, ShadowFrame,
-    ShadowParams, walk_steps,
+    ShadowParams, SlotMask, walk_steps,
 };
 use super::arrays::{is_quiet, removable, remove, storable, store};
 use super::heap::Heap;
@@ -634,11 +634,8 @@ impl Aot2Runtime for Vm {
         true
     }
     #[inline]
-    fn release_rc_mask(&mut self, regs: &[Aot2Val], rc_mask: u64) -> bool {
-        let mut rest = rc_mask;
-        while rest != 0 {
-            let register = rest.trailing_zeros() as usize;
-            rest &= rest - 1;
+    fn release_rc_mask(&mut self, regs: &[Aot2Val], rc_mask: SlotMask) -> bool {
+        for register in rc_mask.iter() {
             if let Some(&value) = regs.get(register)
                 && value.is_rc()
             {

@@ -52,8 +52,6 @@ use super::resolve::{Namespaced, World};
 use super::worth::{DECLINED, ONCE, Worth, runs};
 use super::{Aot2Config, abi};
 
-/// A site's slots are one `u64` each way.
-const MAX_SLOTS: usize = 64;
 /// A longer argument list gains nothing from a register calling convention.
 const MAX_PARAMETERS: usize = 12;
 
@@ -72,8 +70,8 @@ pub enum SkipReason {
     /// A closure with `use` variables.
     Captures,
     TooManyParameters,
-    /// More than 64 registers are in use at exits.
-    TooManySlots,
+    /// More than [`abi::MAX_SLOTS`] registers are in use at exits.
+    TooManySlots(u32),
     /// A `goto` into a loop.
     Irreducible,
     /// The first block always leaves for the interpreter at this instruction.
@@ -2018,8 +2016,8 @@ impl<'a> Body<'a> {
         // Behind its register: the interpreter gets the reference.
         debug_assert!(slots.is_sorted());
         let is_wide = |&slot: &usize| slot >= usize::from(abi::CELL);
-        if slots.len() > MAX_SLOTS || slots.iter().any(is_wide) {
-            return Err(SkipReason::TooManySlots);
+        if slots.len() > abi::MAX_SLOTS || slots.iter().any(is_wide) {
+            return Err(SkipReason::TooManySlots(slots.len() as u32));
         }
         // A trace reads the word of a reference as one.
         let is_raw = |site: &SiteDraft| {
@@ -2116,26 +2114,35 @@ impl<'a> Body<'a> {
     }
 
     fn render_table(&self, slots: &[usize]) -> String {
-        let bits = |state: &State, test: &dyn Fn(Slot) -> bool| -> u64 {
+        let bits = |state: &State, test: &dyn Fn(Slot) -> bool| -> abi::SlotMask {
             slots
                 .iter()
                 .enumerate()
                 .filter(|&(_, &slot)| test(state[slot]))
-                .fold(0, |bits, (dense, _)| bits | 1 << dense)
+                .fold(abi::SlotMask::EMPTY, |mut bits, (dense, _)| {
+                    bits.insert(dense);
+                    bits
+                })
         };
         let mut reps: Vec<(abi::RepSet, Vec<(u16, u32)>)> = Vec::new();
         let mut sites = String::new();
         for site in &self.sites {
             // A trace asks for the parameters at their own places.
-            let shown = slots.iter().enumerate().filter(|&(_, &slot)| {
+            let is_shown = |slot: usize| {
                 slot < self.f.parameters.len() && self.bound(&site.state, slot).is_some()
+            };
+            let mut boxed = bits(&site.state, &|slot| {
+                slot.rep() == Rep::Boxed && slot != Slot::UNDEF && slot.literal == LOADED
             });
-            let shown = shown.fold(0, |bits, (dense, _)| bits | 1 << dense);
+            for (dense, _) in slots
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| is_shown(**slot))
+            {
+                boxed.insert(dense);
+            }
             let set = abi::RepSet {
-                boxed: shown
-                    | bits(&site.state, &|slot| {
-                        slot.rep() == Rep::Boxed && slot != Slot::UNDEF && slot.literal == LOADED
-                    }),
+                boxed,
                 int: bits(&site.state, &|slot| slot.rep() == Rep::Int),
                 boolean: bits(&site.state, &|slot| slot.rep() == Rep::Bool),
                 float: bits(&site.state, &|slot| slot.rep() == Rep::Float),
@@ -2153,28 +2160,33 @@ impl<'a> Body<'a> {
                     reps.len() - 1
                 }
             };
-            let taken = slots
-                .iter()
-                .enumerate()
-                .filter(|(_, slot)| site.taken.contains(slot))
-                .fold(0u64, |bits, (dense, _)| bits | 1 << dense);
+            let mut taken = abi::SlotMask::EMPTY;
+            for (dense, slot) in slots.iter().enumerate() {
+                if site.taken.contains(slot) {
+                    taken.insert(dense);
+                }
+            }
             let _ = writeln!(
                 sites,
-                "        Aot2Site::new({}, {}, {}, {}, {index}, {}, {:#x}, {taken:#x}),",
+                "        Aot2Site::new({}, {}, {}, {}, {index}, {}, {}, {}),",
                 site.pc,
                 site.callee,
                 site.flags,
                 site.take,
                 site.pending,
-                bits(&site.state, &Slot::holds),
+                bits(&site.state, &Slot::holds).text(),
+                taken.text(),
             );
         }
         let mut sets = String::new();
         for (set, literals) in &reps {
             let _ = writeln!(
                 sets,
-                "        RepSet {{ boxed: {:#x}, int: {:#x}, boolean: {:#x}, float: {:#x}, literals: &{literals:?} }},",
-                set.boxed, set.int, set.boolean, set.float
+                "        RepSet {{ boxed: {}, int: {}, boolean: {}, float: {}, literals: &{literals:?} }},",
+                set.boxed.text(),
+                set.int.text(),
+                set.boolean.text(),
+                set.float.text()
             );
         }
         let pending: Vec<String> = self

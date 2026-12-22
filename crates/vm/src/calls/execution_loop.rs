@@ -644,7 +644,9 @@ impl<'a> Machine<'a> {
                 executed += 1;
             }
             if hot {
-                self.code.record_step(frame.function);
+                self.code.record_step(frame.function, |class| {
+                    self.classes.class(class).name.clone()
+                });
             }
             let scalar = self.scalar_step_instrumented(guarded, instruction, frame.base(), &mut ip);
             if scalar != ScalarStep::Fallback {

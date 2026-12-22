@@ -492,3 +492,76 @@ function spreads(): array
     return [$a, $list];
 }
 echo json_encode(spreads()), "\n";
+
+// A reference nothing else holds any more is a value again, for writes too.
+class Kept
+{
+    public $value = 'a';
+    public int $number = 1;
+    protected $hidden = [];
+    public function __construct(public array $rows = []) {}
+    public function hide($what): mixed { $this->hidden = $what; return $this->hidden; }
+    public function bind(): void { $to = &$this->hidden; $to = 'bound'; }
+}
+function keep(Kept $kept, $new): mixed { $kept->value = $new; return $kept->value; }
+function keepAny($kept, $new): mixed { $kept->value = $new; return $kept->value; }
+function count_to(Kept $kept, $to): int { $kept->number = $to; return $kept->number; }
+function touch_all(array $rows): array
+{
+    foreach ($rows as &$row) {
+        $row['n']++;
+    }
+    unset($row);
+    $before = $rows;
+    $rows[0]['n'] = 5;
+    $rows[1] = 7;
+    unset($rows[2]['n']);
+    $rows[3]['deep']['er'] = true;
+    return [$before, $rows];
+}
+function touch_shared(array $rows): array
+{
+    foreach ($rows as &$row) {
+        $row['n']++;
+    }
+    $copy = $rows;
+    $last = count($rows) - 1;
+    $rows[$last]['n'] = 50;
+    $rows[0]['n'] = 60;
+    return [$copy, $rows];
+}
+function in_property(Kept $kept): array
+{
+    foreach ($kept->rows as &$row) {
+        $row['n'] *= 2;
+    }
+    unset($row);
+    $before = clone $kept;
+    $kept->rows[0]['n'] = 'new';
+    $kept->rows[1] = 'whole';
+    unset($kept->rows[2]['n']);
+    return [$before->rows, $kept->rows];
+}
+$rows = [['n' => 1], ['n' => 2], ['n' => 3], ['n' => 4]];
+for ($i = 0; $i < 3; $i++) {
+    echo json_encode(touch_all($rows)), json_encode(touch_shared($rows)), "\n";
+    echo json_encode(in_property(new Kept($rows))), "\n";
+    $kept = new Kept();
+    $alias = &$kept->value;
+    $alias = 'aliased';
+    echo keep($kept, [$i]) === $alias ? 'same ' : 'other ', keepAny($kept, "x$i"), $alias, "\n";
+    unset($alias);
+    echo keep($kept, 'y'), keepAny($kept, 1.5), json_encode($kept), "\n";
+    $kept->bind();
+    echo json_encode($kept->hide([$i])), json_encode($kept->hide(null)), "\n";
+    $number = &$kept->number;
+    echo count_to($kept, 7), $number, count_to($kept, '8'), $number, "\n";
+    unset($number);
+    echo count_to($kept, 9), count_to($kept, '10'), "\n";
+    try {
+        count_to($kept, 'many');
+    } catch (TypeError $e) {
+        echo $e->getMessage(), "\n";
+    }
+    var_dump($kept);
+}

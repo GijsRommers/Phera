@@ -649,12 +649,7 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
                 facts,
                 natives: aot2_natives(primary_target),
                 builtins: &phera_runtime::image::native_inventory(primary_target).functions,
-                hot: hot.as_ref().map(|entries| {
-                    let work = entries
-                        .iter()
-                        .map(|entry| (entry.at, (entry.calls, entry.steps)));
-                    work.collect()
-                }),
+                hot: hot.as_deref(),
                 budget,
                 kernels: kernels
                     .iter()

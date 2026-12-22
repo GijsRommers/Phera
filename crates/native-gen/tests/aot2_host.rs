@@ -59,6 +59,7 @@ code!(natives, "fixtures/aot2_host/natives.rs");
 code!(references, "fixtures/aot2_host/references.rs");
 code!(scope, "fixtures/aot2_host/scope.rs");
 code!(settled, "fixtures/aot2_host/settled.rs");
+code!(wide, "fixtures/aot2_host/wide.rs");
 code!(statics, "fixtures/aot2_host/statics.rs");
 code!(texts, "fixtures/aot2_host/texts.rs");
 code!(turns, "fixtures/aot2_host/turns.rs");
@@ -98,7 +99,11 @@ fn generate(name: &str) -> Emitted {
         kernels: vec![Vec::new()],
         everything: true,
     });
-    module.expect("bodies")
+    let module = module.expect("bodies");
+    if std::env::var_os("PHERA_AOT2_STATISTICS").is_some() {
+        println!("without a body: {:?}", module.module.skipped);
+    }
+    module
 }
 
 fn run(script: &Path, tables: Option<ProgramTables>) -> (i32, String) {
@@ -182,6 +187,13 @@ fn clones_run_their_hook_and_spreads_fill_defaults() {
 #[test]
 fn what_runs_no_php_code_is_done_in_place() {
     check("settled", settled::TABLES);
+}
+
+#[test]
+fn a_function_with_many_registers_is_compiled() {
+    check("wide", wide::TABLES);
+    let names: Vec<_> = wide::TABLES.entries.iter().map(|entry| entry.1).collect();
+    assert!(names.contains(&"wide"), "{names:?}");
 }
 
 #[test]

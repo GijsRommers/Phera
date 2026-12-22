@@ -88,7 +88,7 @@ impl HotFilter {
 }
 
 /// One function of a hot profile (`--record-hot`) or hand-written filter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotEntry {
     /// Source hash and ordinal.
     pub at: ([u8; 16], u32),
@@ -96,6 +96,8 @@ pub struct HotEntry {
     pub calls: u64,
     /// How many of its instructions ran; zero when the file does not say.
     pub steps: u64,
+    /// For a trait's method: how often it was called in each class.
+    pub classes: Vec<(String, u64)>,
 }
 
 /// The entries of a hot-function JSON document (see
@@ -143,6 +145,13 @@ pub fn hot_entries(text: &str) -> Result<Vec<HotEntry>, String> {
             at: (hash, ordinal),
             calls: count("calls").unwrap_or(1),
             steps: count("steps").unwrap_or(0),
+            classes: obj
+                .get("classes")
+                .and_then(serde_json::Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(class, calls)| Some((class.clone(), calls.as_u64()?)))
+                .collect(),
         });
     }
     Ok(entries)

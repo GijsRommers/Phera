@@ -129,10 +129,13 @@ impl Vm {
             .object
             .update(
                 |properties| match properties.get_mut_at(&property.key, property.slot_hint) {
-                    Some(Value::Reference(_)) => false,
                     Some(slot) => {
-                        *slot = value.clone();
-                        true
+                        let is_plain =
+                            !slot.is_reference() || crate::typed_references::dissolve(slot);
+                        if is_plain {
+                            *slot = value.clone();
+                        }
+                        is_plain
                     }
                     None if creates => {
                         properties.insert_at(

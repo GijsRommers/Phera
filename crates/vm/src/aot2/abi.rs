@@ -124,14 +124,70 @@ impl Aot2Exit {
     };
 }
 
+/// The most slots a function can have.
+pub const MAX_SLOTS: usize = 256;
+
+/// A set of compact slots, one bit for each.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct SlotMask([u64; MAX_SLOTS / 64]);
+
+impl SlotMask {
+    pub const EMPTY: Self = Self([0; MAX_SLOTS / 64]);
+
+    /// The slots below 64, which is all of them in most functions.
+    pub const fn low(bits: u64) -> Self {
+        Self([bits, 0, 0, 0])
+    }
+
+    pub const fn words(words: [u64; MAX_SLOTS / 64]) -> Self {
+        Self(words)
+    }
+
+    pub const fn has(&self, slot: usize) -> bool {
+        self.0[slot / 64] >> (slot % 64) & 1 != 0
+    }
+
+    pub const fn insert(&mut self, slot: usize) {
+        self.0[slot / 64] |= 1 << (slot % 64);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::EMPTY
+    }
+
+    pub fn without(self, other: Self) -> Self {
+        Self(std::array::from_fn(|word| self.0[word] & !other.0[word]))
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = usize> {
+        self.0.into_iter().enumerate().flat_map(|(word, bits)| {
+            let mut rest = bits;
+            std::iter::from_fn(move || {
+                let slot = word * 64 + rest.trailing_zeros() as usize;
+                let found = rest != 0;
+                rest &= rest.wrapping_sub(1);
+                found.then_some(slot)
+            })
+        })
+    }
+
+    /// As generated code writes it.
+    pub fn text(&self) -> String {
+        match self.0 {
+            [low, 0, 0, 0] => format!("SlotMask::low({low:#x})"),
+            words => format!("SlotMask::words({words:#x?})").replace(['\n', ' '], ""),
+        }
+    }
+}
+
 /// Which compact slots hold which kind of content, one bit per slot. A slot
 /// in none of the sets is empty.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct RepSet {
-    pub boxed: u64,
-    pub int: u64,
-    pub boolean: u64,
-    pub float: u64,
+    pub boxed: SlotMask,
+    pub int: SlotMask,
+    pub boolean: SlotMask,
+    pub float: SlotMask,
     /// Slots that stand for a string constant, which the body never loaded.
     pub literals: &'static [(u16, u32)],
 }
@@ -146,14 +202,13 @@ pub enum SlotValue {
 
 impl RepSet {
     pub const fn read(&self, slot: usize, raw: Aot2Val) -> SlotValue {
-        let bit = 1 << slot;
-        if self.boxed & bit != 0 {
+        if self.boxed.has(slot) {
             SlotValue::Boxed(raw)
-        } else if self.int & bit != 0 {
+        } else if self.int.has(slot) {
             SlotValue::Int(raw.to_raw_int())
-        } else if self.boolean & bit != 0 {
+        } else if self.boolean.has(slot) {
             SlotValue::Boxed(Aot2Val::bool(raw.to_raw_bool()))
-        } else if self.float & bit != 0 {
+        } else if self.float.has(slot) {
             SlotValue::Boxed(Aot2Val::float(raw.to_raw_float()))
         } else {
             SlotValue::Empty
@@ -203,9 +258,9 @@ pub struct Aot2Site {
     /// Index into [`Aot2Fn::pending`].
     pub pending: u16,
     /// Slots that own a counted value before the instruction runs.
-    pub rc_mask: u64,
+    pub rc_mask: SlotMask,
     /// Slots the instruction empties once it has taken effect.
-    pub taken: u64,
+    pub taken: SlotMask,
 }
 
 impl Aot2Site {
@@ -225,8 +280,8 @@ impl Aot2Site {
         take: u16,
         reps: u16,
         pending: u16,
-        rc_mask: u64,
-        taken: u64,
+        rc_mask: SlotMask,
+        taken: SlotMask,
     ) -> Self {
         Self {
             pc,
@@ -427,7 +482,7 @@ pub trait Aot2Runtime: Aot2Finish {
     /// Gives up every register whose bit is set, in ascending order, or none
     /// of them when that would run PHP code.
     #[must_use]
-    fn release_rc_mask(&mut self, regs: &[Aot2Val], rc_mask: u64) -> bool;
+    fn release_rc_mask(&mut self, regs: &[Aot2Val], rc_mask: SlotMask) -> bool;
     /// A counted box for an integer outside 48 bits.
     fn box_wide_int(&mut self, value: i64) -> Aot2Val;
     fn wide_int(&mut self, value: Aot2Val) -> i64;
@@ -1317,7 +1372,7 @@ pub fn deopt<R: Aot2Runtime>(
         Aot2Exit::Return(value) if fixed & ready != 0 => (fixed, true, value),
         Aot2Exit::Return(value) => {
             // A boxed copy made for the return is not in a register.
-            if site.taken == 0 {
+            if site.taken.is_empty() {
                 drop_ref(rt, value);
             }
             (fixed, false, Aot2Val::UNDEF)
@@ -1326,11 +1381,18 @@ pub fn deopt<R: Aot2Runtime>(
         Aot2Exit::Deopt { pc } if pc == Aot2Exit::NO_EFFECT => (fixed, false, Aot2Val::UNDEF),
         Aot2Exit::Deopt { .. } => (fixed | ShadowFrame::AWAIT_RESULT, true, Aot2Val::UNDEF),
     };
-    let gone = if acted { site.taken } else { 0 };
-    let mut out = [(0, Aot2Val::UNDEF); 64];
+    let gone = if acted { site.taken } else { SlotMask::EMPTY };
+    let mut small = [(0, Aot2Val::UNDEF); 32];
+    let mut large;
+    let out: &mut [(u16, Aot2Val)] = if f.slots.len() <= small.len() {
+        &mut small
+    } else {
+        large = [(0, Aot2Val::UNDEF); MAX_SLOTS];
+        &mut large
+    };
     let mut count = 0;
     for (slot, (&register, &raw)) in f.slots.iter().zip(regs).enumerate() {
-        if gone >> slot & 1 != 0 {
+        if gone.has(slot) {
             continue;
         }
         let value = match reps.read(slot, raw) {
@@ -1342,7 +1404,7 @@ pub fn deopt<R: Aot2Runtime>(
         count += 1;
     }
     for &(slot, constant) in reps.literals {
-        if gone >> slot & 1 == 0 {
+        if !gone.has(usize::from(slot)) {
             out[count] = (f.slots[usize::from(slot)], rt.constant(constant));
             count += 1;
         }
@@ -1381,7 +1443,7 @@ pub fn leave<R: Aot2Runtime>(
         Aot2Exit::Exception => u32::from(at.flags) & Aot2Site::HANDLED == 0,
         Aot2Exit::Deopt { .. } => false,
     };
-    if leaving && rt.release_rc_mask(regs, at.rc_mask & !at.taken) {
+    if leaving && rt.release_rc_mask(regs, at.rc_mask.without(at.taken)) {
         return exit;
     }
     deopt(rt, f, site, this, exit, regs)

@@ -15,6 +15,7 @@ use phera_compiler::lower_word_unit;
 use phera_vm::aot2::often_declines;
 
 use super::{Aot2Config, Aot2Module, Aot2Program, Aot2Unit, Native, generate, lower};
+use crate::HotEntry;
 
 /// What a build knows, in the order of [`ProgramFacts::units`].
 pub struct Build<'a> {
@@ -24,10 +25,9 @@ pub struct Build<'a> {
     pub natives: Vec<Native>,
     /// The lowercase names of every function the runtime has built in.
     pub builtins: &'a BTreeSet<String>,
-    /// How often each function was called in a profile and how many of its
-    /// instructions ran, by source hash and ordinal. Functions outside it get no body. `None`:
-    /// every function may have one.
-    pub hot: Option<BTreeMap<([u8; 16], u32), (u64, u64)>>,
+    /// The profile. Functions outside it get no body. `None`: every function
+    /// may have one.
+    pub hot: Option<&'a [HotEntry]>,
     pub budget: u32,
     /// The functions Tier 2 has a kernel for, by file and place in it.
     pub kernels: Vec<Vec<usize>>,
@@ -89,22 +89,31 @@ pub fn emit(build: &Build<'_>) -> Option<Emitted> {
         facts: build.facts,
     };
     let by_hash: BTreeMap<[u8; 16], u32> = hashes.iter().copied().zip(0..).collect();
-    let (calls, steps) = build
-        .hot
-        .iter()
-        .flatten()
-        .filter_map(|(&(hash, function), &(calls, steps))| {
-            let unit = UnitRef(*by_hash.get(&hash)?);
-            let function = FunctionRef { unit, function };
-            Some(((function, calls.max(1)), (function, steps)))
-        })
-        .unzip();
+    let mut calls = BTreeMap::new();
+    let mut steps = BTreeMap::new();
+    let mut in_classes = BTreeMap::new();
+    for entry in build.hot.into_iter().flatten() {
+        let (hash, function) = entry.at;
+        let Some(&unit) = by_hash.get(&hash) else {
+            continue;
+        };
+        let function = FunctionRef {
+            unit: UnitRef(unit),
+            function,
+        };
+        calls.insert(function, entry.calls.max(1));
+        steps.insert(function, entry.steps);
+        if !entry.classes.is_empty() {
+            in_classes.insert(function, entry.classes.iter().cloned().collect());
+        }
+    }
     let config = Aot2Config {
         natives: build.natives.clone(),
         builtins: build.builtins.clone(),
         budget: build.budget,
         calls,
         steps,
+        in_classes,
         everything: build.everything,
         kernels: (0..)
             .zip(&build.kernels)

@@ -67,14 +67,18 @@ impl HotOutput {
             let functions: Vec<_> = functions
                 .into_iter()
                 .map(|entry| {
-                    serde_json::json!({
+                    let mut row = serde_json::json!({
                         "source_hash": base16ct::lower::encode_string(&entry.source_hash),
                         "ordinal": entry.ordinal,
                         "calls": entry.work.calls,
                         "steps": entry.work.steps,
                         "name": entry.name,
                         "unit": entry.unit,
-                    })
+                    });
+                    if !entry.classes.is_empty() {
+                        row["classes"] = serde_json::json!(entry.classes);
+                    }
+                    row
                 })
                 .collect();
             let parent = self
