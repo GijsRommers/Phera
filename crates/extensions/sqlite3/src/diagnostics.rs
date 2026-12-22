@@ -1,6 +1,6 @@
 //! `$db->enableExceptions(true)` changes warnings into SQLite3Exception objects.
 
-use phera_extension_api::{Context, NativeError, NativeResult, Object, Value};
+use phera_extension_api::{Context, NativeError, NativeResult, Object, Value, WorkingDirectory};
 use phera_sqlite::{Database, Error};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -22,6 +22,20 @@ impl Session {
         })
     }
 
+    /// The open database, which knows the request's directory if `sql` may
+    /// name a file.
+    pub fn database_for(
+        &self,
+        context: &mut dyn Context,
+        sql: &str,
+    ) -> Result<Database, NativeError> {
+        let database = self.database()?;
+        if phera_sqlite::names_files(sql) {
+            database.set_directory(context.state().get_or_default::<WorkingDirectory>().path());
+        }
+        Ok(database)
+    }
+
     pub fn fail(
         &self,
         context: &mut dyn Context,
@@ -30,6 +44,17 @@ impl Session {
         prefix: &str,
     ) -> NativeResult {
         let message = format!("{prefix}{}", error.message);
+        self.fail_with(context, error, method, message)
+    }
+
+    /// `fail` with a message of PHP's own.
+    pub fn fail_with(
+        &self,
+        context: &mut dyn Context,
+        error: Error,
+        method: &str,
+        message: String,
+    ) -> NativeResult {
         let code = if self.extended.get() {
             error.code
         } else {

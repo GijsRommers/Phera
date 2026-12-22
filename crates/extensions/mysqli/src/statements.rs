@@ -136,7 +136,7 @@ pub async fn execute(
     list: Option<&PhpArray>,
     call: &str,
 ) -> NativeResult {
-    let (statement, connection, params) = {
+    let (statement, connection, sources) = {
         let mut state = handle.borrow_mut();
         let statement = state.statement()?.clone();
         if list.is_none() && state.parameters.len() != usize::from(statement.num_params()) {
@@ -149,9 +149,10 @@ pub async fn execute(
             state.rows = None;
             return errors::report(context, &error, call, false);
         }
-        let params = binding::parameters(context, &mut state, list, call)?;
-        (statement, state.connection.clone(), params)
+        let sources = binding::sources(&mut state, list, call)?;
+        (statement, state.connection.clone(), sources)
     };
+    let params = binding::convert(context, sources).await?;
     let lease = match connection::lease(context, &connection, call).await {
         Ok(lease) => lease,
         Err(answer) => return answer,

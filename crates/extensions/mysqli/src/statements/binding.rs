@@ -66,12 +66,18 @@ fn references(arguments: &[Value]) -> Vec<Reference> {
         .collect()
 }
 
-pub fn parameters(
-    context: &mut dyn Context,
+/// What a placeholder gets, before PHP converts it.
+pub enum Source {
+    /// The bytes of `send_long_data()`.
+    Long(Vec<u8>),
+    Value(Kind, Value),
+}
+
+pub fn sources(
     state: &mut State,
     list: Option<&PhpArray>,
     call: &str,
-) -> Result<Vec<Parameter>, NativeError> {
+) -> Result<Vec<Source>, NativeError> {
     let count = usize::from(state.statement()?.num_params());
     if let Some(list) = list {
         let arg = if call.ends_with("execute_query") {
@@ -93,41 +99,69 @@ pub fn parameters(
                 list.len(),
             )));
         }
-        return list
+        return Ok(list
             .iter()
-            .map(|(_, value)| parameter(context, value, Kind::String))
-            .collect();
+            .map(|(_, value)| Source::Value(Kind::String, value.deref().clone()))
+            .collect());
     }
-    let long = std::mem::take(&mut state.long_data);
-    state
+    let mut long = std::mem::take(&mut state.long_data);
+    Ok(state
         .parameters
         .iter()
         .enumerate()
-        .map(|(i, (kind, reference))| {
-            if let Some(bytes) = long.get(&i) {
-                return Ok(Parameter::Bytes(bytes.clone()));
-            }
-            parameter(context, &reference.borrow(), *kind)
+        .map(|(i, (kind, reference))| match long.remove(&i) {
+            Some(bytes) => Source::Long(bytes),
+            None => Source::Value(*kind, reference.borrow().deref().clone()),
         })
-        .collect()
+        .collect())
 }
 
-fn parameter(
+/// Converts the integers first and then the rest, as mysqlnd does. An object
+/// runs its `__toString()`, so the caller holds no borrow of the statement.
+pub async fn convert(
     context: &mut dyn Context,
-    value: &Value,
-    kind: Kind,
-) -> Result<Parameter, NativeError> {
-    if matches!(&*value.deref(), Value::Null) {
-        return Ok(Parameter::NULL);
+    sources: Vec<Source>,
+) -> Result<Vec<Parameter>, NativeError> {
+    let mut parameters = Vec::with_capacity(sources.len());
+    for source in &sources {
+        parameters.push(match source {
+            Source::Value(_, Value::Null) => Parameter::NULL,
+            Source::Value(Kind::Integer, value) => integer(context, value)?,
+            _ => Parameter::NULL,
+        });
     }
-    Ok(match kind {
-        Kind::Integer => Parameter::Int(to_int(value, context.diagnostics())?),
-        Kind::Double => Parameter::Double(to_float(value, context.diagnostics())?),
-        Kind::Blob => Parameter::Bytes(Vec::new()),
-        Kind::String => Parameter::Bytes(
-            to_php_string(value, context.diagnostics())?
-                .as_bytes()
-                .to_vec(),
-        ),
-    })
+    for (parameter, source) in parameters.iter_mut().zip(sources) {
+        *parameter = match source {
+            Source::Long(bytes) => Parameter::Bytes(bytes),
+            Source::Value(_, Value::Null) | Source::Value(Kind::Integer, _) => continue,
+            Source::Value(Kind::Double, value) => {
+                Parameter::Double(to_float(&value, context.diagnostics())?)
+            }
+            Source::Value(Kind::Blob, _) => Parameter::Bytes(Vec::new()),
+            Source::Value(Kind::String, value) => {
+                let text = if value.is_object() {
+                    context.stringify(&value).await?
+                } else {
+                    to_php_string(&value, context.diagnostics())?
+                };
+                Parameter::Bytes(text.into_bytes())
+            }
+        };
+    }
+    Ok(parameters)
+}
+
+/// A number that does not fit an integer is sent as text: `'99999999999999999999'`.
+fn integer(context: &mut dyn Context, value: &Value) -> Result<Parameter, NativeError> {
+    if let Value::Int(number) = value {
+        return Ok(Parameter::Int(*number));
+    }
+    let number = to_float(value, context.diagnostics())?;
+    // The float nearest to the largest integer is one above it, so the text of
+    // that integer goes to the server as text too, as in PHP.
+    if number >= i64::MAX as f64 || number < i64::MIN as f64 {
+        let text = to_php_string(value, context.diagnostics())?;
+        return Ok(Parameter::Bytes(text.into_bytes()));
+    }
+    Ok(Parameter::Int(to_int(value, context.diagnostics())?))
 }

@@ -164,6 +164,11 @@ pub fn exec<'a>(
             ));
         }
         let driver = &session.driver;
+        if session.name == DriverName::Sqlite
+            && let Err(error) = driver.locate_sqlite_files(context, &sql).await
+        {
+            return session.fail(context, error, "PDO::exec");
+        }
         let result = driver.exec(&sql).await;
         if let Some(active) = driver.observed_transaction_state() {
             session.transaction.set(active);

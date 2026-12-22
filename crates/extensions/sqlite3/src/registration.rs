@@ -133,7 +133,7 @@ const STATEMENT: &[MethodEntry] = &[
             Param::new("value", ParamType::Mixed),
             Param::new("type", ParamType::Int).optional(),
         ],
-        statement::bind,
+        statement::bind_value,
     ),
     MethodEntry::public(
         "bindParam",
@@ -142,7 +142,7 @@ const STATEMENT: &[MethodEntry] = &[
             Param::new("var", ParamType::Mixed).by_ref(),
             Param::new("type", ParamType::Int).optional(),
         ],
-        statement::bind,
+        statement::bind_param,
     ),
     MethodEntry::public_async("clear", &[], statement::clear),
     MethodEntry::public_async("close", &[], statement::close),

@@ -5,7 +5,7 @@ use crate::errors::PdoError;
 use crate::drivers::{Execution, Prepared, Rows};
 use crate::dsn::DriverName;
 use crate::errors::{DbError, ErrorState};
-use crate::parameters::{self, Bindings};
+use crate::parameters::{self, Binding, Bindings};
 use crate::placeholders::Parameter;
 use crate::statement::{Statement, state};
 use phera_extension_api::{Context, LocalFuture, NativeResult, Object, Value};
@@ -32,7 +32,9 @@ pub fn execute_named<'a>(
             return crate::drivers::sqlite::statement::execute(context, &state, &arguments, method)
                 .await;
         }
-        if let Some(params) = arguments.first().filter(|value| !value.is_null()) {
+        if let Some(params) = arguments.first().filter(|value| !value.is_null())
+            && !crate::registering::register_all(context, &state, params).await?
+        {
             let mut statement = state.borrow_mut();
             let bindings = match (&statement.prepared, statement.sql.parameters.first()) {
                 (
@@ -60,6 +62,23 @@ pub fn execute_named<'a>(
                 None => Bindings::from_execute(params)?,
             };
         }
+        let keeps_text = matches!(
+            state.borrow().prepared,
+            Prepared::Postgres { .. }
+                | Prepared::PostgresDeferred { .. }
+                | Prepared::PostgresUnnamed
+        );
+        if keeps_text {
+            // PostgreSQL gets the text of an object for an integer as well.
+            crate::registering::keep_converted(context, &state, Binding::holds_object).await?;
+        }
+        if refuses_objects(&state.borrow()) {
+            let mut statement = state.borrow_mut();
+            statement.close_cursor();
+            statement.error = ErrorState::Success;
+            return Ok(Value::Bool(false));
+        }
+        let mut objects = None;
         let (connection, sql, prepared, values) = {
             let statement = state.borrow();
             let values = match &statement.bindings {
@@ -106,6 +125,13 @@ pub fn execute_named<'a>(
                         && !matches!(statement.prepared, Prepared::Emulated)
                         && statement.sql.parameters.is_empty();
                     match ordered {
+                        Ok(bindings)
+                            if !omit
+                                && bindings.iter().any(|binding| binding.value.is_object()) =>
+                        {
+                            objects = Some(bindings.into_iter().cloned().collect::<Vec<_>>());
+                            Ok(Vec::new())
+                        }
                         Ok(bindings) => Ok(bindings
                             .into_iter()
                             .map(|binding| {
@@ -127,10 +153,13 @@ pub fn execute_named<'a>(
                 values,
             )
         };
-        let values = match values {
+        let mut values = match values {
             Ok(values) => values,
             Err(error) => return fail(&state, context, error, method),
         };
+        for binding in objects.iter().flatten() {
+            values.push(binding.resolve(context).await?);
+        }
         let stream_owner = state.borrow_mut().stream_owner.take();
         let execution = {
             let attrs = connection.attributes.borrow();
@@ -183,6 +212,14 @@ pub fn execute_named<'a>(
             Err(error) => fail(&state, context, error, method),
         }
     })
+}
+
+/// PHP's MySQL client does not run a statement with an object that was
+/// assigned to a bound variable later, and reports no error.
+fn refuses_objects(statement: &Statement) -> bool {
+    matches!(statement.prepared, Prepared::Mysql(_))
+        && matches!(&statement.bindings, Bindings::Keyed(bindings)
+            if bindings.values().any(Binding::holds_object))
 }
 
 pub fn fail(

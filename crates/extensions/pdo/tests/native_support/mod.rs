@@ -16,6 +16,7 @@ impl Harness {
     pub fn new() -> Self {
         let mut registry = Registry::new();
         registry.class(ClassEntry::class("RuntimeException"));
+        registry.class(ClassEntry::interface("IteratorAggregate"));
         registry.load(&Pdo);
         Self {
             registry,
