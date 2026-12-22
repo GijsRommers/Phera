@@ -95,6 +95,9 @@ function item(int $n): int { return $n + 1; }
 function items(): Generator { yield 1; yield 2; yield 3; }
 foreach (items() as $n) { echo $n; }
 echo implode(',', array_map('item', [1, 2, 3]));
+function plus(int $n, int $m): int { return $n + $m; }
+echo array_reduce([1, 2], 'plus', 0), count(array_filter([1, 2, 3, 4, 5], 'item'));
+echo count(array_map(fn($n) => $n * $n, [1, 2, 3, 4]));
 "#;
     fs::write(dir.path().join("entry.php"), source).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_phera"))
@@ -107,7 +110,7 @@ echo implode(',', array_map('item', [1, 2, 3]));
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, b"1232,3,4");
+    assert_eq!(output.stdout, b"1232,3,4354");
 
     let result: Value =
         serde_json::from_slice(&fs::read(dir.path().join("hot.json")).unwrap()).unwrap();
@@ -115,7 +118,20 @@ echo implode(',', array_map('item', [1, 2, 3]));
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| (f["name"].as_str().unwrap(), f["calls"].as_u64().unwrap()))
+        .map(|f| {
+            // The rest of a closure's name is its file and line.
+            let name = f["name"].as_str().unwrap().split(':').next().unwrap();
+            (name, f["calls"].as_u64().unwrap())
+        })
         .collect();
-    assert_eq!(functions, [("item", 3), ("{main}", 1), ("items", 1)]);
+    assert_eq!(
+        functions,
+        [
+            ("item", 8),
+            ("{closure", 4),
+            ("plus", 2),
+            ("{main}", 1),
+            ("items", 1),
+        ]
+    );
 }

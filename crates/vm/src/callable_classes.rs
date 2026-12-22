@@ -10,6 +10,14 @@ use crate::calls::call_state::CallTarget;
 use crate::calls::prepared_call::CallFlags;
 use crate::classes::Class;
 
+/// PHP resolves relative callback scopes without regard to ASCII case and
+/// uses the canonical spelling in its deprecation message.
+pub(crate) fn relative_scope(name: &str) -> Option<&'static str> {
+    ["self", "parent", "static"]
+        .into_iter()
+        .find(|keyword| name.eq_ignore_ascii_case(keyword))
+}
+
 impl Vm {
     /// Literal class strings never borrow $this; only the deprecated relative keywords may do so.
     pub(crate) fn prepare_callable_class(
@@ -18,7 +26,7 @@ impl Vm {
         method: &str,
         usage: CallableUse<'_>,
     ) -> Result<(), NativeError> {
-        if !usage.allows_callback_syntax() || !matches!(name, "self" | "parent" | "static") {
+        let Some(name) = relative_scope(name).filter(|_| usage.allows_callback_syntax()) else {
             let class = self.classes.get(name).ok_or_else(|| match usage {
                 CallableUse::Callback | CallableUse::Type(_) => {
                     crate::unsupported_items::omitted_member(
@@ -49,7 +57,7 @@ impl Vm {
                 return self.prepare_callback_method(class, receiver, method, usage);
             }
             return self.prepare_static_callback(class, receiver, method, usage);
-        }
+        };
         let context = match usage {
             CallableUse::Type(context) => context.cloned(),
             _ => self.current().and_then(|frame| frame.method()),

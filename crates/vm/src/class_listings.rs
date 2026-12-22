@@ -17,10 +17,29 @@ impl Vm {
         object: &phera_value::Object,
         purpose: phera_extension_api::PropertyPurpose,
     ) -> Result<phera_value::PhpArray, NativeError> {
-        let mut result = phera_value::PhpArray::new();
-        for (key, value) in
-            phera_extension_api::Context::object_properties(self, object, purpose)?.iter()
+        let mut properties =
+            phera_extension_api::Context::object_properties(self, object, purpose)?;
+        // A projection consisting of exactly the public declared slots
+        // is already the requested array. Dynamic keys, private shadowing
+        // and inherited visibility still need scope resolution below.
+        if properties.next_free_index().is_none()
+            && let Some(class) = object.class.as_any().downcast_ref::<Class>()
+            && class.hooks.is_none()
+            && class.defaults.len() == properties.len()
+            && class
+                .defaults
+                .iter()
+                .zip(properties.keys())
+                .all(|(property, key)| {
+                    property.visibility == Visibility::Public
+                        && key.as_str_bytes() == Some(property.name.as_bytes())
+                })
         {
+            properties.reset();
+            return Ok(properties);
+        }
+        let mut result = PhpArray::new();
+        for (key, value) in properties.iter() {
             let name = crate::path_update::property_name(&key);
             if self
                 .property_key(object, &name)
@@ -139,6 +158,12 @@ impl Vm {
 pub(crate) fn class_relations(operation: ClassFunction, class: &Class) -> Value {
     if matches!(operation, ClassFunction::ClassUses) {
         return class_uses(class);
+    }
+    if matches!(operation, ClassFunction::ClassImplements)
+        && class.parent.is_none()
+        && class.interfaces.is_empty()
+    {
+        return Value::empty_array();
     }
     let mut result = PhpArray::new();
     let mut ancestors = Vec::new();
