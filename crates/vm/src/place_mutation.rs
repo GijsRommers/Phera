@@ -314,13 +314,14 @@ impl Vm {
             self.clear_local(register)?;
             return Ok(());
         }
-        let mut current = self.read_root(register, Missing::Silent);
+        let mut current = self.read_unset_root(place, register)?;
         let mut keys = crate::inline_stack::InlineStack::new();
-        for step in place.steps()? {
+        let mut steps = place.steps()?.peekable();
+        while let Some(step) = steps.next() {
             let Step::Index(index) = step else {
                 return Err(internal_error!("unset dimension path"));
             };
-            let Some(key) = self.unset_index_key(&current, index)? else {
+            let Some(key) = self.unset_index_key(&current, index, steps.peek().copied())? else {
                 return Ok(());
             };
             current = self.read_path_index(current, &key, Missing::Silent)?;

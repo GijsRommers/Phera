@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use phera_bytecode::{Reg, Step};
 use phera_extension_api::{NativeError, NativeResult};
-use phera_value::{Object, Value};
+use phera_value::{ArrayKey, Object, Value};
 
 use crate::access_mode::{Creation, Missing, Mutation};
 use crate::classes::property_hooks::HookRead;
@@ -268,10 +268,22 @@ impl Vm {
                     let value = array.get(&key).cloned().unwrap_or_default();
                     (PathKey::Index(Some(key)), value)
                 }
-                (Value::InternedStr(_) | Value::String(_), PathKey::Index(_)) => {
-                    return Err(NativeError::error(
-                        "Cannot create references to/from string offsets",
-                    ));
+                (Value::InternedStr(_) | Value::String(_), PathKey::Index(key)) => {
+                    return Err(match (key, steps.peek()) {
+                        (None, _) => NativeError::error("[] operator not supported for strings"),
+                        (Some(ArrayKey::Interned(_) | ArrayKey::String(_)), _) => {
+                            NativeError::type_error("Cannot access offset of type string on string")
+                        }
+                        (Some(ArrayKey::Int(_)), Some(step)) => {
+                            crate::path_update::string_offset_parent(matches!(
+                                step,
+                                Step::Property(_) | Step::DynamicProperty(_)
+                            ))
+                        }
+                        (Some(ArrayKey::Int(_)), None) => {
+                            NativeError::error("Cannot create references to/from string offsets")
+                        }
+                    });
                 }
                 (_, key) => (key, Value::Null),
             };

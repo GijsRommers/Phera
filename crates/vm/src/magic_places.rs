@@ -11,7 +11,7 @@ use crate::classes::property_hooks::HookRead;
 use crate::code_table::FunctionIndex;
 use crate::inline_stack::InlineStack;
 use crate::magic_properties::{PropertyRead, PropertyReadSource, PropertyReadStep};
-use crate::path_update::PathKey;
+use crate::path_update::{PathKey, PropertyWrite};
 use crate::{AccessPath, Vm};
 
 pub(crate) struct ReadPlace {
@@ -59,6 +59,8 @@ pub(crate) struct PathRead {
     value: Value,
     indirect: Option<Box<IndirectPath>>,
     resolved: Option<Box<InlineStack<PathKey>>>,
+    /// The write that follows the read of `$value->count += 1`.
+    write: Option<PropertyWrite>,
     target: Option<UpdateTarget>,
 }
 
@@ -75,7 +77,7 @@ impl Vm {
         &mut self,
         place: AccessPath,
         mode: FetchMode,
-        update: bool,
+        write: Option<PropertyWrite>,
     ) -> Result<PathRead, NativeError> {
         let missing = fetch_missing(mode);
         let register = self.base_register(&place, Creation::Existing, missing)?;
@@ -88,7 +90,8 @@ impl Vm {
             retry: None,
             value,
             indirect: None,
-            resolved: update.then(|| Box::new(InlineStack::new())),
+            resolved: write.map(|_| Box::new(InlineStack::new())),
+            write,
             target: None,
         })
     }
@@ -106,11 +109,12 @@ impl Vm {
         let mode = path.mode;
         let quiet = matches!(mode, FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty);
         let missing = fetch_missing(mode);
-        let update = path.resolved.is_some();
+        let update = path.write.is_some();
         let mut value = std::mem::take(&mut path.value);
         let mut steps = path.place.steps()?.skip(path.next).peekable();
         while let Some(step) = steps.next() {
             path.next += 1;
+            let missing = missing.of_step(steps.peek().is_none());
             if let Step::Index(index) = step
                 && let Value::Object(object) = &value
                 && crate::dimensions::has_dimension(object)
@@ -138,19 +142,34 @@ impl Vm {
             } else if let Step::Index(index) = step {
                 if update {
                     PathKey::Index(Some(self.write_index_key(&value, index)?))
-                } else if matches!(
-                    value,
-                    Value::Array(_) | Value::InternedStr(_) | Value::String(_)
-                ) {
-                    PathKey::Index(Some(self.read_index_key(index, missing)?))
                 } else {
-                    // No offset is converted if the container cannot be indexed.
-                    value = self.read_nonarray_offset(value, missing)?;
-                    continue;
+                    match value {
+                        Value::Array(_) => {
+                            PathKey::Index(Some(self.read_index_key(index, missing)?))
+                        }
+                        Value::InternedStr(_) | Value::String(_) => {
+                            PathKey::Index(Some(self.path_string_index_key(index, missing)?))
+                        }
+                        _ => {
+                            // No offset is converted if the container cannot be indexed.
+                            value = self.read_nonarray_offset(value, missing)?;
+                            continue;
+                        }
+                    }
                 }
             } else {
                 self.magic_path_key(step).await?
             };
+            // PHP finds this out before it reads the property or calculates.
+            if let (Some(write), PathKey::Property(name)) = (path.write, &key)
+                && !value.is_object()
+            {
+                let write = match steps.peek() {
+                    Some(_) => PropertyWrite::Modify,
+                    None => write,
+                };
+                return Err(write.error(name, &value));
+            }
             if let (PathKey::Property(name), Value::Object(object)) = (&key, &value) {
                 use crate::lazy_property_access::LazyAccess;
                 let access = match (mode, steps.peek()) {
@@ -256,18 +275,8 @@ impl Vm {
                         && matches!(steps.peek(), Some(Step::Index(_) | Step::Append))
                         && let Some(class) = self.classes.for_object(object)
                         && class.property_access.is_none()
-                        && let (stored, Some(slot)) =
+                        && let (Some(_), Some(slot)) =
                             self.property_slot(object, &crate::path_update::property_name(&key))
-                        && (stored.is_some()
-                            || self.typed_property_uninitialized(&class, object, &slot)
-                            || self
-                                .property_hook(
-                                    &class,
-                                    object,
-                                    &key,
-                                    crate::magic_properties::PropertyHook::Get,
-                                )
-                                .is_none())
                     {
                         value = self
                             .prepare_property_dimension(object, &slot, Mutation::Assign)?
@@ -296,14 +305,19 @@ impl Vm {
                     }
                     self.read_path_value(result.value)
                 }
-                PathKey::Index(key) => {
-                    let key = key.ok_or_else(|| NativeError::error("Cannot use [] for reading"))?;
-                    if update {
-                        self.read_writable_index(value, &key)?
-                    } else {
-                        self.read_path_index(value, &key, missing)?
+                PathKey::Index(key) => match (key, path.write) {
+                    (Some(key), Some(write)) => {
+                        self.read_writable_index(value, &key, steps.peek().copied(), write)?
                     }
-                }
+                    (Some(key), None) => self.read_path_index(value, &key, missing)?,
+                    (None, Some(_)) => {
+                        self.check_append_update(&value)?;
+                        Value::Null
+                    }
+                    (None, None) => {
+                        return Err(NativeError::error("Cannot use [] for reading"));
+                    }
+                },
             };
         }
         let target = path.target.take().or_else(|| {

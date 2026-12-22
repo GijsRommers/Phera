@@ -336,6 +336,6 @@ fn state<T>(object: &Object, act: impl FnOnce(&mut Generator) -> T) -> Result<T,
     Ok(act(generator))
 }
 
-pub(crate) fn generator_object(object: &Rc<Object>) -> bool {
+pub(crate) fn generator_object(object: &Object) -> bool {
     object.class.name() == "Generator"
 }

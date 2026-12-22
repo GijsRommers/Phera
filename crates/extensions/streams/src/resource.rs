@@ -23,11 +23,7 @@ pub fn register(registry: &mut Registry) {
 }
 
 pub fn given(value: &Value) -> String {
-    match value {
-        Value::Bool(true) => "true".into(),
-        Value::Bool(false) => "false".into(),
-        other => other.type_name(),
-    }
+    value.value_name()
 }
 
 pub fn argument_resource<'a>(

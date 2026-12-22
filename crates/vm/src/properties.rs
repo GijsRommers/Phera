@@ -227,7 +227,7 @@ impl Vm {
             if missing == Missing::Warn {
                 self.warn(format!(
                     "Attempt to read property \"{name}\" on {}",
-                    value.type_name()
+                    value.value_name()
                 ));
             }
             return Ok(Value::Null);

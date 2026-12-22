@@ -348,7 +348,8 @@ impl Heap {
 
     pub(super) fn unset_dims(&mut self, base: Aot2Val, keys: &[Aot2Val]) -> Aot2Res {
         self.settle();
-        if base.is_unset() || base == Aot2Val::EMPTY_ARR {
+        // The VM warns of a variable that was never assigned.
+        if base.is_null() || base == Aot2Val::EMPTY_ARR {
             return match keys.iter().all(|&key| is_key(key)) {
                 true => Aot2Res::new(base),
                 false => Aot2Res::DECLINED,

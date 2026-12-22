@@ -53,13 +53,9 @@ impl Vm {
     }
 
     pub(crate) fn callback_array_type_error(value: Value) -> NativeError {
-        let given = match value {
-            Value::Bool(true) => "true".into(),
-            Value::Bool(false) => "false".into(),
-            value => value.type_name(),
-        };
         NativeError::type_error(format!(
-            "call_user_func_array(): Argument #2 ($args) must be of type array, {given} given",
+            "call_user_func_array(): Argument #2 ($args) must be of type array, {} given",
+            value.value_name(),
         ))
     }
 

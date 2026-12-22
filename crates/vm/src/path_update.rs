@@ -7,6 +7,42 @@ use phera_value::{ArrayKey, Diagnostics, PhpArray, Value, to_php_string};
 
 use crate::{inline_stack::InlineStack, reference_holders::ReferenceHolders};
 
+/// What PHP calls the write of a property that turns out not to be on an
+/// object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PropertyWrite {
+    /// A step on the way to what is written, or a reference to the property.
+    Modify,
+    Assign,
+    /// `$value->count++`.
+    Increment,
+}
+
+impl PropertyWrite {
+    /// The write of a property on a path, `last` when it is what is written.
+    pub(crate) fn of(mutation: crate::access_mode::Mutation, last: bool) -> Self {
+        if last && mutation == crate::access_mode::Mutation::Assign {
+            Self::Assign
+        } else {
+            Self::Modify
+        }
+    }
+
+    #[cold]
+    pub(crate) fn error(self, key: &ArrayKey, value: &Value) -> NativeError {
+        let verb = match self {
+            Self::Modify => "modify",
+            Self::Assign => "assign",
+            Self::Increment => "increment/decrement",
+        };
+        NativeError::error(format!(
+            "Attempt to {verb} property \"{}\" on {}",
+            property_name(key),
+            value.value_name()
+        ))
+    }
+}
+
 /// Parents retain each detached container while an iterative write visits its child.
 enum Parent {
     String {
@@ -61,7 +97,8 @@ fn walk(
     diagnostics: &mut dyn Diagnostics,
     references: &RefCell<ReferenceHolders>,
 ) -> Result<(), NativeError> {
-    for key in keys.iter() {
+    let mut steps = keys.iter().peekable();
+    while let Some(key) = steps.next() {
         if let Value::Reference(reference) = current {
             let mut slot = reference
                 .try_borrow_mut()
@@ -82,11 +119,13 @@ fn walk(
         match key {
             PathKey::Property(key) => {
                 let Value::Object(object) = current else {
-                    return Err(NativeError::error(format!(
-                        "Attempt to assign property \"{}\" on {}",
-                        property_name(key),
-                        current.type_name()
-                    )));
+                    if mutation == crate::access_mode::Mutation::Unset {
+                        // PHP: unset() on a property of a non-object does nothing.
+                        restore(current, parents);
+                        return Ok(());
+                    }
+                    let write = PropertyWrite::of(mutation, steps.peek().is_none());
+                    return Err(write.error(key, current));
                 };
                 let child = crate::property_storage::take(object, key);
                 let Value::Object(object) = std::mem::replace(current, child) else {
@@ -105,7 +144,9 @@ fn walk(
                     *current = Value::String(interned.to_php_string());
                 }
                 if let Value::String(string) = current {
-                    let Some(parent) = prepare_string(string, key, &value, mutation, diagnostics)?
+                    let next = steps.peek().copied();
+                    let Some(parent) =
+                        prepare_string(string, key, next, &value, mutation, diagnostics)?
                     else {
                         return Ok(());
                     };
@@ -149,25 +190,32 @@ fn walk(
     Ok(())
 }
 
+/// One byte of a string holds nothing further: `$string[0][1] = "x"` and
+/// `$string[0]->name = "x"`.
+#[cold]
+pub(crate) fn string_offset_parent(property: bool) -> NativeError {
+    NativeError::error(if property {
+        "Cannot use string offset as an object"
+    } else {
+        "Cannot use string offset as an array"
+    })
+}
+
 /// String offset writes retain PHP's warning and allocation-limit ordering.
 fn prepare_string(
     string: &phera_value::PhpString,
     key: &Option<ArrayKey>,
+    next: Option<&PathKey>,
     value: &Value,
     mutation: crate::access_mode::Mutation,
     diagnostics: &mut dyn Diagnostics,
 ) -> Result<Option<Parent>, NativeError> {
     let rebind = mutation != crate::access_mode::Mutation::Assign;
     let unset = mutation == crate::access_mode::Mutation::Unset;
-    if unset {
+    if unset && next.is_none() {
         return Err(NativeError::error("Cannot unset string offsets"));
     }
-    if rebind && matches!(value, Value::Reference(_)) {
-        return Err(NativeError::error(
-            "Cannot create references to/from string offsets",
-        ));
-    }
-    let index = match key {
+    let position = match key {
         Some(ArrayKey::Int(index)) => *index,
         Some(ArrayKey::Interned(string)) => {
             string.to_string_lossy().parse::<i64>().map_err(|_| {
@@ -181,13 +229,21 @@ fn prepare_string(
         }
         None => return Err(NativeError::error("[] operator not supported for strings")),
     };
-    let index = if index < 0 {
-        string.len() as i64 + index
+    if let Some(next) = next {
+        return Err(string_offset_parent(matches!(next, PathKey::Property(_))));
+    }
+    if rebind && matches!(value, Value::Reference(_)) {
+        return Err(NativeError::error(
+            "Cannot create references to/from string offsets",
+        ));
+    }
+    let from_start = if position < 0 {
+        string.len() as i64 + position
     } else {
-        index
+        position
     };
-    let Ok(index) = usize::try_from(index) else {
-        diagnostics.warning(format!("Illegal string offset {index}"));
+    let Ok(index) = usize::try_from(from_start) else {
+        diagnostics.warning(format!("Illegal string offset {position}"));
         return Ok(None);
     };
     let mut bytes = string.as_bytes().to_vec();

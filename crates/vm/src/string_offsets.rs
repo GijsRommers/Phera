@@ -32,18 +32,31 @@ impl Vm {
             ArrayKey::Int(index) => index,
             ArrayKey::Interned(_) | ArrayKey::String(_) => {
                 let bytes = key.as_str_bytes().expect("checked string key");
-                match String::from_utf8_lossy(bytes).parse::<i64>() {
-                    Ok(index) => index,
-                    // `isset` also takes an integer with spaces around it
-                    // (`" 1"`), as PHP's numeric strings allow.
-                    Err(_) if asking_whether_it_exists => match whole_integer(bytes) {
-                        Some(index) => index,
-                        None => return Ok(Value::Null),
-                    },
-                    Err(_) => {
-                        return Err(NativeError::type_error(
-                            "Cannot access offset of type string on string",
+                let parsed = phera_value::parse_numeric(bytes);
+                match parsed.value {
+                    Some(phera_value::NumVal::Int(index)) if parsed.exact => index,
+                    Some(phera_value::NumVal::Int(index)) => {
+                        // A leading integer with trailing data (`"1x"`): PHP
+                        // warns and uses the leading integer on a read and for
+                        // `??`; isset/empty see no offset at all.
+                        if missing == Missing::Isset {
+                            return Ok(Value::Null);
+                        }
+                        self.warn(format!(
+                            "Illegal string offset \"{}\"",
+                            String::from_utf8_lossy(bytes)
                         ));
+                        index
+                    }
+                    _ => {
+                        // A non-numeric string or a float format (`"x"`,
+                        // `"1.5"`): a TypeError on a read, absent otherwise.
+                        if missing == Missing::Warn {
+                            return Err(NativeError::type_error(
+                                "Cannot access offset of type string on string",
+                            ));
+                        }
+                        return Ok(Value::Null);
                     }
                 }
             }
@@ -64,15 +77,5 @@ impl Vm {
                 Value::from("")
             }
         })
-    }
-}
-
-/// The integer a numeric string stands for, when all of it is one integer:
-/// `" 12"` and `"12 "` are 12; `"12x"`, `"1.5"` and `""` are none.
-fn whole_integer(bytes: &[u8]) -> Option<i64> {
-    let parsed = phera_value::parse_numeric(bytes);
-    match parsed.value {
-        Some(phera_value::NumVal::Int(index)) if parsed.exact => Some(index),
-        _ => None,
     }
 }

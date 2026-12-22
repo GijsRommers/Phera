@@ -109,7 +109,9 @@ impl Vm {
             } else {
                 match (step, &operation) {
                     (Step::Index(index), PropertyMutation::Unset) => {
-                        let Some(key) = self.unset_index_key(&current, index)? else {
+                        let Some(key) =
+                            self.unset_index_key(&current, index, steps.peek().copied())?
+                        else {
                             return Ok(OverloadedMutation::Handled);
                         };
                         PathKey::Index(Some(key))

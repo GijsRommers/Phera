@@ -28,7 +28,7 @@ impl Vm {
         let Value::Object(object) = value else {
             return Err(NativeError::error(format!(
                 "Call to a member function {name}() on {}",
-                value.type_name()
+                value.value_name()
             )));
         };
         if crate::generators::generator_object(&object) {
