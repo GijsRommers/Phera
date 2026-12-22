@@ -138,15 +138,20 @@ impl Vm {
             } else if let Step::Index(index) = step {
                 if update {
                     PathKey::Index(Some(self.write_index_key(&value, index)?))
-                } else if matches!(
-                    value,
-                    Value::Array(_) | Value::InternedStr(_) | Value::String(_)
-                ) {
-                    PathKey::Index(Some(self.read_index_key(index, missing)?))
                 } else {
-                    // No offset is converted if the container cannot be indexed.
-                    value = self.read_nonarray_offset(value, missing)?;
-                    continue;
+                    match value {
+                        Value::Array(_) => {
+                            PathKey::Index(Some(self.read_index_key(index, missing)?))
+                        }
+                        Value::InternedStr(_) | Value::String(_) => {
+                            PathKey::Index(Some(self.path_string_index_key(index)?))
+                        }
+                        _ => {
+                            // No offset is converted if the container cannot be indexed.
+                            value = self.read_nonarray_offset(value, missing)?;
+                            continue;
+                        }
+                    }
                 }
             } else {
                 self.magic_path_key(step).await?

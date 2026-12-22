@@ -35,7 +35,7 @@ impl Vm {
             _ => {
                 return Err(NativeError::type_error(format!(
                     "Only arrays and Traversables can be unpacked, {} given",
-                    source.type_name()
+                    source.value_name()
                 )));
             }
         };

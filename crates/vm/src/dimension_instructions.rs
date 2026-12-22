@@ -399,14 +399,34 @@ impl Vm {
             })
         };
         let keys = self.property_keys_for(steps.iter().copied(), plain.clone())?;
-        let (mut value, mutation, result) = match write {
-            Write::Assign(value) => (value, Mutation::Assign, Value::Null),
-            Write::Bind(value) => (value, Mutation::Bind, Value::Null),
-            Write::Unset => (Value::Null, Mutation::Unset, Value::Null),
+        let (mut value, mutation, result, error) = match write {
+            Write::Assign(value) => (
+                value,
+                Mutation::Assign,
+                Value::Null,
+                crate::path_update::PropertyError::Default,
+            ),
+            Write::Bind(value) => (
+                value,
+                Mutation::Bind,
+                Value::Null,
+                crate::path_update::PropertyError::Default,
+            ),
+            Write::Unset => (
+                Value::Null,
+                Mutation::Unset,
+                Value::Null,
+                crate::path_update::PropertyError::Default,
+            ),
             Write::Compound(operator, rhs) => {
                 let old = read(self)?;
                 let value = self.dimension_binary(operator, &old, &rhs)?;
-                (value.clone(), Mutation::Assign, value)
+                (
+                    value.clone(),
+                    Mutation::Assign,
+                    value,
+                    crate::path_update::PropertyError::Default,
+                )
             }
             Write::Increment(mode) => {
                 let old = read(self)?;
@@ -416,7 +436,12 @@ impl Vm {
                 {
                     self.check_increment_target(&root, &keys, limit)?;
                 }
-                (value, Mutation::Assign, result)
+                (
+                    value,
+                    Mutation::Assign,
+                    result,
+                    crate::path_update::PropertyError::Increment,
+                )
             }
             Write::Reference => {
                 let existing = raw_member(&root, &keys);
@@ -424,7 +449,12 @@ impl Vm {
                     return Ok(existing);
                 }
                 let value = make_cell(existing);
-                (value.clone(), Mutation::Bind, value)
+                (
+                    value.clone(),
+                    Mutation::Bind,
+                    value,
+                    crate::path_update::PropertyError::Default,
+                )
             }
         };
         if mutation == Mutation::Assign {
@@ -446,6 +476,7 @@ impl Vm {
             &keys,
             value,
             mutation,
+            error,
             &mut diagnostics.buffer,
             &diagnostics.vm.property_references,
         )?;

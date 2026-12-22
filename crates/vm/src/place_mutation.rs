@@ -141,6 +141,7 @@ impl Vm {
             &keys,
             value,
             binding.into(),
+            crate::path_update::PropertyError::Default,
             &mut diagnostics.buffer,
             &diagnostics.vm.property_references,
         );
@@ -348,6 +349,7 @@ impl Vm {
             keys,
             Value::Null,
             Mutation::Unset,
+            crate::path_update::PropertyError::Default,
             &mut diagnostics.buffer,
             &diagnostics.vm.property_references,
         );

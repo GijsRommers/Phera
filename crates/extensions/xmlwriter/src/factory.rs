@@ -94,7 +94,7 @@ pub fn to_stream(
             value => {
                 return Err(NativeError::type_error(format!(
                     "XMLWriter::toStream(): Argument #1 ($stream) must be of type resource, {} given",
-                    value.type_name()
+                    value.value_name()
                 )));
             }
         };

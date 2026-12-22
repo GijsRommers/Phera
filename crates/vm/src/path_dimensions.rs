@@ -3,7 +3,7 @@
 
 use phera_bytecode::Reg;
 use phera_extension_api::{NativeError, NativeResult};
-use phera_value::{ArrayKey, Value};
+use phera_value::{ArrayKey, Diagnostics, Value};
 
 use crate::{
     Vm,
@@ -18,6 +18,50 @@ impl Vm {
             &diagnostics.vm.operand(register),
             &mut diagnostics.buffer,
         )?)
+    }
+
+    /// String offsets cast bool, null and float keys with PHP's
+    /// `String offset cast occurred` warning instead of the array rules.
+    pub(crate) fn path_string_index_key(&mut self, register: Reg) -> Result<ArrayKey, NativeError> {
+        let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
+        let value = diagnostics.vm.operand(register);
+        let key = match &*value.deref() {
+            Value::Int(i) => ArrayKey::Int(*i),
+            Value::Bool(b) => {
+                diagnostics
+                    .buffer
+                    .warning("String offset cast occurred".to_string());
+                ArrayKey::Int(*b as i64)
+            }
+            Value::Null => {
+                diagnostics
+                    .buffer
+                    .warning("String offset cast occurred".to_string());
+                ArrayKey::Int(0)
+            }
+            Value::Float(f) => {
+                diagnostics
+                    .buffer
+                    .warning("String offset cast occurred".to_string());
+                ArrayKey::Int(*f as i64)
+            }
+            Value::InternedStr(s) => s.to_array_key(),
+            Value::String(s) => ArrayKey::from_string(s.clone()),
+            Value::Array(_) => {
+                return Err(NativeError::type_error(
+                    "Cannot access offset of type array on string",
+                ));
+            }
+            Value::Object(o) => {
+                return Err(NativeError::type_error(format!(
+                    "Cannot access offset of type {} on string",
+                    o.class.name()
+                )));
+            }
+            Value::Resource(r) => ArrayKey::Int(r.id),
+            Value::Reference(_) => unreachable!("deref returns non-reference values"),
+        };
+        Ok(key)
     }
 
     pub(crate) fn read_index_key(
@@ -44,7 +88,11 @@ impl Vm {
         index: Reg,
     ) -> Result<ArrayKey, NativeError> {
         self.check_write_container(current)?;
-        self.path_index_key(index)
+        if matches!(current, Value::InternedStr(_) | Value::String(_)) {
+            self.path_string_index_key(index)
+        } else {
+            self.path_index_key(index)
+        }
     }
 
     /// The check of a level a write indexes, before its offset is converted:
@@ -262,7 +310,7 @@ impl Vm {
         if missing == Missing::Warn {
             self.warn(format!(
                 "Trying to access array offset on {}",
-                value.type_name()
+                value.value_name()
             ));
         }
         Ok(Value::Null)

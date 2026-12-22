@@ -108,9 +108,10 @@ impl Vm {
         let array = Rc::make_mut(array);
         if mode == ArrayWrite::Spread {
             let Value::Array(source) = value else {
-                return Err(NativeError::error(
-                    "Only arrays and Traversables can be unpacked",
-                ));
+                return Err(NativeError::error(format!(
+                    "Only arrays and Traversables can be unpacked, {} given",
+                    value.value_name()
+                )));
             };
             for (key, value) in source.iter() {
                 if matches!(key, ArrayKey::Int(_)) {

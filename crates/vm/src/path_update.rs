@@ -7,6 +7,16 @@ use phera_value::{ArrayKey, Diagnostics, PhpArray, Value, to_php_string};
 
 use crate::{inline_stack::InlineStack, reference_holders::ReferenceHolders};
 
+/// The PHP verb for a failed property write on a non-object. PHP chooses
+/// between `assign`, `modify` and `increment/decrement` by operation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PropertyError {
+    /// Decide from the path position and mutation kind.
+    Default,
+    /// `$v->x++` and `$v->x--`: `Attempt to increment/decrement property`.
+    Increment,
+}
+
 /// Parents retain each detached container while an iterative write visits its child.
 enum Parent {
     String {
@@ -26,11 +36,12 @@ enum Parent {
 }
 
 /// Mutate a detached root in place and restore it before returning any failure.
-pub(super) fn update(
+pub(crate) fn update(
     current: &mut Value,
     keys: &InlineStack<PathKey>,
     value: Value,
     mutation: crate::access_mode::Mutation,
+    error: PropertyError,
     diagnostics: &mut dyn Diagnostics,
     references: &Rc<RefCell<ReferenceHolders>>,
 ) -> Result<(), NativeError> {
@@ -41,6 +52,7 @@ pub(super) fn update(
         keys,
         value,
         mutation,
+        error,
         diagnostics,
         references,
     )
@@ -58,10 +70,12 @@ fn walk(
     keys: &InlineStack<PathKey>,
     value: Value,
     mutation: crate::access_mode::Mutation,
+    error: PropertyError,
     diagnostics: &mut dyn Diagnostics,
     references: &RefCell<ReferenceHolders>,
 ) -> Result<(), NativeError> {
-    for key in keys.iter() {
+    let mut steps = keys.iter().peekable();
+    while let Some(key) = steps.next() {
         if let Value::Reference(reference) = current {
             let mut slot = reference
                 .try_borrow_mut()
@@ -82,10 +96,27 @@ fn walk(
         match key {
             PathKey::Property(key) => {
                 let Value::Object(object) = current else {
+                    if mutation == crate::access_mode::Mutation::Unset {
+                        // PHP: unset() on a property of a non-object does nothing.
+                        restore(current, parents);
+                        return Ok(());
+                    }
+                    let verb = match error {
+                        PropertyError::Increment => "increment/decrement",
+                        PropertyError::Default => {
+                            if steps.peek().is_some()
+                                || mutation == crate::access_mode::Mutation::Bind
+                            {
+                                "modify"
+                            } else {
+                                "assign"
+                            }
+                        }
+                    };
                     return Err(NativeError::error(format!(
-                        "Attempt to assign property \"{}\" on {}",
+                        "Attempt to {verb} property \"{}\" on {}",
                         property_name(key),
-                        current.type_name()
+                        current.value_name()
                     )));
                 };
                 let child = crate::property_storage::take(object, key);
@@ -333,4 +364,56 @@ pub(crate) fn property_name(key: &ArrayKey) -> String {
         }
         ArrayKey::Int(index) => index.to_string(),
     }
+}
+
+/// Walk a resolved write path and return the error PHP reports when a
+/// property step meets a non-object, before any detach happens. Used by
+/// increment/decrement writes, which name the operation in the message.
+pub(crate) fn check_non_object_property(
+    root: &Value,
+    keys: &InlineStack<PathKey>,
+    error: PropertyError,
+    mutation: crate::access_mode::Mutation,
+) -> Option<NativeError> {
+    let mut current = root.deref().clone();
+    let mut steps = keys.iter().peekable();
+    while let Some(key) = steps.next() {
+        match key {
+            PathKey::Property(name) => {
+                if !matches!(current, Value::Object(_)) {
+                    if mutation == crate::access_mode::Mutation::Unset {
+                        return None;
+                    }
+                    let verb = match error {
+                        PropertyError::Increment => "increment/decrement",
+                        PropertyError::Default => {
+                            if steps.peek().is_some()
+                                || mutation == crate::access_mode::Mutation::Bind
+                            {
+                                "modify"
+                            } else {
+                                "assign"
+                            }
+                        }
+                    };
+                    return Some(NativeError::error(format!(
+                        "Attempt to {verb} property \"{}\" on {}",
+                        property_name(name),
+                        current.value_name()
+                    )));
+                }
+                if let Value::Object(object) = &current {
+                    current = crate::property_storage::read(object, name)
+                        .unwrap_or_default()
+                        .deref()
+                        .clone();
+                }
+            }
+            PathKey::Index(_) => {
+                // Array dimensions on non-objects have their own messages.
+                return None;
+            }
+        }
+    }
+    None
 }

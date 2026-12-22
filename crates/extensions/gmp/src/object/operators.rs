@@ -68,11 +68,7 @@ fn operand(context: &mut dyn Context, value: &Value) -> Result<BigInt> {
     coerced.ok_or_else(|| {
         NativeError::type_error(format!(
             "Number must be of type GMP|string|int, {} given",
-            match value {
-                Value::Bool(true) => "true".into(),
-                Value::Bool(false) => "false".into(),
-                _ => value.type_name(),
-            }
+            value.value_name()
         ))
     })
 }

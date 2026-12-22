@@ -3,7 +3,6 @@
 
 use crate::convert::{NumVal, parse_numeric};
 use crate::error::{Diagnostics, OpError};
-use crate::ops::bitwise::value_name;
 use crate::ops::deref_clone;
 use crate::string::PhpString;
 use crate::value::Value;
@@ -47,7 +46,7 @@ pub fn increment(v: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
         }
         _ => Err(OpError::type_error(format!(
             "Cannot increment {}",
-            value_name(&v)
+            v.value_name()
         ))),
     }
 }
@@ -103,7 +102,7 @@ pub fn decrement(v: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
         }
         _ => Err(OpError::type_error(format!(
             "Cannot decrement {}",
-            value_name(&v)
+            v.value_name()
         ))),
     }
 }

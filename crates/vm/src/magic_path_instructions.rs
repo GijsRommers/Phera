@@ -69,6 +69,19 @@ impl Vm {
             IncDec::PostIncrement | IncDec::PostDecrement => old,
             IncDec::PreIncrement | IncDec::PreDecrement => value.clone(),
         };
+        // PHP reports `Attempt to increment/decrement property` (not `assign`)
+        // when the write target is a property of a non-object.
+        if let Some(UpdateTarget::Resolved { register, keys }) = &target.target {
+            let root = self.read_root(*register, crate::access_mode::Missing::Silent);
+            if let Some(error) = crate::path_update::check_non_object_property(
+                &root,
+                keys,
+                crate::path_update::PropertyError::Increment,
+                Mutation::Assign,
+            ) {
+                return Err(error);
+            }
+        }
         self.finish_path_update(
             place,
             target.target,

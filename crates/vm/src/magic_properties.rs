@@ -267,6 +267,14 @@ impl Vm {
             PropertyRead::Isset | PropertyRead::Empty => Missing::Isset,
         };
         let Value::Object(object) = &value else {
+            // PHP does not warn about reading a property of a non-object when
+            // the read feeds a write (`$v->x += 1`, `$v->x++`): the write
+            // error that follows is the only diagnostic.
+            let missing = if mode == PropertyRead::Update {
+                Missing::Silent
+            } else {
+                missing
+            };
             return self
                 .read_property(value, key, missing)
                 .map(|value| ReadProperty::stored(value).into());

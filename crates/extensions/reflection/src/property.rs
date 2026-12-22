@@ -402,7 +402,7 @@ fn write_arguments(
         [first, _] => {
             return Err(NativeError::type_error(format!(
                 "ReflectionProperty::setValue(): Argument #1 ($objectOrValue) must be of type object, {} given",
-                first.type_name()
+                first.value_name()
             )));
         }
         _ => {

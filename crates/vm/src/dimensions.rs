@@ -244,17 +244,17 @@ impl Vm {
         missing: Missing,
     ) -> NativeResult {
         match step {
-            Step::Index(register) => {
-                if matches!(
-                    value,
-                    Value::Array(_) | Value::InternedStr(_) | Value::String(_)
-                ) {
+            Step::Index(register) => match value {
+                Value::Array(_) => {
                     let key = self.read_index_key(register, missing)?;
                     self.read_path_index(value, &key, missing)
-                } else {
-                    self.read_nonarray_offset(value, missing)
                 }
-            }
+                Value::InternedStr(_) | Value::String(_) => {
+                    let key = self.path_string_index_key(register)?;
+                    self.read_path_index(value, &key, missing)
+                }
+                _ => self.read_nonarray_offset(value, missing),
+            },
             Step::Append => Err(NativeError::error("Cannot use [] for reading")),
             Step::Property(name) => {
                 let key = ArrayKey::str(self.name(name)?);

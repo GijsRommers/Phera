@@ -125,6 +125,7 @@ impl Vm {
             keys,
             value,
             mutation,
+            crate::path_update::PropertyError::Default,
             &mut diagnostics.buffer,
             &diagnostics.vm.property_references,
         )?;
