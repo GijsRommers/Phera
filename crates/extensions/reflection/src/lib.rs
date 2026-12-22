@@ -11,6 +11,24 @@ use phera_extension_api::{
     PhpArray, Registry, Value,
 };
 
+// Both entry points read the same native state. The direct path can decline
+// before doing any work, leaving arity and uninitialized objects to the VM.
+macro_rules! getter {
+    ($name:expr, |$state:ident: &$ty:ty| $body:expr $(,)?) => {{
+        MethodEntry::public($name, &[], |_, this, _| {
+            $crate::inspect(this, |$state: &$ty| $body)
+        })
+        .with_reading_direct(|object, args| {
+            if !args.is_empty() {
+                return None;
+            }
+            let native = object.native.try_borrow().ok()?;
+            let $state = native.as_ref()?.downcast_ref::<$ty>()?;
+            Some($body)
+        })
+    }};
+}
+
 mod attribute;
 mod builtins;
 mod class;

@@ -246,12 +246,23 @@ impl Vm {
         let Ok(callee) = self.resolve_callable(&callback) else {
             return Ok(None);
         };
-        if kind == Kind::Map
-            && let Some(result) = self.map_binary_leaf(&callee, &input)
+        if matches!(
+            kind,
+            Kind::Map | Kind::Filter(FilterArguments::Value) | Kind::Reduce | Kind::Stepped
+        ) && let Some(result) =
+            self.binary_loop(&callee, kind, &input, &carry, sort.as_ref().map(|s| s.0))
         {
+            let result = if let Some((_, variable)) = &sort {
+                *variable
+                    .try_borrow_mut()
+                    .map_err(|_| internal_error!("user sort variable"))? = result;
+                Value::Bool(true)
+            } else {
+                result
+            };
             self.call_stack.pop_call()?;
             self.registers.truncate(call.start());
-            self.set(destination, Value::Array(Rc::new(result)));
+            self.set(destination, result);
             return Ok(Some(None));
         }
         if matches!(kind, Kind::Map | Kind::Map2)
@@ -331,10 +342,18 @@ impl Vm {
         Ok(Some(None))
     }
 
-    /// A single-array map of a scalar expression can build its result without
-    /// callback frames. Until every result fits, the prepared call stays intact
-    /// so the ordinary loop can report the first warning or error with its trace.
-    fn map_binary_leaf(&self, callee: &Callee, input: &PhpArray) -> Option<PhpArray> {
+    /// A scalar expression needs no callback frames. Until every result fits,
+    /// keep the prepared call intact so the ordinary loop can report the first
+    /// warning or error with its trace. No callback effects can be repeated.
+    #[inline(never)]
+    fn binary_loop(
+        &self,
+        callee: &Callee,
+        kind: Kind,
+        input: &PhpArray,
+        carry: &Value,
+        sort: Option<UserSort>,
+    ) -> Option<Value> {
         use crate::calls::call_state::CallTarget;
         use crate::classes::{Invocation, MethodBody};
         use crate::closures::{ClosureOrigin, ClosureState};
@@ -366,7 +385,40 @@ impl Vm {
             }
             _ => return None,
         };
-        map_binary_values(&self.code, function, captures, input)
+        let facts = self.code.facts(function);
+        match kind {
+            Kind::Map => map_binary_values(&self.code, function, captures, input).map(Value::from),
+            Kind::Filter(FilterArguments::Value) => {
+                literal_values(&self.code, function, input, false).map(Value::from)
+            }
+            Kind::Reduce | Kind::Stepped => {
+                if facts.parameters != 2
+                    || !facts.takes_values_only()
+                    || !plain_expression(&self.code, function)
+                {
+                    return None;
+                }
+                if let Some(sort) = sort {
+                    return integer_comparison_sort(facts, sort, input).map(Value::from);
+                }
+                let leaf = super::fast_leaf::BinaryLeaf::of(facts)?;
+                let mut sum = carry.clone();
+                for element in input.values() {
+                    let args = [&sum, element];
+                    for (i, arg) in args.iter().enumerate() {
+                        if facts.is_typed(i)
+                            && !self.code.parameter_masks(function)[i]
+                                .intersects(crate::types::own_type(arg))
+                        {
+                            return None;
+                        }
+                    }
+                    sum = leaf.evaluate(|i| args.get(i).copied(), captures)?;
+                }
+                Some(sum)
+            }
+            _ => None,
+        }
     }
 
     /// Runs `array_map` over 1 or 2 arrays synchronously when the callback is a
@@ -936,7 +988,9 @@ pub(super) fn map_binary_values(
     if facts.parameters != 1 || !facts.takes_value(0) {
         return None;
     }
-    let leaf = BinaryLeaf::of(facts)?;
+    let Some(leaf) = BinaryLeaf::of(facts) else {
+        return literal_values(code, function, input, true);
+    };
     let mut result = PhpArray::with_capacity(input.len());
     for (key, argument) in input.iter() {
         if facts.is_typed(0)
@@ -948,4 +1002,95 @@ pub(super) fn map_binary_values(
         result.insert(key, value);
     }
     Some(result)
+}
+
+fn plain_expression(
+    code: &crate::code_table::CodeTable,
+    function: crate::code_table::FunctionIndex,
+) -> bool {
+    let body = code.function(function);
+    !body.returns_reference
+        && !body.is_generator
+        && code
+            .local(function)
+            .and_then(|index| code.unit(function).function_metadata.get(index))
+            .is_none_or(|metadata| metadata.declaration.attributes.is_empty())
+}
+
+/// Keep the parameter/literal case out of the captured-expression map loop.
+/// A filter preserves the original keys and values of retained entries.
+#[inline(never)]
+fn literal_values(
+    code: &crate::code_table::CodeTable,
+    function: crate::code_table::FunctionIndex,
+    input: &PhpArray,
+    map: bool,
+) -> Option<PhpArray> {
+    let facts = code.facts(function);
+    let crate::function_facts::FunctionLeaf::ReturnBinaryInt(op, literal) = facts.leaf else {
+        return None;
+    };
+    if facts.parameters != 1 || !facts.takes_value(0) || !plain_expression(code, function) {
+        return None;
+    }
+    let literal = Value::Int(i64::from(literal));
+    let mask = facts.is_typed(0).then(|| code.parameter_masks(function)[0]);
+    let mut result = PhpArray::with_capacity(input.len());
+    for (key, argument) in input.iter() {
+        if mask.is_some_and(|mask| !mask.intersects(crate::types::own_type(argument))) {
+            return None;
+        }
+        let value = super::fast_leaf::evaluate_binary(op, facts.return_mask, argument, &literal)?;
+        if map {
+            result.insert(key, value);
+        } else if matches!(value, Value::Float(f) if f.is_nan()) {
+            return None;
+        } else if phera_value::to_bool(&value) {
+            result.insert(key, argument.clone());
+        }
+    }
+    Some(result)
+}
+
+/// A spaceship comparison of two untyped integer arguments defines a total
+/// order. Preserve ties and the original keys where requested. References,
+/// mixed inputs and every other comparator need the regular PHP sort.
+fn integer_comparison_sort(
+    facts: &crate::function_facts::FunctionFacts,
+    sort: UserSort,
+    input: &PhpArray,
+) -> Option<PhpArray> {
+    use crate::function_facts::FunctionLeaf;
+    let FunctionLeaf::ReturnBinary(phera_bytecode::BinaryOp::Spaceship, left, right) = facts.leaf
+    else {
+        return None;
+    };
+    if facts.typed_parameters() != 0 || facts.return_mask.is_some() {
+        return None;
+    }
+    let reverse = match (left.index(), right.index()) {
+        (0, 1) => false,
+        (1, 0) => true,
+        _ => return None,
+    };
+    let mut entries = Vec::with_capacity(input.len());
+    for (key, value) in input.iter() {
+        let number = match (&key, value, sort) {
+            (ArrayKey::Int(n), _, UserSort::Keys) => *n,
+            (_, Value::Int(n), UserSort::Values | UserSort::ValuesWithKeys) => *n,
+            _ => return None,
+        };
+        entries.push((number, key, value));
+    }
+    entries.sort_by_key(|(n, _, _)| if reverse { !*n } else { *n });
+    let mut sorted = PhpArray::with_capacity(input.len());
+    for (_, key, value) in entries {
+        if sort == UserSort::Values {
+            sorted.push(value.clone()).ok()?;
+        } else {
+            sorted.insert(key, value.clone());
+        }
+    }
+    sorted.reset();
+    Some(sorted)
 }
