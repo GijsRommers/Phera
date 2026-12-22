@@ -7,9 +7,8 @@ pub mod properties;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use mysql_async::{Params, Statement};
 use phera_db_drivers::drivers::Rows;
-use phera_db_drivers::drivers::mysql::Reply;
+use phera_db_drivers::drivers::mysql::{Reply, Statement};
 use phera_db_drivers::errors::DbError;
 use phera_extension_api::{Context, NativeError, NativeResult, Object, PhpArray, Value};
 
@@ -163,11 +162,7 @@ pub async fn execute(
         return connection::query::failure(context, &mut connection.borrow_mut(), error, call);
     }
     let outcome = connection::run(&lease, move |mysql| {
-        Box::pin(async move {
-            mysql
-                .execute_native(&statement, Params::Positional(params))
-                .await
-        })
+        Box::pin(async move { mysql.execute_native(&statement, params).await })
     })
     .await;
     let mut state = handle.borrow_mut();

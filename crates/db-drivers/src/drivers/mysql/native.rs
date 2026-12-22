@@ -5,9 +5,9 @@ use std::sync::Arc;
 use futures_util::TryStreamExt;
 use mysql_async::consts::StatusFlags;
 use mysql_async::prelude::Queryable;
-use mysql_async::{ChangeUserOpts, Params, Row, Statement};
+use mysql_async::{ChangeUserOpts, Params, Row, Value};
 
-use super::{Mysql, error};
+use super::{Mysql, Statement, error};
 use crate::drivers::RawRows;
 use crate::errors::DbError;
 
@@ -43,6 +43,7 @@ impl Mysql {
         self.check_pending().await?;
         self.db_changed = true;
         self.session_dirty = true;
+        self.change_reading().await;
         let name = identifier(name);
         self.connection()?
             .query_drop(format!("USE {name}"))
@@ -60,6 +61,7 @@ impl Mysql {
                 detail: format!("Invalid character set was provided ({name})"),
             });
         }
+        self.change_reading().await;
         self.connection()?
             .query_drop(format!("SET NAMES {name}"))
             .await
@@ -77,6 +79,7 @@ impl Mysql {
         // the credentials the client would use even on its next reset.
         self.reusable = false;
         self.session_dirty = true;
+        self.shelf().clear();
         let options = ChangeUserOpts::new()
             .with_user(Some(user))
             .with_pass(Some(password))
@@ -89,21 +92,17 @@ impl Mysql {
         if !self.session_dirty && !super::is_clean_dml_sql(sql) {
             self.session_dirty = true;
         }
-        match self.connection()?.prep(sql).await {
-            Ok(stmt) => Ok(stmt),
-            Err(cause) => {
-                self.session_dirty = true;
-                Err(error(cause))
-            }
-        }
+        self.prepare_statement(sql).await
     }
 
     pub async fn execute_native(
         &mut self,
         statement: &Statement,
-        params: Params,
+        values: Vec<Value>,
     ) -> Result<Outcome, DbError> {
         self.check_pending().await?;
+        let statement = self.statement_for(statement, &values).await?;
+        let params = Params::Positional(values);
         let outcome = {
             let mut result = match self.connection()?.exec_iter(statement, params).await {
                 Ok(result) => result,
@@ -157,6 +156,7 @@ impl Mysql {
         if !self.db_changed && super::contains_use_keyword(&sql) {
             self.db_changed = true;
         }
+        self.note_text(&sql).await;
         self.validate_native_text(&sql).await?;
         self.stream(super::stream::Query::Text(sql), owner).await
     }
@@ -181,6 +181,7 @@ impl Mysql {
         if !self.db_changed && super::contains_use_keyword(sql) {
             self.db_changed = true;
         }
+        self.note_text(sql).await;
         if multiple || (!self.session_dirty && !super::is_clean_dml_sql(sql)) {
             self.session_dirty = true;
         }
