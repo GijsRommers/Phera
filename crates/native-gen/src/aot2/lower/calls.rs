@@ -723,10 +723,11 @@ impl Body<'_> {
         let answer = if exhaustive {
             arms.iter()
                 .map(|arm| self.answer_of(arm.target))
-                .reduce(|a, b| a.join(b, true))
+                .reduce(|a, b| a.join(b, true, self.world))
                 .unwrap_or(Slot::VALUE)
         } else {
-            Slot::VALUE
+            let promised = self.world.promised(ty, name, self.scope);
+            promised.map_or(Slot::VALUE, Slot::typed)
         };
         let call = Call {
             arms: arms

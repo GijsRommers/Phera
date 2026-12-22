@@ -324,8 +324,9 @@ fn lower_place(
     }
 }
 
-/// The outermost loops of the program. With a profile there are none: it is
-/// of a server, whose requests do not stay in one loop for long.
+/// The outermost loops of the program, but not those Tier 2 has a kernel for:
+/// it runs them on raw numbers from the first round. With a profile there are
+/// none: it is of a server, whose requests do not stay in one loop for long.
 fn loop_places(world: &World<'_>, config: &Aot2Config, functions: &[FunctionRef]) -> Vec<Place> {
     if !config.calls.is_empty() && !config.everything {
         return Vec::new();
@@ -340,6 +341,7 @@ fn loop_places(world: &World<'_>, config: &Aot2Config, functions: &[FunctionRef]
         .into_iter()
         .flatten()
         .chain(functions.iter().copied())
+        .filter(|&function| config.everything || !config.kernels.contains(&world.source(function)))
         .filter_map(|function| Some((function, world.function(function)?.1)))
         .flat_map(|(function, f)| {
             let starts = lower::loops(f).into_iter();

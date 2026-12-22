@@ -207,7 +207,7 @@ impl Slot {
 
     /// Either of two values that meet at a block entry. One that nothing
     /// reads again is dropped, unless it owns something.
-    fn join(self, other: Self, live: bool) -> Self {
+    fn join(self, other: Self, live: bool, world: &World<'_>) -> Self {
         let keep = |slot: Self| {
             if live || slot.holds() {
                 slot
@@ -230,7 +230,7 @@ impl Slot {
                 }
             }
             _ => {
-                let ty = a.ty().union(b.ty());
+                let ty = world.either(a.ty(), b.ty());
                 let mixed = Self::typed(ty).rep() == Rep::Boxed;
                 let int = mixed && (a.rep() == Rep::Int || b.rep() == Rep::Int);
                 Self {
@@ -1179,13 +1179,13 @@ impl<'a> Body<'a> {
                 None => state
                     .iter()
                     .enumerate()
-                    .map(|(slot, &value)| value.join(value, self.is_live(step, slot)))
+                    .map(|(slot, &value)| value.join(value, self.is_live(step, slot), self.world))
                     .collect(),
                 Some(old) => old
                     .iter()
                     .zip(state)
                     .enumerate()
-                    .map(|(slot, (&old, &new))| old.join(new, self.is_live(step, slot)))
+                    .map(|(slot, (&old, &new))| old.join(new, self.is_live(step, slot), self.world))
                     .collect(),
             };
             for (slot, &value) in joined.iter().enumerate() {

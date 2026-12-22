@@ -471,9 +471,9 @@ impl Body<'_> {
         let next = self.flow.steps[self.at].next;
         for (slot, value) in joined.iter_mut().enumerate() {
             if value.literal != slow[slot].literal {
-                *value = value.join(slow[slot], self.flow.live.contains(next, slot));
+                *value = value.join(slow[slot], self.flow.live.contains(next, slot), self.world);
             } else if *value != slow[slot] {
-                *value = value.join(slow[slot], true);
+                *value = value.join(slow[slot], true, self.world);
             }
             self.note_rep(slot, *value);
         }

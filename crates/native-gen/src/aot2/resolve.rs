@@ -408,7 +408,7 @@ impl<'a> World<'a> {
                     },
                     |class| self.instance_type(class),
                 );
-            result = result.union(class);
+            result = self.either(result, class);
         }
         if result.mask == SoundMask::NONE {
             any
@@ -436,6 +436,35 @@ impl<'a> World<'a> {
                     .ancestors
                     .iter()
                     .all(|&at| !self.class(at).ancestors.contains(&base) || certain(at))
+    }
+
+    /// A value of either type. Objects of two classes are ones of the class or
+    /// interface both derive from, the nearest parent first.
+    pub fn either(&self, a: SoundType, b: SoundType) -> SoundType {
+        let joined = a.union(b);
+        let bound = |ty: SoundType| match ty.class {
+            ClassBound::Exact(class) | ClassBound::Within(class) if ty.mask.intersects(SoundMask::OBJECT) =>
+            {
+                Some(class)
+            }
+            _ => None,
+        };
+        if joined.class != ClassBound::Any {
+            return joined;
+        }
+        let (Some(one), Some(other)) = (bound(a), bound(b)) else {
+            return joined;
+        };
+        let above = &self.class(one).ancestors;
+        let shared = std::iter::successors(Some(one), |&class| self.class(class).parent)
+            .take(above.len() + 1)
+            .chain(std::iter::once(other))
+            .chain(above.iter().copied())
+            .find(|&class| self.derives(one, class) && self.derives(other, class));
+        SoundType {
+            mask: joined.mask,
+            class: shared.map_or(ClassBound::Any, ClassBound::Within),
+        }
     }
 
     pub fn callee(&self, unit: usize, symbol: SymbolId) -> Callee {
@@ -659,6 +688,42 @@ impl<'a> World<'a> {
         targets
     }
 
+    /// What a method called on such an object answers, whichever class below
+    /// the known one it is of: an override may narrow the declared type, but
+    /// never widen it. PHP checks that before the first such object exists.
+    pub fn promised(
+        &self,
+        receiver: SoundType,
+        name: &str,
+        scope: Option<ClassRef>,
+    ) -> Option<SoundType> {
+        let (ClassBound::Exact(class) | ClassBound::Within(class)) = receiver.class else {
+            return None;
+        };
+        if !self.names || receiver.mask != SoundMask::OBJECT {
+            return None;
+        }
+        let name = name.to_ascii_lowercase();
+        // A private method of the calling class is no override of this one.
+        let hides = |scope| {
+            let linked = self.linked(scope);
+            !linked.is_complete || linked.method(&name).is_some_and(|m| is_private(m.flags))
+        };
+        if scope.is_some_and(hides) {
+            return None;
+        }
+        let above = self.class(class).ancestors.iter().copied();
+        std::iter::once(class)
+            .chain(above.filter(|&at| self.derives(class, at)))
+            .filter_map(|at| self.linked(at).method(&name))
+            .find_map(|method| {
+                let id = self.function(method.function)?.1.return_type?;
+                (method.flags.contains(MethodFlags::PUBLIC)
+                    && !method.flags.contains(MethodFlags::STATIC))
+                .then(|| self.declared_in(method.function, Some(id)))
+            })
+    }
+
     /// The static method `static::name()` reaches in code of `scope`, when it
     /// is the same for every class of the program that can be the called one.
     pub fn late_static_target(&self, name: &str, scope: ClassRef) -> Option<FunctionRef> {
@@ -767,6 +832,10 @@ impl<'a> World<'a> {
                 ty.classes.iter().any(passes)
             }
     }
+}
+
+fn is_private(flags: MethodFlags) -> bool {
+    flags.contains(MethodFlags::PRIVATE)
 }
 
 fn is_unique(class: &AotClassLayout) -> bool {
