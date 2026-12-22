@@ -19,29 +19,7 @@ pub trait PdoError {
 
 impl PdoError for DbError {
     fn message(&self) -> String {
-        let description = match self.state.as_str() {
-            "00000" => "No error",
-            "HY093" => "Invalid parameter number",
-            "42P01" => "Undefined table",
-            "42P02" => "Undefined parameter",
-            "42P18" => "Indeterminate datatype",
-            "42703" => "Undefined column",
-            "42601" => "Syntax error",
-            "42000" => "Syntax error or access violation",
-            "23505" => "Unique violation",
-            "23000" => "Integrity constraint violation",
-            "23502" => "Not null violation",
-            "23503" => "Foreign key violation",
-            "55000" => "Object not in prerequisite state",
-            "22P02" => "Invalid text representation",
-            "22012" => "Division by zero",
-            "08006" => "Connection failure",
-            "" | "08P01" => "<<Unknown error>>",
-            "42S02" => "Base table or view not found",
-            "42S22" => "Column not found",
-            "IM001" => "Driver does not support this function",
-            _ => "General error",
-        };
+        let description = crate::sqlstate::description(&self.state);
         let mut message = format!("SQLSTATE[{}]: {description}", self.state);
         if let Some(code) = self.code {
             message.push_str(&format!(": {code}"));
