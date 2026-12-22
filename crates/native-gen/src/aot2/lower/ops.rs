@@ -2032,7 +2032,7 @@ impl Body<'_> {
         }
         // Short, interned and pinned strings and the shared empty array
         // need no release. Only an object or resource always has a cell.
-        let always = SoundMask::OBJECT.0 | SoundMask::RESOURCE.0;
+        let always = SoundMask::OBJECT.0 | SoundMask::RESOURCE.0 | super::cells::SHARED.0;
         let certain = held.iter().any(|&slot| state[slot].mask.0 & !always == 0);
         if held.len() == FEW + 1 && !certain {
             let counted: Vec<_> = held.iter().map(|slot| format!("r{slot}.is_rc()")).collect();

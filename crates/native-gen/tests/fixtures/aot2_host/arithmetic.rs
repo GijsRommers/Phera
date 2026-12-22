@@ -1618,8 +1618,8 @@ pub static TABLES: ProgramTables = ProgramTables {
         4, 11,
     ],
     loops: &[
-        LoopRow { function: 0, pc: 117, wants: &[Wanted { slot: 0, mask: 0x40, class: None }, Wanted { slot: 1, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x3ff, class: None }, Wanted { slot: 3, mask: 0x40, class: None }, Wanted { slot: 4, mask: 0x3ff, class: None }, Wanted { slot: 5, mask: 0x3ff, class: None }, Wanted { slot: 47, mask: 0x100, class: None }, Wanted { slot: 32770, mask: 0x300, class: None }], entry: aot2_u0_f0_l117::<Vm> },
-        LoopRow { function: 0, pc: 179, wants: &[Wanted { slot: 0, mask: 0x40, class: None }, Wanted { slot: 1, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x3ff, class: None }, Wanted { slot: 3, mask: 0x40, class: None }, Wanted { slot: 4, mask: 0x3ff, class: None }, Wanted { slot: 5, mask: 0x3ff, class: None }, Wanted { slot: 6, mask: 0x3ff, class: None }, Wanted { slot: 53, mask: 0x100, class: None }, Wanted { slot: 32770, mask: 0x300, class: None }], entry: aot2_u0_f0_l179::<Vm> },
+        LoopRow { function: 0, pc: 117, wants: &[Wanted { slot: 0, mask: 0x40, class: None }, Wanted { slot: 1, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x3ff, class: None }, Wanted { slot: 3, mask: 0x40, class: None }, Wanted { slot: 4, mask: 0x3ff, class: None }, Wanted { slot: 5, mask: 0x3ff, class: None }, Wanted { slot: 47, mask: 0x100, class: None }, Wanted { slot: 32770, mask: 0x600, class: None }], entry: aot2_u0_f0_l117::<Vm> },
+        LoopRow { function: 0, pc: 179, wants: &[Wanted { slot: 0, mask: 0x40, class: None }, Wanted { slot: 1, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x3ff, class: None }, Wanted { slot: 3, mask: 0x40, class: None }, Wanted { slot: 4, mask: 0x3ff, class: None }, Wanted { slot: 5, mask: 0x3ff, class: None }, Wanted { slot: 6, mask: 0x3ff, class: None }, Wanted { slot: 53, mask: 0x100, class: None }, Wanted { slot: 32770, mask: 0x600, class: None }], entry: aot2_u0_f0_l179::<Vm> },
     ],
     wants: &[
         (6, &[Wanted { slot: 0, mask: 0x40, class: None }]),

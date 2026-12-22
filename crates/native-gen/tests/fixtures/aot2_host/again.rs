@@ -2078,7 +2078,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     loops: &[
         LoopRow { function: 5, pc: 8, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x80, class: Some((true, 1)) }, Wanted { slot: 2, mask: 0x58, class: None }, Wanted { slot: 3, mask: 0x18, class: None }, Wanted { slot: 4, mask: 0x3ff, class: None }, Wanted { slot: 5, mask: 0x3ff, class: None }], entry: aot2_u0_f5_l8::<Vm> },
         LoopRow { function: 6, pc: 8, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x80, class: Some((true, 0)) }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x8, class: None }], entry: aot2_u0_f6_l8::<Vm> },
-        LoopRow { function: 7, pc: 4, wants: &[Wanted { slot: 0, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x20, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }, Wanted { slot: 4, mask: 0x228, class: None }, Wanted { slot: 18, mask: 0x100, class: None }, Wanted { slot: 32769, mask: 0x100, class: None }], entry: aot2_u0_f7_l4::<Vm> },
+        LoopRow { function: 7, pc: 4, wants: &[Wanted { slot: 0, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x20, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }, Wanted { slot: 4, mask: 0x228, class: None }, Wanted { slot: 18, mask: 0x100, class: None }, Wanted { slot: 32769, mask: 0x400, class: None }], entry: aot2_u0_f7_l4::<Vm> },
         LoopRow { function: 11, pc: 4, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x20, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }, Wanted { slot: 8, mask: 0x3ff, class: None }], entry: aot2_u0_f11_l4::<Vm> },
     ],
     wants: &[

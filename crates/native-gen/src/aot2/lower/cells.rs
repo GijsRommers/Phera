@@ -25,7 +25,8 @@ use std::collections::BTreeSet;
 
 use phera_bytecode::facts::{FunctionRef, SoundMask, SoundType};
 use phera_bytecode::{
-    BinaryOp, CaptureKind, Function, Instruction as I, PathBase, PathId, Reg, SiteArgument, Target,
+    BinaryOp, CaptureKind, Function, Instruction as I, PathBase, PathId, Reg, SiteArgument,
+    SymbolId, Target,
 };
 
 use super::super::abi::CELL;
@@ -36,10 +37,14 @@ use super::{Body, Next, Rep, Slot, State, VALUE};
 /// The register may have a copy of the value in the cell. A bit of the
 /// reference slot's type that means nothing else there.
 const VIEWED: SoundMask = SoundMask::STRING;
+/// What is no PHP value but a reference to one. The analysis never has this
+/// bit, so a value of a narrowed type is not taken for a reference.
+pub(super) const SHARED: SoundMask = SoundMask(1 << 10);
+const _: () = assert!(!SoundMask::UNKNOWN.intersects(SHARED));
 /// What a register holds that is a reference.
-pub(super) const REFERENCE: Slot = Slot::of(SoundMask::RESOURCE);
+pub(super) const REFERENCE: Slot = Slot::of(SHARED);
 /// What the slot of a reference holds while it can be one.
-const MAYBE: Slot = Slot::of(SoundMask(SoundMask::RESOURCE.0 | SoundMask::UNDEF.0));
+const MAYBE: Slot = Slot::of(SoundMask(SHARED.0 | SoundMask::UNDEF.0));
 const ANY: Slot = Slot::of(SoundMask(VALUE.0 | SoundMask::UNDEF.0));
 
 /// What a step does with a local that is a reference.
@@ -71,6 +76,20 @@ pub(super) fn cells_of(
             .map_or(0, |(_, f)| world.references(function, f))
     };
     let named = |name: &str| world.references_named(&name.to_ascii_lowercase());
+    let scope = world.owner(target).map(|(class, _)| class);
+    let of_class = |class: SymbolId, method: &str| {
+        let class = unit.symbols.get(class.index());
+        let class = class.and_then(|class| match &*class.name.to_ascii_lowercase() {
+            "self" => scope,
+            "parent" => world.class(scope?).parent,
+            _ => world.named_class(&class.name),
+        });
+        let method = method.to_ascii_lowercase();
+        match class.and_then(|class| world.method(class, &method, scope)) {
+            Some((function, _)) => taken(function),
+            None => world.references_named(&method),
+        }
+    };
     // What the callee of each open call takes, and how much was sent.
     let mut open: Vec<(u64, u32)> = Vec::new();
     for &op in &f.instructions {
@@ -83,11 +102,11 @@ pub(super) fn cells_of(
                 let name = unit.names.get(method.index());
                 open.push((name.map_or(0, |name| named(name)), 0));
             }
-            I::InitStaticCall { method, .. } => {
+            I::InitStaticCall { class, method, .. } => {
                 let name = unit.symbols.get(method.index());
-                open.push((name.map_or(0, |symbol| named(&symbol.name)), 0));
+                open.push((name.map_or(0, |name| of_class(class, &name.name)), 0));
             }
-            I::New { .. } => open.push((named("__construct"), 0)),
+            I::New { class } => open.push((of_class(class, "__construct"), 0)),
             I::StaticCall { .. }
             | I::InitDynamicCall { .. }
             | I::NewDynamic { .. }
@@ -161,7 +180,7 @@ impl Body<'_> {
     /// The slot of a local's reference, where it can be one by now.
     pub(super) fn bound(&self, state: &State, local: usize) -> Option<usize> {
         let cell = self.cell(local)?;
-        state[cell].may_be(SoundMask::RESOURCE).then_some(cell)
+        state[cell].may_be(SHARED).then_some(cell)
     }
 
     /// Whether this function has parameter or captured variable `index` by
@@ -185,8 +204,7 @@ impl Body<'_> {
 
     /// Whether an argument is a reference, not a value.
     pub(super) fn is_reference(&self, state: &State, slot: usize) -> bool {
-        let is_iterator = (self.flow.first_iterator..self.flow.first_pending).contains(&slot);
-        !is_iterator && state[slot].mask == SoundMask::RESOURCE
+        state[slot].mask == SHARED
     }
 
     /// What a body starts with, for its parameters and what it captured.
@@ -214,7 +232,7 @@ impl Body<'_> {
             self.reps[local] |= 1 << Rep::Boxed as u8;
             self.reps[cell] |= 1 << Rep::Boxed as u8;
             let (refers, is_plain) = known.map_or((true, true), |known| {
-                let bound = known[cell].may_be(SoundMask::RESOURCE);
+                let bound = known[cell].may_be(SHARED);
                 (bound, !bound || !Self::is_certain(known, cell))
             });
             (state[cell], state[local]) = match (refers, is_plain) {
@@ -238,7 +256,7 @@ impl Body<'_> {
     pub(super) fn join_cells(&self, joined: &mut State) {
         for (place, &local) in self.flow.cells.iter().enumerate() {
             let cell = self.flow.first_cell + place;
-            if !joined[cell].may_be(SoundMask::RESOURCE) {
+            if !joined[cell].may_be(SHARED) {
                 continue;
             }
             if !Self::is_certain(joined, cell) || joined[local].rep() != Rep::Empty {
@@ -356,7 +374,7 @@ impl Body<'_> {
     /// The states of a local the interpreter may have made a reference.
     pub(super) fn after_split(&self, state: &mut State, local: usize) {
         if let Some(cell) = self.cell(local) {
-            state[cell] = Slot::of(SoundMask(SoundMask::RESOURCE.0 | SoundMask::UNDEF.0));
+            state[cell] = MAYBE;
             state[local] = ANY;
         }
     }
@@ -515,7 +533,7 @@ impl Body<'_> {
     /// for a value.
     fn misreads(&self, state: &State, index: usize) -> bool {
         let temporaries = self.f.locals.len()..self.flow.first_iterator;
-        if !temporaries.clone().any(|slot| self.may_refer(state, slot)) {
+        if !temporaries.clone().any(|slot| state[slot].may_be(SHARED)) {
             return false;
         }
         if let Kind::Op(
@@ -530,12 +548,8 @@ impl Body<'_> {
         let mut row = vec![0; self.flow.slots.div_ceil(64)];
         self.flow.operands_of(self.f, index, &mut row);
         temporaries
-            .filter(|&slot| self.may_refer(state, slot))
+            .filter(|&slot| state[slot].may_be(SHARED))
             .any(|slot| row[slot / 64] >> (slot % 64) & 1 != 0)
-    }
-
-    fn may_refer(&self, state: &State, slot: usize) -> bool {
-        state[slot].mask != super::VALUE && state[slot].may_be(SoundMask::RESOURCE)
     }
 
     /// What has to happen to references before step `index`: `Some` when
@@ -610,7 +624,7 @@ impl Body<'_> {
             self.goto(state, jump);
             return Some(Next::Ends);
         }
-        if state[cell].may_be(SoundMask::RESOURCE) {
+        if state[cell].may_be(SHARED) {
             let mut given = state.clone();
             self.line(&format!("if !r{cell}.is_undef() {{"));
             self.depth += 1;

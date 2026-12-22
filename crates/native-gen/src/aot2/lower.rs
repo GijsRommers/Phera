@@ -134,12 +134,13 @@ const COUNTED: SoundMask = SoundMask(
         | SoundMask::ARRAY.0
         | SoundMask::OBJECT.0
         | SoundMask::RESOURCE.0
+        | cells::SHARED.0
         // An integer outside 48 bits, once it is boxed.
         | SoundMask::INT.0,
 );
 /// Releasing one of these can reach a destructor.
 const DESTRUCTIBLE: SoundMask =
-    SoundMask(SoundMask::ARRAY.0 | SoundMask::OBJECT.0 | SoundMask::RESOURCE.0);
+    SoundMask(SoundMask::ARRAY.0 | SoundMask::OBJECT.0 | SoundMask::RESOURCE.0 | cells::SHARED.0);
 /// Any value, but not an unassigned variable.
 const VALUE: SoundMask = SoundMask(SoundMask::UNKNOWN.0 & !SoundMask::UNDEF.0);
 

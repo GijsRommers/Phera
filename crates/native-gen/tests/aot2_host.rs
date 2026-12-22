@@ -57,6 +57,7 @@ code!(namespaces, "fixtures/aot2_host/namespaces.rs");
 code!(objects, "fixtures/aot2_host/objects.rs");
 code!(offcall, "fixtures/aot2_host/offcall.rs");
 code!(natives, "fixtures/aot2_host/natives.rs");
+code!(narrowed, "fixtures/aot2_host/narrowed.rs");
 code!(quoted, "fixtures/aot2_host/quoted.rs");
 code!(references, "fixtures/aot2_host/references.rs");
 code!(scope, "fixtures/aot2_host/scope.rs");
@@ -329,6 +330,24 @@ fn closures_keep_their_captures_and_the_class_around_them() {
 #[test]
 fn variables_that_are_references_are_one_variable() {
     check("references", references::TABLES);
+}
+
+/// `$callback` is anything but null where it is called, which is neither
+/// every type nor a reference. The body has code for that call.
+#[test]
+fn a_value_of_a_narrowed_type_is_no_reference() {
+    check("narrowed", narrowed::TABLES);
+    let source = generate("narrowed").source;
+    let body = |name: &str| {
+        let (_, behind) = source
+            .split_once(&format!("/// `{name}`\n"))
+            .expect("a body");
+        behind.split_once("\nstatic ").expect("its table").0
+    };
+    for name in ["tapped", "kept"] {
+        assert!(body(name).contains("slow_value("), "{name}: {}", body(name));
+    }
+    assert!(body("place").contains("call_frameless_2("));
 }
 
 #[test]
