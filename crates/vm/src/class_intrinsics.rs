@@ -2,7 +2,6 @@
 
 use phera_bytecode::ClassKind;
 use phera_extension_api::{NativeError, NativeResult};
-use phera_value::Flag;
 use phera_value::{PhpArray, Value};
 
 use crate::{Vm, calls::callback_binding::ArgumentOrigin, function_introspection::deprecated};

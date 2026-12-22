@@ -18,7 +18,6 @@
 //! end of the slice. The [`args`] helpers read arguments under these
 //! guarantees.
 
-use phera_value::Flag;
 use phera_value::{
     NumVal, ObjectCast, Value, cast_to_bool, float_repr, parse_numeric, to_php_string,
 };

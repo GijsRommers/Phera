@@ -1,6 +1,5 @@
 //! `[1 => ['pipe', 'w'], 2 => ['redirect', 1]]` merges stderr into the stdout pipe.
 
-use phera_extension_api::Flag;
 use std::fs::OpenOptions;
 use std::io::{self, stderr, stdin, stdout};
 use std::os::fd::{AsFd, OwnedFd};

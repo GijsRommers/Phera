@@ -1,6 +1,5 @@
 //! Reading arguments beyond what `phera_extension_api::args` offers.
 
-use phera_extension_api::Flag;
 use std::rc::Rc;
 
 use phera_extension_api::{Context, NativeError, PhpArray, PhpString, Value, args};

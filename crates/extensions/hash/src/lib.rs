@@ -26,7 +26,6 @@ mod password_info;
 mod password_options;
 mod passwords;
 
-use phera_extension_api::Flag;
 use phera_extension_api::{Extension, NativeError, Registry, Value};
 
 pub struct Hash;

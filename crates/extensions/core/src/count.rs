@@ -1,6 +1,5 @@
 //! `count` and its alias `sizeof`.
 
-use phera_extension_api::Flag;
 use std::collections::HashSet;
 use std::rc::Rc;
 

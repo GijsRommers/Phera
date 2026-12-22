@@ -2,7 +2,6 @@
 
 use phera_bytecode::{IterId, Reg, Target};
 use phera_extension_api::NativeError;
-use phera_value::Flag;
 use phera_value::{ArrayKey, Value};
 
 use crate::{AccessPath, Vm, calls::frame};

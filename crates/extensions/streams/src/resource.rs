@@ -1,6 +1,5 @@
 //! `get_resource_type($file)` reports "stream", and "Unknown" after closing it.
 
-use phera_extension_api::Flag;
 use std::{cell::RefCell, rc::Rc};
 
 use phera_extension_api::{Context, NativeError, NativeResult, Registry, Value, args};

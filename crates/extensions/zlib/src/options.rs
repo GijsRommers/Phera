@@ -1,6 +1,5 @@
 //! zlib stream options are validated before any compressor state is allocated.
 
-use phera_extension_api::Flag;
 use phera_extension_api::{
     ArrayKey, Context, NativeError, PhpArray, Value,
     value::{to_int, to_php_string},

@@ -1,6 +1,5 @@
 //! Bitwise operators: `&`, `|`, `^`, `~`, `<<`, `>>`.
 
-use crate::Flag;
 use crate::error::{Diagnostics, ErrorKind, OpError};
 use crate::ops::{deref_clone, try_get_long2};
 use crate::string::PhpString;

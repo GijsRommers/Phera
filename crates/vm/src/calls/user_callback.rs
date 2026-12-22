@@ -3,7 +3,6 @@
 
 use phera_bytecode::{CallbackArguments, Reg};
 use phera_extension_api::NativeError;
-use phera_value::Flag;
 use phera_value::Value;
 
 use crate::Vm;

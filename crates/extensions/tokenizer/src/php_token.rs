@@ -1,6 +1,5 @@
 //! `(new PhpToken(T_STRING, "name"))->is([T_STRING, "other"])` returns true.
 
-use phera_extension_api::Flag;
 use std::rc::Rc;
 
 use phera_extension_api::{

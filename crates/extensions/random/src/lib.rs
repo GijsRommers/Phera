@@ -18,7 +18,6 @@ mod procedural;
 mod randomizer;
 mod serialization;
 
-use phera_extension_api::Flag;
 use phera_extension_api::{ClassEntry, Extension, Registry, Value};
 
 pub struct Random;

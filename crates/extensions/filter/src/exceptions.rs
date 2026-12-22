@@ -8,7 +8,6 @@
 //! }
 //! ```
 
-use phera_extension_api::Flag;
 use phera_extension_api::{ArrayKey, ClassEntry, Context, NativeError, Object, Registry, Value};
 
 const FILTER_EXCEPTION: &str = "Filter\\FilterException";

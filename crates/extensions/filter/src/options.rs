@@ -5,7 +5,6 @@
 //! filter_var('1', FILTER_VALIDATE_INT, FILTER_FORCE_ARRAY); // [1]
 //! ```
 
-use phera_extension_api::Flag;
 use phera_extension_api::value::{to_float, to_int};
 use phera_extension_api::{ArrayKey, Context, NativeError, Param, ParamType, Value, prepare_call};
 

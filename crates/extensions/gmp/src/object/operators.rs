@@ -3,7 +3,6 @@
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::Zero;
-use phera_extension_api::Flag;
 use phera_extension_api::{
     Context, Diagnostics, NativeBinaryOp as Op, NativeComparison, NativeError, NativeUnaryOp,
     Object, Value,
