@@ -985,6 +985,36 @@ async fn forty_shared_enums_keep_their_cases_per_request() {
     );
 }
 
+/// The defaults of properties are evaluated once in each request: another one
+/// of the same worker can give the constant they name another value.
+#[tokio::test(flavor = "current_thread")]
+async fn property_defaults_are_evaluated_again_for_each_request() {
+    let site = Site::new("evaluated-defaults");
+    let write =
+        |file: &str, code: &str| std::fs::write(site.root.join(file), code).expect("script");
+    write(
+        "limits.php",
+        "<?php class Limits { public $all = [LIMIT, LIMIT + 1]; public $one = LIMIT; }",
+    );
+    for limit in [3, 5] {
+        write(
+            &format!("limit{limit}.php"),
+            &format!(
+                "<?php define('LIMIT', {limit}); require __DIR__ . '/limits.php';
+                 $first = new Limits; $first->one++; $second = new Limits;
+                 echo $first->one, $second->one, implode($second->all);"
+            ),
+        );
+    }
+    let answers = worker_answers(
+        Runtime::new(),
+        &site,
+        &["limit3.php", "limit5.php", "limit3.php"],
+    )
+    .await;
+    assert_eq!(answers, ["4334", "6556", "4334"]);
+}
+
 /// A fork shares the snapshot's code table and the cells the boot filled,
 /// and copies a table only when its request changes it. Each request below
 /// changes one of them (declares a class of its own under a name another

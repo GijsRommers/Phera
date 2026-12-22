@@ -467,7 +467,7 @@ impl Vm {
     /// A new object of a class whose construction is plain.
     fn aot2_instance(&mut self, class: ClassIndex) -> Option<Value> {
         let class = self.classes.class(class);
-        let template = class.template()?;
+        let template = self.classes.template(class)?;
         let destructs = class
             .magic
             .as_ref()
@@ -499,8 +499,8 @@ impl Vm {
             return self.aot2_throwable(class.index);
         }
         debug_assert!(template.layout().is_some() || template.is_empty());
-        let class = class.index;
-        self.aot2.note_plain(class);
+        let (class, evaluated) = (class.index, class.evaluated_slot.is_some());
+        self.aot2.note_plain(class, evaluated);
         Some(self.plain_instance(class))
     }
 
@@ -510,15 +510,14 @@ impl Vm {
     fn plain_instance(&mut self, class: ClassIndex) -> Value {
         self.request_heap_mut().settle();
         let parked = self.classes.try_take_recycled(class);
-        let template = |class: &Class| class.template().cloned().unwrap_or_default();
         if let Some(object) = parked
-            && let Some(template) = self.classes.class(class).template()
+            && let Some(template) = self.classes.template(self.classes.class(class))
             && object.init_recycled_from_template(template)
         {
             return Value::Object(object);
         }
         let class = self.classes.class(class).clone();
-        let template = template(&class);
+        let template = self.classes.template(&class).cloned().unwrap_or_default();
         Value::Object(self.classes.allocate_with_properties(class, template))
     }
 
@@ -538,7 +537,7 @@ impl Vm {
             return None;
         }
         let class = self.classes.class(class).clone();
-        let template = class.template()?.clone();
+        let template = self.classes.template(&class)?.clone();
         self.flush_shadows();
         let object = self.classes.allocate_with_properties(class, template);
         self.initialize_throwable(&object, TraceOrigin::Construction);

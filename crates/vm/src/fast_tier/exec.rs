@@ -5479,8 +5479,7 @@ pub(crate) fn run_fast(
                                 );
                                 if let Some(object) = classes.try_take_recycled(class_idx) {
                                     let ok = classes
-                                        .class(class_idx)
-                                        .template()
+                                        .template(classes.class(class_idx))
                                         .is_some_and(|tpl| object.init_recycled_from_template(tpl));
                                     if ok {
                                         let new_val = Value::Object(object);

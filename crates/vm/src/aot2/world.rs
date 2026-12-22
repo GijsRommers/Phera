@@ -232,6 +232,9 @@ pub(crate) struct Aot2State {
     /// By class index: the ones `new` was found to need nothing but the
     /// property template for, one bit each.
     plain: Vec<u64>,
+    /// Those of them whose template this request evaluated, which another
+    /// one has to do for itself.
+    evaluated: Vec<ClassIndex>,
     /// The sites that ran in compiled code (`Aot2Runtime::passes`), one bit
     /// each.
     pub(super) passed: Vec<u64>,
@@ -302,12 +305,17 @@ impl Aot2State {
             let has_cell = word != 0 && (value.is_rc() || Heap::is_pinned_string(value));
             if has_cell { 0 } else { word }
         });
+        let mut plain = self.plain.clone();
+        for class in &self.evaluated {
+            let class = class.number() as usize;
+            plain[class / 64] &= !(1 << (class % 64));
+        }
         Self {
             constants: constants.collect(),
             literals: self.literals.clone(),
             dense: self.dense.clone(),
             linked: self.linked.clone(),
-            plain: self.plain.clone(),
+            plain,
             passed: self.passed.clone(),
             symbols: self.symbols.clone(),
             targets: self.targets.clone(),
@@ -328,7 +336,10 @@ impl Aot2State {
     }
 
     #[cold]
-    pub(super) fn note_plain(&mut self, class: ClassIndex) {
+    pub(super) fn note_plain(&mut self, class: ClassIndex, evaluated: bool) {
+        if evaluated {
+            self.evaluated.push(class);
+        }
         let class = class.number() as usize;
         if self.plain.len() <= class / 64 {
             self.plain.resize(class / 64 + 1, 0);
@@ -682,5 +693,19 @@ mod tests {
         assert_eq!(child.constants, [0, !Aot2Val::NULL.0]);
         Rc::make_mut(&mut child.linked)[1] = 3;
         assert_eq!(parent.linked[1], 1);
+    }
+
+    #[test]
+    fn a_fork_evaluates_the_defaults_of_properties_for_itself() {
+        let mut parent = Aot2State {
+            ready: true,
+            ..Default::default()
+        };
+        let [literal, evaluated] = [70, 71].map(ClassIndex::from_number);
+        parent.note_plain(literal, false);
+        parent.note_plain(evaluated, true);
+        assert!(parent.is_plain(evaluated));
+        let child = parent.forked();
+        assert!(child.is_plain(literal) && !child.is_plain(evaluated));
     }
 }

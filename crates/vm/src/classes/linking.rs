@@ -625,8 +625,10 @@ impl Vm {
             static_prop_table: std::cell::OnceCell::new(),
             serialized_fields: std::cell::OnceCell::new(),
             promoted_ctor: std::cell::OnceCell::new(),
+            evaluated_slot: property_template
+                .is_none()
+                .then(|| self.class_states.new_defaults()),
             property_template,
-            evaluated_template: std::cell::OnceCell::new(),
             layout,
             property_names: super::property_names::PropertyNames::new(&defaults),
             defaults,

@@ -40,11 +40,17 @@ pub(crate) struct StaticSlot(pub(crate) u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ConstantSlot(u32);
 
-/// The worker's next static and constant slot numbers.
+/// The number of a class's evaluated defaults in the request's
+/// [`super::ClassTable`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DefaultsSlot(pub(super) u32);
+
+/// The worker's next slot numbers.
 #[derive(Default)]
 pub(crate) struct SlotNumbers {
     statics: Cell<u32>,
     constants: Cell<u32>,
+    defaults: Cell<u32>,
 }
 
 impl SlotNumbers {
@@ -106,6 +112,11 @@ impl ClassStates {
     /// A new evaluated constant's slot, for a declaration being linked.
     pub(crate) fn new_constant(&mut self) -> ConstantSlot {
         ConstantSlot(SlotNumbers::next(&self.numbers.constants))
+    }
+
+    /// A slot for the evaluated defaults of a class being linked.
+    pub(crate) fn new_defaults(&mut self) -> DefaultsSlot {
+        DefaultsSlot(SlotNumbers::next(&self.numbers.defaults))
     }
 
     /// The storage of a static property, made from its default on first use.
