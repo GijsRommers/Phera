@@ -133,7 +133,7 @@ phera-ext-openssl = { path = "crates/extensions/openssl" }
 phera-ext-pcre = { path = "crates/extensions/pcre" }
 phera-sqlite = { path = "crates/sqlite" }
 phera-ext-sqlite3 = { path = "crates/extensions/sqlite3" }
-rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "column_metadata", "column_decltype", "backup"] }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "column_metadata", "column_decltype", "backup", "functions"] }
 phera-ext-mysqli = { path = "crates/extensions/mysqli" }
 phera-ext-pgsql = { path = "crates/extensions/pgsql" }
 phera-ext-pdo = { path = "crates/extensions/pdo" }

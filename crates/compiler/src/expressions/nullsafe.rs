@@ -29,6 +29,45 @@ impl Compiler<'_> {
         expression: &ast::Expression,
         line: usize,
     ) -> Result<Reg, CompileError> {
+        let destination = self.literal(Constant::Null, line)?;
+        let (current, exits) = self.compile_nullsafe_steps(expression, line)?;
+        self.emit(
+            Instruction::Move {
+                destination,
+                source: current,
+            },
+            line,
+        );
+        self.end_nullsafe_chain(exits);
+        Ok(destination)
+    }
+
+    /// `$a?->b()->c();` as a statement: the chain ends in a call and nobody
+    /// reads its result.
+    pub(crate) fn compile_unused_nullsafe_call(
+        &mut self,
+        expression: &ast::Expression,
+        line: usize,
+    ) -> Result<(), CompileError> {
+        let (result, exits) = self.compile_nullsafe_steps(expression, line)?;
+        self.discard_call_result(result);
+        self.end_nullsafe_chain(exits);
+        Ok(())
+    }
+
+    fn end_nullsafe_chain(&mut self, exits: Vec<usize>) {
+        let end = self.function.instructions.len();
+        for branch in exits {
+            self.patch(branch, end);
+        }
+    }
+
+    /// Returns the last step's value and the branches to the chain's end.
+    fn compile_nullsafe_steps(
+        &mut self,
+        expression: &ast::Expression,
+        line: usize,
+    ) -> Result<(Reg, Vec<usize>), CompileError> {
         let mut chain = Vec::new();
         let mut root = expression;
         while let ast::ExpressionKind::Property { target, .. }
@@ -53,7 +92,6 @@ impl Compiler<'_> {
                 line,
             ));
         }
-        let destination = self.literal(Constant::Null, line)?;
         let mut current = self.compile_expression(root)?;
         let mut exits = Vec::new();
         // A long chain carries its value in one register and hands each
@@ -156,17 +194,6 @@ impl Compiler<'_> {
             );
             current = next;
         }
-        self.emit(
-            Instruction::Move {
-                destination,
-                source: current,
-            },
-            line,
-        );
-        let end = self.function.instructions.len();
-        for branch in exits {
-            self.patch(branch, end);
-        }
-        Ok(destination)
+        Ok((current, exits))
     }
 }

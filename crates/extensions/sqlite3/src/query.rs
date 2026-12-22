@@ -1,4 +1,7 @@
 //! `querySingle()` executes once; `query()` returns a reset cursor, as PHP does.
+//!
+//! Both run the first statement of the text, or all of them if the caller
+//! leaves the result alone: `$db->query('DELETE FROM a; DELETE FROM b');`
 
 use crate::diagnostics::session;
 use crate::statement::State;
@@ -12,9 +15,10 @@ async fn run(
     this: Option<Rc<Object>>,
     arguments: Vec<Value>,
     single: bool,
+    unused: bool,
 ) -> NativeResult {
     let session = session(this.as_ref())?;
-    let database = session.database()?;
+    session.database()?;
     let sql = args::string(&arguments, 0)
         .map(|s| s.to_string_lossy())
         .unwrap_or_default();
@@ -26,7 +30,11 @@ async fn run(
     } else {
         "SQLite3::query"
     };
-    let handle = match database.prepare(sql.clone()).await {
+    if unused {
+        return crate::connection::run_all(context, &session, sql, method, false).await;
+    }
+    let database = session.database_for(context, &sql)?;
+    let handle = match database.prepare(sql).await {
         Ok(handle) => handle,
         Err(error) => return session.fail(context, error, method, "Unable to prepare statement: "),
     };
@@ -53,9 +61,11 @@ async fn run(
     let state = Rc::new(RefCell::new(State {
         session: session.clone(),
         handle: Some(handle),
-        sql,
+        empty: false,
         bindings: BTreeMap::new(),
         started: Cell::new(false),
+        stepped: Cell::new(false),
+        failed: RefCell::new(None),
         current: RefCell::new(None),
     }));
     session.statements.borrow_mut().push(Rc::downgrade(&state));
@@ -67,12 +77,14 @@ pub fn query<'a>(
     this: Option<Rc<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
-    Box::pin(run(context, this, arguments, false))
+    let unused = context.result_is_unused();
+    Box::pin(run(context, this, arguments, false, unused))
 }
 pub fn single<'a>(
     context: &'a mut dyn Context,
     this: Option<Rc<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
-    Box::pin(run(context, this, arguments, true))
+    let unused = context.result_is_unused();
+    Box::pin(run(context, this, arguments, true, unused))
 }

@@ -84,6 +84,13 @@ pub trait NativeEnv {
     /// turns off scalar coercion of arguments.
     fn strict_types(&self) -> bool;
 
+    /// Whether PHP code called the running native function and leaves its
+    /// result alone, as in `$db->query($sql);`. To ask before anything else
+    /// runs. False if in doubt.
+    fn result_is_unused(&self) -> bool {
+        false
+    }
+
     /// Attach the caller-visible function frame to an error raised by a
     /// native handler itself. A PHP callback already owns its trace.
     fn native_call_error(

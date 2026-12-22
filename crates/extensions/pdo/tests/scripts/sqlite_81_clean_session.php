@@ -16,3 +16,13 @@ foreach (['SELECT * FROM t', '; /* session */ PRAGMA reverse_unordered_selects=O
         $p->query('SELECT name FROM sqlite_temp_master')->fetchAll(PDO::FETCH_COLUMN));
     unset($p);
 }
+// Looking for temporary tables leaves no temporary database behind.
+foreach (['SELECT name FROM sqlite_temp_master', 'SELECT * FROM t ORDER BY x'] as $sql) {
+    for ($i = 0; $i < 2; $i++) {
+        $p = new PDO($dsn);
+        echo json_encode($p->query('SELECT name FROM pragma_database_list')->fetchAll(PDO::FETCH_COLUMN)), "\n";
+        $p->query($sql)->fetchAll();
+        unset($p);
+        usleep(20000);
+    }
+}

@@ -148,6 +148,14 @@ async fn create(
         Ok(sql) => sql,
         Err(error) => return connection.fail(context, error, method),
     };
+    if connection.name == crate::dsn::DriverName::Sqlite
+        && let Err(error) = connection
+            .driver
+            .locate_sqlite_files(context, &source)
+            .await
+    {
+        return connection.fail(context, error, method);
+    }
     let mut first = None;
     let prepared = if attributes.emulate {
         Prepared::Emulated

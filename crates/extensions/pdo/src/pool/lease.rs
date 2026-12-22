@@ -185,6 +185,28 @@ impl Lease {
             .await
     }
 
+    /// Tells SQLite the request's directory if `sql` may name a file.
+    pub async fn locate_sqlite_files(
+        &self,
+        context: &mut dyn phera_extension_api::Context,
+        sql: &str,
+    ) -> Result<(), DbError> {
+        if !phera_sqlite::names_files(sql) {
+            return Ok(());
+        }
+        let directory = context
+            .state()
+            .get_or_default::<phera_extension_api::WorkingDirectory>()
+            .clone();
+        self.run(async |driver| {
+            if let Driver::Sqlite(driver) = driver {
+                driver.database.set_directory(directory.path());
+            }
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn prepare_sqlite_query(&self, sql: &Sql) -> Result<phera_sqlite::Query, DbError> {
         self.run(async |driver| {
             let Driver::Sqlite(driver) = driver else {
