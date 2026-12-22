@@ -12,6 +12,7 @@ mod fetch;
 mod fetch_all;
 mod fetch_class;
 mod fetch_options;
+mod iteration;
 mod metadata;
 mod native_parameters;
 mod parameters;

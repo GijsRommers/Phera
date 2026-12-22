@@ -112,7 +112,7 @@ These throw a PDOException that says "... is not supported yet":
 - Fetching into a class other than stdClass (`FETCH_CLASS`, `FETCH_INTO`,
   `fetchObject('Foo')`), `FETCH_LAZY`, `FETCH_BOUND`, `FETCH_FUNC`,
   scrollable cursors, `bindColumn`, `nextRowset`,
-  `getIterator`, `debugDumpParams` and the statement attributes.
+  `debugDumpParams` and the statement attributes.
 - LOB parameters and streams: `PARAM_LOB`, PostgreSQL `bytea`, output
   parameters, the `pgsqlCopy*` methods, statement driver options.
 - Quoting a string that is not UTF-8, or one with a NUL byte for

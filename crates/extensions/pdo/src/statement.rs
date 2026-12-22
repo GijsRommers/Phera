@@ -43,6 +43,11 @@ pub struct Statement {
 }
 
 impl Statement {
+    /// Whether the next row was already read.
+    pub fn has_row(&self) -> bool {
+        self.cursor < self.rows.values.len()
+    }
+
     pub fn close_cursor(&mut self) {
         self.sqlite_executed = false;
         self.rows.values.clear();
@@ -197,7 +202,8 @@ async fn create(
             "PDOStatement allocation did not create an object",
         ));
     };
-    let error = if connection.name == crate::dsn::DriverName::Postgres {
+    // These two describe a new statement with the last error of the connection.
+    let error = if connection.name != crate::dsn::DriverName::Mysql {
         connection
             .last_error
             .borrow()
