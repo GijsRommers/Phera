@@ -376,3 +376,33 @@ inside(99);
     }
     assert!(out.contains("direct:1:42:99:42:1:99:99\n"), "{out}");
 }
+
+/// The budget of work can run out at the jump of `if (!$x instanceof C)
+/// continue;`. The loop goes on there, not after the last call it made.
+#[tokio::test(flavor = "current_thread")]
+async fn running_out_of_work_at_an_instanceof_repeats_no_step() {
+    let source = r#"<?php
+class N {}
+function note(array &$log, int $i): void { $log[0] = $i; }
+function rounds(mixed $x, array $rounds): int {
+    $log = [0];
+    $steps = 0;
+    foreach ($rounds as $i) {
+        note($log, $i);
+        $steps++;
+        if (!$x instanceof N) { continue; }
+        $steps = -1;
+    }
+    return $steps;
+}
+$rounds = [];
+for ($i = 0; $i < 70000; $i++) $rounds[] = $i;
+for ($turn = 0; $turn < 4; $turn++) {
+    $rounds[] = $i;
+    echo rounds(1, $rounds), ' ';
+}
+"#;
+    let (status, output) = execute(source, 20).await;
+    assert_eq!(status, 0, "{}", String::from_utf8_lossy(&output));
+    assert_eq!(String::from_utf8_lossy(&output), "70001 70002 70003 70004 ");
+}
