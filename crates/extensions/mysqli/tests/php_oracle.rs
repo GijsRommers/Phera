@@ -53,10 +53,8 @@ class Text {
 }
 /** The row, the order of the conversions and the types of the variables afterwards. */
 function bound($db, $types, $a, $b) {
-    static $calls = 0;
     Text::$log = [];
-    // Another text each time: MySQL keeps the types a statement ran with.
-    $stmt = $db->prepare('SELECT ?, ? /* ' . ++$calls . ' */');
+    $stmt = $db->prepare('SELECT ?, ?');
     if ($types === null) {
         $done = $stmt->execute([&$a, &$b]);
     } else {
@@ -165,6 +163,36 @@ const CALLS: &[(&str, &str)] = &[
     (
         "close",
         "(function () use ($db) { $q=rows($db); $q->free(); return $q->fetch_row(); })()",
+    ),
+    (
+        "types-of-an-earlier-statement",
+        "[bound($db, 'is', 5, 5), bound($db, 'si', 5, 5), bound($db, 'is', 5, 5)]",
+    ),
+    (
+        "same-statement-in-another-database",
+        "(function () use ($db) {
+            $name = function () use ($db) {
+                $s = $db->prepare('SELECT DATABASE()');
+                $s->execute();
+                return $s->get_result()->fetch_row();
+            };
+            $held = $db->prepare('SELECT DATABASE()');
+            $names = [$name(), $db->select_db('information_schema'), $name()];
+            $held->execute();
+            $names[] = $held->get_result()->fetch_row();
+            $db->query('USE mysqli_ext');
+            return [...$names, $name()];
+        })()",
+    ),
+    (
+        "many-statements-at-once",
+        "(function () use ($db) {
+            $held = array_map(fn($i) => $db->prepare(\"SELECT $i + 1\"), range(1, 80));
+            return array_map(function ($s) {
+                $s->execute();
+                return $s->get_result()->fetch_row()[0];
+            }, $held);
+        })()",
     ),
 ];
 

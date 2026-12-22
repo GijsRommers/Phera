@@ -27,11 +27,8 @@ impl Mysql {
             if settings.compress {
                 options = options.compression(mysql_async::Compression::default());
             }
-            if !settings.multiple {
-                options = options.stmt_cache_size(0);
-            } else {
-                options = options.stmt_cache_size(32);
-            }
+            // See `statements`: the client would share one between PHP statements.
+            options = options.stmt_cache_size(0);
             if let Some(tls) = &settings.ssl {
                 options = options.ssl_opts(tls::options(tls).await?);
             }
@@ -84,6 +81,7 @@ impl Mysql {
         Ok(Self {
             connection: Some(connection),
             active: None,
+            statements: Default::default(),
             version: version.unwrap_or_default(),
             last_insert_id: 0,
             pending_exec_rows: false,
