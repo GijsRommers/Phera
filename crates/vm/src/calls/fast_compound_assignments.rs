@@ -89,7 +89,9 @@ impl Machine<'_> {
                 } else {
                     old.checked_sub(1)?
                 }),
-                Value::Float(old) => Value::Float(if up { old + 1.0 } else { old - 1.0 }),
+                Value::Double(old) => {
+                    Value::Float(if up { old.get() + 1.0 } else { old.get() - 1.0 })
+                }
                 _ => return None,
             };
             Some(Update {

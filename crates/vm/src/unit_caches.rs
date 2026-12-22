@@ -197,9 +197,9 @@ impl ScalarConstant {
     pub(crate) fn of(value: &Value) -> Option<Self> {
         Some(match value {
             Value::Null => Self::Null,
-            Value::Bool(value) => Self::Bool(*value),
+            Value::Boolean(value) => Self::Bool(value.get()),
             Value::Int(value) => Self::Int(*value),
-            Value::Float(value) => Self::Float(*value),
+            Value::Double(value) => Self::Float(value.get()),
             Value::InternedStr(value) => Self::Interned(value),
             _ => return None,
         })

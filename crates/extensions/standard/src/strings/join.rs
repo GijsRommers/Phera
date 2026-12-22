@@ -1,5 +1,6 @@
 //! Joining arrays. `implode("-", ["a", "b"])` is `"a-b"`.
 
+use phera_extension_api::Flag;
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
     Registry, Value, args,
@@ -130,7 +131,7 @@ pub fn join_scalars(
                 Value::InternedStr(string) => result.push(string.as_bytes()),
                 Value::String(string) => result.push(string.as_bytes()),
                 Value::Int(number) => result.push_integer(*number),
-                Value::Bool(true) => result.push(b"1"),
+                Value::Boolean(Flag::True) => result.push(b"1"),
                 _ => {}
             }
         }
@@ -178,7 +179,7 @@ fn joined_length(separator: &[u8], array: &PhpArray) -> Option<usize> {
             Value::InternedStr(string) => string.len(),
             Value::String(string) => string.len(),
             Value::Int(number) => integer_length(*number),
-            Value::Bool(boolean) => usize::from(*boolean),
+            Value::Boolean(boolean) => usize::from(boolean.get()),
             Value::Null => 0,
             _ => return None,
         };
@@ -208,8 +209,8 @@ fn append_scalar(
             phera_extension_api::value::push_integer(result, *number);
             Ok(())
         }
-        Value::Bool(true) => append_bytes(result, separator, b"1"),
-        Value::Bool(false) | Value::Null => append_bytes(result, separator, b""),
+        Value::Boolean(Flag::True) => append_bytes(result, separator, b"1"),
+        Value::Boolean(Flag::False) | Value::Null => append_bytes(result, separator, b""),
         _ => {
             let string = to_php_string(value, context.diagnostics())?;
             append_bytes(result, separator, string.as_bytes())

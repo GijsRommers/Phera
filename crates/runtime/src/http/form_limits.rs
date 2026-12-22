@@ -51,7 +51,7 @@ impl FormLimits {
                         }
                         number
                     }
-                    Value::Bool(value) => return Err(invalid_value(&value.to_string())),
+                    Value::Boolean(value) => return Err(invalid_value(&value.get().to_string())),
                     value => return Err(invalid_value(&value.type_name())),
                 };
             }

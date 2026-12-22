@@ -1,6 +1,7 @@
 //! SQLite binds `PARAM_BOOL` floats as integers; PDO converts integer inputs while registering them.
 
 use crate::parameters::{Binding, ParameterType};
+use phera_extension_api::Flag;
 use phera_extension_api::value::{to_int, to_php_string};
 use phera_extension_api::{Context, NativeError, Value};
 use phera_sqlite::Cell;
@@ -50,11 +51,12 @@ pub fn read_execute_value(context: &mut dyn Context, value: &Value) -> Result<Ce
             let (digits, start) = integer_digits(*number);
             digits[start..].to_vec()
         }
-        Value::Float(number) if !number.is_nan() => {
-            float_repr_with_precision(*number, context.diagnostics().float_precision()).into_bytes()
+        Value::Double(number) if !number.get().is_nan() => {
+            float_repr_with_precision(number.get(), context.diagnostics().float_precision())
+                .into_bytes()
         }
-        Value::Bool(true) => vec![b'1'],
-        Value::Bool(false) => Vec::new(),
+        Value::Boolean(Flag::True) => vec![b'1'],
+        Value::Boolean(Flag::False) => Vec::new(),
         _ => to_php_string(&value, context.diagnostics())?.into_bytes(),
     };
     Ok(Cell::Text(bytes))

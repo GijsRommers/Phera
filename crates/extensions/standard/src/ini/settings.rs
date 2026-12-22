@@ -70,9 +70,9 @@ fn change(context: &mut dyn Context, arguments: &[Value], name: &str) -> NativeR
     if !matches!(
         value,
         Value::Null
-            | Value::Bool(_)
+            | Value::Boolean(_)
             | Value::Int(_)
-            | Value::Float(_)
+            | Value::Double(_)
             | Value::InternedStr(_)
             | Value::String(_)
     ) {

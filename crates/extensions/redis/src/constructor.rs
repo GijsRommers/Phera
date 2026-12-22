@@ -30,7 +30,7 @@ pub fn construct(c: &mut dyn Context, s: &Session, args: &[Value]) -> NativeResu
                     endpoint.port = number(Some(value), 6379.0) as u16;
                 }
                 "connecttimeout" | "readtimeout" => {
-                    if !matches!(value, Value::Int(_) | Value::Float(_)) {
+                    if !matches!(value, Value::Int(_) | Value::Double(_)) {
                         return Err(invalid(if name.eq_ignore_ascii_case("connectTimeout") {
                             "connect timeout"
                         } else {
@@ -76,7 +76,7 @@ pub fn construct(c: &mut dyn Context, s: &Session, args: &[Value]) -> NativeResu
                     }
                 }
                 "retryinterval" => {
-                    if !matches!(value, Value::Int(_) | Value::Float(_)) {
+                    if !matches!(value, Value::Int(_) | Value::Double(_)) {
                         return Err(invalid("retry interval"));
                     }
                 }

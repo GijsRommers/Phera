@@ -123,7 +123,7 @@ impl Hints {
                     }
                 };
                 match &*value.deref() {
-                    Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Null => {}
+                    Value::Int(_) | Value::Double(_) | Value::Boolean(_) | Value::Null => {}
                     Value::InternedStr(value) if is_numeric(value.as_bytes()) => {}
                     Value::String(value) if is_numeric(value.as_bytes()) => {}
                     _ => {

@@ -1,5 +1,6 @@
 //! Matching trait members compare equivalent types and evaluated defaults.
 
+use phera_value::Flag;
 use std::rc::Rc;
 
 use foldhash::HashMap;
@@ -157,6 +158,6 @@ fn identical(left: Option<Value>, right: Option<Value>) -> bool {
     };
     matches!(
         phera_value::strict_equals(&left, &right, &mut phera_value::NoDiagnostics),
-        Ok(Value::Bool(true))
+        Ok(Value::Boolean(Flag::True))
     )
 }

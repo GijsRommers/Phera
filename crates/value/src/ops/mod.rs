@@ -50,8 +50,8 @@ pub struct ConvFail;
 pub(crate) fn to_number(v: &Value, diag: &mut dyn Diagnostics) -> Result<NumVal, ConvFail> {
     match &v {
         Value::Int(i) => Ok(NumVal::Int(*i)),
-        Value::Float(f) => Ok(NumVal::Float(*f)),
-        Value::Bool(b) => Ok(NumVal::Int(*b as i64)),
+        Value::Double(f) => Ok(NumVal::Float(f.get())),
+        Value::Boolean(b) => Ok(NumVal::Int(b.get() as i64)),
         Value::Null => Ok(NumVal::Int(0)),
         Value::InternedStr(_) | Value::String(_) => {
             let bytes = v.as_str_bytes().expect("checked string");
@@ -89,9 +89,9 @@ pub(crate) fn to_number2(
 pub fn try_get_long(v: &Value, diag: &mut dyn Diagnostics) -> Result<i64, ConvFail> {
     match &v {
         Value::Int(i) => Ok(*i),
-        Value::Bool(b) => Ok(*b as i64),
+        Value::Boolean(b) => Ok(b.get() as i64),
         Value::Null => Ok(0),
-        Value::Float(f) => Ok(crate::convert::float_to_key_int(*f, diag)),
+        Value::Double(f) => Ok(crate::convert::float_to_key_int(f.get(), diag)),
         Value::InternedStr(_) | Value::String(_) => {
             let bytes = v.as_str_bytes().expect("checked string");
             let p = parse_numeric(bytes);

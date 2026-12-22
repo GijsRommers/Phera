@@ -76,9 +76,9 @@ impl PhpArray {
         for value in values {
             match value {
                 Value::Null
-                | Value::Bool(_)
+                | Value::Boolean(_)
                 | Value::Int(_)
-                | Value::Float(_)
+                | Value::Double(_)
                 | Value::InternedStr(_) => {}
                 Value::String(string) => drop(string),
                 Value::Resource(resource) => drop(resource),
@@ -119,9 +119,9 @@ fn is_inert(value: &Value) -> bool {
     matches!(
         value,
         Value::Null
-            | Value::Bool(_)
+            | Value::Boolean(_)
             | Value::Int(_)
-            | Value::Float(_)
+            | Value::Double(_)
             | Value::InternedStr(_)
             | Value::String(_)
     )

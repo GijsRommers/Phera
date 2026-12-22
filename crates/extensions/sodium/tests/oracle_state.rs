@@ -1,3 +1,4 @@
+use phera_extension_api::Flag;
 use std::{cell::RefCell, rc::Rc};
 
 use phera_ext_sodium::Sodium;
@@ -104,7 +105,7 @@ foreach ([0, 16, 32, 64] as $keyLength) {
                 let update = |state: &Value, message| {
                     assert!(matches!(
                         invoke(&registry, HASH_UPDATE, vec![state.clone(), message]),
-                        Value::Bool(true)
+                        Value::Boolean(Flag::True)
                     ));
                 };
                 update(&state, Value::from(vec![0x9b; split]));
@@ -253,7 +254,7 @@ fn secretstream_matches_fixed_wire_vector_and_interoperates_through_rekeys() {
         .collect();
     assert!(matches!(
         receive_frame(php_frames[1].clone(), vec![0x1b; 17]),
-        Value::Bool(false)
+        Value::Boolean(Flag::False)
     ));
     for (i, ((message, aad, tag), frame)) in stream_frames().into_iter().zip(php_frames).enumerate()
     {
@@ -265,13 +266,16 @@ fn secretstream_matches_fixed_wire_vector_and_interoperates_through_rekeys() {
         shortened.pop().unwrap();
         assert!(matches!(
             receive_frame(Value::from(shortened), aad.clone()),
-            Value::Bool(false)
+            Value::Boolean(Flag::False)
         ));
         assert_eq!(bytes(&receive), unchanged);
         let output = receive_frame(frame.clone(), aad.clone());
         assert_eq!(bytes(&index(&output, 0)), message);
         assert!(matches!(index(&output, 1), Value::Int(n) if n == tag));
-        assert!(matches!(receive_frame(frame, aad), Value::Bool(false)));
+        assert!(matches!(
+            receive_frame(frame, aad),
+            Value::Boolean(Flag::False)
+        ));
     }
 
     let pair = invoke(&registry, STREAM_INIT_PUSH, vec![key.clone()]);

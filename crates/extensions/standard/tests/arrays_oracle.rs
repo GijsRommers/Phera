@@ -185,7 +185,7 @@ fn arrays_match_php() {
                     && [array, other].iter().any(|value| match value {
                         Value::Array(array) => array.values().any(|value| {
                             value.is_array()
-                                || matches!(value,Value::Float(number) if number.is_nan())
+                                || matches!(value,Value::Double(number) if number.get().is_nan())
                         }),
                         _ => false,
                     })

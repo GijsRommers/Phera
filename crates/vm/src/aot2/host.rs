@@ -1230,7 +1230,7 @@ impl Aot2Runtime for Vm {
                 Some(sum) => Value::Int(sum),
                 None => Value::Float(value as f64 + f64::from(delta)),
             }),
-            Value::Float(value) => Some(Value::Float(value + f64::from(delta))),
+            Value::Double(value) => Some(Value::Float(value.get() + f64::from(delta))),
             _ => None,
         };
         self.found(value)

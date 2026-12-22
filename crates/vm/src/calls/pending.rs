@@ -419,7 +419,7 @@ impl Vm {
         }
         if matches!(
             value,
-            Value::Int(_) | Value::Bool(_) | Value::Null | Value::Float(_)
+            Value::Int(_) | Value::Boolean(_) | Value::Null | Value::Double(_)
         ) {
             let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
             diagnostics.vm.status = phera_value::to_int(&value, &mut diagnostics.buffer)? as i32;

@@ -567,7 +567,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
     #[inline(always)]
     pub fn get_float(&self, reg: Reg) -> Option<f64> {
         match self.slot(reg).as_deref()?.as_ref() {
-            Some(Value::Float(v)) => Some(*v),
+            Some(Value::Double(v)) => Some(v.get()),
             _ => None,
         }
     }
@@ -576,7 +576,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
     #[inline(always)]
     pub fn get_bool(&self, reg: Reg) -> Option<bool> {
         match self.slot(reg).as_deref()?.as_ref() {
-            Some(Value::Bool(v)) => Some(*v),
+            Some(Value::Boolean(v)) => Some(v.get()),
             _ => None,
         }
     }

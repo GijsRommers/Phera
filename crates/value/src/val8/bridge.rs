@@ -345,9 +345,9 @@ impl Bridge {
     fn val_of(&mut self, value: &Value, heap: &mut ValHeap) -> Val {
         let address = match value {
             Value::Null => return Val::NULL,
-            Value::Bool(value) => return Val::bool(*value),
+            Value::Boolean(value) => return Val::bool(value.get()),
             Value::Int(value) => return heap.int(*value),
-            Value::Float(value) => return Val::float(*value),
+            Value::Double(value) => return Val::float(value.get()),
             Value::InternedStr(string) => return interned(string, heap),
             Value::String(string) => return string_val(string, heap),
             Value::Resource(_) => return heap.new_legacy(value.clone()),

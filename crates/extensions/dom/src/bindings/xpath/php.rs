@@ -233,7 +233,7 @@ impl Callback for Invoke<'_> {
                 .await
                 .map_err(Failure::Php)?;
             Ok(match result {
-                Value::Bool(value) => XPath::Boolean(value),
+                Value::Boolean(value) => XPath::Boolean(value.get()),
                 Value::Object(object) if object.class.is_instance_of("DOMNode") => {
                     let node = location(&object).map_err(Failure::Php)?;
                     XPath::Nodes(vec![self.nodes.add(arena, self.document, node)])

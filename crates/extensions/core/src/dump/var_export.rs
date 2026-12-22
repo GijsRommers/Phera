@@ -30,13 +30,13 @@ pub(crate) fn register(registry: &mut Registry) {
             [
                 Some(
                     Value::Null
-                        | Value::Bool(_)
+                        | Value::Boolean(_)
                         | Value::Int(_)
                         | Value::InternedStr(_)
                         | Value::String(_)
                 ),
-                Some(Value::Bool(true))
-            ]
+                Some(Value::Boolean(flag))
+            ] if flag.get()
         )
         .then_some(|_, arguments| {
             let mut out = Vec::new();
@@ -50,7 +50,7 @@ pub(crate) fn register(registry: &mut Registry) {
 fn plain_source(out: &mut Vec<u8>, value: &Value) -> bool {
     match value {
         Value::Null => out.extend_from_slice(b"NULL"),
-        Value::Bool(flag) => out.extend_from_slice(flag.to_string().as_bytes()),
+        Value::Boolean(flag) => out.extend_from_slice(flag.get().to_string().as_bytes()),
         // The literal 9223372036854775808 is a float, so PHP writes the
         // smallest int as an expression.
         Value::Int(i64::MIN) => out.extend_from_slice(b"-9223372036854775807-1"),
@@ -190,9 +190,9 @@ impl Style for VarExport {
             return;
         }
         match value {
-            Value::Float(float) => out.extend_from_slice(
+            Value::Double(float) => out.extend_from_slice(
                 float_source(
-                    *float,
+                    float.get(),
                     phera_extension_api::serialization::precision(context),
                 )
                 .as_bytes(),

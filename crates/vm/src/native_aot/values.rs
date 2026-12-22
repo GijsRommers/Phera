@@ -546,9 +546,9 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     pub fn cast(&mut self, ip: u32, to: CastKind, dst: Reg, src: Reg) -> Result<(), CompiledExit> {
         // A cast to the type the value has already: a copy.
         let same = match (to, self.slot(src).as_deref()) {
-            (CastKind::Bool, Some(Some(value @ Value::Bool(_))))
+            (CastKind::Bool, Some(Some(value @ Value::Boolean(_))))
             | (CastKind::Int, Some(Some(value @ Value::Int(_))))
-            | (CastKind::Float, Some(Some(value @ Value::Float(_))))
+            | (CastKind::Float, Some(Some(value @ Value::Double(_))))
             | (CastKind::String, Some(Some(value @ (Value::InternedStr(_) | Value::String(_)))))
             | (CastKind::Array, Some(Some(value @ Value::Array(_)))) => Some(value.clone()),
             _ => None,
@@ -622,7 +622,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     #[inline(never)]
     pub fn is_truthy(&mut self, ip: u32, reg: Reg) -> Result<bool, CompiledExit> {
         match self.slot(reg).as_deref() {
-            Some(Some(Value::Bool(value))) => Ok(*value),
+            Some(Some(Value::Boolean(value))) => Ok(value.get()),
             Some(Some(value)) => {
                 super::direct::condition(value).ok_or(CompiledExit::Interpret { ip })
             }
@@ -664,7 +664,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         let right = right.deref();
         if let Some(value) = fast_binary(op, &left, &right) {
             return Ok(match value {
-                Value::Bool(holds) => holds,
+                Value::Boolean(holds) => holds.get(),
                 other => to_bool(&other),
             });
         }

@@ -13,6 +13,7 @@
 //! before mutating any register so the VM's general handler runs it with full
 //! PHP semantics.
 
+use phera_value::Flag;
 use std::rc::Rc;
 
 use phera_bytecode::{ConstId, Reg, SymbolId};
@@ -605,7 +606,7 @@ fn eval_one(pure: PureNative, value: &Value) -> Option<Value> {
                 Some(abs) => Some(Value::Int(abs)),
                 None => Some(Value::Float(-(*n as f64))),
             },
-            Value::Float(f) => Some(Value::Float(f.abs())),
+            Value::Double(f) => Some(Value::Float(f.get().abs())),
             _ => None,
         },
         PureNative::ArrayKeys => {
@@ -667,9 +668,9 @@ fn eval_one(pure: PureNative, value: &Value) -> Option<Value> {
             let is = match (pure, value) {
                 (_, Value::Reference(_)) => return None,
                 (PureNative::IsNull, Value::Null)
-                | (PureNative::IsBool, Value::Bool(_))
+                | (PureNative::IsBool, Value::Boolean(_))
                 | (PureNative::IsInt, Value::Int(_))
-                | (PureNative::IsFloat, Value::Float(_))
+                | (PureNative::IsFloat, Value::Double(_))
                 | (PureNative::IsString, Value::String(_) | Value::InternedStr(_))
                 | (PureNative::IsArray, Value::Array(_)) => true,
                 _ => false,
@@ -685,7 +686,7 @@ fn eval_one(pure: PureNative, value: &Value) -> Option<Value> {
         },
         PureNative::IsNumeric => {
             let numeric = match value {
-                Value::Int(_) | Value::Float(_) => true,
+                Value::Int(_) | Value::Double(_) => true,
                 Value::InternedStr(string) => phera_value::is_numeric(string.as_bytes()),
                 Value::String(string) => phera_value::is_numeric(string.as_bytes()),
                 Value::Reference(_) => return None,
@@ -754,7 +755,7 @@ fn eval_two(pure: PureNative, first: &Value, second: &Value) -> Option<Value> {
             };
             let found = match first {
                 Value::Int(k) => array.get_int(*k).is_some(),
-                Value::Bool(k) => array.get_int(i64::from(*k)).is_some(),
+                Value::Boolean(k) => array.get_int(i64::from(k.get())).is_some(),
                 Value::InternedStr(k) => array.contains_interned(k),
                 Value::String(k) => array.get_str(k).is_some(),
                 _ => return None,
@@ -777,8 +778,8 @@ fn eval_two(pure: PureNative, first: &Value, second: &Value) -> Option<Value> {
                     Value::InternedStr(s) => out.push(s.as_bytes()),
                     Value::String(s) => out.push(s.as_bytes()),
                     Value::Int(n) => out.push_integer(*n),
-                    Value::Bool(true) => out.push(b"1"),
-                    Value::Bool(false) | Value::Null => {}
+                    Value::Boolean(Flag::True) => out.push(b"1"),
+                    Value::Boolean(Flag::False) | Value::Null => {}
                     _ => return None,
                 }
             }
@@ -846,10 +847,10 @@ fn eval_three(pure: PureNative, first: &Value, second: &Value, third: &Value) ->
             eval_substr(first.as_str_bytes()?, as_int(second)?, length)
         }
         PureNative::InArray => {
-            let Value::Bool(strict) = third else {
+            let Value::Boolean(strict) = third else {
                 return None;
             };
-            in_array(first, second, *strict)
+            in_array(first, second, strict.get())
         }
         PureNative::Explode => {
             // A limit of 0 is 1. Negative limits need the general handler.
@@ -964,7 +965,7 @@ fn in_array(needle: &Value, haystack: &Value, strict: bool) -> Option<Value> {
         } else if strict {
             matches!(
                 phera_value::strict_equals(needle, &candidate, &mut NoDiagnostics).ok()?,
-                Value::Bool(true)
+                Value::Boolean(Flag::True)
             )
         } else {
             if candidate.is_object()
@@ -974,7 +975,7 @@ fn in_array(needle: &Value, haystack: &Value, strict: bool) -> Option<Value> {
             }
             matches!(
                 phera_value::loose_equals(needle, &candidate, &mut NoDiagnostics).ok()?,
-                Value::Bool(true)
+                Value::Boolean(Flag::True)
             )
         };
         if equal {

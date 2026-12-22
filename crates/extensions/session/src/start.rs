@@ -1,5 +1,6 @@
 //! `session_start(['read_and_close' => true])` reads the data and releases its lock.
 
+use phera_extension_api::Flag;
 use phera_extension_api::value::{NumVal, parse_numeric};
 use phera_extension_api::{
     ArrayKey, Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType,
@@ -95,8 +96,8 @@ fn options(context: &mut dyn Context, arguments: &[Value]) -> Result<bool, Nativ
             Value::InternedStr(text) => text.to_php_string(),
             Value::String(text) => text.clone(),
             Value::Int(number) => number.to_string().into(),
-            Value::Bool(true) => "1".into(),
-            Value::Bool(false) => "".into(),
+            Value::Boolean(Flag::True) => "1".into(),
+            Value::Boolean(Flag::False) => "".into(),
             other => {
                 return Err(NativeError::type_error(format!(
                     "session_start(): Option \"{name}\" must be of type string|int|bool, {} given",
@@ -107,7 +108,7 @@ fn options(context: &mut dyn Context, arguments: &[Value]) -> Result<bool, Nativ
         if name == "read_and_close" {
             let parsed = parse_numeric(text.as_bytes());
             read_and_close = match &*value {
-                Value::Bool(boolean) => *boolean,
+                Value::Boolean(boolean) => boolean.get(),
                 Value::Int(number) => *number > 0,
                 _ => match parsed.value {
                     Some(NumVal::Int(number)) if parsed.exact => number > 0,

@@ -227,7 +227,7 @@ fn write_leaf_literal(
 ) -> bool {
     let (tag, bits) = match value {
         Some(Value::Null) => (TAG_NULL, 0),
-        Some(Value::Bool(value)) => (TAG_BOOL, u64::from(value)),
+        Some(Value::Boolean(value)) => (TAG_BOOL, u64::from(value.get())),
         Some(value) => {
             return write_heap(t, v, dst, value, local_count, has_heap, heap, free_heap);
         }
@@ -609,8 +609,8 @@ fn arr_get_int_helper(
     let resolve_val = |val: &Value| -> Found {
         match val {
             Value::Int(i) => Found::Scalar(TAG_INT, *i as u64),
-            Value::Float(f) => Found::Scalar(TAG_FLOAT, f.to_bits()),
-            Value::Bool(b) => Found::Scalar(TAG_BOOL, u64::from(*b)),
+            Value::Double(f) => Found::Scalar(TAG_FLOAT, f.get().to_bits()),
+            Value::Boolean(b) => Found::Scalar(TAG_BOOL, u64::from(b.get())),
             Value::Null => Found::Scalar(TAG_NULL, 0),
             other if !other.is_reference() => Found::Heap(other.clone()),
             _ => Found::Bail,
@@ -703,8 +703,8 @@ fn arr_2d_get_int_helper(
         Some(Some(Value::Array(rc1))) => match array_get_int_fast(rc1, k1) {
             Some(Value::Array(rc2)) => match array_get_int_fast(rc2, k2) {
                 Some(Value::Int(i)) => Found2::Scalar(TAG_INT, *i as u64),
-                Some(Value::Float(f)) => Found2::Scalar(TAG_FLOAT, f.to_bits()),
-                Some(Value::Bool(b)) => Found2::Scalar(TAG_BOOL, u64::from(*b)),
+                Some(Value::Double(f)) => Found2::Scalar(TAG_FLOAT, f.get().to_bits()),
+                Some(Value::Boolean(b)) => Found2::Scalar(TAG_BOOL, u64::from(b.get())),
                 Some(Value::Null) => Found2::Scalar(TAG_NULL, 0),
                 Some(other) if !other.is_reference() => Found2::Heap(other.clone()),
                 None if quiet => Found2::Scalar(TAG_NULL, 0),
@@ -930,18 +930,18 @@ fn arr_add_assign_int_helper(
             }
             true
         }
-        (slot @ Value::Float(_), TAG_FLOAT) => {
-            let Value::Float(lhs) = *slot else {
+        (slot @ Value::Double(_), TAG_FLOAT) => {
+            let Value::Double(lhs) = *slot else {
                 unreachable!()
             };
-            *slot = Value::Float(lhs + f64::from_bits(rhs_bit));
+            *slot = Value::Float(lhs.get() + f64::from_bits(rhs_bit));
             true
         }
-        (slot @ Value::Float(_), TAG_INT) => {
-            let Value::Float(lhs) = *slot else {
+        (slot @ Value::Double(_), TAG_INT) => {
+            let Value::Double(lhs) = *slot else {
                 unreachable!()
             };
-            *slot = Value::Float(lhs + (rhs_bit as i64) as f64);
+            *slot = Value::Float(lhs.get() + (rhs_bit as i64) as f64);
             true
         }
         (slot @ Value::Int(_), TAG_FLOAT) => {
@@ -975,7 +975,7 @@ fn arr_add_from_arr_helper(
     let rhs = match heap.get(v[src_arr_r] as usize) {
         Some(Some(Value::Array(rc))) => match array_get_int_fast(rc, key) {
             Some(Value::Int(i)) => RhsNum::Int(*i),
-            Some(Value::Float(f)) => RhsNum::Float(*f),
+            Some(Value::Double(f)) => RhsNum::Float(f.get()),
             _ => return false,
         },
         _ => return false,
@@ -998,18 +998,18 @@ fn arr_add_from_arr_helper(
             }
             true
         }
-        (slot @ Value::Float(_), RhsNum::Float(rv)) => {
-            let Value::Float(lv) = *slot else {
+        (slot @ Value::Double(_), RhsNum::Float(rv)) => {
+            let Value::Double(lv) = *slot else {
                 unreachable!()
             };
-            *slot = Value::Float(lv + rv);
+            *slot = Value::Float(lv.get() + rv);
             true
         }
-        (slot @ Value::Float(_), RhsNum::Int(rv)) => {
-            let Value::Float(lv) = *slot else {
+        (slot @ Value::Double(_), RhsNum::Int(rv)) => {
+            let Value::Double(lv) = *slot else {
                 unreachable!()
             };
-            *slot = Value::Float(lv + (rv as f64));
+            *slot = Value::Float(lv.get() + (rv as f64));
             true
         }
         (slot @ Value::Int(_), RhsNum::Float(rv)) => {
@@ -1084,14 +1084,14 @@ fn arr_add_from_arr_loop_helper(
                                     Some(Value::Float((*lv as f64) + (*rv as f64)));
                             }
                         }
-                        (Some(Value::Float(lv)), Some(Value::Float(rv))) => {
-                            *lv += *rv;
+                        (Some(Value::Double(lv)), Some(Value::Double(rv))) => {
+                            *lv = phera_value::Double::new(lv.get() + rv.get());
                         }
-                        (Some(Value::Float(lv)), Some(Value::Int(rv))) => {
-                            *lv += *rv as f64;
+                        (Some(Value::Double(lv)), Some(Value::Int(rv))) => {
+                            *lv = phera_value::Double::new(lv.get() + *rv as f64);
                         }
-                        (Some(Value::Int(lv)), Some(Value::Float(rv))) => {
-                            let res = (*lv as f64) + *rv;
+                        (Some(Value::Int(lv)), Some(Value::Double(rv))) => {
+                            let res = (*lv as f64) + rv.get();
                             d_slots[d_off as usize] = Some(Value::Float(res));
                         }
                         _ => {
@@ -5126,22 +5126,22 @@ pub(crate) fn run_fast(
                                     heap,
                                     free_heap,
                                 ),
-                                Value::Float(f) => write_scalar(
+                                Value::Double(f) => write_scalar(
                                     t,
                                     v,
                                     dst,
                                     TAG_FLOAT,
-                                    f.to_bits(),
+                                    f.get().to_bits(),
                                     cur_local_count,
                                     heap,
                                     free_heap,
                                 ),
-                                Value::Bool(b) => write_scalar(
+                                Value::Boolean(b) => write_scalar(
                                     t,
                                     v,
                                     dst,
                                     TAG_BOOL,
-                                    u64::from(b),
+                                    u64::from(b.get()),
                                     cur_local_count,
                                     heap,
                                     free_heap,

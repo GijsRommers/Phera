@@ -70,9 +70,9 @@ macro_rules! type_test {
 }
 
 type_test!(is_null, Value::Null);
-type_test!(is_bool, Value::Bool(_));
+type_test!(is_bool, Value::Boolean(_));
 type_test!(is_int, Value::Int(_));
-type_test!(is_float, Value::Float(_));
+type_test!(is_float, Value::Double(_));
 type_test!(is_string, Value::InternedStr(_) | Value::String(_));
 fn is_array(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(crate::frameless::is_array(args::value(
@@ -82,7 +82,7 @@ fn is_array(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 type_test!(is_object, Value::Object(_));
 type_test!(
     is_scalar,
-    Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::InternedStr(_) | Value::String(_)
+    Value::Boolean(_) | Value::Int(_) | Value::Double(_) | Value::InternedStr(_) | Value::String(_)
 );
 fn is_iterable(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(args::value(arguments, 0).is_iterable()))
@@ -106,7 +106,7 @@ fn is_resource(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult 
 
 fn is_numeric_value(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(match args::value(arguments, 0) {
-        Value::Int(_) | Value::Float(_) => true,
+        Value::Int(_) | Value::Double(_) => true,
         Value::InternedStr(string) => is_numeric(string.as_bytes()),
         Value::String(string) => is_numeric(string.as_bytes()),
         _ => false,
@@ -244,7 +244,7 @@ async fn convert_type(context: &mut dyn Context, arguments: Vec<Value>) -> Nativ
         b"array" => Value::from(to_array(&current, context.diagnostics())),
         b"bool" | b"boolean" => Value::Bool(cast_to_bool(&current, context.diagnostics())),
         b"null" => {
-            if matches!(current, Value::Float(float) if float.is_nan()) {
+            if matches!(current, Value::Double(float) if float.get().is_nan()) {
                 context.warning("unexpected NAN value was coerced to null".to_string());
             }
             Value::Null

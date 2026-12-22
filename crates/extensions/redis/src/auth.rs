@@ -1,4 +1,5 @@
 //! phpredis accepts passwords and one/two-entry numeric or user/pass credential arrays.
+use phera_extension_api::Flag;
 use phera_extension_api::{ArrayKey, Context, NativeError, PhpArray, Value};
 
 pub fn credentials(
@@ -8,7 +9,7 @@ pub fn credentials(
 ) -> Result<Option<Value>, NativeError> {
     let text = |context: &mut dyn Context, value: Option<&Value>| {
         value
-            .filter(|v| !matches!(v, Value::Null | Value::Bool(false)))
+            .filter(|v| !matches!(v, Value::Null | Value::Boolean(Flag::False)))
             .map(|v| phera_extension_api::value::to_php_string(v, context.diagnostics()))
             .transpose()
     };

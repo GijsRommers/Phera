@@ -31,9 +31,11 @@ fn order(left: &Decimal, right: &Decimal) -> Ordering {
 
 fn supported(value: &Value) -> bool {
     match value {
-        Value::Int(_) | Value::InternedStr(_) | Value::String(_) | Value::Bool(_) => true,
+        Value::Int(_) | Value::InternedStr(_) | Value::String(_) | Value::Boolean(_) => true,
         Value::Object(object) => object.class.name() == NAME,
-        Value::Float(float) => (*float >= i64::MIN as f64) && (*float < -(i64::MIN as f64)),
+        Value::Double(float) => {
+            (float.get() >= i64::MIN as f64) && (float.get() < -(i64::MIN as f64))
+        }
         _ => false,
     }
 }
@@ -44,13 +46,13 @@ fn numeric(context: &mut dyn Context, raw: &Value) -> Option<Decimal> {
         Value::InternedStr(number) => Decimal::parse(number.as_bytes()),
         Value::String(number) => Decimal::parse(number.as_bytes()),
         Value::Object(object) => value(object),
-        Value::Bool(flag) => Some(Decimal::integer(i32::from(*flag))),
-        Value::Float(number) => {
-            let integer = *number as i64;
-            if integer as f64 != *number {
+        Value::Boolean(flag) => Some(Decimal::integer(i32::from(flag.get()))),
+        Value::Double(number) => {
+            let integer = number.get() as i64;
+            if integer as f64 != number.get() {
                 context.deprecated(format!(
                     "Implicit conversion from float {} to int loses precision",
-                    php_value::float_repr(*number)
+                    php_value::float_repr(number.get())
                 ));
             }
             Some(Decimal::integer(integer))
@@ -104,11 +106,11 @@ pub(super) fn binary(
     let comparison = match (left, right) {
         (Value::Null, _) => Some(Ordering::Less),
         (_, Value::Null) => Some(Ordering::Greater),
-        (Value::Bool(flag), Value::Object(object)) => {
-            value(object).map(|number| flag.cmp(&!number.coefficient.is_zero()))
+        (Value::Boolean(flag), Value::Object(object)) => {
+            value(object).map(|number| flag.get().cmp(&!number.coefficient.is_zero()))
         }
-        (Value::Object(object), Value::Bool(flag)) => {
-            value(object).map(|number| (!number.coefficient.is_zero()).cmp(flag))
+        (Value::Object(object), Value::Boolean(flag)) => {
+            value(object).map(|number| (!number.coefficient.is_zero()).cmp(&flag.get()))
         }
         _ => operands
             .0

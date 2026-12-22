@@ -46,12 +46,12 @@ pub(super) fn endpoint(
             result.integer = *integer;
             result.number = *integer as f64;
         }
-        Value::Float(float) => {
-            result.number = *float;
+        Value::Double(float) => {
+            result.number = float.get();
             result.kind = NumberKind::Floating;
         }
-        Value::Bool(boolean) => {
-            result.integer = i64::from(*boolean);
+        Value::Boolean(boolean) => {
+            result.integer = i64::from(boolean.get());
             result.number = result.integer as f64;
         }
         Value::Null => {}

@@ -72,7 +72,7 @@ pub fn type_error(call: Call, kind: i64, parse: bool) -> NativeError {
 fn number_as_int(number: &Value) -> i64 {
     match number {
         Value::Int(integer) => *integer,
-        Value::Float(float) => *float as i64,
+        Value::Double(float) => float.get() as i64,
         _ => 0,
     }
 }
@@ -86,10 +86,10 @@ fn result(
 ) -> NativeResult {
     let value = match number {
         Value::Int(integer) => Some(Decimal::from(integer)),
-        Value::Float(number) if number.is_finite() => {
-            Decimal::try_from_f64(number, FloatPrecision::RoundTrip).ok()
+        Value::Double(number) if number.get().is_finite() => {
+            Decimal::try_from_f64(number.get(), FloatPrecision::RoundTrip).ok()
         }
-        Value::Float(number) => return Ok(Value::from(nonfinite(state, number))),
+        Value::Double(number) => return Ok(Value::from(nonfinite(state, number.get()))),
         _ => None,
     };
     if let Some(text) = value.and_then(|value| render(state, &value, currency)) {

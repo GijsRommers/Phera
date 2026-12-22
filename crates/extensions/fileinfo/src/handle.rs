@@ -361,7 +361,7 @@ fn mime(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Nat
 
 fn given(value: &Value) -> String {
     match value {
-        Value::Bool(value) => value.to_string(),
+        Value::Boolean(value) => value.get().to_string(),
         other => other.type_name(),
     }
 }

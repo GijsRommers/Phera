@@ -2,6 +2,7 @@
 
 use crate::drivers::Prepared;
 use crate::statement::state;
+use phera_extension_api::Flag;
 use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, Object, Value};
 use std::rc::Rc;
 
@@ -98,7 +99,7 @@ pub fn fetch<'a>(
     Box::pin(async move {
         if matches!(
             fill(context, this.as_ref(), false).await?,
-            Value::Bool(false)
+            Value::Boolean(Flag::False)
         ) {
             return Ok(Value::Bool(false));
         }
@@ -112,8 +113,10 @@ pub async fn next_row(
     context: &mut dyn Context,
     this: &Rc<Object>,
 ) -> Result<Option<Value>, NativeError> {
-    if matches!(fill(context, Some(this), false).await?, Value::Bool(false))
-        || !state(Some(this))?.borrow().has_row()
+    if matches!(
+        fill(context, Some(this), false).await?,
+        Value::Boolean(Flag::False)
+    ) || !state(Some(this))?.borrow().has_row()
     {
         return Ok(None);
     }

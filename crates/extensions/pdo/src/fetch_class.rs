@@ -1,6 +1,7 @@
 //! `fetchObject(Row::class)` hydrates columns before invoking Row's constructor.
 //! `PDO::FETCH_PROPS_LATE` invokes the constructor before publishing columns.
 
+use phera_extension_api::Flag;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{ClassSelector, MemberKind};
@@ -201,7 +202,7 @@ impl RowClass {
         let mut rows = PhpArray::with_capacity(remaining);
         loop {
             let row = self.next(context, this).await?;
-            if matches!(row, Value::Bool(false)) {
+            if matches!(row, Value::Boolean(Flag::False)) {
                 return Ok(Value::from(rows));
             }
             rows.push(row)?;

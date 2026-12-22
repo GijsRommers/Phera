@@ -712,10 +712,10 @@ impl Machine<'_> {
             }
             return self.fill_and_assign_prop::<GUARDED>(position, path, src);
         }
-        if let Value::Float(float) = *source_val {
+        if let Value::Double(float) = *source_val {
             if ((cached.scope_flags & PropSite::PROP_UNTYPED) != 0
                 || cached.type_mask.intersects(TypeMask::FLOAT))
-                && object.write_slot_float_fast(cached.slot as usize, float, fill_missing)
+                && object.write_slot_float_fast(cached.slot as usize, float.get(), fill_missing)
             {
                 return Step::Done(position.ip);
             }

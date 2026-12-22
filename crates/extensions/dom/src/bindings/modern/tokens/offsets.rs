@@ -12,7 +12,7 @@ pub(super) fn offset(context: &mut dyn Context, object: &Object, offset: Value) 
     use phera_extension_api::value::{NumVal, parse_numeric, to_int};
     let offset = offset.deref();
     let index = match &*offset {
-        Value::Int(_) | Value::Float(_) | Value::Bool(_) => {
+        Value::Int(_) | Value::Double(_) | Value::Boolean(_) => {
             Some(to_int(&offset, context.diagnostics())?)
         }
         Value::InternedStr(text) => {

@@ -433,9 +433,9 @@ fn converts_quietly(value: &Value, parameter: &Param) -> bool {
         return false;
     }
     match (value, &parameter.ty) {
-        (Value::Int(_) | Value::Bool(_), ParamType::String | ParamType::Float) => true,
-        (Value::Float(value), ParamType::String | ParamType::Bool) => value.is_finite(),
-        (Value::Bool(_), ParamType::Int) => true,
+        (Value::Int(_) | Value::Boolean(_), ParamType::String | ParamType::Float) => true,
+        (Value::Double(value), ParamType::String | ParamType::Bool) => value.get().is_finite(),
+        (Value::Boolean(_), ParamType::Int) => true,
         (Value::Int(_) | Value::InternedStr(_) | Value::String(_), ParamType::Bool) => true,
         _ => false,
     }

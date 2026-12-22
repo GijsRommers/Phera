@@ -1,6 +1,7 @@
 //! `fetchArray(SQLITE3_BOTH)` emits the numeric key before the column name.
 
 use crate::statement::{State, rewind};
+use phera_extension_api::Flag;
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value, args,
 };
@@ -145,7 +146,7 @@ pub fn all<'a>(
         let mut rows = PhpArray::new();
         loop {
             let row = fetch(context, this.clone(), arguments.clone()).await?;
-            if matches!(row, Value::Bool(false)) {
+            if matches!(row, Value::Boolean(Flag::False)) {
                 break;
             }
             rows.push(row)?;

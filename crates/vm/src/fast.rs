@@ -41,9 +41,9 @@ fn integer_at<const FIXED: bool>(slots: &Tail<'_, FIXED>, register: Reg) -> Opti
 pub(crate) fn duplicate(value: &Value) -> Value {
     match value {
         Value::Null => Value::Null,
-        Value::Bool(boolean) => Value::Bool(*boolean),
+        Value::Boolean(boolean) => Value::Bool(boolean.get()),
         Value::Int(integer) => Value::Int(*integer),
-        Value::Float(float) => Value::Float(*float),
+        Value::Double(float) => Value::Float(float.get()),
         Value::InternedStr(string) => Value::InternedStr(string),
         Value::String(string) => Value::String(string.clone()),
         Value::Array(array) => Value::Array(array.clone()),
@@ -115,7 +115,11 @@ pub(crate) fn holds_plain(slot: &Option<Value>) -> bool {
     matches!(
         slot,
         None | Some(
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::InternedStr(_)
+            Value::Null
+                | Value::Boolean(_)
+                | Value::Int(_)
+                | Value::Double(_)
+                | Value::InternedStr(_)
         )
     )
 }
@@ -379,12 +383,12 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
             }
             let other_operand = slots.slot(lhs);
             let operand = slots.slot(rhs);
-            let (Some(Some(Value::Float(left))), Some(Some(Value::Float(right)))) =
+            let (Some(Some(Value::Double(left))), Some(Some(Value::Double(right)))) =
                 (other_operand.as_deref(), operand.as_deref())
             else {
                 return ScalarStep::Fallback;
             };
-            match float_binary(op, *left, *right) {
+            match float_binary(op, left.get(), right.get()) {
                 Some(value) => store::<GUARDED, _>(slots, dst, value),
                 None => ScalarStep::Fallback,
             }
@@ -412,13 +416,13 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
                 };
                 return overwrite_integer(slots, local, result);
             }
-            if let Some(Some(Value::Float(right))) = slots.slot(src).as_deref() {
-                let right = *right;
-                if let Some(Some(Value::Float(left))) = slots.slot(local).as_deref() {
+            if let Some(Some(Value::Double(right))) = slots.slot(src).as_deref() {
+                let right = right.get();
+                if let Some(Some(Value::Double(left))) = slots.slot(local).as_deref() {
                     let result = match op {
-                        BinaryOp::Add => *left + right,
-                        BinaryOp::Subtract => *left - right,
-                        BinaryOp::Multiply => *left * right,
+                        BinaryOp::Add => left.get() + right,
+                        BinaryOp::Subtract => left.get() - right,
+                        BinaryOp::Multiply => left.get() * right,
                         _ => return ScalarStep::Fallback,
                     };
                     return slots.store::<false>(local, Value::Float(result));
@@ -616,7 +620,7 @@ fn binary_int_branch_step<const GUARDED: bool, const WHEN: bool, const FIXED: bo
     let operand = slots.slot(lhs);
     let condition = match operand.as_deref() {
         Some(Some(Value::Int(left))) => integer_condition(op, *left, i64::from(rhs)),
-        Some(Some(Value::Float(left))) => float_condition(op, *left, f64::from(rhs)),
+        Some(Some(Value::Double(left))) => float_condition(op, left.get(), f64::from(rhs)),
         _ => None,
     };
     let Some(condition) = condition else {
@@ -653,8 +657,8 @@ fn binary_branch_step<const GUARDED: bool, const WHEN: bool, const FIXED: bool>(
     else {
         return ScalarStep::Fallback;
     };
-    if let (Value::Float(left), Value::Float(right)) = (left, right)
-        && let Some(condition) = float_condition(op, *left, *right)
+    if let (Value::Double(left), Value::Double(right)) = (left, right)
+        && let Some(condition) = float_condition(op, left.get(), right.get())
     {
         if condition == WHEN {
             *ip = target.index();

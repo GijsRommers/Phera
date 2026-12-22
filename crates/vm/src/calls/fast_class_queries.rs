@@ -15,6 +15,7 @@
 //! already resolves in the request is equally safe. Leave misses that
 //! may autoload, named arguments and coercion to the VM.
 
+use phera_value::Flag;
 use std::rc::Rc;
 
 use phera_bytecode::Reg;
@@ -103,7 +104,8 @@ impl ClassTable {
                 ClassFunction::ClassParents
                 | ClassFunction::ClassImplements
                 | ClassFunction::ClassUses,
-                [Some(Value::Object(object))] | [Some(Value::Object(object)), Some(Value::Bool(_))],
+                [Some(Value::Object(object))]
+                | [Some(Value::Object(object)), Some(Value::Boolean(_))],
             ) => {
                 // `autoload` matters only for a class name.
                 let class = self.for_object(object)?;
@@ -128,7 +130,7 @@ impl ClassTable {
                 [
                     Some(Value::Object(object)),
                     Some(target),
-                    Some(Value::Bool(_)),
+                    Some(Value::Boolean(_)),
                 ],
             ) => {
                 let query = match function {
@@ -165,7 +167,7 @@ impl ClassTable {
                 [Some(name @ (Value::String(_) | Value::InternedStr(_)))]
                 | [
                     Some(name @ (Value::String(_) | Value::InternedStr(_))),
-                    Some(Value::Bool(_)),
+                    Some(Value::Boolean(_)),
                 ],
             ) => Some(class_relations(function, self.loaded_class(name)?)),
             (
@@ -173,11 +175,11 @@ impl ClassTable {
                 | ClassFunction::InterfaceExists
                 | ClassFunction::TraitExists
                 | ClassFunction::EnumExists,
-                [Some(name)] | [Some(name), Some(Value::Bool(_))],
+                [Some(name)] | [Some(name), Some(Value::Boolean(_))],
             ) => {
                 let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
                 let Some(class) = self.get_ref(name) else {
-                    return matches!(args, [_, Some(Value::Bool(false))])
+                    return matches!(args, [_, Some(Value::Boolean(Flag::False))])
                         .then_some(Value::Bool(false));
                 };
                 use phera_bytecode::ClassKind;

@@ -154,7 +154,7 @@ fn options(array: &PhpArray) -> Result<Vec<(String, Value)>, NativeError> {
 fn seconds(name: &str, value: &Value) -> Result<Option<Duration>, NativeError> {
     let seconds = match value {
         Value::Int(seconds) => *seconds as f64,
-        Value::Float(seconds) => *seconds,
+        Value::Double(seconds) => seconds.get(),
         _ => return Err(invalid_option(name, "a number of seconds")),
     };
     if !seconds.is_finite() || seconds < 0.0 {
@@ -165,7 +165,7 @@ fn seconds(name: &str, value: &Value) -> Result<Option<Duration>, NativeError> {
 
 fn flag(name: &str, value: &Value) -> Result<bool, NativeError> {
     match value {
-        Value::Bool(flag) => Ok(*flag),
+        Value::Boolean(flag) => Ok(flag.get()),
         _ => Err(invalid_option(name, "a bool")),
     }
 }

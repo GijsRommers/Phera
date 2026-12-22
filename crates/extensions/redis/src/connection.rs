@@ -4,6 +4,7 @@ use crate::pool::{Endpoint, Lease};
 use crate::reply::Shape;
 use crate::resp::{DirectReply, RespValue, WireCmd};
 use crate::transaction::{Batch, ReplyMeta};
+use phera_extension_api::Flag;
 use phera_extension_api::{NativeError, NativeResult, Object, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -349,8 +350,8 @@ pub fn string(value: &Value) -> String {
         Value::InternedStr(s) => s.to_string_lossy(),
         Value::String(s) => s.to_string_lossy(),
         Value::Int(i) => i.to_string(),
-        Value::Float(f) => f.to_string(),
-        Value::Bool(true) => "1".into(),
+        Value::Double(f) => f.get().to_string(),
+        Value::Boolean(Flag::True) => "1".into(),
         _ => String::new(),
     }
 }
@@ -358,7 +359,7 @@ pub fn string(value: &Value) -> String {
 pub fn number(value: Option<&Value>, default: f64) -> f64 {
     match value {
         Some(Value::Int(i)) => *i as f64,
-        Some(Value::Float(f)) => *f,
+        Some(Value::Double(f)) => f.get(),
         Some(Value::InternedStr(s)) => s.to_string_lossy().parse().unwrap_or(default),
         Some(Value::String(s)) => s.to_string_lossy().parse().unwrap_or(default),
         _ => default,

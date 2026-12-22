@@ -1,5 +1,6 @@
 //! `$interval->__serialize()` preserves the original string for relative intervals.
 
+use phera_extension_api::Flag;
 use phera_extension_api::{ArrayKey, Context, NativeError, NativeResult, PhpArray, Value, args};
 
 use crate::parse::token::{Special, WeekdayBehavior};
@@ -67,7 +68,7 @@ fn restore(data: &PhpArray) -> Result<Interval, NativeError> {
     };
     let mut interval = Interval::new(fields, arithmetic);
     interval.invert = number("invert", 0);
-    interval.days = if matches!(get("days"), Some(Value::Bool(false))) {
+    interval.days = if matches!(get("days"), Some(Value::Boolean(Flag::False))) {
         None
     } else {
         Some(number("days", -1))

@@ -92,7 +92,7 @@ fn quiet_format(slots: &[Option<Value>]) -> bool {
 }
 
 fn quiet_scalar(value: &Value) -> bool {
-    scalar(value) && !matches!(value, Value::Float(_))
+    scalar(value) && !matches!(value, Value::Double(_))
 }
 
 /// Where the values come from: the arguments, or one array of them.

@@ -1,5 +1,6 @@
 //! `pg_send_query($db, $sql)` starts asynchronous work; `pg_get_result($db)` collects it.
 
+use phera_extension_api::Flag;
 use std::rc::Rc;
 
 use phera_db_drivers::drivers::postgres::{NativeResult as Rows, NativeSequence, Postgres};
@@ -91,8 +92,8 @@ fn parameters(
         .iter()
         .map(|(_, value)| match &*value.deref() {
             Value::Null => Ok(BoundValue::Null),
-            Value::Bool(true) => Ok(BoundValue::String(b"t".to_vec())),
-            Value::Bool(false) => Ok(BoundValue::String(b"f".to_vec())),
+            Value::Boolean(Flag::True) => Ok(BoundValue::String(b"t".to_vec())),
+            Value::Boolean(Flag::False) => Ok(BoundValue::String(b"f".to_vec())),
             value => Ok(BoundValue::String(
                 to_php_string(value, context.diagnostics())?
                     .as_bytes()

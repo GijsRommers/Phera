@@ -226,7 +226,7 @@ fn parse_options(options: &PhpArray) -> Result<Options, NativeError> {
                 _ => return Err(invalid()),
             },
             "handleSignals" => match &*value {
-                Value::Bool(flag) => parsed.handle_signals = *flag,
+                Value::Boolean(flag) => parsed.handle_signals = flag.get(),
                 _ => return Err(invalid()),
             },
             "shutdownTimeoutMs" => match &*value {

@@ -1,5 +1,6 @@
 //! `ReflectionClass::getMethods(ReflectionMethod::IS_PUBLIC)` applies a union of modifiers.
 
+use phera_extension_api::Flag;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{
@@ -333,7 +334,7 @@ fn property_values(
         if matches!(mode, PropertyRead::Value)
             && matches!(
                 engine(context)?.reflect_property_read(member, None, PropertyRead::Initialized)?,
-                Value::Bool(false)
+                Value::Boolean(Flag::False)
             )
         {
             continue;

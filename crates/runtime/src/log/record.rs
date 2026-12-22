@@ -6,6 +6,7 @@
 //! [2026-11-27T09:15:02.123456+00:00] app.INFO: User 7 signed in {"user":7}
 //! ```
 
+use phera_value::Flag;
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -235,11 +236,11 @@ fn interpolate(message: &[u8], context: &PhpArray, diagnostics: &mut dyn Context
 /// `Class: message`, other objects as `[object Class]`.
 fn placeholder_text(value: &Value, out: &mut Vec<u8>, diagnostics: &mut dyn Context) {
     match value {
-        Value::Null | Value::Bool(false) => {}
-        Value::Bool(true) => out.push(b'1'),
+        Value::Null | Value::Boolean(Flag::False) => {}
+        Value::Boolean(Flag::True) => out.push(b'1'),
         Value::Int(number) => out.extend_from_slice(number.to_string().as_bytes()),
-        Value::Float(number) => out.extend_from_slice(
-            phera_extension_api::value::float_to_string_precision14(*number).as_bytes(),
+        Value::Double(number) => out.extend_from_slice(
+            phera_extension_api::value::float_to_string_precision14(number.get()).as_bytes(),
         ),
         Value::InternedStr(_) | Value::String(_) => {
             out.extend_from_slice(value.as_str_bytes().unwrap_or_default());
@@ -272,13 +273,15 @@ fn placeholder_text(value: &Value, out: &mut Vec<u8>, diagnostics: &mut dyn Cont
 /// resolved before; see [`needs_php`].
 pub(super) fn normalize(value: &Value, depth: usize) -> Value {
     match value {
-        Value::Float(number) if !number.is_finite() => Value::from(if number.is_nan() {
-            "NAN"
-        } else if *number > 0.0 {
-            "INF"
-        } else {
-            "-INF"
-        }),
+        Value::Double(number) if !number.get().is_finite() => {
+            Value::from(if number.get().is_nan() {
+                "NAN"
+            } else if number.get() > 0.0 {
+                "INF"
+            } else {
+                "-INF"
+            })
+        }
         Value::Array(array) if depth >= MAX_DEPTH && !array.is_empty() => Value::from("[...]"),
         Value::Array(array) if array.values().all(is_plain_scalar) => value.clone(),
         Value::Array(array) => {
@@ -300,10 +303,12 @@ pub(super) fn normalize(value: &Value, depth: usize) -> Value {
 
 fn is_plain_scalar(value: &Value) -> bool {
     match value {
-        Value::Float(number) => number.is_finite(),
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::InternedStr(_) | Value::String(_) => {
-            true
-        }
+        Value::Double(number) => number.get().is_finite(),
+        Value::Null
+        | Value::Boolean(_)
+        | Value::Int(_)
+        | Value::InternedStr(_)
+        | Value::String(_) => true,
         _ => false,
     }
 }

@@ -190,7 +190,7 @@ impl Vm {
             }
             Value::String(string) => word.is_string() && self.same_text(string.as_bytes(), word),
             Value::Int(value) if word.is_int48() => *value == word.small_int(),
-            Value::Bool(value) => word == Aot2Val::bool(*value),
+            Value::Boolean(value) => word == Aot2Val::bool(value.get()),
             Value::Null => word.is_unset(),
             _ => self.same_value(value, word),
         }
@@ -221,8 +221,8 @@ fn array_of(value: &Value) -> Option<&PhpArray> {
 #[inline(always)]
 pub(super) fn truthy(value: &Value) -> u32 {
     match value {
-        Value::Bool(value) => (*value).into(),
-        Value::Float(value) if value.is_nan() => COMPARE_DECLINED,
+        Value::Boolean(value) => value.get().into(),
+        Value::Double(value) if value.get().is_nan() => COMPARE_DECLINED,
         value => phera_value::to_bool(value).into(),
     }
 }

@@ -634,7 +634,7 @@ impl Vm {
     #[inline(never)]
     pub(crate) fn resume_native_loop(&mut self, value: Value) -> Result<(), NativeError> {
         let depth = self.call_stack.depth();
-        let nan = matches!(&value, Value::Float(float) if float.is_nan());
+        let nan = matches!(&value, Value::Double(float) if float.get().is_nan());
         let Some(state) = self.call_stack.native_loops.last_mut() else {
             return Err(internal_error!("native loop"));
         };
@@ -787,7 +787,7 @@ pub(crate) fn try_continue_in_machine(
     if depth >= frame_limit {
         return None;
     }
-    let nan = matches!(value, Value::Float(float) if float.is_nan());
+    let nan = matches!(value, Value::Double(float) if float.get().is_nan());
     let (kind, next_pos, next_second_pos, next_key, mut next_args, arg_count, target) = {
         let state = stack.native_loops.last()?;
         if state.depth != depth + 1 || state.kind == Kind::Stepped {
@@ -1047,7 +1047,7 @@ fn literal_values(
         let value = super::fast_leaf::evaluate_binary(op, facts.return_mask, argument, &literal)?;
         if map {
             result.insert(key, value);
-        } else if matches!(value, Value::Float(f) if f.is_nan()) {
+        } else if matches!(value, Value::Double(f) if f.get().is_nan()) {
             return None;
         } else if phera_value::to_bool(&value) {
             result.insert(key, argument.clone());

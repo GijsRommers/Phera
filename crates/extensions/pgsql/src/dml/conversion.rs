@@ -1,5 +1,6 @@
 //! `pg_convert($db, $table, $fields)` converts PHP values to SQL fragments.
 
+use phera_extension_api::Flag;
 use phera_extension_api::{Context, NativeError, PhpArray, Value, value::to_php_string};
 
 use super::metadata::Column;
@@ -86,7 +87,7 @@ fn convert_value(
     let converted = match column.type_name.as_str() {
         "int2" | "int4" | "int8" | "oid" => match value {
             Value::Int(number) => Some(Value::Int(*number)),
-            Value::Float(number) => Some(Value::Int(*number as i64)),
+            Value::Double(number) => Some(Value::Int(number.get() as i64)),
             Value::InternedStr(_) | Value::String(_) if text.is_empty() => {
                 Some(Value::from("NULL"))
             }
@@ -97,7 +98,7 @@ fn convert_value(
         },
         "float4" | "float8" | "numeric" | "money" => match value {
             Value::Int(number) => Some(Value::Int(*number)),
-            Value::Float(number) => Some(Value::Float(*number)),
+            Value::Double(number) => Some(Value::Float(number.get())),
             Value::InternedStr(_) | Value::String(_) if text.is_empty() => {
                 Some(Value::from("NULL"))
             }
@@ -109,8 +110,8 @@ fn convert_value(
             _ => None,
         },
         "bool" => match value {
-            Value::Bool(true) => Some(Value::from("'t'")),
-            Value::Bool(false) => Some(Value::from("'f'")),
+            Value::Boolean(Flag::True) => Some(Value::from("'t'")),
+            Value::Boolean(Flag::False) => Some(Value::from("'f'")),
             _ => match text.to_ascii_lowercase().as_str() {
                 "t" | "true" | "y" | "yes" | "on" | "1" => Some(Value::from("'t'")),
                 "f" | "false" | "n" | "no" | "off" | "0" => Some(Value::from("'f'")),

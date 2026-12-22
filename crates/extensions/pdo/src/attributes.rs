@@ -92,7 +92,7 @@ impl Attributes {
 pub(crate) fn integer(value: &Value) -> Result<i64, NativeError> {
     match &*value.deref() {
         Value::Int(value) => return Ok(*value),
-        Value::Bool(value) => return Ok(i64::from(*value)),
+        Value::Boolean(value) => return Ok(i64::from(value.get())),
         Value::InternedStr(value) => {
             let parsed = parse_numeric(value.as_bytes());
             if parsed.exact
@@ -119,7 +119,7 @@ pub(crate) fn integer(value: &Value) -> Result<i64, NativeError> {
 
 fn boolean(value: &Value) -> Result<bool, NativeError> {
     match &*value.deref() {
-        Value::Bool(value) => Ok(*value),
+        Value::Boolean(value) => Ok(value.get()),
         Value::Int(value) => Ok(*value != 0),
         _ => Err(NativeError::type_error(format!(
             "Attribute value must be of type bool for selected attribute, {} given",

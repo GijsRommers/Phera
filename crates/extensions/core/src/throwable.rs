@@ -472,9 +472,9 @@ fn render_argument(value: &Value) -> Vec<u8> {
     const SHOWN: usize = 15;
     match &*value.deref() {
         Value::Null => b"NULL".to_vec(),
-        Value::Bool(flag) => flag.to_string().into_bytes(),
+        Value::Boolean(flag) => flag.get().to_string().into_bytes(),
         Value::Int(int) => int.to_string().into_bytes(),
-        Value::Float(float) => float_to_string_precision14(*float).into_bytes(),
+        Value::Double(float) => float_to_string_precision14(float.get()).into_bytes(),
         Value::InternedStr(_) | Value::String(_) => {
             let bytes = value.deref();
             let bytes = bytes.as_str_bytes().expect("checked string");

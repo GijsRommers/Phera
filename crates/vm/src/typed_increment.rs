@@ -18,7 +18,7 @@ pub(crate) enum IntegerLimit {
 impl IntegerLimit {
     /// Ordinary arithmetic and string-to-number conversions use their normal assignment rules.
     pub(crate) fn reached(old: &Value, new: &Value, mode: IncDec) -> Option<Self> {
-        if !matches!(new, Value::Float(_)) {
+        if !matches!(new, Value::Double(_)) {
             return None;
         }
         match (mode, old) {

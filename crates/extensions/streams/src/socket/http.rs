@@ -142,7 +142,7 @@ async fn open(
     let options = context_options::for_wrapper(attached, "http");
     let ssl = context_options::for_wrapper(attached, "ssl");
     let timeout = match option(&options, "timeout") {
-        Some(Value::Float(seconds)) => std::time::Duration::try_from_secs_f64(*seconds).ok(),
+        Some(Value::Double(seconds)) => std::time::Duration::try_from_secs_f64(seconds.get()).ok(),
         Some(Value::Int(seconds)) => u64::try_from(*seconds)
             .ok()
             .map(std::time::Duration::from_secs),

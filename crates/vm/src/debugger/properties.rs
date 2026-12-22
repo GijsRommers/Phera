@@ -236,9 +236,9 @@ pub(super) fn scalar(value: Option<&Value>) -> (&'static str, Vec<u8>) {
     }
     match value.as_deref() {
         Some(Value::Null) => ("null", Vec::new()),
-        Some(Value::Bool(value)) => ("bool", vec![if *value { b'1' } else { b'0' }]),
+        Some(Value::Boolean(value)) => ("bool", vec![if value.get() { b'1' } else { b'0' }]),
         Some(Value::Int(value)) => ("int", value.to_string().into_bytes()),
-        Some(Value::Float(value)) => ("float", phera_value::float_repr(*value).into_bytes()),
+        Some(Value::Double(value)) => ("float", phera_value::float_repr(value.get()).into_bytes()),
         Some(Value::Resource(value)) => (
             "resource",
             format!("resource id='{}' type='{}'", value.id, value.kind).into_bytes(),

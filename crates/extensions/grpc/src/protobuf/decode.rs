@@ -261,7 +261,7 @@ impl<'b> Decoder<'_, 'b> {
         }
         let key = key.unwrap_or_else(|| default(key_field));
         let key = match key {
-            Value::Bool(flag) => ArrayKey::Int(i64::from(flag)),
+            Value::Boolean(flag) => ArrayKey::Int(i64::from(flag.get())),
             Value::Int(number) => ArrayKey::Int(number),
             other => {
                 ArrayKey::from_value(&other).map_err(|error| DecodeError::new(error.message))?

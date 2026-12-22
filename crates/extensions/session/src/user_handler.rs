@@ -1,5 +1,6 @@
 //! `session_set_save_handler($handler, true)` installs an object for this request.
 
+use phera_extension_api::Flag;
 use std::rc::Rc;
 
 use phera_extension_api::{
@@ -65,7 +66,7 @@ fn set(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Nati
             return Ok(Value::Bool(false));
         }
         let callback = match register {
-            Value::Bool(false) => None,
+            Value::Boolean(Flag::False) => None,
             _ => Some("session_register_shutdown"),
         };
         context.named_shutdown("session_shutdown", callback).await?;
@@ -120,7 +121,7 @@ pub async fn boolean(
     function: &str,
 ) -> Result<bool, NativeError> {
     match call(context, object, method, args, function).await? {
-        Some(Value::Bool(result)) => Ok(result),
+        Some(Value::Boolean(result)) => Ok(result.get()),
         None => Ok(false),
         Some(Value::Int(number @ (0 | -1))) => {
             context.deprecated(format!(
@@ -155,7 +156,7 @@ pub async fn create(
 
 pub fn given(value: &Value) -> String {
     match value {
-        Value::Bool(value) => value.to_string(),
+        Value::Boolean(value) => value.get().to_string(),
         value => value.type_name(),
     }
 }

@@ -5,6 +5,7 @@
 //! filter_var(new stdClass(), FILTER_UNSAFE_RAW); // false
 //! ```
 
+use phera_extension_api::Flag;
 use phera_extension_api::value::to_php_string;
 use phera_extension_api::{Context, NativeError, PhpArray, PhpString, Value};
 
@@ -22,7 +23,7 @@ pub async fn value(
             vec![value.clone(), Value::from("__toString")],
         )
         .await?;
-    if !matches!(exists, Value::Bool(true)) {
+    if !matches!(exists, Value::Boolean(Flag::True)) {
         return Ok(None);
     }
 

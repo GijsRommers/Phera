@@ -5,6 +5,7 @@
 //! foreach ($file as $number => $text) {}
 //! ```
 
+use phera_extension_api::Flag;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, PhpString, Value, args, value::to_bool,
 };
@@ -92,7 +93,7 @@ async fn iteration_line(
     })?;
     if flags & READ_CSV != 0 {
         let row = csv::read(object, controls.bytes.dialect(context)).await?;
-        if require_line && matches!(row, Value::Bool(false)) {
+        if require_line && matches!(row, Value::Boolean(Flag::False)) {
             return Err(unreadable(&path));
         }
         return Ok(row);
@@ -268,7 +269,7 @@ pub(super) fn seek(
         for _ in 0..target {
             if matches!(
                 iteration_line(context, object, false).await?,
-                Value::Bool(false)
+                Value::Boolean(Flag::False)
             ) {
                 return Ok(Value::Null);
             }

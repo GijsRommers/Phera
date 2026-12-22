@@ -107,8 +107,8 @@ fn ranges(a: &[Value], function: &str) -> Result<Vec<[u32; 4]>, NativeError> {
         .iter()
         .map(|(_, value)| match value {
             Value::Int(number) => *number as u32,
-            Value::Float(number) => *number as u32,
-            Value::Bool(flag) => u32::from(*flag),
+            Value::Double(number) => number.get() as u32,
+            Value::Boolean(flag) => u32::from(flag.get()),
             other => crate::string_of(other).parse().unwrap_or(0),
         })
         .collect();

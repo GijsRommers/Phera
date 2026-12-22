@@ -364,7 +364,7 @@ impl Vm {
                     Write::Increment(mode) => {
                         let (updated, result) = self.increment_dimension(&value, mode)?;
                         if let Value::Reference(reference) = value {
-                            if matches!(updated, Value::Float(_)) {
+                            if matches!(updated, Value::Double(_)) {
                                 let old = reference
                                     .try_borrow()
                                     .map_err(|_| internal_error!("borrowed dimension"))?;

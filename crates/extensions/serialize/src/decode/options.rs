@@ -1,5 +1,6 @@
 //! `unserialize($data, ['allowed_classes' => ['Example'], 'max_depth' => 10])`.
 
+use phera_extension_api::Flag;
 use std::collections::HashSet;
 
 use phera_extension_api::serialization::{ActiveUnserializePolicy, UnserializePolicy};
@@ -17,8 +18,8 @@ pub(super) async fn read(
     if let Some(option) = options.get(&ArrayKey::str("allowed_classes")) {
         let option = option.try_deref()?.clone();
         match option {
-            Value::Bool(true) => {}
-            Value::Bool(false) => result.restrict_to(HashSet::new()),
+            Value::Boolean(Flag::True) => {}
+            Value::Boolean(Flag::False) => result.restrict_to(HashSet::new()),
             Value::Array(names) => result.restrict_to(read_class_list(context, &names).await?),
             other => {
                 return Err(NativeError::type_error(format!(
@@ -85,7 +86,7 @@ async fn read_class_list(
 
 fn option_type(value: &Value) -> String {
     match &*value.deref() {
-        Value::Bool(value) => value.to_string(),
+        Value::Boolean(value) => value.get().to_string(),
         _ => value.type_name(),
     }
 }

@@ -347,10 +347,10 @@ impl Vm {
     pub(super) fn is_wanted(&self, value: &Value, want: &Wanted) -> bool {
         let kind = match value {
             Value::Null => SoundMask::NULL,
-            Value::Bool(false) => SoundMask::FALSE,
-            Value::Bool(true) => SoundMask::TRUE,
+            Value::Boolean(flag) if !flag.get() => SoundMask::FALSE,
+            Value::Boolean(_) => SoundMask::TRUE,
             Value::Int(_) => SoundMask::INT,
-            Value::Float(_) => SoundMask::FLOAT,
+            Value::Double(_) => SoundMask::FLOAT,
             Value::String(_) | Value::InternedStr(_) => SoundMask::STRING,
             Value::Array(_) => SoundMask::ARRAY,
             Value::Object(_) => SoundMask::OBJECT,

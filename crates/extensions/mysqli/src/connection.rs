@@ -5,6 +5,7 @@ pub mod escape;
 pub mod fork;
 pub mod properties;
 pub mod query;
+use phera_extension_api::Flag;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -197,7 +198,7 @@ pub fn connect_function(
         let value = init(context, &[])?;
         let state = handle(args::object(std::slice::from_ref(&value), 0))?;
         match connect(context, state, &arguments, "mysqli_connect").await? {
-            Value::Bool(true) => Ok(value),
+            Value::Boolean(Flag::True) => Ok(value),
             value => Ok(value),
         }
     })

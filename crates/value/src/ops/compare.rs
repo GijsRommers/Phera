@@ -9,6 +9,7 @@
 //! $a == $b;  // Error: Nesting level too deep - recursive dependency?
 //! ```
 
+use crate::Flag;
 use std::rc::Rc;
 
 use crate::array::PhpArray;
@@ -161,8 +162,8 @@ fn compare_leaf(
     // conversion); both-resource pairs become id vs id.
     if a.is_resource() || b.is_resource() {
         if matches!(comparison, Comparison::PendingError)
-            && !matches!(a, Value::Null | Value::Bool(_) | Value::Object(_))
-            && !matches!(b, Value::Null | Value::Bool(_) | Value::Object(_))
+            && !matches!(a, Value::Null | Value::Boolean(_) | Value::Object(_))
+            && !matches!(b, Value::Null | Value::Boolean(_) | Value::Object(_))
         {
             return Ok(1);
         }
@@ -187,14 +188,14 @@ fn compare_non_resource(
 ) -> Result<i8, OpError> {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => Ok(cmp3(x.cmp(y))),
-        (Value::Float(x), Value::Int(y)) => Ok(threeway(*x, *y as f64)),
-        (Value::Int(x), Value::Float(y)) => Ok(threeway(*x as f64, *y)),
-        (Value::Float(x), Value::Float(y)) => Ok(threeway(*x, *y)),
-        (Value::Null, Value::Null | Value::Bool(false))
-        | (Value::Bool(false), Value::Null | Value::Bool(false))
-        | (Value::Bool(true), Value::Bool(true)) => Ok(0),
-        (Value::Null, Value::Bool(true)) => Ok(-1),
-        (Value::Bool(true), Value::Null) => Ok(1),
+        (Value::Double(x), Value::Int(y)) => Ok(threeway(x.get(), *y as f64)),
+        (Value::Int(x), Value::Double(y)) => Ok(threeway(*x as f64, y.get())),
+        (Value::Double(x), Value::Double(y)) => Ok(threeway(x.get(), y.get())),
+        (Value::Null, Value::Null | Value::Boolean(Flag::False))
+        | (Value::Boolean(Flag::False), Value::Null | Value::Boolean(Flag::False))
+        | (Value::Boolean(Flag::True), Value::Boolean(Flag::True)) => Ok(0),
+        (Value::Null, Value::Boolean(Flag::True)) => Ok(-1),
+        (Value::Boolean(Flag::True), Value::Null) => Ok(1),
         (Value::InternedStr(x), Value::InternedStr(y)) => {
             if std::ptr::eq(*x, *y) {
                 Ok(0)
@@ -230,21 +231,21 @@ fn compare_non_resource(
             *y,
             a.as_str_bytes().expect("checked string"),
         )),
-        (Value::Float(x), Value::InternedStr(_) | Value::String(_)) => {
-            if x.is_nan() {
+        (Value::Double(x), Value::InternedStr(_) | Value::String(_)) => {
+            if x.get().is_nan() {
                 return Ok(1);
             }
             Ok(double_to_string_cmp(
-                *x,
+                x.get(),
                 b.as_str_bytes().expect("checked string"),
             ))
         }
-        (Value::InternedStr(_) | Value::String(_), Value::Float(y)) => {
-            if y.is_nan() {
+        (Value::InternedStr(_) | Value::String(_), Value::Double(y)) => {
+            if y.get().is_nan() {
                 return Ok(1);
             }
             Ok(-double_to_string_cmp(
-                *y,
+                y.get(),
                 a.as_str_bytes().expect("checked string"),
             ))
         }
@@ -299,7 +300,7 @@ fn compare_non_resource(
                 return Ok(1);
             }
             match other {
-                Value::Int(_) | Value::Float(_) => {
+                Value::Int(_) | Value::Double(_) => {
                     if let Value::Object(object) = obj {
                         let kind = if other.is_int() {
                             ObjectCast::Int
@@ -314,11 +315,11 @@ fn compare_non_resource(
                                     right.cmp(&left)
                                 }));
                             }
-                            (Some(Value::Float(left)), Value::Float(right)) => {
+                            (Some(Value::Double(left)), Value::Double(right)) => {
                                 return Ok(if obj_first {
-                                    threeway(left, *right)
+                                    threeway(left.get(), right.get())
                                 } else {
-                                    threeway(*right, left)
+                                    threeway(right.get(), left.get())
                                 });
                             }
                             _ => {}
@@ -334,8 +335,8 @@ fn compare_non_resource(
                     Ok(match (obj_first, other) {
                         (true, Value::Int(other)) => cmp3(1.cmp(other)),
                         (false, Value::Int(other)) => cmp3(other.cmp(&1)),
-                        (true, Value::Float(other)) => threeway(1.0, *other),
-                        (false, Value::Float(other)) => threeway(*other, 1.0),
+                        (true, Value::Double(other)) => threeway(1.0, other.get()),
+                        (false, Value::Double(other)) => threeway(other.get(), 1.0),
                         _ => 1,
                     })
                 }
@@ -378,9 +379,9 @@ fn compare_non_resource(
 /// strings become 0.
 fn silent_number(v: &Value) -> Value {
     match v {
-        Value::Int(_) | Value::Float(_) => v.clone(),
-        Value::Null | Value::Bool(false) => Value::Int(0),
-        Value::Bool(true) => Value::Int(1),
+        Value::Int(_) | Value::Double(_) => v.clone(),
+        Value::Null | Value::Boolean(Flag::False) => Value::Int(0),
+        Value::Boolean(Flag::True) => Value::Int(1),
         Value::InternedStr(_) | Value::String(_) => {
             match parse_numeric(v.as_str_bytes().expect("checked string")).value {
                 Some(NumVal::Int(i)) => Value::Int(i),
@@ -393,7 +394,7 @@ fn silent_number(v: &Value) -> Value {
 }
 
 fn falsy(v: &Value) -> bool {
-    matches!(v, Value::Null | Value::Bool(false))
+    matches!(v, Value::Null | Value::Boolean(Flag::False))
 }
 
 fn truthy(v: &Value) -> bool {
@@ -496,9 +497,9 @@ pub fn try_identical_leaf(a: &Value, b: &Value) -> Option<bool> {
 fn identical_leaf(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Null, Value::Null) => true,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Boolean(a), Value::Boolean(b)) => a.get() == b.get(),
         (Value::Int(a), Value::Int(b)) => a == b,
-        (Value::Float(a), Value::Float(b)) => a == b,
+        (Value::Double(a), Value::Double(b)) => a.get() == b.get(),
         (Value::InternedStr(a), Value::InternedStr(b)) => std::ptr::eq(*a, *b),
         (Value::InternedStr(a), Value::String(b)) | (Value::String(b), Value::InternedStr(a)) => {
             b.eq_interned(a)

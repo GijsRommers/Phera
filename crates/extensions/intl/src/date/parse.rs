@@ -27,7 +27,7 @@ pub fn parse(
             let value = cell.try_borrow().ok()?;
             Some(match &*value {
                 Value::Int(number) => *number,
-                Value::Float(number) => *number as i64,
+                Value::Double(number) => number.get() as i64,
                 Value::InternedStr(text) => std::str::from_utf8(text.as_bytes())
                     .ok()
                     .and_then(|text| text.parse::<i64>().ok())

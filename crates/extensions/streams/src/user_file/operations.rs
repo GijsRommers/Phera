@@ -1,5 +1,6 @@
 //! `fread($stream, 2)` drains a wrapper's chunk buffer before calling PHP again.
 
+use phera_extension_api::Flag;
 use std::io;
 
 use phera_extension_api::{
@@ -44,11 +45,11 @@ impl UserFile {
                 self.eof.set(true);
                 Ok(false)
             }
-            Some(Value::Bool(true)) => {
+            Some(Value::Boolean(Flag::True)) => {
                 self.eof.set(true);
                 Ok(true)
             }
-            Some(Value::Bool(false)) => Ok(true),
+            Some(Value::Boolean(Flag::False)) => Ok(true),
             Some(value) if strict => {
                 context.warning(format!(
                     "{function}(): {}::stream_eof value must be of type bool, {} given",
@@ -108,7 +109,7 @@ impl UserFile {
                     missing(context, &self.object, function, "stream_read", "");
                     None
                 }
-                Some(Value::Bool(false)) => None,
+                Some(Value::Boolean(Flag::False)) => None,
                 Some(value) => Some(context.stringify(&value).await?),
             };
             let Some(data) = data else {
@@ -201,7 +202,7 @@ impl UserFile {
                     missing(context, &self.object, function, "stream_write", "");
                     return Ok((written > 0).then_some(written));
                 }
-                Some(Value::Bool(false)) => return Ok((written > 0).then_some(written)),
+                Some(Value::Boolean(Flag::False)) => return Ok((written > 0).then_some(written)),
                 Some(value) => to_int(&value, context.diagnostics())?,
             };
             if count < 0 {
