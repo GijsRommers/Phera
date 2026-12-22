@@ -638,6 +638,11 @@ impl ClassTable {
                 inserted += 1;
             }
         }
+        // Its room is for the next ones: this runs around every entry of
+        // compiled code.
+        if self.recycled.is_empty() {
+            self.recycled = items;
+        }
     }
 
     /// One more allocation towards the next automatic cycle collection.

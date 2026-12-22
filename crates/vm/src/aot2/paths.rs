@@ -89,7 +89,7 @@ impl Vm {
     /// constant was not made yet.
     #[inline(always)]
     fn literal_of<'a>(&self, at: &'a Value, constant: u32) -> Option<Option<&'a Value>> {
-        let key: &'static InternedStr = (*self.aot2.literals.get(constant as usize)?)?;
+        let key: &'static InternedStr = self.aot2.literals.get(constant as usize)?.get()?;
         Some(array_of(at)?.get_interned(key))
     }
 

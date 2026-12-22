@@ -6,6 +6,7 @@
 //! when a file adds declarations ([`Vm::aot2_world_holds`]). When one fails,
 //! the VM stops entering compiled bodies; everything still runs, interpreted.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -223,8 +224,9 @@ pub(crate) struct Aot2State {
     /// fresh table of zeros means "not made yet".
     pub(super) constants: Vec<u64>,
     /// By constant number: the ones made so far that are interned strings.
-    /// A key is looked up by the string itself, not by its word.
-    pub(super) literals: Vec<Option<&'static InternedStr>>,
+    /// A key is looked up by the string itself, not by its word. They are the
+    /// same in every request, so all forks share them.
+    pub(super) literals: Rc<[Cell<Option<&'static InternedStr>>]>,
     /// By class index: the program's class number plus one.
     dense: Rc<Vec<u32>>,
     /// By class number of the program: its index plus one.
@@ -401,7 +403,7 @@ impl Vm {
             let totals = program.tables().totals;
             self.aot2.ready = true;
             self.aot2.constants = vec![0; totals.constants as usize];
-            self.aot2.literals = vec![None; totals.constants as usize];
+            self.aot2.literals = vec![Cell::new(None); totals.constants as usize].into();
             self.aot2.symbols = vec![None; totals.symbols as usize];
             self.aot2.passed = vec![0; program.sites().div_ceil(64) as usize];
             self.aot2.linked = Rc::new(vec![0; program.tables().classes.len()]);

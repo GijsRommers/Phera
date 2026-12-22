@@ -6,6 +6,8 @@
 //! enter it then, and a call that made one does not return to it. Releasing
 //! a value therefore never runs PHP code.
 
+use std::cell::Cell;
+
 use phera_bytecode::{BinaryOp, BuiltinUnary, CastKind, SymbolId, TypeMask, UnaryOp};
 use phera_bytecode::{ClassKind, Visibility};
 use phera_value::{ArrayKey, Object, PhpArray, ShortStr, SlotRead, Value};
@@ -549,9 +551,9 @@ impl Vm {
     fn make_constant(&mut self, constant: u32) -> Aot2Val {
         let value = self.constant_value(constant).unwrap_or_default();
         if let (Value::InternedStr(string), Some(literal)) =
-            (&value, self.aot2.literals.get_mut(constant as usize))
+            (&value, self.aot2.literals.get(constant as usize))
         {
-            *literal = Some(string);
+            literal.set(Some(string));
         }
         let word = self.request_heap_mut().import_constant(value);
         if let Some(slot) = self.aot2.constants.get_mut(constant as usize) {
@@ -1021,7 +1023,11 @@ impl Aot2Runtime for Vm {
         mode: u32,
         constant: u32,
     ) -> u32 {
-        if let Some(&Some(literal)) = self.aot2.literals.get(constant as usize)
+        if let Some(literal) = self
+            .aot2
+            .literals
+            .get(constant as usize)
+            .and_then(Cell::get)
             && let Some(same) = self.walk_from(base, path, mode, |value| match value {
                 Value::InternedStr(string) => std::ptr::eq(*string, literal),
                 Value::String(string) => string.as_bytes() == literal.as_bytes(),
