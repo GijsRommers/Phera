@@ -138,7 +138,7 @@ pub fn emit(build: &Build<'_>) -> Option<Emitted> {
         return None;
     }
     let mut source = format!(
-        "#![allow(dead_code, unused_assignments, unused_imports, unused_mut, unused_parens, unused_variables)]\n{}",
+        "#![allow(dead_code, unused_assignments, unused_imports, unused_labels, unused_mut, unused_parens, unused_variables)]\n{}",
         module.source
     );
     render_tables(&mut source, build, &hashes, &module);
