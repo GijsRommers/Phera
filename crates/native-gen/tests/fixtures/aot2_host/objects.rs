@@ -3901,12 +3901,11 @@ static AOT2_U0_F20_L3: Aot2Fn = Aot2Fn {
 /// `numbers_of_kinds`, from a loop on
 #[inline(never)]
 pub fn aot2_u0_f21_l32<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
-    let &[a0, a1, a2, a3, a4, a15] = regs else { return Aot2Exit::DECLINED };
+    let &[a0, a1, a2, a3, a15] = regs else { return Aot2Exit::DECLINED };
     let mut r0 = a0;
     let mut r1 = a1;
     let mut r2 = a2;
     let mut r3 = a3;
-    let mut r4 = a4;
     let mut r6 = Aot2Val::UNDEF;
     let mut r7 = Aot2Val::UNDEF;
     let mut r8 = Aot2Val::UNDEF;
@@ -4028,40 +4027,40 @@ pub fn aot2_u0_f21_l32<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F21_L32, site, this, exit, &[r0, r1, r2, r3, r4, r6, r7, r8, Aot2Val::raw_bool(b9), r15])
+    leave(rt, &AOT2_U0_F21_L32, site, this, exit, &[r0, r1, r2, r3, r6, r7, r8, Aot2Val::raw_bool(b9), r15])
 }
 static AOT2_U0_F21_L32: Aot2Fn = Aot2Fn {
     func_id: 21,
     frame_flags: 0,
     params: 1,
-    slots: &[0, 1, 2, 3, 4, 6, 7, 8, 9, 15],
+    slots: &[0, 1, 2, 3, 6, 7, 8, 9, 15],
     sites: &[
-        Aot2Site::new(53, 0, 0, 0, 0, 0, SlotMask::low(0x21f), SlotMask::low(0x0)),
-        Aot2Site::new(32, 0, 4, 0, 0, 0, SlotMask::low(0x21f), SlotMask::low(0x0)),
-        Aot2Site::new(33, 0, 0, 0, 0, 0, SlotMask::low(0x21f), SlotMask::low(0x0)),
-        Aot2Site::new(35, 0, 0, 0, 0, 0, SlotMask::low(0x21f), SlotMask::low(0x0)),
-        Aot2Site::new(37, 17, 0, 0, 1, 0, SlotMask::low(0x21f), SlotMask::low(0x100)),
-        Aot2Site::new(38, 0, 0, 0, 2, 0, SlotMask::low(0x23f), SlotMask::low(0x0)),
-        Aot2Site::new(39, 0, 0, 0, 3, 0, SlotMask::low(0x27f), SlotMask::low(0x0)),
-        Aot2Site::new(40, 0, 0, 0, 4, 0, SlotMask::low(0x2ff), SlotMask::low(0x0)),
-        Aot2Site::new(41, 0, 0, 0, 5, 0, SlotMask::low(0x2bf), SlotMask::low(0x0)),
-        Aot2Site::new(43, 0, 0, 0, 4, 0, SlotMask::low(0x2bf), SlotMask::low(0x0)),
-        Aot2Site::new(44, 0, 0, 0, 4, 0, SlotMask::low(0x2bf), SlotMask::low(0x0)),
-        Aot2Site::new(47, 0, 0, 0, 6, 0, SlotMask::low(0x21f), SlotMask::low(0x0)),
-        Aot2Site::new(48, 0, 0, 0, 7, 0, SlotMask::low(0x21f), SlotMask::low(0x0)),
-        Aot2Site::new(50, 0, 0, 0, 3, 0, SlotMask::low(0x23f), SlotMask::low(0x0)),
-        Aot2Site::new(51, 0, 0, 0, 3, 0, SlotMask::low(0x23f), SlotMask::low(0x0)),
-        Aot2Site::new(32, 0, 0, 0, 0, 0, SlotMask::low(0x21f), SlotMask::low(0x0)),
+        Aot2Site::new(53, 0, 0, 0, 0, 0, SlotMask::low(0x10f), SlotMask::low(0x0)),
+        Aot2Site::new(32, 0, 4, 0, 0, 0, SlotMask::low(0x10f), SlotMask::low(0x0)),
+        Aot2Site::new(33, 0, 0, 0, 0, 0, SlotMask::low(0x10f), SlotMask::low(0x0)),
+        Aot2Site::new(35, 0, 0, 0, 0, 0, SlotMask::low(0x10f), SlotMask::low(0x0)),
+        Aot2Site::new(37, 17, 0, 0, 1, 0, SlotMask::low(0x10f), SlotMask::low(0x80)),
+        Aot2Site::new(38, 0, 0, 0, 2, 0, SlotMask::low(0x11f), SlotMask::low(0x0)),
+        Aot2Site::new(39, 0, 0, 0, 3, 0, SlotMask::low(0x13f), SlotMask::low(0x0)),
+        Aot2Site::new(40, 0, 0, 0, 4, 0, SlotMask::low(0x17f), SlotMask::low(0x0)),
+        Aot2Site::new(41, 0, 0, 0, 5, 0, SlotMask::low(0x15f), SlotMask::low(0x0)),
+        Aot2Site::new(43, 0, 0, 0, 4, 0, SlotMask::low(0x15f), SlotMask::low(0x0)),
+        Aot2Site::new(44, 0, 0, 0, 4, 0, SlotMask::low(0x15f), SlotMask::low(0x0)),
+        Aot2Site::new(47, 0, 0, 0, 6, 0, SlotMask::low(0x10f), SlotMask::low(0x0)),
+        Aot2Site::new(48, 0, 0, 0, 7, 0, SlotMask::low(0x10f), SlotMask::low(0x0)),
+        Aot2Site::new(50, 0, 0, 0, 3, 0, SlotMask::low(0x11f), SlotMask::low(0x0)),
+        Aot2Site::new(51, 0, 0, 0, 3, 0, SlotMask::low(0x11f), SlotMask::low(0x0)),
+        Aot2Site::new(32, 0, 0, 0, 0, 0, SlotMask::low(0x10f), SlotMask::low(0x0)),
     ],
     reps: &[
-        RepSet { boxed: SlotMask::low(0x21f), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x21f), int: SlotMask::low(0x0), boolean: SlotMask::low(0x100), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x23f), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x27f), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x2ff), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x2bf), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x25f), int: SlotMask::low(0x20), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x25f), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x10f), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x10f), int: SlotMask::low(0x0), boolean: SlotMask::low(0x80), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x11f), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x13f), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x17f), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x15f), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x12f), int: SlotMask::low(0x10), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x12f), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -5785,18 +5784,18 @@ pub static TABLES: ProgramTables = ProgramTables {
     ],
     loops: &[
         LoopRow { function: 0, pc: 91, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x8, class: None }, Wanted { slot: 2, mask: 0x280, class: Some((true, 5)) }, Wanted { slot: 3, mask: 0x280, class: Some((true, 4)) }], entry: aot2_u0_f0_l91::<Vm> },
-        LoopRow { function: 19, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 4, mask: 0x3ff, class: None }, Wanted { slot: 5, mask: 0x280, class: Some((true, 4)) }, Wanted { slot: 6, mask: 0x280, class: Some((true, 5)) }], entry: aot2_u0_f19_l3::<Vm> },
-        LoopRow { function: 20, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x20, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x280, class: Some((true, 5)) }], entry: aot2_u0_f20_l3::<Vm> },
-        LoopRow { function: 21, pc: 32, wants: &[Wanted { slot: 0, mask: 0x80, class: Some((false, 4)) }, Wanted { slot: 1, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x20, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }, Wanted { slot: 4, mask: 0x40, class: None }, Wanted { slot: 15, mask: 0x100, class: None }], entry: aot2_u0_f21_l32::<Vm> },
-        LoopRow { function: 22, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x58, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x280, class: Some((true, 6)) }], entry: aot2_u0_f22_l3::<Vm> },
+        LoopRow { function: 19, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 4, mask: 0x3ff, class: None }, Wanted { slot: 5, mask: 0x3ff, class: None }, Wanted { slot: 6, mask: 0x3ff, class: None }], entry: aot2_u0_f19_l3::<Vm> },
+        LoopRow { function: 20, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x20, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }], entry: aot2_u0_f20_l3::<Vm> },
+        LoopRow { function: 21, pc: 32, wants: &[Wanted { slot: 0, mask: 0x80, class: Some((false, 4)) }, Wanted { slot: 1, mask: 0x3ff, class: None }, Wanted { slot: 2, mask: 0x20, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }, Wanted { slot: 15, mask: 0x100, class: None }], entry: aot2_u0_f21_l32::<Vm> },
+        LoopRow { function: 22, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x58, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }], entry: aot2_u0_f22_l3::<Vm> },
         LoopRow { function: 23, pc: 4, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x1ff, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }], entry: aot2_u0_f23_l4::<Vm> },
         LoopRow { function: 23, pc: 21, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x1ff, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }, Wanted { slot: 4, mask: 0x40, class: None }, Wanted { slot: 5, mask: 0x1fe, class: None }], entry: aot2_u0_f23_l21::<Vm> },
         LoopRow { function: 23, pc: 40, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x1fe, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }, Wanted { slot: 4, mask: 0x40, class: None }, Wanted { slot: 6, mask: 0x3ff, class: None }], entry: aot2_u0_f23_l40::<Vm> },
         LoopRow { function: 23, pc: 52, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 4, mask: 0x40, class: None }, Wanted { slot: 7, mask: 0x40, class: None }], entry: aot2_u0_f23_l52::<Vm> },
-        LoopRow { function: 24, pc: 6, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x20, class: None }, Wanted { slot: 2, mask: 0xc0, class: None }, Wanted { slot: 3, mask: 0x8, class: None }, Wanted { slot: 4, mask: 0x280, class: Some((true, 5)) }, Wanted { slot: 5, mask: 0x3ff, class: None }], entry: aot2_u0_f24_l6::<Vm> },
+        LoopRow { function: 24, pc: 6, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x20, class: None }, Wanted { slot: 2, mask: 0xc0, class: None }, Wanted { slot: 3, mask: 0x8, class: None }, Wanted { slot: 4, mask: 0x3ff, class: None }, Wanted { slot: 5, mask: 0x3ff, class: None }], entry: aot2_u0_f24_l6::<Vm> },
         LoopRow { function: 25, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x20, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }], entry: aot2_u0_f25_l3::<Vm> },
-        LoopRow { function: 28, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x20, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x280, class: Some((true, 0)) }, Wanted { slot: 4, mask: 0x3ff, class: None }], entry: aot2_u0_f28_l3::<Vm> },
-        LoopRow { function: 29, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x20, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x280, class: Some((true, 5)) }], entry: aot2_u0_f29_l3::<Vm> },
+        LoopRow { function: 28, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x20, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }, Wanted { slot: 4, mask: 0x3ff, class: None }], entry: aot2_u0_f28_l3::<Vm> },
+        LoopRow { function: 29, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x20, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }], entry: aot2_u0_f29_l3::<Vm> },
     ],
     wants: &[
     ],

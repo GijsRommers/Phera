@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use phera_bytecode::facts::{
-    ClassBound, ClassRef, FunctionFlags, FunctionRef, SoundMask, SoundType,
+    ClassBound, ClassRef, FunctionFlags, FunctionRef, SoundMask, SoundType, UnitRef,
 };
 use phera_bytecode::{CompiledUnit, Function, Instruction as I, SymbolId, TypeMask};
 
@@ -308,6 +308,8 @@ pub(super) struct Lowered {
     pub leaves: BTreeSet<FunctionRef>,
     /// Functions it has called by their number.
     pub named: BTreeSet<FunctionRef>,
+    /// Files whose constants it loads, although it is from another one.
+    pub quoted: BTreeSet<UnitRef>,
     /// It hands control to code the generator does not know.
     pub slow_calls: bool,
     pub words: usize,
@@ -341,6 +343,9 @@ pub(super) struct Body<'a> {
     last: u32,
     /// The block it starts with.
     root: usize,
+    /// The temporaries nothing reads there, if it starts at a loop. The code
+    /// may leave something in them for the next turn, but gets nothing.
+    idle: BTreeSet<usize>,
     /// It is only looked at what registers are likely to hold, so steps
     /// without code do not end it.
     probing: bool,
@@ -370,6 +375,7 @@ pub(super) struct Body<'a> {
     callees: BTreeSet<FunctionRef>,
     leaves: BTreeSet<FunctionRef>,
     named: BTreeSet<FunctionRef>,
+    quoted: BTreeSet<UnitRef>,
     slow_calls: bool,
     worth: Worth,
     /// The functions the step being lowered may call directly.
@@ -873,6 +879,10 @@ impl<'a> Body<'a> {
         let state = body.loop_state(step, known.as_ref());
         body.start = Some(pc);
         body.root = root;
+        let locals = body.f.locals.len();
+        body.idle = (locals..body.flow.first_iterator)
+            .filter(|&slot| !body.flow.live.contains(step, slot))
+            .collect();
         let loops = loops(body.f).into_iter();
         body.last = loops
             .filter(|&(start, _)| start == pc)
@@ -894,6 +904,7 @@ impl<'a> Body<'a> {
     /// function ran from its start.
     fn loop_state(&mut self, step: usize, known: Option<&State>) -> State {
         let locals = self.f.locals.len();
+        let has_handlers = !self.f.handlers.is_empty();
         (0..self.flow.slots)
             .map(|slot| {
                 let is_live = self.flow.live.contains(step, slot);
@@ -902,7 +913,20 @@ impl<'a> Body<'a> {
                     return Slot::EMPTY;
                 }
                 match known.map(|known| known[slot]) {
-                    Some(value) if value.rep() == Rep::Empty || value == Slot::UNDEF => value,
+                    // What an earlier turn left in a temporary is no part of
+                    // the loop: whoever starts the body clears it.
+                    Some(_) if !is_live && slot >= locals => Slot::EMPTY,
+                    // What no way through this code sets may still be set: by
+                    // the part that only the interpreter runs.
+                    Some(value) if value.rep() == Rep::Empty => value,
+                    Some(value) if value == Slot::UNDEF && (is_live || slot >= locals) => value,
+                    // Only to be given up; the analysis stopped caring what it is.
+                    Some(_) if !is_live => Slot::of(SoundMask(VALUE.0 | SoundMask::UNDEF.0)),
+                    // A `catch` clears the temporaries of its `try`, so that
+                    // is what keeps them alive here, whatever they hold.
+                    Some(_) if has_handlers && slot >= locals && !is_iterator => {
+                        Slot::of(SoundMask(VALUE.0 | SoundMask::UNDEF.0))
+                    }
                     Some(value) => Slot::typed(value.ty()),
                     None if is_iterator && is_live => Slot::of(SoundMask::RESOURCE),
                     None if is_live || slot < locals => {
@@ -975,6 +999,7 @@ impl<'a> Body<'a> {
             start: None,
             last: u32::MAX,
             root: 0,
+            idle: BTreeSet::new(),
             probing: false,
             entry: vec![None; blocks],
             edges: BTreeSet::new(),
@@ -995,6 +1020,7 @@ impl<'a> Body<'a> {
             callees: BTreeSet::new(),
             leaves: BTreeSet::new(),
             named: BTreeSet::new(),
+            quoted: BTreeSet::new(),
             slow_calls: false,
             worth: Worth::default(),
             targets: None,
@@ -1042,6 +1068,7 @@ impl<'a> Body<'a> {
         self.callees.clear();
         self.leaves.clear();
         self.named.clear();
+        self.quoted.clear();
         self.slow_calls = false;
         Ok(())
     }
@@ -1079,6 +1106,7 @@ impl<'a> Body<'a> {
             callees: self.callees,
             leaves: self.leaves,
             named: self.named,
+            quoted: self.quoted,
             slow_calls: self.slow_calls,
             words,
             sites: self.sites.len(),
@@ -1903,6 +1931,7 @@ impl<'a> Body<'a> {
         state
             .enumerate()
             .filter(|&(_, value)| value.rep() != Rep::Empty && value != Slot::UNDEF)
+            .filter(|(slot, _)| !self.idle.contains(slot))
     }
 
     /// The parameters as `enter` and the slow calls take them.

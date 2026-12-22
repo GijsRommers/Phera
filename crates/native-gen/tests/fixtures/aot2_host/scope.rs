@@ -380,7 +380,7 @@ pub fn aot2_u0_f5_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                 Aot2Exit::Return(t18) => t18,
                 exit => break 'x (2, exit)
             };
-            // native
+            // tried
             let t19 = {
                 let t20 = rt.call_frameless_2(14, r9, r10, 3);
                 if t20.declined() { slow_function(rt, &AOT2_U0_F5, 3, this, &[r9, r10], &[r0]) } else { Aot2Exit::Return(t20.val()) }
@@ -454,7 +454,7 @@ pub fn aot2_u0_f6_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                 Aot2Exit::Return(t14) => t14,
                 exit => break 'x (0, exit)
             };
-            // native
+            // tried
             let t15 = {
                 let t16 = rt.call_frameless_1(12, r4, 1);
                 if t16.declined() { slow_function(rt, &AOT2_U0_F6, 1, this, &[r4], &[r0]) } else { Aot2Exit::Return(t16.val()) }
@@ -1173,7 +1173,7 @@ pub fn aot2_u0_f16_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 exit => break 'x (7, exit)
             };
             r3 = t18;
-            // native
+            // tried
             let t19 = {
                 let t20 = rt.call_frameless_1(97, r3, 1);
                 if t20.declined() { slow_function(rt, &AOT2_U0_F16, 8, this, &[r3], &[r0]) } else { Aot2Exit::Return(t20.val()) }
@@ -2114,13 +2114,12 @@ static AOT2_U0_F0_L9: Aot2Fn = Aot2Fn {
 /// `defined_here`, from a loop on
 #[inline(never)]
 pub fn aot2_u0_f2_l4<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
-    let &[a0, a1, a2, a3, a4, a6, a16] = regs else { return Aot2Exit::DECLINED };
+    let &[a0, a1, a2, a3, a4, a16] = regs else { return Aot2Exit::DECLINED };
     let mut i0 = take_int(rt, a0);
     let mut r1 = a1;
     let mut r2 = a2;
     let mut r3 = a3;
     let mut r4 = a4;
-    let mut r6 = a6;
     let mut r16 = a16;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
@@ -2150,21 +2149,21 @@ pub fn aot2_u0_f2_l4<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F2_L4, site, this, exit, &[Aot2Val::raw_int(i0), r1, r2, r3, r4, r6, r16])
+    leave(rt, &AOT2_U0_F2_L4, site, this, exit, &[Aot2Val::raw_int(i0), r1, r2, r3, r4, r16])
 }
 static AOT2_U0_F2_L4: Aot2Fn = Aot2Fn {
     func_id: 2,
     frame_flags: 0,
     params: 2,
-    slots: &[0, 1, 2, 3, 4, 6, 16],
+    slots: &[0, 1, 2, 3, 4, 16],
     sites: &[
-        Aot2Site::new(7, 0, 0, 0, 0, 0, SlotMask::low(0x7e), SlotMask::low(0x0)),
-        Aot2Site::new(4, 0, 4, 0, 0, 0, SlotMask::low(0x7e), SlotMask::low(0x0)),
-        Aot2Site::new(5, 0, 0, 0, 0, 0, SlotMask::low(0x7e), SlotMask::low(0x0)),
-        Aot2Site::new(4, 0, 0, 0, 0, 0, SlotMask::low(0x7e), SlotMask::low(0x0)),
+        Aot2Site::new(7, 0, 0, 0, 0, 0, SlotMask::low(0x3e), SlotMask::low(0x0)),
+        Aot2Site::new(4, 0, 4, 0, 0, 0, SlotMask::low(0x3e), SlotMask::low(0x0)),
+        Aot2Site::new(5, 0, 0, 0, 0, 0, SlotMask::low(0x3e), SlotMask::low(0x0)),
+        Aot2Site::new(4, 0, 0, 0, 0, 0, SlotMask::low(0x3e), SlotMask::low(0x0)),
     ],
     reps: &[
-        RepSet { boxed: SlotMask::low(0x7e), int: SlotMask::low(0x1), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x3e), int: SlotMask::low(0x1), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -2350,7 +2349,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     ],
     loops: &[
         LoopRow { function: 0, pc: 9, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x280, class: Some((true, 0)) }], entry: aot2_u0_f0_l9::<Vm> },
-        LoopRow { function: 2, pc: 4, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x58, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }, Wanted { slot: 4, mask: 0x228, class: None }, Wanted { slot: 6, mask: 0x40, class: None }, Wanted { slot: 16, mask: 0x100, class: None }], entry: aot2_u0_f2_l4::<Vm> },
+        LoopRow { function: 2, pc: 4, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x58, class: None }, Wanted { slot: 3, mask: 0x3ff, class: None }, Wanted { slot: 4, mask: 0x228, class: None }, Wanted { slot: 16, mask: 0x100, class: None }], entry: aot2_u0_f2_l4::<Vm> },
     ],
     wants: &[
     ],

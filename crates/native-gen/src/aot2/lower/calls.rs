@@ -1207,7 +1207,10 @@ impl Body<'_> {
         if tried && (self.mode == Mode::Leaf || self.is_accepted(state, id, &args)) {
             return self.frameless(state, id, &args, dst.index(), discarded(result));
         }
-        self.line(super::super::worth::NATIVE);
+        self.line(match tried {
+            true => super::super::worth::TRIED,
+            false => super::super::worth::NATIVE,
+        });
         self.perform(
             state,
             Call {

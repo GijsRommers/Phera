@@ -117,6 +117,10 @@ pub const DECLINED: &str = "// declined";
 pub const NATIVE: &str = "// native";
 const NATIVE_CALL: i64 = 100;
 
+/// Marks one that answers without a frame unless its arguments are unusual.
+pub const TRIED: &str = "// tried";
+const TRIED_CALL: i64 = 10;
+
 /// One run of a block in each run of the body, as runs are counted.
 pub const ONCE: i64 = 64;
 
@@ -175,6 +179,9 @@ fn toll(text: &str) -> i64 {
     let text = text.split(DECLINED).next().unwrap_or_default();
     if text.contains(NATIVE) {
         return NATIVE_CALL;
+    }
+    if text.contains(TRIED) {
+        return TRIED_CALL;
     }
     called(text)
         .filter_map(|name| TOLLS.iter().find(|(helper, _)| *helper == name))

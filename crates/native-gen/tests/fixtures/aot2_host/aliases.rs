@@ -453,7 +453,7 @@ pub fn aot2_u0_f6_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                 r9 = t29;
                 r10 = Aot2Val::raw_int(0);
                 i11 = 80;
-                // native
+                // tried
                 let t30 = {
                     let t31 = box_int(rt, r10.to_raw_int());
                     let t32 = box_int(rt, i11);

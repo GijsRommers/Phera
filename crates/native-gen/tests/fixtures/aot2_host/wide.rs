@@ -2122,7 +2122,7 @@ pub fn aot2_u0_f5_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
             };
             r3 = t10;
             r2 = Aot2Val(0xfffb810000000020);
-            // native
+            // tried
             if !release(rt, r1) {
                 break 'd 3;
             }
@@ -2610,7 +2610,7 @@ static AOT2_U0_F0_L6: Aot2Fn = Aot2Fn {
 /// `wide`, from a loop on
 #[inline(never)]
 pub fn aot2_u0_f4_l220<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
-    let &[a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52, a53, a54, a55, a56, a57, a58, a59, a60, a61, a62, a63, a64, a65, a66, a67, a68, a69, a70, a71, a72, a73, a74, a75, a76, a77, a79, a82, a85, a88, a91, a94, a97, a100, a103, a106, a109, a112, a115, a118, a121, a124, a127, a130, a133, a136, a139, a142, a145, a148, a151, a307] = regs else { return Aot2Exit::DECLINED };
+    let &[a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52, a53, a54, a55, a56, a57, a58, a59, a60, a61, a62, a63, a64, a65, a66, a67, a68, a69, a70, a71, a72, a73, a74, a75, a76, a77, a307] = regs else { return Aot2Exit::DECLINED };
     let mut i0 = take_int(rt, a0);
     let mut r1 = a1;
     let mut r2 = a2;
@@ -2689,31 +2689,6 @@ pub fn aot2_u0_f4_l220<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
     let mut r75 = a75;
     let mut r76 = a76;
     let mut r77 = a77;
-    let mut r79 = a79;
-    let mut r82 = a82;
-    let mut r85 = a85;
-    let mut r88 = a88;
-    let mut r91 = a91;
-    let mut r94 = a94;
-    let mut r97 = a97;
-    let mut r100 = a100;
-    let mut r103 = a103;
-    let mut r106 = a106;
-    let mut r109 = a109;
-    let mut r112 = a112;
-    let mut r115 = a115;
-    let mut r118 = a118;
-    let mut r121 = a121;
-    let mut r124 = a124;
-    let mut r127 = a127;
-    let mut r130 = a130;
-    let mut r133 = a133;
-    let mut r136 = a136;
-    let mut r139 = a139;
-    let mut r142 = a142;
-    let mut r145 = a145;
-    let mut r148 = a148;
-    let mut r151 = a151;
     let mut r153 = Aot2Val::UNDEF;
     let mut r154 = Aot2Val::UNDEF;
     let mut r307 = a307;
@@ -2772,26 +2747,26 @@ pub fn aot2_u0_f4_l220<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F4_L220, site, this, exit, &[Aot2Val::raw_int(i0), r1, r2, Aot2Val::raw_int(i3), r4, Aot2Val::raw_float(f5), Aot2Val::raw_int(i6), r7, Aot2Val::raw_float(f8), Aot2Val::raw_int(i9), r10, Aot2Val::raw_float(f11), Aot2Val::raw_int(i12), r13, Aot2Val::raw_float(f14), Aot2Val::raw_int(i15), r16, Aot2Val::raw_float(f17), Aot2Val::raw_int(i18), r19, Aot2Val::raw_float(f20), Aot2Val::raw_int(i21), r22, Aot2Val::raw_float(f23), Aot2Val::raw_int(i24), r25, Aot2Val::raw_float(f26), Aot2Val::raw_int(i27), r28, Aot2Val::raw_float(f29), Aot2Val::raw_int(i30), r31, Aot2Val::raw_float(f32), Aot2Val::raw_int(i33), r34, Aot2Val::raw_float(f35), Aot2Val::raw_int(i36), r37, Aot2Val::raw_float(f38), Aot2Val::raw_int(i39), r40, Aot2Val::raw_float(f41), Aot2Val::raw_int(i42), r43, Aot2Val::raw_float(f44), Aot2Val::raw_int(i45), r46, Aot2Val::raw_float(f47), Aot2Val::raw_int(i48), r49, Aot2Val::raw_float(f50), Aot2Val::raw_int(i51), r52, Aot2Val::raw_float(f53), Aot2Val::raw_int(i54), r55, Aot2Val::raw_float(f56), Aot2Val::raw_int(i57), r58, Aot2Val::raw_float(f59), Aot2Val::raw_int(i60), r61, Aot2Val::raw_float(f62), Aot2Val::raw_int(i63), r64, Aot2Val::raw_float(f65), Aot2Val::raw_int(i66), r67, Aot2Val::raw_float(f68), Aot2Val::raw_int(i69), r70, Aot2Val::raw_float(f71), Aot2Val::raw_int(i72), r73, Aot2Val::raw_float(f74), r75, r76, r77, r79, r82, r85, r88, r91, r94, r97, r100, r103, r106, r109, r112, r115, r118, r121, r124, r127, r130, r133, r136, r139, r142, r145, r148, r151, r153, r154, r307])
+    leave(rt, &AOT2_U0_F4_L220, site, this, exit, &[Aot2Val::raw_int(i0), r1, r2, Aot2Val::raw_int(i3), r4, Aot2Val::raw_float(f5), Aot2Val::raw_int(i6), r7, Aot2Val::raw_float(f8), Aot2Val::raw_int(i9), r10, Aot2Val::raw_float(f11), Aot2Val::raw_int(i12), r13, Aot2Val::raw_float(f14), Aot2Val::raw_int(i15), r16, Aot2Val::raw_float(f17), Aot2Val::raw_int(i18), r19, Aot2Val::raw_float(f20), Aot2Val::raw_int(i21), r22, Aot2Val::raw_float(f23), Aot2Val::raw_int(i24), r25, Aot2Val::raw_float(f26), Aot2Val::raw_int(i27), r28, Aot2Val::raw_float(f29), Aot2Val::raw_int(i30), r31, Aot2Val::raw_float(f32), Aot2Val::raw_int(i33), r34, Aot2Val::raw_float(f35), Aot2Val::raw_int(i36), r37, Aot2Val::raw_float(f38), Aot2Val::raw_int(i39), r40, Aot2Val::raw_float(f41), Aot2Val::raw_int(i42), r43, Aot2Val::raw_float(f44), Aot2Val::raw_int(i45), r46, Aot2Val::raw_float(f47), Aot2Val::raw_int(i48), r49, Aot2Val::raw_float(f50), Aot2Val::raw_int(i51), r52, Aot2Val::raw_float(f53), Aot2Val::raw_int(i54), r55, Aot2Val::raw_float(f56), Aot2Val::raw_int(i57), r58, Aot2Val::raw_float(f59), Aot2Val::raw_int(i60), r61, Aot2Val::raw_float(f62), Aot2Val::raw_int(i63), r64, Aot2Val::raw_float(f65), Aot2Val::raw_int(i66), r67, Aot2Val::raw_float(f68), Aot2Val::raw_int(i69), r70, Aot2Val::raw_float(f71), Aot2Val::raw_int(i72), r73, Aot2Val::raw_float(f74), r75, r76, r77, r153, r154, r307])
 }
 static AOT2_U0_F4_L220: Aot2Fn = Aot2Fn {
     func_id: 4,
     frame_flags: 0,
     params: 3,
-    slots: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 79, 82, 85, 88, 91, 94, 97, 100, 103, 106, 109, 112, 115, 118, 121, 124, 127, 130, 133, 136, 139, 142, 145, 148, 151, 153, 154, 307],
+    slots: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 153, 154, 307],
     sites: &[
-        Aot2Site::new(228, 0, 0, 0, 0, 0, SlotMask::words([0x2492492492492496,0x27ffffffa49,0x0,0x0,]), SlotMask::low(0x0)),
-        Aot2Site::new(220, 0, 4, 0, 0, 0, SlotMask::words([0x2492492492492496,0x27ffffffa49,0x0,0x0,]), SlotMask::low(0x0)),
-        Aot2Site::new(222, 0, 0, 0, 1, 0, SlotMask::words([0x2492492492492496,0x27ffffffa49,0x0,0x0,]), SlotMask::low(0x0)),
-        Aot2Site::new(223, 0, 0, 0, 2, 0, SlotMask::words([0x2492492492492496,0x2fffffffa49,0x0,0x0,]), SlotMask::low(0x0)),
-        Aot2Site::new(225, 0, 0, 0, 2, 0, SlotMask::words([0x2492492492492496,0x2fffffffa49,0x0,0x0,]), SlotMask::low(0x0)),
-        Aot2Site::new(226, 0, 0, 0, 2, 0, SlotMask::words([0x2492492492492496,0x2fffffffa49,0x0,0x0,]), SlotMask::low(0x0)),
-        Aot2Site::new(220, 0, 0, 0, 0, 0, SlotMask::words([0x2492492492492496,0x27ffffffa49,0x0,0x0,]), SlotMask::low(0x0)),
+        Aot2Site::new(228, 0, 0, 0, 0, 0, SlotMask::words([0x2492492492492496,0x13a49,0x0,0x0,]), SlotMask::low(0x0)),
+        Aot2Site::new(220, 0, 4, 0, 0, 0, SlotMask::words([0x2492492492492496,0x13a49,0x0,0x0,]), SlotMask::low(0x0)),
+        Aot2Site::new(222, 0, 0, 0, 1, 0, SlotMask::words([0x2492492492492496,0x13a49,0x0,0x0,]), SlotMask::low(0x0)),
+        Aot2Site::new(223, 0, 0, 0, 2, 0, SlotMask::words([0x2492492492492496,0x17a49,0x0,0x0,]), SlotMask::low(0x0)),
+        Aot2Site::new(225, 0, 0, 0, 2, 0, SlotMask::words([0x2492492492492496,0x17a49,0x0,0x0,]), SlotMask::low(0x0)),
+        Aot2Site::new(226, 0, 0, 0, 2, 0, SlotMask::words([0x2492492492492496,0x17a49,0x0,0x0,]), SlotMask::low(0x0)),
+        Aot2Site::new(220, 0, 0, 0, 0, 0, SlotMask::words([0x2492492492492496,0x13a49,0x0,0x0,]), SlotMask::low(0x0)),
     ],
     reps: &[
-        RepSet { boxed: SlotMask::words([0x2492492492492496,0x27ffffffa49,0x0,0x0,]), int: SlotMask::words([0x9249249249249249,0x124,0x0,0x0,]), boolean: SlotMask::low(0x0), float: SlotMask::words([0x4924924924924920,0x492,0x0,0x0,]), literals: &[] },
-        RepSet { boxed: SlotMask::words([0x2492492492492496,0x37ffffffa49,0x0,0x0,]), int: SlotMask::words([0x9249249249249249,0x124,0x0,0x0,]), boolean: SlotMask::low(0x0), float: SlotMask::words([0x4924924924924920,0x492,0x0,0x0,]), literals: &[] },
-        RepSet { boxed: SlotMask::words([0x2492492492492496,0x3fffffffa49,0x0,0x0,]), int: SlotMask::words([0x9249249249249249,0x124,0x0,0x0,]), boolean: SlotMask::low(0x0), float: SlotMask::words([0x4924924924924920,0x492,0x0,0x0,]), literals: &[] },
+        RepSet { boxed: SlotMask::words([0x2492492492492496,0x13a49,0x0,0x0,]), int: SlotMask::words([0x9249249249249249,0x124,0x0,0x0,]), boolean: SlotMask::low(0x0), float: SlotMask::words([0x4924924924924920,0x492,0x0,0x0,]), literals: &[] },
+        RepSet { boxed: SlotMask::words([0x2492492492492496,0x1ba49,0x0,0x0,]), int: SlotMask::words([0x9249249249249249,0x124,0x0,0x0,]), boolean: SlotMask::low(0x0), float: SlotMask::words([0x4924924924924920,0x492,0x0,0x0,]), literals: &[] },
+        RepSet { boxed: SlotMask::words([0x2492492492492496,0x1fa49,0x0,0x0,]), int: SlotMask::words([0x9249249249249249,0x124,0x0,0x0,]), boolean: SlotMask::low(0x0), float: SlotMask::words([0x4924924924924920,0x492,0x0,0x0,]), literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -2954,7 +2929,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     ],
     loops: &[
         LoopRow { function: 0, pc: 6, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x8, class: None }], entry: aot2_u0_f0_l6::<Vm> },
-        LoopRow { function: 4, pc: 220, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x1ff, class: None }, Wanted { slot: 2, mask: 0x1ff, class: None }, Wanted { slot: 3, mask: 0x8, class: None }, Wanted { slot: 4, mask: 0x20, class: None }, Wanted { slot: 5, mask: 0x10, class: None }, Wanted { slot: 6, mask: 0x8, class: None }, Wanted { slot: 7, mask: 0x20, class: None }, Wanted { slot: 8, mask: 0x10, class: None }, Wanted { slot: 9, mask: 0x8, class: None }, Wanted { slot: 10, mask: 0x20, class: None }, Wanted { slot: 11, mask: 0x10, class: None }, Wanted { slot: 12, mask: 0x8, class: None }, Wanted { slot: 13, mask: 0x20, class: None }, Wanted { slot: 14, mask: 0x10, class: None }, Wanted { slot: 15, mask: 0x8, class: None }, Wanted { slot: 16, mask: 0x20, class: None }, Wanted { slot: 17, mask: 0x10, class: None }, Wanted { slot: 18, mask: 0x8, class: None }, Wanted { slot: 19, mask: 0x20, class: None }, Wanted { slot: 20, mask: 0x10, class: None }, Wanted { slot: 21, mask: 0x8, class: None }, Wanted { slot: 22, mask: 0x20, class: None }, Wanted { slot: 23, mask: 0x10, class: None }, Wanted { slot: 24, mask: 0x8, class: None }, Wanted { slot: 25, mask: 0x20, class: None }, Wanted { slot: 26, mask: 0x10, class: None }, Wanted { slot: 27, mask: 0x8, class: None }, Wanted { slot: 28, mask: 0x20, class: None }, Wanted { slot: 29, mask: 0x10, class: None }, Wanted { slot: 30, mask: 0x8, class: None }, Wanted { slot: 31, mask: 0x20, class: None }, Wanted { slot: 32, mask: 0x10, class: None }, Wanted { slot: 33, mask: 0x8, class: None }, Wanted { slot: 34, mask: 0x20, class: None }, Wanted { slot: 35, mask: 0x10, class: None }, Wanted { slot: 36, mask: 0x8, class: None }, Wanted { slot: 37, mask: 0x20, class: None }, Wanted { slot: 38, mask: 0x10, class: None }, Wanted { slot: 39, mask: 0x8, class: None }, Wanted { slot: 40, mask: 0x20, class: None }, Wanted { slot: 41, mask: 0x10, class: None }, Wanted { slot: 42, mask: 0x8, class: None }, Wanted { slot: 43, mask: 0x20, class: None }, Wanted { slot: 44, mask: 0x10, class: None }, Wanted { slot: 45, mask: 0x8, class: None }, Wanted { slot: 46, mask: 0x20, class: None }, Wanted { slot: 47, mask: 0x10, class: None }, Wanted { slot: 48, mask: 0x8, class: None }, Wanted { slot: 49, mask: 0x20, class: None }, Wanted { slot: 50, mask: 0x10, class: None }, Wanted { slot: 51, mask: 0x8, class: None }, Wanted { slot: 52, mask: 0x20, class: None }, Wanted { slot: 53, mask: 0x10, class: None }, Wanted { slot: 54, mask: 0x8, class: None }, Wanted { slot: 55, mask: 0x20, class: None }, Wanted { slot: 56, mask: 0x10, class: None }, Wanted { slot: 57, mask: 0x8, class: None }, Wanted { slot: 58, mask: 0x20, class: None }, Wanted { slot: 59, mask: 0x10, class: None }, Wanted { slot: 60, mask: 0x8, class: None }, Wanted { slot: 61, mask: 0x20, class: None }, Wanted { slot: 62, mask: 0x10, class: None }, Wanted { slot: 63, mask: 0x8, class: None }, Wanted { slot: 64, mask: 0x20, class: None }, Wanted { slot: 65, mask: 0x10, class: None }, Wanted { slot: 66, mask: 0x8, class: None }, Wanted { slot: 67, mask: 0x20, class: None }, Wanted { slot: 68, mask: 0x10, class: None }, Wanted { slot: 69, mask: 0x8, class: None }, Wanted { slot: 70, mask: 0x20, class: None }, Wanted { slot: 71, mask: 0x10, class: None }, Wanted { slot: 72, mask: 0x8, class: None }, Wanted { slot: 73, mask: 0x20, class: None }, Wanted { slot: 74, mask: 0x10, class: None }, Wanted { slot: 75, mask: 0x20, class: None }, Wanted { slot: 76, mask: 0x3ff, class: None }, Wanted { slot: 77, mask: 0x228, class: None }, Wanted { slot: 79, mask: 0x20, class: None }, Wanted { slot: 82, mask: 0x20, class: None }, Wanted { slot: 85, mask: 0x20, class: None }, Wanted { slot: 88, mask: 0x20, class: None }, Wanted { slot: 91, mask: 0x20, class: None }, Wanted { slot: 94, mask: 0x20, class: None }, Wanted { slot: 97, mask: 0x20, class: None }, Wanted { slot: 100, mask: 0x20, class: None }, Wanted { slot: 103, mask: 0x20, class: None }, Wanted { slot: 106, mask: 0x20, class: None }, Wanted { slot: 109, mask: 0x20, class: None }, Wanted { slot: 112, mask: 0x20, class: None }, Wanted { slot: 115, mask: 0x20, class: None }, Wanted { slot: 118, mask: 0x20, class: None }, Wanted { slot: 121, mask: 0x20, class: None }, Wanted { slot: 124, mask: 0x20, class: None }, Wanted { slot: 127, mask: 0x20, class: None }, Wanted { slot: 130, mask: 0x20, class: None }, Wanted { slot: 133, mask: 0x20, class: None }, Wanted { slot: 136, mask: 0x20, class: None }, Wanted { slot: 139, mask: 0x20, class: None }, Wanted { slot: 142, mask: 0x20, class: None }, Wanted { slot: 145, mask: 0x20, class: None }, Wanted { slot: 148, mask: 0x20, class: None }, Wanted { slot: 151, mask: 0x40, class: None }, Wanted { slot: 307, mask: 0x100, class: None }], entry: aot2_u0_f4_l220::<Vm> },
+        LoopRow { function: 4, pc: 220, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x1ff, class: None }, Wanted { slot: 2, mask: 0x1ff, class: None }, Wanted { slot: 3, mask: 0x8, class: None }, Wanted { slot: 4, mask: 0x20, class: None }, Wanted { slot: 5, mask: 0x10, class: None }, Wanted { slot: 6, mask: 0x8, class: None }, Wanted { slot: 7, mask: 0x20, class: None }, Wanted { slot: 8, mask: 0x10, class: None }, Wanted { slot: 9, mask: 0x8, class: None }, Wanted { slot: 10, mask: 0x20, class: None }, Wanted { slot: 11, mask: 0x10, class: None }, Wanted { slot: 12, mask: 0x8, class: None }, Wanted { slot: 13, mask: 0x20, class: None }, Wanted { slot: 14, mask: 0x10, class: None }, Wanted { slot: 15, mask: 0x8, class: None }, Wanted { slot: 16, mask: 0x20, class: None }, Wanted { slot: 17, mask: 0x10, class: None }, Wanted { slot: 18, mask: 0x8, class: None }, Wanted { slot: 19, mask: 0x20, class: None }, Wanted { slot: 20, mask: 0x10, class: None }, Wanted { slot: 21, mask: 0x8, class: None }, Wanted { slot: 22, mask: 0x20, class: None }, Wanted { slot: 23, mask: 0x10, class: None }, Wanted { slot: 24, mask: 0x8, class: None }, Wanted { slot: 25, mask: 0x20, class: None }, Wanted { slot: 26, mask: 0x10, class: None }, Wanted { slot: 27, mask: 0x8, class: None }, Wanted { slot: 28, mask: 0x20, class: None }, Wanted { slot: 29, mask: 0x10, class: None }, Wanted { slot: 30, mask: 0x8, class: None }, Wanted { slot: 31, mask: 0x20, class: None }, Wanted { slot: 32, mask: 0x10, class: None }, Wanted { slot: 33, mask: 0x8, class: None }, Wanted { slot: 34, mask: 0x20, class: None }, Wanted { slot: 35, mask: 0x10, class: None }, Wanted { slot: 36, mask: 0x8, class: None }, Wanted { slot: 37, mask: 0x20, class: None }, Wanted { slot: 38, mask: 0x10, class: None }, Wanted { slot: 39, mask: 0x8, class: None }, Wanted { slot: 40, mask: 0x20, class: None }, Wanted { slot: 41, mask: 0x10, class: None }, Wanted { slot: 42, mask: 0x8, class: None }, Wanted { slot: 43, mask: 0x20, class: None }, Wanted { slot: 44, mask: 0x10, class: None }, Wanted { slot: 45, mask: 0x8, class: None }, Wanted { slot: 46, mask: 0x20, class: None }, Wanted { slot: 47, mask: 0x10, class: None }, Wanted { slot: 48, mask: 0x8, class: None }, Wanted { slot: 49, mask: 0x20, class: None }, Wanted { slot: 50, mask: 0x10, class: None }, Wanted { slot: 51, mask: 0x8, class: None }, Wanted { slot: 52, mask: 0x20, class: None }, Wanted { slot: 53, mask: 0x10, class: None }, Wanted { slot: 54, mask: 0x8, class: None }, Wanted { slot: 55, mask: 0x20, class: None }, Wanted { slot: 56, mask: 0x10, class: None }, Wanted { slot: 57, mask: 0x8, class: None }, Wanted { slot: 58, mask: 0x20, class: None }, Wanted { slot: 59, mask: 0x10, class: None }, Wanted { slot: 60, mask: 0x8, class: None }, Wanted { slot: 61, mask: 0x20, class: None }, Wanted { slot: 62, mask: 0x10, class: None }, Wanted { slot: 63, mask: 0x8, class: None }, Wanted { slot: 64, mask: 0x20, class: None }, Wanted { slot: 65, mask: 0x10, class: None }, Wanted { slot: 66, mask: 0x8, class: None }, Wanted { slot: 67, mask: 0x20, class: None }, Wanted { slot: 68, mask: 0x10, class: None }, Wanted { slot: 69, mask: 0x8, class: None }, Wanted { slot: 70, mask: 0x20, class: None }, Wanted { slot: 71, mask: 0x10, class: None }, Wanted { slot: 72, mask: 0x8, class: None }, Wanted { slot: 73, mask: 0x20, class: None }, Wanted { slot: 74, mask: 0x10, class: None }, Wanted { slot: 75, mask: 0x20, class: None }, Wanted { slot: 76, mask: 0x3ff, class: None }, Wanted { slot: 77, mask: 0x228, class: None }, Wanted { slot: 307, mask: 0x100, class: None }], entry: aot2_u0_f4_l220::<Vm> },
     ],
     wants: &[
     ],

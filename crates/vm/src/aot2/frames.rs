@@ -562,6 +562,7 @@ impl Vm {
                 }
             }
             caller = Some(frame.frame);
+            self.note_loop(frame.frame.func_id);
             let innermost = recorded.is_empty();
             let filled = self.fill_frame(frame, innermost);
             if is_new {

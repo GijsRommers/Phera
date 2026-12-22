@@ -283,6 +283,9 @@ pub(crate) struct Aot2State {
     /// The next entry of compiled code is skipped: the interpreter has to
     /// run the instruction it left at.
     pub(crate) skip: bool,
+    pub(super) left: super::loops::LeftLoop,
+    /// By function: how often in a row going back to its loop was in vain.
+    pub(super) in_vain: Vec<u8>,
     ready: bool,
 }
 

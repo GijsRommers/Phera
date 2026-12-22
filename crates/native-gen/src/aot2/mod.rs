@@ -274,7 +274,7 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
     // The runtime has a table entry for every number, so only files with code
     // here get any. That changes the numbers, hence the second time.
     let used = code.functions();
-    world.layout = ProgramLayout::new(program, world.copies(), Some(&used));
+    world.layout = ProgramLayout::new(program, world.copies(), Some((&used, &code.quoted())));
     let chosen = selection.chosen.iter().map(|&index| drafts[index].0);
     let code = Code::lower(&world, config, &leaves, chosen);
     let source = code.render(config, &world.layout);
@@ -624,6 +624,13 @@ impl Code {
         let loops = self.loops.keys().map(|&(function, _)| function);
         let bodies = self.bodies.keys().copied();
         bodies.chain(loops).chain(leaves).collect()
+    }
+
+    /// The files that lend it constants.
+    fn quoted(&self) -> BTreeSet<UnitRef> {
+        let code = self.leaves.iter().chain(self.bodies.values());
+        let code = code.chain(self.loops.values());
+        code.flat_map(|body| &body.quoted).copied().collect()
     }
 
     fn helpers(&self) -> HelperSet {

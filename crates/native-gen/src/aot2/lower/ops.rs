@@ -3,10 +3,11 @@
 use phera_bytecode::facts::{ClassBound, FunctionRef, SoundMask, SoundType, UnitRef};
 use phera_bytecode::{
     BinaryOp, BuiltinFrame, BuiltinUnary, CallResult, CaptureKind, CastKind, ClosureBinding,
-    FetchMode, IncDec, Instruction as I, PathBase, PathId, Reg, SymbolId, TRAIT_CLASS_NAME, Target,
-    TypeId, TypeMask, UnaryOp,
+    ConstId, FetchMode, IncDec, Instruction as I, NameId, PathBase, PathId, Reg, SymbolId,
+    TRAIT_CLASS_NAME, Target, TypeId, TypeMask, UnaryOp,
 };
 
+use super::super::classes::Literal;
 use super::super::flow::Kind;
 use super::super::resolve::{Callee, closure_in};
 use super::{Body, DESTRUCTIBLE, LOADED, Mode, Next, Operand, Rep, Slot, State, VALUE, abi};
@@ -96,16 +97,7 @@ impl Body<'_> {
                 local: dst,
                 constant,
             } => {
-                let (mut slot, text) = self.constant(constant);
-                self.release(state, dst.index());
-                let is_text = slot.mask == SoundMask::STRING && !slot.counted;
-                if is_text && self.may_stand(dst.index()) {
-                    slot.literal = self.constant_id(constant);
-                    self.note_rep(dst.index(), slot);
-                    state[dst.index()] = slot;
-                    return Next::Continue;
-                }
-                self.set(state, dst.index(), slot, &text);
+                self.load_constant(state, dst.index(), self.home, constant);
             }
             I::Move { dst, src } | I::Assign { local: dst, src } => {
                 self.defined(state, src.index());
@@ -445,6 +437,29 @@ impl Body<'_> {
             I::FetchConstant { dst, constant } => {
                 let text = format!("rt.named_constant({})", self.symbol_id(constant));
                 self.helper(state, dst.index(), Slot::VALUE, &text, &[], &[]);
+            }
+            I::FetchNamedClassConstant { dst, class, name }
+                if let Some(literal) = self.class_literal(class, name) =>
+            {
+                let (literal, is_there) = literal;
+                if !is_there {
+                    let class = self.class_operand(state, class);
+                    let class = class.unwrap_or_default();
+                    self.decline_if(state, &format!("!rt.class_loaded({class})"));
+                }
+                match literal.load {
+                    I::LoadConst { constant, .. } => {
+                        self.quoted.insert(literal.unit);
+                        self.load_constant(state, dst.index(), literal.unit.0 as usize, constant);
+                    }
+                    I::LoadInt { value, .. } => {
+                        self.assign(state, dst, Slot::INT, &format!("{value}"));
+                    }
+                    I::LoadBool { value, .. } => {
+                        self.assign(state, dst, Slot::BOOL, &format!("{value}"));
+                    }
+                    _ => self.assign(state, dst, Slot::NULL, "Aot2Val::NULL"),
+                }
             }
             I::FetchNamedClassConstant { dst, class, name } => {
                 let Some(class) = self.class_operand(state, class) else {
@@ -973,15 +988,60 @@ impl Body<'_> {
         state[slot] = Slot::EMPTY;
     }
 
+    /// Constant `id` of `unit` in a register, or for a text only the
+    /// knowledge that it is there.
+    fn load_constant(&mut self, state: &mut State, dst: usize, unit: usize, id: ConstId) {
+        let (mut slot, text) = self.constant_in(unit, id);
+        self.release(state, dst);
+        let is_text = slot.mask == SoundMask::STRING && !slot.counted;
+        if is_text && self.may_stand(dst) {
+            slot.literal = self.world.layout.constants[unit] + id.0;
+            self.note_rep(dst, slot);
+            state[dst] = slot;
+            return;
+        }
+        self.set(state, dst, slot, &text);
+    }
+
+    /// What a class constant is a name for, and whether the class is sure to
+    /// be there: a method runs only after its class and what that extends.
+    fn class_literal(&self, class: SymbolId, name: NameId) -> Option<(Literal, bool)> {
+        let class = match self.class_word(class) {
+            None => self
+                .world
+                .named_class(&self.unit.symbols.get(class.index())?.name)?,
+            Some("self") => self.scope?,
+            Some("parent") => self.world.class(self.scope?).parent?,
+            Some(_) => match self.world.this_type(self.scope).class {
+                ClassBound::Exact(class) => class,
+                _ => return None,
+            },
+        };
+        let name = self.unit.names.get(name.index())?;
+        let literal = self.world.literal_constant(class, name, self.scope)?;
+        let is_there = self
+            .scope
+            .is_some_and(|scope| self.world.derives(scope, class));
+        Some((literal, is_there))
+    }
+
     pub(super) fn constant(&mut self, id: phera_bytecode::ConstId) -> (Slot, String) {
+        self.constant_in(self.home, id)
+    }
+
+    fn constant_in(&mut self, unit: usize, id: ConstId) -> (Slot, String) {
         use phera_bytecode::Constant;
         let string = Slot {
             counted: false,
             owned: false,
             ..Slot::STRING
         };
-        let load = format!("rt.constant({})", self.constant_id(id));
-        match self.unit.constants.get(id.index()) {
+        let load = format!("rt.constant({})", self.world.layout.constants[unit] + id.0);
+        match self.world.program.units[unit]
+            .unit
+            .constants
+            .get(id.index())
+        {
             Some(Constant::Null) => (Slot::NULL, "Aot2Val::NULL".to_owned()),
             Some(Constant::Bool(value)) => (Slot::BOOL, format!("{value}")),
             Some(Constant::Int(value)) => (Slot::INT, format!("{value}i64")),
@@ -1281,8 +1341,13 @@ impl Body<'_> {
 
     /// The text of a constant as a word, or zero if it does not fit in one.
     pub(super) fn literal_word(&self, constant: u32) -> String {
-        let local = constant - self.world.layout.constants[self.home];
-        let word = match self.unit.constants.get(local as usize) {
+        let starts = &self.world.layout.constants;
+        let unit = starts.partition_point(|&start| start <= constant) - 1;
+        let units = &self.world.program.units;
+        let word = match units
+            .get(unit)
+            .and_then(|code| code.unit.constants.get((constant - starts[unit]) as usize))
+        {
             Some(phera_bytecode::Constant::String(text)) => {
                 abi::Aot2Val::small_str(text).map_or(0, |word| word.0)
             }

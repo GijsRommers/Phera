@@ -257,7 +257,18 @@ impl Vm {
         stop: usize,
         work: &mut usize,
     ) -> Result<BatchExit, NativeError> {
-        let exit = self.run_batch_steps(stop, work)?;
+        let exit = loop {
+            if self.may_return_to_loop(stop)
+                && let Some(exit) = self.return_to_aot2_loop(stop, work)?
+            {
+                break exit;
+            }
+            let exit = self.run_batch_steps(stop, work)?;
+            let is_spent = *work >= YIELD_AFTER_STEPS;
+            if is_spent || !matches!(exit, BatchExit::Yield) || !self.has_left_loop(stop) {
+                break exit;
+            }
+        };
         if matches!(exit, BatchExit::Yield) || *work >= YIELD_AFTER_STEPS {
             *work = 0;
             self.check_execution_time()?;
@@ -407,6 +418,7 @@ impl Vm {
                     *work += 1;
                     match self.run_aot2(stop) {
                         Some(leave) => return leave,
+                        None if self.has_left_loop(stop) => return Ok(BatchExit::Yield),
                         None => continue,
                     }
                 }

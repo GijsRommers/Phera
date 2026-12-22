@@ -13,12 +13,12 @@ use phera_bytecode::facts::{
 };
 use phera_bytecode::{
     CaptureKind, ClassKind, ClosureBinding, CompiledUnit, Function, FunctionId, Instruction as I,
-    SymbolId, TypeId, TypeMask,
+    SymbolId, TypeId, TypeMask, Visibility,
 };
 
 use phera_vm::aot2::fallback_sites;
 
-use super::classes::{Classes, Linked, PropertySlot, TraitCopy};
+use super::classes::{Classes, Linked, Literal, PropertySlot, TraitCopy};
 use super::guesses::Guesses;
 use super::{Aot2Config, Aot2Program};
 
@@ -47,13 +47,15 @@ pub struct ProgramLayout {
 }
 
 impl ProgramLayout {
-    /// The operands of files with a function among `used` get numbers, as no
-    /// other code mentions any. `None`: all of them.
+    /// The operands of files with a function among `used` get numbers, and
+    /// the constants of `quoted` files, as no other code mentions any.
+    /// `None`: all of them.
     pub(super) fn new(
         program: &Aot2Program<'_>,
         copies: &[TraitCopy],
-        used: Option<&BTreeSet<FunctionRef>>,
+        used: Option<(&BTreeSet<FunctionRef>, &BTreeSet<UnitRef>)>,
     ) -> Self {
+        let (used, quoted) = used.unzip();
         let copy_unit = UnitRef(program.units.len() as u32);
         let units = used.map(|used| -> BTreeSet<UnitRef> {
             let source = |function: &FunctionRef| match function.unit == copy_unit {
@@ -63,18 +65,20 @@ impl ProgramLayout {
             used.iter().map(source).collect()
         });
         let is_used = |unit| units.as_ref().is_none_or(|units| units.contains(&unit));
-        let sums = |all: bool, count: fn(&CompiledUnit) -> usize| -> Box<[u32]> {
-            let mut next = 0;
-            let mut firsts = vec![0];
-            for (index, unit) in (0..).zip(&program.units) {
-                if all || is_used(UnitRef(index)) {
-                    next += count(unit.unit) as u32;
+        let is_quoted = |unit| quoted.is_some_and(|units| units.contains(&unit));
+        let sums =
+            |is_used: &dyn Fn(UnitRef) -> bool, count: fn(&CompiledUnit) -> usize| -> Box<[u32]> {
+                let mut next = 0;
+                let mut firsts = vec![0];
+                for (index, unit) in (0..).zip(&program.units) {
+                    if is_used(UnitRef(index)) {
+                        next += count(unit.unit) as u32;
+                    }
+                    firsts.push(next);
                 }
-                firsts.push(next);
-            }
-            firsts.into()
-        };
-        let sites = sums(false, |unit| fallback_sites(unit).count());
+                firsts.into()
+            };
+        let sites = sums(&is_used, |unit| fallback_sites(unit).count());
         let mut next = sites[program.units.len()];
         let mut copy_sites = vec![next];
         for (function, copy) in (0..).zip(copies) {
@@ -87,11 +91,13 @@ impl ProgramLayout {
             copy_sites.push(next);
         }
         Self {
-            constants: sums(false, |unit| unit.constants.len()),
-            names: sums(false, |unit| unit.names.len()),
-            symbols: sums(false, |unit| unit.symbols.len()),
-            types: sums(false, |unit| unit.types.len()),
-            functions: sums(true, |unit| unit.functions.len() + 1),
+            constants: sums(&|unit| is_used(unit) || is_quoted(unit), |unit| {
+                unit.constants.len()
+            }),
+            names: sums(&is_used, |unit| unit.names.len()),
+            symbols: sums(&is_used, |unit| unit.symbols.len()),
+            types: sums(&is_used, |unit| unit.types.len()),
+            functions: sums(&|_| true, |unit| unit.functions.len() + 1),
             sites,
             copy_sites: copy_sites.into(),
         }
@@ -457,6 +463,26 @@ impl<'a> World<'a> {
             .binary_search_by(|class| class.name.as_ref().cmp(name.as_str()))
             .ok()?;
         is_unique(&classes[index]).then_some(ClassRef(index as u32))
+    }
+
+    /// The literal that `$class::$name` stands for in code of
+    /// `scope`, once the class is there.
+    pub fn literal_constant(
+        &self,
+        class: ClassRef,
+        name: &str,
+        scope: Option<ClassRef>,
+    ) -> Option<Literal> {
+        let constant = self.linked(class).constants.get(name)?;
+        let is_visible = match constant.visibility {
+            Visibility::Public => true,
+            Visibility::Protected => scope.is_some_and(|scope| self.derives(scope, constant.class)),
+            Visibility::Private => scope == Some(constant.class),
+        };
+        // `T::NAME` of a trait is an error.
+        (is_visible && self.class(class).kind != ClassKind::Trait)
+            .then_some(constant.literal)
+            .flatten()
     }
 
     /// Whether no class extends `class`.

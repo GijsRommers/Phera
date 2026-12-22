@@ -57,13 +57,16 @@ code!(namespaces, "fixtures/aot2_host/namespaces.rs");
 code!(objects, "fixtures/aot2_host/objects.rs");
 code!(offcall, "fixtures/aot2_host/offcall.rs");
 code!(natives, "fixtures/aot2_host/natives.rs");
+code!(quoted, "fixtures/aot2_host/quoted.rs");
 code!(references, "fixtures/aot2_host/references.rs");
 code!(scope, "fixtures/aot2_host/scope.rs");
 code!(settled, "fixtures/aot2_host/settled.rs");
 code!(collected, "fixtures/aot2_host/collected.rs");
+code!(constants, "fixtures/aot2_host/constants.rs");
 code!(wide, "fixtures/aot2_host/wide.rs");
 code!(statics, "fixtures/aot2_host/statics.rs");
 code!(texts, "fixtures/aot2_host/texts.rs");
+code!(again, "fixtures/aot2_host/again.rs");
 code!(turns, "fixtures/aot2_host/turns.rs");
 code!(world, "fixtures/aot2_host/world.rs");
 
@@ -73,23 +76,43 @@ fn fixture(file: &str) -> PathBuf {
         .join(file)
 }
 
-/// What `phera build --aot2-all` makes of a script.
+/// What `phera build --aot2-all` makes of a script, and of the files in the
+/// directory with its name.
 fn generate(name: &str) -> Emitted {
-    let code = std::fs::read_to_string(fixture(&format!("{name}.php"))).expect("read script");
-    generate_from(&code, |_| None)
+    let read = |path: &Path| std::fs::read_to_string(path).expect("read script");
+    let mut files = vec![(
+        "index.php".to_owned(),
+        read(&fixture(&format!("{name}.php"))),
+    )];
+    for file in std::fs::read_dir(fixture(name)).into_iter().flatten() {
+        let path = file.expect("read directory").path();
+        let file = path.file_name().expect("file name").to_string_lossy();
+        files.push((format!("{name}/{file}"), read(&path)));
+    }
+    generate_from(&files, |_| None)
 }
 
-/// The same for code with the profile `hot` makes of its unit.
+/// The same for files with the profile `hot` makes of the first one.
 fn generate_from(
-    code: &str,
+    files: &[(String, String)],
     hot: impl FnOnce(&phera_bytecode::CompiledUnit) -> Option<Vec<HotEntry>>,
 ) -> Emitted {
     let directory = tempfile::tempdir().expect("temporary directory");
-    std::fs::write(directory.path().join("index.php"), code).expect("write script");
+    for (name, code) in files {
+        let path = directory.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("make directory");
+        std::fs::write(path, code).expect("write script");
+    }
     let world = Program::load(directory.path(), BuildMode::Hybrid).world;
-    let mut unit = phera_bytecode::CompiledUnit::clone(&world.units[0].unit);
-    unit.facts = Some(Arc::new(world.unit_facts[0].clone()));
-    let hot = hot(&unit);
+    let units = world.units.iter().zip(&world.unit_facts);
+    let units: Vec<_> = units
+        .map(|(file, facts)| {
+            let mut unit = phera_bytecode::CompiledUnit::clone(&file.unit);
+            unit.facts = Some(Arc::new(facts.clone()));
+            unit
+        })
+        .collect();
+    let hot = hot(&units[0]);
     let native = |native: phera_vm::aot2::NativeFacts| Native {
         name: native.name,
         frameless: native.frameless,
@@ -98,7 +121,7 @@ fn generate_from(
         accepts: native.accepts.map(|mask| SoundMask(mask.0)),
     };
     let module = emit(&Build {
-        units: &[&unit],
+        units: &units.iter().collect::<Vec<_>>(),
         facts: &world.program_facts,
         natives: native_facts(ImageTarget::Cli)
             .into_iter()
@@ -107,7 +130,7 @@ fn generate_from(
         builtins: &native_inventory(ImageTarget::Cli).functions,
         hot: hot.as_deref(),
         budget: 4 * budget::DEFAULT_BUDGET,
-        kernels: vec![Vec::new()],
+        kernels: vec![Vec::new(); units.len()],
         everything: hot.is_none(),
     });
     let module = module.expect("bodies");
@@ -334,6 +357,24 @@ fn long_loops_go_on_in_compiled_code() {
     assert!(entered >= 12, "{}", program.report());
 }
 
+/// Far fewer turns than the interpreter's budget, so it is only the leaving
+/// that brings the loops back. One that leaves in each turn is given up.
+#[test]
+fn a_loop_goes_on_in_compiled_code_after_its_body_left() {
+    check("again", again::TABLES);
+    let registry = Arc::new(NativeAotRegistry::new(native_abi()).with_aot2(again::TABLES));
+    let program = registry.aot2().expect("bodies").clone();
+    program.record_leaves();
+    let runtime = Runtime::new()
+        .try_with_native_registry(registry)
+        .expect("matching runtime ABI hash");
+    runtime
+        .run_file_blocking(fixture("again.php"), &[], None)
+        .expect("run the script in Phera");
+    let entered = program.loops_entered();
+    assert!((8..=20).contains(&entered), "{}", program.report());
+}
+
 #[test]
 fn a_body_that_leaves_ends_in_the_interpreter_and_its_caller_goes_on() {
     check("finish", finish::TABLES);
@@ -455,6 +496,26 @@ fn a_switched_off_body_runs_in_the_interpreter_for_its_direct_callers() {
     );
 }
 
+/// What a constant's name stands for is in the code, and nothing is asked at
+/// run time but whether the class is there. Not visible, deprecated or
+/// computed ones are the runtime's.
+#[test]
+fn constants_of_classes_are_their_literals() {
+    check("constants", constants::TABLES);
+    let code = std::fs::read_to_string(fixture("constants.rs")).expect("read code");
+    let sum = code.split("/// `Base::sum`").nth(1).expect("a body");
+    let sum = sum.split("static ").next().expect("its code");
+    assert_eq!(sum.matches("rt.class_constant(").count(), 1, "{sum}");
+}
+
+/// The files with the constants have no code of their own here.
+#[test]
+fn constants_of_classes_in_other_files_are_literals_too() {
+    check("quoted", quoted::TABLES);
+    let code = std::fs::read_to_string(fixture("quoted.rs")).expect("read code");
+    assert!(!code.contains("rt.class_constant("), "{code}");
+}
+
 /// More classes use the trait than get a copy of its method each without a
 /// profile; one that names the class it ran in, as PHP writes it, gets one.
 #[test]
@@ -474,7 +535,7 @@ final class FourthOne { use Counts; }
 final class FifthOne { use Counts; }
 echo (new FifthOne)->count(1000), (new FirstOne)->count(3);
 "#;
-    let made = generate_from(code, |unit| {
+    let made = generate_from(&[("index.php".to_owned(), code.to_owned())], |unit| {
         let function = 1 + unit
             .functions
             .iter()
