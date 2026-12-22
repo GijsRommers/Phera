@@ -58,6 +58,8 @@ impl Machine<'_> {
         };
         if answer == when {
             if target.index() < position.ip && self.spend_work() {
+                // The frame may still name the instruction after its last call.
+                self.publish(target.index());
                 return Step::Yield;
             }
             return Step::Done(target.index());
