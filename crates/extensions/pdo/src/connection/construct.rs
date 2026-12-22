@@ -9,12 +9,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use phera_extension_api::{
-    ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, Value, args,
+    ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, Value, WorkingDirectory,
+    args,
 };
 
 use super::Session;
 use crate::attributes::{self, AttributeCall, Attributes};
 use crate::constants::{ATTR_ERRMODE, ATTR_PERSISTENT};
+use crate::drivers::sqlite;
 use crate::dsn::{DriverName, Dsn};
 use crate::errors::{ErrorMode, ErrorState};
 use crate::pool::{self, Policy};
@@ -86,7 +88,15 @@ pub(super) fn construct_with_call<'a>(
                 attributes.autocommit = dsn.options.mysql.autocommit;
             }
         }
+        let mut unreachable = false;
         if dsn.driver == DriverName::Sqlite {
+            let directory = context.state().get_or_default::<WorkingDirectory>();
+            match phera_sqlite::absolute(dsn.get("filename", ""), directory.path(), true) {
+                Some(name) => {
+                    dsn.fields.insert("filename".into(), name);
+                }
+                None => unreachable = true,
+            }
             // The driver opens the file with the options' flags and timeout.
             dsn.fields
                 .insert("flags".into(), attributes.sqlite_flags.to_string());
@@ -94,7 +104,12 @@ pub(super) fn construct_with_call<'a>(
                 .insert("timeout".into(), attributes.timeout.to_string());
         }
         let boot = context.is_snapshot_boot();
-        let driver = match pool::acquire(&dsn, &username, &password, policy, boot).await {
+        let acquired = if unreachable {
+            Err(sqlite::cannot_open())
+        } else {
+            pool::acquire(&dsn, &username, &password, policy, boot).await
+        };
+        let driver = match acquired {
             Ok(driver) => driver,
             Err(error) => {
                 let code = error.code.unwrap_or(0);

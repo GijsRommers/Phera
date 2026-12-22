@@ -2,6 +2,7 @@
 
 use phera_ast as ast;
 
+use crate::expressions::nullsafe::contains_nullsafe;
 use crate::ir::{Constant, Instruction, Target};
 use crate::policies::DeclarationTiming;
 use crate::{CompileError, Compiler, Loop};
@@ -42,34 +43,66 @@ impl Compiler<'_> {
                     )
                     .map(drop);
             }
-            let result = compiler.compile_expression(expression)?;
-            // The call is the last instruction but for the clears of its
-            // operands (`expressions::operand_release`).
-            let call = compiler
-                .function
+            compiler.compile_unused_expression(expression)
+        })
+    }
+
+    /// Evaluates an expression whose value nobody reads: `f();`, or the
+    /// steps of a `for`. A call learns that its result is not used.
+    pub(crate) fn compile_unused_expression(
+        &mut self,
+        expression: &ast::Expression,
+    ) -> Result<(), CompileError> {
+        if matches!(expression.kind, ast::ExpressionKind::MethodCall { .. })
+            && contains_nullsafe(expression)
+        {
+            let line = self.lines.line(expression.span.start);
+            return self.compile_unused_nullsafe_call(expression, line);
+        }
+        if let ast::ExpressionKind::Unary {
+            operator: ast::UnaryOperator::ErrorSuppress,
+            operand,
+        } = &expression.kind
+        {
+            let line = self.lines.line(expression.span.start);
+            self.emit(Instruction::Suppress(true), line);
+            self.compile_unused_expression(operand)?;
+            self.emit(Instruction::Suppress(false), line);
+            return Ok(());
+        }
+        let result = self.compile_expression(expression)?;
+        self.discard_call_result(result);
+        Ok(())
+    }
+
+    /// Marks the call that has just been compiled, if `result` is a call's.
+    pub(crate) fn discard_call_result(&mut self, result: phera_bytecode::Reg) {
+        // The call is the last instruction but for the clears of its
+        // operands (`expressions::operand_release`).
+        let call =
+            self.function
                 .instructions
                 .iter_mut()
                 .rev()
-                .find(|instruction| {
-                    !matches!(instruction, Instruction::Clear { register } if *register != result)
+                .find(|instruction| match instruction {
+                    Instruction::Clear { register } => *register == result,
+                    _ => true,
                 });
-            if let Some(
-                Instruction::FinishCall {
-                    destination,
-                    result: use_of_result,
-                }
-                | Instruction::Call {
-                    destination,
-                    result: use_of_result,
-                    ..
-                },
-            ) = call
-                && *destination == result
-            {
-                *use_of_result = phera_bytecode::CallResult::Discarded;
+        if let Some(
+            Instruction::FinishCall {
+                destination,
+                result: use_of_result,
             }
-            Ok(())
-        })
+            | Instruction::Call {
+                destination,
+                result: use_of_result,
+                ..
+            },
+        ) = call
+            && *destination == result
+        {
+            *use_of_result = phera_bytecode::CallResult::Discarded;
+        }
     }
 
     /// Evaluate and print each argument in source order.

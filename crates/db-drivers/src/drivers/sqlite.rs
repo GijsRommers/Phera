@@ -55,7 +55,14 @@ impl Sqlite {
             timeout.max(0).saturating_mul(1000) as u64,
         )
         .await
-        .map_err(error)?;
+        .map_err(|failure| {
+            // rusqlite adds the path to this message.
+            if failure.code & PRIMARY_CODE == SQLITE_CANTOPEN {
+                cannot_open()
+            } else {
+                error(failure)
+            }
+        })?;
         Ok(Self { database })
     }
 }
@@ -76,6 +83,15 @@ impl Sqlite {
     }
 }
 
+/// SQLite's error for a file it cannot open, for a name that never reaches
+/// it.
+pub fn cannot_open() -> DbError {
+    error(phera_sqlite::Error {
+        code: SQLITE_CANTOPEN,
+        message: "unable to open database file".into(),
+    })
+}
+
 /// PDO's error for a SQLite failure: the SQLSTATE comes from the primary
 /// result code, the driver code is the result code itself.
 pub fn error(error: phera_sqlite::Error) -> DbError {
@@ -83,11 +99,7 @@ pub fn error(error: phera_sqlite::Error) -> DbError {
     DbError {
         state: sqlstate(primary).into(),
         code: Some(i64::from(error.code)),
-        detail: if primary == SQLITE_CANTOPEN {
-            "unable to open database file".into()
-        } else {
-            error.message
-        },
+        detail: error.message,
     }
 }
 
