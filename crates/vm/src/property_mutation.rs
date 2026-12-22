@@ -1,7 +1,12 @@
 //! Property writes enforce declaration types and readonly state before modifying storage.
 
 use crate::property_set_visibility::PropertyChange;
-use crate::{Vm, access_mode::Mutation, inline_stack::InlineStack, path_update::PathKey};
+use crate::{
+    Vm,
+    access_mode::Mutation,
+    inline_stack::InlineStack,
+    path_update::{PathKey, PropertyWrite},
+};
 use phera_extension_api::{NativeError, NativePropertyMutation};
 use phera_value::Value;
 
@@ -276,28 +281,22 @@ impl Vm {
                                 self.mark_typed_property_unset(object, key.clone());
                             }
                         }
-                    } else if !crate::property_storage::read(object, key).is_some()
-                        && mutation != Mutation::Unset
-                    {
-                        if class.is_readonly
-                            || class.kind == phera_bytecode::ClassKind::Enum
-                            || class.origin == crate::classes::class::ClassOrigin::Closure
-                            || crate::generators::generator_object(object)
+                        // `$object->typed->name = 1` leaves a typed property
+                        // without a value as it is.
+                        if let Some(PathKey::Property(next)) = steps.peek()
+                            && property.ty.is_some()
+                            && crate::property_storage::read(object, key).is_none()
                         {
-                            return Err(NativeError::error(format!(
-                                "Cannot create dynamic property {}::${name}",
-                                phera_value::class_display_name(&class.name)
-                            )));
+                            if mutation == Mutation::Unset {
+                                return Ok(true);
+                            }
+                            let last = steps.nth(1).is_none();
+                            return Err(PropertyWrite::of(mutation, last).error(next, &Value::Null));
                         }
-                        if !class.allows_dynamic_properties {
-                            self.diagnostic(
-                                "Deprecated",
-                                format!(
-                                    "Creation of dynamic property {}::${name} is deprecated",
-                                    class.name
-                                ),
-                            );
-                        }
+                    } else if crate::property_storage::read(object, key).is_none()
+                        && (mutation != Mutation::Unset || steps.peek().is_some())
+                    {
+                        self.announce_dynamic_property(class, object, &name)?;
                     }
                     if mutation == Mutation::Bind && steps.peek().is_none() {
                         crate::reference_holders::ReferenceHolders::check_object_storage(

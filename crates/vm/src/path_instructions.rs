@@ -210,11 +210,13 @@ impl Vm {
         let mut steps = place.steps()?.peekable();
         while let Some(step) = steps.next() {
             let phera_bytecode::Step::Index(index) = step else {
-                return Err(NativeError::error("Cannot use [] for reading"));
+                self.check_append_update(&value)?;
+                value = Value::Null;
+                keys.push(PathKey::Index(None));
+                continue;
             };
             let key = self.write_index_key(&value, index)?;
-            let last = steps.peek().is_none();
-            value = self.read_writable_index(value, &key, last.then_some(write))?;
+            value = self.read_writable_index(value, &key, steps.peek().copied(), write)?;
             keys.push(PathKey::Index(Some(key)));
         }
         Ok((register, keys, value))

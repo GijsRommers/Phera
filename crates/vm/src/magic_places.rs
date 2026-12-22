@@ -114,6 +114,7 @@ impl Vm {
         let mut steps = path.place.steps()?.skip(path.next).peekable();
         while let Some(step) = steps.next() {
             path.next += 1;
+            let missing = missing.of_step(steps.peek().is_none());
             if let Step::Index(index) = step
                 && let Value::Object(object) = &value
                 && crate::dimensions::has_dimension(object)
@@ -274,18 +275,8 @@ impl Vm {
                         && matches!(steps.peek(), Some(Step::Index(_) | Step::Append))
                         && let Some(class) = self.classes.for_object(object)
                         && class.property_access.is_none()
-                        && let (stored, Some(slot)) =
+                        && let (Some(_), Some(slot)) =
                             self.property_slot(object, &crate::path_update::property_name(&key))
-                        && (stored.is_some()
-                            || self.typed_property_uninitialized(&class, object, &slot)
-                            || self
-                                .property_hook(
-                                    &class,
-                                    object,
-                                    &key,
-                                    crate::magic_properties::PropertyHook::Get,
-                                )
-                                .is_none())
                     {
                         value = self
                             .prepare_property_dimension(object, &slot, Mutation::Assign)?
@@ -314,14 +305,19 @@ impl Vm {
                     }
                     self.read_path_value(result.value)
                 }
-                PathKey::Index(key) => {
-                    let key = key.ok_or_else(|| NativeError::error("Cannot use [] for reading"))?;
-                    if update {
-                        self.read_writable_index(value, &key, path.write.filter(|_| last))?
-                    } else {
-                        self.read_path_index(value, &key, missing)?
+                PathKey::Index(key) => match (key, path.write) {
+                    (Some(key), Some(write)) => {
+                        self.read_writable_index(value, &key, steps.peek().copied(), write)?
                     }
-                }
+                    (Some(key), None) => self.read_path_index(value, &key, missing)?,
+                    (None, Some(_)) => {
+                        self.check_append_update(&value)?;
+                        Value::Null
+                    }
+                    (None, None) => {
+                        return Err(NativeError::error("Cannot use [] for reading"));
+                    }
+                },
             };
         }
         let target = path.target.take().or_else(|| {

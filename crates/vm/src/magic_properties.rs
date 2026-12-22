@@ -309,6 +309,18 @@ impl Vm {
                 .read_declared_property(object, &name, missing)
                 .map(|value| ReadProperty::stored(value).into());
         }
+        if mode == PropertyRead::Update
+            && stored.is_none()
+            && let (Some(class), Some(slot)) = (&class, &accessible)
+            && !self.typed_property_uninitialized(class, object, slot)
+            && self
+                .property_hook(class, object, &key, PropertyHook::Get)
+                .is_none()
+        {
+            return self
+                .create_updated_property(object, class, slot, &name)
+                .map(|value| ReadProperty::stored(value).into());
+        }
         let Some(class) = class.filter(|class| {
             class
                 .magic

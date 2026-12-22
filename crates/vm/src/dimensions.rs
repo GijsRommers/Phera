@@ -210,6 +210,10 @@ impl Vm {
                 )
                 .await?
             } else {
+                let missing = match mode {
+                    FetchMode::Isset | FetchMode::Empty if steps.peek().is_none() => Missing::Isset,
+                    _ => missing,
+                };
                 self.ordinary_step(current, step, missing)?
             };
         }

@@ -39,7 +39,7 @@ impl Vm {
                         // A leading integer with trailing data (`"1x"`): PHP
                         // warns and uses the leading integer on a read and for
                         // `??`; isset/empty see no offset at all.
-                        if asking_whether_it_exists {
+                        if missing == Missing::Isset {
                             return Ok(Value::Null);
                         }
                         self.warn(format!(

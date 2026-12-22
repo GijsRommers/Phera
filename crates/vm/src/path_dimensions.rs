@@ -1,7 +1,7 @@
 //! Indexed property paths validate the container before converting an offset.
 //! `$object->items[1.5]++` converts the key once for both the read and the write.
 
-use phera_bytecode::Reg;
+use phera_bytecode::{Reg, Step};
 use phera_extension_api::{NativeError, NativeResult};
 use phera_value::{ArrayKey, Diagnostics, Value};
 
@@ -53,9 +53,16 @@ impl Vm {
             }
             Value::Float(f) => {
                 if missing == Missing::Isset {
-                    // isset/empty use the array-key conversion: a deprecation
-                    // when truncation loses precision, a warning for NAN/INF.
-                    ArrayKey::Int(phera_value::float_to_key_int(*f, &mut diagnostics.buffer))
+                    // isset/empty warn of a float that is no integer at all,
+                    // and then of every one that loses precision.
+                    let index = phera_value::float_to_int_cast(*f, &mut diagnostics.buffer);
+                    if index as f64 != *f {
+                        diagnostics.buffer.deprecated(format!(
+                            "Implicit conversion from float {} to int loses precision",
+                            phera_value::float_repr(*f)
+                        ));
+                    }
+                    ArrayKey::Int(index)
                 } else {
                     if missing == Missing::Warn {
                         diagnostics
@@ -69,8 +76,14 @@ impl Vm {
                     ArrayKey::Int(phera_value::float_to_int_cast(*f, &mut silent))
                 }
             }
-            Value::InternedStr(s) => s.to_array_key(),
-            Value::String(s) => ArrayKey::from_string(s.clone()),
+            Value::InternedStr(s) => {
+                string_position(s.to_array_key(), missing, &mut diagnostics.buffer)
+            }
+            Value::String(s) => string_position(
+                ArrayKey::from_string(s.clone()),
+                missing,
+                &mut diagnostics.buffer,
+            ),
             Value::Array(_) => {
                 if missing == Missing::Isset {
                     return Ok(ArrayKey::Int(i64::MIN));
@@ -153,6 +166,14 @@ impl Vm {
         Ok(())
     }
 
+    /// `$list[] .= "x"` reads the element it is about to append as null.
+    pub(crate) fn check_append_update(&mut self, current: &Value) -> Result<(), NativeError> {
+        if matches!(current, Value::InternedStr(_) | Value::String(_)) {
+            return Err(NativeError::error("[] operator not supported for strings"));
+        }
+        self.check_write_container(current)
+    }
+
     /// The keys of a write to a path of `[...]` steps, converted level by
     /// level as PHP does: each level is checked first
     /// ([`Vm::check_write_container`]), then its offset converted, so a
@@ -190,20 +211,27 @@ impl Vm {
     }
 
     /// During read-modify-write, a missing parent dimension becomes an array.
-    /// `write` is what follows the last read, and `None` for a parent.
+    /// `next` is the step after this one, and `write` what follows the last.
     pub(crate) fn read_writable_index(
         &mut self,
         current: Value,
         key: &ArrayKey,
-        write: Option<PropertyWrite>,
+        next: Option<Step>,
+        write: PropertyWrite,
     ) -> NativeResult {
-        if let (Some(write), Value::InternedStr(_) | Value::String(_), ArrayKey::Int(_)) =
-            (write, &current, key)
-        {
-            return Err(NativeError::error(match write {
-                PropertyWrite::Increment => "Cannot increment/decrement string offsets",
-                _ => "Cannot use assign-op operators with string offsets",
-            }));
+        if let (Value::InternedStr(_) | Value::String(_), ArrayKey::Int(_)) = (&current, key) {
+            return Err(match (next, write) {
+                (Some(step), _) => crate::path_update::string_offset_parent(matches!(
+                    step,
+                    Step::Property(_) | Step::DynamicProperty(_)
+                )),
+                (None, PropertyWrite::Increment) => {
+                    NativeError::error("Cannot increment/decrement string offsets")
+                }
+                (None, _) => {
+                    NativeError::error("Cannot use assign-op operators with string offsets")
+                }
+            });
         }
         if matches!(current, Value::Null | Value::Bool(false)) {
             self.warn(format!("Undefined array key {}", display_key(key)));
@@ -217,6 +245,7 @@ impl Vm {
         &mut self,
         current: &Value,
         register: Reg,
+        next: Option<Step>,
     ) -> Result<Option<ArrayKey>, NativeError> {
         match current {
             Value::Array(_) => {}
@@ -229,7 +258,19 @@ impl Vm {
                 return Ok(None);
             }
             Value::InternedStr(_) | Value::String(_) => {
-                return Err(NativeError::error("Cannot unset string offsets"));
+                let parent = match next {
+                    Some(step) => match self.path_string_index_key(register, Missing::Warn)? {
+                        ArrayKey::Int(_) => {
+                            Some(matches!(step, Step::Property(_) | Step::DynamicProperty(_)))
+                        }
+                        _ => None,
+                    },
+                    None => None,
+                };
+                return Err(match parent {
+                    Some(property) => crate::path_update::string_offset_parent(property),
+                    None => NativeError::error("Cannot unset string offsets"),
+                });
             }
             Value::Object(object) => {
                 return Err(NativeError::error(format!(
@@ -290,25 +331,13 @@ impl Vm {
             return Ok(value);
         }
         if property.is_some() {
-            if mutation == Mutation::Unset {
+            if mutation == Mutation::Unset && property.is_some_and(|property| property.ty.is_some())
+            {
                 return Ok(Value::Null);
             }
         } else {
-            if class.is_readonly || class.origin == crate::classes::class::ClassOrigin::Closure {
-                return Err(NativeError::error(format!(
-                    "Cannot create dynamic property {}::${name}",
-                    class.name
-                )));
-            }
-            if !class.allows_dynamic_properties {
-                self.diagnostic(
-                    "Deprecated",
-                    format!(
-                        "Creation of dynamic property {}::${name} is deprecated",
-                        class.name
-                    ),
-                );
-            }
+            self.notice_static_instance_access(&class, &name);
+            self.announce_dynamic_property(&class, object, &name)?;
         }
         let value = if mutation == Mutation::Unset {
             Value::Null
@@ -317,6 +346,57 @@ impl Vm {
         };
         crate::property_storage::write(object, key.clone(), value.clone());
         Ok(value)
+    }
+
+    /// A write is about to create a property its class does not declare.
+    pub(crate) fn announce_dynamic_property(
+        &mut self,
+        class: &crate::classes::Class,
+        object: &phera_value::Object,
+        name: &str,
+    ) -> Result<(), NativeError> {
+        if class.is_readonly
+            || class.kind == phera_bytecode::ClassKind::Enum
+            || class.origin == crate::classes::class::ClassOrigin::Closure
+            || crate::generators::generator_object(object)
+        {
+            return Err(NativeError::error(format!(
+                "Cannot create dynamic property {}::${name}",
+                phera_value::class_display_name(&class.name)
+            )));
+        }
+        if !class.allows_dynamic_properties {
+            self.diagnostic(
+                "Deprecated",
+                format!(
+                    "Creation of dynamic property {}::${name} is deprecated",
+                    class.name
+                ),
+            );
+        }
+        Ok(())
+    }
+
+    /// `$object->count++` of a property that is not there. PHP creates it as
+    /// null, and only then warns that it was undefined.
+    #[cold]
+    pub(crate) fn create_updated_property(
+        &mut self,
+        object: &phera_value::Object,
+        class: &crate::classes::Class,
+        key: &ArrayKey,
+        name: &str,
+    ) -> NativeResult {
+        self.notice_static_instance_access(class, name);
+        if class.default_keyed(key, |_| true).is_none() {
+            self.announce_dynamic_property(class, object, name)?;
+        }
+        crate::property_storage::write(object, key.clone(), Value::Null);
+        self.warn(format!(
+            "Undefined property: {}::${name}",
+            object.class.name()
+        ));
+        Ok(Value::Null)
     }
 
     pub(crate) fn read_path_index(
@@ -366,6 +446,28 @@ impl Vm {
         }
         Ok(Value::Null)
     }
+}
+
+/// `$string["1"]` and `$string[" 1"]` are byte 1, and so is `$string["1x"]`
+/// with a warning, except to isset and empty. Any other string names no byte.
+fn string_position(key: ArrayKey, missing: Missing, diagnostics: &mut dyn Diagnostics) -> ArrayKey {
+    let Some(bytes) = key.as_str_bytes() else {
+        return key;
+    };
+    let parsed = phera_value::parse_numeric(bytes);
+    let Some(phera_value::NumVal::Int(index)) = parsed.value else {
+        return key;
+    };
+    if !parsed.exact {
+        if missing == Missing::Isset {
+            return key;
+        }
+        diagnostics.warning(format!(
+            "Illegal string offset \"{}\"",
+            String::from_utf8_lossy(bytes)
+        ));
+    }
+    ArrayKey::Int(index)
 }
 
 pub(crate) fn accepts_promoted_array(ty: &phera_bytecode::Type) -> bool {
