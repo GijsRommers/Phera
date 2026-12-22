@@ -168,6 +168,50 @@ async fn recycled_object_graphs_match_fresh_requests() {
     }
 }
 
+/// One request writes to the boot's objects in every way a script can; the
+/// two after it must print what PHP prints for a request that did not.
+#[tokio::test(flavor = "current_thread")]
+async fn no_write_to_a_recycled_graph_reaches_the_next_request() {
+    const WRITES: usize = 39;
+    /// Ends in an uncaught exception, whose report names the script's path.
+    const UNCAUGHT: usize = 30;
+    let source = include_str!("snapshots/graph_writes.php");
+    let site = Site::new("graph-writes-oracle");
+    let script = site.root.join("oracle.php");
+    std::fs::write(&script, source).unwrap();
+    let Some(php) = phera_extension_api::testing::oracle::find_php() else {
+        eprintln!("skipped: no PHP to compare with");
+        return;
+    };
+    let expected: Vec<String> = (0..=WRITES)
+        .map(|write| {
+            let output = Command::new(&php)
+                .arg("-n")
+                .arg(&script)
+                .env("MUTATE", write.to_string())
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        })
+        .collect();
+    let writes: Vec<usize> = (1..=WRITES).flat_map(|write| [0, 0, write]).collect();
+    let writes = [writes, vec![0, 0]].concat();
+    let targets: Vec<String> = writes.iter().map(|n| format!("/?mutate={n}")).collect();
+    let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+    let answers = boot_and_answer("graph-writes", source, &targets)
+        .await
+        .unwrap();
+    for (index, (write, answer)) in writes.iter().zip(&answers).enumerate() {
+        let before = index.checked_sub(1).map(|index| writes[index]);
+        if *write != UNCAUGHT {
+            assert_eq!(answer, &expected[*write], "write {write} after {before:?}");
+        }
+        if *write != 0 {
+            assert_ne!(answer, &expected[0], "write {write} changes the report");
+        }
+    }
+}
+
 /// Boots `source` as a site's index.php and answers `targets` from forks
 /// of it, or reports why it did not keep a snapshot.
 async fn boot_and_answer(
