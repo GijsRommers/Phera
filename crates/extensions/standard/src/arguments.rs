@@ -1,5 +1,6 @@
 //! Reading arguments beyond what `phera_extension_api::args` offers.
 
+use phera_extension_api::Flag;
 use std::rc::Rc;
 
 use phera_extension_api::{Context, NativeError, PhpArray, PhpString, Value, args};
@@ -21,8 +22,8 @@ pub(crate) fn required_array(arguments: &[Value], index: usize) -> &Rc<PhpArray>
 /// ```
 pub(crate) fn given_type(value: &Value) -> String {
     match value {
-        Value::Bool(false) => "false".into(),
-        Value::Bool(true) => "true".into(),
+        Value::Boolean(Flag::False) => "false".into(),
+        Value::Boolean(Flag::True) => "true".into(),
         _ => value.type_name(),
     }
 }

@@ -340,7 +340,7 @@ async fn marker_flags(
     let value = argument_value(context, argument).await?;
     let Value::Int(flags) = value else {
         let actual = match value {
-            Value::Bool(value) => value.to_string(),
+            Value::Boolean(value) => value.get().to_string(),
             other => other.type_name(),
         };
         return Err(NativeError::error(format!(

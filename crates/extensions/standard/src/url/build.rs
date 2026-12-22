@@ -137,7 +137,7 @@ fn build(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
             query.extend_from_slice(&key_bytes);
             query.push(b'=');
             match &*value {
-                Value::Bool(boolean) => query.push(if *boolean { b'1' } else { b'0' }),
+                Value::Boolean(boolean) => query.push(if boolean.get() { b'1' } else { b'0' }),
                 other => {
                     let string = to_php_string(other, context.diagnostics())?;
                     encode_into(&mut query, string.as_bytes(), encoding);

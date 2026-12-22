@@ -2,6 +2,7 @@
 
 use phera_bytecode::{IterId, Reg, Target};
 use phera_extension_api::NativeError;
+use phera_value::Flag;
 use phera_value::{ArrayKey, Value};
 
 use crate::{AccessPath, Vm, calls::frame};
@@ -58,8 +59,8 @@ impl Vm {
             self.warn(format!(
                 "foreach() argument must be of type array|object, {} given",
                 match element {
-                    Value::Bool(true) => "true".into(),
-                    Value::Bool(false) => "false".into(),
+                    Value::Boolean(Flag::True) => "true".into(),
+                    Value::Boolean(Flag::False) => "false".into(),
                     _ => element.type_name(),
                 }
             ));
@@ -97,8 +98,8 @@ impl Vm {
             self.warn(format!(
                 "foreach() argument must be of type array|object, {} given",
                 match value {
-                    Value::Bool(true) => "true".into(),
-                    Value::Bool(false) => "false".into(),
+                    Value::Boolean(Flag::True) => "true".into(),
+                    Value::Boolean(Flag::False) => "false".into(),
                     _ => value.type_name(),
                 }
             ));

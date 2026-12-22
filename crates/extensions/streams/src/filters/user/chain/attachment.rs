@@ -1,5 +1,6 @@
 //! A PHP filter takes over the chain when its first callback stage is attached.
 
+use phera_extension_api::Flag;
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -75,7 +76,7 @@ pub(in crate::filters) async fn attach(
         };
         if matches!(
             invoke(context, &filter, "oncreate", Vec::new()).await?,
-            Some(Value::Bool(false))
+            Some(Value::Boolean(Flag::False))
         ) {
             context.warning(format!(
                 "{function}(): Unable to create or locate filter \"{display_name}\""

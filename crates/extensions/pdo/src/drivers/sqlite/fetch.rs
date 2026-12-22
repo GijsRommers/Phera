@@ -2,6 +2,7 @@
 
 use crate::drivers::Prepared;
 use crate::statement::state;
+use phera_extension_api::Flag;
 use phera_extension_api::{Context, LocalFuture, NativeResult, Object, Value};
 use std::rc::Rc;
 
@@ -98,7 +99,7 @@ pub fn fetch<'a>(
     Box::pin(async move {
         if matches!(
             fill(context, this.as_ref(), false).await?,
-            Value::Bool(false)
+            Value::Boolean(Flag::False)
         ) {
             return Ok(Value::Bool(false));
         }

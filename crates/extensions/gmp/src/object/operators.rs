@@ -3,6 +3,7 @@
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::Zero;
+use phera_extension_api::Flag;
 use phera_extension_api::{
     Context, Diagnostics, NativeBinaryOp as Op, NativeComparison, NativeError, NativeUnaryOp,
     Object, Value,
@@ -48,17 +49,19 @@ fn operand(context: &mut dyn Context, value: &Value) -> Result<BigInt> {
             return integer::parse(string.as_bytes(), 0)
                 .ok_or_else(|| NativeError::value_error("Number is not an integer string"));
         }
-        Value::Bool(flag) if !context.strict_types() => Some(BigInt::from(i32::from(*flag))),
-        Value::Float(float)
+        Value::Boolean(flag) if !context.strict_types() => {
+            Some(BigInt::from(i32::from(flag.get())))
+        }
+        Value::Double(float)
             if !context.strict_types()
-                && *float >= i64::MIN as f64
-                && *float < -(i64::MIN as f64) =>
+                && float.get() >= i64::MIN as f64
+                && float.get() < -(i64::MIN as f64) =>
         {
-            let int = *float as i64;
-            if int as f64 != *float {
+            let int = float.get() as i64;
+            if int as f64 != float.get() {
                 context.deprecated(format!(
                     "Implicit conversion from float {} to int loses precision",
-                    value::float_repr(*float)
+                    value::float_repr(float.get())
                 ));
             }
             Some(BigInt::from(int))
@@ -69,8 +72,8 @@ fn operand(context: &mut dyn Context, value: &Value) -> Result<BigInt> {
         NativeError::type_error(format!(
             "Number must be of type GMP|string|int, {} given",
             match value {
-                Value::Bool(true) => "true".into(),
-                Value::Bool(false) => "false".into(),
+                Value::Boolean(Flag::True) => "true".into(),
+                Value::Boolean(Flag::False) => "false".into(),
                 _ => value.type_name(),
             }
         ))
@@ -94,7 +97,7 @@ fn shift(context: &mut dyn Context, op: Op, left: &Value, right: &Value) -> Resu
     let bits = match right {
         Value::Int(integer) => *integer,
         Value::Object(object) if object.class.name() == "GMP" => integer::to_int(&number(object)),
-        Value::Float(_) => value::to_int(right, context.diagnostics())?,
+        Value::Double(_) => value::to_int(right, context.diagnostics())?,
         Value::InternedStr(text) => {
             let numeric = value::parse_numeric(text.as_bytes());
             match numeric.value {
@@ -192,7 +195,7 @@ pub(super) fn binary(
             let order = match (left, right) {
                 (Value::Null, _) => Ordering::Less,
                 (_, Value::Null) => Ordering::Greater,
-                (Value::Bool(_), _) | (_, Value::Bool(_)) => {
+                (Value::Boolean(_), _) | (_, Value::Boolean(_)) => {
                     value::to_bool(left).cmp(&value::to_bool(right))
                 }
                 _ => operand(context, left)?.cmp(&operand(context, right)?),

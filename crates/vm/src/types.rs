@@ -2,6 +2,7 @@
 
 use phera_bytecode::{Type, TypeMask};
 use phera_extension_api::{NativeError, NativeResult};
+use phera_value::Flag;
 use phera_value::{Value, to_bool};
 use phera_value::{is_numeric, to_float, to_int};
 
@@ -26,10 +27,10 @@ impl From<bool> for TypeChecking {
 pub(crate) fn own_type(value: &Value) -> TypeMask {
     match value {
         Value::Null => TypeMask::NULL,
-        Value::Bool(true) => TypeMask::TRUE,
-        Value::Bool(false) => TypeMask::FALSE,
+        Value::Boolean(Flag::True) => TypeMask::TRUE,
+        Value::Boolean(Flag::False) => TypeMask::FALSE,
         Value::Int(_) => TypeMask::INT,
-        Value::Float(_) => TypeMask::FLOAT,
+        Value::Double(_) => TypeMask::FLOAT,
         Value::InternedStr(_) | Value::String(_) => TypeMask::STRING,
         Value::Array(_) => TypeMask::ARRAY,
         Value::Object(_) => TypeMask::OBJECT,
@@ -40,7 +41,7 @@ pub(crate) fn own_type(value: &Value) -> TypeMask {
 /// Property diagnostics distinguish both boolean literals and hide anonymous class identities.
 pub(crate) fn property_value_type(value: &Value) -> String {
     match &*value.deref() {
-        Value::Bool(value) => value.to_string(),
+        Value::Boolean(value) => value.get().to_string(),
         Value::Object(object) => phera_value::class_display_name(object.class.name()).to_owned(),
         value => value.type_name(),
     }
@@ -153,7 +154,7 @@ pub(crate) fn coerce_in_scope(
         "must be of type {}, {} given",
         declared,
         match &value {
-            Value::Bool(b) => b.to_string(),
+            Value::Boolean(b) => b.get().to_string(),
             Value::Object(object) =>
                 phera_value::class_display_name(object.class.name()).to_owned(),
             _ => value.type_name(),
@@ -240,7 +241,7 @@ fn coerce_scalar(
             "float" if numeric => Some(Value::Float(to_float(value, diagnostics)?)),
             "string" => Some(phera_value::to_string_value(value, diagnostics)?),
             "bool" => {
-                if matches!(value, Value::Float(float) if float.is_nan()) {
+                if matches!(value, Value::Double(float) if float.get().is_nan()) {
                     phera_value::Diagnostics::warning(
                         diagnostics,
                         "unexpected NAN value was coerced to bool".to_owned(),
@@ -281,7 +282,7 @@ fn weak_int(
     const LIMIT: f64 = 9_223_372_036_854_775_808.0;
 
     let (float, written_as) = match value {
-        Value::Float(float) => (*float, None),
+        Value::Double(float) => (float.get(), None),
         Value::InternedStr(_) | Value::String(_) => {
             let text = value.str_ref().expect("checked string");
             match phera_value::parse_numeric(text.as_bytes()).value {

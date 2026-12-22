@@ -5,6 +5,7 @@
 //! filter_var('no', FILTER_VALIDATE_BOOLEAN, ['options' => ['default' => 42]]); // 42
 //! ```
 
+use phera_extension_api::Flag;
 use phera_extension_api::{Context, NativeError, NativeResult, PhpArray, PhpString, Value};
 
 use crate::catalog::FILTERS;
@@ -154,7 +155,8 @@ async fn dispatch(
 fn or_default(value: Value, options: &Options) -> Value {
     if matches!(
         (&value, options.failure),
-        (Value::Bool(false), Failure::False | Failure::Throw) | (Value::Null, Failure::Null)
+        (Value::Boolean(Flag::False), Failure::False | Failure::Throw)
+            | (Value::Null, Failure::Null)
     ) && let Some(default) = options.get("default")
     {
         return default.deref().clone();
@@ -168,7 +170,7 @@ async fn callback(context: &mut dyn Context, input: Value, options: &Options) ->
             context
                 .call(&Value::from("is_callable"), vec![callback.clone()])
                 .await?,
-            Value::Bool(true)
+            Value::Boolean(Flag::True)
         )
     {
         return context.call(callback, vec![input]).await;

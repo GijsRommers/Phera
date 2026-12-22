@@ -167,7 +167,7 @@ impl Vm {
             return Ok(scope);
         }
         if !phera_extension_api::NativeEnv::strict_types(self)
-            && matches!(scope, Value::Bool(_) | Value::Int(_) | Value::Float(_))
+            && matches!(scope, Value::Boolean(_) | Value::Int(_) | Value::Double(_))
         {
             let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
             let scope = phera_value::to_php_string(&scope, &mut diagnostics.buffer)?;

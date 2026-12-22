@@ -148,8 +148,11 @@ impl ArrayKey {
     pub fn from_value_diag(value: &Value, diag: &mut dyn Diagnostics) -> Result<ArrayKey, OpError> {
         match &*value.deref() {
             Value::Int(i) => Ok(ArrayKey::Int(*i)),
-            Value::Bool(b) => Ok(ArrayKey::Int(*b as i64)),
-            Value::Float(f) => Ok(ArrayKey::Int(crate::convert::float_to_key_int(*f, diag))),
+            Value::Boolean(b) => Ok(ArrayKey::Int(b.get() as i64)),
+            Value::Double(f) => Ok(ArrayKey::Int(crate::convert::float_to_key_int(
+                f.get(),
+                diag,
+            ))),
             Value::Null => {
                 diag.deprecated(
                     "Using null as an array offset is deprecated, use an empty string instead"

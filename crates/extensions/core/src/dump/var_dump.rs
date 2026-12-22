@@ -94,14 +94,14 @@ impl<const COUNTS: bool> Style for VarDump<'_, COUNTS> {
     ) {
         Self::lead(out, place);
         match value {
-            Value::Bool(flag) => out.extend_from_slice(format!("bool({flag})").as_bytes()),
+            Value::Boolean(flag) => out.extend_from_slice(format!("bool({flag:?})").as_bytes()),
             Value::Int(int) => out.extend_from_slice(format!("int({int})").as_bytes()),
-            Value::Float(float) => {
+            Value::Double(float) => {
                 out.extend_from_slice(
                     format!(
                         "float({})",
                         float_repr_with_precision(
-                            *float,
+                            float.get(),
                             phera_extension_api::serialization::precision(context)
                         )
                     )

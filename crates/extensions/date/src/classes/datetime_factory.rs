@@ -264,15 +264,15 @@ pub fn from_timestamp(
 ) -> NativeResult {
     let (timestamp, micros) = match arguments[0] {
         Value::Int(timestamp) => (timestamp, 0),
-        Value::Float(value) if (i64::MIN as f64..-(i64::MIN as f64)).contains(&value) => {
-            let fraction = (value.fract() * 1_000_000.0).round() as i64;
+        Value::Double(value) if (i64::MIN as f64..-(i64::MIN as f64)).contains(&value.get()) => {
+            let fraction = (value.get().fract() * 1_000_000.0).round() as i64;
             (
-                (value as i64).wrapping_add(fraction.div_euclid(1_000_000)),
+                (value.get() as i64).wrapping_add(fraction.div_euclid(1_000_000)),
                 fraction.rem_euclid(1_000_000),
             )
         }
-        Value::Float(value) => {
-            let shown = php_g(value);
+        Value::Double(value) => {
+            let shown = php_g(value.get());
             let bounds = format!("{} and {}.999999", i64::MIN, i64::MAX);
             return Err(NativeError::throw(
                 "DateRangeError",

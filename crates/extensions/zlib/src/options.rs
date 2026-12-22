@@ -1,5 +1,6 @@
 //! zlib stream options are validated before any compressor state is allocated.
 
+use phera_extension_api::Flag;
 use phera_extension_api::{
     ArrayKey, Context, NativeError, PhpArray, Value,
     value::{to_int, to_php_string},
@@ -68,8 +69,8 @@ pub(crate) fn dictionary(
             "{}(): Argument #2 ($options) must be of type zero-terminated string or array, {} given",
             function,
             match given {
-                Value::Bool(true) => "true".into(),
-                Value::Bool(false) => "false".into(),
+                Value::Boolean(Flag::True) => "true".into(),
+                Value::Boolean(Flag::False) => "false".into(),
                 value => value.type_name(),
             }
         ))),

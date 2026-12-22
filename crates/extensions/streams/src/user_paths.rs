@@ -1,5 +1,6 @@
 //! `mkdir('virtual://logs', recursive: true)` passes the permissions and flags to PHP.
 
+use phera_extension_api::Flag;
 use phera_extension_api::{Context, NativeResult, Value};
 
 use crate::user_file::{invoke, missing};
@@ -30,7 +31,7 @@ pub(crate) async fn method(
     if result.is_none() {
         missing(context, &object, function, method, "");
     }
-    let success = matches!(result, Some(Value::Bool(true)));
+    let success = matches!(result, Some(Value::Boolean(Flag::True)));
     if success {
         crate::user_stat::clear(context, &[])?;
     }

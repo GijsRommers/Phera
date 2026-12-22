@@ -57,9 +57,11 @@ impl Vm {
                 [Some(first), Some(target)] => {
                     self.relation_answer(query, first, target, query.default_allow_string())
                 }
-                [Some(first), Some(target), Some(Value::Bool(allow_string))] => {
-                    self.relation_answer(query, first, target, *allow_string)
-                }
+                [
+                    Some(first),
+                    Some(target),
+                    Some(Value::Boolean(allow_string)),
+                ] => self.relation_answer(query, first, target, allow_string.get()),
                 _ => None,
             });
         self.finish_query(answer.map(Value::Bool), call, destination)

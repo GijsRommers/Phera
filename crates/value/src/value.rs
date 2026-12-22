@@ -1,5 +1,6 @@
 //! PHP value model. See `docs/architecture.md`, section 3.
 
+use crate::{Double, Flag};
 use std::cell::{Ref, RefCell};
 use std::fmt;
 use std::rc::Rc;
@@ -10,13 +11,17 @@ use crate::intern::{InternedStr, StrRef};
 use crate::object::{Object, Resource};
 use crate::string::PhpString;
 
+/// A PHP value: a kind and one word. Every payload is an integer or a
+/// pointer, so that a value is passed, returned and moved in two registers
+/// (see `crate::scalar`). [`Value::Bool`] and [`Value::Float`] make the two
+/// kinds whose payload has a type of its own.
 #[derive(Clone, Default)]
 pub enum Value {
     #[default]
     Null,
-    Bool(bool),
+    Boolean(Flag),
     Int(i64),
-    Float(f64),
+    Double(Double),
     /// Immortal deduplicated string: `Copy`, zero `Rc`, zero `Drop`, and
     /// pointer equality (`std::ptr::eq`) for exact byte equality.
     InternedStr(&'static InternedStr),
@@ -49,6 +54,22 @@ impl std::ops::Deref for ValueRef<'_> {
             ValueRef::Direct(v) => v,
             ValueRef::Indirect(r) => r,
         }
+    }
+}
+
+#[expect(
+    non_snake_case,
+    reason = "the constructors read like the kinds beside them"
+)]
+impl Value {
+    #[inline(always)]
+    pub const fn Bool(value: bool) -> Self {
+        Self::Boolean(Flag::new(value))
+    }
+
+    #[inline(always)]
+    pub const fn Float(value: f64) -> Self {
+        Self::Double(Double::new(value))
     }
 }
 
@@ -159,9 +180,9 @@ impl Value {
     pub fn type_name(&self) -> String {
         match &*self.deref() {
             Value::Null => "null".into(),
-            Value::Bool(_) => "bool".into(),
+            Value::Boolean(_) => "bool".into(),
             Value::Int(_) => "int".into(),
-            Value::Float(_) => "float".into(),
+            Value::Double(_) => "float".into(),
             Value::InternedStr(_) | Value::String(_) => "string".into(),
             Value::Array(_) => "array".into(),
             Value::Object(o) => o.class.name().to_string(),
@@ -176,9 +197,9 @@ impl Value {
     pub fn gettype_name(&self) -> &'static str {
         match &*self.deref() {
             Value::Null => "NULL",
-            Value::Bool(_) => "boolean",
+            Value::Boolean(_) => "boolean",
             Value::Int(_) => "integer",
-            Value::Float(_) => "double",
+            Value::Double(_) => "double",
             Value::InternedStr(_) | Value::String(_) => "string",
             Value::Array(_) => "array",
             Value::Object(_) => "object",
@@ -197,13 +218,13 @@ impl Value {
         matches!(&*self.deref(), Value::Null)
     }
     pub fn is_bool(&self) -> bool {
-        matches!(&*self.deref(), Value::Bool(_))
+        matches!(&*self.deref(), Value::Boolean(_))
     }
     pub fn is_int(&self) -> bool {
         matches!(&*self.deref(), Value::Int(_))
     }
     pub fn is_float(&self) -> bool {
-        matches!(&*self.deref(), Value::Float(_))
+        matches!(&*self.deref(), Value::Double(_))
     }
     pub fn is_string(&self) -> bool {
         matches!(&*self.deref(), Value::InternedStr(_) | Value::String(_))
@@ -224,7 +245,7 @@ impl Value {
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
         crate::ops::compare::strict_equals(self, other, &mut crate::error::NoDiagnostics)
-            .map(|v| matches!(v, Value::Bool(true)))
+            .map(|v| matches!(v, Value::Boolean(Flag::True)))
             .unwrap_or(false)
     }
 }
@@ -233,9 +254,9 @@ impl fmt::Debug for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Value::Null => write!(f, "Null"),
-            Value::Bool(b) => write!(f, "Bool({b})"),
+            Value::Boolean(b) => write!(f, "Bool({b:?})"),
             Value::Int(i) => write!(f, "Int({i})"),
-            Value::Float(x) => write!(f, "Float({x:?})"),
+            Value::Double(x) => write!(f, "Float({x:?})"),
             Value::InternedStr(s) => write!(f, "String({s:?})"),
             Value::String(s) => write!(f, "String({s:?})"),
             Value::Array(a) => write!(f, "Array({a:?})"),

@@ -16,9 +16,9 @@ pub fn increment(v: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
             Some(x) => Value::Int(x),
             None => Value::Float(*i as f64 + 1.0),
         }),
-        Value::Float(f) => Ok(Value::Float(f + 1.0)),
+        Value::Double(f) => Ok(Value::Float(f.get() + 1.0)),
         Value::Null => Ok(Value::Int(1)),
-        Value::Bool(_) => {
+        Value::Boolean(_) => {
             d.warning(
                 "Increment on type bool has no effect, this will change in the next major version of PHP"
                     .to_string(),
@@ -60,7 +60,7 @@ pub fn decrement(v: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
             Some(x) => Value::Int(x),
             None => Value::Float(*i as f64 - 1.0),
         }),
-        Value::Float(f) => Ok(Value::Float(f - 1.0)),
+        Value::Double(f) => Ok(Value::Float(f.get() - 1.0)),
         Value::Null => {
             d.warning(
                 "Decrement on type null has no effect, this will change in the next major version of PHP"
@@ -68,7 +68,7 @@ pub fn decrement(v: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
             );
             Ok(v)
         }
-        Value::Bool(_) => {
+        Value::Boolean(_) => {
             d.warning(
                 "Decrement on type bool has no effect, this will change in the next major version of PHP"
                     .to_string(),

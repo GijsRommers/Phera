@@ -190,7 +190,7 @@ impl NativeSort {
         diagnostics: &mut dyn Diagnostics,
     ) -> Option<[Value; 2]> {
         if !self.swapped
-            && let Value::Bool(greater) = result
+            && let Value::Boolean(greater) = result
         {
             if !self.deprecated {
                 diagnostics.deprecated(format!(
@@ -200,7 +200,7 @@ impl NativeSort {
                 ));
                 self.deprecated = true;
             }
-            if !greater {
+            if !greater.get() {
                 self.swapped = true;
                 return Some(self.arguments());
             }

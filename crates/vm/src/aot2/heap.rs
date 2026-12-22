@@ -174,12 +174,12 @@ impl Heap {
     fn classify(value: &Value) -> Result<Aot2Val, u64> {
         Err(match value {
             Value::Null => return Ok(Aot2Val::NULL),
-            Value::Bool(value) => return Ok(Aot2Val::bool(*value)),
+            Value::Boolean(value) => return Ok(Aot2Val::bool(value.get())),
             Value::Int(value) => match Aot2Val::int48(*value) {
                 Some(word) => return Ok(word),
                 None => Aot2Val::TAG_OTHER,
             },
-            Value::Float(value) => return Ok(Aot2Val::float(*value)),
+            Value::Double(value) => return Ok(Aot2Val::float(value.get())),
             Value::InternedStr(string) => {
                 return Ok(Aot2Val(Aot2Val::TAG_INTERNED | u64::from(string.id())));
             }

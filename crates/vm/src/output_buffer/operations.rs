@@ -3,6 +3,7 @@
 //! is disabled for subsequent writes.
 
 use phera_extension_api::{NativeEnv, NativeError, NativeResult};
+use phera_value::Flag;
 use phera_value::{Value, to_php_string};
 
 use crate::Vm;
@@ -306,8 +307,8 @@ impl Vm {
             Ok(Value::Bool(false))
         };
         let replacement = match result {
-            Ok(Value::Bool(false)) => Ok(None),
-            Ok(Value::Bool(true)) => Ok(Some(Vec::new())),
+            Ok(Value::Boolean(Flag::False)) => Ok(None),
+            Ok(Value::Boolean(Flag::True)) => Ok(Some(Vec::new())),
             Ok(value) => to_php_string(&value, self.diagnostics())
                 .map(|string| Some(string.as_bytes().to_vec()))
                 .map_err(NativeError::from),

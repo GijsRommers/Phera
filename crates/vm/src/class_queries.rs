@@ -92,8 +92,8 @@ impl Vm {
             .plain_window(call, &[1, 2])
             .and_then(|window| match window.as_slice() {
                 [Some(name)] => self.exists_answer(kind, name, true),
-                [Some(name), Some(Value::Bool(autoload))] => {
-                    self.exists_answer(kind, name, *autoload)
+                [Some(name), Some(Value::Boolean(autoload))] => {
+                    self.exists_answer(kind, name, autoload.get())
                 }
                 _ => None,
             });

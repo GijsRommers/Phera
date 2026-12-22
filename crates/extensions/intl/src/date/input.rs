@@ -84,7 +84,7 @@ pub fn calendar(value: &Value, site: &str, index: usize) -> Result<Option<i64>, 
     match &*value.deref() {
         Value::Null => Ok(Some(1)),
         Value::Int(value) => Ok(matches!(value, 0 | 1).then_some(*value)),
-        Value::Bool(value) => Ok(Some(i64::from(*value))),
+        Value::Boolean(value) => Ok(Some(i64::from(value.get()))),
         Value::Object(object) if object.class.is_instance_of("IntlCalendar") => {
             crate::calendar::calendar_type(object).map(Some)
         }
@@ -113,7 +113,7 @@ pub(super) fn format(
 ) -> NativeResult {
     let (timestamp, micros) = match &*value.deref() {
         Value::Int(value) => (*value, 0),
-        Value::Float(value) => numeric(*value),
+        Value::Double(value) => numeric(value.get()),
         Value::InternedStr(value) => {
             let text = String::from_utf8_lossy(value.as_bytes());
             let Ok(value) = text.trim().parse::<f64>() else {

@@ -1,5 +1,6 @@
 //! `count` and its alias `sizeof`.
 
+use phera_extension_api::Flag;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -75,8 +76,8 @@ fn count_as(name: &str, context: &mut dyn Context, arguments: &[Value]) -> Nativ
     let value = args::value(arguments, 0);
     let Value::Array(array) = value else {
         let given = match value {
-            Value::Bool(true) => "true".to_string(),
-            Value::Bool(false) => "false".to_string(),
+            Value::Boolean(Flag::True) => "true".to_string(),
+            Value::Boolean(Flag::False) => "false".to_string(),
             other => other.type_name(),
         };
         return Err(NativeError::type_error(format!(

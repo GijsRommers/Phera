@@ -1,5 +1,6 @@
 //! `(new PhpToken(T_STRING, "name"))->is([T_STRING, "other"])` returns true.
 
+use phera_extension_api::Flag;
 use std::rc::Rc;
 
 use phera_extension_api::{
@@ -167,8 +168,8 @@ fn matches_kind(this: &Object, kind: &Value, array_entry: bool) -> Result<bool, 
                 "must be of type string|int|array"
             };
             let given = match kind {
-                Value::Bool(true) => "true".to_string(),
-                Value::Bool(false) => "false".to_string(),
+                Value::Boolean(Flag::True) => "true".to_string(),
+                Value::Boolean(Flag::False) => "false".to_string(),
                 other => other.type_name(),
             };
             Err(NativeError::type_error(format!(

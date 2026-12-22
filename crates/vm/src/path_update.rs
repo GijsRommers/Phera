@@ -1,5 +1,6 @@
 //! Iterative copy-on-write reconstruction for nested PHP array and string writes.
 
+use phera_value::Flag;
 use std::{cell::RefCell, rc::Rc};
 
 use phera_extension_api::NativeError;
@@ -67,7 +68,7 @@ fn walk(
                 .try_borrow_mut()
                 .map_err(|_| internal_error!("borrowed reference"))?;
             if matches!(key, PathKey::Index(_))
-                && (slot.is_null() || matches!(*slot, Value::Bool(false)))
+                && (slot.is_null() || matches!(*slot, Value::Boolean(Flag::False)))
                 && mutation != crate::access_mode::Mutation::Unset
             {
                 crate::typed_references::check_reference_array_promotion(reference, references)?;
@@ -98,7 +99,7 @@ fn walk(
                 });
             }
             PathKey::Index(key) => {
-                if current.is_null() || matches!(current, Value::Bool(false)) {
+                if current.is_null() || matches!(current, Value::Boolean(Flag::False)) {
                     *current = Value::Array(Rc::new(PhpArray::new()));
                 }
                 if let Value::InternedStr(interned) = *current {

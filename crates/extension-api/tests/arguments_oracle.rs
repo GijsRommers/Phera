@@ -125,12 +125,12 @@ fn column_row() -> PhpArray {
     for (_, value) in values() {
         let candidates = match &value {
             Value::Int(_) | Value::String(_) => vec![value.clone()],
-            Value::Float(float) => {
+            Value::Double(float) => {
                 let text = phera_extension_api::value::to_php_string(&value, &mut diagnostics)
                     .expect("float to string");
                 let mut candidates = vec![Value::String(text)];
-                if float.is_finite() && float.abs() < 9e18 {
-                    candidates.push(Value::Int(*float as i64));
+                if float.get().is_finite() && float.get().abs() < 9e18 {
+                    candidates.push(Value::Int(float.get() as i64));
                 }
                 candidates
             }
@@ -158,7 +158,7 @@ fn abs(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
         Value::Int(int) => int
             .checked_abs()
             .map_or(Value::Float(-(*int as f64)), Value::Int),
-        Value::Float(float) => Value::Float(float.abs()),
+        Value::Double(float) => Value::Float(float.get().abs()),
         other => other.clone(),
     })
 }

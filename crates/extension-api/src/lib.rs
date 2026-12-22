@@ -27,7 +27,7 @@ pub use phera_source::{CompileDiagnostic, CompileDiagnosticKind, CompileDiagnost
 pub use phera_value as value;
 pub use phera_value::ObjectCast as NativeCastKind;
 pub use phera_value::{
-    ArrayKey, Diagnostics, InternedStr, Object, PhpArray, PhpString, StrRef, Value,
+    ArrayKey, Diagnostics, Double, Flag, InternedStr, Object, PhpArray, PhpString, StrRef, Value,
 };
 
 pub use arguments::{

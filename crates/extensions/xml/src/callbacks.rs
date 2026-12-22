@@ -4,6 +4,7 @@
 //! xml_set_character_data_handler($parser, [$feed, 'text']);
 //! ```
 
+use phera_extension_api::Flag;
 use phera_extension_api::{Context, NativeError, NativeResult, Value, args};
 
 use crate::bindings::{State, receiver};
@@ -71,9 +72,9 @@ fn classify(
     let value = args::value(arguments, index);
     match value {
         Value::Null => return Callback::Set(None),
-        Value::Bool(_) | Value::Int(_) | Value::Float(_) if !context.strict_types() => {
+        Value::Boolean(_) | Value::Int(_) | Value::Double(_) if !context.strict_types() => {
             return Callback::Name {
-                empty: matches!(value, Value::Bool(false)),
+                empty: matches!(value, Value::Boolean(Flag::False)),
             };
         }
         Value::InternedStr(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {}

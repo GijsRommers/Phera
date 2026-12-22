@@ -149,8 +149,8 @@ fn type_name(value: &Value) -> &'static str {
     match value {
         Value::Int(_) => "int",
         Value::InternedStr(_) | Value::String(_) => "string",
-        Value::Float(_) => "float",
-        Value::Bool(_) => "bool",
+        Value::Double(_) => "float",
+        Value::Boolean(_) => "bool",
         Value::Null => "null",
         Value::Array(_) => "array",
         _ => "object",

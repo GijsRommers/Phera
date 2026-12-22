@@ -1,5 +1,6 @@
 //! Ordered membership and search. `array_search("b", ["x" => "b"])` returns `"x"`.
 
+use phera_extension_api::Flag;
 use phera_extension_api::value::{loose_equals, strict_equals};
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, Registry,
@@ -18,7 +19,7 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
 }
 
 fn can_search_sync(slots: &[Option<Value>]) -> bool {
-    if matches!(slots.get(2), Some(Some(Value::Bool(true)))) {
+    if matches!(slots.get(2), Some(Some(Value::Boolean(Flag::True)))) {
         return true;
     }
     let [Some(needle), Some(Value::Array(haystack)), ..] = slots else {
@@ -145,7 +146,7 @@ impl Equality {
         };
         Ok(matches!(
             compare(left, right, diagnostics)?,
-            Value::Bool(true)
+            Value::Boolean(Flag::True)
         ))
     }
 }

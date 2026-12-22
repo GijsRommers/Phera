@@ -26,6 +26,7 @@ mod password_info;
 mod password_options;
 mod passwords;
 
+use phera_extension_api::Flag;
 use phera_extension_api::{Extension, NativeError, Registry, Value};
 
 pub struct Hash;
@@ -63,8 +64,8 @@ impl Extension for Hash {
 /// rather than `bool`, otherwise the type or the class.
 fn given(value: &Value) -> String {
     match value {
-        Value::Bool(true) => "true".to_string(),
-        Value::Bool(false) => "false".to_string(),
+        Value::Boolean(Flag::True) => "true".to_string(),
+        Value::Boolean(Flag::False) => "false".to_string(),
         other => other.type_name(),
     }
 }

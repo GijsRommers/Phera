@@ -119,9 +119,9 @@ fn encode_key(key: &ArrayKey) -> String {
 pub fn encode(value: &Value) -> String {
     match value {
         Value::Null => "N".to_string(),
-        Value::Bool(flag) => format!("B:{}", u8::from(*flag)),
+        Value::Boolean(flag) => format!("B:{}", u8::from(flag.get())),
         Value::Int(int) => format!("I:{int}"),
-        Value::Float(float) => encode_float(*float),
+        Value::Double(float) => encode_float(float.get()),
         Value::InternedStr(string) => format!("S:{}", hex(string.as_bytes())),
         Value::String(string) => format!("S:{}", hex(string.as_bytes())),
         Value::Array(array) => {
@@ -175,16 +175,16 @@ pub fn encode_case(
 pub fn php_literal(value: &Value) -> String {
     match value {
         Value::Null => "null".to_string(),
-        Value::Bool(flag) => flag.to_string(),
+        Value::Boolean(flag) => flag.get().to_string(),
         Value::Int(i64::MIN) => "PHP_INT_MIN".to_string(),
         Value::Int(int) => int.to_string(),
-        Value::Float(float) if float.is_nan() => "NAN".to_string(),
-        Value::Float(float) if float.is_infinite() => {
-            if *float > 0.0 { "INF" } else { "-INF" }.to_string()
+        Value::Double(float) if float.get().is_nan() => "NAN".to_string(),
+        Value::Double(float) if float.get().is_infinite() => {
+            if float.get() > 0.0 { "INF" } else { "-INF" }.to_string()
         }
         // The shortest representation reads back as the same float, and the
         // cast keeps `1` a float and `-0` negative.
-        Value::Float(float) => format!("(float)\"{}\"", float_repr(*float)),
+        Value::Double(float) => format!("(float)\"{}\"", float_repr(float.get())),
         Value::InternedStr(_) | Value::String(_) => {
             let escaped: String = value
                 .as_str_bytes()

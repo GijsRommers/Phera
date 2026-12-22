@@ -169,8 +169,8 @@ fn select_scalar_array<'a>(
     for candidate in candidates {
         let replace = match (best, candidate) {
             (Value::Int(best), Value::Int(candidate)) => extremum.prefers(candidate, best),
-            (Value::Float(best), Value::Float(candidate)) => {
-                extremum.prefers(0, threeway(*best, *candidate))
+            (Value::Double(best), Value::Double(candidate)) => {
+                extremum.prefers(0, threeway(best.get(), candidate.get()))
             }
             (Value::InternedStr(best), Value::InternedStr(candidate)) => {
                 extremum.prefers(0, smart_strcmp(best.as_bytes(), candidate.as_bytes()))
@@ -271,7 +271,7 @@ async fn select_with_objects<'a>(
 /// (so two large ints are never rounded to equal floats).
 fn exact_float(value: &Value) -> Option<f64> {
     match value {
-        Value::Float(number) => Some(*number),
+        Value::Double(number) => Some(number.get()),
         Value::Int(integer) if (*integer as f64) as i128 == i128::from(*integer) => {
             Some(*integer as f64)
         }

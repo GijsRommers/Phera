@@ -3,6 +3,7 @@
 
 use phera_bytecode::Reg;
 use phera_extension_api::{NativeError, NativeResult};
+use phera_value::Flag;
 use phera_value::{ArrayKey, Value};
 
 use crate::{
@@ -53,7 +54,7 @@ impl Vm {
     pub(crate) fn check_write_container(&mut self, current: &Value) -> Result<(), NativeError> {
         match current {
             Value::Array(_) | Value::Null | Value::InternedStr(_) | Value::String(_) => {}
-            Value::Bool(false) => self.diagnostic(
+            Value::Boolean(Flag::False) => self.diagnostic(
                 "Deprecated",
                 "Automatic conversion of false to array is deprecated".into(),
             ),
@@ -106,7 +107,7 @@ impl Vm {
 
     /// During read-modify-write, a missing parent dimension becomes an array.
     pub(crate) fn read_writable_index(&mut self, current: Value, key: &ArrayKey) -> NativeResult {
-        if matches!(current, Value::Null | Value::Bool(false)) {
+        if matches!(current, Value::Null | Value::Boolean(Flag::False)) {
             self.warn(format!("Undefined array key {}", display_key(key)));
             return Ok(Value::Null);
         }
@@ -122,7 +123,7 @@ impl Vm {
         match current {
             Value::Array(_) => {}
             Value::Null => return Ok(None),
-            Value::Bool(false) => {
+            Value::Boolean(Flag::False) => {
                 self.diagnostic(
                     "Deprecated",
                     "Automatic conversion of false to array is deprecated".into(),
@@ -181,9 +182,9 @@ impl Vm {
         let name = crate::path_update::property_name(key);
         if let Some(property) = property
             && mutation != Mutation::Unset
-            && stored
-                .as_ref()
-                .is_none_or(|value| matches!(&*value.deref(), Value::Null | Value::Bool(false)))
+            && stored.as_ref().is_none_or(|value| {
+                matches!(&*value.deref(), Value::Null | Value::Boolean(Flag::False))
+            })
         {
             check_property_array_promotion(property)?;
         }

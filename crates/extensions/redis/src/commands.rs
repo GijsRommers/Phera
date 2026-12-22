@@ -81,8 +81,8 @@ impl<'a> Builder<'a> {
             Value::Int(i) => {
                 self.command.arg(*i);
             }
-            Value::Bool(v) => {
-                self.command.arg(i32::from(*v));
+            Value::Boolean(v) => {
+                self.command.arg(i32::from(v.get()));
             }
             _ => {
                 self.command.arg(string(value));

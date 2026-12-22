@@ -102,14 +102,14 @@ fn restore_into(data: &PhpArray, period: &mut Period) -> Result<(), NativeError>
         return Err(invalid());
     }
     period.recurrences = *recurrences;
-    let Some(Value::Bool(include_start)) = get("include_start_date") else {
+    let Some(Value::Boolean(include_start)) = get("include_start_date") else {
         return Err(invalid());
     };
-    period.include_start = *include_start;
-    let Some(Value::Bool(include_end)) = get("include_end_date") else {
+    period.include_start = include_start.get();
+    let Some(Value::Boolean(include_end)) = get("include_end_date") else {
         return Err(invalid());
     };
-    period.include_end = *include_end;
+    period.include_end = include_end.get();
     period.initialized = true;
     Ok(())
 }

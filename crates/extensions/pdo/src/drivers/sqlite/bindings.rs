@@ -1,6 +1,7 @@
 //! SQLite binds `PARAM_BOOL` floats as integers; PDO normalizes integer inputs first.
 
 use crate::parameters::{Binding, ParameterType};
+use phera_extension_api::Flag;
 use phera_extension_api::value::{to_bool, to_int, to_php_string};
 use phera_extension_api::{Context, NativeError, Value};
 use phera_sqlite::Cell;
@@ -11,7 +12,7 @@ pub fn normalize(context: &mut dyn Context, binding: &mut Binding) -> Result<(),
         (ParameterType::String, value) if !value.is_null() => {
             Value::String(to_php_string(value, context.diagnostics())?)
         }
-        (ParameterType::Int, Value::Bool(value)) => Value::Int(i64::from(*value)),
+        (ParameterType::Int, Value::Boolean(value)) => Value::Int(i64::from(value.get())),
         (ParameterType::Bool, Value::Int(_)) => Value::Bool(to_bool(&value)),
         _ => value,
     };
@@ -68,11 +69,12 @@ pub fn read_execute_value(context: &mut dyn Context, value: &Value) -> Result<Ce
             let (digits, start) = integer_digits(*number);
             digits[start..].to_vec()
         }
-        Value::Float(number) if !number.is_nan() => {
-            float_repr_with_precision(*number, context.diagnostics().float_precision()).into_bytes()
+        Value::Double(number) if !number.get().is_nan() => {
+            float_repr_with_precision(number.get(), context.diagnostics().float_precision())
+                .into_bytes()
         }
-        Value::Bool(true) => vec![b'1'],
-        Value::Bool(false) => Vec::new(),
+        Value::Boolean(Flag::True) => vec![b'1'],
+        Value::Boolean(Flag::False) => Vec::new(),
         _ => to_php_string(&value, context.diagnostics())?.into_bytes(),
     };
     Ok(Cell::Text(bytes))

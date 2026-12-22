@@ -1,5 +1,6 @@
 //! Adversarial callbacks must preserve positions and finish within a finite budget.
 
+use phera_extension_api::Flag;
 use std::cmp::Ordering;
 
 use phera_ext_standard::php_sort_order;
@@ -105,7 +106,7 @@ fn callback_sorts_finish_with_constant_comparisons_on_large_inputs() {
             let mut task = std::task::Context::from_waker(std::task::Waker::noop());
             assert!(matches!(
                 future.as_mut().poll(&mut task),
-                std::task::Poll::Ready(Ok(Value::Bool(true)))
+                std::task::Poll::Ready(Ok(Value::Boolean(Flag::True)))
             ));
             drop(future);
             println!("{name}, constant {result}: {} comparisons", context.calls);

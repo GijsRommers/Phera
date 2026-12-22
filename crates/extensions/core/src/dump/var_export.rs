@@ -149,14 +149,14 @@ impl Style for VarExport {
         context: &mut dyn Context,
     ) {
         match value {
-            Value::Bool(flag) => out.extend_from_slice(flag.to_string().as_bytes()),
+            Value::Boolean(flag) => out.extend_from_slice(flag.get().to_string().as_bytes()),
             // The literal 9223372036854775808 is a float, so PHP writes the
             // smallest int as an expression.
             Value::Int(i64::MIN) => out.extend_from_slice(b"-9223372036854775807-1"),
             Value::Int(int) => out.extend_from_slice(int.to_string().as_bytes()),
-            Value::Float(float) => out.extend_from_slice(
+            Value::Double(float) => out.extend_from_slice(
                 float_source(
-                    *float,
+                    float.get(),
                     phera_extension_api::serialization::precision(context),
                 )
                 .as_bytes(),

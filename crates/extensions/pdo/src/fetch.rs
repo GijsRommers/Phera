@@ -192,8 +192,8 @@ pub(crate) fn stringify(
     if !attributes.stringify || value.is_null() {
         return Ok(value);
     }
-    if let Value::Bool(value) = value {
-        return Ok(Value::from(if value { "1" } else { "0" }));
+    if let Value::Boolean(value) = value {
+        return Ok(Value::from(if value.get() { "1" } else { "0" }));
     }
     Ok(Value::String(to_php_string(&value, context.diagnostics())?))
 }

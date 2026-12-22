@@ -43,9 +43,9 @@ fn find_method<'a>(registry: &'a Registry, class: &str, name: &str) -> &'a Metho
 fn values_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Null, Value::Null) => true,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Boolean(a), Value::Boolean(b)) => a.get() == b.get(),
         (Value::Int(a), Value::Int(b)) => a == b,
-        (Value::Float(a), Value::Float(b)) => a == b,
+        (Value::Double(a), Value::Double(b)) => a.get() == b.get(),
         (a, b) if a.str_ref().is_some() && b.str_ref().is_some() => {
             a.str_ref().map(|s| s.as_bytes()) == b.str_ref().map(|s| s.as_bytes())
         }

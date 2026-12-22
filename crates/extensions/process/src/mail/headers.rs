@@ -195,7 +195,7 @@ fn display(bytes: &[u8]) -> String {
 
 fn value_name(value: &Value) -> String {
     match &*value.deref() {
-        Value::Bool(value) => value.to_string(),
+        Value::Boolean(value) => value.get().to_string(),
         value => value.type_name(),
     }
 }

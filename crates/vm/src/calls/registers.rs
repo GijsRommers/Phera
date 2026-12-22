@@ -570,9 +570,9 @@ impl<const FIXED: bool> Tail<'_, FIXED> {
     pub(crate) fn truthy(&self, reg: Reg) -> Option<bool> {
         let operand = self.slot(reg)?;
         Some(match operand.as_ref().as_ref()? {
-            Value::Bool(value) => *value,
+            Value::Boolean(value) => value.get(),
             // A NaN condition warns at the branch, including through an alias.
-            Value::Float(value) if value.is_nan() => return None,
+            Value::Double(value) if value.get().is_nan() => return None,
             Value::Reference(_) => return None,
             other => phera_value::to_bool(other),
         })

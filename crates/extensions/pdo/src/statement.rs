@@ -1,5 +1,6 @@
 //! Prepared statements retain their PDO connection: `$stmt = $pdo->prepare('SELECT :id')`.
 
+use phera_extension_api::Flag;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -223,7 +224,7 @@ async fn create(
         } else {
             execute_named(context, Some(object.clone()), Vec::new(), method).await
         };
-        if executed.is_err() || matches!(&executed, Ok(Value::Bool(false))) {
+        if executed.is_err() || matches!(&executed, Ok(Value::Boolean(Flag::False))) {
             let statement = state(Some(object))?;
             let statement = statement.borrow();
             *statement.connection.error.borrow_mut() = statement.error.clone();

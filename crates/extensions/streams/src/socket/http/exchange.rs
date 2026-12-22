@@ -108,7 +108,7 @@ fn build_request(
         _ => Bytes::new(),
     };
     let version = match option(options, "protocol_version") {
-        Some(Value::Float(number)) if *number == 1.0 => Version::HTTP_10,
+        Some(Value::Double(number)) if number.get() == 1.0 => Version::HTTP_10,
         _ => Version::HTTP_11,
     };
     let mut builder = Request::builder().method(method).uri(path).version(version);

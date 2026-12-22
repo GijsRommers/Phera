@@ -372,13 +372,13 @@ fn write_scalar(
 ) -> bool {
     match value {
         Value::Null => output.null(),
-        Value::Bool(boolean) => output.boolean(*boolean),
+        Value::Boolean(boolean) => output.boolean(boolean.get()),
         Value::Int(integer) => output.integer(*integer),
-        Value::Float(float) => {
+        Value::Double(float) => {
             let precision =
                 *cached_precision.get_or_insert_with(|| context.serialization_precision());
-            if precision >= 0 || !output.short_float(*float) {
-                with_float_repr(*float, precision, |decimal| output.float(decimal));
+            if precision >= 0 || !output.short_float(float.get()) {
+                with_float_repr(float.get(), precision, |decimal| output.float(decimal));
             }
         }
         Value::InternedStr(string) => output.string(string.as_bytes()),

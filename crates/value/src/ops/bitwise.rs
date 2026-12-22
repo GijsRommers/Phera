@@ -1,5 +1,6 @@
 //! Bitwise operators: `&`, `|`, `^`, `~`, `<<`, `>>`.
 
+use crate::Flag;
 use crate::error::{Diagnostics, ErrorKind, OpError};
 use crate::ops::{deref_clone, try_get_long2};
 use crate::string::PhpString;
@@ -61,8 +62,8 @@ pub fn bitwise_not(a: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError>
     let a = deref_clone(a);
     match &a {
         Value::Int(x) => Ok(Value::Int(!x)),
-        Value::Float(f) => {
-            let l = crate::convert::float_to_key_int(*f, d);
+        Value::Double(f) => {
+            let l = crate::convert::float_to_key_int(f.get(), d);
             Ok(Value::Int(!l))
         }
         Value::InternedStr(_) | Value::String(_) => Ok(Value::String(PhpString::from(
@@ -83,8 +84,8 @@ pub fn bitwise_not(a: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError>
 /// style messages: `true`/`false` for bools, the class name for objects.
 pub(crate) fn value_name(v: &Value) -> String {
     match &v {
-        Value::Bool(true) => "true".to_string(),
-        Value::Bool(false) => "false".to_string(),
+        Value::Boolean(Flag::True) => "true".to_string(),
+        Value::Boolean(Flag::False) => "false".to_string(),
         Value::Null => "null".to_string(),
         Value::Array(_) => "array".to_string(),
         Value::Object(o) => o.class.name().to_string(),

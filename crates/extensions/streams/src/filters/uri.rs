@@ -1,6 +1,7 @@
 //! `php://filter/read=string.rot13/resource=report.txt` opens a filtered stream.
 
 use percent_encoding::percent_decode;
+use phera_extension_api::Flag;
 use phera_extension_api::{Context, NativeError, Value};
 
 use super::{Direction, Filter, Filters, MAX_STAGES};
@@ -158,7 +159,7 @@ pub(crate) async fn open_request_filter(
                         (directions, Placement::Uri),
                     )
                     .await?;
-                    if !matches!(created, Value::Bool(true)) {
+                    if !matches!(created, Value::Boolean(Flag::True)) {
                         cannot_create_uri(context, function, &name);
                     }
                 } else if let Some(filter) =

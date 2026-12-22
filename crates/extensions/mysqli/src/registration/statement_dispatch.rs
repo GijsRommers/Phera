@@ -1,5 +1,6 @@
 //! `mysqli_stmt_execute($stmt)` and `$stmt->execute()` share the same prepared handle.
 
+use phera_extension_api::Flag;
 use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, Object, Value, args};
 use std::rc::Rc;
 
@@ -62,7 +63,7 @@ pub fn connection_call<const OP: usize, const METHOD: bool>(
         };
         let prepared =
             statements::prepare(c, state.clone(), args::bytes(a, 0).to_vec(), call).await?;
-        if !matches!(prepared, Value::Bool(true)) {
+        if !matches!(prepared, Value::Boolean(Flag::True)) {
             return Ok(prepared);
         }
         if OP == PREPARE {
@@ -70,7 +71,7 @@ pub fn connection_call<const OP: usize, const METHOD: bool>(
         }
         let result =
             statements::execute(c, state.clone(), args::array(a, 1).map(Rc::as_ref), call).await?;
-        if !matches!(result, Value::Bool(true)) {
+        if !matches!(result, Value::Boolean(Flag::True)) {
             return Ok(result);
         }
         let rows = state.borrow_mut().rows.take();

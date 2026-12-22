@@ -203,7 +203,7 @@ fn flag(array: &PhpArray, key: &str) -> Result<bool, String> {
         .map(|value| value.deref().clone())
     {
         None | Some(Value::Null) => Ok(false),
-        Some(Value::Bool(flag)) => Ok(flag),
+        Some(Value::Boolean(flag)) => Ok(flag.get()),
         Some(other) => Err(format!(
             "\"{key}\" must be a boolean, got {}",
             other.type_name()

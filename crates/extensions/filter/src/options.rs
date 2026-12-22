@@ -5,6 +5,7 @@
 //! filter_var('1', FILTER_VALIDATE_INT, FILTER_FORCE_ARRAY); // [1]
 //! ```
 
+use phera_extension_api::Flag;
 use phera_extension_api::value::{to_float, to_int};
 use phera_extension_api::{ArrayKey, Context, NativeError, Param, ParamType, Value, prepare_call};
 
@@ -64,8 +65,8 @@ impl Call {
             Ok(()) => Ok(std::mem::take(&mut value[0])),
             Err(_) => {
                 let given = match &value[0] {
-                    Value::Bool(true) => "true".into(),
-                    Value::Bool(false) => "false".into(),
+                    Value::Boolean(Flag::True) => "true".into(),
+                    Value::Boolean(Flag::False) => "false".into(),
                     other => other.type_name(),
                 };
                 Err(NativeError::type_error(format!(

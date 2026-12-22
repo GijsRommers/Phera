@@ -3,6 +3,7 @@
 
 use phera_bytecode::{CallbackArguments, Reg};
 use phera_extension_api::NativeError;
+use phera_value::Flag;
 use phera_value::Value;
 
 use crate::Vm;
@@ -54,8 +55,8 @@ impl Vm {
 
     pub(crate) fn callback_array_type_error(value: Value) -> NativeError {
         let given = match value {
-            Value::Bool(true) => "true".into(),
-            Value::Bool(false) => "false".into(),
+            Value::Boolean(Flag::True) => "true".into(),
+            Value::Boolean(Flag::False) => "false".into(),
             value => value.type_name(),
         };
         NativeError::type_error(format!(

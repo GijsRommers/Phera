@@ -235,7 +235,8 @@ fn base_convert(context: &mut dyn Context, arguments: &[Value]) -> NativeResult 
     }
     match parse(context, args::bytes(arguments, 0), from) {
         Value::Int(number) => Ok(Value::from(integer_digits(number as u64, to as u64))),
-        Value::Float(mut number) => {
+        Value::Double(number) => {
+            let mut number = number.get();
             if !number.is_finite() {
                 return Err(NativeError::value_error(format!(
                     "An infinite value cannot be converted to base {to}"

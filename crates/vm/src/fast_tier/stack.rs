@@ -208,17 +208,17 @@ impl FastStack {
                     self.tags[r] = TAG_NULL;
                     self.bits[r] = 0;
                 }
-                Some(Value::Bool(b)) => {
+                Some(Value::Boolean(b)) => {
                     self.tags[r] = TAG_BOOL;
-                    self.bits[r] = u64::from(b);
+                    self.bits[r] = u64::from(b.get());
                 }
                 Some(Value::Int(i)) => {
                     self.tags[r] = TAG_INT;
                     self.bits[r] = i as u64;
                 }
-                Some(Value::Float(f)) => {
+                Some(Value::Double(f)) => {
                     self.tags[r] = TAG_FLOAT;
-                    self.bits[r] = f.to_bits();
+                    self.bits[r] = f.get().to_bits();
                 }
                 Some(other) => {
                     let idx = self.alloc_heap(other);

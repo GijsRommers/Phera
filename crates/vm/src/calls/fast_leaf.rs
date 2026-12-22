@@ -229,7 +229,7 @@ impl Machine<'_> {
                         // A NaN float warns when coerced: leave it to the
                         // general branch handler.
                         && !matches!(value, Value::Object(_) | Value::Reference(_))
-                        && !matches!(&value, Value::Float(float) if float.is_nan()) =>
+                        && !matches!(&value, Value::Double(float) if float.get().is_nan()) =>
                 {
                     let positive = matches!(code[position.ip], I::JumpIf { .. });
                     let next = if phera_value::to_bool(&value) == positive {

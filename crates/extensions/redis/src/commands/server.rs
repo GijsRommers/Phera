@@ -118,8 +118,8 @@ pub fn build(name: &str, a: &[Value], b: &mut Builder<'_>) -> Result<bool, Nativ
             }
         }
         "flushdb" | "flushall" => {
-            if let Some(Value::Bool(sync)) = a.first() {
-                b.token(if *sync { "SYNC" } else { "ASYNC" });
+            if let Some(Value::Boolean(sync)) = a.first() {
+                b.token(if sync.get() { "SYNC" } else { "ASYNC" });
             }
         }
         _ => return Ok(false),

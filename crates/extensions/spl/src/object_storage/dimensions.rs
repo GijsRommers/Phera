@@ -68,7 +68,7 @@ fn object(value: Value, method: &str) -> Result<Rc<Object>, NativeError> {
         Value::Object(object) => Ok(object.clone()),
         value => {
             let given = match value {
-                Value::Bool(value) => value.to_string(),
+                Value::Boolean(value) => value.get().to_string(),
                 value => value.type_name(),
             };
             Err(NativeError::type_error(format!(

@@ -127,9 +127,9 @@ impl Machine<'_> {
                         matches!(
                             v,
                             Value::Null
-                                | Value::Bool(_)
+                                | Value::Boolean(_)
                                 | Value::Int(_)
-                                | Value::Float(_)
+                                | Value::Double(_)
                                 | Value::InternedStr(_)
                                 | Value::String(_)
                         )

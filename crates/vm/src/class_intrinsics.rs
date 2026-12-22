@@ -2,6 +2,7 @@
 
 use phera_bytecode::ClassKind;
 use phera_extension_api::{NativeError, NativeResult};
+use phera_value::Flag;
 use phera_value::{PhpArray, Value};
 
 use crate::{Vm, calls::callback_binding::ArgumentOrigin, function_introspection::deprecated};
@@ -281,8 +282,8 @@ fn check_object_or_class(function: ClassFunction, value: &Value) -> Result<(), N
         return Ok(());
     }
     let given = match value {
-        Value::Bool(true) => "true".into(),
-        Value::Bool(false) => "false".into(),
+        Value::Boolean(Flag::True) => "true".into(),
+        Value::Boolean(Flag::False) => "false".into(),
         value => value.type_name(),
     };
     Err(NativeError::type_error(format!(

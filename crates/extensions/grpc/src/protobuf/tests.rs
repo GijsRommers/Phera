@@ -48,9 +48,9 @@ fn schema(messages: Vec<(&str, Value)>) -> Schema {
 fn render(value: &Value) -> String {
     match value {
         Value::Null => "null".into(),
-        Value::Bool(flag) => flag.to_string(),
+        Value::Boolean(flag) => flag.get().to_string(),
         Value::Int(number) => number.to_string(),
-        Value::Float(number) => format!("{number:?}"),
+        Value::Double(number) => format!("{number:?}"),
         Value::Array(array) => {
             let items: Vec<String> = array
                 .iter()

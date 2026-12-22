@@ -43,7 +43,7 @@ use crate::fast::{ScalarStep, store};
 /// object may run `__toString`) converts in the general handler.
 fn cast_to_string(operand: Option<&Option<Value>>) -> Option<Value> {
     match operand? {
-        Some(value @ (Value::Int(_) | Value::Bool(_) | Value::Null)) => {
+        Some(value @ (Value::Int(_) | Value::Boolean(_) | Value::Null)) => {
             phera_value::to_string_value(value, &mut phera_value::NoDiagnostics).ok()
         }
         Some(Value::String(text)) => Some(Value::String(text.clone())),
@@ -56,12 +56,12 @@ fn cast_to_string(operand: Option<&Option<Value>>) -> Option<Value> {
 /// a resource and a NaN (which warns).
 fn cast_to_bool(operand: Option<&Option<Value>>) -> Option<Value> {
     match operand? {
-        Some(Value::Float(float)) if float.is_nan() => None,
+        Some(Value::Double(float)) if float.get().is_nan() => None,
         Some(
             value @ (Value::Null
-            | Value::Bool(_)
+            | Value::Boolean(_)
             | Value::Int(_)
-            | Value::Float(_)
+            | Value::Double(_)
             | Value::InternedStr(_)
             | Value::String(_)
             | Value::Array(_)),
@@ -77,7 +77,7 @@ fn cast_to_int(operand: Option<&Option<Value>>) -> Option<Value> {
     match operand? {
         Some(
             value @ (Value::Null
-            | Value::Bool(_)
+            | Value::Boolean(_)
             | Value::InternedStr(_)
             | Value::String(_)
             | Value::Array(_)),
@@ -338,9 +338,9 @@ pub(crate) fn cast_value<const GUARDED: bool>(
                 CastKind::String,
                 Some(Some(Value::InternedStr(_) | Value::String(_)))
             ) | (CastKind::Array, Some(Some(Value::Array(_))))
-                | (CastKind::Bool, Some(Some(Value::Bool(_))))
+                | (CastKind::Bool, Some(Some(Value::Boolean(_))))
                 | (CastKind::Int, Some(Some(Value::Int(_))))
-                | (CastKind::Float, Some(Some(Value::Float(_))))
+                | (CastKind::Float, Some(Some(Value::Double(_))))
         )
     {
         return ScalarStep::Complete;
@@ -357,18 +357,18 @@ pub(crate) fn cast_operand(to: CastKind, operand: Option<&Option<Value>>) -> Opt
         CastKind::String => cast_to_string(operand),
         CastKind::Int => match operand {
             Some(Some(Value::Int(value))) => Some(Value::Int(*value)),
-            Some(Some(Value::Float(value)))
-                if value.is_finite()
-                    && *value >= -9223372036854775808.0
-                    && *value < 9223372036854775808.0 =>
+            Some(Some(Value::Double(value)))
+                if value.get().is_finite()
+                    && value.get() >= -9223372036854775808.0
+                    && value.get() < 9223372036854775808.0 =>
             {
-                Some(Value::Int(*value as i64))
+                Some(Value::Int(value.get() as i64))
             }
             other => cast_to_int(other),
         },
         CastKind::Bool => cast_to_bool(operand),
         CastKind::Float => match operand {
-            Some(Some(Value::Float(value))) => Some(Value::Float(*value)),
+            Some(Some(Value::Double(value))) => Some(Value::Float(value.get())),
             Some(Some(Value::Int(value))) => Some(Value::Float(*value as f64)),
             _ => None,
         },
@@ -377,8 +377,8 @@ pub(crate) fn cast_operand(to: CastKind, operand: Option<&Option<Value>>) -> Opt
             Some(Some(Value::Null)) => Some(crate::arrays::new_array(0)),
             Some(Some(
                 value @ (Value::Int(_)
-                | Value::Float(_)
-                | Value::Bool(_)
+                | Value::Double(_)
+                | Value::Boolean(_)
                 | Value::InternedStr(_)
                 | Value::String(_)),
             )) => Some(Value::from(phera_value::PhpArray::from_values(
@@ -549,7 +549,7 @@ pub(crate) fn key_exists(key: &Value, array: &Value) -> Option<bool> {
     };
     Some(match key {
         Value::Int(integer) => array.get_int(*integer).is_some(),
-        Value::Bool(boolean) => array.get_int(i64::from(*boolean)).is_some(),
+        Value::Boolean(boolean) => array.get_int(i64::from(boolean.get())).is_some(),
         Value::InternedStr(string) => array.contains_interned(string),
         Value::String(string) => array.get_str(string).is_some(),
         _ => return None,
@@ -702,9 +702,9 @@ fn is_plain(value: &Value) -> bool {
     matches!(
         value,
         Value::Null
-            | Value::Bool(_)
+            | Value::Boolean(_)
             | Value::Int(_)
-            | Value::Float(_)
+            | Value::Double(_)
             | Value::InternedStr(_)
             | Value::String(_)
     )
@@ -830,7 +830,7 @@ fn simple_comparison(op: BinaryOp, left: &Value, right: &Value) -> Option<bool> 
     };
     match (left, right) {
         (Value::Null, Value::Null) => return Some(equal),
-        (Value::Bool(a), Value::Bool(b)) => return Some((a == b) == equal),
+        (Value::Boolean(a), Value::Boolean(b)) => return Some((a.get() == b.get()) == equal),
         (Value::Int(a), Value::Int(b)) => return Some((a == b) == equal),
         _ => {}
     }

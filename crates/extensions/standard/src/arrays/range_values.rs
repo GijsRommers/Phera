@@ -166,9 +166,9 @@ impl RangeValues {
         let values = (0..count)
             .map(|index| self.value_at(index))
             .take_while(|value| match value {
-                Value::Float(number) => !match self.direction {
-                    Direction::Increasing => *number > self.end.number,
-                    Direction::Decreasing => *number < self.end.number,
+                Value::Double(number) => !match self.direction {
+                    Direction::Increasing => number.get() > self.end.number,
+                    Direction::Decreasing => number.get() < self.end.number,
                 },
                 _ => true,
             });

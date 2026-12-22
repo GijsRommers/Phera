@@ -32,11 +32,11 @@ pub(crate) fn describe(value: &Value) -> String {
 pub(crate) fn describe_with_limit(value: &Value, limit: usize) -> String {
     match &*value.deref() {
         Value::Null => "NULL".into(),
-        Value::Bool(value) => value.to_string(),
+        Value::Boolean(value) => value.get().to_string(),
         Value::Int(value) => value.to_string(),
-        Value::Float(value) => {
-            let mut text = float_to_string_precision14(*value);
-            if value.is_finite() && !text.contains(['.', 'E']) {
+        Value::Double(value) => {
+            let mut text = float_to_string_precision14(value.get());
+            if value.get().is_finite() && !text.contains(['.', 'E']) {
                 text.push_str(".0");
             }
             text

@@ -1,5 +1,6 @@
 //! `[1 => ['pipe', 'w'], 2 => ['redirect', 1]]` merges stderr into the stdout pipe.
 
+use phera_extension_api::Flag;
 use std::fs::OpenOptions;
 use std::io::{self, stderr, stdin, stdout};
 use std::os::fd::{AsFd, OwnedFd};
@@ -246,8 +247,8 @@ fn spec_error(message: &str) -> NativeError {
 
 pub(crate) fn given(value: &Value) -> String {
     match value.deref().clone() {
-        Value::Bool(true) => "true".to_owned(),
-        Value::Bool(false) => "false".to_owned(),
+        Value::Boolean(Flag::True) => "true".to_owned(),
+        Value::Boolean(Flag::False) => "false".to_owned(),
         other => other.type_name(),
     }
 }

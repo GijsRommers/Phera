@@ -236,7 +236,7 @@ fn configure(
         };
         match name.as_str() {
             "tls" => match &*value {
-                Value::Bool(flag) => https = *flag,
+                Value::Boolean(flag) => https = flag.get(),
                 _ => return Err(invalid()),
             },
             "caFile" => config.ca_file = Some(text()?),

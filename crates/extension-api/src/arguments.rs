@@ -18,6 +18,7 @@
 //! end of the slice. The [`args`] helpers read arguments under these
 //! guarantees.
 
+use phera_value::Flag;
 use phera_value::{
     NumVal, ObjectCast, Value, cast_to_bool, float_repr, parse_numeric, to_php_string,
 };
@@ -88,7 +89,7 @@ pub fn argument_is_ready(param: &Param, argument: &Value) -> bool {
         {
             true
         }
-        Value::Bool(_) => matches!(param.ty, P::Bool | P::ArrayOrBool),
+        Value::Boolean(_) => matches!(param.ty, P::Bool | P::ArrayOrBool),
         Value::Int(_) => matches!(
             param.ty,
             P::Int
@@ -99,7 +100,7 @@ pub fn argument_is_ready(param: &Param, argument: &Value) -> bool {
                 | P::ArrayOrInt
                 | P::RoundingModeOrInt
         ),
-        Value::Float(_) => matches!(
+        Value::Double(_) => matches!(
             param.ty,
             P::Float | P::Number | P::StringOrNumber | P::ArrayOrNumber | P::ArrayOrFloat
         ),
@@ -303,8 +304,8 @@ fn expected(param: &Param) -> String {
 /// `bool`, and the class name for an object.
 fn given_name(value: &Value) -> String {
     match value {
-        Value::Bool(true) => "true".to_string(),
-        Value::Bool(false) => "false".to_string(),
+        Value::Boolean(Flag::True) => "true".to_string(),
+        Value::Boolean(Flag::False) => "false".to_string(),
         other => other.type_name(),
     }
 }
@@ -348,7 +349,7 @@ fn convert(
         },
         ParamType::Iterable => value.is_iterable().then_some(None),
         ParamType::Bool => match value {
-            Value::Bool(_) => Some(None),
+            Value::Boolean(_) => Some(None),
             _ if strict => None,
             _ => to_bool(value, site, context).map(Some),
         },
@@ -358,7 +359,7 @@ fn convert(
             _ => to_int(value, site, context).map(Some),
         },
         ParamType::Float => match value {
-            Value::Float(_) => Some(None),
+            Value::Double(_) => Some(None),
             // An int is accepted for a float even under strict_types.
             Value::Int(int) => Some(Some(Value::Float(*int as f64))),
             _ if strict => None,
@@ -370,7 +371,7 @@ fn convert(
             _ => to_string(value, site, context).map(Some),
         },
         ParamType::Number => match value {
-            Value::Int(_) | Value::Float(_) => Some(None),
+            Value::Int(_) | Value::Double(_) => Some(None),
             _ if strict => None,
             _ => to_number(value, site, context).map(Some),
         },
@@ -396,13 +397,13 @@ fn convert(
             Value::Int(_) | Value::InternedStr(_) | Value::String(_) => Some(None),
             _ if strict => None,
             // A float that cannot be an int is kept as its string form.
-            Value::Float(float) if float.is_nan() || !fits_int(*float) => {
+            Value::Double(float) if float.get().is_nan() || !fits_int(float.get()) => {
                 to_string(value, site, context).map(Some)
             }
             _ => to_int(value, site, context).map(Some),
         },
         ParamType::StringOrNumber => match value {
-            Value::InternedStr(_) | Value::String(_) | Value::Int(_) | Value::Float(_) => {
+            Value::InternedStr(_) | Value::String(_) | Value::Int(_) | Value::Double(_) => {
                 Some(None)
             }
             _ if strict => None,
@@ -410,12 +411,12 @@ fn convert(
             _ => to_number(value, site, context).map(Some),
         },
         ParamType::ArrayOrNumber => match value {
-            Value::Array(_) | Value::Int(_) | Value::Float(_) => Some(None),
+            Value::Array(_) | Value::Int(_) | Value::Double(_) => Some(None),
             _ if strict => None,
             _ => to_number(value, site, context).map(Some),
         },
         ParamType::ArrayOrFloat => match value {
-            Value::Array(_) | Value::Float(_) => Some(None),
+            Value::Array(_) | Value::Double(_) => Some(None),
             Value::Int(i) => Some(Some(Value::Float(*i as f64))),
             _ if strict => None,
             _ => to_float(value, site, context).map(Some),
@@ -430,7 +431,7 @@ fn convert(
             matches!(value, Value::Array(_) | Value::Object(_)).then_some(None)
         }
         ParamType::ArrayOrBool => match value {
-            Value::Array(_) | Value::Bool(_) => Some(None),
+            Value::Array(_) | Value::Boolean(_) => Some(None),
             _ if strict => None,
             _ => to_bool(value, site, context).map(Some),
         },
@@ -481,7 +482,7 @@ fn to_bool(value: &Value, site: &Site<'_>, context: &mut dyn Context) -> Option<
             site.null_deprecated(context);
             Some(Value::Bool(false))
         }
-        Value::Int(_) | Value::Float(_) | Value::InternedStr(_) | Value::String(_) => {
+        Value::Int(_) | Value::Double(_) | Value::InternedStr(_) | Value::String(_) => {
             Some(Value::Bool(cast_to_bool(value, context.diagnostics())))
         }
         _ => None,
@@ -517,13 +518,13 @@ fn to_int(value: &Value, site: &Site<'_>, context: &mut dyn Context) -> Option<V
             site.null_deprecated(context);
             0
         }
-        Value::Bool(flag) => i64::from(*flag),
-        Value::Float(float) => float_to_int(
-            *float,
+        Value::Boolean(flag) => i64::from(flag.get()),
+        Value::Double(float) => float_to_int(
+            float.get(),
             || {
                 format!(
                     "Implicit conversion from float {} to int loses precision",
-                    float_repr(*float)
+                    float_repr(float.get())
                 )
             },
             context,
@@ -555,7 +556,7 @@ fn to_float(value: &Value, site: &Site<'_>, context: &mut dyn Context) -> Option
             site.null_deprecated(context);
             0.0
         }
-        Value::Bool(flag) => f64::from(u8::from(*flag)),
+        Value::Boolean(flag) => f64::from(u8::from(flag.get())),
         Value::InternedStr(_) | Value::String(_) => {
             match numeric(value.as_str_bytes().expect("checked string"))? {
                 NumVal::Int(int) => int as f64,
@@ -573,7 +574,7 @@ fn to_number(value: &Value, site: &Site<'_>, context: &mut dyn Context) -> Optio
             site.null_deprecated(context);
             Value::Int(0)
         }
-        Value::Bool(flag) => Value::Int(i64::from(*flag)),
+        Value::Boolean(flag) => Value::Int(i64::from(flag.get())),
         Value::InternedStr(_) | Value::String(_) => {
             match numeric(value.as_str_bytes().expect("checked string"))? {
                 NumVal::Int(int) => Value::Int(int),
@@ -591,7 +592,7 @@ fn to_string(value: &Value, site: &Site<'_>, context: &mut dyn Context) -> Optio
             site.null_deprecated(context);
             Some(Value::InternedStr(phera_value::InternedStr::empty()))
         }
-        Value::Bool(_) | Value::Int(_) | Value::Float(_) => {
+        Value::Boolean(_) | Value::Int(_) | Value::Double(_) => {
             to_php_string(value, context.diagnostics())
                 .ok()
                 .map(Value::String)
@@ -659,7 +660,7 @@ pub mod args {
 
     pub fn bool(arguments: &[Value], index: usize) -> Option<bool> {
         match arguments.get(index)? {
-            Value::Bool(value) => Some(*value),
+            Value::Boolean(value) => Some(value.get()),
             _ => None,
         }
     }
@@ -674,7 +675,7 @@ pub mod args {
     /// Reads a `Float` parameter, or the float value of a `Number` one.
     pub fn float(arguments: &[Value], index: usize) -> Option<f64> {
         match arguments.get(index)? {
-            Value::Float(value) => Some(*value),
+            Value::Double(value) => Some(value.get()),
             Value::Int(value) => Some(*value as f64),
             _ => None,
         }
