@@ -1,15 +1,13 @@
 //! Native drivers also accept numeric bindings for named SQL placeholders.
 
-use foldhash::HashMap;
-
 use crate::dsn::DriverName;
 use crate::errors::DbError;
-use crate::parameters::Binding;
+use crate::parameters::{Binding, Registered};
 use crate::placeholders::{Parameter, Sql};
 
 pub fn ordered<'a>(
     sql: &Sql,
-    bindings: &'a HashMap<String, Binding>,
+    bindings: &'a Registered,
     driver: DriverName,
 ) -> Result<Vec<&'a Binding>, DbError> {
     // With no PDO tokens, PHP accepts numeric bindings but sends SQL NULLs.

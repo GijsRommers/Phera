@@ -2,16 +2,17 @@
 
 use std::rc::Rc;
 
-use foldhash::{HashMap, HashMapExt};
+use foldhash::fast::RandomState;
+use indexmap::IndexMap;
 
 use phera_extension_api::value::{to_bool, to_int, to_php_string};
-use phera_extension_api::{ArrayKey, Context, NativeError, PhpArray, Value};
+use phera_extension_api::{ArrayKey, Context, NativeError, PhpArray, PhpString, Value};
 
 use crate::constants::{PARAM_BOOL, PARAM_INT, PARAM_LOB, PARAM_NULL, PARAM_STR};
 use crate::errors::{DbError, unsupported};
 use crate::placeholders::{Parameter, Sql};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ParameterType {
     Null,
     Int,
@@ -42,15 +43,18 @@ pub struct Binding {
 
 pub use phera_db_drivers::parameters::BoundValue;
 
+/// Parameters in the order PHP registered them, which is the order it converts them in.
+pub type Registered = IndexMap<String, Binding, RandomState>;
+
 /// The PHP array already puts sequential emulated parameters in SQL order.
 pub enum Bindings {
     Packed(Rc<PhpArray>),
-    Keyed(HashMap<String, Binding>),
+    Keyed(Registered),
 }
 
 impl Default for Bindings {
     fn default() -> Self {
-        Self::Keyed(HashMap::new())
+        Self::Keyed(Registered::default())
     }
 }
 
@@ -109,6 +113,71 @@ pub fn read_packed(
 }
 
 impl Binding {
+    /// Registering a parameter converts it, or the bound variable itself:
+    /// `$n = 5; $stmt->bindParam(1, $n);` leaves `$n` as `'5'`. Changes
+    /// nothing and returns false when `__toString()` has to run for that.
+    pub fn register_now(&mut self, context: &mut dyn Context) -> Result<bool, NativeError> {
+        let converted = match (self.kind, &*self.value.deref()) {
+            (ParameterType::String, Value::Object(_)) => return Ok(false),
+            (ParameterType::String, Value::Null | Value::String(_) | Value::InternedStr(_)) => {
+                return Ok(true);
+            }
+            (ParameterType::String, value) => {
+                Value::String(to_php_string(value, context.diagnostics())?)
+            }
+            (ParameterType::Int, Value::Bool(value)) => Value::Int(i64::from(*value)),
+            (ParameterType::Bool, Value::Int(value)) => Value::Bool(*value != 0),
+            _ => return Ok(true),
+        };
+        self.store(converted);
+        Ok(true)
+    }
+
+    pub async fn register(&mut self, context: &mut dyn Context) -> Result<(), NativeError> {
+        if !self.register_now(context)? {
+            let text = self.stringify(context).await?;
+            self.store(Value::String(text));
+        }
+        Ok(())
+    }
+
+    /// Replaces the value, or that of the bound variable.
+    pub fn store(&mut self, value: Value) {
+        let previous = if let Value::Reference(reference) = &self.value {
+            std::mem::replace(&mut *reference.borrow_mut(), value)
+        } else {
+            std::mem::replace(&mut self.value, value)
+        };
+        drop(previous);
+    }
+
+    /// Whether the value is an object whose `__toString()` gives the text to send.
+    pub fn runs_php(&self) -> bool {
+        matches!(self.kind, ParameterType::String | ParameterType::Blob) && self.value.is_object()
+    }
+
+    /// Whether the value is an object that is sent as something else than NULL.
+    pub fn holds_object(&self) -> bool {
+        self.kind != ParameterType::Null && self.value.is_object()
+    }
+
+    pub async fn stringify(&self, context: &mut dyn Context) -> Result<PhpString, NativeError> {
+        let value = self.value.deref().clone();
+        context.stringify(&value).await
+    }
+
+    /// The value to send, after `__toString()` if it needs that.
+    pub async fn resolve(&self, context: &mut dyn Context) -> Result<BoundValue, NativeError> {
+        if !self.runs_php() {
+            return self.read(context);
+        }
+        let bytes = self.stringify(context).await?.into_bytes();
+        Ok(match self.kind {
+            ParameterType::Blob => BoundValue::Blob(bytes),
+            _ => BoundValue::String(bytes),
+        })
+    }
+
     pub fn read(&self, context: &mut dyn Context) -> Result<BoundValue, NativeError> {
         let value = self.value.deref();
         if value.is_null() {
@@ -168,22 +237,25 @@ pub fn key(value: &Value, method: Option<&str>) -> Result<String, NativeError> {
     }
 }
 
-fn execute_bindings(params: &Value) -> Result<HashMap<String, Binding>, NativeError> {
-    let mut bindings = HashMap::new();
+/// The name a key of the `execute()` array registers under.
+pub fn execute_key(param: &ArrayKey) -> Result<String, NativeError> {
+    let name = match param {
+        ArrayKey::Int(position) => return key(&Value::Int(*position), None),
+        ArrayKey::Interned(name) => name.as_bytes(),
+        ArrayKey::String(name) => name.as_bytes(),
+    };
+    Ok(String::from_utf8_lossy(name)
+        .trim_start_matches(':')
+        .to_owned())
+}
+
+fn execute_bindings(params: &Value) -> Result<Registered, NativeError> {
+    let mut bindings = Registered::default();
     if let Value::Array(array) = &*params.deref() {
         bindings.reserve(array.len());
         for (param, value) in array.iter() {
-            let name = match param {
-                ArrayKey::Int(position) => key(&Value::Int(position), None)?,
-                ArrayKey::Interned(name) => String::from_utf8_lossy(name.as_bytes())
-                    .trim_start_matches(':')
-                    .to_owned(),
-                ArrayKey::String(name) => String::from_utf8_lossy(name.as_bytes())
-                    .trim_start_matches(':')
-                    .to_owned(),
-            };
             bindings.insert(
-                name,
+                execute_key(&param)?,
                 Binding {
                     value: value.clone(),
                     kind: ParameterType::String,
@@ -194,10 +266,7 @@ fn execute_bindings(params: &Value) -> Result<HashMap<String, Binding>, NativeEr
     Ok(bindings)
 }
 
-pub fn ordered<'a>(
-    sql: &Sql,
-    bindings: &'a HashMap<String, Binding>,
-) -> Result<Vec<&'a Binding>, DbError> {
+pub fn ordered<'a>(sql: &Sql, bindings: &'a Registered) -> Result<Vec<&'a Binding>, DbError> {
     if sql.binding_count() != bindings.len() {
         return Err(DbError::parameter(
             "number of bound variables does not match number of tokens",

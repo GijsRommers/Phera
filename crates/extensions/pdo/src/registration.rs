@@ -235,7 +235,7 @@ const STATEMENT_METHODS: &[MethodEntry] = &[
         &[Param::new("params", ParamType::Array).nullable().optional()],
         crate::statement_execute::execute,
     ),
-    MethodEntry::public(
+    MethodEntry::public_async(
         "bindValue",
         &[
             Param::new("param", ParamType::IntOrString),
@@ -243,8 +243,9 @@ const STATEMENT_METHODS: &[MethodEntry] = &[
             Param::new("type", ParamType::Int).optional(),
         ],
         statement::bind_value,
-    ),
-    MethodEntry::public(
+    )
+    .with_ready(statement::bind_value_now),
+    MethodEntry::public_async(
         "bindParam",
         &[
             Param::new("param", ParamType::IntOrString),

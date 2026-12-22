@@ -17,6 +17,7 @@ mod native_parameters;
 mod parameters;
 mod placeholders;
 mod pool;
+mod registering;
 mod registration;
 mod statement;
 mod statement_class;
