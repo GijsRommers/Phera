@@ -996,31 +996,29 @@ static AOT2_U0_F13: Aot2Fn = Aot2Fn {
 /// `{closure:raised():106}`
 #[inline(never)]
 pub fn aot2_u0_f15_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
-    let mut r0 = a0;
+    let mut r0 = Aot2Val::UNDEF;
     let mut i1 = 0i64;
+    let mut r2 = a0;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            if r0.is_undef() {
-                break 'd 0;
-            }
+            r0 = rt.load_cell(r2);
             let t4 = rt.builtin_unary(1, r0);
             if t4.declined() {
-                break 'd 1;
+                break 'd 0;
             }
             i1 = take_int(rt, t4.val());
+            unview_cell(rt, r2, &mut r0);
             let t5 = box_int(rt, i1);
-            let t6 = rt.write_dims(r0, &[Aot2Val::UNDEF], t5);
+            let t6 = rt.write_cell(r2, &[Aot2Val::UNDEF], t5);
             drop_ref(rt, t5);
-            if t6.declined() {
-                break 'd 2;
+            if !t6 {
+                break 'd 1;
             }
-            r0 = t6.val();
-            if !(r0.is_rc()) { return Aot2Exit::Return(Aot2Val::NULL); }
-            break 'x (3, Aot2Exit::Return(Aot2Val::NULL));
+            break 'x (2, Aot2Exit::Return(Aot2Val::NULL));
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F15, site, this, exit, &[r0, Aot2Val::raw_int(i1)])
+    leave(rt, &AOT2_U0_F15, site, this, exit, &[r0, Aot2Val::raw_int(i1), r2])
 }
 pub fn aot2_u0_f15<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0] = args else { return Aot2Exit::DECLINED };
@@ -1030,16 +1028,15 @@ static AOT2_U0_F15: Aot2Fn = Aot2Fn {
     func_id: 15,
     frame_flags: 16,
     params: 0,
-    slots: &[0, 1],
+    slots: &[0, 1, 32768],
     sites: &[
-        Aot2Site::new(0, 0, 0, 0, 0, 0, 0x1, 0x0),
-        Aot2Site::new(0, 0, 0, 0, 0, 0, 0x1, 0x0),
-        Aot2Site::new(1, 0, 0, 0, 1, 0, 0x1, 0x0),
-        Aot2Site::new(2, 0, 0, 0, 1, 0, 0x1, 0x0),
+        Aot2Site::new(0, 0, 0, 0, 0, 0, 0x5, 0x0),
+        Aot2Site::new(1, 0, 0, 0, 1, 0, 0x4, 0x0),
+        Aot2Site::new(2, 0, 0, 0, 1, 0, 0x4, 0x0),
     ],
     reps: &[
-        RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
-        RepSet { boxed: 0x1, int: 0x2, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x5, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x4, int: 0x2, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -2276,8 +2273,8 @@ pub static TABLES: ProgramTables = ProgramTables {
     wants: &[
     ],
     closures: &[
-        ClosureRow { function: 10, scope: Some(0), is_static: false },
-        ClosureRow { function: 15, scope: None, is_static: false },
-        ClosureRow { function: 17, scope: None, is_static: false },
+        ClosureRow { function: 10, scope: Some(0), is_static: false, references: 0x0 },
+        ClosureRow { function: 15, scope: None, is_static: false, references: 0x1 },
+        ClosureRow { function: 17, scope: None, is_static: false, references: 0x0 },
     ],
 };

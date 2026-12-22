@@ -93,7 +93,9 @@ pub fn fallback_sites(
 /// A register that a body starting at a loop takes over from the frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Wanted {
-    /// Past the registers: a running `foreach`.
+    /// Past the registers: a running `foreach`. With
+    /// [`CELL`](super::abi::CELL): the reference this register is, or nothing
+    /// if it has a value of its own.
     pub slot: u16,
     /// The kinds of value it may hold, as in
     /// [`SoundMask`](phera_bytecode::facts::SoundMask).
@@ -133,6 +135,8 @@ pub struct ClosureRow {
     pub scope: Option<u32>,
     /// It has no `$this`: `static function`, or written in a static method.
     pub is_static: bool,
+    /// A bit for each value it is called with that is a reference.
+    pub references: u64,
 }
 
 /// The generated tables.

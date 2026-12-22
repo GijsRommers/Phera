@@ -520,6 +520,56 @@ pub fn aot2_u0_f14<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> A
     aot2_u0_f14_a0(rt, this)
 }
 
+/// `Base::ref`
+#[inline(never)]
+pub fn aot2_u0_f15_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
+    let mut r0 = Aot2Val::UNDEF;
+    let mut r2 = a0;
+    let (site, exit) = 'x: {
+        let site: u32 = 'd: {
+            r0 = rt.load_cell(r2);
+            if rt.guards_cell(r2) {
+                break 'd 0;
+            }
+            let t3 = inc_dec(rt, r0, 1);
+            if t3.declined() {
+                break 'd 0;
+            }
+            if !release(rt, r0) {
+                let _ = release(rt, t3.val());
+                break 'd 0;
+            }
+            r0 = t3.val();
+            store_cell(rt, r2, &mut r0);
+            r0 = rt.load_cell(r2);
+            let t4 = Aot2Exit::Return(r0);
+            if !(r2.is_rc()) { return t4; }
+            break 'x (1, t4);
+        };
+        (site, Aot2Exit::DECLINED)
+    };
+    leave(rt, &AOT2_U0_F15, site, this, exit, &[r0, r2])
+}
+pub fn aot2_u0_f15<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+    let &[a0] = args else { return Aot2Exit::DECLINED };
+    aot2_u0_f15_a1(rt, this, a0)
+}
+static AOT2_U0_F15: Aot2Fn = Aot2Fn {
+    func_id: 15,
+    frame_flags: 0,
+    params: 1,
+    slots: &[0, 32768],
+    sites: &[
+        Aot2Site::new(0, 0, 0, 0, 0, 0, 0x3, 0x0),
+        Aot2Site::new(1, 0, 0, 0, 0, 0, 0x3, 0x1),
+    ],
+    reps: &[
+        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
 /// `Base::stat`
 #[inline(never)]
 pub fn aot2_u0_f16_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
@@ -6438,7 +6488,7 @@ static AOT2_U0_F0_L281: Aot2Fn = Aot2Fn {
 pub type Aot2Entry<R> = fn(&mut R, u32, &[Aot2Val]) -> Aot2Exit;
 
 /// Every compiled function: its dense number and its entry.
-pub fn registry<R: Aot2Runtime>() -> [(u32, Aot2Entry<R>); 69] {
+pub fn registry<R: Aot2Runtime>() -> [(u32, Aot2Entry<R>); 70] {
     [
         (8, aot2_u0_f8::<R>),
         (9, aot2_u0_f9::<R>),
@@ -6447,6 +6497,7 @@ pub fn registry<R: Aot2Runtime>() -> [(u32, Aot2Entry<R>); 69] {
         (12, aot2_u0_f12::<R>),
         (13, aot2_u0_f13::<R>),
         (14, aot2_u0_f14::<R>),
+        (15, aot2_u0_f15::<R>),
         (16, aot2_u0_f16::<R>),
         (17, aot2_u0_f17::<R>),
         (18, aot2_u0_f18::<R>),
@@ -6648,6 +6699,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (12, "Base::two", aot2_u0_f12::<Vm>),
         (13, "Base::prot", aot2_u0_f13::<Vm>),
         (14, "Base::priv", aot2_u0_f14::<Vm>),
+        (15, "Base::ref", aot2_u0_f15::<Vm>),
         (16, "Base::stat", aot2_u0_f16::<Vm>),
         (17, "Base::boom", aot2_u0_f17::<Vm>),
         (18, "Base::args", aot2_u0_f18::<Vm>),
@@ -6727,41 +6779,41 @@ pub static TABLES: ProgramTables = ProgramTables {
         (76, &[Wanted { slot: 0, mask: 0x20, class: None }]),
     ],
     closures: &[
-        ClosureRow { function: 42, scope: None, is_static: false },
-        ClosureRow { function: 43, scope: None, is_static: false },
-        ClosureRow { function: 44, scope: None, is_static: false },
-        ClosureRow { function: 45, scope: None, is_static: false },
-        ClosureRow { function: 46, scope: None, is_static: false },
-        ClosureRow { function: 47, scope: None, is_static: false },
-        ClosureRow { function: 48, scope: None, is_static: false },
-        ClosureRow { function: 49, scope: None, is_static: false },
-        ClosureRow { function: 50, scope: None, is_static: false },
-        ClosureRow { function: 51, scope: None, is_static: false },
-        ClosureRow { function: 52, scope: None, is_static: false },
-        ClosureRow { function: 53, scope: None, is_static: false },
-        ClosureRow { function: 54, scope: None, is_static: false },
-        ClosureRow { function: 55, scope: None, is_static: false },
-        ClosureRow { function: 56, scope: None, is_static: false },
-        ClosureRow { function: 57, scope: None, is_static: false },
-        ClosureRow { function: 58, scope: None, is_static: false },
-        ClosureRow { function: 59, scope: None, is_static: false },
-        ClosureRow { function: 60, scope: None, is_static: false },
-        ClosureRow { function: 61, scope: None, is_static: false },
-        ClosureRow { function: 62, scope: None, is_static: false },
-        ClosureRow { function: 63, scope: None, is_static: false },
-        ClosureRow { function: 64, scope: None, is_static: false },
-        ClosureRow { function: 65, scope: None, is_static: false },
-        ClosureRow { function: 66, scope: None, is_static: false },
-        ClosureRow { function: 67, scope: None, is_static: false },
-        ClosureRow { function: 68, scope: None, is_static: false },
-        ClosureRow { function: 69, scope: None, is_static: false },
-        ClosureRow { function: 70, scope: None, is_static: false },
-        ClosureRow { function: 71, scope: None, is_static: false },
-        ClosureRow { function: 72, scope: None, is_static: false },
-        ClosureRow { function: 77, scope: None, is_static: false },
-        ClosureRow { function: 78, scope: None, is_static: false },
-        ClosureRow { function: 79, scope: None, is_static: false },
-        ClosureRow { function: 80, scope: None, is_static: false },
-        ClosureRow { function: 81, scope: None, is_static: false },
+        ClosureRow { function: 42, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 43, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 44, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 45, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 46, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 47, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 48, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 49, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 50, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 51, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 52, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 53, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 54, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 55, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 56, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 57, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 58, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 59, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 60, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 61, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 62, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 63, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 64, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 65, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 66, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 67, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 68, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 69, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 70, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 71, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 72, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 77, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 78, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 79, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 80, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 81, scope: None, is_static: false, references: 0x0 },
     ],
 };

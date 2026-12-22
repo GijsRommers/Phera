@@ -158,6 +158,21 @@ impl Body<'_> {
             }
             I::AssignOp { op, local, src } | I::AssignOpTake { op, local, src } => {
                 let (target, source) = (local.index(), src.index());
+                if op == BinaryOp::Concat
+                    && let Some(cell) = self.bound(state, target)
+                    && Self::is_certain(state, cell)
+                {
+                    self.defined(state, source);
+                    let (value, boxes) = self.boxed(state, Operand::Reg(source));
+                    let temp = self.temp();
+                    self.line(&format!("let {temp} = rt.append_cell(r{cell}, {value});"));
+                    self.drop_boxes(&[boxes]);
+                    self.decline_if(state, &format!("!{temp}"));
+                    if matches!(op_of(self, index), I::AssignOpTake { .. }) {
+                        self.release_after(state, source);
+                    }
+                    return Next::Continue;
+                }
                 self.defined(state, target);
                 self.defined(state, source);
                 let (lhs, rhs) = (Operand::Reg(target), Operand::Reg(source));
@@ -225,6 +240,7 @@ impl Body<'_> {
             } => {
                 self.defined(state, local.index());
                 self.increment(state, local.index(), delta.into());
+                self.store_cell(state, local.index());
                 self.jump(state, target);
                 return Next::Ends;
             }
@@ -264,6 +280,12 @@ impl Body<'_> {
                 return Next::Ends;
             }
             I::ReceiveDefault { param, passed } => {
+                if self.takes_reference(param.index()) {
+                    return match self.default_cell(state, index, param.index(), passed) {
+                        Some(next) => next,
+                        None => self.side_exit(state),
+                    };
+                }
                 return self.default(state, index, param, passed);
             }
             I::BuiltinUnary { op, dst, src } | I::NamespacedBuiltin { op, dst, src } => {
@@ -560,9 +582,16 @@ impl Body<'_> {
             | I::IncDecPath { .. }
             | I::UnsetPath { .. }
             | I::IssetPath { .. } => return self.path_op(state, index, op),
-            I::MakeReference { .. } => {
+            I::MakeReference { dst, path } => {
                 // The call takes the variable itself.
-                if !self.flow.references.iter().any(|bound| bound.make == index) {
+                if !self.flow.references.iter().any(|bound| bound.make == index)
+                    && self.make_reference(state, dst, path).is_none()
+                {
+                    return self.side_exit(state);
+                }
+            }
+            I::BindReference { path, src } => {
+                if self.bind_reference(state, src, path).is_none() {
                     return self.side_exit(state);
                 }
             }
@@ -668,22 +697,42 @@ impl Body<'_> {
             return None;
         }
         let mut captured = Vec::new();
-        for step in &self.flow.steps[first..last] {
-            match step.kind {
-                // The interpreter warns about a variable without a value.
-                Kind::Op(I::Capture { src, kind })
-                    if kind == CaptureKind::Quiet
-                        || kind == CaptureKind::Value
-                            && state[src.index()].rep() != Rep::Empty
-                            && !state[src.index()].may_be(SoundMask::UNDEF) =>
-                {
+        for at in first..last {
+            match self.flow.steps[at].kind {
+                Kind::Op(I::Capture {
+                    src,
+                    kind: CaptureKind::Reference,
+                }) => {
+                    let cell = self.cell(src.index())?;
+                    if self.bound(state, src.index()).is_none() {
+                        // Not before all captures are known to have code.
+                        self.load_text(state, src.index());
+                    }
+                    captured.push(cell);
+                }
+                Kind::Op(I::Capture { src, kind }) => {
+                    self.look(state, src.index());
+                    // The interpreter warns about a variable without a value.
+                    let is_set = state[src.index()].rep() != Rep::Empty
+                        && !state[src.index()].may_be(SoundMask::UNDEF);
+                    if kind == CaptureKind::Value && !is_set {
+                        return None;
+                    }
                     captured.push(src.index());
                 }
                 _ => return None,
             }
         }
+        for &slot in &captured {
+            if let Some(place) = slot.checked_sub(self.flow.first_cell)
+                && let Some(&local) = self.flow.cells.get(place)
+            {
+                self.bind(state, local);
+            }
+        }
         let closure = closure_in(UnitRef(self.home as u32), function);
-        let types = captured.iter().map(|&reg| state[reg].ty()).collect();
+        let types = captured.iter().map(|&reg| self.shown_type(state, reg));
+        let types = types.collect();
         self.note_captures(closure, types);
         let (mut texts, mut boxes) = (Vec::new(), Vec::new());
         for reg in captured {

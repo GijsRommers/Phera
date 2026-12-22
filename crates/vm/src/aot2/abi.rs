@@ -178,7 +178,8 @@ pub enum PendingValue {
 /// not finished. The interpreter repeats the lookup at `init_pc` and then the
 /// sends that follow it, with these values. The body either proved that the
 /// lookup succeeds, or nothing since then had an effect. A register that may
-/// be bound to a reference parameter is named as a register, never as a slot.
+/// be bound to a reference parameter is named as a register, or its slot has
+/// the reference.
 /// For `New` the object exists already and is the receiver.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PendingCall {
@@ -239,6 +240,10 @@ impl Aot2Site {
         }
     }
 }
+
+/// In [`Aot2Fn::slots`]: the slot has the PHP reference this register is, or
+/// nothing when the register has a value of its own.
+pub const CELL: u16 = 1 << 15;
 
 /// The static side of one compiled function.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -614,6 +619,26 @@ pub trait Aot2Runtime: Aot2Finish {
     /// The key of the element `iter_next` answered last.
     fn iter_key(&mut self, iterator: Aot2Val) -> Aot2Val;
 
+    // Variables that are PHP references. `cell` is the word of one.
+    /// A new reference with this value, which it takes, or null.
+    fn new_cell(&mut self, value: Aot2Val) -> Aot2Val;
+    /// The value in it, with a reference of its own.
+    fn load_cell(&mut self, cell: Aot2Val) -> Aot2Val;
+    /// Replaces the value, taking `value`.
+    fn store_cell(&mut self, cell: Aot2Val, value: Aot2Val);
+    /// Whether [`Self::store_cell`] is not all there is to an assignment: a
+    /// typed property shares the reference, or the old value has a
+    /// destructor.
+    fn guards_cell(&mut self, cell: Aot2Val) -> bool;
+    /// `$variable[k1][k2] = $value`, as [`Self::write_dims`].
+    #[must_use]
+    fn write_cell(&mut self, cell: Aot2Val, keys: &[Aot2Val], value: Aot2Val) -> bool;
+    #[must_use]
+    fn unset_cell(&mut self, cell: Aot2Val, keys: &[Aot2Val]) -> bool;
+    /// `$variable .= $value`.
+    #[must_use]
+    fn append_cell(&mut self, cell: Aot2Val, value: Aot2Val) -> bool;
+
     // Operators, with the numbers of `BinaryOp`, `UnaryOp`, `CastKind` and
     // the bits of `WordOp`'s `BuiltinUnary` field. An object as operand of an
     // arithmetic operator declines: an extension may overload it.
@@ -659,8 +684,8 @@ pub trait Aot2Runtime: Aot2Finish {
     // the answer is `DECLINED`; the others are copied. The answers:
     // `Return`, `Exception`, `DECLINED` before any effect, or `Deopt` with
     // another `pc` when the callee now runs, or waits, in the interpreter.
-    // A by-reference parameter makes every one of them decline except
-    // `call_function_refs`.
+    // An argument that is a reference is one for a by-reference parameter,
+    // which declines anything else.
     fn call_method_slow(
         &mut self,
         receiver: Aot2Val,
@@ -864,6 +889,64 @@ pub fn box_int<R: Aot2Runtime>(rt: &mut R, value: i64) -> Aot2Val {
         Some(small) => small,
         None => rt.box_wide_int(value),
     }
+}
+
+// A variable that can be a PHP reference: `cell` has the reference, or is
+// `UNDEF` while `local` is the variable itself.
+
+/// Gives the register a copy of the value.
+#[inline(always)]
+pub fn view_cell<R: Aot2Runtime>(rt: &mut R, cell: Aot2Val, local: &mut Aot2Val) {
+    if !cell.is_undef() {
+        *local = rt.load_cell(cell);
+    }
+}
+
+/// Gives that copy up. The reference still has the value, or whoever wrote
+/// it since let go of it first.
+#[inline(always)]
+pub fn unview_cell<R: Aot2Runtime>(rt: &mut R, cell: Aot2Val, local: &mut Aot2Val) {
+    if !cell.is_undef() {
+        let _ = release(rt, std::mem::replace(local, Aot2Val::UNDEF));
+    }
+}
+
+/// Moves what was assigned to the register into the reference.
+#[inline(always)]
+pub fn store_cell<R: Aot2Runtime>(rt: &mut R, cell: Aot2Val, local: &mut Aot2Val) {
+    if !cell.is_undef() && !local.is_undef() {
+        rt.store_cell(cell, std::mem::replace(local, Aot2Val::UNDEF));
+    }
+}
+
+/// Makes the variable a reference, if it is none yet.
+#[inline(always)]
+pub fn bind_cell<R: Aot2Runtime>(rt: &mut R, cell: &mut Aot2Val, local: &mut Aot2Val) {
+    if cell.is_undef() {
+        *cell = rt.new_cell(std::mem::replace(local, Aot2Val::UNDEF));
+    }
+}
+
+/// Puts the reference in the register, as the interpreter has it.
+#[inline(always)]
+pub fn merge_cell(cell: &mut Aot2Val, local: &mut Aot2Val) {
+    if !cell.is_undef() {
+        *local = std::mem::replace(cell, Aot2Val::UNDEF);
+    }
+}
+
+/// Takes it out again, if the interpreter left one there.
+#[inline(always)]
+pub fn split_cell(cell: &mut Aot2Val, local: &mut Aot2Val) {
+    if local.is_ref() {
+        *cell = std::mem::replace(local, Aot2Val::UNDEF);
+    }
+}
+
+/// The variable for a trace.
+#[inline(always)]
+pub fn shown_cell(cell: Aot2Val, local: Aot2Val) -> Aot2Val {
+    if cell.is_undef() { local } else { cell }
 }
 
 /// The integer in a value known to be one.

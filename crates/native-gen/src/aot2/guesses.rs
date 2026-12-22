@@ -97,7 +97,8 @@ impl Guesses {
                 };
                 for index in first..super::lower::arity(f) {
                     let is_taken = |it: &Parameter| it.by_reference || it.variadic;
-                    if f.parameters.get(index).is_some_and(is_taken) {
+                    let is_captured = world.references(target, f) >> index.min(63) & 1 != 0;
+                    if is_captured || f.parameters.get(index).is_some_and(is_taken) {
                         continue;
                     }
                     let given = match &call.args {

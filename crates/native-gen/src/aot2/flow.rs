@@ -15,6 +15,7 @@ use phera_bytecode::{
     Target, WordFunction, WordOpcode as W,
 };
 use phera_compiler::register_operands;
+use std::collections::BTreeSet;
 
 use super::lower::SkipReason;
 
@@ -162,6 +163,10 @@ pub(super) struct Flow {
     pub first_iterator: usize,
     /// The first slot of a call under construction.
     pub first_pending: usize,
+    /// The locals that can be PHP references, ascending. Behind the pending
+    /// slots each has one for the reference itself; see `lower::cells`.
+    pub cells: Vec<usize>,
+    pub first_cell: usize,
     /// The word operations the steps came from.
     pub words: usize,
     step_at: Vec<u32>,
@@ -170,11 +175,13 @@ pub(super) struct Flow {
 const NOWHERE: u32 = u32::MAX;
 
 impl Flow {
-    /// `foreign` says which calls this generator has no code for.
+    /// `foreign` says which calls this generator has no code for, and `cells`
+    /// are locals something makes a reference of.
     pub fn new(
         f: &Function,
         word: &WordFunction<'_>,
-        foreign: impl Fn(&Plan, &[Step]) -> bool,
+        cells: Option<BTreeSet<usize>>,
+        foreign: impl Fn(&Plan, &[Step], &[usize]) -> bool,
     ) -> Result<Self, SkipReason> {
         let mut steps = read_steps(word)?;
         let mut step_at = vec![NOWHERE; f.instructions.len() + 1];
@@ -207,11 +214,16 @@ impl Flow {
             slots: usize::from(f.registers) + usize::from(f.iterators),
             first_iterator: usize::from(f.registers),
             first_pending: usize::from(f.registers) + usize::from(f.iterators),
+            cells: Vec::new(),
+            first_cell: 0,
             words: word.ops.len(),
             step_at,
         };
         flow.plan_calls()?;
         flow.find_references(f);
+        if let Some(cells) = cells {
+            flow.find_cells(f, cells);
+        }
         flow.bridge_calls(f, foreign);
         flow.settle_arguments(f);
         flow.find_blocks(f);
@@ -388,9 +400,12 @@ impl Flow {
                 .any(|&op| sends(op, from) || writes(f, Kind::Op(op), from)),
             kind => writes(f, kind, from),
         };
+        let cells = &self.cells;
         for plan in &mut self.plans {
             let settle = |arg: &mut Arg, sent: usize| {
                 if let Arg::Slot { from, take, .. } = *arg
+                    // Whatever is called could write it.
+                    && !cells.contains(&from.index())
                     && !steps[sent + 1..plan.call]
                         .iter()
                         .any(|step| changes(step, from))
@@ -415,7 +430,7 @@ impl Flow {
 
     /// Makes one step of every call, or closure with captures, that is left
     /// to the interpreter as a whole.
-    fn bridge_calls(&mut self, f: &Function, foreign: impl Fn(&Plan, &[Step]) -> bool) {
+    fn bridge_calls(&mut self, f: &Function, foreign: impl Fn(&Plan, &[Step], &[usize]) -> bool) {
         let mut jumps: Vec<usize> = self
             .steps
             .iter()
@@ -442,7 +457,7 @@ impl Flow {
         let mut end = 0;
         for index in 0..self.plans.len() {
             let plan = &self.plans[index];
-            if plan.init < end || !foreign(plan, &self.steps) {
+            if plan.init < end || !foreign(plan, &self.steps, &self.cells) {
                 continue;
             }
             let (first, last) = (plan.init, plan.call);
@@ -462,11 +477,12 @@ impl Flow {
                 .take_while(|step| matches!(step.kind, Kind::Op(I::Capture { .. })))
                 .count();
             let first = last - captures;
-            let by_value = self.steps[first..last].iter().all(|step| {
-                !matches!(step.kind, Kind::Op(I::Capture { kind, .. })
-                    if kind == phera_bytecode::CaptureKind::Reference)
+            let known = self.steps[first..last].iter().all(|step| {
+                !matches!(step.kind, Kind::Op(I::Capture { kind, src })
+                    if kind == phera_bytecode::CaptureKind::Reference
+                        && !self.cells.contains(&src.index()))
             });
-            if captures > 0 && by_value && passes(&self.steps, first, last) {
+            if captures > 0 && known && passes(&self.steps, first, last) {
                 self.steps[first].kind = Kind::Bridge { last };
                 self.steps[first].next = last + 1;
             }
@@ -510,6 +526,28 @@ impl Flow {
                 });
             }
         }
+    }
+
+    /// Notes the locals that need a slot for a reference: `cells`, and what a
+    /// `&` names that is not just lent to a native function.
+    fn find_cells(&mut self, f: &Function, mut cells: BTreeSet<usize>) {
+        for (index, step) in self.steps.iter().enumerate() {
+            let Kind::Op(I::MakeReference { path, .. }) = step.kind else {
+                continue;
+            };
+            if let Some(path) = f.paths.get(path.index())
+                && let (PathBase::Register(local), []) = (path.base, path.steps.as_slice())
+                && !self.references.iter().any(|bound| bound.make == index)
+            {
+                cells.insert(local.index());
+            }
+        }
+        cells.retain(|&local| local < f.locals.len());
+        self.references
+            .retain(|bound| !cells.contains(&bound.local));
+        self.first_cell = self.slots;
+        self.slots += cells.len();
+        self.cells = cells.into_iter().collect();
     }
 
     fn find_blocks(&mut self, f: &Function) {
@@ -607,6 +645,20 @@ impl Flow {
     }
 
     pub fn reads(&self, f: &Function, index: usize, row: &mut [u64]) {
+        self.operands_of(f, index, row);
+        // A trace shows the parameters of every running function.
+        // `compact()` and `get_defined_vars()` show every variable.
+        let shown = match f.dynamic_scope {
+            true => f.locals.len(),
+            false => f.parameters.len(),
+        };
+        for local in (0..shown).chain(self.first_cell..self.first_cell + self.cells.len()) {
+            set(row, local);
+        }
+    }
+
+    /// The registers the step itself reads.
+    pub fn operands_of(&self, f: &Function, index: usize, row: &mut [u64]) {
         let step = self.steps[index];
         match step.kind {
             Kind::Op(I::Call { .. }) => {
@@ -666,15 +718,6 @@ impl Flow {
                 }
             }
             Kind::Opaque => row.fill(u64::MAX),
-        }
-        // A trace shows the parameters of every running function.
-        // `compact()` and `get_defined_vars()` show every variable.
-        let shown = match f.dynamic_scope {
-            true => f.locals.len(),
-            false => f.parameters.len(),
-        };
-        for local in 0..shown {
-            set(row, local);
         }
     }
 }

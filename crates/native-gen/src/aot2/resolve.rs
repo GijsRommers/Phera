@@ -12,8 +12,8 @@ use phera_bytecode::facts::{
     FunctionBuildFacts, FunctionRef, MethodFlags, PropFlags, SoundMask, SoundType, UnitRef,
 };
 use phera_bytecode::{
-    ClassKind, ClosureBinding, CompiledUnit, Function, FunctionId, Instruction as I, SymbolId,
-    TypeId, TypeMask,
+    CaptureKind, ClassKind, ClosureBinding, CompiledUnit, Function, FunctionId, Instruction as I,
+    SymbolId, TypeId, TypeMask,
 };
 
 use phera_vm::aot2::fallback_sites;
@@ -172,8 +172,12 @@ pub(super) struct World<'a> {
     owners: BTreeMap<FunctionRef, (ClassRef, MethodFlags)>,
     /// What traits declare themselves: no class yet, so no body either.
     trait_methods: BTreeSet<FunctionRef>,
-    /// The functions of closure expressions.
-    closures: BTreeSet<FunctionRef>,
+    /// The functions of closure expressions, with a bit for each variable
+    /// they capture by reference.
+    closures: BTreeMap<FunctionRef, u64>,
+    /// By lowercase name of a method: the arguments one of them takes by
+    /// reference.
+    references: BTreeMap<String, u64>,
     /// The runtime's native table, by name.
     natives: BTreeMap<&'a str, u32>,
     /// The lowercase names of the runtime's functions.
@@ -183,6 +187,14 @@ pub(super) struct World<'a> {
     /// The program declares every subclass of its classes.
     hierarchy: bool,
     pub guesses: Guesses,
+}
+
+/// The parameters by reference, a bit for each.
+pub(super) fn references_of(f: &Function) -> u64 {
+    let parameters = f.parameters.iter().take(64).enumerate();
+    parameters.fold(0, |bits, (index, parameter)| {
+        bits | u64::from(parameter.by_reference) << index
+    })
 }
 
 /// The function a closure expression in `unit` makes objects of.
@@ -210,7 +222,7 @@ impl<'a> World<'a> {
         for function in &trait_methods {
             owners.remove(function);
         }
-        let mut closures = BTreeSet::new();
+        let mut closures = BTreeMap::new();
         // A closure is written behind the function around it.
         for (unit, code) in (0..).map(UnitRef).zip(&program.units) {
             let functions = std::iter::once(&code.unit.main).chain(&code.unit.functions);
@@ -219,7 +231,7 @@ impl<'a> World<'a> {
                 .map(|(function, f)| (FunctionRef { unit, function }, f));
             let mut around: Vec<_> = numbered.collect();
             while let Some((outer, f)) = around.pop() {
-                for op in &f.instructions {
+                for (at, op) in f.instructions.iter().enumerate() {
                     let I::MakeClosure {
                         function, binding, ..
                     } = *op
@@ -241,14 +253,24 @@ impl<'a> World<'a> {
                         Some(owner) => owners.insert(inner, owner) != Some(owner),
                         None => trait_methods.contains(&outer) && trait_methods.insert(inner),
                     };
-                    closures.insert(inner);
+                    let captures = f.instructions[..at].iter().rev();
+                    let captures = captures.map_while(|op| match op {
+                        I::Capture { kind, .. } => Some(*kind == CaptureKind::Reference),
+                        _ => None,
+                    });
+                    // The last one comes first.
+                    let captures = captures.fold((0u64, 0), |(bits, count), is_reference| {
+                        (bits << 1 | u64::from(is_reference), count + 1)
+                    });
+                    debug_assert!(captures.1 <= 64);
+                    closures.insert(inner, captures.0);
                     if is_new && let Some(f) = code.unit.functions.get(function.index()) {
                         around.push((inner, f));
                     }
                 }
             }
         }
-        Self {
+        let mut world = Self {
             layout: ProgramLayout::new(program, &classes.copies, None),
             natives: config
                 .natives
@@ -261,6 +283,7 @@ impl<'a> World<'a> {
             owners,
             trait_methods,
             closures,
+            references: BTreeMap::new(),
             names: config.host_checks_names
                 || program
                     .facts
@@ -274,7 +297,18 @@ impl<'a> World<'a> {
                 .contains(Assumptions::SEALED_HIERARCHY),
             guesses: Guesses::default(),
             program,
+        };
+        let mut references = BTreeMap::new();
+        for (function, name) in world.methods() {
+            let bits = world
+                .function(function)
+                .map_or(0, |(_, f)| references_of(f));
+            if bits != 0 {
+                *references.entry(name.to_owned()).or_default() |= bits;
+            }
         }
+        world.references = references;
+        world
     }
 
     pub fn class(&self, class: ClassRef) -> &'a AotClassLayout {
@@ -390,7 +424,21 @@ impl<'a> World<'a> {
     }
 
     pub fn is_closure(&self, function: FunctionRef) -> bool {
-        self.closures.contains(&function)
+        self.closures.contains_key(&function)
+    }
+
+    /// Which of the values `f` is called with are references: a bit for each
+    /// parameter, and behind them for each captured variable.
+    pub fn references(&self, function: FunctionRef, f: &Function) -> u64 {
+        let captured = self.closures.get(&function).copied().unwrap_or(0);
+        let count = f.parameters.len() as u32;
+        let captured = captured.checked_shl(count).unwrap_or(0);
+        captured | references_of(f)
+    }
+
+    /// The arguments some method of this lowercase name takes by reference.
+    pub fn references_named(&self, name: &str) -> u64 {
+        self.references.get(name).copied().unwrap_or(0)
     }
 
     pub fn is_static(&self, function: FunctionRef) -> bool {

@@ -2306,6 +2306,6 @@ pub static TABLES: ProgramTables = ProgramTables {
         (16, &[Wanted { slot: 0, mask: 0x80, class: Some((false, 4)) }]),
     ],
     closures: &[
-        ClosureRow { function: 19, scope: None, is_static: false },
+        ClosureRow { function: 19, scope: None, is_static: false, references: 0x0 },
     ],
 };

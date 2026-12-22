@@ -46,6 +46,8 @@ enum Place {
     Named(String, u32),
     /// An element of a variable.
     Elements(usize, Vec<String>),
+    /// An element of a variable that is a reference, by the reference's slot.
+    Shared(usize, Vec<String>),
     /// An element of a declared property.
     PropertyElements(String, resolve::Slot, Vec<String>),
     /// A static property: a class operand and the name's number.
@@ -536,6 +538,7 @@ impl Body<'_> {
             PathBase::This { .. } if self.scope.is_some() && !self.is_static => At::This,
             PathBase::Register(reg) => {
                 let slot = reg.index();
+                self.look(state, slot);
                 self.load_text(state, slot);
                 let may_miss = state[slot].may_be(SoundMask::UNDEF);
                 if may_miss && !is_quiet(mode) {
@@ -799,9 +802,17 @@ impl Body<'_> {
             let PathBase::Register(base) = path.base else {
                 return None;
             };
+            if elements.is_empty() {
+                return None;
+            }
+            if self.bound(state, base.index()).is_some() {
+                let cell = self.bind(state, base.index())?;
+                let keys = self.keys(state, elements)?;
+                return Some(Place::Shared(cell, keys));
+            }
             let keys = self.keys(state, elements)?;
             let boxed = matches!(state[base.index()].rep(), Rep::Boxed | Rep::Empty);
-            return (boxed && !keys.is_empty()).then(|| Place::Elements(base.index(), keys));
+            return boxed.then(|| Place::Elements(base.index(), keys));
         };
         let Step::Property(name) = *last else {
             return None;
@@ -858,6 +869,9 @@ impl Body<'_> {
                 slot.index,
                 keys.join(", ")
             ),
+            Place::Shared(cell, keys) => {
+                format!("rt.write_cell(r{cell}, &[{}], {text})", keys.join(", "))
+            }
             Place::Static(class, name) => {
                 format!("rt.write_static_prop({class}, {name}, {text}, {func})")
             }
@@ -946,6 +960,8 @@ impl Body<'_> {
             // the interpreter: the read copy would need dropping on every
             // way out.
             Place::StaticElements(..) => return None,
+            // Its value would have to be given up on every way out.
+            Place::Shared(..) => return None,
             Place::Elements(_, keys) | Place::PropertyElements(_, _, keys) => {
                 let mut base = match place {
                     Place::PropertyElements(handle, slot, _) => {
@@ -1061,7 +1077,17 @@ impl Body<'_> {
 
     /// `$local[] = $src`.
     fn append_local(&mut self, state: &mut State, local: usize, src: usize) -> Option<()> {
-        if self.mode == Mode::Leaf || !matches!(state[local].rep(), Rep::Boxed) {
+        if self.mode == Mode::Leaf {
+            return None;
+        }
+        if self.bound(state, local).is_some() {
+            let cell = self.bind(state, local)?;
+            let (value, boxes) = self.boxed(state, Operand::Reg(src));
+            let place = Place::Shared(cell, vec![APPEND.to_owned()]);
+            self.store(state, &place, &value, state[src], &[boxes]);
+            return Some(());
+        }
+        if !matches!(state[local].rep(), Rep::Boxed) {
             return None;
         }
         let (value, boxes) = self.boxed(state, Operand::Reg(src));
@@ -1193,6 +1219,10 @@ impl Body<'_> {
                 let value = state[base];
                 let call = format!("rt.unset_dims(r{base}, &[{}])", keys.join(", "));
                 self.consume(state, base, value, &call, &[]);
+            }
+            Place::Shared(cell, keys) => {
+                let call = format!("!rt.unset_cell(r{cell}, &[{}])", keys.join(", "));
+                self.decline_if(state, &call);
             }
             Place::PropertyElements(handle, slot, keys) => {
                 let call = format!(

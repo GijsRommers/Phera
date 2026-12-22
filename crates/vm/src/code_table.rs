@@ -979,6 +979,13 @@ impl CodeTable {
             .takes_reference(self.facts(function), index)
     }
 
+    /// The first 64 parameters of `function` that take a reference and are
+    /// not variadic, a bit for each.
+    #[inline]
+    pub(crate) fn references(&self, function: FunctionIndex) -> u64 {
+        self.cold_facts(function).by_reference
+    }
+
     /// Writes both records of a function at `index`.
     fn put_facts(&mut self, index: usize, (facts, cold): (FunctionFacts, ColdFacts)) {
         self.functions[index] = facts;

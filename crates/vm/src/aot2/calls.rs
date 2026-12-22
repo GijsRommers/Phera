@@ -172,6 +172,17 @@ impl Vm {
     fn fitted(&self, function: FunctionIndex, index: usize, value: Aot2Val) -> Option<Aot2Val> {
         let facts = self.code.facts(function);
         if !facts.takes_value(index) {
+            // A variable, for a parameter that takes one.
+            let heap = self.request_heap();
+            let fits = |value: &Value| {
+                self.code.parameter_masks(function)[index].intersects(crate::types::own_type(value))
+            };
+            let takes = value.is_ref()
+                && self.code.takes_reference(function, index)
+                && (!facts.is_typed(index) || heap.within(value, fits) == Some(true));
+            return takes.then_some(value);
+        }
+        if value.is_ref() {
             return None;
         }
         if !facts.is_typed(index) {
@@ -251,6 +262,7 @@ impl Vm {
         let mut large;
         let words = if count == parameters
             && facts.takes_values_only()
+            && !args.iter().any(|arg| arg.is_ref())
             && self.typed_arguments_fit(call.function, args)
         {
             args
@@ -404,7 +416,7 @@ impl Vm {
         let calls = self.call_stack.call_depth();
         // A lookup that fails is repeated by the interpreter, which reports
         // it; so is a call that would bind a variable.
-        if prepare(self).is_err() || self.binds_reference(args.len()) {
+        if prepare(self).is_err() || self.lacks_reference(args) {
             self.call_stack.truncate_calls(calls);
             self.registers.truncate(start);
             return Aot2Exit::DECLINED;
@@ -415,7 +427,11 @@ impl Vm {
             return Aot2Exit::DECLINED;
         };
         for (index, &arg) in args.iter().enumerate() {
-            let value = self.take_argument(arg, take >> index & 1 != 0);
+            let mut value = self.take_argument(arg, take >> index & 1 != 0);
+            if arg.is_ref() && !self.takes_variable(index) {
+                let plain = value.deref().clone();
+                value = plain;
+            }
             if let Err(error) = self.store_sent_value(index, value) {
                 return self.run_callee((stop, start), Some(Err(error)), None);
             }
@@ -433,15 +449,19 @@ impl Vm {
         }
     }
 
-    fn binds_reference(&self, count: usize) -> bool {
+    /// Whether the prepared call takes a variable where the body sent a value.
+    fn lacks_reference(&self, args: &[Aot2Val]) -> bool {
         let Ok(view) = CallView::top(&self.code, &self.call_stack) else {
             return true;
         };
-        if view.is_extract() {
-            return true;
-        }
-        let parameters = view.parameters();
-        (0..count).any(|index| {
+        view.is_extract()
+            || (0..args.len()).any(|index| !args[index].is_ref() && self.takes_variable(index))
+    }
+
+    /// Whether parameter `index` of the prepared call is by reference.
+    fn takes_variable(&self, index: usize) -> bool {
+        CallView::top(&self.code, &self.call_stack).is_ok_and(|view| {
+            let parameters = view.parameters();
             parameters
                 .receiving(index)
                 .is_some_and(|parameter| parameters.by_reference(parameter))
@@ -891,7 +911,7 @@ impl Vm {
     ) -> Option<Aot2Exit> {
         let function = crate::closures::closure_function(closure)?;
         let (number, body) = self.code.aot2()?.entry(function)?;
-        body.closure?;
+        let references = body.closure?.references;
         let facts = self.code.facts(function);
         let (parameters, required) = (facts.parameters as usize, facts.required as usize);
         let captures = usize::from(self.code.function(function).captures);
@@ -918,8 +938,11 @@ impl Vm {
         {
             let native = closure.native.borrow();
             let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
-            let by_reference = |value: &Option<Value>| matches!(value, Some(Value::Reference(_)));
-            if state.captures.len() != captures || state.captures.iter().any(by_reference) {
+            let agrees = |(index, value): (usize, &Option<Value>)| {
+                let is_reference = matches!(value, Some(Value::Reference(_)));
+                is_reference == (references >> index & 1 != 0)
+            };
+            if state.captures.len() != captures || !state.captures.iter().enumerate().all(agrees) {
                 return None;
             }
             let fits = |want: &super::program::Wanted| {
@@ -935,7 +958,7 @@ impl Vm {
         if let Some(state) = native.as_ref()?.downcast_ref::<ClosureState>() {
             for (word, value) in words[parameters..].iter_mut().zip(&state.captures) {
                 if let Some(value) = value {
-                    *word = self.request_heap_mut().import(value.clone());
+                    *word = self.request_heap_mut().import_any(value.clone());
                 }
             }
         }

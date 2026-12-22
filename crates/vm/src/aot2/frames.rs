@@ -23,10 +23,11 @@
 use phera_bytecode::{Instruction, Reg};
 use phera_extension_api::NativeError;
 use phera_value::{Object, Value};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::abi::{
-    Aot2Exit, Aot2Finish, Aot2Val, DeoptFrame, NO_THIS, PendingCall, PendingValue, RepSet,
+    Aot2Exit, Aot2Finish, Aot2Val, CELL, DeoptFrame, NO_THIS, PendingCall, PendingValue, RepSet,
     ShadowFrame, ShadowParams, SlotValue,
 };
 use super::heap::Heap;
@@ -570,7 +571,8 @@ impl Vm {
         self.registers.clear_arguments(base, window);
         let mut waiting: Vec<(u16, Value)> = Vec::new();
         for (register, held) in recorded.regs {
-            let slot = usize::from(register);
+            // A reference comes after what its register has by itself.
+            let slot = usize::from(register & !CELL);
             match held {
                 Held::Value(value) if slot < registers => self.registers.put(base + slot, value),
                 Held::Value(value) => waiting.push((register, value)),
@@ -706,14 +708,14 @@ impl Vm {
             return Ok(false);
         }
         for (index, argument) in call.args.iter().enumerate() {
+            let view = CallView::top(&self.code, &self.call_stack)?;
+            let parameters = view.parameters();
+            let referenced = parameters
+                .receiving(index)
+                .is_some_and(|parameter| parameters.by_reference(parameter));
             let value = match *argument {
                 PendingValue::None => continue,
                 PendingValue::Copy(register) => {
-                    let view = CallView::top(&self.code, &self.call_stack)?;
-                    let parameters = view.parameters();
-                    let referenced = parameters
-                        .receiving(index)
-                        .is_some_and(|parameter| parameters.by_reference(parameter));
                     if referenced {
                         self.send(SentArgument::Local(Reg(register)))?;
                         continue;
@@ -723,11 +725,22 @@ impl Vm {
                 PendingValue::Move(register) => {
                     self.registers.take_defined(base + usize::from(register))
                 }
-                PendingValue::Slot(slot) => take_slot(waiting, slot),
+                PendingValue::Slot(slot) => {
+                    let value = take_slot(waiting, slot);
+                    // A copy was sent before the callee was known.
+                    if referenced
+                        && !matches!(value, Some(Value::Reference(_)))
+                        && let Some(local) = self.sent_local(function, at, index)
+                    {
+                        self.send(SentArgument::Local(local))?;
+                        continue;
+                    }
+                    value
+                }
                 PendingValue::Constant(constant) => self.constant_value(constant),
             };
             let value = match value.unwrap_or_default() {
-                reference @ Value::Reference(_) => reference.deref().clone(),
+                reference @ Value::Reference(_) if !referenced => reference.deref().clone(),
                 value => value,
             };
             self.store_sent_value(index, value)?;
@@ -895,7 +908,7 @@ impl Vm {
             true => self.enterable(frame),
             false => None,
         };
-        let Some((number, enter, this, count)) = entry else {
+        let Some((number, enter, this, count, references)) = entry else {
             self.aot2.skip = true;
             self.code.share_with_fast_tier(frame.function);
             return None;
@@ -912,12 +925,16 @@ impl Vm {
             &mut long[..count]
         };
         for (index, arg) in args.iter_mut().enumerate() {
-            *arg = self
-                .registers
-                .take_defined(frame.base() + index)
-                .map_or(Aot2Val::UNDEF, |value| {
-                    self.request_heap_mut().import(value)
-                });
+            if let Some(value) = self.registers.take_defined(frame.base() + index) {
+                let value = match value {
+                    // Passed without a variable, so nobody shares it.
+                    value if references >> index & 1 != 0 && !value.is_reference() => {
+                        Value::Reference(Rc::new(RefCell::new(value)))
+                    }
+                    value => value,
+                };
+                *arg = self.request_heap_mut().import_any(value);
+            }
         }
         self.count_aot2_entry(number);
         let entry = |vm: &mut Self, handle| enter(vm, handle, args);
@@ -1026,20 +1043,23 @@ impl Vm {
     /// The body for a frame, what it gets as `this`, and how many arguments,
     /// if the frame is one a body can stand in for.
     #[inline]
-    fn enterable(&mut self, frame: Frame) -> Option<(u32, Entry, Entered, usize)> {
+    fn enterable(&mut self, frame: Frame) -> Option<(u32, Entry, Entered, usize, u64)> {
         let (number, body) = self.code.aot2()?.entry(frame.function)?;
         let mut count = self.code.facts(frame.function).parameters as usize;
+        let mut references = self.code.references(frame.function);
         if frame.kind() == CallKind::Closure {
+            references |= body.closure?.references << count;
             count += usize::from(self.code.function(frame.function).captures);
         }
         if !self.stands_in(frame)
             || count > MAX_ARGUMENTS
-            || self.holds_argument_reference(frame.base(), count)
+            || self.holds_other_reference(frame.base(), count, references)
             || !self.are_wanted(frame.base(), body.wants)
         {
             return None;
         }
-        Some((number, body.enter, self.entered_as(frame)?, count))
+        let this = self.entered_as(frame)?;
+        Some((number, body.enter, this, count, references))
     }
 
     /// Whether a body can stand in for a frame like this one now.
@@ -1136,15 +1156,17 @@ impl Vm {
     }
 
     /// Whether one of the `count` argument registers from `base` holds a PHP
-    /// reference.
+    /// reference that is none of `references`.
     #[inline(always)]
-    fn holds_argument_reference(&self, base: usize, count: usize) -> bool {
-        (0..count).any(|index| {
-            matches!(
-                self.registers.stored_at(base + index),
-                Some(Some(Value::Reference(_)))
-            )
-        })
+    fn holds_other_reference(&self, base: usize, count: usize, references: u64) -> bool {
+        (0..count)
+            .filter(|&index| references >> index & 1 == 0)
+            .any(|index| {
+                matches!(
+                    self.registers.stored_at(base + index),
+                    Some(Some(Value::Reference(_)))
+                )
+            })
     }
 
     #[inline(always)]

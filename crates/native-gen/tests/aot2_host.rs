@@ -55,6 +55,7 @@ code!(namespaces, "fixtures/aot2_host/namespaces.rs");
 code!(objects, "fixtures/aot2_host/objects.rs");
 code!(offcall, "fixtures/aot2_host/offcall.rs");
 code!(natives, "fixtures/aot2_host/natives.rs");
+code!(references, "fixtures/aot2_host/references.rs");
 code!(scope, "fixtures/aot2_host/scope.rs");
 code!(statics, "fixtures/aot2_host/statics.rs");
 code!(texts, "fixtures/aot2_host/texts.rs");
@@ -228,6 +229,11 @@ fn calls_with_few_targets_still_find_the_methods_of_unseen_classes() {
 #[test]
 fn closures_keep_their_captures_and_the_class_around_them() {
     check("closures", closures::TABLES);
+}
+
+#[test]
+fn variables_that_are_references_are_one_variable() {
+    check("references", references::TABLES);
 }
 
 #[test]

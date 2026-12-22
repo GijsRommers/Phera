@@ -50,6 +50,8 @@ pub enum Data {
     },
     Array(Table),
     Text(Vec<u8>),
+    /// A PHP reference.
+    Reference(Aot2Val),
     /// An integer outside 48 bits.
     Int(i64),
     Iterator {
@@ -65,6 +67,7 @@ impl Data {
             Self::Object { slots, .. } => slots.clone(),
             Self::Array(table) => table.entries.iter().map(|&(_, value)| value).collect(),
             Self::Iterator { array, .. } => vec![*array],
+            Self::Reference(content) => vec![*content],
             Self::Text(_) | Self::Int(_) => Vec::new(),
         }
     }
@@ -198,6 +201,29 @@ impl Heap {
         match Aot2Val::int48(value) {
             Some(small) => small,
             None => self.allocate(Aot2Val::TAG_OTHER, Data::Int(value)),
+        }
+    }
+
+    pub fn reference(&mut self, content: Aot2Val) -> Aot2Val {
+        assert!(!content.is_ref());
+        self.allocate(Aot2Val::TAG_REF, Data::Reference(content))
+    }
+
+    /// What is in a reference, or the value itself.
+    pub fn within(&self, value: Aot2Val) -> Aot2Val {
+        match value.is_ref().then(|| self.data(value)) {
+            Some(Data::Reference(content)) => *content,
+            Some(other) => panic!("a reference tag on {other:?}"),
+            None => value,
+        }
+    }
+
+    /// Replaces it; the old one is the caller's.
+    pub fn replace_within(&mut self, reference: Aot2Val, value: Aot2Val) -> Aot2Val {
+        assert!(!value.is_ref());
+        match &mut self.cell_mut(reference).data {
+            Data::Reference(content) => std::mem::replace(content, value),
+            other => panic!("a reference tag on {other:?}"),
         }
     }
 

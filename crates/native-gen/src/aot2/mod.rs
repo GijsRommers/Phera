@@ -159,8 +159,9 @@ pub struct Aot2Module {
     /// its dense number, ascending.
     pub wants: Vec<(u32, Vec<(usize, SoundType)>)>,
     /// The bodies that are functions of closures, ascending: the number, the
-    /// class around the expression, and whether there is no `$this`.
-    pub closures: Vec<(u32, Option<ClassRef>, bool)>,
+    /// class around the expression, whether there is no `$this`, and which
+    /// values are references.
+    pub closures: Vec<(u32, Option<ClassRef>, bool, u64)>,
 }
 
 /// A body the interpreter can go on in when it comes to a loop's start.
@@ -306,7 +307,9 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
         .map(|&function| {
             let scope = world.owner(function).map(|(class, _)| class);
             let number = world.layout.function_id(function);
-            (number, scope, world.is_static(function))
+            let f = world.function(function).map(|(_, f)| f);
+            let references = f.map_or(0, |f| world.references(function, f));
+            (number, scope, world.is_static(function), references)
         })
         .collect();
     Aot2Module {

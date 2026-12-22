@@ -760,7 +760,16 @@ impl<'p> Machine<'p> {
             args.push(self.heap.list(rest));
         }
         for (parameter, arg) in f.parameters.iter().zip(&mut args) {
-            if !parameter.variadic {
+            if parameter.by_reference {
+                if !arg.is_ref() {
+                    *arg = self.heap.reference(*arg);
+                }
+                let content = self.own(self.heap.within(*arg));
+                let content = self.coerce(content, parameter.ty, function, called);
+                let old = self.heap.replace_within(*arg, content);
+                self.give_up(old);
+            } else if !parameter.variadic {
+                *arg = self.plain(*arg);
                 *arg = self.coerce(*arg, parameter.ty, function, called);
             }
         }
@@ -905,6 +914,27 @@ impl<'p> Machine<'p> {
         Aot2Res::new(result)
     }
 
+    /// The parameters by reference, a bit for each.
+    pub fn references_of(&self, callee: &Callee) -> u64 {
+        let &Callee::Body { function, .. } = callee else {
+            return 0;
+        };
+        let parameters = self.function(function).parameters.iter().enumerate();
+        parameters.fold(0, |bits, (index, parameter)| {
+            bits | u64::from(parameter.by_reference) << index
+        })
+    }
+
+    /// The value in a reference, for a parameter that wants no more.
+    pub fn plain(&mut self, value: Aot2Val) -> Aot2Val {
+        if !value.is_ref() {
+            return value;
+        }
+        let content = self.own(self.heap.within(value));
+        self.give_up(value);
+        content
+    }
+
     /// A slow call from compiled code, its lookup done.
     fn slow(
         &mut self,
@@ -919,6 +949,12 @@ impl<'p> Machine<'p> {
         };
         if callee == Callee::Native("preg_match".to_owned()) {
             return Aot2Exit::DECLINED;
+        }
+        let referenced = self.references_of(&callee);
+        for (index, arg) in args.iter().enumerate() {
+            if referenced >> index & 1 != 0 && !arg.is_ref() {
+                return Aot2Exit::DECLINED;
+            }
         }
         let mut given = Vec::with_capacity(args.len());
         for (index, &arg) in args.iter().enumerate() {
@@ -1299,6 +1335,53 @@ impl Aot2Runtime for Machine<'_> {
         }
         Aot2Res::new(self.remove(base, keys))
     }
+    fn new_cell(&mut self, value: Aot2Val) -> Aot2Val {
+        let value = match value.is_undef() {
+            true => Aot2Val::NULL,
+            false => value,
+        };
+        self.heap.reference(value)
+    }
+    fn load_cell(&mut self, cell: Aot2Val) -> Aot2Val {
+        self.own(self.heap.within(cell))
+    }
+    fn store_cell(&mut self, cell: Aot2Val, value: Aot2Val) {
+        let old = self.heap.within(cell);
+        assert!(!self.heap.would_destruct(&[old]), "{old:?} is guarded");
+        let old = self.heap.replace_within(cell, value);
+        self.give_up(old);
+    }
+    fn guards_cell(&mut self, cell: Aot2Val) -> bool {
+        self.refuses() || self.heap.would_destruct(&[self.heap.within(cell)])
+    }
+    fn write_cell(&mut self, cell: Aot2Val, keys: &[Aot2Val], value: Aot2Val) -> bool {
+        let base = self.heap.within(cell);
+        if self.refuses() || !base.is_unset() && !base.is_array() || !self.storable(base, keys) {
+            return false;
+        }
+        let value = self.own(value);
+        let base = self.heap.replace_within(cell, Aot2Val::NULL);
+        let base = self.store(base, keys, value);
+        self.heap.replace_within(cell, base);
+        true
+    }
+    fn unset_cell(&mut self, cell: Aot2Val, keys: &[Aot2Val]) -> bool {
+        if self.refuses() || !self.removable(self.heap.within(cell), keys) {
+            return false;
+        }
+        let base = self.heap.replace_within(cell, Aot2Val::NULL);
+        let base = self.remove(base, keys);
+        self.heap.replace_within(cell, base);
+        true
+    }
+    fn append_cell(&mut self, cell: Aot2Val, value: Aot2Val) -> bool {
+        let text = self.concat(self.heap.within(cell), value);
+        if !text.declined() {
+            let old = self.heap.replace_within(cell, text.val());
+            self.give_up(old);
+        }
+        !text.declined()
+    }
     fn iter_start(&mut self, subject: Aot2Val) -> Aot2Res {
         if self.refuses() || !subject.is_array() {
             return Aot2Res::DECLINED;
@@ -1504,16 +1587,24 @@ impl Aot2Runtime for Machine<'_> {
             self.borrowed_matches += 1;
         }
         let (answer, matches) = self.preg_match(args[0], args[1]);
-        let old = std::mem::replace(&mut args[2], matches);
+        let old = match args[2].is_ref() {
+            true => self.heap.replace_within(args[2], matches),
+            false => std::mem::replace(&mut args[2], matches),
+        };
         self.give_up(old);
         self.give_up_taken(&args[..2], take);
+        if args[2].is_ref() {
+            self.give_up_taken(args, take & 0b100);
+        }
         Aot2Exit::Return(answer)
     }
     fn can_call_method(&mut self, receiver: Aot2Val, name: u32, _func: u32) -> bool {
-        !self.refuses() && self.find_method(receiver, self.name(name)).is_some()
+        let found = self.find_method(receiver, self.name(name));
+        !self.refuses() && found.is_some_and(|it| self.references_of(&it) == 0)
     }
     fn can_call_function(&mut self, symbol: u32) -> bool {
-        !self.refuses() && self.find_function(symbol).is_some()
+        let found = self.find_function(symbol);
+        !self.refuses() && found.is_some_and(|it| self.references_of(&it) == 0)
     }
     fn can_call_static(&mut self, class: u32, _method_symbol: u32, _func: u32) -> bool {
         !self.refuses() && self.operand(class).is_some()
@@ -1533,7 +1624,7 @@ impl Aot2Runtime for Machine<'_> {
         !self.refuses()
             && self
                 .find_method(receiver, &String::from_utf8_lossy(&name))
-                .is_some()
+                .is_some_and(|it| self.references_of(&it) == 0)
     }
     fn spread(&mut self, _: Aot2Val, _: &mut [Aot2Val], _: usize) -> Option<usize> {
         // No fixture has a spread argument: its interpreter cannot run one.
@@ -1612,9 +1703,22 @@ impl Aot2Runtime for Machine<'_> {
         frame.pc = shadow.resume_pc as usize;
         let mut waiting = BTreeMap::new();
         for &(register, value) in deopt.regs {
+            if register & CELL != 0 {
+                if !value.is_undef() {
+                    assert!(value.is_ref());
+                    let slot = &mut frame.regs[usize::from(register & !CELL)];
+                    // The copy that an instruction was reading.
+                    let copy = std::mem::replace(slot, value);
+                    assert!(copy.is_undef() || copy == self.heap.within(value));
+                    self.give_up(copy);
+                }
+                continue;
+            }
             let register = usize::from(register);
             if register < registers {
-                frame.regs[register] = value;
+                if !frame.regs[register].is_ref() {
+                    frame.regs[register] = value;
+                }
             } else if !value.is_undef() {
                 waiting.insert(register, value);
             }
@@ -1633,13 +1737,28 @@ impl Aot2Runtime for Machine<'_> {
                 PendingValue::Constant(id) => machine.own(machine.constants[id as usize]),
             };
             let receiver = read(self, &mut frame, call.receiver);
-            let args = call
+            let mut args: Vec<_> = call
                 .args
                 .iter()
                 .map(|&arg| read(self, &mut frame, arg))
                 .collect();
             let init = f.instructions[call.init_pc as usize];
-            let pending = self.prepare(&frame, init, receiver, args);
+            let mut pending = self.prepare(&frame, init, receiver, Vec::new());
+            let referenced = self.references_of(&pending.callee);
+            for (index, arg) in args.iter_mut().enumerate() {
+                if referenced >> index & 1 == 0 {
+                    *arg = self.plain(*arg);
+                } else {
+                    assert!(
+                        // Nothing: the call was made, and took it along.
+                        arg.is_ref() || arg.is_undef(),
+                        "{} calls {:?}, argument {index} is {arg:?} at {call:?}",
+                        f.name,
+                        pending.callee
+                    );
+                }
+            }
+            pending.args = args;
             frame.calls.push(pending);
         }
         assert!(

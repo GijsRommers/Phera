@@ -332,11 +332,11 @@ fn render_tables(out: &mut String, build: &Build<'_>, hashes: &[[u8; 16]], modul
         let _ = writeln!(out, "        ({function}, &[{}]),", wanted(wants));
     }
     out.push_str("    ],\n    closures: &[\n");
-    for (function, scope, is_static) in &module.closures {
+    for (function, scope, is_static, references) in &module.closures {
         let scope = scope.map(|class| class.0);
         let _ = writeln!(
             out,
-            "        ClosureRow {{ function: {function}, scope: {scope:?}, is_static: {is_static} }},"
+            "        ClosureRow {{ function: {function}, scope: {scope:?}, is_static: {is_static}, references: {references:#x} }},"
         );
     }
     out.push_str("    ],\n};\n");

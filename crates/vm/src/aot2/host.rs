@@ -1088,6 +1088,33 @@ impl Aot2Runtime for Vm {
     fn unset_dims(&mut self, base: Aot2Val, keys: &[Aot2Val]) -> Aot2Res {
         self.request_heap_mut().unset_dims(base, keys)
     }
+    fn new_cell(&mut self, value: Aot2Val) -> Aot2Val {
+        let value = self.request_heap_mut().take(value);
+        let cell = std::rc::Rc::new(std::cell::RefCell::new(value));
+        self.request_heap_mut().import_reference(cell)
+    }
+    #[inline]
+    fn load_cell(&mut self, cell: Aot2Val) -> Aot2Val {
+        self.request_heap_mut().load_reference(cell)
+    }
+    #[inline]
+    fn store_cell(&mut self, cell: Aot2Val, value: Aot2Val) {
+        self.request_heap_mut().store_reference(cell, value);
+    }
+    #[inline]
+    fn guards_cell(&mut self, cell: Aot2Val) -> bool {
+        // No object has a destructor while compiled code runs.
+        !cell.is_undef() && self.is_constrained(cell)
+    }
+    fn write_cell(&mut self, cell: Aot2Val, keys: &[Aot2Val], value: Aot2Val) -> bool {
+        !self.is_constrained(cell) && self.request_heap_mut().write_reference(cell, keys, value)
+    }
+    fn unset_cell(&mut self, cell: Aot2Val, keys: &[Aot2Val]) -> bool {
+        self.request_heap_mut().unset_in_reference(cell, keys)
+    }
+    fn append_cell(&mut self, cell: Aot2Val, value: Aot2Val) -> bool {
+        !self.is_constrained(cell) && self.request_heap_mut().append_reference(cell, value)
+    }
     fn iter_start(&mut self, subject: Aot2Val) -> Aot2Res {
         if !subject.is_array() && subject != Aot2Val::EMPTY_ARR {
             return Aot2Res::DECLINED;
@@ -1386,9 +1413,12 @@ impl Aot2Runtime for Vm {
         if refs != 0b100 {
             return None;
         }
-        let [first, second, _] = *args else {
+        let [first, second, target] = *args else {
             return None;
         };
+        if target.is_ref() && self.is_constrained(target) {
+            return None;
+        }
         if self.aot2.shadows.len() >= super::frames::SHADOWS {
             return None;
         }
@@ -1409,8 +1439,15 @@ impl Aot2Runtime for Vm {
         // Commit only after the handler has accepted both inputs. Dropping
         // the old output can schedule a destructor, checked by finish_callee.
         self.request_heap_mut().settle();
-        self.release_taken(args, take | refs);
-        args[2] = self.request_heap_mut().import(output.into_inner());
+        let output = self.request_heap_mut().import(output.into_inner());
+        if target.is_ref() {
+            // The variable stays the reference it is.
+            self.request_heap_mut().store_reference(target, output);
+            self.release_taken(args, take);
+        } else {
+            self.release_taken(args, take | refs);
+            args[2] = output;
+        }
         Some(self.finish_callee(answer))
     }
 

@@ -27,11 +27,11 @@ pub enum Start {
 
 #[derive(Debug)]
 pub struct Pending {
-    callee: Callee,
+    pub callee: Callee,
     /// The object a method is called on, or that `new` made. Owned.
     receiver: Aot2Val,
     is_new: bool,
-    args: Vec<Aot2Val>,
+    pub args: Vec<Aot2Val>,
 }
 
 /// Where `finally` continues.
@@ -52,8 +52,6 @@ pub struct Frame {
     pub calls: Vec<Pending>,
     /// By the register that stands for it.
     finally: BTreeMap<usize, After>,
-    /// Argument registers that stand for a variable.
-    references: BTreeMap<usize, usize>,
     pub start: Start,
 }
 
@@ -71,7 +69,6 @@ impl Frame {
             regs,
             calls: Vec::new(),
             finally: BTreeMap::new(),
-            references: BTreeMap::new(),
             start: Start::Run,
         }
     }
@@ -190,7 +187,7 @@ impl Machine<'_> {
             self.function(frame.function).name,
             frame.pc
         );
-        value
+        self.heap.within(value)
     }
 
     fn copy(&mut self, frame: &Frame, register: Reg) -> Aot2Val {
@@ -200,14 +197,40 @@ impl Machine<'_> {
 
     fn take(&mut self, frame: &mut Frame, register: Reg) -> Aot2Val {
         let value = self.get(frame, register);
+        assert!(!frame.regs[register.index()].is_ref(), "a temporary");
         frame.regs[register.index()] = Aot2Val::UNDEF;
         value
     }
 
-    /// `value` is moved in.
+    /// `value` is moved in: into the reference that the variable is, unless
+    /// it is one itself, or nothing.
     fn set(&mut self, frame: &mut Frame, register: Reg, value: Aot2Val) {
-        let old = std::mem::replace(&mut frame.regs[register.index()], value);
+        let place = &mut frame.regs[register.index()];
+        let old = if place.is_ref() && !value.is_ref() && !value.is_undef() {
+            self.heap.replace_within(*place, value)
+        } else {
+            std::mem::replace(place, value)
+        };
         self.give_up(old);
+    }
+
+    fn take_reference(&mut self, frame: &mut Frame, register: Reg) -> Aot2Val {
+        let value = std::mem::replace(&mut frame.regs[register.index()], Aot2Val::UNDEF);
+        assert!(value.is_ref());
+        value
+    }
+
+    /// The reference a variable is, or becomes. Owned.
+    fn refer(&mut self, frame: &mut Frame, register: Reg) -> Aot2Val {
+        let value = frame.regs[register.index()];
+        if !value.is_ref() {
+            let value = match value.is_undef() {
+                true => Aot2Val::NULL,
+                false => value,
+            };
+            frame.regs[register.index()] = self.heap.reference(value);
+        }
+        self.own(frame.regs[register.index()])
     }
 
     // Operators, with PHP's errors.
@@ -254,7 +277,9 @@ impl Machine<'_> {
     /// Where a path starts. Owned.
     fn base(&mut self, frame: &Frame, base: PathBase) -> Run<Aot2Val> {
         Ok(match base {
-            PathBase::Register(register) => self.own(frame.regs[register.index()]),
+            PathBase::Register(register) => {
+                self.own(self.heap.within(frame.regs[register.index()]))
+            }
             PathBase::This { .. } => {
                 let this = self.this(frame.this);
                 self.own(this)
@@ -359,6 +384,15 @@ impl Machine<'_> {
         value: Option<Aot2Val>,
     ) -> Run<()> {
         match base {
+            PathBase::Register(register) if steps.is_empty() && value.is_none() => {
+                self.set(frame, register, Aot2Val::UNDEF);
+            }
+            PathBase::Register(register) if frame.regs[register.index()].is_ref() => {
+                let reference = frame.regs[register.index()];
+                let old = self.heap.replace_within(reference, Aot2Val::NULL);
+                let new = self.write_steps(frame, old, steps, value);
+                self.heap.replace_within(reference, new);
+            }
             PathBase::Register(register) => {
                 let old = std::mem::replace(&mut frame.regs[register.index()], Aot2Val::UNDEF);
                 let new = self.write_steps(frame, old, steps, value);
@@ -574,6 +608,12 @@ impl Machine<'_> {
         next
     }
 
+    /// Whether the callee takes the next argument by reference.
+    fn refers(&self, frame: &Frame) -> bool {
+        let call = frame.calls.last().expect("a call was started");
+        self.references_of(&call.callee) >> call.args.len() & 1 != 0
+    }
+
     fn send(&mut self, frame: &mut Frame, value: Aot2Val) {
         frame
             .calls
@@ -729,10 +769,16 @@ impl Machine<'_> {
                 return Ok(Self::jump_if(!truthy, target));
             }
             I::JumpIfNull { value, target } => {
-                return Ok(Self::jump_if(frame.regs[value.index()].is_unset(), target));
+                return Ok(Self::jump_if(
+                    self.heap.within(frame.regs[value.index()]).is_unset(),
+                    target,
+                ));
             }
             I::JumpIfNotNull { value, target } => {
-                return Ok(Self::jump_if(!frame.regs[value.index()].is_unset(), target));
+                return Ok(Self::jump_if(
+                    !self.heap.within(frame.regs[value.index()]).is_unset(),
+                    target,
+                ));
             }
             I::Fetch { dst, path, mode }
             | I::FetchProp {
@@ -751,7 +797,7 @@ impl Machine<'_> {
                 self.set(frame, dst, found);
             }
             I::IssetLocal { dst, local } => {
-                let found = !frame.regs[local.index()].is_unset();
+                let found = !self.heap.within(frame.regs[local.index()]).is_unset();
                 self.set(frame, dst, Aot2Val::bool(found));
             }
             I::AssignPath { path, src } | I::AssignProp { path, src, .. } => {
@@ -858,6 +904,10 @@ impl Machine<'_> {
                 let call = self.prepare(frame, op, object, Vec::new());
                 frame.calls.push(call);
             }
+            I::SendLocal { local } if self.refers(frame) => {
+                let value = self.refer(frame, local);
+                self.send(frame, value);
+            }
             I::SendValue { src, .. } | I::SendLocal { local: src } => {
                 let value = self.copy(frame, src);
                 self.send(frame, value);
@@ -898,7 +948,16 @@ impl Machine<'_> {
                 let (PathBase::Register(local), []) = (path.base, path.steps.as_slice()) else {
                     panic!("only variables are passed by reference here");
                 };
-                frame.references.insert(dst.index(), local.index());
+                let reference = self.refer(frame, local);
+                self.set(frame, dst, reference);
+            }
+            I::BindReference { path, src } => {
+                let path = &f.paths[path.index()];
+                let (PathBase::Register(local), []) = (path.base, path.steps.as_slice()) else {
+                    panic!("only variables are bound here");
+                };
+                let reference = self.take_reference(frame, src);
+                self.set(frame, local, reference);
             }
             I::CallNativeDirect {
                 function,
@@ -911,8 +970,8 @@ impl Machine<'_> {
                     panic!("{callee:?} is not built in");
                 };
                 let answer = if name == "preg_match" {
-                    let local = frame.references.remove(&usize::from(args.0 + 2));
-                    let local = Reg(local.expect("a reference to $matches") as u16);
+                    let local = Reg(args.0 + 2);
+                    assert!(frame.regs[local.index()].is_ref());
                     let pattern = self.get(frame, args);
                     let subject = self.get(frame, Reg(args.0 + 1));
                     let (answer, matches) = self.preg_match(pattern, subject);

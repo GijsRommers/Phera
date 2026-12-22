@@ -615,6 +615,15 @@ impl Vm {
         })
     }
 
+    /// What a variable of the waiting body holds.
+    fn within_variable<T>(&self, word: Aot2Val, test: impl FnOnce(&Value) -> T) -> Option<T> {
+        if word.is_ref() {
+            return self.request_heap().within(word, test);
+        }
+        let mut temp = Value::Null;
+        Some(test(self.request_heap().view(word, &mut temp)))
+    }
+
     /// `preg_match($pattern, $text, $matches)`: the bits of `refs` mark the
     /// arguments that are variables of the waiting body.
     pub(super) fn native_with_references(
@@ -629,7 +638,7 @@ impl Vm {
         let (Some((caller, frame)), Some(link)) = place else {
             return Aot2Exit::DECLINED;
         };
-        if count > 4 || !link.takes(count) || link.selects() {
+        if count > REFERRED || !link.takes(count) || link.selects() {
             return Aot2Exit::DECLINED;
         }
         let Some(call) = call_at(&self.code, caller, frame.resume_pc as usize) else {
@@ -639,7 +648,7 @@ impl Vm {
         // Export the by-value arguments; a by-reference argument is validated
         // on a borrow of its word and only materialized into a fresh cell when
         // the call commits, so its value is moved, not copied and discarded.
-        let mut values = [const { None }; 4];
+        let mut values = [const { None }; REFERRED];
         for (index, (value, &arg)) in values.iter_mut().zip(args.iter()).enumerate() {
             if !is_variable(index) {
                 *value = Some(self.request_heap().export(arg));
@@ -658,11 +667,11 @@ impl Vm {
                     if !is_variable(index) {
                         return true;
                     }
-                    let mut temp = Value::Null;
-                    let value = self.request_heap().view(args[index], &mut temp);
                     let mut parameter = *parameter;
                     parameter.by_ref = false;
-                    exact_types(&parameter).intersects(native_type(value))
+                    let expected = exact_types(&parameter);
+                    let fits = |value: &Value| expected.intersects(native_type(value));
+                    self.within_variable(args[index], fits) == Some(true)
                 })
         });
         let given = values
@@ -687,21 +696,17 @@ impl Vm {
         // The elements of a by-reference array are compared, which can call
         // `__toString()`; only an always-by-reference native may see objects.
         if !BY_REFERENCE[known].1 {
-            let mut temp = Value::Null;
-            let heap = self.request_heap();
+            let holds_object = |value: &Value| match value {
+                Value::Array(array) => array.iter().any(|(_, value)| {
+                    matches!(
+                        value,
+                        Value::Object(_) | Value::Array(_) | Value::Reference(_)
+                    )
+                }),
+                _ => false,
+            };
             let has_objects = (0..count).any(|index| {
-                if !is_variable(index) {
-                    return false;
-                }
-                match heap.view(args[index], &mut temp) {
-                    Value::Array(array) => array.iter().any(|(_, value)| {
-                        matches!(
-                            value,
-                            Value::Object(_) | Value::Array(_) | Value::Reference(_)
-                        )
-                    }),
-                    _ => false,
-                }
+                is_variable(index) && self.within_variable(args[index], holds_object) != Some(false)
             });
             if has_objects {
                 return Aot2Exit::DECLINED;
@@ -718,7 +723,12 @@ impl Vm {
         // a moved by-value argument gives up its word.
         for (index, value) in values[..count].iter_mut().enumerate() {
             let arg = args[index];
-            if is_variable(index) {
+            if is_variable(index) && arg.is_ref() {
+                *value = Some(self.request_heap().export(arg));
+                if take >> index & 1 != 0 {
+                    self.request_heap_mut().dec(arg);
+                }
+            } else if is_variable(index) {
                 let taken = self.request_heap_mut().take(arg);
                 *value = Some(Value::Reference(Rc::new(RefCell::new(taken))));
             } else if take >> index & 1 != 0 && arg.is_rc() {
@@ -729,7 +739,7 @@ impl Vm {
             let strict = self.code.facts(caller).strict_types();
             match self.run_lean_quietly(body, &values[..count], strict) {
                 Ok(answer) => {
-                    self.write_back_refs(args, values);
+                    self.write_back_refs((args, refs), values);
                     return self.finish_callee(answer);
                 }
                 Err(raised) => {
@@ -752,13 +762,21 @@ impl Vm {
             values = arguments.map(Some);
             (place, result)
         };
-        self.write_back_refs(args, values);
+        self.write_back_refs((args, refs), values);
         self.after_native(place, result, call.dst)
     }
 
-    fn write_back_refs(&mut self, args: &mut [Aot2Val], values: [Option<Value>; 4]) {
-        for (arg, argument) in args.iter_mut().zip(values) {
-            if let Some(Value::Reference(cell)) = argument {
+    fn write_back_refs(
+        &mut self,
+        (args, refs): (&mut [Aot2Val], u32),
+        values: [Option<Value>; REFERRED],
+    ) {
+        for (index, (arg, argument)) in args.iter_mut().zip(values).enumerate() {
+            // One that is a reference in the body as well has the value.
+            if refs >> index & 1 != 0
+                && !arg.is_ref()
+                && let Some(Value::Reference(cell)) = argument
+            {
                 let value = match Rc::try_unwrap(cell) {
                     Ok(cell) => cell.into_inner(),
                     Err(cell) => cell.borrow().clone(),
@@ -786,6 +804,9 @@ impl Vm {
         link
     }
 }
+
+/// The arguments a call that writes to its variables has at most.
+const REFERRED: usize = 6;
 
 /// Runs `f` on the borrowed slots of a native call's arguments: a counted
 /// word's heap cell, or a scalar temporary. Validating and answering a

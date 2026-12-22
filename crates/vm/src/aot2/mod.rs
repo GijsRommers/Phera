@@ -4,6 +4,7 @@ pub mod abi;
 mod arrays;
 mod bridge;
 mod calls;
+mod cells;
 mod frames;
 mod getters;
 mod heap;

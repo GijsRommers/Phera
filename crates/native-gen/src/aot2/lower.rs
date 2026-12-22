@@ -30,6 +30,7 @@
 
 mod bridge;
 mod calls;
+mod cells;
 mod constants;
 mod ops;
 mod paths;
@@ -552,6 +553,19 @@ impl Graph {
 /// The abstract value a parameter arrives with, the same for the caller and
 /// the body. The frame checks or coerces arguments before either runs.
 fn parameter(world: &World<'_>, target: FunctionRef, f: &Function, index: usize) -> Slot {
+    if world
+        .references(target, f)
+        .checked_shr(index as u32)
+        .unwrap_or(0)
+        & 1
+        != 0
+    {
+        let mut slot = cells::REFERENCE;
+        if f.parameters.get(index).is_some_and(|it| it.has_default) {
+            slot.mask = slot.mask.union(SoundMask::UNDEF);
+        }
+        return slot;
+    }
     let mut ty = world.parameter_in(target, f, index);
     let Some(parameter) = f.parameters.get(index) else {
         // What a closure captured, or that there was nothing.
@@ -632,7 +646,7 @@ pub(super) fn eligible(unit: &CompiledUnit, f: &Function) -> Result<(), SkipReas
         Err(SkipReason::ReturnsReference)
     } else if f.dynamic_scope && reads_names(unit, f) {
         Err(SkipReason::DynamicScope)
-    } else if f.parameters.iter().any(|parameter| parameter.by_reference) {
+    } else if f.parameters.iter().any(|it| it.by_reference && it.variadic) {
         Err(SkipReason::ReferenceParameter)
     } else if arity(f) > MAX_PARAMETERS {
         Err(SkipReason::TooManyParameters)
@@ -698,7 +712,9 @@ pub(super) fn is_leaf(world: &World<'_>, target: FunctionRef) -> bool {
     (tagged || f.instructions.len() <= MAX_LEAF)
         && f.handlers.is_empty()
         && eligible(unit, f).is_ok()
-        && f.parameters.iter().all(|p| !p.variadic && !p.has_default)
+        && f.parameters
+            .iter()
+            .all(|p| !p.variadic && !p.has_default && !p.by_reference)
         && f.instructions.iter().all(|op| {
             matches!(
                 op,
@@ -832,6 +848,8 @@ impl<'a> Body<'a> {
         body.throwers.fill(u32::MAX);
         body.reps.fill(0);
         body.changed.clear();
+        let mut state = state;
+        body.resume_cells(&mut state, known.as_ref());
         body.analyze(state)?;
         body.emit()
     }
@@ -897,8 +915,11 @@ impl<'a> Body<'a> {
             .ok_or(SkipReason::Malformed)?;
         let owner = world.owner(target).map(|(class, _)| class);
         let home = source.unit.0 as usize;
-        let flow = Flow::new(f, words, |plan, steps| {
-            mode == Mode::Body && bridge::is_foreign((world, config), (home, f, owner), plan, steps)
+        let cells = (mode == Mode::Body).then(|| cells::cells_of(world, (home, target, f)));
+        let flow = Flow::new(f, words, cells, |plan, steps, cells| {
+            let function = (home, f, owner);
+            mode == Mode::Body
+                && bridge::is_foreign((world, config), function, (plan, steps), cells)
         })?;
         let blocks = flow.starts.len() + f.handlers.len();
         let slots = flow.slots;
@@ -961,6 +982,7 @@ impl<'a> Body<'a> {
             *slot = parameter(self.world, self.target, self.f, index);
             slot.owned &= self.mode == Mode::Body;
         }
+        self.enter_cells(&mut state);
         state
     }
 
@@ -1007,7 +1029,7 @@ impl<'a> Body<'a> {
         let wants = match self.start {
             Some(_) => self
                 .wanted()
-                .map(|(slot, value)| (slot, value.ty()))
+                .map(|(slot, value)| (self.register(slot), value.ty()))
                 .collect(),
             None => Vec::new(),
         };
@@ -1097,12 +1119,16 @@ impl<'a> Body<'a> {
             self.nested.clear();
             self.targets = None;
             self.passes_site();
+            let first = index;
             let next = if let Some(next) = self.statics_before(&mut state, index) {
+                next
+            } else if let Some(next) = self.cells_before(&mut state, index) {
                 next
             } else if let Some(last) = self.joined_constants(&mut state, index) {
                 index = last;
                 Next::Continue
             } else if self.statics.is_empty()
+                && self.flow.cells.is_empty()
                 && let Some((call, next)) = self.borrowed_window(&mut state, index)
             {
                 index = call;
@@ -1113,6 +1139,9 @@ impl<'a> Body<'a> {
                 index = self.absorbed.take().unwrap_or(index);
                 next
             };
+            if next == Next::Continue {
+                self.cells_after(&mut state, first);
+            }
             if self.emitting {
                 let source = self.world.source(self.target);
                 let kernel = self.config.kernels.contains(&source).then_some(self.target);
@@ -1188,8 +1217,10 @@ impl<'a> Body<'a> {
             .catch
             .and_then(|target| self.flow.step_at(target));
         let kept = |slot: usize| {
-            slot < self.flow.first_pending
-                && caught.is_some_and(|step| self.flow.live.contains(step, slot))
+            let is_cell = !self.flow.cells.is_empty() && slot >= self.flow.first_cell;
+            is_cell
+                || slot < self.flow.first_pending
+                    && caught.is_some_and(|step| self.flow.live.contains(step, slot))
         };
         let under_way = (self.flow.first_iterator..state.len())
             .filter(|&slot| state[slot].holds() && !kept(slot));
@@ -1246,7 +1277,7 @@ impl<'a> Body<'a> {
         let from = self.current;
         if !self.emitting {
             self.edges.insert((from, block));
-            let joined: State = match &self.entry[block] {
+            let mut joined: State = match &self.entry[block] {
                 None => state
                     .iter()
                     .enumerate()
@@ -1259,6 +1290,7 @@ impl<'a> Body<'a> {
                     .map(|(slot, (&old, &new))| old.join(new, self.is_live(step, slot), self.world))
                     .collect(),
             };
+            self.join_cells(&mut joined);
             for (slot, &value) in joined.iter().enumerate() {
                 self.note_rep(slot, value);
             }
@@ -1838,7 +1870,11 @@ impl<'a> Body<'a> {
 
     /// The parameters as `enter` and the slow calls take them.
     fn parameters(&self) -> String {
-        let list: Vec<String> = (0..self.f.parameters.len()).map(|i| self.raw(i)).collect();
+        let place = |local| match self.cell(local) {
+            Some(cell) => format!("shown_cell(r{cell}, {})", self.raw(local)),
+            None => self.raw(local),
+        };
+        let list: Vec<String> = (0..self.f.parameters.len()).map(place).collect();
         format!("&[{}]", list.join(", "))
     }
 
@@ -1855,8 +1891,16 @@ impl<'a> Body<'a> {
             if self.reps[slot] == 0 {
                 continue;
             }
-            let argument =
-                (slot < arity(self.f)).then(|| parameter(self.world, self.target, self.f, slot));
+            // A reference starts in a slot of its own.
+            let place = slot.checked_sub(self.flow.first_cell);
+            let given = place.and_then(|place| self.flow.cells.get(place));
+            let given = given.copied().filter(|&local| self.takes_reference(local));
+            if let Some(local) = given {
+                let _ = writeln!(locals, "    let mut r{slot} = a{local};");
+                continue;
+            }
+            let argument = (slot < arity(self.f) && !self.takes_reference(slot))
+                .then(|| parameter(self.world, self.target, self.f, slot));
             let (name, start) = match self.pure(slot) {
                 Some(Rep::Int) => ("i", "0i64".to_owned()),
                 Some(Rep::Bool) => ("b", "false".to_owned()),
@@ -1968,8 +2012,21 @@ impl<'a> Body<'a> {
                 slots.push(slot);
             }
         }
-        if slots.len() > MAX_SLOTS {
+        // Behind its register: the interpreter gets the reference.
+        debug_assert!(slots.is_sorted());
+        let is_wide = |&slot: &usize| slot >= usize::from(abi::CELL);
+        if slots.len() > MAX_SLOTS || slots.iter().any(is_wide) {
             return Err(SkipReason::TooManySlots);
+        }
+        // A trace reads the word of a reference as one.
+        let is_raw = |site: &SiteDraft| {
+            (0..arity).any(|local| {
+                let rep = site.state[local].rep();
+                self.bound(&site.state, local).is_some() && !matches!(rep, Rep::Boxed | Rep::Empty)
+            })
+        };
+        if self.sites.iter().any(is_raw) {
+            return Err(SkipReason::ReferenceParameter);
         }
         let registers: Vec<String> = slots.iter().map(|&slot| self.raw(slot)).collect();
         let registers = registers.join(", ");
@@ -2066,10 +2123,16 @@ impl<'a> Body<'a> {
         let mut reps: Vec<(abi::RepSet, Vec<(u16, u32)>)> = Vec::new();
         let mut sites = String::new();
         for site in &self.sites {
+            // A trace asks for the parameters at their own places.
+            let shown = slots.iter().enumerate().filter(|&(_, &slot)| {
+                slot < self.f.parameters.len() && self.bound(&site.state, slot).is_some()
+            });
+            let shown = shown.fold(0, |bits, (dense, _)| bits | 1 << dense);
             let set = abi::RepSet {
-                boxed: bits(&site.state, &|slot| {
-                    slot.rep() == Rep::Boxed && slot != Slot::UNDEF && slot.literal == LOADED
-                }),
+                boxed: shown
+                    | bits(&site.state, &|slot| {
+                        slot.rep() == Rep::Boxed && slot != Slot::UNDEF && slot.literal == LOADED
+                    }),
                 int: bits(&site.state, &|slot| slot.rep() == Rep::Int),
                 boolean: bits(&site.state, &|slot| slot.rep() == Rep::Bool),
                 float: bits(&site.state, &|slot| slot.rep() == Rep::Float),
@@ -2123,8 +2186,9 @@ impl<'a> Body<'a> {
         if self.world.is_closure(self.target) {
             flags |= abi::ShadowFrame::CLOSURE;
         }
+        let registers: Vec<usize> = slots.iter().map(|&slot| self.register(slot)).collect();
         format!(
-            "static {}: Aot2Fn = Aot2Fn {{\n    func_id: {},\n    frame_flags: {flags},\n    params: {},\n    slots: &{slots:?},\n    sites: &[\n{sites}    ],\n    reps: &[\n{sets}    ],\n    pending: &[{}],\n    statics: &{:?},\n}};\n",
+            "static {}: Aot2Fn = Aot2Fn {{\n    func_id: {},\n    frame_flags: {flags},\n    params: {},\n    slots: &{registers:?},\n    sites: &[\n{sites}    ],\n    reps: &[\n{sets}    ],\n    pending: &[{}],\n    statics: &{:?},\n}};\n",
             self.static_name(),
             self.world.layout.function_id(self.target),
             self.f.parameters.len(),

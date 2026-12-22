@@ -22,7 +22,7 @@ use phera_bytecode::facts::SoundMask;
 use phera_extension_api::NativeError;
 use phera_value::Value;
 
-use super::abi::Aot2Val;
+use super::abi::{Aot2Val, CELL};
 use super::frames::Leave;
 use super::program::{LoopRow, Wanted};
 use crate::Vm;
@@ -141,19 +141,31 @@ impl Vm {
         {
             return false;
         }
-        let wanted = |slot: usize| row.wants.iter().any(|want| want.slot as usize == slot);
+        let wanted = |slot: usize| {
+            let mut wants = row.wants.iter();
+            wants.any(|want| usize::from(want.slot & !CELL) == slot)
+        };
+        let is_cell = |slot: u16| row.wants.iter().any(|want| want.slot == slot | CELL);
         let is_set = |slot| matches!(self.registers.stored_at(base + slot), Some(Some(_)));
         if (0..locals).any(|slot| is_set(slot) && !wanted(slot)) {
             return false;
         }
         row.wants.iter().all(|want| {
-            let slot = want.slot as usize;
+            let slot = usize::from(want.slot & !CELL);
+            if want.slot & CELL != 0 {
+                let value = self.registers.stored_at(base + slot);
+                return matches!(value, Some(Some(Value::Reference(_))))
+                    || want.mask & SoundMask::UNDEF.0 != 0;
+            }
             if slot >= registers {
                 let loops = self.call_stack.current_iterators_present();
                 let state = loops.and_then(|loops| loops.get_mut((slot - registers) as u16));
                 return state.is_some_and(|state| walks_array(state));
             }
             match self.registers.stored_at(base + slot) {
+                Some(Some(Value::Reference(_))) if is_cell(want.slot) => {
+                    want.mask & SoundMask::UNDEF.0 != 0
+                }
                 Some(Some(value)) => self.is_wanted(value, want),
                 _ => want.mask & SoundMask::UNDEF.0 != 0,
             }
@@ -221,8 +233,16 @@ impl Vm {
         let registers = usize::from(self.code.function(frame.function).registers);
         let mut regs = Vec::with_capacity(wants.len());
         for want in wants {
-            let slot = want.slot as usize;
-            let word = if slot >= registers {
+            let slot = usize::from(want.slot & !CELL);
+            let is_reference = slot < registers
+                && matches!(
+                    self.registers.stored_at(base + slot),
+                    Some(Some(Value::Reference(_)))
+                );
+            let word = if is_reference != (want.slot & CELL != 0) {
+                // The reference belongs to the other of the two.
+                Aot2Val::UNDEF
+            } else if slot >= registers {
                 let loops = self.call_stack.current_iterators_mut();
                 let state = loops.remove(&((slot - registers) as u16));
                 state.map_or(Aot2Val::UNDEF, |state| {
@@ -231,7 +251,7 @@ impl Vm {
             } else {
                 let value = self.registers.take_defined(base + slot);
                 value.map_or(Aot2Val::UNDEF, |value| {
-                    self.request_heap_mut().import(value)
+                    self.request_heap_mut().import_any(value)
                 })
             };
             regs.push(word);

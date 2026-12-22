@@ -20,10 +20,12 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use phera_bytecode::facts::{ClassRef, SoundMask, SoundType};
-use phera_bytecode::{CallResult, FetchMode, Function, Instruction as I, PathBase, PathId, Reg};
+use phera_bytecode::{
+    CallResult, FetchMode, Function, Instruction as I, PathBase, PathId, Reg, SiteArgument,
+};
 
 use super::super::flow::{Arg, Kind, Plan, Reference, Step, is_bridged, operands, writes};
-use super::super::resolve::{Callee, World};
+use super::super::resolve::{Callee, World, references_of};
 use super::{Aot2Config, Body, Mode, Next, Operand, Rep, Slot, State, VALUE};
 
 /// Generated text, and where it has blocks inside.
@@ -44,8 +46,8 @@ fn reads_scope(unit: &phera_bytecode::CompiledUnit, op: I) -> bool {
 pub(super) fn is_foreign(
     (world, config): (&World<'_>, &Aot2Config),
     (home, f, scope): (usize, &Function, Option<ClassRef>),
-    plan: &Plan,
-    steps: &[Step],
+    (plan, steps): (&Plan, &[Step]),
+    cells: &[usize],
 ) -> bool {
     let Kind::Op(init) = steps[plan.init].kind else {
         return false;
@@ -86,10 +88,20 @@ pub(super) fn is_foreign(
             return true;
         }
     }
+    // An argument that can be made a reference first.
+    let is_cell = |index: usize| {
+        matches!(plan.args[index], Arg::Slot { from, take: false, .. }
+            if cells.contains(&from.index()))
+            && matches!(steps[plan.sends[index]].kind, Kind::Op(I::SendLocal { .. }))
+    };
     let binds = |function| {
-        world
+        let references = world
             .function(function)
-            .is_some_and(|(_, f)| f.parameters.iter().any(|parameter| parameter.by_reference))
+            .map_or(0, |(_, f)| references_of(f));
+        references != 0
+            && (plan.spread.is_some()
+                || (0..plan.args.len().min(64))
+                    .any(|index| references >> index & 1 != 0 && !is_cell(index)))
     };
     let symbols = &unit.symbols;
     match init {
@@ -116,8 +128,9 @@ pub(super) fn is_foreign(
                         if reg >= f.parameters.len())
                         && matches!(steps[plan.sends[index]].kind, Kind::Op(I::SendLocal { .. }))
                 };
-                (0..plan.args.len())
-                    .any(|index| references >> index.min(31) & 1 != 0 && !variable(index))
+                (0..plan.args.len()).any(|index| {
+                    references >> index.min(31) & 1 != 0 && !variable(index) && !is_cell(index)
+                })
             }
             Callee::Unknown => false,
         },
@@ -205,13 +218,41 @@ impl Body<'_> {
                 return None;
             }
             read.extend(reads);
+            // Whoever is called may take it by reference.
+            match op {
+                I::SendSpread { src } => _ = written.insert(src.index()),
+                I::CallMethod { site, .. } => {
+                    let site = &f.method_sites[site.index()];
+                    written.extend(f.site_arguments[site.argument_range()].iter().filter_map(
+                        |argument| match argument {
+                            SiteArgument::Local(local) => Some(local.index()),
+                            SiteArgument::Value(_) => None,
+                        },
+                    ));
+                }
+                _ => {}
+            }
             emptied.extend(self.empties(op));
             if reads_scope(self.unit, op) {
-                let has_value = |&reg: &usize| state[reg].rep() != Rep::Empty;
+                let has_value = |&reg: &usize| {
+                    state[reg].rep() != Rep::Empty || self.bound(state, reg).is_some()
+                };
                 read.extend((0..f.locals.len()).filter(has_value));
             }
         }
+        // A reference goes to the interpreter as itself, and what comes back
+        // can be one.
+        let bound = |reg: &usize| self.bound(state, *reg).is_some();
+        written.extend(read.iter().copied().filter(bound));
         read.retain(|reg| !written.contains(reg));
+        let cells: Vec<usize> = written.iter().copied().collect();
+        let cells: Vec<usize> = cells
+            .into_iter()
+            .filter(|&reg| self.cell(reg).is_some())
+            .collect();
+        for &reg in &cells {
+            self.merge_cell(state, reg);
+        }
 
         for &reg in read.iter().chain(&written) {
             self.load_text(state, reg);
@@ -239,6 +280,11 @@ impl Body<'_> {
             texts.push(text);
             boxes.push(made);
         }
+        // Before the interpreter starts these have no reference yet, and when
+        // it stops they may.
+        for &reg in &cells {
+            self.after_split(state, reg);
+        }
         let pc = first as u32;
         let site = self.site_at(state, pc, 0, self.handled(pc), 0, &[]);
         self.slow_calls = true;
@@ -246,7 +292,10 @@ impl Body<'_> {
         let registers: Vec<String> = written
             .iter()
             .chain(&read)
-            .map(ToString::to_string)
+            .map(|reg| match cells.contains(reg) {
+                true => (*reg as u16 | super::abi::CELL).to_string(),
+                false => reg.to_string(),
+            })
             .collect();
         self.line(&format!("let mut {list} = [{}];", texts.join(", ")));
         self.line(&format!(
@@ -259,15 +308,21 @@ impl Body<'_> {
         for (index, reg) in written.iter().enumerate() {
             self.line(&format!("r{reg} = {list}[{index}];"));
         }
+        for &reg in &cells {
+            self.split_cell(reg);
+        }
         self.drop_boxes(&boxes);
         let after = state.clone();
         self.result(&after, (site, site), &exit, None);
         for reg in kept {
-            state[reg] = Slot::VALUE;
+            if !cells.contains(&reg) {
+                state[reg] = Slot::VALUE;
+            }
         }
         let made = ops.last().and_then(|&op| made(op, ops[0]));
         if let Some((reg, value)) = made
             && written.contains(&reg.index())
+            && !cells.contains(&reg.index())
         {
             let slot = reg.index();
             state[slot] = Slot::VALUE;
@@ -475,7 +530,10 @@ impl Body<'_> {
             } else if *value != slow[slot] {
                 *value = value.join(slow[slot], true, self.world);
             }
-            self.note_rep(slot, *value);
+        }
+        self.join_cells(&mut joined);
+        for (slot, &value) in joined.iter().enumerate() {
+            self.note_rep(slot, value);
         }
         self.line(&format!("'m{label}: {{"));
         self.depth += 1;

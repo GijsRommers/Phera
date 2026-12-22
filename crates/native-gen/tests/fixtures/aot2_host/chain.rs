@@ -1514,8 +1514,8 @@ pub static TABLES: ProgramTables = ProgramTables {
     wants: &[
     ],
     closures: &[
-        ClosureRow { function: 5, scope: None, is_static: false },
-        ClosureRow { function: 6, scope: None, is_static: false },
-        ClosureRow { function: 12, scope: None, is_static: false },
+        ClosureRow { function: 5, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 6, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 12, scope: None, is_static: false, references: 0x0 },
     ],
 };
