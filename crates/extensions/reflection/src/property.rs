@@ -56,9 +56,7 @@ pub(crate) fn register(registry: &mut Registry) {
                 .with_ready(|c, o, a| {
                     crate::member::construct_loaded(c, o, a, MemberKind::Property)
                 }),
-                MethodEntry::public("getName", &[], |_, o, _| {
-                    data(o, |m| Value::from(m.name.as_str()))
-                }),
+                getter!("getName", |m: &Rc<MemberInfo>| Value::from(m.name.as_str())),
                 MethodEntry::public("getMangledName", &[], |_, o, _| {
                     data(o, |m| {
                         Value::from(match m.modifiers & 7 {
@@ -68,10 +66,10 @@ pub(crate) fn register(registry: &mut Registry) {
                         })
                     })
                 }),
-                MethodEntry::public("getModifiers", &[], |_, o, _| {
-                    data(o, |m| Value::Int(m.modifiers))
-                }),
-                MethodEntry::public("isPublic", &[], |_, o, _| has_modifier(o, 1)),
+                getter!("getModifiers", |m: &Rc<MemberInfo>| Value::Int(m.modifiers)),
+                getter!("isPublic", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 1 != 0
+                )),
                 MethodEntry::public("isProtected", &[], |_, o, _| has_modifier(o, 2)),
                 MethodEntry::public("isPrivate", &[], |_, o, _| has_modifier(o, 4)),
                 MethodEntry::public("isStatic", &[], |_, o, _| has_modifier(o, 16)),
@@ -79,7 +77,9 @@ pub(crate) fn register(registry: &mut Registry) {
                     .returning("bool"),
                 MethodEntry::public("isAbstract", &[], |_, o, _| has_modifier(o, 64))
                     .returning("bool"),
-                MethodEntry::public("isReadOnly", &[], |_, o, _| has_modifier(o, 128)),
+                getter!("isReadOnly", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 128 != 0
+                )),
                 MethodEntry::public("isVirtual", &[], |_, o, _| has_modifier(o, 512))
                     .returning("bool"),
                 MethodEntry::public("isProtectedSet", &[], |_, o, _| has_modifier(o, 2048)),
@@ -160,9 +160,9 @@ pub(crate) fn register(registry: &mut Registry) {
                     set_value,
                 )
                 .with_direct(crate::property_slots::set_value),
-                MethodEntry::public("hasType", &[], |_, o, _| {
-                    data(o, |m| Value::Bool(m.declared_type.is_some()))
-                }),
+                getter!("hasType", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.declared_type.is_some()
+                )),
                 MethodEntry::public("getType", &[], |c, o, _| {
                     crate::types::make(c, reflected(o)?.declared_type.as_deref())
                 }),

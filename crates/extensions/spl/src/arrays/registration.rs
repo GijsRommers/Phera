@@ -132,7 +132,8 @@ pub(crate) fn register(registry: &mut Registry) {
                         ]
                     },
                     methods::construct_iterator,
-                ),
+                )
+                .with_quiet(methods::construct_array),
                 Method::public("rewind", &[], cursor::rewind).tentative_return("void"),
                 Method::public("current", &[], cursor::current).tentative_return("mixed"),
                 Method::public("key", &[], cursor::key).tentative_return("string|int|null"),
@@ -164,7 +165,8 @@ pub(crate) fn register(registry: &mut Registry) {
                         ]
                     },
                     methods::construct_object,
-                ),
+                )
+                .with_quiet(methods::construct_array),
                 Method::public("getIterator", &[], methods::get_iterator)
                     .tentative_return("Iterator"),
                 Method::public("exchangeArray", &[ARRAY], methods::exchange_array)

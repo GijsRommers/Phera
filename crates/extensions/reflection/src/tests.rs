@@ -835,3 +835,26 @@ fn frameless_nullable_variadic_has_no_default() {
     assert!(has_type(p) && allows_null(p) && is_optional(p));
     assert!(!is_default_value_available(p));
 }
+
+#[test]
+fn member_getters_validate_receiver_and_arity() {
+    let registry = registry();
+    let methods = [
+        "getName",
+        "getModifiers",
+        "isPublic",
+        "isReadOnly",
+        "hasType",
+    ];
+    let class = "ReflectionProperty";
+    assert_uninitialized_falls_back(&registry, class, &methods);
+    let object = instantiate(&registry, class).unwrap();
+    let info = MemberInfo {
+        name: "value".into(),
+        modifiers: 2 | 16 | 32,
+        declared_type: Some("int".into()),
+        ..MemberInfo::default()
+    };
+    bind(&object, None, Rc::new(info)).unwrap();
+    assert_direct_matches_general(&registry, &object, &methods);
+}
