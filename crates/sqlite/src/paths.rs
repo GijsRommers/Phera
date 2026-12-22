@@ -60,13 +60,21 @@ pub fn absolute(name: &str, directory: Option<&Path>, uri: bool) -> Option<Strin
 }
 
 /// Whether `sql` may name a file, so that its database needs the request's
-/// directory. A text of one statement, the usual case, only has its first
-/// word read.
+/// directory. Every query asks this, so the usual text, one statement that
+/// starts with another letter, needs no tokens.
 pub fn names_files(sql: &str) -> bool {
-    let first = tokens(sql).find(|token| token.kind != Kind::Semicolon);
-    let first = first.is_some_and(|token| Word::of(sql, token).is_some());
+    let other_statement = sql
+        .as_bytes()
+        .first()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() && !matches!(byte | 0x20, b'a' | b'v'));
+    let first = !other_statement
+        && tokens(sql)
+            .find(|token| token.kind != Kind::Semicolon)
+            .is_some_and(|token| Word::of(sql, token).is_some());
     first
-        || sql.contains(';')
+        || sql
+            .split_once(';')
+            .is_some_and(|(_, rest)| !rest.trim_ascii().is_empty())
             && sql.as_bytes().windows(6).any(|word| {
                 word.eq_ignore_ascii_case(b"ATTACH") || word.eq_ignore_ascii_case(b"VACUUM")
             })
@@ -316,6 +324,25 @@ fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_attach_and_vacuum_name_files() {
+        for (sql, expected) in [
+            ("ATTACH 'a.db' AS a", true),
+            ("  vacuum INTO 'a.db';", true),
+            ("/* copy */ Vacuum INTO 'a.db'", true),
+            ("\u{feff};; attach 'a.db' AS a", true),
+            ("SELECT 1; ATTACH 'a.db' AS a", true),
+            ("", false),
+            (";", false),
+            ("SELECT 1", false),
+            ("ALTER TABLE vacuums ADD attach", false),
+            ("SELECT attach FROM vacuum; \n", false),
+            ("SELECT 1; SELECT 2", false),
+        ] {
+            assert_eq!(names_files(sql), expected, "{sql}");
+        }
+    }
 
     #[test]
     fn relative_names_follow_the_requests_directory() {
