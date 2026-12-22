@@ -33,6 +33,7 @@ impl Body<'_> {
         let outer = self.at;
         for step in start..=last {
             self.at = step;
+            self.load_operands(state, step);
             if !matches!(self.step(state, step), Next::Continue) {
                 self.failure = Some(super::SkipReason::Malformed);
             }

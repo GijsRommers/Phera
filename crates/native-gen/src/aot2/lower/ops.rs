@@ -8,7 +8,7 @@ use phera_bytecode::{
 
 use super::super::flow::Kind;
 use super::super::resolve::Callee;
-use super::{Body, DESTRUCTIBLE, Mode, Next, Operand, Rep, Slot, State, VALUE, abi};
+use super::{Body, DESTRUCTIBLE, LOADED, Mode, Next, Operand, Rep, Slot, State, VALUE, abi};
 
 const SCALAR_NUMBER: SoundMask = SoundMask(SoundMask::INT.0 | SoundMask::FLOAT.0);
 
@@ -64,8 +64,15 @@ impl Body<'_> {
                 local: dst,
                 constant,
             } => {
-                let (slot, text) = self.constant(constant);
+                let (mut slot, text) = self.constant(constant);
                 self.release(state, dst.index());
+                let is_text = slot.mask == SoundMask::STRING && !slot.counted;
+                if is_text && self.may_stand(dst.index()) {
+                    slot.literal = self.constant_id(constant);
+                    self.note_rep(dst.index(), slot);
+                    state[dst.index()] = slot;
+                    return Next::Continue;
+                }
                 self.set(state, dst.index(), slot, &text);
             }
             I::Move { dst, src } | I::Assign { local: dst, src } => {
@@ -74,6 +81,11 @@ impl Body<'_> {
             }
             I::AssignTake { local, src } => {
                 if local != src {
+                    if state[src.index()].literal != LOADED {
+                        self.copy(state, local.index(), src.index());
+                        state[src.index()] = Slot::EMPTY;
+                        return Next::Continue;
+                    }
                     self.release(state, local.index());
                     let slot = state[src.index()];
                     let text = self.bare(state, src.index());
@@ -671,6 +683,17 @@ impl Body<'_> {
         self.release(state, dst);
         let mut slot = state[src];
         slot.owned = slot.counted;
+        if slot.literal != LOADED {
+            if self.may_stand(dst) {
+                self.note_rep(dst, slot);
+                state[dst] = slot;
+            } else {
+                let text = format!("rt.constant({})", slot.literal);
+                slot.literal = LOADED;
+                self.set(state, dst, slot, &text);
+            }
+            return;
+        }
         let text = if slot.rep() == Rep::Boxed {
             self.owned_copy(state, src)
         } else {
@@ -984,6 +1007,14 @@ impl Body<'_> {
                 }
             }
         }
+        if strict && let Some(text) = self.is_literal(state, lhs, rhs) {
+            return format!("{flip}{text}");
+        }
+        for operand in [lhs, rhs] {
+            if let Operand::Reg(slot) = operand {
+                self.load_text(state, slot);
+            }
+        }
         let (a, box_a) = self.boxed(state, lhs);
         let (b, box_b) = self.boxed(state, rhs);
         let temp = self.temp();
@@ -1004,6 +1035,40 @@ impl Body<'_> {
         self.drop_boxes(&[box_a, box_b]);
         self.decline_if(state, &format!("{temp} == COMPARE_DECLINED"));
         format!("{temp} != 0")
+    }
+
+    /// `$value === 'text'`, whichever side the text is on.
+    fn is_literal(&mut self, state: &mut State, lhs: Operand, rhs: Operand) -> Option<String> {
+        let (value, literal) = match (lhs, rhs) {
+            (Operand::Reg(a), Operand::Reg(b)) if state[b].literal != LOADED => (a, state[b]),
+            (Operand::Reg(a), Operand::Reg(b)) if state[a].literal != LOADED => (b, state[a]),
+            _ => return None,
+        };
+        self.load_text(state, value);
+        if state[value].rep() != Rep::Boxed {
+            return None;
+        }
+        let temp = self.temp();
+        let line = format!(
+            "let {temp} = is_literal(rt, {}, {}, {});",
+            self.bare(state, value),
+            literal.literal,
+            self.literal_word(literal.literal)
+        );
+        self.line(&line);
+        Some(temp)
+    }
+
+    /// The text of a constant as a word, or zero if it does not fit in one.
+    fn literal_word(&self, constant: u32) -> String {
+        let local = constant - self.world.layout.constants[self.home];
+        let word = match self.unit.constants.get(local as usize) {
+            Some(phera_bytecode::Constant::String(text)) => {
+                abi::Aot2Val::small_str(text).map_or(0, |word| word.0)
+            }
+            _ => 0,
+        };
+        format!("{word:#x}")
     }
 
     fn unary(&mut self, state: &mut State, op: UnaryOp, dst: Reg, src: Reg) {

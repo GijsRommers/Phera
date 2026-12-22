@@ -125,6 +125,8 @@ pub struct RepSet {
     pub int: u64,
     pub boolean: u64,
     pub float: u64,
+    /// Slots that stand for a string constant, which the body never loaded.
+    pub literals: &'static [(u16, u32)],
 }
 
 /// A bare register's content, for a trace or a rebuilt frame.
@@ -271,6 +273,100 @@ pub struct ShadowParams<'a> {
     pub reps: &'static RepSet,
 }
 
+/// One step from a value to a value inside it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PathStep {
+    /// A declared property slot of an object.
+    Slot(u32),
+    /// The element with a string constant as its key.
+    Literal(u32),
+    /// The element at an integer.
+    Index(i64),
+    /// The element with a computed key.
+    Key(Aot2Val),
+}
+
+/// Each kind of step is a type, so that a path's shape is known where a
+/// runtime is compiled: it walks `$this->items['app'][$key]` as one borrow
+/// instead of making a value of every step.
+pub trait Aot2Step: Copy {
+    fn step(self) -> PathStep;
+}
+
+macro_rules! steps {
+    ($($name:ident($ty:ty) => $kind:ident;)*) => {$(
+        #[derive(Clone, Copy, Debug)]
+        pub struct $name(pub $ty);
+        impl Aot2Step for $name {
+            #[inline(always)]
+            fn step(self) -> PathStep {
+                PathStep::$kind(self.0)
+            }
+        }
+    )*};
+}
+steps! {
+    Slot(u32) => Slot;
+    Lit(u32) => Literal;
+    At(i64) => Index;
+    Key(Aot2Val) => Key;
+}
+
+/// Steps in the order they are taken: `(Slot(0), (Lit(3), ()))`.
+pub trait Aot2Path: Copy {
+    type Rest: Aot2Path;
+    fn split(self) -> Option<(PathStep, Self::Rest)>;
+}
+
+impl Aot2Path for () {
+    type Rest = ();
+    #[inline(always)]
+    fn split(self) -> Option<(PathStep, ())> {
+        None
+    }
+}
+
+impl<S: Aot2Step, P: Aot2Path> Aot2Path for (S, P) {
+    type Rest = P;
+    #[inline(always)]
+    fn split(self) -> Option<(PathStep, P)> {
+        Some((self.0.step(), self.1))
+    }
+}
+
+/// Takes a path one value at a time. `own`: the answer has a reference.
+#[inline(never)]
+pub fn walk_steps<R: Aot2Runtime, P: Aot2Path>(
+    rt: &mut R,
+    base: Aot2Val,
+    path: P,
+    mode: u32,
+    own: bool,
+) -> Aot2Res {
+    let Some((step, rest)) = path.split() else {
+        if own && base.is_rc() {
+            rt.inc_ref(base);
+        }
+        return Aot2Res::new(base);
+    };
+    let found = match step {
+        PathStep::Slot(slot) => rt.peek_prop_slot(base.handle(), slot),
+        PathStep::Literal(constant) => {
+            let key = rt.constant(constant);
+            rt.peek_dim(base, key, mode)
+        }
+        PathStep::Index(index) => match Aot2Val::int48(index) {
+            Some(key) => rt.peek_dim(base, key, mode),
+            None => return Aot2Res::DECLINED,
+        },
+        PathStep::Key(key) => rt.peek_dim(base, key, mode),
+    };
+    if found.declined() {
+        return found;
+    }
+    walk_steps(rt, found.val(), rest, mode, own)
+}
+
 /// What a runtime may do with a body that has just handed over its frame.
 ///
 /// ```text
@@ -407,6 +503,76 @@ pub trait Aot2Runtime: Aot2Finish {
     fn peek_dim(&mut self, base: Aot2Val, key: Aot2Val, mode: u32) -> Aot2Res;
     /// `array_key_exists($key, $array)` of an array and a plain key.
     fn key_exists(&mut self, array: Aot2Val, key: Aot2Val) -> Aot2Res;
+
+    // A path as one operation. Every step reads as the method for it above
+    // does, and declines where that does.
+    /// The value at the end, with a reference.
+    #[inline(always)]
+    fn read_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32) -> Aot2Res
+    where
+        Self: Sized,
+    {
+        walk_steps(self, base, path, mode, true)
+    }
+    /// The same, borrowed.
+    #[inline(always)]
+    fn peek_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32) -> Aot2Res
+    where
+        Self: Sized,
+    {
+        walk_steps(self, base, path, mode, false)
+    }
+    /// Whether it is null: 0, 1 or [`COMPARE_DECLINED`].
+    #[inline(always)]
+    fn is_null_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32) -> u32
+    where
+        Self: Sized,
+    {
+        let found = self.peek_path(base, path, mode);
+        if found.declined() {
+            return COMPARE_DECLINED;
+        }
+        found.val().is_null().into()
+    }
+    /// Whether it is true, answered as above. NaN declines: PHP warns.
+    #[inline(always)]
+    fn truthy_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32) -> u32
+    where
+        Self: Sized,
+    {
+        let found = self.peek_path(base, path, mode);
+        if found.declined() || found.val().is_nan() {
+            return COMPARE_DECLINED;
+        }
+        truthy(self, found.val()).into()
+    }
+    /// Whether it is the string constant `constant`, answered as above.
+    #[inline(always)]
+    fn is_literal_path<P: Aot2Path>(
+        &mut self,
+        base: Aot2Val,
+        path: P,
+        mode: u32,
+        constant: u32,
+    ) -> u32
+    where
+        Self: Sized,
+    {
+        let other = self.constant(constant);
+        self.same_path(base, path, mode, other)
+    }
+    /// Whether it is identical to `other`, answered as above.
+    #[inline(always)]
+    fn same_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32, other: Aot2Val) -> u32
+    where
+        Self: Sized,
+    {
+        let found = self.peek_path(base, path, mode);
+        if found.declined() {
+            return COMPARE_DECLINED;
+        }
+        identical(self, found.val(), other).into()
+    }
     /// `in_array($needle, [...], $strict)` of a literal array of strings.
     fn in_literal(&mut self, haystack: Aot2Val, needle: Aot2Val, strict: bool) -> Aot2Res;
     fn new_array(&mut self, capacity: u32) -> Aot2Val;
@@ -434,6 +600,14 @@ pub trait Aot2Runtime: Aot2Finish {
     /// 0, 1 or [`COMPARE_DECLINED`].
     fn compare(&mut self, op: u32, lhs: Aot2Val, rhs: Aot2Val) -> u32;
     fn identical(&mut self, lhs: Aot2Val, rhs: Aot2Val) -> bool;
+    /// Whether a value is the string constant `constant`. `short`: the
+    /// constant would fit in a word, whose text the value was compared with.
+    #[inline(always)]
+    fn is_text(&mut self, value: Aot2Val, constant: u32, short: bool) -> bool {
+        let _ = short;
+        let constant = self.constant(constant);
+        self.identical(value, constant)
+    }
     fn truthy(&mut self, value: Aot2Val) -> bool;
     fn concat(&mut self, lhs: Aot2Val, rhs: Aot2Val) -> Aot2Res;
     /// `$target .= $value`: consumes `target` unless it declines.
@@ -746,6 +920,16 @@ pub fn identical<R: Aot2Runtime>(rt: &mut R, a: Aot2Val, b: Aot2Val) -> bool {
     rt.identical(a, b)
 }
 
+/// `$value === 'text'`. `word` is the text as a word of its own, or zero for
+/// a text that is too long for one.
+#[inline(always)]
+pub fn is_literal<R: Aot2Runtime>(rt: &mut R, value: Aot2Val, constant: u32, word: u64) -> bool {
+    if word != 0 && value.0 == word {
+        return true;
+    }
+    value.is_string() && rt.is_text(value, constant, word != 0)
+}
+
 #[inline(always)]
 pub fn truthy<R: Aot2Runtime>(rt: &mut R, value: Aot2Val) -> bool {
     if value.is_bool() {
@@ -987,6 +1171,12 @@ pub fn deopt<R: Aot2Runtime>(
         };
         out[count] = (register, value);
         count += 1;
+    }
+    for &(slot, constant) in reps.literals {
+        if gone >> slot & 1 == 0 {
+            out[count] = (f.slots[usize::from(slot)], rt.constant(constant));
+            count += 1;
+        }
     }
     rt.materialize(DeoptFrame {
         frame: ShadowFrame {

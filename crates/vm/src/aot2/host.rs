@@ -11,11 +11,12 @@ use phera_bytecode::{ClassKind, Visibility};
 use phera_value::{ArrayKey, Object, ShortStr, SlotRead, Value};
 
 use super::abi::{
-    Aot2Exit, Aot2Res, Aot2Runtime, Aot2Val, COMPARE_DECLINED, DeoptFrame, ShadowFrame,
-    ShadowParams,
+    Aot2Exit, Aot2Path, Aot2Res, Aot2Runtime, Aot2Val, COMPARE_DECLINED, DeoptFrame, ShadowFrame,
+    ShadowParams, walk_steps,
 };
 use super::arrays::{is_quiet, removable, remove, storable, store};
 use super::heap::Heap;
+use super::paths;
 use super::program::Kind;
 use super::world::Target;
 use crate::Vm;
@@ -172,6 +173,11 @@ impl Vm {
             self.request_heap_mut().dec(target);
         }
         result
+    }
+
+    #[inline(never)]
+    fn is_long_text(&self, value: Aot2Val, constant: Aot2Val) -> bool {
+        self.request_heap().identical_strings(value, constant)
     }
 
     #[inline(never)]
@@ -500,6 +506,11 @@ impl Vm {
     #[inline(never)]
     fn make_constant(&mut self, constant: u32) -> Aot2Val {
         let value = self.constant_value(constant).unwrap_or_default();
+        if let (Value::InternedStr(string), Some(literal)) =
+            (&value, self.aot2.literals.get_mut(constant as usize))
+        {
+            *literal = Some(string);
+        }
         let word = self.request_heap_mut().import_constant(value);
         if let Some(slot) = self.aot2.constants.get_mut(constant as usize) {
             *slot = !word.0;
@@ -904,6 +915,60 @@ impl Aot2Runtime for Vm {
     fn peek_dim(&mut self, base: Aot2Val, key: Aot2Val, mode: u32) -> Aot2Res {
         self.request_heap_mut().read_element(base, key, mode, true)
     }
+    #[inline(never)]
+    fn read_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32) -> Aot2Res {
+        self.value_at::<P, true>(base, path, mode)
+    }
+    #[inline(never)]
+    fn peek_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32) -> Aot2Res {
+        self.value_at::<P, false>(base, path, mode)
+    }
+    #[inline(never)]
+    fn is_null_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32) -> u32 {
+        let test = |value: &Value| matches!(value, Value::Null).into();
+        self.test_at(base, path, mode, test, |_, value| value.is_null().into())
+    }
+    #[inline(never)]
+    fn truthy_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32) -> u32 {
+        self.test_at(base, path, mode, paths::truthy, |vm, value| {
+            if value.is_nan() {
+                return COMPARE_DECLINED;
+            }
+            super::abi::truthy(vm, value).into()
+        })
+    }
+    #[inline(never)]
+    fn same_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32, other: Aot2Val) -> u32 {
+        let answer = self.walk_from(base, path, mode, |value| self.is_same(value, other));
+        if let Some(same) = answer {
+            return same.into();
+        }
+        let found = walk_steps(self, base, path, mode, false);
+        if found.declined() {
+            return COMPARE_DECLINED;
+        }
+        super::abi::identical(self, found.val(), other).into()
+    }
+    #[inline(never)]
+    fn is_literal_path<P: Aot2Path>(
+        &mut self,
+        base: Aot2Val,
+        path: P,
+        mode: u32,
+        constant: u32,
+    ) -> u32 {
+        if let Some(&Some(literal)) = self.aot2.literals.get(constant as usize)
+            && let Some(same) = self.walk_from(base, path, mode, |value| match value {
+                Value::InternedStr(string) => std::ptr::eq(*string, literal),
+                Value::String(string) => string.as_bytes() == literal.as_bytes(),
+                _ => false,
+            })
+        {
+            return same.into();
+        }
+        let other = self.constant(constant);
+        self.same_path(base, path, mode, other)
+    }
     fn key_exists(&mut self, array: Aot2Val, key: Aot2Val) -> Aot2Res {
         match self.request_heap().has_key(array, key) {
             Some(found) => Aot2Res::new(Aot2Val::bool(found)),
@@ -1075,6 +1140,15 @@ impl Aot2Runtime for Vm {
             return lhs.is_unset() && rhs.is_unset();
         }
         self.identical_values(lhs, rhs)
+    }
+    #[inline(always)]
+    fn is_text(&mut self, value: Aot2Val, constant: u32, short: bool) -> bool {
+        // Only a text that is too long for a word has a cell.
+        if value.is_small_str() || short && !value.is_interned_str() {
+            return false;
+        }
+        let constant = self.constant(constant);
+        value == constant || !value.is_interned_str() && self.is_long_text(value, constant)
     }
     fn truthy(&mut self, value: Aot2Val) -> bool {
         // The abi helper already handles bool and int48 inline; cover the

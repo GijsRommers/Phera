@@ -213,6 +213,9 @@ impl Body<'_> {
         }
         read.retain(|reg| !written.contains(reg));
 
+        for &reg in read.iter().chain(&written) {
+            self.load_text(state, reg);
+        }
         let any = Slot::of(SoundMask(VALUE.0 | SoundMask::UNDEF.0));
         let mut kept = Vec::new();
         for &reg in &written {
@@ -465,8 +468,11 @@ impl Body<'_> {
         (slow, slow_text): (State, Text),
     ) {
         let mut joined = quick.clone();
+        let next = self.flow.steps[self.at].next;
         for (slot, value) in joined.iter_mut().enumerate() {
-            if *value != slow[slot] {
+            if value.literal != slow[slot].literal {
+                *value = value.join(slow[slot], self.flow.live.contains(next, slot));
+            } else if *value != slow[slot] {
                 *value = value.join(slow[slot], true);
             }
             self.note_rep(slot, *value);

@@ -43,7 +43,7 @@ use phera_bytecode::facts::{
 };
 use phera_bytecode::{CompiledUnit, Function, Instruction as I, SymbolId};
 
-use super::flow::{Arg, Flow, landing_of};
+use super::flow::{Arg, Flow, Kind, landing_of};
 use phera_vm::aot2::fallback_sites;
 
 use super::resolve::{Namespaced, World};
@@ -107,7 +107,14 @@ pub(super) struct Slot {
     counted: bool,
     /// The reference, if counted, belongs to this register.
     owned: bool,
+    /// The string constant this register stands for, or [`LOADED`]. Its
+    /// local does not have the value then: whoever needs it as a value loads
+    /// it first ([`Body::load_text`]), and an exit names the constant.
+    literal: u32,
 }
+
+/// Not only known as a constant: the register's local has the value.
+const LOADED: u32 = u32::MAX;
 
 /// How a register's value is represented in the generated code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +146,7 @@ impl Slot {
         class: ClassBound::Any,
         counted: false,
         owned: false,
+        literal: LOADED,
     };
     const INT: Self = Self::of(SoundMask::INT);
     const BOOL: Self = Self::of(SoundMask::BOOL);
@@ -163,6 +171,7 @@ impl Slot {
             class: ty.class,
             counted,
             owned: counted,
+            literal: LOADED,
         }
     }
 
@@ -229,6 +238,11 @@ impl Slot {
                     class: ty.class,
                     counted: a.counted || b.counted || int,
                     owned: a.owned || b.owned || int,
+                    literal: if a.literal == b.literal {
+                        a.literal
+                    } else {
+                        LOADED
+                    },
                 }
             }
         }
@@ -342,6 +356,8 @@ pub(super) struct Body<'a> {
     /// Inside an attempt ([`Body::attempt`]): its label, where a decline
     /// goes instead of to the interpreter.
     fallback: Option<usize>,
+    /// The next step, when the step being lowered did its work too.
+    absorbed: Option<usize>,
 }
 
 /// Blocks in the nesting order generated code gives them: reverse postorder,
@@ -682,6 +698,7 @@ impl<'a> Body<'a> {
             nested: Vec::new(),
             failure: None,
             fallback: None,
+            absorbed: None,
         };
         body.statics = body.written_statics();
         body.analyze()?;
@@ -818,7 +835,10 @@ impl<'a> Body<'a> {
                 index = call;
                 next
             } else {
-                self.step(&mut state, index)
+                self.load_operands(&mut state, index);
+                let next = self.step(&mut state, index);
+                index = self.absorbed.take().unwrap_or(index);
+                next
             };
             if self.emitting {
                 let source = self.world.source(self.target);
@@ -1000,6 +1020,10 @@ impl<'a> Body<'a> {
     /// it was joined into.
     fn adapt(&mut self, state: &State, to: &State) {
         for (slot, (&old, &new)) in state.iter().zip(to).enumerate() {
+            if old.literal != LOADED && new.literal == LOADED && new.rep() != Rep::Empty {
+                self.line(&format!("r{slot} = rt.constant({});", old.literal));
+                continue;
+            }
             let absent = old.rep() == Rep::Empty || old == Slot::UNDEF;
             let same = old.rep() == new.rep() && !absent;
             if same || new.rep() == Rep::Empty || new == Slot::UNDEF {
@@ -1065,8 +1089,71 @@ impl<'a> Body<'a> {
             (Rep::Int, None) => format!("r{slot}.to_raw_int()"),
             (Rep::Bool, None) => format!("r{slot}.to_raw_bool()"),
             (Rep::Float, None) => format!("r{slot}.to_raw_float()"),
+            // Only [`Body::constant_of`] may meet one that is not loaded.
+            _ if state[slot].literal != LOADED => format!("compile_error!(\"r{slot}\")"),
             _ => format!("r{slot}"),
         }
+    }
+
+    /// Gives a register that stands for a constant its value.
+    fn load_text(&mut self, state: &mut State, slot: usize) {
+        if state[slot].literal != LOADED {
+            self.line(&format!("r{slot} = rt.constant({});", state[slot].literal));
+            state[slot].literal = LOADED;
+        }
+    }
+
+    /// Loads what step `index` reads, unless it can do with the constants.
+    fn load_operands(&mut self, state: &mut State, index: usize) {
+        if state.iter().all(|slot| slot.literal == LOADED) || self.reads_literals(index) {
+            return;
+        }
+        let mut row = vec![0; self.flow.slots.div_ceil(64)];
+        self.flow.reads(self.f, index, &mut row);
+        for slot in 0..state.len() {
+            if row[slot / 64] >> (slot % 64) & 1 != 0 {
+                self.load_text(state, slot);
+            }
+        }
+    }
+
+    /// Whether the code for a step takes care of registers that stand for a
+    /// constant itself.
+    fn reads_literals(&self, index: usize) -> bool {
+        use phera_bytecode::BinaryOp::{Identical, NotIdentical};
+        let Kind::Op(op) = self.flow.steps[index].kind else {
+            return false;
+        };
+        matches!(
+            op,
+            I::Clear { .. }
+                | I::ClearSet { .. }
+                | I::Move { .. }
+                | I::Assign { .. }
+                | I::AssignTake { .. }
+                | I::Fetch { .. }
+                | I::FetchProp { .. }
+                | I::FetchIndex { .. }
+                | I::IssetPath { .. }
+                | I::Binary {
+                    op: Identical | NotIdentical,
+                    ..
+                }
+                | I::BinaryBranch {
+                    op: Identical | NotIdentical,
+                    ..
+                }
+                | I::BinaryBranchIf {
+                    op: Identical | NotIdentical,
+                    ..
+                }
+        )
+    }
+
+    /// Whether a register may stand for a constant. A parameter may not: a
+    /// trace reads it from the local.
+    fn may_stand(&self, slot: usize) -> bool {
+        slot >= self.f.parameters.len()
     }
 
     /// The bits of a register for a table-described array.
@@ -1174,6 +1261,7 @@ impl<'a> Body<'a> {
             counted: old.counted && mask.intersects(COUNTED),
             owned: old.owned,
             class: old.class,
+            literal: old.literal,
         };
         if new.rep() == old.rep() {
             state[slot] = new;
@@ -1583,17 +1671,23 @@ impl<'a> Body<'a> {
                 .filter(|&(_, &slot)| test(state[slot]))
                 .fold(0, |bits, (dense, _)| bits | 1 << dense)
         };
-        let mut reps: Vec<abi::RepSet> = Vec::new();
+        let mut reps: Vec<(abi::RepSet, Vec<(u16, u32)>)> = Vec::new();
         let mut sites = String::new();
         for site in &self.sites {
             let set = abi::RepSet {
                 boxed: bits(&site.state, &|slot| {
-                    slot.rep() == Rep::Boxed && slot != Slot::UNDEF
+                    slot.rep() == Rep::Boxed && slot != Slot::UNDEF && slot.literal == LOADED
                 }),
                 int: bits(&site.state, &|slot| slot.rep() == Rep::Int),
                 boolean: bits(&site.state, &|slot| slot.rep() == Rep::Bool),
                 float: bits(&site.state, &|slot| slot.rep() == Rep::Float),
+                literals: &[],
             };
+            let literals = slots.iter().zip(0..).filter_map(|(&slot, dense)| {
+                let literal = site.state[slot].literal;
+                (literal != LOADED).then_some((dense, literal))
+            });
+            let set = (set, literals.collect());
             let index = match reps.iter().position(|known| *known == set) {
                 Some(index) => index,
                 None => {
@@ -1618,10 +1712,10 @@ impl<'a> Body<'a> {
             );
         }
         let mut sets = String::new();
-        for set in &reps {
+        for (set, literals) in &reps {
             let _ = writeln!(
                 sets,
-                "        RepSet {{ boxed: {:#x}, int: {:#x}, boolean: {:#x}, float: {:#x} }},",
+                "        RepSet {{ boxed: {:#x}, int: {:#x}, boolean: {:#x}, float: {:#x}, literals: &{literals:?} }},",
                 set.boxed, set.int, set.boolean, set.float
             );
         }

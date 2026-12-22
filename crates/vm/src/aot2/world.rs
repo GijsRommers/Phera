@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use phera_bytecode::{NameId, SymbolId, TypeId};
 use phera_extension_api::NativeId;
-use phera_value::Value;
+use phera_value::{InternedStr, Value};
 
 use super::abi::{Aot2Val, DENSE_CLASS, NO_CLASS};
 use super::frames::{Leave, Lifted, Recorded, Shadow};
@@ -210,6 +210,9 @@ pub(crate) struct Aot2State {
     /// By constant number: the complement of the value's word, so that a
     /// fresh table of zeros means "not made yet".
     pub(super) constants: Vec<u64>,
+    /// By constant number: the ones made so far that are interned strings.
+    /// A key is looked up by the string itself, not by its word.
+    pub(super) literals: Vec<Option<&'static InternedStr>>,
     /// By class index: the program's class number plus one.
     dense: Rc<Vec<u32>>,
     /// By class number of the program: its index plus one.
@@ -278,6 +281,7 @@ impl Aot2State {
         });
         Self {
             constants: constants.collect(),
+            literals: self.literals.clone(),
             dense: self.dense.clone(),
             linked: self.linked.clone(),
             passed: self.passed.clone(),
@@ -346,6 +350,7 @@ impl Vm {
             let totals = program.tables().totals;
             self.aot2.ready = true;
             self.aot2.constants = vec![0; totals.constants as usize];
+            self.aot2.literals = vec![None; totals.constants as usize];
             self.aot2.symbols = vec![None; totals.symbols as usize];
             self.aot2.passed = vec![0; program.sites().div_ceil(64) as usize];
             self.aot2.linked = Rc::new(vec![0; program.tables().classes.len()]);

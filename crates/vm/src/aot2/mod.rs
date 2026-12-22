@@ -9,6 +9,7 @@ mod getters;
 mod heap;
 mod host;
 mod natives;
+mod paths;
 mod program;
 mod targets;
 mod world;

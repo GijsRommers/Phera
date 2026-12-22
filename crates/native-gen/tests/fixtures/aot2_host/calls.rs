@@ -74,15 +74,13 @@ pub fn aot2_u0_f1_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                     if !t23 {
                         break 'd 6;
                     }
-                    r3 = rt.constant(2);
-                    let t24 = rt.dim(r0, r3, 1);
+                    let t24 = rt.read_path(r0, (Lit(2), ()), 1);
                     if t24.declined() {
                         break 'd 7;
                     }
                     r4 = t24.val();
                     if r4.is_null() {
-                        r5 = rt.constant(3);
-                        r4 = r5;
+                        r4 = rt.constant(3);
                         break 'b4;
                     }
                     break 'b4;
@@ -95,15 +93,13 @@ pub fn aot2_u0_f1_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                     if !release(rt, r4) {
                         break 'd 9;
                     }
-                    r3 = rt.constant(4);
-                    let t26 = rt.dim(r0, r3, 1);
+                    let t26 = rt.read_path(r0, (Lit(4), ()), 1);
                     if t26.declined() {
                         break 'd 10;
                     }
                     r4 = t26.val();
                     if r4.is_null() {
-                        r5 = rt.constant(3);
-                        r4 = r5;
+                        r4 = rt.constant(3);
                         break 'b6;
                     }
                     break 'b6;
@@ -116,8 +112,7 @@ pub fn aot2_u0_f1_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                     if !release(rt, r4) {
                         break 'd 12;
                     }
-                    r3 = rt.constant(5);
-                    let t28 = rt.dim(r0, r3, 0);
+                    let t28 = rt.read_path(r0, (Lit(5), ()), 0);
                     if t28.declined() {
                         break 'd 13;
                     }
@@ -129,8 +124,7 @@ pub fn aot2_u0_f1_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                     if !release(rt, r4) {
                         break 'd 15;
                     }
-                    r3 = rt.constant(6);
-                    let t30 = rt.dim(r0, r3, 1);
+                    let t30 = rt.read_path(r0, (Lit(6), ()), 1);
                     if t30.declined() {
                         break 'd 16;
                     }
@@ -189,32 +183,37 @@ static AOT2_U0_F1: Aot2Fn = Aot2Fn {
         Aot2Site::new(39, 0, 0, 0, 3, 0, 0x1, 0x0),
         Aot2Site::new(2, 0, 4, 0, 4, 0, 0x23, 0x0),
         Aot2Site::new(4, 0, 0, 0, 5, 0, 0x23, 0x0),
-        Aot2Site::new(7, 0, 0, 0, 5, 0, 0x23, 0x0),
-        Aot2Site::new(11, 0, 0, 0, 6, 0, 0x2b, 0x0),
-        Aot2Site::new(12, 0, 0, 0, 6, 0, 0x2b, 0x0),
-        Aot2Site::new(14, 0, 0, 0, 5, 0, 0x23, 0x0),
-        Aot2Site::new(18, 0, 0, 0, 6, 0, 0x2b, 0x0),
-        Aot2Site::new(19, 0, 0, 0, 6, 0, 0x2b, 0x0),
-        Aot2Site::new(21, 0, 0, 0, 5, 0, 0x23, 0x0),
-        Aot2Site::new(22, 0, 0, 0, 7, 0, 0x2b, 0x0),
-        Aot2Site::new(23, 0, 0, 0, 6, 0, 0x2b, 0x0),
-        Aot2Site::new(25, 0, 0, 0, 5, 0, 0x23, 0x0),
-        Aot2Site::new(30, 10, 0, 1, 8, 0, 0x3b, 0x10),
-        Aot2Site::new(31, 0, 0, 0, 7, 0, 0x2f, 0x0),
+        Aot2Site::new(7, 0, 0, 0, 6, 0, 0x23, 0x0),
+        Aot2Site::new(11, 0, 0, 0, 7, 0, 0x2b, 0x0),
+        Aot2Site::new(12, 0, 0, 0, 7, 0, 0x2b, 0x0),
+        Aot2Site::new(14, 0, 0, 0, 8, 0, 0x23, 0x0),
+        Aot2Site::new(18, 0, 0, 0, 7, 0, 0x2b, 0x0),
+        Aot2Site::new(19, 0, 0, 0, 7, 0, 0x2b, 0x0),
+        Aot2Site::new(21, 0, 0, 0, 9, 0, 0x23, 0x0),
+        Aot2Site::new(22, 0, 0, 0, 10, 0, 0x2b, 0x0),
+        Aot2Site::new(23, 0, 0, 0, 7, 0, 0x2b, 0x0),
+        Aot2Site::new(25, 0, 0, 0, 11, 0, 0x23, 0x0),
+        Aot2Site::new(30, 10, 0, 1, 12, 0, 0x3b, 0x10),
+        Aot2Site::new(31, 0, 0, 0, 13, 0, 0x2f, 0x0),
         Aot2Site::new(32, 0, 0, 0, 5, 0, 0x27, 0x0),
         Aot2Site::new(33, 0, 0, 0, 5, 0, 0x27, 0x0),
         Aot2Site::new(2, 0, 0, 0, 4, 0, 0x23, 0x0),
     ],
     reps: &[
-        RepSet { boxed: 0x0, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x2, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x5, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x23, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x27, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x2b, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x2f, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x3b, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x0, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x2, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x5, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x23, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x27, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x23, int: 0x0, boolean: 0x0, float: 0x0, literals: &[(2, 2)] },
+        RepSet { boxed: 0x2b, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x23, int: 0x0, boolean: 0x0, float: 0x0, literals: &[(2, 4)] },
+        RepSet { boxed: 0x23, int: 0x0, boolean: 0x0, float: 0x0, literals: &[(2, 5)] },
+        RepSet { boxed: 0x2b, int: 0x0, boolean: 0x0, float: 0x0, literals: &[(2, 5)] },
+        RepSet { boxed: 0x23, int: 0x0, boolean: 0x0, float: 0x0, literals: &[(2, 6)] },
+        RepSet { boxed: 0x3b, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x2f, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -284,9 +283,9 @@ static AOT2_U0_F3: Aot2Fn = Aot2Fn {
         Aot2Site::new(10, 0, 0, 0, 2, 0, 0x7, 0x4),
     ],
     reps: &[
-        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0xb, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0xb, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -350,9 +349,9 @@ static AOT2_U0_F4: Aot2Fn = Aot2Fn {
         Aot2Site::new(6, 0, 0, 0, 2, 0, 0x7, 0x4),
     ],
     reps: &[
-        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x7, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x7, int: 0x8, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x7, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x7, int: 0x8, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -466,11 +465,11 @@ static AOT2_U0_F6: Aot2Fn = Aot2Fn {
         Aot2Site::new(21, 0, 0, 0, 4, 0, 0x7, 0x1),
     ],
     reps: &[
-        RepSet { boxed: 0x0, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x1, int: 0x4, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x5, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x5, int: 0x2, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x7, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x0, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x1, int: 0x4, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x5, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x5, int: 0x2, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x7, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[], &[PendingCall { init_pc: 13, receiver: PendingValue::None, args: &[PendingValue::Copy(2)] }], &[PendingCall { init_pc: 18, receiver: PendingValue::None, args: &[] }]],
     statics: &[],
@@ -540,9 +539,9 @@ static AOT2_U0_F7: Aot2Fn = Aot2Fn {
         Aot2Site::new(10, 0, 0, 0, 2, 0, 0x3, 0x1),
     ],
     reps: &[
-        RepSet { boxed: 0x0, int: 0x1, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x0, int: 0x1, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[], &[PendingCall { init_pc: 7, receiver: PendingValue::None, args: &[] }]],
     statics: &[],
@@ -594,8 +593,8 @@ static AOT2_U0_F8: Aot2Fn = Aot2Fn {
         Aot2Site::new(3, 0, 0, 0, 1, 0, 0x7, 0x4),
     ],
     reps: &[
-        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x7, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x7, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -643,7 +642,7 @@ static AOT2_U0_F9: Aot2Fn = Aot2Fn {
         Aot2Site::new(2, 0, 0, 0, 0, 0, 0x3, 0x0),
     ],
     reps: &[
-        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -662,8 +661,7 @@ pub fn aot2_u0_f10_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r2 = rt.constant(14);
-            let t8 = identical(rt, r0, r2);
+            let t8 = is_literal(rt, r0, 14, 0xfffb85736c696166);
             if !(t8) {
                 'b7: {
                     r2 = Aot2Val::raw_int(0);
@@ -690,6 +688,7 @@ pub fn aot2_u0_f10_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
                 if !(r0.is_rc() || r1.is_rc()) { return t11; }
                 break 'x (2, t11);
             }
+            r2 = rt.constant(14);
             r3 = Aot2Val::UNDEF;
             let mut t12 = [r2, r3, r0];
             let t13 = bridge(rt, &AOT2_U0_F10, 3, this, 9, 2, &[2, 3, 0], &mut t12, &[r0, r1]);
@@ -725,10 +724,10 @@ static AOT2_U0_F10: Aot2Fn = Aot2Fn {
         Aot2Site::new(9, 0, 0, 0, 3, 0, 0xf, 0x0),
     ],
     reps: &[
-        RepSet { boxed: 0x3, int: 0x4, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0xb, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x3, int: 0x8, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x3, int: 0x4, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0xb, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x3, int: 0x8, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -777,8 +776,7 @@ pub fn aot2_u0_f11_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             };
             r5 = t40;
             r2 = r5;
-            r3 = rt.constant(17);
-            r5 = r3;
+            r5 = rt.constant(17);
             r6 = rt.constant(18);
             let mut t41 = [Aot2Val::UNDEF; 16];
             let Some(t42) = rt.spread(r6, &mut t41, 0) else {
@@ -947,12 +945,12 @@ static AOT2_U0_F11: Aot2Fn = Aot2Fn {
         Aot2Site::new(48, 0, 0, 0, 4, 0, 0x197, 0x80),
     ],
     reps: &[
-        RepSet { boxed: 0x201, int: 0x20, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x203, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x26f, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x29f, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x39f, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x29f, int: 0x500, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x201, int: 0x20, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x203, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x267, int: 0x0, boolean: 0x0, float: 0x0, literals: &[(3, 17)] },
+        RepSet { boxed: 0x297, int: 0x0, boolean: 0x0, float: 0x0, literals: &[(3, 17)] },
+        RepSet { boxed: 0x397, int: 0x0, boolean: 0x0, float: 0x0, literals: &[(3, 17)] },
+        RepSet { boxed: 0x297, int: 0x500, boolean: 0x0, float: 0x0, literals: &[(3, 17)] },
     ],
     pending: &[&[], &[PendingCall { init_pc: 14, receiver: PendingValue::Copy(0), args: &[] }], &[PendingCall { init_pc: 30, receiver: PendingValue::None, args: &[PendingValue::Slot(11), PendingValue::Copy(8)] }], &[PendingCall { init_pc: 39, receiver: PendingValue::None, args: &[] }]],
     statics: &[],
@@ -1004,9 +1002,7 @@ pub fn aot2_u0_f12_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 exit => break 'x (4, exit)
             };
             if !release(rt, t22) { break 'x (5, Aot2Exit::Return(t22)); }
-            r2 = rt.constant(21);
-            r1 = r2;
-            r3 = r1;
+            r3 = rt.constant(21);
             r4 = rt.constant(22);
             let mut t23 = [Aot2Val::UNDEF; 16];
             let Some(t24) = rt.spread(r4, &mut t23, 0) else {
@@ -1054,11 +1050,11 @@ static AOT2_U0_F12: Aot2Fn = Aot2Fn {
         Aot2Site::new(24, 0, 0, 0, 4, 0, 0x21, 0x0),
     ],
     reps: &[
-        RepSet { boxed: 0x21, int: 0x4, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x25, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x21, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x3f, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x2f, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x21, int: 0x4, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x25, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x21, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x39, int: 0x0, boolean: 0x0, float: 0x0, literals: &[(1, 21), (2, 21)] },
+        RepSet { boxed: 0x29, int: 0x0, boolean: 0x0, float: 0x0, literals: &[(1, 21), (2, 21)] },
     ],
     pending: &[&[], &[PendingCall { init_pc: 12, receiver: PendingValue::None, args: &[PendingValue::Constant(20)] }], &[PendingCall { init_pc: 19, receiver: PendingValue::Copy(0), args: &[] }]],
     statics: &[],
@@ -1348,19 +1344,19 @@ static AOT2_U0_F13: Aot2Fn = Aot2Fn {
         Aot2Site::new(17, 0, 0, 0, 7, 0, 0x20f, 0x0),
     ],
     reps: &[
-        RepSet { boxed: 0x1, int: 0x8, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x9, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x7, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x87, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x107, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x20f, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x22f, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x21f, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x28f, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x26f, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x24f, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x1, int: 0x8, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x9, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x7, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x87, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x107, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x20f, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x22f, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x21f, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x28f, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x26f, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x24f, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[], &[PendingCall { init_pc: 19, receiver: PendingValue::Copy(0), args: &[PendingValue::Constant(24)] }]],
     statics: &[],
@@ -1397,7 +1393,7 @@ static AOT2_U0_F14: Aot2Fn = Aot2Fn {
         Aot2Site::new(1, 0, 0, 0, 0, 0, 0x1, 0x0),
     ],
     reps: &[
-        RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -1413,12 +1409,12 @@ pub fn aot2_u0_f15_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
     let mut r4 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r2 = rt.constant(3);
             let t9 = rt.read_prop_slot(this, 0);
             if t9.declined() {
                 break 'd 0;
             }
             r4 = t9.val();
+            r2 = rt.constant(3);
             let t10 = rt.append(r2, r4);
             if t10.declined() {
                 break 'd 1;
@@ -1480,9 +1476,9 @@ static AOT2_U0_F15: Aot2Fn = Aot2Fn {
         Aot2Site::new(11, 0, 0, 0, 2, 0, 0x17, 0x4),
     ],
     reps: &[
-        RepSet { boxed: 0x7, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x17, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x1f, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0, literals: &[(2, 3)] },
+        RepSet { boxed: 0x17, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x1f, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -1569,7 +1565,6 @@ pub fn aot2_u0_f18_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                 break 'd 8;
             }
             drop_ref(rt, r2);
-            r1 = rt.constant(29);
             let Some(t41) = aot2_u0_f17_leaf(rt, NO_THIS, r0) else {
                 break 'd 9;
             };
@@ -1577,6 +1572,7 @@ pub fn aot2_u0_f18_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             if !rt.can_call_method(r2, 27, 18) {
                 break 'd 10;
             }
+            r1 = rt.constant(29);
             r6 = r1;
             r3 = Aot2Val::UNDEF;
             let mut t42 = [r1, r3];
@@ -1672,27 +1668,29 @@ static AOT2_U0_F18: Aot2Fn = Aot2Fn {
         Aot2Site::new(24, 0, 0, 0, 10, 0, 0xf, 0x0),
         Aot2Site::new(25, 0, 0, 0, 11, 0, 0xb, 0x0),
         Aot2Site::new(26, 0, 0, 0, 11, 0, 0xb, 0x0),
-        Aot2Site::new(27, 0, 0, 0, 7, 0, 0x3, 0x0),
-        Aot2Site::new(29, 0, 0, 0, 7, 7, 0x3, 0x0),
-        Aot2Site::new(31, 27, 0, 0, 8, 8, 0x7, 0x0),
-        Aot2Site::new(31, 0, 4, 0, 8, 8, 0x7, 0x0),
-        Aot2Site::new(32, 0, 0, 0, 8, 0, 0x7, 0x0),
-        Aot2Site::new(33, 0, 0, 0, 8, 0, 0x7, 0x0),
-        Aot2Site::new(34, 0, 0, 0, 7, 0, 0x3, 0x0),
+        Aot2Site::new(27, 0, 0, 0, 12, 0, 0x3, 0x0),
+        Aot2Site::new(29, 0, 0, 0, 12, 7, 0x3, 0x0),
+        Aot2Site::new(31, 27, 0, 0, 13, 8, 0x7, 0x0),
+        Aot2Site::new(31, 0, 4, 0, 13, 8, 0x7, 0x0),
+        Aot2Site::new(32, 0, 0, 0, 13, 0, 0x7, 0x0),
+        Aot2Site::new(33, 0, 0, 0, 13, 0, 0x7, 0x0),
+        Aot2Site::new(34, 0, 0, 0, 12, 0, 0x3, 0x0),
     ],
     reps: &[
-        RepSet { boxed: 0x0, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x20, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x25, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x75, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x71, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x65, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x5, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x7, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0x4f, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0 },
-        RepSet { boxed: 0xb, int: 0x0, boolean: 0x0, float: 0x0 },
+        RepSet { boxed: 0x0, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x20, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x25, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x75, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x71, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x65, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x5, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x1, int: 0x0, boolean: 0x0, float: 0x0, literals: &[(1, 29)] },
+        RepSet { boxed: 0x5, int: 0x0, boolean: 0x0, float: 0x0, literals: &[(1, 29)] },
+        RepSet { boxed: 0x4f, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0xf, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0xb, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x3, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x7, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
     ],
     pending: &[&[], &[PendingCall { init_pc: 0, receiver: PendingValue::Slot(5), args: &[PendingValue::Constant(27)] }], &[PendingCall { init_pc: 4, receiver: PendingValue::Slot(5), args: &[] }], &[PendingCall { init_pc: 4, receiver: PendingValue::Slot(5), args: &[PendingValue::Slot(6)] }], &[PendingCall { init_pc: 4, receiver: PendingValue::Slot(5), args: &[PendingValue::Slot(6), PendingValue::Copy(2)] }], &[PendingCall { init_pc: 17, receiver: PendingValue::Copy(2), args: &[PendingValue::Slot(6)] }], &[PendingCall { init_pc: 17, receiver: PendingValue::Copy(2), args: &[PendingValue::Slot(6), PendingValue::Copy(3)] }], &[PendingCall { init_pc: 27, receiver: PendingValue::Copy(0), args: &[PendingValue::Copy(1)] }], &[PendingCall { init_pc: 27, receiver: PendingValue::Copy(0), args: &[PendingValue::Copy(1), PendingValue::Copy(2)] }]],
     statics: &[],

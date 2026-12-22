@@ -36,7 +36,7 @@ pub(super) fn is_key(value: Aot2Val) -> bool {
 /// [`element`] by the key a word stands for. Bytes held in the word itself
 /// are looked up from there.
 #[inline(always)]
-fn element_at<'a>(heap: &Heap, array: &'a PhpArray, key: Aot2Val) -> Option<&'a Value> {
+pub(super) fn element_at<'a>(heap: &Heap, array: &'a PhpArray, key: Aot2Val) -> Option<&'a Value> {
     if key.is_int48() {
         return array.get_int(key.small_int());
     }
@@ -262,7 +262,7 @@ impl Heap {
             index
         };
         match usize::try_from(pos).ok().and_then(|i| bytes.get(i)) {
-            Some(&byte) => Aot2Res::new(Aot2Val::small_str(&[byte]).expect("one byte")),
+            Some(&byte) => Aot2Res::new(Aot2Val::interned_str(InternedStr::byte(byte).id())),
             None => missing(mode),
         }
     }
