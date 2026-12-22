@@ -7,7 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use phera_bytecode::facts::{ClassBound, DeclUniqueness, FunctionRef, ProgramFacts, UnitRef};
+use phera_bytecode::facts::{
+    ClassBound, DeclUniqueness, FunctionRef, ProgramFacts, SoundType, UnitRef,
+};
 use phera_bytecode::{CompiledUnit, SymbolId};
 use phera_compiler::lower_word_unit;
 use phera_vm::aot2::often_declines;
@@ -316,25 +318,33 @@ fn render_tables(out: &mut String, build: &Build<'_>, hashes: &[[u8; 16]], modul
     }
     out.push_str("\n    ],\n    loops: &[\n");
     for body in &module.loops {
-        let wants = body.wants.iter().map(|&(slot, ty)| {
-            let class = match ty.class {
-                ClassBound::Exact(class) => format!("Some((true, {}))", class.0),
-                ClassBound::Within(class) => format!("Some((false, {}))", class.0),
-                _ => "None".to_owned(),
-            };
-            format!(
-                "Wanted {{ slot: {slot}, mask: {:#x}, class: {class} }}",
-                ty.mask.0
-            )
-        });
         let _ = writeln!(
             out,
             "        LoopRow {{ function: {}, pc: {}, wants: &[{}], entry: {}::<Vm> }},",
             body.func_id,
             body.pc,
-            wants.collect::<Vec<_>>().join(", "),
+            wanted(&body.wants),
             lower::loop_name(body.function, body.pc)
         );
     }
+    out.push_str("    ],\n    wants: &[\n");
+    for (function, wants) in &module.wants {
+        let _ = writeln!(out, "        ({function}, &[{}]),", wanted(wants));
+    }
     out.push_str("    ],\n};\n");
+}
+
+fn wanted(wants: &[(usize, SoundType)]) -> String {
+    let wants = wants.iter().map(|&(slot, ty)| {
+        let class = match ty.class {
+            ClassBound::Exact(class) => format!("Some((true, {}))", class.0),
+            ClassBound::Within(class) => format!("Some((false, {}))", class.0),
+            _ => "None".to_owned(),
+        };
+        format!(
+            "Wanted {{ slot: {slot}, mask: {:#x}, class: {class} }}",
+            ty.mask.0
+        )
+    });
+    wants.collect::<Vec<_>>().join(", ")
 }

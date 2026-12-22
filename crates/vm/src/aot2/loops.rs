@@ -160,6 +160,35 @@ impl Vm {
         })
     }
 
+    /// Whether the registers from `base` on hold what a body takes its
+    /// parameters to be.
+    #[inline(always)]
+    pub(super) fn are_wanted(&self, base: usize, wants: &[Wanted]) -> bool {
+        wants.is_empty()
+            || wants.iter().all(
+                |want| match self.registers.stored_at(base + want.slot as usize) {
+                    Some(Some(value)) => self.is_wanted(value, want),
+                    _ => want.mask & SoundMask::UNDEF.0 != 0,
+                },
+            )
+    }
+
+    /// [`Self::are_wanted`] for the words a compiled caller sends.
+    #[inline(always)]
+    pub(super) fn are_wanted_words(&self, words: &[Aot2Val], wants: &[Wanted]) -> bool {
+        wants.is_empty()
+            || wants.iter().all(|want| {
+                let word = words[want.slot as usize];
+                if word == Aot2Val::UNDEF {
+                    return want.mask & SoundMask::UNDEF.0 != 0;
+                }
+                if !word.is_object() || want.class.is_none() {
+                    return u32::from(want.mask) & self.aot2_mask(word) != 0;
+                }
+                self.is_wanted(self.request_heap().cell(word.handle()), want)
+            })
+    }
+
     fn is_wanted(&self, value: &Value, want: &Wanted) -> bool {
         let kind = match value {
             Value::Null => SoundMask::NULL,

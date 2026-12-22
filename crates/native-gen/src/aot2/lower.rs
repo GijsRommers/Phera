@@ -46,6 +46,7 @@ use phera_bytecode::{CompiledUnit, Function, Instruction as I, SymbolId};
 use super::flow::{Arg, Flow, Kind, landing_of};
 use phera_vm::aot2::fallback_sites;
 
+use super::guesses::Sent;
 use super::resolve::{Namespaced, World};
 use super::worth::{DECLINED, ONCE, Worth, runs};
 use super::{Aot2Config, abi};
@@ -303,6 +304,7 @@ pub(super) struct Lowered {
     pub worth: Worth,
     /// For a body that starts at a loop: what it takes over from the frame.
     pub wants: Vec<(usize, SoundType)>,
+    pub sent: Vec<Sent>,
 }
 
 pub(super) struct Body<'a> {
@@ -373,6 +375,9 @@ pub(super) struct Body<'a> {
     fallback: Option<usize>,
     /// The next step, when the step being lowered did its work too.
     absorbed: Option<usize>,
+    /// The instruction that names the callee of the call being lowered.
+    calling: u32,
+    sent: Vec<Sent>,
 }
 
 /// Blocks in the nesting order generated code gives them: reverse postorder,
@@ -539,11 +544,23 @@ fn parameter(world: &World<'_>, target: FunctionRef, f: &Function, index: usize)
     if parameter.variadic {
         return Slot::ARRAY;
     }
-    let mut ty = world.declared_in(target, parameter.ty);
+    let mut ty = world.parameter_in(target, f, index);
     if parameter.has_default {
         ty.mask = ty.mask.union(SoundMask::UNDEF);
     }
     Slot::typed(ty)
+}
+
+/// The parameters whose type is only a guess, which whoever is not a compiled
+/// caller has to look at.
+pub(super) fn guessed(world: &World<'_>, target: FunctionRef) -> Vec<(usize, SoundType)> {
+    let Some((_, f)) = world.function(target) else {
+        return Vec::new();
+    };
+    let guesses = world.guesses.of(target);
+    guesses
+        .map(|(index, _)| (index, parameter(world, target, f, index).ty()))
+        .collect()
 }
 
 fn parameter_type(slot: Slot) -> &'static str {
@@ -715,6 +732,31 @@ impl<'a> Body<'a> {
         body.emit()
     }
 
+    /// What the calls of a function send, as far as it can be lowered.
+    pub fn calls_of(
+        world: &'a World<'a>,
+        config: &'a Aot2Config,
+        compiled: &'a CompiledSet,
+        target: FunctionRef,
+    ) -> Vec<Sent> {
+        let Ok(mut body) = Self::new(world, config, compiled, target, Mode::Body) else {
+            return Vec::new();
+        };
+        body.probing = true;
+        let state = body.entry_state();
+        if body.analyze(state).is_err() {
+            return Vec::new();
+        }
+        let blocks = (body.entry.len(), body.flow.starts.len());
+        let Ok(graph) = Graph::new(blocks, &body.edges, body.root) else {
+            return Vec::new();
+        };
+        body.graph = graph;
+        body.emitting = true;
+        body.tree(body.root);
+        body.sent
+    }
+
     /// A body that takes over from the interpreter where a loop starts its
     /// next turn, for a loop that began in the interpreter: in `{main}`, or
     /// in a function whose body left before the loop was over.
@@ -878,6 +920,8 @@ impl<'a> Body<'a> {
             failure: None,
             fallback: None,
             absorbed: None,
+            calling: 0,
+            sent: Vec::new(),
         };
         body.statics = body.written_statics();
         Ok(body)
@@ -955,6 +999,7 @@ impl<'a> Body<'a> {
             sites: self.sites.len(),
             worth: self.worth,
             wants,
+            sent: self.sent,
         })
     }
 

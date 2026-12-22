@@ -20,6 +20,7 @@ use phera_vm::aot2::often_declines;
 
 use super::super::abi::{Aot2Site, ShadowFrame};
 use super::super::flow::{Arg, Kind, Plan};
+use super::super::guesses::{Reached, Sent, arrival, is_within, names_callee};
 use super::super::resolve::{CLASSES_PER_ARM, Callee, Constructor, MethodTargets};
 use super::ops::discarded;
 use super::{Body, Next, Operand, Rep, Slot, State, body_name, eligible, parameter, result_of};
@@ -419,6 +420,7 @@ impl Body<'_> {
         let Kind::Op(init) = self.flow.steps[plan.init].kind else {
             return self.side_exit(state);
         };
+        self.calling = names_callee(self.f, self.flow.steps[plan.init].pc);
         if let Some(spread) = plan.spread {
             return self.spread_call(state, (init, spread, held), args, dst, result);
         }
@@ -617,6 +619,7 @@ impl Body<'_> {
         dst: Reg,
         result: CallResult,
     ) -> Next {
+        self.calling = names_callee(self.f, self.pc());
         let site = self.f.method_sites[site.index()];
         let args: Vec<Given> = self.f.site_arguments[site.argument_range()]
             .iter()
@@ -680,6 +683,7 @@ impl Body<'_> {
         if let ([arm], true) = (arms.as_slice(), exhaustive) {
             let target = arm.target;
             let answer = self.answer_of(target);
+            self.note(state, Reached::Function(target), &args);
             let direct = self.fits(state, target, &args);
             let call = Call {
                 arms: if direct {
@@ -703,6 +707,13 @@ impl Body<'_> {
                 object: None,
             };
             return self.perform(state, call);
+        }
+        for arm in &arms {
+            self.note(state, Reached::Function(arm.target), &args);
+        }
+        if !known {
+            let method = Reached::Method(name.to_ascii_lowercase().into());
+            self.note(state, method, &args);
         }
         let before = arms.len();
         arms.retain(|arm| self.fits(state, arm.target, &args));
@@ -777,6 +788,7 @@ impl Body<'_> {
         if self.takes_values(target).is_none() {
             return self.side_exit(state);
         }
+        self.note(state, Reached::Function(target), &args);
         let direct = self.fits(state, target, &args);
         let call = Call {
             slow: (!direct).then(|| Slow::Body {
@@ -936,6 +948,9 @@ impl Body<'_> {
             ClassBound::Exact(class) => self.world.constructor(class, self.scope),
             _ => Constructor::Unknown,
         };
+        if let Constructor::Body(target) = constructor {
+            self.note(state, Reached::Function(target), &args);
+        }
         let mut arms = Vec::new();
         match constructor {
             Constructor::None if args.is_empty() => {
@@ -1462,7 +1477,7 @@ impl Body<'_> {
             && f.parameters.iter().enumerate().all(|(index, parameter)| {
                 !parameter.variadic
                     && match args.get(index) {
-                        Some(&arg) => self.may_pass(state, target, parameter, arg),
+                        Some(&arg) => self.may_pass(state, target, (index, parameter), arg),
                         None => parameter.has_default,
                     }
             })
@@ -1473,12 +1488,31 @@ impl Body<'_> {
         &self,
         state: &State,
         target: FunctionRef,
-        parameter: &Parameter,
+        (index, parameter): (usize, &Parameter),
         arg: Given,
     ) -> bool {
-        let declared = self.world.declared_in(target, parameter.ty).mask;
-        let given = self.given_type(state, arg).mask;
-        declared.intersects(given) || declared == SoundMask::FLOAT && given == SoundMask::INT
+        let declared = self.world.declared_in(target, parameter.ty);
+        let given = self.given_type(state, arg);
+        let Some(arriving) = arrival(self.world, given, declared) else {
+            return false;
+        };
+        // What the declaration does not say, nothing in the way checks.
+        self.world.guesses.parameter(target, index).is_none_or(|guess| {
+            let is_bare = Slot::typed(guess).rep() != Rep::Boxed;
+            is_within(self.world, arriving, guess) && (!is_bare || guess.mask.contains(given.mask))
+        })
+    }
+
+    /// Writes down what a call sends, for the guesses of the next round.
+    fn note(&mut self, state: &State, callee: Reached, args: &[Given]) {
+        if self.emitting && self.config.host_checks_names {
+            let types = args.iter().map(|&arg| self.given_type(state, arg));
+            self.sent.push(Sent {
+                pc: self.calling,
+                callee,
+                args: Some(types.collect()),
+            });
+        }
     }
 
     fn given_type(&self, state: &State, arg: Given) -> SoundType {

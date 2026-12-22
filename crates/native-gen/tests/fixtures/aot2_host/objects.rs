@@ -5062,5 +5062,6 @@ pub static TABLES: ProgramTables = ProgramTables {
         LoopRow { function: 25, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x20, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x280, class: Some((true, 3)) }], entry: aot2_u0_f25_l3::<Vm> },
         LoopRow { function: 28, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x20, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x280, class: Some((true, 0)) }, Wanted { slot: 4, mask: 0x3ff, class: None }], entry: aot2_u0_f28_l3::<Vm> },
         LoopRow { function: 29, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x20, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x280, class: Some((true, 5)) }], entry: aot2_u0_f29_l3::<Vm> },
+    ],    wants: &[
     ],
 };

@@ -16,6 +16,7 @@ use phera_bytecode::{ClassKind, CompiledUnit, Function, SymbolId, TypeId, TypeMa
 use phera_vm::aot2::fallback_sites;
 
 use super::classes::{Classes, Linked, PropertySlot, TraitCopy};
+use super::guesses::Guesses;
 use super::{Aot2Config, Aot2Program};
 
 /// The most classes one inline class test may list for a target. Hot
@@ -176,6 +177,7 @@ pub(super) struct World<'a> {
     names: bool,
     /// The program declares every subclass of its classes.
     hierarchy: bool,
+    pub guesses: Guesses,
 }
 
 impl<'a> World<'a> {
@@ -220,6 +222,7 @@ impl<'a> World<'a> {
                 .audit
                 .holds
                 .contains(Assumptions::SEALED_HIERARCHY),
+            guesses: Guesses::default(),
             program,
         }
     }
@@ -231,6 +234,20 @@ impl<'a> World<'a> {
     /// How the VM links a class of the program.
     pub fn linked(&self, class: ClassRef) -> &Linked {
         self.classes.class(class)
+    }
+
+    /// Every method of a class, with its lowercase name there.
+    pub fn methods(&self) -> impl Iterator<Item = (FunctionRef, &str)> {
+        let linked = self.classes.linked.iter();
+        let methods = linked.flat_map(|linked| &linked.methods);
+        methods.map(|method| (method.function, &*method.name))
+    }
+
+    /// The type of the values a parameter of a compiled body holds.
+    pub fn parameter_in(&self, function: FunctionRef, f: &Function, index: usize) -> SoundType {
+        self.guesses
+            .parameter(function, index)
+            .unwrap_or_else(|| self.declared_in(function, f.parameters[index].ty))
     }
 
     pub fn copies(&self) -> &[TraitCopy] {

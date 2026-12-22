@@ -285,8 +285,9 @@ impl Vm {
             caller.frame.flags |= (count as u32 + 1) << ShadowFrame::SENT_SHIFT;
         }
         let compiled = self.code.aot2().and_then(|code| code.entry(call.function));
-        if let Some((number, entry)) = compiled
+        if let Some((number, body)) = compiled
             && self.aot2.shadows.len() < SHADOWS
+            && self.are_wanted_words(words, body.wants)
             && let Some(this) = self.body_this(call.this)
         {
             // The caller has already transferred the taken words.
@@ -299,7 +300,7 @@ impl Vm {
                 }
             }
             self.count_aot2_entry(number);
-            let exit = entry(self, this, words);
+            let exit = (body.enter)(self, this, words);
             return match exit {
                 Aot2Exit::Deopt { .. } => {
                     if count < parameters {

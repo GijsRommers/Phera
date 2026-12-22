@@ -875,7 +875,7 @@ impl Vm {
             true => self.enterable(frame),
             false => None,
         };
-        let Some((number, entry, this, count)) = entry else {
+        let Some((number, enter, this, count)) = entry else {
             self.aot2.skip = true;
             self.code.share_with_fast_tier(frame.function);
             return None;
@@ -900,7 +900,7 @@ impl Vm {
                 });
         }
         self.count_aot2_entry(number);
-        let entry = |vm: &mut Self, handle| entry(vm, handle, args);
+        let entry = |vm: &mut Self, handle| enter(vm, handle, args);
         self.run_body(frame, number, this, entry, stop, false)
     }
 
@@ -997,15 +997,16 @@ impl Vm {
     /// if the frame is one a body can stand in for.
     #[inline]
     fn enterable(&mut self, frame: Frame) -> Option<(u32, Entry, Entered, usize)> {
-        let (number, entry) = self.code.aot2()?.entry(frame.function)?;
+        let (number, body) = self.code.aot2()?.entry(frame.function)?;
         let count = self.code.facts(frame.function).parameters as usize;
         if !self.stands_in(frame)
             || count > MAX_ARGUMENTS
             || self.holds_argument_reference(frame.base(), count)
+            || !self.are_wanted(frame.base(), body.wants)
         {
             return None;
         }
-        Some((number, entry, self.entered_as(frame)?, count))
+        Some((number, body.enter, self.entered_as(frame)?, count))
     }
 
     /// Whether a body can stand in for a frame like this one now.

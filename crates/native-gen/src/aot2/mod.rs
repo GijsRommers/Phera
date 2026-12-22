@@ -29,6 +29,7 @@ pub mod budget;
 mod classes;
 pub mod emit;
 mod flow;
+mod guesses;
 mod lower;
 mod resolve;
 pub mod verify;
@@ -46,6 +47,7 @@ use phera_bytecode::word_op::WordUnit;
 use budget::{Candidates, HelperSet, HelperSizes, Selection};
 pub use classes::TraitCopy;
 pub use lower::SkipReason;
+use guesses::{Guesses, Sent};
 use lower::{Body, Compiled, CompiledSet, Lowered, Mode};
 pub use resolve::ProgramLayout;
 use resolve::World;
@@ -153,6 +155,9 @@ pub struct Aot2Module {
     pub named: BTreeSet<FunctionRef>,
     /// The bodies that start at a loop, ascending by function and place.
     pub loops: Vec<Aot2Loop>,
+    /// What a body takes its parameters to be beyond what they declare, by
+    /// its dense number, ascending.
+    pub wants: Vec<(u32, Vec<(usize, SoundType)>)>,
 }
 
 /// A body the interpreter can go on in when it comes to a loop's start.
@@ -181,25 +186,29 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
     let mut world = World::new(program, config);
     let mut functions = all_functions(program);
     functions.extend(shared_copies(&world));
-    let leaves: BTreeSet<FunctionRef> = functions
-        .iter()
-        .copied()
-        .filter(|&function| lower::is_leaf(&world, function))
-        .filter(|&function| {
-            Body::lower(&world, config, &CompiledSet::new(), function, Mode::Leaf).is_ok()
-        })
-        .collect();
-
-    // As if everything had a body, to see what each one would take.
-    let everything = compiled_set(&leaves, functions.iter().copied(), &BTreeSet::new());
-    let mut skipped = Vec::new();
-    let mut drafts = Vec::new();
-    for &function in &functions {
-        match Body::lower(&world, config, &everything, function, Mode::Body) {
-            Ok(lowered) => drafts.push(((function, None), lowered)),
-            Err(reason) => skipped.push((function, reason)),
+    let mut round = 0;
+    let (leaves, everything, mut drafts, skipped) = loop {
+        let leaves = leaves_of(&world, config, &functions);
+        // As if everything had a body, to see what each one would take.
+        let everything = compiled_set(&leaves, functions.iter().copied(), &BTreeSet::new());
+        let mut skipped = Vec::new();
+        let mut drafts = Vec::new();
+        for &function in &functions {
+            match Body::lower(&world, config, &everything, function, Mode::Body) {
+                Ok(lowered) => drafts.push(((function, None), lowered)),
+                Err(reason) => skipped.push((function, reason)),
+            }
         }
-    }
+        if !config.host_checks_names || round == guesses::ROUNDS {
+            break (leaves, everything, drafts, skipped);
+        }
+        let guesses = guess(&world, config, &everything, &drafts, round);
+        if guesses == world.guesses {
+            break (leaves, everything, drafts, skipped);
+        }
+        world.guesses = guesses;
+        round += 1;
+    };
     for place in loop_places(&world, config, &functions) {
         if let Ok(lowered) = lower_place(&world, config, &everything, place) {
             drafts.push((place, lowered));
@@ -280,8 +289,17 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
             observes: observers.contains(&function),
         })
         .collect();
+    let wants = lowered
+        .keys()
+        .map(|&function| {
+            let wants = lower::guessed(&world, function);
+            (world.layout.function_id(function), wants)
+        })
+        .filter(|(_, wants)| !wants.is_empty())
+        .collect();
     Aot2Module {
         source,
+        wants,
         bodies,
         skipped,
         selection,
@@ -307,6 +325,54 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
             })
             .collect(),
     }
+}
+
+fn leaves_of(
+    world: &World<'_>,
+    config: &Aot2Config,
+    functions: &[FunctionRef],
+) -> BTreeSet<FunctionRef> {
+    let none = CompiledSet::new();
+    let is_leaf = |&function: &FunctionRef| {
+        lower::is_leaf(world, function)
+            && Body::lower(world, config, &none, function, Mode::Leaf).is_ok()
+    };
+    functions.iter().copied().filter(is_leaf).collect()
+}
+
+/// What the parameters hold, going by every call of the program.
+fn guess(
+    world: &World<'_>,
+    config: &Aot2Config,
+    compiled: &CompiledSet,
+    drafts: &[(Place, Lowered)],
+    round: usize,
+) -> Guesses {
+    let mut calls: Vec<Sent> = Vec::new();
+    let mut look = |function: FunctionRef, sent: &[Sent]| {
+        let seen = sent.iter().map(|call| call.pc).collect();
+        calls.extend_from_slice(sent);
+        calls.extend(guesses::unseen(world, function, &seen));
+    };
+    let lowered: BTreeMap<FunctionRef, &Lowered> = drafts
+        .iter()
+        .map(|((function, _), lowered)| (*function, lowered))
+        .collect();
+    let copied: BTreeSet<FunctionRef> = lowered.keys().map(|&it| world.source(it)).collect();
+    let copies = lowered.keys().copied().filter(|&it| world.source(it) != it);
+    let mains = (0..world.program.units.len() as u32).map(|unit| FunctionRef {
+        unit: UnitRef(unit),
+        function: 0,
+    });
+    for function in all_functions(world.program).into_iter().chain(copies).chain(mains) {
+        match lowered.get(&function) {
+            Some(body) => look(function, &body.sent),
+            // Its copies speak for it.
+            None if copied.contains(&function) => {}
+            None => look(function, &Body::calls_of(world, config, compiled, function)),
+        }
+    }
+    world.guesses.next(world, round, &calls)
 }
 
 /// A function's body, or the one that starts at the loop at an instruction.

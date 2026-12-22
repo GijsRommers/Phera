@@ -114,6 +114,14 @@ pub struct LoopRow {
     pub entry: Aot2Entry<Vm>,
 }
 
+/// A compiled function as the runtime calls it.
+#[derive(Clone, Copy)]
+pub(crate) struct CompiledBody {
+    pub enter: Aot2Entry<Vm>,
+    /// [`ProgramTables::wants`].
+    pub wants: &'static [Wanted],
+}
+
 /// The generated tables.
 #[derive(Clone, Copy)]
 pub struct ProgramTables {
@@ -141,6 +149,10 @@ pub struct ProgramTables {
     pub observers: &'static [u32],
     /// Ascending by function, then by instruction.
     pub loops: &'static [LoopRow],
+    /// What bodies take their parameters to be although nothing declares it.
+    /// The build saw every compiled caller pass that; everyone else has to
+    /// look first. Ascending by function.
+    pub wants: &'static [(u32, &'static [Wanted])],
 }
 
 /// How often a function was entered, and left before its end.
@@ -178,7 +190,7 @@ pub struct Aot2Program {
     type_units: Box<[u16]>,
     function_units: Box<[u16]>,
     site_units: Box<[u16]>,
-    entries: Box<[Option<Aot2Entry<Vm>>]>,
+    entries: Box<[Option<CompiledBody>]>,
     /// By function number, one bit each: [`ProgramTables::observers`].
     observers: Box<[u64]>,
     /// By function number, one bit each: observing bodies that leave on
@@ -224,9 +236,13 @@ impl Aot2Program {
         let copies = tables.copies.iter().map(|copy| copy.function + 1);
         let functions = copies.fold(tables.totals.functions, u32::max) as usize;
         let mut entries = vec![None; functions];
-        for &(function, _, entry) in tables.entries {
+        for &(function, _, enter) in tables.entries {
+            let wants = tables.wants.binary_search_by_key(&function, |row| row.0);
             if let Some(slot) = entries.get_mut(function as usize) {
-                *slot = Some(entry);
+                *slot = Some(CompiledBody {
+                    enter,
+                    wants: wants.map_or(&[], |index| tables.wants[index].1),
+                });
             }
         }
         let mut by_hash = HashMap::with_capacity(units.len());
@@ -374,7 +390,7 @@ impl Aot2Program {
     /// The body of function `number`, unless it left too often to be worth
     /// entering.
     #[inline]
-    pub(crate) fn entry(&self, number: u32) -> Option<Aot2Entry<Vm>> {
+    pub(crate) fn entry(&self, number: u32) -> Option<CompiledBody> {
         *self.entries.get(number as usize)?
     }
 

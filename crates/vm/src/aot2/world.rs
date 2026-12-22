@@ -16,7 +16,7 @@ use phera_value::{InternedStr, Value};
 use super::abi::{Aot2Val, DENSE_CLASS, NO_CLASS};
 use super::frames::{Leave, Lifted, Recorded, Shadow};
 use super::heap::Heap;
-use super::program::{Aot2Entry, Aot2Program, Kind};
+use super::program::{Aot2Program, CompiledBody, Kind};
 use crate::Vm;
 use crate::class_function::ClassFunction;
 use crate::classes::class::ClassOrigin;
@@ -114,7 +114,7 @@ impl Aot2Code {
     }
 
     #[inline(always)]
-    pub(super) fn entry(&self, function: FunctionIndex) -> Option<(u32, Aot2Entry<Vm>)> {
+    pub(super) fn entry(&self, function: FunctionIndex) -> Option<(u32, CompiledBody)> {
         if !self.enters(function) {
             return None;
         }

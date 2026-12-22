@@ -677,5 +677,6 @@ pub static TABLES: ProgramTables = ProgramTables {
         5,
     ],
     loops: &[
+    ],    wants: &[
     ],
 };
