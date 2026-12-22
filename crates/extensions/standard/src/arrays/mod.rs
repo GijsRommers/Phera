@@ -47,6 +47,7 @@ pub(crate) fn register(registry: &mut Registry) {
     keys::register_sync_selectors(registry);
     search::register_sync_selectors(registry);
     sets::register_sync_selectors(registry);
+    tables::register_quiet(registry);
     let modules = [
         build::FUNCTIONS,
         callback_sets::FUNCTIONS,
@@ -89,6 +90,31 @@ impl IntegerKeys {
     }
 }
 
+/// Copy a source entry with PHP's one-owner reference separation.
+fn append_copy(
+    source: &PhpArray,
+    result: &mut PhpArray,
+    key: ArrayKey,
+    value: &Value,
+    keys: IntegerKeys,
+) -> Result<(), NativeError> {
+    append_value(result, key, source.copy_element(value), keys)
+}
+
+fn append_value(
+    result: &mut PhpArray,
+    key: ArrayKey,
+    value: Value,
+    keys: IntegerKeys,
+) -> Result<(), NativeError> {
+    if keys == IntegerKeys::Preserve || !matches!(key, ArrayKey::Int(_)) {
+        result.insert(key, value);
+    } else {
+        result.push(value)?;
+    }
+    Ok(())
+}
+
 /// Appends one entry to `result`, keeping or renumbering its key.
 pub(super) fn append_entry(
     result: &mut PhpArray,
@@ -96,12 +122,7 @@ pub(super) fn append_entry(
     value: &Value,
     keys: IntegerKeys,
 ) -> Result<(), NativeError> {
-    if keys == IntegerKeys::Preserve || matches!(key, ArrayKey::Interned(_) | ArrayKey::String(_)) {
-        result.insert(key, value.clone());
-    } else {
-        result.push(value.clone())?;
-    }
-    Ok(())
+    append_value(result, key, value.clone(), keys)
 }
 
 /// Runs `change` on the array behind the by-reference parameter 0, as
