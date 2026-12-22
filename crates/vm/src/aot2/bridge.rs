@@ -79,14 +79,10 @@ impl Vm {
         }
         // This variable is one the body only has code for as a value.
         if shared {
-            if let Aot2Exit::Return(_) = exit {
-                exit = LEFT;
-            } else if exit == Aot2Exit::Exception
-                && let Some(Value::Object(object)) = self.aot2.exception.take()
-            {
-                self.aot2.leave = Some(Err(Thrown::from_object(object).into_error()));
-                exit = LEFT;
-            }
+            exit = match exit {
+                Aot2Exit::Return(_) => LEFT,
+                exit => self.leave_with_reference(exit),
+            };
         }
         if exit == LEFT {
             self.aot2.resume = self.call_stack.current().map(|frame| (frame.ip(), base));

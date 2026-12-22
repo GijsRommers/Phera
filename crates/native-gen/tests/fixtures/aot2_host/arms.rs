@@ -233,129 +233,168 @@ pub fn aot2_u0_f6_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t30 = rt.this_value(this);
-            let t30 = rt.class_of(t30);
-            if t30 == NO_CLASS {
+            let t42 = rt.this_value(this);
+            let t42 = rt.class_of(t42);
+            if t42 == NO_CLASS {
                 break 'd 0;
             }
-            let Some(t31) = aot2_u0_f4_leaf(rt, t30) else {
+            let Some(t43) = aot2_u0_f4_leaf(rt, t42) else {
                 break 'd 0;
             };
-            r0 = t31;
+            r0 = t43;
             r1 = Aot2Val(0xfffb810000000020);
-            let t32 = rt.append(r0, r1);
-            if t32.declined() {
+            let t44 = rt.append(r0, r1);
+            if t44.declined() {
                 break 'd 1;
             }
-            r0 = t32.val();
-            let t33 = rt.this_value(this);
-            let t33 = rt.class_of(t33);
-            if t33 == NO_CLASS {
+            r0 = t44.val();
+            let t45 = rt.this_value(this);
+            let t45 = rt.class_of(t45);
+            if t45 == NO_CLASS {
                 break 'd 2;
             }
-            let t34 = {
-                aot2_u0_f7_a0(rt, t33)
+            let t46 = {
+                aot2_u0_f7_a0(rt, t45)
             };
-            let t35 = match t34 {
-                Aot2Exit::Return(t35) => t35,
+            let t47 = match t46 {
+                Aot2Exit::Return(t47) => t47,
                 exit => break 'x (3, exit)
             };
-            r1 = t35;
-            let t36 = rt.append(r0, r1);
-            if t36.declined() {
-                break 'd 4;
+            r1 = t47;
+            'm48: {
+                'q48: {
+                    let t52 = rt.append(r0, r1);
+                    if t52.declined() {
+                        break 'q48;
+                    }
+                    r0 = t52.val();
+                    break 'm48;
+                }
+                // declined
+                let mut t49 = [r0, r1];
+                let t50 = bridge(rt, &AOT2_U0_F6, 4, this, 7, 1, &[0, 1], &mut t49, &[]);
+                r0 = t49[0];
+                let t51 = match t50 {
+                    Aot2Exit::Return(t51) => t51,
+                    exit => break 'x (4, exit)
+                };
             }
-            r0 = t36.val();
             if !release(rt, r1) {
                 break 'd 5;
             }
             r1 = Aot2Val(0xfffb810000000020);
-            let t37 = rt.append(r0, r1);
-            if t37.declined() {
+            let t53 = rt.append(r0, r1);
+            if t53.declined() {
                 break 'd 6;
             }
-            r0 = t37.val();
+            r0 = t53.val();
             r2 = Aot2Val::raw_int(1);
-            let t38 = rt.this_value(this);
-            let t41 = rt.this_value(this);
-            let t40 = rt.class_of(t41);
-            let t39 = if t40 == 9 {
+            let t54 = rt.this_value(this);
+            let t57 = rt.this_value(this);
+            let t56 = rt.class_of(t57);
+            let t55 = if t56 == 9 {
                 match aot2_u0_f9_leaf(rt, this, r2.to_raw_int()) {
                     Some(v) => Aot2Exit::Return(v),
                     None => {
-                        let t42 = box_int(rt, r2.to_raw_int());
-                        let t43 = slow_method(rt, &AOT2_U0_F6, 7, this, t38, &[t42], &[]);
-                        drop_ref(rt, t42);
-                        t43
+                        let t58 = box_int(rt, r2.to_raw_int());
+                        let t59 = slow_method(rt, &AOT2_U0_F6, 7, this, t54, &[t58], &[]);
+                        drop_ref(rt, t58);
+                        t59
                     }
                 }
-            } else if t40 != NO_CLASS {
+            } else if t56 != NO_CLASS {
                 match aot2_u0_f5_leaf(rt, this, r2.to_raw_int()) {
                     Some(v) => Aot2Exit::Return(v),
                     None => {
-                        let t44 = box_int(rt, r2.to_raw_int());
-                        let t45 = slow_method(rt, &AOT2_U0_F6, 7, this, t38, &[t44], &[]);
-                        drop_ref(rt, t44);
-                        t45
+                        let t60 = box_int(rt, r2.to_raw_int());
+                        let t61 = slow_method(rt, &AOT2_U0_F6, 7, this, t54, &[t60], &[]);
+                        drop_ref(rt, t60);
+                        t61
                     }
                 }
             } else {
-                let t46 = box_int(rt, r2.to_raw_int());
-                let t47 = slow_method(rt, &AOT2_U0_F6, 7, this, t38, &[t46], &[]);
-                drop_ref(rt, t46);
-                t47
+                let t62 = box_int(rt, r2.to_raw_int());
+                let t63 = slow_method(rt, &AOT2_U0_F6, 7, this, t54, &[t62], &[]);
+                drop_ref(rt, t62);
+                t63
             };
-            let t48 = match t39 {
-                Aot2Exit::Return(t48) => t48,
+            let t64 = match t55 {
+                Aot2Exit::Return(t64) => t64,
                 exit => break 'x (7, exit)
             };
-            r2 = t48;
-            let t49 = rt.append(r0, r2);
-            if t49.declined() {
-                break 'd 8;
+            r2 = t64;
+            'm65: {
+                'q65: {
+                    let t69 = rt.append(r0, r2);
+                    if t69.declined() {
+                        break 'q65;
+                    }
+                    r0 = t69.val();
+                    break 'm65;
+                }
+                // declined
+                let mut t66 = [r0, r2];
+                let t67 = bridge(rt, &AOT2_U0_F6, 8, this, 17, 1, &[0, 2], &mut t66, &[]);
+                r0 = t66[0];
+                let t68 = match t67 {
+                    Aot2Exit::Return(t68) => t68,
+                    exit => break 'x (8, exit)
+                };
             }
-            r0 = t49.val();
             r1 = Aot2Val(0xfffb810000000020);
-            let t50 = rt.append(r0, r1);
-            if t50.declined() {
+            let t70 = rt.append(r0, r1);
+            if t70.declined() {
                 break 'd 9;
             }
-            r0 = t50.val();
-            let t51 = rt.this_value(this);
-            r1 = own(rt, t51);
+            r0 = t70.val();
+            let t71 = rt.this_value(this);
+            r1 = own(rt, t71);
             if rt.class_of(r1) == NO_CLASS && !rt.can_call_method(r1, 7, 6) {
                 break 'd 10;
             }
-            let t52 = rt.this_value(this);
-            r4 = own(rt, t52);
+            let t72 = rt.this_value(this);
+            r4 = own(rt, t72);
             if !release(rt, r2) {
                 break 'd 11;
             }
-            let t54 = rt.class_of(r1);
-            let t53 = if t54 != NO_CLASS {
+            let t74 = rt.class_of(r1);
+            let t73 = if t74 != NO_CLASS {
                 if !enter(rt, &AOT2_U0_F6, 12, this, &[]) { break 'd 12; }
-                let t55 = aot2_u0_f8_a1(rt, r1.handle(), r4);
+                let t75 = aot2_u0_f8_a1(rt, r1.handle(), r4);
                 rt.pop_shadow();
-                t55
+                t75
             } else {
                 slow_method(rt, &AOT2_U0_F6, 12, this, r1, &[r4], &[])
             };
-            let t56 = match t53 {
-                Aot2Exit::Return(t56) => t56,
+            let t76 = match t73 {
+                Aot2Exit::Return(t76) => t76,
                 exit => break 'x (12, exit)
             };
-            r2 = t56;
+            r2 = t76;
             if !release(rt, r1) {
                 break 'd 13;
             }
-            let t57 = rt.append(r0, r2);
-            if t57.declined() {
-                break 'd 14;
+            'm77: {
+                'q77: {
+                    let t81 = rt.append(r0, r2);
+                    if t81.declined() {
+                        break 'q77;
+                    }
+                    r0 = t81.val();
+                    break 'm77;
+                }
+                // declined
+                let mut t78 = [r0, r2];
+                let t79 = bridge(rt, &AOT2_U0_F6, 14, this, 25, 1, &[0, 2], &mut t78, &[]);
+                r0 = t78[0];
+                let t80 = match t79 {
+                    Aot2Exit::Return(t80) => t80,
+                    exit => break 'x (14, exit)
+                };
             }
-            r0 = t57.val();
-            let t58 = Aot2Exit::Return(r0);
-            if !(r2.is_rc()) { return t58; }
-            break 'x (15, t58);
+            let t82 = Aot2Exit::Return(r0);
+            if !(r2.is_rc()) { return t82; }
+            break 'x (15, t82);
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -681,65 +720,91 @@ pub fn aot2_u0_f13_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r1 = Aot2Val::raw_int(3);
-            let t18 = rt.class_of(r0);
-            let t17 = if t18 == 9 {
+            let t26 = rt.class_of(r0);
+            let t25 = if t26 == 9 {
                 match aot2_u0_f9_leaf(rt, r0.handle(), r1.to_raw_int()) {
                     Some(v) => Aot2Exit::Return(v),
                     None => {
-                        let t19 = box_int(rt, r1.to_raw_int());
-                        let t20 = slow_method(rt, &AOT2_U0_F13, 0, this, r0, &[t19], &[r0]);
-                        drop_ref(rt, t19);
-                        t20
+                        let t27 = box_int(rt, r1.to_raw_int());
+                        let t28 = slow_method(rt, &AOT2_U0_F13, 0, this, r0, &[t27], &[r0]);
+                        drop_ref(rt, t27);
+                        t28
                     }
                 }
-            } else if t18 != NO_CLASS {
+            } else if t26 != NO_CLASS {
                 match aot2_u0_f5_leaf(rt, r0.handle(), r1.to_raw_int()) {
                     Some(v) => Aot2Exit::Return(v),
                     None => {
-                        let t21 = box_int(rt, r1.to_raw_int());
-                        let t22 = slow_method(rt, &AOT2_U0_F13, 0, this, r0, &[t21], &[r0]);
-                        drop_ref(rt, t21);
-                        t22
+                        let t29 = box_int(rt, r1.to_raw_int());
+                        let t30 = slow_method(rt, &AOT2_U0_F13, 0, this, r0, &[t29], &[r0]);
+                        drop_ref(rt, t29);
+                        t30
                     }
                 }
             } else {
-                let t23 = box_int(rt, r1.to_raw_int());
-                let t24 = slow_method(rt, &AOT2_U0_F13, 0, this, r0, &[t23], &[r0]);
-                drop_ref(rt, t23);
-                t24
+                let t31 = box_int(rt, r1.to_raw_int());
+                let t32 = slow_method(rt, &AOT2_U0_F13, 0, this, r0, &[t31], &[r0]);
+                drop_ref(rt, t31);
+                t32
             };
-            let t25 = match t17 {
-                Aot2Exit::Return(t25) => t25,
+            let t33 = match t25 {
+                Aot2Exit::Return(t33) => t33,
                 exit => break 'x (0, exit)
             };
-            r1 = t25;
+            r1 = t33;
             r2 = Aot2Val(0xfffb81000000002c);
-            let t26 = rt.append(r1, r2);
-            if t26.declined() {
-                break 'd 1;
+            'm34: {
+                'q34: {
+                    let t38 = rt.append(r1, r2);
+                    if t38.declined() {
+                        break 'q34;
+                    }
+                    r1 = t38.val();
+                    break 'm34;
+                }
+                // declined
+                let mut t35 = [r1, r2];
+                let t36 = bridge(rt, &AOT2_U0_F13, 1, this, 7, 1, &[1, 2], &mut t35, &[r0]);
+                r1 = t35[0];
+                let t37 = match t36 {
+                    Aot2Exit::Return(t37) => t37,
+                    exit => break 'x (1, exit)
+                };
             }
-            r1 = t26.val();
-            let t28 = rt.class_of(r0);
-            let t27 = if t28 != NO_CLASS {
+            let t40 = rt.class_of(r0);
+            let t39 = if t40 != NO_CLASS {
                 if !enter(rt, &AOT2_U0_F13, 2, this, &[r0]) { break 'd 2; }
-                let t29 = aot2_u0_f6_a0(rt, r0.handle());
+                let t41 = aot2_u0_f6_a0(rt, r0.handle());
                 rt.pop_shadow();
-                t29
+                t41
             } else {
                 slow_method(rt, &AOT2_U0_F13, 2, this, r0, &[], &[r0])
             };
-            let t30 = match t27 {
-                Aot2Exit::Return(t30) => t30,
+            let t42 = match t39 {
+                Aot2Exit::Return(t42) => t42,
                 exit => break 'x (2, exit)
             };
-            r2 = t30;
-            let t31 = rt.append(r1, r2);
-            if t31.declined() {
-                break 'd 3;
+            r2 = t42;
+            'm43: {
+                'q43: {
+                    let t47 = rt.append(r1, r2);
+                    if t47.declined() {
+                        break 'q43;
+                    }
+                    r1 = t47.val();
+                    break 'm43;
+                }
+                // declined
+                let mut t44 = [r1, r2];
+                let t45 = bridge(rt, &AOT2_U0_F13, 3, this, 11, 1, &[1, 2], &mut t44, &[r0]);
+                r1 = t44[0];
+                let t46 = match t45 {
+                    Aot2Exit::Return(t46) => t46,
+                    exit => break 'x (3, exit)
+                };
             }
-            r1 = t31.val();
-            let t32 = Aot2Exit::Return(r1);
-            break 'x (4, t32);
+            let t48 = Aot2Exit::Return(r1);
+            break 'x (4, t48);
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -1335,32 +1400,45 @@ pub fn aot2_u0_f19_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let Some(t7) = aot2_u0_f18_leaf(rt, this) else {
+            let Some(t11) = aot2_u0_f18_leaf(rt, this) else {
                 break 'd 0;
             };
-            r0 = t7;
+            r0 = t11;
             r1 = Aot2Val(0xfffb810000000020);
-            let t8 = rt.append(r0, r1);
-            if t8.declined() {
+            let t12 = rt.append(r0, r1);
+            if t12.declined() {
                 break 'd 1;
             }
-            r0 = t8.val();
-            let t9 = {
+            r0 = t12.val();
+            let t13 = {
                 slow_static(rt, &AOT2_U0_F19, 2, this, DENSE_CLASS | this, &[], &[])
             };
-            let t10 = match t9 {
-                Aot2Exit::Return(t10) => t10,
+            let t14 = match t13 {
+                Aot2Exit::Return(t14) => t14,
                 exit => break 'x (2, exit)
             };
-            r1 = t10;
-            let t11 = rt.append(r0, r1);
-            if t11.declined() {
-                break 'd 3;
+            r1 = t14;
+            'm15: {
+                'q15: {
+                    let t19 = rt.append(r0, r1);
+                    if t19.declined() {
+                        break 'q15;
+                    }
+                    r0 = t19.val();
+                    break 'm15;
+                }
+                // declined
+                let mut t16 = [r0, r1];
+                let t17 = bridge(rt, &AOT2_U0_F19, 3, this, 7, 1, &[0, 1], &mut t16, &[]);
+                r0 = t16[0];
+                let t18 = match t17 {
+                    Aot2Exit::Return(t18) => t18,
+                    exit => break 'x (3, exit)
+                };
             }
-            r0 = t11.val();
-            let t12 = Aot2Exit::Return(r0);
-            if !(r1.is_rc()) { return t12; }
-            break 'x (4, t12);
+            let t20 = Aot2Exit::Return(r0);
+            if !(r1.is_rc()) { return t20; }
+            break 'x (4, t20);
         };
         (site, Aot2Exit::DECLINED)
     };

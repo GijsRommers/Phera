@@ -24,10 +24,10 @@ pub struct Build<'a> {
     pub natives: Vec<Native>,
     /// The lowercase names of every function the runtime has built in.
     pub builtins: &'a BTreeSet<String>,
-    /// How often each function was called in a profile, by source hash and
-    /// ordinal. Functions outside it get no body. `None`:
+    /// How often each function was called in a profile and how many of its
+    /// instructions ran, by source hash and ordinal. Functions outside it get no body. `None`:
     /// every function may have one.
-    pub hot: Option<BTreeMap<([u8; 16], u32), u64>>,
+    pub hot: Option<BTreeMap<([u8; 16], u32), (u64, u64)>>,
     pub budget: u32,
     /// The functions Tier 2 has a kernel for, by file and place in it.
     pub kernels: Vec<Vec<usize>>,
@@ -89,19 +89,22 @@ pub fn emit(build: &Build<'_>) -> Option<Emitted> {
         facts: build.facts,
     };
     let by_hash: BTreeMap<[u8; 16], u32> = hashes.iter().copied().zip(0..).collect();
-    let calls = build
+    let (calls, steps) = build
         .hot
         .iter()
         .flatten()
-        .filter_map(|(&(hash, function), &calls)| {
+        .filter_map(|(&(hash, function), &(calls, steps))| {
             let unit = UnitRef(*by_hash.get(&hash)?);
-            Some((FunctionRef { unit, function }, calls.max(1)))
-        });
+            let function = FunctionRef { unit, function };
+            Some(((function, calls.max(1)), (function, steps)))
+        })
+        .unzip();
     let config = Aot2Config {
         natives: build.natives.clone(),
         builtins: build.builtins.clone(),
         budget: build.budget,
-        calls: calls.collect(),
+        calls,
+        steps,
         everything: build.everything,
         kernels: (0..)
             .zip(&build.kernels)

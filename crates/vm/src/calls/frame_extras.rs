@@ -45,6 +45,16 @@ pub(crate) struct FrameExtras {
     /// or `??` of a property, and what its result becomes
     /// (`calls::fast_magic`).
     pub(crate) isset: IssetEntry,
+    /// A `__toString` entered for `$text . $object` (`crate::settled`).
+    pub(crate) joined: Option<Joined>,
+}
+
+/// The other operand of a `.`, a register of the calling frame.
+#[derive(Clone, Copy)]
+pub(crate) struct Joined {
+    pub(crate) other: phera_bytecode::Reg,
+    /// Whether it is the left one.
+    pub(crate) first: bool,
 }
 
 /// What the result of an `__isset` the loop entered becomes when it returns.
@@ -105,6 +115,7 @@ impl FrameExtras {
             magic_guards: 0,
             returns_this: false,
             isset: IssetEntry::None,
+            joined: None,
         }
     }
 
@@ -118,6 +129,7 @@ impl FrameExtras {
             && self.magic_guards == 0
             && !self.returns_this
             && self.isset == IssetEntry::None
+            && self.joined.is_none()
     }
 
     /// Whether the frame's variables are its registers alone: none was
@@ -131,10 +143,13 @@ impl FrameExtras {
     }
 
     /// Whether the interpreter loop entered this frame for a magic method
-    /// (`__get` or `__isset` with its guard, or `__clone`).
+    /// (`__get` or `__isset` with its guard, `__clone` or `__toString`).
     #[inline]
     pub(crate) fn holds_magic_entry(&self) -> bool {
-        self.magic_guards != 0 || self.returns_this || self.isset != IssetEntry::None
+        self.magic_guards != 0
+            || self.returns_this
+            || self.isset != IssetEntry::None
+            || self.joined.is_some()
     }
 
     /// Whether the interpreter loop's own return (`Machine::leave_plain`)
@@ -168,6 +183,7 @@ impl FrameExtras {
         self.magic_guards = 0;
         self.returns_this = false;
         self.isset = IssetEntry::None;
+        self.joined = None;
     }
 }
 
@@ -190,6 +206,7 @@ impl crate::snapshot::ForkCopy for FrameExtras {
             magic_guards: 0,
             returns_this: false,
             isset: IssetEntry::None,
+            joined: None,
         }
     }
 }

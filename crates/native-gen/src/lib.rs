@@ -94,6 +94,8 @@ pub struct HotEntry {
     pub at: ([u8; 16], u32),
     /// How often it was called; one when the file does not say.
     pub calls: u64,
+    /// How many of its instructions ran; zero when the file does not say.
+    pub steps: u64,
 }
 
 /// The entries of a hot-function JSON document (see
@@ -140,6 +142,7 @@ pub fn hot_entries(text: &str) -> Result<Vec<HotEntry>, String> {
         entries.push(HotEntry {
             at: (hash, ordinal),
             calls: count("calls").unwrap_or(1),
+            steps: count("steps").unwrap_or(0),
         });
     }
     Ok(entries)

@@ -188,6 +188,7 @@ mod request_end;
 mod scope_intrinsics;
 mod sensitive_parameters;
 mod serialization;
+mod settled;
 mod snapshot;
 mod spl_autoload;
 mod static_places;

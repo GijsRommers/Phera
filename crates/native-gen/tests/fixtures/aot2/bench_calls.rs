@@ -1156,7 +1156,7 @@ pub fn aot2_u0_f21_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
                         if !release(rt, r7) { break 'x (21, Aot2Exit::Return(t99)); }
                         r7 = Aot2Val::raw_float(t99.as_float());
                         f3 = f3 + r7.to_raw_float();
-                        if !rt.can_call_static(DENSE_CLASS | 0, 11, 21) {
+                        if !rt.class_loaded(DENSE_CLASS | 0) {
                             break 'd 22;
                         }
                         let Some(t100) = aot2_u0_f7_leaf(rt, 0) else {
@@ -1507,7 +1507,7 @@ pub fn aot2_u0_f21_l15<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
                     if !release(rt, r7) { break 'x (17, Aot2Exit::Return(t124)); }
                     r7 = Aot2Val::raw_float(t124.as_float());
                     f3 = f3 + r7.to_raw_float();
-                    if !rt.can_call_static(DENSE_CLASS | 0, 11, 21) {
+                    if !rt.class_loaded(DENSE_CLASS | 0) {
                         break 'd 18;
                     }
                     let Some(t125) = aot2_u0_f7_leaf(rt, 0) else {

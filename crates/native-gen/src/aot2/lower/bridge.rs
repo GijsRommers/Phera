@@ -21,10 +21,13 @@ use std::ops::Range;
 
 use phera_bytecode::facts::{ClassRef, SoundMask, SoundType};
 use phera_bytecode::{
-    CallResult, FetchMode, Function, Instruction as I, PathBase, PathId, Reg, SiteArgument,
+    BinaryOp, BuiltinUnary, CallResult, CastKind, FetchMode, Function, Instruction as I, PathBase,
+    PathId, Reg, SiteArgument,
 };
 
-use super::super::flow::{Arg, Kind, Plan, Reference, Step, is_bridged, operands, writes};
+use super::super::flow::{
+    Arg, Kind, Plan, Reference, Step, is_bridged, may_convert, operands, writes,
+};
 use super::super::resolve::{Callee, World, references_of};
 use super::{Aot2Config, Body, Mode, Next, Operand, Rep, Slot, State, VALUE};
 
@@ -159,7 +162,10 @@ impl Body<'_> {
     /// One instruction without code of its own.
     pub(super) fn bridge_step(&mut self, state: &mut State) -> Option<Next> {
         let step = self.flow.steps[self.at];
-        if self.mode == Mode::Leaf || self.fallback.is_some() || !is_bridged(step.kind) {
+        if self.mode == Mode::Leaf
+            || self.fallback.is_some()
+            || !is_bridged(step.kind) && !may_convert(step.kind)
+        {
             return None;
         }
         // The reference is made with the call.
@@ -189,7 +195,7 @@ impl Body<'_> {
 
     /// The first instruction of a word that is not a guard the closed world
     /// made superfluous.
-    fn behind_guards(&self, pc: u32) -> usize {
+    pub(super) fn behind_guards(&self, pc: u32) -> usize {
         let start = pc as usize;
         let guards = self.f.instructions[start..]
             .iter()
@@ -220,7 +226,9 @@ impl Body<'_> {
             read.extend(reads);
             // Whoever is called may take it by reference.
             match op {
-                I::SendSpread { src } => _ = written.insert(src.index()),
+                I::SendSpread { src } | I::AssignOpTake { src, .. } => {
+                    written.insert(src.index());
+                }
                 I::CallMethod { site, .. } => {
                     let site = &f.method_sites[site.index()];
                     written.extend(f.site_arguments[site.argument_range()].iter().filter_map(
@@ -354,7 +362,9 @@ impl Body<'_> {
     /// Registers an instruction can leave without a value.
     fn empties(&self, op: I) -> Vec<usize> {
         match op {
-            I::SendTake { src, .. } | I::AssignTake { src, .. } => vec![src.index()],
+            I::SendTake { src, .. } | I::AssignTake { src, .. } | I::AssignOpTake { src, .. } => {
+                vec![src.index()]
+            }
             I::Clear { reg } | I::UnsetLocal { local: reg } => vec![reg.index()],
             I::ClearSet { registers } => registers.iter().map(|reg| reg.index()).collect(),
             I::CallMethod { site, .. } => {
@@ -373,7 +383,7 @@ impl Body<'_> {
 
     /// Whether reading a path can run `__get` or `__isset`, as far as the
     /// program tells: a property on it has no declared slot.
-    fn may_run_getter(&self, state: &State, path: PathId) -> bool {
+    pub(super) fn may_run_getter(&self, state: &State, path: PathId) -> bool {
         let Some(path) = self.f.paths.get(path.index()) else {
             return false;
         };
@@ -437,15 +447,31 @@ impl Body<'_> {
         if self.is_temp(dst) && !self.path_reads(path, dst) {
             self.release(state, dst);
         }
-        self.attempt(state, dst, |body, state| body.fetch(state, dst, path, mode))
+        self.attempt(state, dst, Slot::VALUE, |body, state| {
+            body.fetch(state, dst, path, mode)
+        })
     }
 
     /// An instruction that fills `dst`, the fast way, or where that declines
-    /// in the interpreter. `fast` changes nothing but `dst`.
+    /// in the interpreter. `fast` changes nothing but `dst`, and either way
+    /// makes a `value`.
     pub(super) fn attempt(
         &mut self,
         state: &mut State,
         dst: usize,
+        value: Slot,
+        fast: impl FnOnce(&mut Self, &mut State) -> Option<()>,
+    ) -> Option<Next> {
+        self.attempt_into(state, Some((dst, value)), fast)
+    }
+
+    /// The same for an instruction that writes to a place, or declines
+    /// before it has written anything. `made` is what either way leaves in a
+    /// register.
+    pub(super) fn attempt_into(
+        &mut self,
+        state: &mut State,
+        made: Option<(usize, Slot)>,
         fast: impl FnOnce(&mut Self, &mut State) -> Option<()>,
     ) -> Option<Next> {
         if self.mode == Mode::Leaf || self.fallback.is_some() {
@@ -467,8 +493,10 @@ impl Body<'_> {
         let fast_text = self.take_text();
         self.write_text(before);
         done?;
-        quick[dst] = Slot::VALUE;
-        slow[dst] = Slot::VALUE;
+        if let Some((dst, value)) = made {
+            quick[dst] = value;
+            slow[dst] = value;
+        }
         self.either(state, label, (quick, fast_text), (slow, slow_text));
         Some(Next::Continue)
     }
@@ -596,7 +624,37 @@ fn made(op: I, first: I) -> Option<(Reg, Slot)> {
         | I::IncDecPath { dst, .. }
         | I::IncDecProp { dst, .. } => (dst, Slot::VALUE),
         I::CheckType { local, .. } => (local, Slot::VALUE),
-        I::FetchClassName { dst, .. } => (dst, Slot::STRING),
+        I::FetchClassName { dst, .. }
+        | I::Cast {
+            to: CastKind::String,
+            dst,
+            ..
+        }
+        | I::Binary {
+            op: BinaryOp::Concat,
+            dst,
+            ..
+        }
+        | I::AssignOp {
+            op: BinaryOp::Concat,
+            local: dst,
+            ..
+        }
+        | I::AssignOpTake {
+            op: BinaryOp::Concat,
+            local: dst,
+            ..
+        }
+        | I::BuiltinUnary {
+            op: BuiltinUnary::StrToLower,
+            dst,
+            ..
+        } => (dst, Slot::STRING),
+        I::BuiltinUnary {
+            op: BuiltinUnary::Strlen | BuiltinUnary::Count | BuiltinUnary::Sizeof,
+            dst,
+            ..
+        } => (dst, Slot::INT),
         I::MakeClosure { dst, .. } | I::Clone { dst, .. } | I::MakeCallable { dst } => {
             (dst, Slot::of(SoundMask::OBJECT))
         }

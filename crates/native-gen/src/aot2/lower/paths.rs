@@ -84,11 +84,19 @@ impl Body<'_> {
                 self.append_local(state, local.index(), src.index())
             }
             I::AssignProp { src, path, .. } | I::AssignPath { path, src } => {
+                if let Some(next) = self.attempt_assign(state, path, src) {
+                    return next;
+                }
                 self.assign_path(state, path, src, None)
             }
             I::AssignPathFromLocal { path, src, dst } => {
                 // The value is worth a copy only where something reads it.
                 let dst = self.is_used_after(index, dst).then_some(dst);
+                if dst.is_none()
+                    && let Some(next) = self.attempt_assign(state, path, src)
+                {
+                    return next;
+                }
                 self.assign_path(state, path, src, dst)
             }
             I::AssignOpPath { op, dst, path, src } => {
@@ -107,7 +115,15 @@ impl Body<'_> {
                 let unused = !self.is_used_after(index, dst);
                 self.modify(state, dst.index(), path, Change::IncDec(mode), unused)
             }
-            I::UnsetPath { path } => self.unset(state, path),
+            I::UnsetPath { path } => {
+                if self.is_unusual(state, path)
+                    && let Some(next) =
+                        self.attempt_into(state, None, |body, state| body.unset(state, path))
+                {
+                    return next;
+                }
+                self.unset(state, path)
+            }
             _ => None,
         };
         match done {
@@ -1034,6 +1050,29 @@ impl Body<'_> {
             ) => self.world.derives(class, base),
             _ => false,
         }
+    }
+
+    /// Whether a path may lead to a property with a hook, without a slot or
+    /// of a class with `__set`, or to an element behind a reference. Then the
+    /// interpreter writes where the fast way declines.
+    fn is_unusual(&self, state: &State, path: PathId) -> bool {
+        let Some(steps) = self.f.paths.get(path.index()).map(|path| &path.steps) else {
+            return false;
+        };
+        let is_element = |step: &&Step| matches!(step, Step::Index(_) | Step::Append);
+        let elements = steps.iter().rev().take_while(is_element).count();
+        // A slot the build knows is written in place.
+        elements > 1 && elements < steps.len() || self.may_run_getter(state, path)
+    }
+
+    fn attempt_assign(&mut self, state: &mut State, path: PathId, src: Reg) -> Option<Next> {
+        if !self.is_unusual(state, path) {
+            return None;
+        }
+        self.defined(state, src.index());
+        self.attempt_into(state, None, |body, state| {
+            body.assign_path(state, path, src, None)
+        })
     }
 
     fn assign_path(

@@ -79,6 +79,9 @@ pub struct Native {
     pub references: u32,
     /// What it can answer, `NONE` when that is not known.
     pub returns: SoundMask,
+    /// What the arguments of a frameless call can be so that it answers,
+    /// unless the values themselves are unusual.
+    pub accepts: [SoundMask; 3],
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +94,8 @@ pub struct Aot2Config {
     /// How often each function was called in a profile. Functions outside it
     /// get no body. Empty: there is no profile.
     pub calls: BTreeMap<FunctionRef, u64>,
+    /// How many instructions of each function ran in the profile, if it says.
+    pub steps: BTreeMap<FunctionRef, u64>,
     /// The functions the runtime has a faster interpreter for
     /// ([`phera_vm::aot2::kernel_functions`]).
     pub kernels: BTreeSet<FunctionRef>,
@@ -113,6 +118,7 @@ impl Default for Aot2Config {
             builtins: BTreeSet::new(),
             budget: budget::DEFAULT_BUDGET,
             calls: BTreeMap::new(),
+            steps: BTreeMap::new(),
             everything: false,
             kernels: BTreeSet::new(),
             measured: Vec::new(),
@@ -411,12 +417,16 @@ fn lower_place(
 }
 
 /// The outermost loops of the program, but not those Tier 2 has a kernel for:
-/// it runs them on raw numbers from the first round. With a profile there are
-/// none: it is of a server, whose requests do not stay in one loop for long.
+/// it runs them on raw numbers from the first round. With a profile, only
+/// those of functions it saw in long loops.
 fn loop_places(world: &World<'_>, config: &Aot2Config, functions: &[FunctionRef]) -> Vec<Place> {
-    if !config.calls.is_empty() && !config.everything {
-        return Vec::new();
-    }
+    let is_long = |function: FunctionRef| {
+        let source = world.source(function);
+        let ran = |counts: &BTreeMap<_, u64>| counts.get(&source).copied().unwrap_or(0);
+        config.calls.is_empty()
+            || config.everything
+            || ran(&config.steps) / LONG >= ran(&config.calls).max(1)
+    };
     let mains = world.owns_its_globals().then(|| {
         (0..world.program.units.len() as u32).map(|unit| FunctionRef {
             unit: UnitRef(unit),
@@ -428,6 +438,7 @@ fn loop_places(world: &World<'_>, config: &Aot2Config, functions: &[FunctionRef]
         .flatten()
         .chain(functions.iter().copied())
         .filter(|&function| config.everything || !config.kernels.contains(&world.source(function)))
+        .filter(|&function| is_long(function))
         .filter_map(|function| Some((function, world.function(function)?.1)))
         .flat_map(|(function, f)| {
             let starts = lower::loops(f).into_iter();
@@ -436,11 +447,16 @@ fn loop_places(world: &World<'_>, config: &Aot2Config, functions: &[FunctionRef]
         .collect()
 }
 
+/// The instructions of one call from which on it is worth to go on in compiled
+/// code after leaving it.
+const LONG: u64 = 1000;
+/// What the interpreter needs for a call and its return, in instructions.
+const CALL_STEPS: i64 = 8;
+
 /// What the candidates gain in each other's company.
 ///
-/// [`worth`] has to guess how often a loop goes round, which a profile of
-/// calls does not say either. What it does say is which functions a program
-/// spends its requests in, and those gain most from each other: a function
+/// [`worth`] has to guess what a program does. A profile says which functions
+/// it spends its requests in, and those gain most from each other: a function
 /// left out turns every call from a body into one that leaves it. So with a
 /// profile, every function that ran is wanted, and only the ones Tier 2 has a
 /// kernel for must still prove that they beat it.
@@ -448,26 +464,46 @@ struct Gains<'a> {
     drafts: &'a [(Place, Lowered)],
     /// In the profile, if there is one. One for every candidate.
     calls: Option<BTreeMap<FunctionRef, i64>>,
+    /// By draft: the instructions it ran in the profile.
+    steps: Vec<i64>,
     /// By draft: whether it is judged by [`worth`].
     judged: Vec<bool>,
 }
 
 impl<'a> Gains<'a> {
     fn new(world: &World<'_>, config: &Aot2Config, drafts: &'a [(Place, Lowered)]) -> Self {
-        // A profile knows a trait's method, not the class that ran it.
-        let mut shares: BTreeMap<FunctionRef, i64> = BTreeMap::new();
-        for ((function, _), _) in drafts {
-            *shares.entry(world.source(*function)).or_default() += 1;
-        }
-        let calls = drafts.iter().map(|&((function, _), _)| {
-            let source = world.source(function);
-            let calls = config.calls.get(&source).copied().unwrap_or(0);
-            let calls = i64::try_from(calls).unwrap_or(i64::MAX);
-            // Rounded up: one of the classes did run it.
-            let share = calls / shares[&source] + i64::from(calls % shares[&source] != 0);
-            (function, share)
-        });
         let profiled = !config.calls.is_empty();
+        // A profile knows a trait's method, not the class that ran it.
+        let mut shares: BTreeMap<FunctionRef, u64> = BTreeMap::new();
+        let functions: BTreeSet<_> = drafts.iter().map(|&((function, _), _)| function).collect();
+        for &function in &functions {
+            *shares.entry(world.source(function)).or_default() += 1;
+        }
+        let share = |counts: &BTreeMap<_, u64>, function| {
+            let source = world.source(function);
+            let count = counts.get(&source).copied().unwrap_or(0);
+            // Rounded up: one of the classes did run it.
+            i64::try_from(count.div_ceil(shares[&source])).unwrap_or(i64::MAX)
+        };
+        let calls = functions.iter().map(|&function| {
+            let calls = share(&config.calls, function);
+            (function, calls)
+        });
+        let steps = drafts
+            .iter()
+            .map(|((function, start), lowered)| {
+                let calls = match profiled {
+                    true => share(&config.calls, *function),
+                    false => 1,
+                };
+                match (share(&config.steps, *function), start) {
+                    (0, _) => calls.saturating_mul(lowered.words as i64),
+                    // There is a body too, and it can leave.
+                    (steps, Some(_)) if function.function != 0 => steps / 4,
+                    (steps, _) => steps.saturating_add(calls.saturating_mul(CALL_STEPS)),
+                }
+            })
+            .collect();
         let judged = |&((function, _), _): &(Place, Lowered)| {
             let kernel = || config.kernels.contains(&world.source(function));
             !config.everything && (!profiled || kernel())
@@ -475,6 +511,7 @@ impl<'a> Gains<'a> {
         Self {
             drafts,
             calls: profiled.then(|| calls.collect()),
+            steps,
             judged: drafts.iter().map(judged).collect(),
         }
     }
@@ -496,10 +533,7 @@ impl<'a> Gains<'a> {
             found.retain(|&(index, _)| self.judged[index]);
         }
         let wanted = members.iter().filter(|&&index| !self.judged[index]);
-        found.extend(wanted.map(|&index| {
-            let ((function, _), lowered) = &self.drafts[index];
-            (index, calls(*function).saturating_mul(lowered.words as i64))
-        }));
+        found.extend(wanted.map(|&index| (index, self.steps[index])));
         found
             .into_iter()
             .map(|(index, gain)| (index, gain.unsigned_abs()))

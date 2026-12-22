@@ -92,6 +92,7 @@ const TOLLS: &[(&str, i64)] = &[
     ("can_call_method", 20),
     ("can_call_named", 40),
     ("can_call_static", 40),
+    ("class_loaded", 4),
     ("can_call_value", 20),
     ("instantiate", 20),
     ("static_prop", 20),

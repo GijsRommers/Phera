@@ -58,6 +58,7 @@ code!(offcall, "fixtures/aot2_host/offcall.rs");
 code!(natives, "fixtures/aot2_host/natives.rs");
 code!(references, "fixtures/aot2_host/references.rs");
 code!(scope, "fixtures/aot2_host/scope.rs");
+code!(settled, "fixtures/aot2_host/settled.rs");
 code!(statics, "fixtures/aot2_host/statics.rs");
 code!(texts, "fixtures/aot2_host/texts.rs");
 code!(turns, "fixtures/aot2_host/turns.rs");
@@ -82,6 +83,7 @@ fn generate(name: &str) -> Emitted {
         frameless: native.frameless,
         references: native.references,
         returns: SoundMask(native.returns.0),
+        accepts: native.accepts.map(|mask| SoundMask(mask.0)),
     };
     let module = emit(&Build {
         units: &[&unit],
@@ -101,8 +103,15 @@ fn generate(name: &str) -> Emitted {
 
 fn run(script: &Path, tables: Option<ProgramTables>) -> (i32, String) {
     let mut runtime = Runtime::new();
+    let mut program = None;
     if let Some(tables) = tables {
         let registry = NativeAotRegistry::new(native_abi()).with_aot2(tables);
+        if std::env::var_os("PHERA_AOT2_STATISTICS").is_some() {
+            program = registry.aot2().cloned();
+        }
+        if let Some(program) = &program {
+            program.record_leaves();
+        }
         runtime = runtime
             .try_with_native_registry(Arc::new(registry))
             .expect("matching runtime ABI hash");
@@ -110,6 +119,9 @@ fn run(script: &Path, tables: Option<ProgramTables>) -> (i32, String) {
     let result = runtime
         .run_file_blocking(script, &[], None)
         .expect("run the script in Phera");
+    if let Some(program) = program {
+        println!("{}", program.report());
+    }
     let output = String::from_utf8_lossy(&result.output).into_owned();
     (result.status, output)
 }
@@ -165,6 +177,11 @@ fn hot_calls_across_the_boundary_keep_arguments_and_receivers() {
 #[test]
 fn clones_run_their_hook_and_spreads_fill_defaults() {
     check("clone", clone::TABLES);
+}
+
+#[test]
+fn what_runs_no_php_code_is_done_in_place() {
+    check("settled", settled::TABLES);
 }
 
 #[test]
@@ -342,6 +359,7 @@ fn a_body_that_leaves_ends_in_the_interpreter_and_its_caller_goes_on() {
         ("guarded", "check"),
         ("Child::run", "make"),
         ("Shelf::both", "get"),
+        ("speller", "spell"),
     ] {
         assert_eq!(
             handed_over(body, callee),
@@ -349,12 +367,7 @@ fn a_body_that_leaves_ends_in_the_interpreter_and_its_caller_goes_on() {
             "{body} waits for {callee}\n{report}"
         );
     }
-    // A `__toString` or a warning's handler runs first, in the outer
-    // interpreter.
-    assert!(
-        handed_over("speller", "spell") > 0,
-        "speller left\n{report}"
-    );
+    // A warning's handler runs first, in the outer interpreter.
     assert!(handed_over("asker", "missing") > 0, "asker left\n{report}");
 }
 
@@ -385,21 +398,12 @@ fn a_switched_off_body_runs_in_the_interpreter_for_its_direct_callers() {
     // through the interpreter: far fewer leaves than calls, and its callers
     // never handed over their frames.
     // (`release` makes a destructor due, which its caller hands over for.)
-    // The exception `Box::pick` throws into the `try` of each of the two
-    // calls of `Box::many` is caught by the interpreter, in the frame of
-    // `Box::many`, as for any callee the interpreter runs.
-    for (caller, callee, calls, thrown) in [
-        ("caller", "walk", 300, 0),
-        ("Box::many", "Box::pick", 200, 2),
-    ] {
+    // `Box::many` also catches what `Box::pick` throws, in compiled code.
+    for (caller, callee, calls) in [("caller", "walk", 300), ("Box::many", "Box::pick", 200)] {
         let (_, left) = counts(callee);
         assert!(left > 0, "{callee} left\n{report}");
         assert!(left < calls / 2, "{callee} was switched off\n{report}");
-        assert_eq!(
-            counts(caller).1,
-            thrown,
-            "{caller} stays compiled\n{report}"
-        );
+        assert_eq!(counts(caller).1, 0, "{caller} stays compiled\n{report}");
     }
     // The world of the next run has the bodies again, but the program keeps
     // them switched off: calls of them from the runtime go to the

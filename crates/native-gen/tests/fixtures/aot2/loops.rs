@@ -852,106 +852,124 @@ pub fn aot2_u0_f16_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64, a1: Aot2Va
     let mut r10 = Aot2Val::UNDEF;
     let mut r11 = Aot2Val::UNDEF;
     let mut r19 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F16.func_id) {
+        let t = [box_int(rt, a0), a1];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F16, this, &t) { return exit; }
+        drop_ref(rt, t[0]);
+    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t21 = box_int(rt, r0.to_raw_int());
-            let t22 = rt.array_push(r1, t21);
-            drop_ref(rt, t21);
-            if t22.declined() {
-                break 'd 0;
-            }
-            r1 = t22.val();
-            let Some(t23) = r0.to_raw_int().checked_sub(1i64) else {
-                break 'd 1;
-            };
-            i5 = t23;
-            let Some(t24) = Aot2Val::int48(r0.to_raw_int()) else {
-                break 'd 2;
-            };
-            let t25 = box_int(rt, i5);
-            let t26 = rt.write_dims(r1, &[t24], t25);
+            let t25 = box_int(rt, r0.to_raw_int());
+            let t26 = rt.array_push(r1, t25);
             drop_ref(rt, t25);
             if t26.declined() {
-                break 'd 2;
+                break 'd 0;
             }
             r1 = t26.val();
+            let Some(t27) = r0.to_raw_int().checked_sub(1i64) else {
+                break 'd 1;
+            };
+            i5 = t27;
+            let Some(t28) = Aot2Val::int48(r0.to_raw_int()) else {
+                break 'd 2;
+            };
+            let t29 = box_int(rt, i5);
+            let t30 = rt.write_dims(r1, &[t28], t29);
+            drop_ref(rt, t29);
+            if t30.declined() {
+                break 'd 2;
+            }
+            r1 = t30.val();
             r4 = own(rt, r1);
-            let t27 = rt.iter_start(r4);
-            if t27.declined() {
+            let t31 = rt.iter_start(r4);
+            if t31.declined() {
                 break 'd 3;
             }
-            r19 = t27.val();
+            r19 = t31.val();
             r0 = box_int(rt, r0.to_raw_int());
             r2 = Aot2Val::UNDEF;
             r3 = Aot2Val::UNDEF;
             'l1: loop {
-                let t28 = rt.iter_next(r19);
-                if t28.is_undef() {
+                let t32 = rt.iter_next(r19);
+                if t32.is_undef() {
                     drop_ref(rt, r19);
                     if !release(rt, r4) {
                         break 'd 4;
                     }
                     r8 = Aot2Val(0xfffb81000000006e);
-                    let t29 = rt.append(r8, r0);
-                    if t29.declined() {
+                    let t33 = rt.append(r8, r0);
+                    if t33.declined() {
                         break 'd 5;
                     }
-                    r8 = t29.val();
+                    r8 = t33.val();
                     r9 = Aot2Val(0xfffb81000000003b);
-                    let t30 = rt.append(r8, r9);
-                    if t30.declined() {
+                    let t34 = rt.append(r8, r9);
+                    if t34.declined() {
                         break 'd 6;
                     }
-                    r8 = t30.val();
-                    let t31 = rt.call_frameless_2(6, Aot2Val(0xfffb81000000007c), r1, 0);
-                    if t31.declined() {
-                        break 'd 7;
-                    }
-                    let t31 = t31.val();
-                    r9 = t31;
-                    let t32 = rt.append(r8, r9);
-                    if t32.declined() {
-                        break 'd 8;
-                    }
-                    r8 = t32.val();
-                    r10 = own(rt, r0);
-                    drop_ref(rt, r9);
-                    r9 = Aot2Val::raw_int(0);
-                    let Some(t33) = Aot2Val::int48(r9.to_raw_int()) else {
-                        break 'd 9;
-                    };
-                    let t34 = rt.dim(r1, t33, 0);
-                    if t34.declined() {
-                        break 'd 9;
-                    }
-                    r11 = t34.val();
-                    let t35 = rt.call_frameless_2(7, r10, r11, 3);
+                    r8 = t34.val();
+                    let t35 = rt.call_frameless_2(6, Aot2Val(0xfffb81000000007c), r1, 0);
                     if t35.declined() {
-                        break 'd 10;
+                        break 'd 7;
                     }
                     let t35 = t35.val();
                     r9 = t35;
                     let t36 = rt.append(r8, r9);
                     if t36.declined() {
-                        break 'd 11;
+                        break 'd 8;
                     }
                     r8 = t36.val();
-                    let t37 = Aot2Exit::Return(r8);
-                    break 'x (12, t37);
+                    r10 = own(rt, r0);
+                    drop_ref(rt, r9);
+                    r9 = Aot2Val::raw_int(0);
+                    let Some(t37) = Aot2Val::int48(r9.to_raw_int()) else {
+                        break 'd 9;
+                    };
+                    let t38 = rt.dim(r1, t37, 0);
+                    if t38.declined() {
+                        break 'd 9;
+                    }
+                    r11 = t38.val();
+                    let t39 = rt.call_frameless_2(7, r10, r11, 3);
+                    if t39.declined() {
+                        break 'd 10;
+                    }
+                    let t39 = t39.val();
+                    r9 = t39;
+                    'm40: {
+                        'q40: {
+                            let t44 = rt.append(r8, r9);
+                            if t44.declined() {
+                                break 'q40;
+                            }
+                            r8 = t44.val();
+                            break 'm40;
+                        }
+                        // declined
+                        let mut t41 = [r8, r9];
+                        let t42 = bridge(rt, &AOT2_U0_F16, 11, this, 23, 1, &[8, 9], &mut t41, &[r0, r1]);
+                        r8 = t41[0];
+                        let t43 = match t42 {
+                            Aot2Exit::Return(t43) => t43,
+                            exit => break 'x (11, exit)
+                        };
+                    }
+                    let t45 = Aot2Exit::Return(r8);
+                    break 'x (12, t45);
                 }
-                if !release(rt, r2) { break 'x (13, Aot2Exit::Return(t28)); }
-                r2 = t28;
+                if !release(rt, r2) { break 'x (13, Aot2Exit::Return(t32)); }
+                r2 = t32;
                 drop_ref(rt, r3);
                 r3 = rt.iter_key(r19);
-                let t38 = add(rt, r3, r2);
-                if t38.declined() {
+                let t46 = add(rt, r3, r2);
+                if t46.declined() {
                     break 'd 14;
                 }
                 if !release(rt, r0) {
-                    let _ = release(rt, t38.val());
+                    let _ = release(rt, t46.val());
                     break 'd 14;
                 }
-                r0 = t38.val();
+                r0 = t46.val();
                 if rt.interrupted() {
                     break 'd 15;
                 }
@@ -1301,126 +1319,166 @@ pub fn aot2_u0_f21_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                         r4 = Aot2Val::raw_bool(r0.is_string());
                         if !(r4.to_raw_bool()) {
                             r5 = own(rt, r0);
-                            let t31 = rt.cast(3, r5);
-                            if t31.declined() {
-                                break 'd 0;
+                            'm43: {
+                                'q43: {
+                                    let t47 = rt.cast(3, r5);
+                                    if t47.declined() {
+                                        break 'q43;
+                                    }
+                                    r6 = t47.val();
+                                    break 'm43;
+                                }
+                                // declined
+                                r6 = Aot2Val::UNDEF;
+                                let mut t44 = [r6, r5];
+                                let t45 = bridge(rt, &AOT2_U0_F21, 0, this, 51, 1, &[6, 5], &mut t44, &[r0]);
+                                r6 = t44[0];
+                                let t46 = match t45 {
+                                    Aot2Exit::Return(t46) => t46,
+                                    exit => break 'x (0, exit)
+                                };
                             }
-                            r6 = t31.val();
-                            let t32 = Aot2Exit::Return(r6);
-                            if !(r0.is_rc() || r5.is_rc()) { return t32; }
-                            break 'x (1, t32);
+                            let t48 = Aot2Exit::Return(r6);
+                            if !(r0.is_rc() || r5.is_rc()) { return t48; }
+                            break 'x (1, t48);
                         }
                         r4 = Aot2Val(0xfffb810000000027);
-                        let t33 = rt.append(r4, r0);
-                        if t33.declined() {
-                            break 'd 2;
+                        'm49: {
+                            'q49: {
+                                let t53 = rt.append(r4, r0);
+                                if t53.declined() {
+                                    break 'q49;
+                                }
+                                r4 = t53.val();
+                                break 'm49;
+                            }
+                            // declined
+                            let mut t50 = [r4, r0];
+                            let t51 = bridge(rt, &AOT2_U0_F21, 2, this, 46, 1, &[4, 0], &mut t50, &[r0]);
+                            r4 = t50[0];
+                            let t52 = match t51 {
+                                Aot2Exit::Return(t52) => t52,
+                                exit => break 'x (2, exit)
+                            };
                         }
-                        r4 = t33.val();
                         r5 = Aot2Val(0xfffb810000000027);
-                        let t34 = rt.append(r4, r5);
-                        if t34.declined() {
+                        let t54 = rt.append(r4, r5);
+                        if t54.declined() {
                             break 'd 3;
                         }
-                        r4 = t34.val();
-                        let t35 = Aot2Exit::Return(r4);
-                        if !(r0.is_rc()) { return t35; }
-                        break 'x (4, t35);
+                        r4 = t54.val();
+                        let t55 = Aot2Exit::Return(r4);
+                        if !(r0.is_rc()) { return t55; }
+                        break 'x (4, t55);
                     }
                     r4 = rt.constant(30);
-                    let t36 = rt.append(r4, r0);
-                    if t36.declined() {
-                        break 'd 5;
+                    'm56: {
+                        'q56: {
+                            let t60 = rt.append(r4, r0);
+                            if t60.declined() {
+                                break 'q56;
+                            }
+                            r4 = t60.val();
+                            break 'm56;
+                        }
+                        // declined
+                        let mut t57 = [r4, r0];
+                        let t58 = bridge(rt, &AOT2_U0_F21, 5, this, 40, 1, &[4, 0], &mut t57, &[r0]);
+                        r4 = t57[0];
+                        let t59 = match t58 {
+                            Aot2Exit::Return(t59) => t59,
+                            exit => break 'x (5, exit)
+                        };
                     }
-                    r4 = t36.val();
-                    let t37 = Aot2Exit::Return(r4);
-                    if !(r0.is_rc()) { return t37; }
-                    break 'x (6, t37);
+                    let t61 = Aot2Exit::Return(r4);
+                    if !(r0.is_rc()) { return t61; }
+                    break 'x (6, t61);
                 }
                 if r0.is_nan() {
                     break 'd 7;
                 }
                 if !(truthy(rt, r0)) {
                     r4 = Aot2Val(0xfffb8565736c6166);
-                    let t38 = Aot2Exit::Return(r4);
-                    if !(r0.is_rc()) { return t38; }
-                    break 'x (8, t38);
+                    let t62 = Aot2Exit::Return(r4);
+                    if !(r0.is_rc()) { return t62; }
+                    break 'x (8, t62);
                 }
                 r4 = Aot2Val(0xfffb840065757274);
-                let t39 = Aot2Exit::Return(r4);
-                if !(r0.is_rc()) { return t39; }
-                break 'x (9, t39);
+                let t63 = Aot2Exit::Return(r4);
+                if !(r0.is_rc()) { return t63; }
+                break 'x (9, t63);
             }
             r1 = Aot2Val::EMPTY_ARR;
             r4 = own(rt, r0);
-            let t40 = rt.iter_start(r4);
-            if t40.declined() {
+            let t64 = rt.iter_start(r4);
+            if t64.declined() {
                 break 'd 10;
             }
-            r16 = t40.val();
+            r16 = t64.val();
             r2 = Aot2Val::UNDEF;
             r3 = Aot2Val::UNDEF;
             'l2: loop {
-                let t41 = rt.iter_next(r16);
-                if t41.is_undef() {
+                let t65 = rt.iter_next(r16);
+                if t65.is_undef() {
                     drop_ref(rt, r16);
                     if !release(rt, r4) {
                         break 'd 11;
                     }
-                    let t42 = rt.call_frameless_2(6, Aot2Val(0xfffb810000000020), r1, 0);
-                    if t42.declined() {
+                    let t66 = rt.call_frameless_2(6, Aot2Val(0xfffb810000000020), r1, 0);
+                    if t66.declined() {
                         break 'd 12;
                     }
-                    let t42 = t42.val();
-                    r7 = t42;
+                    let t66 = t66.val();
+                    r7 = t66;
                     r6 = Aot2Val(0xfffb81000000005b);
-                    let t43 = rt.append(r6, r7);
-                    if t43.declined() {
+                    let t67 = rt.append(r6, r7);
+                    if t67.declined() {
                         break 'd 13;
                     }
-                    r6 = t43.val();
+                    r6 = t67.val();
                     drop_ref(rt, r7);
                     r7 = Aot2Val(0xfffb81000000005d);
-                    let t44 = rt.append(r6, r7);
-                    if t44.declined() {
+                    let t68 = rt.append(r6, r7);
+                    if t68.declined() {
                         break 'd 14;
                     }
-                    r6 = t44.val();
-                    let t45 = Aot2Exit::Return(r6);
-                    if !(r0.is_rc() || r1.is_rc() || r2.is_rc() || r3.is_rc()) { return t45; }
-                    break 'x (15, t45);
+                    r6 = t68.val();
+                    let t69 = Aot2Exit::Return(r6);
+                    if !(r0.is_rc() || r1.is_rc() || r2.is_rc() || r3.is_rc()) { return t69; }
+                    break 'x (15, t69);
                 }
-                if !release(rt, r2) { break 'x (16, Aot2Exit::Return(t41)); }
-                r2 = t41;
+                if !release(rt, r2) { break 'x (16, Aot2Exit::Return(t65)); }
+                r2 = t65;
                 drop_ref(rt, r3);
                 r3 = rt.iter_key(r16);
                 r7 = Aot2Val(0xfffb81000000003a);
-                let t46 = rt.concat(r3, r7);
-                if t46.declined() {
+                let t70 = rt.concat(r3, r7);
+                if t70.declined() {
                     break 'd 17;
                 }
-                r6 = t46.val();
-                let t47 = {
+                r6 = t70.val();
+                let t71 = {
                     if !enter(rt, &AOT2_U0_F21, 18, this, &[r0]) { break 'd 18; }
-                    let t48 = own(rt, r2);
-                    let t49 = aot2_u0_f21_a1(rt, NO_THIS, t48);
+                    let t72 = own(rt, r2);
+                    let t73 = aot2_u0_f21_a1(rt, NO_THIS, t72);
                     rt.pop_shadow();
-                    t49
+                    t73
                 };
-                let t50 = match t47 {
-                    Aot2Exit::Return(t50) => t50,
+                let t74 = match t71 {
+                    Aot2Exit::Return(t74) => t74,
                     exit => break 'x (18, exit)
                 };
-                r7 = t50;
-                let t51 = rt.append(r6, r7);
-                if t51.declined() {
+                r7 = t74;
+                let t75 = rt.append(r6, r7);
+                if t75.declined() {
                     break 'd 19;
                 }
-                r6 = t51.val();
-                let t52 = rt.array_push(r1, r6);
-                if t52.declined() {
+                r6 = t75.val();
+                let t76 = rt.array_push(r1, r6);
+                if t76.declined() {
                     break 'd 20;
                 }
-                r1 = t52.val();
+                r1 = t76.val();
                 drop_ref(rt, r6);
                 drop_ref(rt, r7);
                 if rt.interrupted() {
@@ -1443,31 +1501,30 @@ static AOT2_U0_F21: Aot2Fn = Aot2Fn {
     params: 1,
     slots: &[0, 1, 2, 3, 4, 5, 6, 7, 16],
     sites: &[
-        Aot2Site::new(50, 0, 0, 0, 0, 0, 0x21, 0x0),
-        Aot2Site::new(51, 0, 0, 0, 1, 0, 0x61, 0x40),
-        Aot2Site::new(45, 0, 0, 0, 2, 0, 0x1, 0x0),
-        Aot2Site::new(47, 0, 0, 0, 3, 0, 0x11, 0x0),
-        Aot2Site::new(48, 0, 0, 0, 3, 0, 0x11, 0x10),
-        Aot2Site::new(39, 0, 0, 0, 2, 0, 0x1, 0x0),
-        Aot2Site::new(40, 0, 0, 0, 2, 0, 0x11, 0x10),
-        Aot2Site::new(30, 0, 0, 0, 4, 0, 0x1, 0x0),
-        Aot2Site::new(34, 0, 0, 0, 2, 0, 0x1, 0x0),
-        Aot2Site::new(32, 0, 0, 0, 2, 0, 0x1, 0x0),
-        Aot2Site::new(4, 0, 0, 0, 5, 0, 0x11, 0x0),
-        Aot2Site::new(14, 0, 0, 0, 6, 0, 0x1f, 0x0),
-        Aot2Site::new(16, 0, 0, 0, 7, 0, 0xf, 0x0),
-        Aot2Site::new(19, 0, 0, 0, 8, 0, 0x8f, 0x0),
-        Aot2Site::new(21, 0, 0, 0, 8, 0, 0x4f, 0x0),
-        Aot2Site::new(22, 0, 0, 0, 8, 0, 0x4f, 0x40),
-        Aot2Site::new(5, 0, 4, 0, 9, 0, 0x11f, 0x0),
-        Aot2Site::new(7, 0, 0, 0, 10, 0, 0x11f, 0x0),
-        Aot2Site::new(8, 21, 0, 0, 11, 0, 0x15f, 0x0),
-        Aot2Site::new(9, 0, 0, 0, 12, 0, 0x1df, 0x0),
-        Aot2Site::new(10, 0, 0, 0, 12, 0, 0x1df, 0x0),
-        Aot2Site::new(5, 0, 0, 0, 9, 0, 0x11f, 0x0),
+        Aot2Site::new(50, 0, 0, 0, 0, 0, 0x61, 0x0),
+        Aot2Site::new(51, 0, 0, 0, 0, 0, 0x61, 0x40),
+        Aot2Site::new(45, 0, 0, 0, 1, 0, 0x11, 0x0),
+        Aot2Site::new(47, 0, 0, 0, 2, 0, 0x11, 0x0),
+        Aot2Site::new(48, 0, 0, 0, 2, 0, 0x11, 0x10),
+        Aot2Site::new(39, 0, 0, 0, 1, 0, 0x11, 0x0),
+        Aot2Site::new(40, 0, 0, 0, 1, 0, 0x11, 0x10),
+        Aot2Site::new(30, 0, 0, 0, 3, 0, 0x1, 0x0),
+        Aot2Site::new(34, 0, 0, 0, 1, 0, 0x1, 0x0),
+        Aot2Site::new(32, 0, 0, 0, 1, 0, 0x1, 0x0),
+        Aot2Site::new(4, 0, 0, 0, 4, 0, 0x11, 0x0),
+        Aot2Site::new(14, 0, 0, 0, 5, 0, 0x1f, 0x0),
+        Aot2Site::new(16, 0, 0, 0, 6, 0, 0xf, 0x0),
+        Aot2Site::new(19, 0, 0, 0, 7, 0, 0x8f, 0x0),
+        Aot2Site::new(21, 0, 0, 0, 7, 0, 0x4f, 0x0),
+        Aot2Site::new(22, 0, 0, 0, 7, 0, 0x4f, 0x40),
+        Aot2Site::new(5, 0, 4, 0, 8, 0, 0x11f, 0x0),
+        Aot2Site::new(7, 0, 0, 0, 9, 0, 0x11f, 0x0),
+        Aot2Site::new(8, 21, 0, 0, 10, 0, 0x15f, 0x0),
+        Aot2Site::new(9, 0, 0, 0, 11, 0, 0x1df, 0x0),
+        Aot2Site::new(10, 0, 0, 0, 11, 0, 0x1df, 0x0),
+        Aot2Site::new(5, 0, 0, 0, 8, 0, 0x11f, 0x0),
     ],
     reps: &[
-        RepSet { boxed: 0x21, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
         RepSet { boxed: 0x61, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
         RepSet { boxed: 0x11, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
         RepSet { boxed: 0x31, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
@@ -2087,23 +2144,23 @@ pub fn aot2_u0_f16_l5<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'l1: loop {
-                let t23 = rt.iter_next(r19);
-                if t23.is_undef() {
+                let t27 = rt.iter_next(r19);
+                if t27.is_undef() {
                     break 'd 0;
                 }
-                if !release(rt, r2) { break 'x (1, Aot2Exit::Return(t23)); }
-                r2 = t23;
+                if !release(rt, r2) { break 'x (1, Aot2Exit::Return(t27)); }
+                r2 = t27;
                 drop_ref(rt, r3);
                 r3 = rt.iter_key(r19);
-                let t24 = add(rt, r3, r2);
-                if t24.declined() {
+                let t28 = add(rt, r3, r2);
+                if t28.declined() {
                     break 'd 2;
                 }
                 if !release(rt, r0) {
-                    let _ = release(rt, t24.val());
+                    let _ = release(rt, t28.val());
                     break 'd 2;
                 }
-                r0 = t24.val();
+                r0 = t28.val();
                 if rt.interrupted() {
                     break 'd 3;
                 }
@@ -2228,42 +2285,42 @@ pub fn aot2_u0_f21_l5<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'l2: loop {
-                let t39 = rt.iter_next(r16);
-                if t39.is_undef() {
+                let t51 = rt.iter_next(r16);
+                if t51.is_undef() {
                     break 'd 0;
                 }
-                if !release(rt, r2) { break 'x (1, Aot2Exit::Return(t39)); }
-                r2 = t39;
+                if !release(rt, r2) { break 'x (1, Aot2Exit::Return(t51)); }
+                r2 = t51;
                 drop_ref(rt, r3);
                 r3 = rt.iter_key(r16);
                 r7 = Aot2Val(0xfffb81000000003a);
-                let t40 = rt.concat(r3, r7);
-                if t40.declined() {
+                let t52 = rt.concat(r3, r7);
+                if t52.declined() {
                     break 'd 2;
                 }
-                r6 = t40.val();
-                let t41 = {
+                r6 = t52.val();
+                let t53 = {
                     if !enter(rt, &AOT2_U0_F21_L5, 3, this, &[r0]) { break 'd 3; }
-                    let t42 = own(rt, r2);
-                    let t43 = aot2_u0_f21_a1(rt, NO_THIS, t42);
+                    let t54 = own(rt, r2);
+                    let t55 = aot2_u0_f21_a1(rt, NO_THIS, t54);
                     rt.pop_shadow();
-                    t43
+                    t55
                 };
-                let t44 = match t41 {
-                    Aot2Exit::Return(t44) => t44,
+                let t56 = match t53 {
+                    Aot2Exit::Return(t56) => t56,
                     exit => break 'x (3, exit)
                 };
-                r7 = t44;
-                let t45 = rt.append(r6, r7);
-                if t45.declined() {
+                r7 = t56;
+                let t57 = rt.append(r6, r7);
+                if t57.declined() {
                     break 'd 4;
                 }
-                r6 = t45.val();
-                let t46 = rt.array_push(r1, r6);
-                if t46.declined() {
+                r6 = t57.val();
+                let t58 = rt.array_push(r1, r6);
+                if t58.declined() {
                     break 'd 5;
                 }
-                r1 = t46.val();
+                r1 = t58.val();
                 drop_ref(rt, r6);
                 drop_ref(rt, r7);
                 if rt.interrupted() {

@@ -187,6 +187,36 @@ pub struct NativeFacts {
     pub references: u32,
     /// What it answers; empty when that is not known.
     pub returns: TypeMask,
+    /// What the first arguments of a frameless call can be, so that it
+    /// answers unless something about the values themselves is unusual.
+    pub accepts: [TypeMask; FRAMELESS_ARGUMENTS],
+}
+
+/// The arguments of a call without a frame.
+const FRAMELESS_ARGUMENTS: usize = 3;
+
+/// See [`NativeFacts::accepts`].
+fn accepted(entry: &FunctionEntry) -> [TypeMask; FRAMELESS_ARGUMENTS] {
+    let numbers = matches!(entry.name, "max" | "min");
+    let lean = matches!(entry.handler, NativeFn::Lean(_));
+    std::array::from_fn(|index| {
+        let last = entry.params.last().filter(|last| last.variadic);
+        let Some(&(mut parameter)) = entry.params.get(index).or(last) else {
+            return UNKNOWN;
+        };
+        parameter.variadic = false;
+        let mask = exact_types(&parameter);
+        if numbers {
+            TypeMask::INT.union(TypeMask::FLOAT)
+        } else if mask.0 & TypeMask::MIXED.0 == TypeMask::MIXED.0 {
+            TypeMask(u16::MAX)
+        } else if !lean && mask.intersects(TypeMask::STRING) {
+            // `str_replace([..], [..], $text)` can convert elements.
+            TypeMask(mask.0 & !TypeMask::ARRAY.0)
+        } else {
+            mask
+        }
+    })
 }
 
 /// The natives of a registry, the frameless ones first: their places are
@@ -194,16 +224,15 @@ pub struct NativeFacts {
 pub fn native_facts(registry: &Registry) -> Vec<NativeFacts> {
     let mut facts: Vec<NativeFacts> = FRAMELESS
         .iter()
-        .filter(|(name, _)| {
-            registry
-                .get_folded_function(name)
-                .is_some_and(|entry| is_quiet(entry) || word_native(name).is_some())
-        })
-        .map(|&(name, returns)| NativeFacts {
-            name: name.to_owned(),
-            frameless: true,
-            references: 0,
-            returns,
+        .filter_map(|&(name, returns)| {
+            let entry = registry.get_folded_function(name)?;
+            (is_quiet(entry) || word_native(name).is_some()).then(|| NativeFacts {
+                name: name.to_owned(),
+                frameless: true,
+                references: 0,
+                returns,
+                accepts: accepted(entry),
+            })
         })
         .collect();
     // A registered string window can read request settings but must
@@ -221,6 +250,7 @@ pub fn native_facts(registry: &Registry) -> Vec<NativeFacts> {
                 frameless: true,
                 references: 0,
                 returns: UNKNOWN,
+                accepts: accepted(entry),
             });
         }
     }
@@ -243,6 +273,7 @@ pub fn native_facts(registry: &Registry) -> Vec<NativeFacts> {
             frameless: false,
             references,
             returns: UNKNOWN,
+            accepts: [UNKNOWN; FRAMELESS_ARGUMENTS],
         });
     }
     facts
@@ -627,6 +658,25 @@ impl Vm {
     /// `preg_match($pattern, $text, $matches)`: the bits of `refs` mark the
     /// arguments that are variables of the waiting body.
     pub(super) fn native_with_references(
+        &mut self,
+        id: NativeId,
+        args: &mut [Aot2Val],
+        take: u32,
+        refs: u32,
+    ) -> Aot2Exit {
+        let exit = self.native_by_link(id, args, take, refs);
+        if exit != Aot2Exit::DECLINED {
+            return exit;
+        }
+        match self.registry.function_at(id).copied() {
+            Some(entry) => self.native_by_frame(entry, args, take, refs),
+            None => exit,
+        }
+    }
+
+    /// The call without a prepared one, for the functions of
+    /// [`BY_REFERENCE`] on arguments of the declared types.
+    fn native_by_link(
         &mut self,
         id: NativeId,
         args: &mut [Aot2Val],

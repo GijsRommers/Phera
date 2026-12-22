@@ -1531,6 +1531,10 @@ impl Aot2Runtime for Vm {
     fn can_call_static(&mut self, class: u32, method_symbol: u32, func: u32) -> bool {
         self.finds_static(class, method_symbol, func)
     }
+    #[inline(always)]
+    fn class_loaded(&mut self, class: u32) -> bool {
+        self.aot2_class(class).is_some()
+    }
     fn can_call_value(&mut self, callee: Aot2Val) -> bool {
         callee.is_object()
             && self

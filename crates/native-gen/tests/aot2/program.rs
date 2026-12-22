@@ -25,6 +25,7 @@ pub fn natives() -> Vec<Native> {
         frameless: true,
         references: 0,
         returns,
+        accepts: [SoundMask::UNKNOWN; 3],
     };
     let int_or_false = SoundMask(SoundMask::INT.0 | SoundMask::FALSE.0);
     vec![

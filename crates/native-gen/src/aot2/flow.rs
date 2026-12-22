@@ -11,8 +11,8 @@
 //! so that the generator can emit it in one place, at its `Call`.
 
 use phera_bytecode::{
-    CallResult, ConstId, Function, Instruction as I, IterId, MethodSiteId, PathBase, PathId, Reg,
-    Target, WordFunction, WordOpcode as W,
+    BinaryOp, BuiltinUnary, CallResult, CastKind, ConstId, Function, Instruction as I, IterId,
+    MethodSiteId, PathBase, PathId, Reg, Target, WordFunction, WordOpcode as W,
 };
 use phera_compiler::register_operands;
 use std::collections::BTreeSet;
@@ -928,6 +928,36 @@ pub(super) fn is_bridged(kind: Kind) -> bool {
     )
 }
 
+/// Whether an instruction calls `__toString()` or `count()`, or warns, for a
+/// value of another type than the usual ones. Generated code leaves these to
+/// the interpreter as well.
+pub(super) fn may_convert(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Op(
+            I::Binary {
+                op: BinaryOp::Concat,
+                ..
+            } | I::AssignOp {
+                op: BinaryOp::Concat,
+                ..
+            } | I::AssignOpTake {
+                op: BinaryOp::Concat,
+                ..
+            } | I::Cast {
+                to: CastKind::String,
+                ..
+            } | I::BuiltinUnary {
+                op: BuiltinUnary::Strlen
+                    | BuiltinUnary::StrToLower
+                    | BuiltinUnary::Count
+                    | BuiltinUnary::Sizeof,
+                ..
+            }
+        )
+    )
+}
+
 /// What else a call that is bridged as a whole can contain.
 fn is_call_part(kind: Kind) -> bool {
     matches!(
@@ -984,9 +1014,11 @@ fn is_call_part(kind: Kind) -> bool {
 /// Steps at which an exception can start or arrive.
 fn calls(kind: Kind) -> bool {
     is_bridged(kind)
+        || may_convert(kind)
         || matches!(
             kind,
             Kind::Method { .. }
+                | Kind::Frameless { .. }
                 | Kind::Bridge { .. }
                 | Kind::Op(
                     I::Call { .. }

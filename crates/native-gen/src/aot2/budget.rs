@@ -85,6 +85,7 @@ const HELPERS: &[Helper] = &[
     ("can_call_method", 160, &[]),
     ("can_call_function", 120, &[]),
     ("can_call_static", 160, &[]),
+    ("class_loaded", 24, &[]),
     ("can_call_value", 160, &[]),
     ("instantiate", 280, &[]),
     ("constructor_failed", 40, &[]),

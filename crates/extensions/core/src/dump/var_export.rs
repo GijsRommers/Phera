@@ -22,6 +22,44 @@ pub(crate) fn register(registry: &mut Registry) {
         PARAMS,
         var_export,
     ));
+    // `var_export($name, true)`: no object that could run PHP code, and
+    // nothing printed.
+    registry.register_lean_selector("var_export", |slots| {
+        matches!(
+            slots,
+            [
+                Some(
+                    Value::Null
+                        | Value::Bool(_)
+                        | Value::Int(_)
+                        | Value::InternedStr(_)
+                        | Value::String(_)
+                ),
+                Some(Value::Bool(true))
+            ]
+        )
+        .then_some(|_, arguments| {
+            let mut out = Vec::new();
+            plain_source(&mut out, args::value(arguments, 0));
+            Ok(Value::from(out))
+        })
+    });
+}
+
+/// Writes a value whose source depends on nothing else.
+fn plain_source(out: &mut Vec<u8>, value: &Value) -> bool {
+    match value {
+        Value::Null => out.extend_from_slice(b"NULL"),
+        Value::Bool(flag) => out.extend_from_slice(flag.to_string().as_bytes()),
+        // The literal 9223372036854775808 is a float, so PHP writes the
+        // smallest int as an expression.
+        Value::Int(i64::MIN) => out.extend_from_slice(b"-9223372036854775807-1"),
+        Value::Int(int) => out.extend_from_slice(int.to_string().as_bytes()),
+        Value::InternedStr(string) => quote(out, string.as_bytes()),
+        Value::String(string) => quote(out, string.as_bytes()),
+        _ => return false,
+    }
+    true
 }
 
 fn var_export(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
@@ -148,12 +186,10 @@ impl Style for VarExport {
         _place: Place,
         context: &mut dyn Context,
     ) {
+        if plain_source(out, value) {
+            return;
+        }
         match value {
-            Value::Bool(flag) => out.extend_from_slice(flag.to_string().as_bytes()),
-            // The literal 9223372036854775808 is a float, so PHP writes the
-            // smallest int as an expression.
-            Value::Int(i64::MIN) => out.extend_from_slice(b"-9223372036854775807-1"),
-            Value::Int(int) => out.extend_from_slice(int.to_string().as_bytes()),
             Value::Float(float) => out.extend_from_slice(
                 float_source(
                     *float,
@@ -161,14 +197,8 @@ impl Style for VarExport {
                 )
                 .as_bytes(),
             ),
-            Value::InternedStr(string) => quote(out, string.as_bytes()),
-            Value::String(string) => quote(out, string.as_bytes()),
             // A resource has no source form.
-            Value::Null
-            | Value::Resource(_)
-            | Value::Array(_)
-            | Value::Object(_)
-            | Value::Reference(_) => out.extend_from_slice(b"NULL"),
+            _ => out.extend_from_slice(b"NULL"),
         }
     }
 

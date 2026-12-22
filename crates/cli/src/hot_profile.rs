@@ -70,7 +70,8 @@ impl HotOutput {
                     serde_json::json!({
                         "source_hash": base16ct::lower::encode_string(&entry.source_hash),
                         "ordinal": entry.ordinal,
-                        "calls": entry.calls,
+                        "calls": entry.work.calls,
+                        "steps": entry.work.steps,
                         "name": entry.name,
                         "unit": entry.unit,
                     })

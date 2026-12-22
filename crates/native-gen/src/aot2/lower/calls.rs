@@ -12,11 +12,9 @@
 
 use phera_bytecode::facts::{ClassBound, ClassRef, FunctionRef, SoundMask, SoundType, UnitRef};
 use phera_bytecode::{
-    CallResult, ConstId, Instruction as I, MethodSiteId, Parameter, PathId, Reg, SiteArgument,
-    SymbolId,
+    CallResult, ConstId, Constant, Instruction as I, MethodSiteId, Parameter, PathId, Reg,
+    SiteArgument, SymbolId,
 };
-
-use phera_vm::aot2::often_declines;
 
 use super::super::abi::{self, Aot2Site, ShadowFrame};
 use super::super::flow::{Arg, Kind, Plan};
@@ -25,7 +23,9 @@ use super::super::resolve::{
     Arm as MethodArm, CLASSES_PER_ARM, Callee, Constructor, MethodTargets, references_of,
 };
 use super::ops::discarded;
-use super::{Body, Next, Operand, Rep, Slot, State, body_name, eligible, parameter, result_of};
+use super::{
+    Body, Mode, Next, Operand, Rep, Slot, State, body_name, eligible, parameter, result_of,
+};
 
 /// An argument at the moment of the call.
 #[derive(Debug, Clone, Copy)]
@@ -250,9 +250,14 @@ impl Body<'_> {
                 if let Some((target, ..)) = found {
                     self.sends(plan, self.taken_by(target))?;
                 }
-                if found.is_none_or(|found| !found.2) && !plan.quiet {
-                    let guard = self.can_call_static(state, class, method)?;
-                    self.decline_if(state, &guard);
+                match found {
+                    Some((.., true)) => {}
+                    _ if plan.quiet => {}
+                    Some(_) => self.needs_class(state, class)?,
+                    None => {
+                        let guard = self.can_call_static(state, class, method)?;
+                        self.decline_if(state, &guard);
+                    }
                 }
             }
             I::DynamicMethodCall { receiver, method } => {
@@ -295,6 +300,13 @@ impl Body<'_> {
             "!rt.can_call_static({class}, {method}, {})",
             self.func()
         ))
+    }
+
+    /// The build knows what the call reaches, once the class is there.
+    fn needs_class(&mut self, state: &State, class: SymbolId) -> Option<()> {
+        let class = self.class_operand(state, class)?;
+        self.decline_if(state, &format!("!rt.class_loaded({class})"));
+        Some(())
     }
 
     /// Copies the receiver when its register changes before the call.
@@ -1074,11 +1086,8 @@ impl Body<'_> {
             };
             return self.perform(state, call);
         };
-        if !loaded && quiet {
-            let Some(guard) = self.can_call_static(state, class, method) else {
-                return self.side_exit(state);
-            };
-            self.decline_if(state, &guard);
+        if !loaded && quiet && self.needs_class(state, class).is_none() {
+            return self.side_exit(state);
         }
         let this = match called {
             Some(class) => class.0.to_string(),
@@ -1192,15 +1201,16 @@ impl Body<'_> {
             let pc = self.pc();
             return self.reference_call(state, function, references, pc, &args, dst, result);
         }
-        let tried = native.frameless && args.len() <= 3;
-        if tried && !often_declines(name) {
+        let tried = native.frameless && args.len() <= native.accepts.len();
+        // Without a way back, it is better to leave than not to be inlined.
+        if tried && (self.mode == Mode::Leaf || self.is_accepted(state, id, &args)) {
             return self.frameless(state, id, &args, dst.index(), discarded(result));
         }
         self.line(super::super::worth::NATIVE);
         self.perform(
             state,
             Call {
-                slow: Some(match tried && args.len() == 2 {
+                slow: Some(match tried {
                     true => Slow::Tried { native: id },
                     false => Slow::Function,
                 }),
@@ -1208,6 +1218,20 @@ impl Body<'_> {
                 ..self.symbol(function, args, dst, result)
             },
         )
+    }
+
+    /// Whether a frameless native answers for arguments of these types.
+    fn is_accepted(&self, state: &State, id: u32, args: &[Given]) -> bool {
+        let accepts = &self.config.natives[id as usize].accepts;
+        args.iter().zip(accepts).all(|(arg, accepted)| match *arg {
+            Given::Reg { reg, .. } => {
+                self.bound(state, reg).is_none() && accepted.contains(state[reg].mask)
+            }
+            Given::Const(id) => {
+                let constant = self.unit.constants.get(id.index());
+                constant.is_some_and(|constant| accepted.contains(constant_mask(constant)))
+            }
+        })
     }
 
     /// Lend the inputs of a straight-line native argument window. Nothing
@@ -1256,6 +1280,20 @@ impl Body<'_> {
             call = step.next;
         };
         let id = self.word_native(native)?;
+        let accepts = &self.config.natives[id as usize].accepts;
+        for (step, accepted) in steps[start..call].iter().zip(accepts) {
+            let mask = match step.kind {
+                _ if self.mode == Mode::Leaf => continue,
+                Kind::Op(I::Move { src, .. }) => state.get(src.index())?.mask,
+                Kind::Op(I::LoadConst { constant, .. }) => {
+                    constant_mask(self.unit.constants.get(constant.index())?)
+                }
+                _ => SoundMask::INT,
+            };
+            if !accepted.contains(mask) {
+                return None;
+            }
+        }
         let window = base..base + (call - start);
         for step in &steps[start..call] {
             if let Kind::Op(I::Move { src, .. }) = step.kind
@@ -1410,6 +1448,20 @@ impl Body<'_> {
             return self.side_exit(state);
         };
         let args = window(first, count, true);
+        // The call itself stands behind the guard of its name.
+        let pc = self.pc();
+        let call = self.behind_guards(pc);
+        if self.mode == Mode::Body
+            && self.fallback.is_none()
+            && !self.is_accepted(state, id, &args)
+            && let I::CallNativeDirect { function, .. } = self.f.instructions[call]
+        {
+            let name = self.config.natives[id as usize].name.clone();
+            self.guards = call as u32 - pc;
+            let next = self.native_call(state, function, &name, args, dst, result);
+            self.guards = 0;
+            return next;
+        }
         self.frameless(state, id, &args, dst.index(), discarded(result))
     }
 
@@ -2358,6 +2410,17 @@ fn slow_text(slow: &Slow) -> (&'static str, String) {
         Slow::Static { class } => ("slow_static", format!("{class}, ")),
         Slow::Value { callee } => ("slow_value", format!("{callee}, ")),
         Slow::Construct { object } => ("slow_construct", format!("{object}, ")),
+    }
+}
+
+fn constant_mask(constant: &Constant) -> SoundMask {
+    match constant {
+        Constant::Null => SoundMask::NULL,
+        Constant::Bool(_) => SoundMask::BOOL,
+        Constant::Int(_) => SoundMask::INT,
+        Constant::Float(_) => SoundMask::FLOAT,
+        Constant::String(_) => SoundMask::STRING,
+        Constant::Array(_) => SoundMask::ARRAY,
     }
 }
 

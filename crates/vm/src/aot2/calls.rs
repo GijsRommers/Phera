@@ -14,8 +14,10 @@
 //! one of those calls.
 
 use phera_bytecode::{NameId, Reg, TypeMask, Visibility};
-use phera_extension_api::NativeError;
+use phera_extension_api::{FunctionEntry, NativeError};
 use phera_value::{ArrayKey, Object, Value};
+use smallvec::SmallVec;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::abi::{Aot2Exit, Aot2Site, Aot2Val, NO_THIS, ShadowFrame};
@@ -449,6 +451,105 @@ impl Vm {
         }
     }
 
+    /// A built-in that writes to variables of the waiting body, called as
+    /// `Init`, the sends and `Call` do: one with callbacks, with more
+    /// arguments than a link describes, or with one to convert. `refs` marks
+    /// the variables. Each gets back what the call left in it.
+    #[inline(never)]
+    pub(super) fn native_by_frame(
+        &mut self,
+        entry: FunctionEntry,
+        args: &mut [Aot2Val],
+        take: u32,
+        refs: u32,
+    ) -> Aot2Exit {
+        if args.len() > MAX_ARGUMENTS {
+            return Aot2Exit::DECLINED;
+        }
+        self.flush_shadows();
+        let place = (self.call_stack.depth(), self.registers.len());
+        let calls = self.call_stack.call_depth();
+        let callee = self.code.native_callee(entry);
+        let is_variable = |index: usize| refs >> index & 1 != 0;
+        let destination = match self.prepare_call(callee) {
+            Ok(()) if self.binds_variables(args.len(), is_variable) => self.result_register(),
+            _ => None,
+        };
+        let Some(destination) = destination else {
+            self.call_stack.truncate_calls(calls);
+            self.registers.truncate(place.1);
+            return Aot2Exit::DECLINED;
+        };
+        let mut cells: SmallVec<[(usize, Rc<RefCell<Value>>); 2]> = SmallVec::new();
+        let mut sent = Ok(());
+        for (index, arg) in args.iter_mut().enumerate() {
+            let value = if is_variable(index) && !arg.is_ref() {
+                let word = std::mem::replace(arg, Aot2Val::UNDEF);
+                let cell = Rc::new(RefCell::new(self.request_heap_mut().take(word)));
+                cells.push((index, cell.clone()));
+                Value::Reference(cell)
+            } else {
+                let value = self.take_argument(*arg, take >> index & 1 != 0);
+                match value {
+                    Value::Reference(cell) if !is_variable(index) => cell.borrow().clone(),
+                    value => value,
+                }
+            };
+            if sent.is_ok() {
+                sent = self.store_sent_value(index, value);
+            }
+        }
+        let exit = match sent.and_then(|()| self.enter_prepared_call(None)) {
+            Ok(CallEntry::Native) => {
+                let result = self.call_lean_native(destination);
+                self.after_native(place, result, destination)
+            }
+            Ok(CallEntry::Php) => self.run_callee(place, None, None),
+            Ok(CallEntry::ConvertStrings) => {
+                self.suspend(place, Ok(BatchExit::BindCall(destination)))
+            }
+            Err(error) => self.run_callee(place, Some(Err(error)), None),
+        };
+        let mut shared = false;
+        for (index, cell) in cells {
+            args[index] = match Rc::try_unwrap(cell).map(RefCell::into_inner) {
+                Ok(value) => self.request_heap_mut().import(value),
+                Err(cell) => {
+                    shared = true;
+                    self.request_heap_mut().import_reference(cell)
+                }
+            };
+        }
+        match shared {
+            true => self.leave_with_reference(exit),
+            false => exit,
+        }
+    }
+
+    /// A variable became a reference that something else holds too, and the
+    /// body has code for it as a value only.
+    #[cold]
+    pub(super) fn leave_with_reference(&mut self, exit: Aot2Exit) -> Aot2Exit {
+        match exit {
+            Aot2Exit::Return(word) => {
+                self.aot2.answer = Some(self.request_heap_mut().take(word));
+            }
+            Aot2Exit::Exception => {
+                if let Some(Value::Object(object)) = self.aot2.exception.take() {
+                    self.aot2.leave = Some(Err(Thrown::from_object(object).into_error()));
+                }
+            }
+            Aot2Exit::Deopt { .. } => {}
+        }
+        LEFT
+    }
+
+    /// Whether the prepared call takes exactly these arguments by reference.
+    fn binds_variables(&self, count: usize, is_variable: impl Fn(usize) -> bool) -> bool {
+        CallView::top(&self.code, &self.call_stack).is_ok_and(|view| !view.is_extract())
+            && (0..count).all(|index| self.takes_variable(index) == is_variable(index))
+    }
+
     /// Whether the prepared call takes a variable where the body sent a value.
     fn lacks_reference(&self, args: &[Aot2Val]) -> bool {
         let Ok(view) = CallView::top(&self.code, &self.call_stack) else {
@@ -476,6 +577,10 @@ impl Vm {
         result: Result<Option<BatchExit>, NativeError>,
         destination: Reg,
     ) -> Aot2Exit {
+        let result = match result {
+            Ok(Some(exit)) => self.settle(exit, place.0),
+            result => result,
+        };
         match result {
             Ok(None) if self.call_stack.depth() > place.0 => {
                 self.run_callee(place, None, Some(destination))

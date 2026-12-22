@@ -777,6 +777,9 @@ pub trait Aot2Runtime: Aot2Finish {
     fn can_call_function(&mut self, symbol: u32) -> bool;
     #[must_use]
     fn can_call_static(&mut self, class: u32, method_symbol: u32, func: u32) -> bool;
+    /// Whether PHP would find a class of the program without its autoloader.
+    #[must_use]
+    fn class_loaded(&mut self, class: u32) -> bool;
     #[must_use]
     fn can_call_value(&mut self, callee: Aot2Val) -> bool;
     /// Whether an unqualified name still means the built-in function.

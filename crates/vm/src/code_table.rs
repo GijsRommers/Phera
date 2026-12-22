@@ -197,7 +197,17 @@ impl CodeTable {
             .as_ref()
             .expect("profile enabled")
             .borrow_mut()
-            .record(function);
+            .of(function)
+            .calls += 1;
+    }
+
+    /// An instruction of `function` that is about to run.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn record_step(&self, function: FunctionIndex) {
+        if let Some(recorder) = &self.hot_recorder {
+            recorder.borrow_mut().of(function).steps += 1;
+        }
     }
 
     pub(crate) fn record_hot_if_enabled(&self, function: FunctionIndex) {
@@ -213,8 +223,8 @@ impl CodeTable {
         };
         let recorder_mut = recorder.get_mut();
         recorder_mut.worker.collect(|profile| {
-            for (index, calls) in recorder_mut.counts.drain(..).enumerate() {
-                if calls == 0 {
+            for (index, work) in recorder_mut.counts.drain(..).enumerate() {
+                if work.calls == 0 {
                     continue;
                 }
                 let function = FunctionIndex(index as u32);
@@ -224,7 +234,7 @@ impl CodeTable {
                     profile.add(
                         source_hash,
                         ordinal,
-                        calls,
+                        work,
                         &self.function(function).name,
                         &unit.file,
                     );

@@ -1609,6 +1609,9 @@ impl Aot2Runtime for Machine<'_> {
     fn can_call_static(&mut self, class: u32, _method_symbol: u32, _func: u32) -> bool {
         !self.refuses() && self.operand(class).is_some()
     }
+    fn class_loaded(&mut self, class: u32) -> bool {
+        !self.refuses() && self.operand(class).is_some()
+    }
     fn can_call_value(&mut self, _callee: Aot2Val) -> bool {
         false
     }

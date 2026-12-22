@@ -450,7 +450,9 @@ impl Vm {
                     self.execute::<TRACK_GENERATORS>(instruction, stop, work)
                 }
             };
-            if let Some(exit) = exit? {
+            if let Some(exit) = exit?
+                && let Some(exit) = self.settle(exit, stop)?
+            {
                 return Ok(exit);
             }
             if self.destructors_due() {
@@ -640,6 +642,9 @@ impl<'a> Machine<'a> {
             ip += 1;
             if count {
                 executed += 1;
+            }
+            if hot {
+                self.code.record_step(frame.function);
             }
             let scalar = self.scalar_step_instrumented(guarded, instruction, frame.base(), &mut ip);
             if scalar != ScalarStep::Fallback {

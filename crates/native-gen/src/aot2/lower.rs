@@ -386,6 +386,8 @@ pub(super) struct Body<'a> {
     /// Inside an attempt ([`Body::attempt`]): its label, where a decline
     /// goes instead of to the interpreter.
     fallback: Option<usize>,
+    /// Guards at the start of the step that need not run again.
+    guards: u32,
     /// The next step, when the step being lowered did its work too.
     absorbed: Option<usize>,
     /// The instruction that names the callee of the call being lowered.
@@ -966,6 +968,7 @@ impl<'a> Body<'a> {
             nested: Vec::new(),
             failure: None,
             fallback: None,
+            guards: 0,
             absorbed: None,
             calling: 0,
             sent: Vec::new(),
@@ -1636,7 +1639,7 @@ impl<'a> Body<'a> {
         let first = made
             .filter(|bound| bound.make < at && at < bound.call)
             .fold(at, |first, bound| first.min(bound.make));
-        self.flow.steps[first].pc
+        self.flow.steps[first].pc + self.guards
     }
 
     fn site(&mut self, state: &State) -> usize {

@@ -138,13 +138,23 @@ impl Body<'_> {
             }
             I::Cast { to, dst, src } => {
                 self.defined(state, src.index());
-                self.cast(state, to, dst, src);
+                let text = to == CastKind::String && state[src.index()].may_be(SoundMask::OBJECT);
+                let done = text
+                    .then(|| {
+                        self.attempt(state, dst.index(), Slot::STRING, |body, state| {
+                            body.cast(state, to, dst, src);
+                            Some(())
+                        })
+                    })
+                    .flatten();
+                if done.is_none() {
+                    self.cast(state, to, dst, src);
+                }
             }
             I::Binary { op, dst, lhs, rhs } => {
                 self.defined(state, lhs.index());
                 self.defined(state, rhs.index());
-                let (lhs, rhs) = (Operand::Reg(lhs.index()), Operand::Reg(rhs.index()));
-                self.binary(state, op, dst.index(), lhs, rhs);
+                self.binary_or_text(state, op, dst, lhs, rhs);
             }
             I::BinaryInt { op, dst, lhs, rhs } => {
                 self.defined(state, lhs.index());
@@ -175,8 +185,7 @@ impl Body<'_> {
                 }
                 self.defined(state, target);
                 self.defined(state, source);
-                let (lhs, rhs) = (Operand::Reg(target), Operand::Reg(source));
-                self.binary(state, op, target, lhs, rhs);
+                self.binary_or_text(state, op, local, local, src);
                 if matches!(op_of(self, index), I::AssignOpTake { .. }) {
                     self.release_after(state, source);
                 }
@@ -290,7 +299,23 @@ impl Body<'_> {
             }
             I::BuiltinUnary { op, dst, src } | I::NamespacedBuiltin { op, dst, src } => {
                 self.defined(state, src.index());
-                self.builtin(state, op, dst, src);
+                let (usual, value) = match op {
+                    BuiltinUnary::Strlen => (SoundMask::STRING, Slot::INT),
+                    BuiltinUnary::StrToLower => (SoundMask::STRING, Slot::STRING),
+                    BuiltinUnary::Count | BuiltinUnary::Sizeof => (SoundMask::ARRAY, Slot::INT),
+                    _ => (SoundMask::UNKNOWN, Slot::VALUE),
+                };
+                let done = (!usual.contains(state[src.index()].mask))
+                    .then(|| {
+                        self.attempt(state, dst.index(), value, |body, state| {
+                            body.builtin(state, op, dst, src);
+                            Some(())
+                        })
+                    })
+                    .flatten();
+                if done.is_none() {
+                    self.builtin(state, op, dst, src);
+                }
             }
             I::GuardBuiltin { function, call } => {
                 if matches!(self.world.callee(self.home, function), Callee::Native(_)) {
@@ -380,13 +405,23 @@ impl Body<'_> {
                     return self.side_exit(state);
                 }
                 if is_class {
-                    // `$object::class`
+                    // `$object::class`. The class can be one the build does
+                    // not know.
                     let object = self.bare(state, class.index());
-                    let found = self.temp();
-                    self.line(&format!("let {found} = rt.class_of({object});"));
-                    self.decline_if(state, &format!("{found} == NO_CLASS"));
-                    let text = format!("rt.class_name(DENSE_CLASS | {found})");
-                    self.put(state, dst, Slot::STRING, &text, &[class.index()]);
+                    let named = |body: &mut Self, state: &mut State| {
+                        let found = body.temp();
+                        body.line(&format!("let {found} = rt.class_of({object});"));
+                        body.decline_if(state, &format!("{found} == NO_CLASS"));
+                        let text = format!("rt.class_name(DENSE_CLASS | {found})");
+                        body.put(state, dst, Slot::STRING, &text, &[class.index()]);
+                        Some(())
+                    };
+                    if self
+                        .attempt(state, dst.index(), Slot::STRING, named)
+                        .is_none()
+                    {
+                        named(self, state);
+                    }
                     return Next::Continue;
                 }
                 let text = format!(
@@ -449,7 +484,7 @@ impl Body<'_> {
                     mask: SoundMask::OBJECT,
                     ..state[src.index()]
                 };
-                let made = self.attempt(state, dst.index(), |body, state| {
+                let made = self.attempt(state, dst.index(), Slot::VALUE, |body, state| {
                     body.clone_call(state, dst.index(), src.index(), Slot::typed(object.ty()));
                     Some(())
                 });
@@ -909,7 +944,7 @@ impl Body<'_> {
     /// the end of the function.
     fn release_after(&mut self, state: &mut State, slot: usize) {
         if state[slot].can_destruct() {
-            // An operator accepted it, so it is no object: an array at most.
+            // No object with a destructor is around while bodies run.
             self.line(&format!("let _ = release(rt, r{slot});"));
         } else if state[slot].holds() {
             self.line(&format!("drop_ref(rt, r{slot});"));
@@ -1275,6 +1310,23 @@ impl Body<'_> {
             &[boxes],
             &[slot],
         );
+    }
+
+    /// An operator, and for a `.` that may have to call `__toString()` the
+    /// interpreter where it does.
+    fn binary_or_text(&mut self, state: &mut State, op: BinaryOp, dst: Reg, lhs: Reg, rhs: Reg) {
+        let operands = (Operand::Reg(lhs.index()), Operand::Reg(rhs.index()));
+        let is_object = |reg: Reg| state[reg.index()].may_be(SoundMask::OBJECT);
+        if op == BinaryOp::Concat && (is_object(lhs) || is_object(rhs)) {
+            let done = self.attempt(state, dst.index(), Slot::STRING, |body, state| {
+                body.binary(state, op, dst.index(), operands.0, operands.1);
+                Some(())
+            });
+            if done.is_some() {
+                return;
+            }
+        }
+        self.binary(state, op, dst.index(), operands.0, operands.1);
     }
 
     fn cast(&mut self, state: &mut State, to: CastKind, dst: Reg, src: Reg) {
