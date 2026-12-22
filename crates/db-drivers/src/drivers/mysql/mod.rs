@@ -1,14 +1,16 @@
 //! MySQL uses binary prepared statements, or text queries for `ATTR_EMULATE_PREPARES`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use mysql_async::prelude::{Protocol, Queryable};
-use mysql_async::{Conn, Params, QueryResult, Statement};
+use mysql_async::{Conn, Params, QueryResult};
 
 mod connect;
 mod information;
 mod native;
 pub use native::{Outcome, Reply, identifier};
+mod statements;
+pub use statements::Statement;
 mod stream;
 mod tls;
 pub mod values;
@@ -26,6 +28,7 @@ use values::parameter;
 pub struct Mysql {
     connection: Option<Conn>,
     active: Option<stream::Active>,
+    statements: Arc<Mutex<statements::Shelf>>,
     pub version: String,
     last_insert_id: u64,
     pending_exec_rows: bool,
@@ -35,7 +38,7 @@ pub struct Mysql {
     /// Set whenever the connection may have modified MySQL session state
     /// (transactions, SET, USE, user vars, temp tables, locks, AUTO_INCREMENT
     /// LAST_INSERT_ID, errors, or non-allowlisted SQL). Clean DML-only requests
-    /// skip `COM_RESET_CONNECTION` + `SET NAMES` and keep `stmt_cache` warm.
+    /// skip `COM_RESET_CONNECTION` + `SET NAMES` and keep their statements.
     session_dirty: bool,
     /// Pre-built multi-statement post-reset SQL including `USE` + `SET NAMES` + options.
     reset_sql_with_db: String,
@@ -81,12 +84,13 @@ impl Mysql {
         if !self.needs_reset() {
             // Clean DML-only session: a 5-byte COM_PING verifies the socket was
             // not killed while borrowed, without running COM_RESET_CONNECTION,
-            // re-sending SET NAMES, or flushing mysql_async's stmt_cache.
+            // re-sending SET NAMES, or losing the prepared statements.
             self.connection()?.ping().await.map_err(error)?;
             self.reset_clean_local();
             return Ok(());
         }
         self.finish_stream().await;
+        self.shelf().clear();
         let connection = self.connection.as_mut().ok_or_else(Self::closed)?;
         // COM_CHANGE_USER also restores a connection opened without a database.
         let empty_database = self.options.restore_empty_database && self.database.is_empty();
@@ -147,13 +151,7 @@ impl Mysql {
             self.session_dirty = true;
         }
         let rendered = sql.render(|_| "?".into());
-        match self.connection()?.prep(rendered).await {
-            Ok(stmt) => Ok(stmt),
-            Err(cause) => {
-                self.session_dirty = true;
-                Err(error(cause))
-            }
-        }
+        self.prepare_statement(rendered.as_bytes()).await
     }
 
     pub async fn execute(
@@ -169,11 +167,13 @@ impl Mysql {
                 if !self.session_dirty && !is_clean_dml_sql(sql.source.as_bytes()) {
                     self.session_dirty = true;
                 }
-                let params = Params::Positional(values.iter().map(parameter).collect());
+                let values: Vec<_> = values.iter().map(parameter).collect();
+                let statement = self.statement_for(statement, &values).await?;
+                let params = Params::Positional(values);
                 if let Some(owner) = &options.mysql_stream {
                     self.session_dirty = true;
                     return self
-                        .stream(stream::Query::Binary(statement.clone(), params), owner)
+                        .stream(stream::Query::Binary(statement, params), owner)
                         .await?
                         .rows
                         .into_php();
@@ -239,6 +239,7 @@ impl Mysql {
         if !self.db_changed && contains_use_keyword(sql.as_bytes()) {
             self.db_changed = true;
         }
+        self.note_text(sql.as_bytes()).await;
         if !self.session_dirty && !is_clean_dml_sql(sql.as_bytes()) {
             self.session_dirty = true;
         }
