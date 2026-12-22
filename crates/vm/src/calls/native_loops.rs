@@ -354,6 +354,10 @@ impl Vm {
         carry: &Value,
         sort: Option<UserSort>,
     ) -> Option<Value> {
+        // A profile has to count every call of the callback.
+        if self.code.records_hot() {
+            return None;
+        }
         use crate::calls::call_state::CallTarget;
         use crate::classes::{Invocation, MethodBody};
         use crate::closures::{ClosureOrigin, ClosureState};
@@ -985,7 +989,7 @@ pub(super) fn map_binary_values(
 ) -> Option<PhpArray> {
     use super::fast_leaf::BinaryLeaf;
     let facts = code.facts(function);
-    if facts.parameters != 1 || !facts.takes_value(0) {
+    if facts.parameters != 1 || !facts.takes_value(0) || code.records_hot() {
         return None;
     }
     let Some(leaf) = BinaryLeaf::of(facts) else {
