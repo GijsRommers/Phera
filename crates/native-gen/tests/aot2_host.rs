@@ -45,6 +45,7 @@ code!(bridge, "fixtures/aot2_host/bridge.rs");
 code!(calls, "fixtures/aot2_host/calls.rs");
 code!(chain, "fixtures/aot2_host/chain.rs");
 code!(clone, "fixtures/aot2_host/clone.rs");
+code!(closures, "fixtures/aot2_host/closures.rs");
 code!(dynamic, "fixtures/aot2_host/dynamic.rs");
 code!(finish, "fixtures/aot2_host/finish.rs");
 code!(getters, "fixtures/aot2_host/getters.rs");
@@ -222,6 +223,11 @@ fn missing_methods_and_replaced_receivers_are_called_as_php_does() {
 #[test]
 fn calls_with_few_targets_still_find_the_methods_of_unseen_classes() {
     check("arms", arms::TABLES);
+}
+
+#[test]
+fn closures_keep_their_captures_and_the_class_around_them() {
+    check("closures", closures::TABLES);
 }
 
 #[test]

@@ -90,10 +90,17 @@ impl ShadowFrame {
     pub const RESULT_READY: u32 = 1 << 2;
     /// `this_handle` is the called class of a static method.
     pub const STATIC_CLASS: u32 = 1 << 3;
+    /// The function of a closure object, which the runtime entered and holds.
+    pub const CLOSURE: u32 = 1 << 4;
     /// In the bits from here on: one more than the number of arguments of a
     /// call that spreads an array.
     pub const SENT_SHIFT: u32 = 16;
 }
+
+/// The function around a closure expression is a static method.
+pub const STATIC_AROUND: u32 = 1;
+/// `static function` or `static fn`.
+pub const STATIC_CLOSURE: u32 = 2;
 
 /// How a body ends. There is no landing pad: an exception is a return value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -589,6 +596,17 @@ pub trait Aot2Runtime: Aot2Finish {
     /// base becomes an array. `value` may be `base` itself.
     fn write_dims(&mut self, base: Aot2Val, keys: &[Aot2Val], value: Aot2Val) -> Aot2Res;
     fn unset_dims(&mut self, base: Aot2Val, keys: &[Aot2Val]) -> Aot2Res;
+    /// The object of a closure expression in the function `func`, whose
+    /// `this` this is. The captured values are borrowed, `UNDEF` for a
+    /// variable without one. `flags`: [`STATIC_AROUND`] and
+    /// [`STATIC_CLOSURE`].
+    fn make_closure(
+        &mut self,
+        function: u32,
+        place: (u32, u32),
+        flags: u32,
+        captures: &[Aot2Val],
+    ) -> Aot2Res;
     /// A counted iterator over an array. Anything else declines.
     fn iter_start(&mut self, subject: Aot2Val) -> Aot2Res;
     /// The next element, or `UNDEF` at the end.

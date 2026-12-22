@@ -249,6 +249,9 @@ pub(crate) struct Aot2State {
     /// Waiting compiled activations, outermost first.
     pub(super) shadows: Vec<Shadow>,
     pub(super) params: Vec<Aot2Val>,
+    /// The closure objects whose functions run compiled, outermost first,
+    /// each with the place its frame has in `shadows` while it waits.
+    pub(super) closures: Vec<(usize, Rc<phera_value::Object>)>,
     /// How many of `shadows` have a frame on the call stack.
     pub(super) flushed: usize,
     /// How many of `shadows` were there when the interpreter last entered a
@@ -271,6 +274,8 @@ pub(crate) struct Aot2State {
     /// Declarations seen so far: classes, aliases, functions.
     seen: (usize, usize, usize),
     pub(super) rounds: u32,
+    /// See [`crate::Vm::note_reason`].
+    pub(super) reason: String,
     /// See [`Aot2Program::count_entry`].
     pub(super) until_count: u32,
     /// See [`Aot2Program::count_call`].
@@ -564,7 +569,15 @@ impl Vm {
     /// The class scope of a function by its number.
     #[inline(always)]
     pub(super) fn aot2_scope(&self, number: u32) -> Option<ClassIndex> {
-        self.code.facts(self.aot2_function(number)?).class()
+        let scope = self.code.facts(self.aot2_function(number)?).class();
+        scope.or_else(|| self.closure_scope(number))
+    }
+
+    /// The class around the closure expression with this function.
+    #[inline(never)]
+    fn closure_scope(&self, number: u32) -> Option<ClassIndex> {
+        let row = self.code.aot2()?.program.entry(number)?.closure?;
+        self.aot2.class_index(row.scope?)
     }
 
     pub(super) fn aot2_name(&self, number: u32) -> Option<(FunctionIndex, NameId)> {

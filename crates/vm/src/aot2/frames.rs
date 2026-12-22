@@ -40,7 +40,7 @@ use crate::calls::pending::php_window;
 use crate::calls::prepared_call::{CallDetails, CallKind, PreparedCall};
 use crate::calls::sends::SentArgument;
 use crate::classes::{Class, Invocation};
-use crate::closures::PendingCapture;
+use crate::closures::{ClosureOrigin, ClosureState, PendingCapture};
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::exceptions::Thrown;
 use crate::finally::SavedFinally;
@@ -148,7 +148,10 @@ impl Vm {
             }
         };
         let call = begun_at(&self.code, function, pc).map_or("", |(at, _)| names(at));
-        format!("line {line}: {op:?} {call}")
+        match &*self.aot2.reason {
+            "" => format!("line {line}: {op:?} {call}"),
+            reason => format!("line {line} [{reason}]: {op:?} {call}"),
+        }
     }
 }
 
@@ -330,7 +333,7 @@ impl Vm {
         let frame = shadow.frame;
         if index != self.aot2.entry {
             let caller = self.aot2.shadows[index - 1].frame;
-            self.push_frame_of(frame, Some((caller, false)));
+            self.push_frame_of(frame, Some((caller, false)), index);
         }
         let shadow = &self.aot2.shadows[index];
         let Some(top) = self.call_stack.current_mut() else {
@@ -356,8 +359,13 @@ impl Vm {
 
     /// Pushes an empty frame for a compiled activation, called by `caller`
     /// (whose call the interpreter will return to, if the flag says so), or
-    /// by the runtime.
-    fn push_frame_of(&mut self, frame: ShadowFrame, caller: Option<(ShadowFrame, bool)>) {
+    /// by the runtime. `place`: where it was entered on the shadow stack.
+    fn push_frame_of(
+        &mut self,
+        frame: ShadowFrame,
+        caller: Option<(ShadowFrame, bool)>,
+        place: usize,
+    ) {
         let Some(function) = self.aot2_function(frame.func_id) else {
             return;
         };
@@ -365,6 +373,7 @@ impl Vm {
         let scope = facts.class();
         let optional = facts.required < facts.parameters;
         let mut kind = match scope {
+            _ if frame.flags & ShadowFrame::CLOSURE != 0 => CallKind::Closure,
             Some(_) => CallKind::Method,
             None => CallKind::Function,
         };
@@ -399,6 +408,12 @@ impl Vm {
             pushed = pushed.with_passed(passed);
         }
         self.call_stack.push(pushed);
+        if kind == CallKind::Closure {
+            let mut entered = self.aot2.closures.iter().rev();
+            if let Some((_, closure)) = entered.find(|(at, _)| *at == place) {
+                self.registers.put(start, Value::Object(closure.clone()));
+            }
+        }
         if frame.flags & ShadowFrame::STATIC_CLASS != 0 {
             if let Some(called) = self.aot2.class_index(frame.this_handle)
                 && scope != Some(called)
@@ -409,7 +424,7 @@ impl Vm {
             && kind != CallKind::Function
             && let Some(object) = self.request_heap().object(frame.this_handle)
         {
-            self.registers.put(start, Value::Object(object.clone()));
+            self.registers.put(base - 1, Value::Object(object.clone()));
         }
     }
 
@@ -424,6 +439,9 @@ impl Vm {
             let at = (frame.func_id, frame.resume_pc, frame.flags);
             code.program
                 .note_leave(at, || self.describe_place(at.0, at.1));
+            if frame.flags & ShadowFrame::AWAIT_RESULT == 0 {
+                self.aot2.reason.clear();
+            }
         }
         let heap = self.request_heap_mut();
         let mut regs = Vec::with_capacity(deopt.regs.len());
@@ -486,7 +504,8 @@ impl Vm {
         let bridged = self.aot2.resume.is_some();
         while let Some(frame) = recorded.pop() {
             if !std::mem::take(&mut entered) {
-                self.push_frame_of(frame.frame, caller.map(|frame| (frame, true)));
+                let place = self.aot2.shadows.len();
+                self.push_frame_of(frame.frame, caller.map(|frame| (frame, true)), place);
                 if let Some(passed) = frame.passed
                     && let Some(top) = self.call_stack.current_mut()
                 {
@@ -496,7 +515,8 @@ impl Vm {
                     && let Some(top) = self.call_stack.current()
                     && top.kind() != CallKind::Function
                 {
-                    self.registers.put(top.start(), Value::Object(this.clone()));
+                    self.registers
+                        .put(top.base() - 1, Value::Object(this.clone()));
                 }
             }
             caller = Some(frame.frame);
@@ -923,7 +943,17 @@ impl Vm {
         };
         let outer = std::mem::replace(&mut self.aot2.entry, self.aot2.shadows.len());
         self.aot2.nested += 1;
+        let is_closure = frame.kind() == CallKind::Closure;
+        if is_closure
+            && let Some(Some(Value::Object(closure))) = self.registers.stored_at(frame.start())
+        {
+            let closure = closure.clone();
+            self.enter_closure(closure);
+        }
         let exit = entry(self, handle);
+        if is_closure {
+            self.aot2.closures.pop();
+        }
         self.aot2.nested -= 1;
         debug_assert_eq!(self.aot2.shadows.len(), self.aot2.entry);
         self.aot2.entry = outer;
@@ -998,7 +1028,10 @@ impl Vm {
     #[inline]
     fn enterable(&mut self, frame: Frame) -> Option<(u32, Entry, Entered, usize)> {
         let (number, body) = self.code.aot2()?.entry(frame.function)?;
-        let count = self.code.facts(frame.function).parameters as usize;
+        let mut count = self.code.facts(frame.function).parameters as usize;
+        if frame.kind() == CallKind::Closure {
+            count += usize::from(self.code.function(frame.function).captures);
+        }
         if !self.stands_in(frame)
             || count > MAX_ARGUMENTS
             || self.holds_argument_reference(frame.base(), count)
@@ -1047,9 +1080,59 @@ impl Vm {
                     }
                 }
             }
-            // Its scope and `$this` are the closure object's.
-            CallKind::Closure => return None,
+            CallKind::Closure => {
+                let Some(Some(Value::Object(closure))) = self.registers.stored_at(frame.start())
+                else {
+                    return None;
+                };
+                let closure = closure.clone();
+                self.entered_closure(frame.function, &closure)?
+            }
         })
+    }
+
+    /// What the body of a closure gets as `this`, if the object is still
+    /// what its expression made: `bindTo()` changes the class around it.
+    pub(super) fn entered_closure(
+        &mut self,
+        function: FunctionIndex,
+        closure: &Rc<Object>,
+    ) -> Option<Entered> {
+        let row = self.code.aot2()?.entry(function)?.1.closure?;
+        let native = closure.native.borrow();
+        let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
+        if state.origin != ClosureOrigin::Lexical || state.statics.is_some() {
+            return None;
+        }
+        let (scope, context) = match (row.scope, &state.context) {
+            (None, None) => return Some(Entered::None),
+            (Some(scope), Some(context)) => (self.aot2.class_index(scope)?, context),
+            _ => return None,
+        };
+        if context.scope.index != scope {
+            return None;
+        }
+        match &context.receiver {
+            Some(this) if !row.is_static => {
+                let class = this.class.as_any().downcast_ref::<Class>()?;
+                if class.index != scope && !class.derives_from_index(scope) {
+                    return None;
+                }
+                let this = Value::Object(this.clone());
+                Some(Entered::Object(self.request_heap_mut().import(this)))
+            }
+            None if row.is_static => {
+                let number = self.aot2.class_number(context.called.index);
+                (number != super::abi::NO_CLASS).then_some(Entered::Class(number))
+            }
+            _ => None,
+        }
+    }
+
+    /// Notes that the function of a closure is entered next.
+    pub(super) fn enter_closure(&mut self, closure: Rc<Object>) {
+        let place = self.aot2.shadows.len();
+        self.aot2.closures.push((place, closure));
     }
 
     /// Whether one of the `count` argument registers from `base` holds a PHP

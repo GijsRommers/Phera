@@ -189,7 +189,7 @@ impl Vm {
             })
     }
 
-    fn is_wanted(&self, value: &Value, want: &Wanted) -> bool {
+    pub(super) fn is_wanted(&self, value: &Value, want: &Wanted) -> bool {
         let kind = match value {
             Value::Null => SoundMask::NULL,
             Value::Bool(false) => SoundMask::FALSE,

@@ -626,6 +626,7 @@ impl Vm {
             serialized_fields: std::cell::OnceCell::new(),
             promoted_ctor: std::cell::OnceCell::new(),
             property_template,
+            evaluated_template: std::cell::OnceCell::new(),
             layout,
             property_names: super::property_names::PropertyNames::new(&defaults),
             defaults,

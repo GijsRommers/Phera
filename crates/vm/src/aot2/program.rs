@@ -120,6 +120,19 @@ pub(crate) struct CompiledBody {
     pub enter: Aot2Entry<Vm>,
     /// [`ProgramTables::wants`].
     pub wants: &'static [Wanted],
+    /// [`ProgramTables::closures`].
+    pub closure: Option<&'static ClosureRow>,
+}
+
+/// The function of a closure expression, whose body finds the captured
+/// values behind its parameters.
+#[derive(Clone, Copy, Debug)]
+pub struct ClosureRow {
+    pub function: u32,
+    /// The class around the expression, by dense number.
+    pub scope: Option<u32>,
+    /// It has no `$this`: `static function`, or written in a static method.
+    pub is_static: bool,
 }
 
 /// The generated tables.
@@ -153,6 +166,8 @@ pub struct ProgramTables {
     /// The build saw every compiled caller pass that; everyone else has to
     /// look first. Ascending by function.
     pub wants: &'static [(u32, &'static [Wanted])],
+    /// The compiled functions of closures, ascending.
+    pub closures: &'static [ClosureRow],
 }
 
 /// How often a function was entered, and left before its end.
@@ -238,10 +253,13 @@ impl Aot2Program {
         let mut entries = vec![None; functions];
         for &(function, _, enter) in tables.entries {
             let wants = tables.wants.binary_search_by_key(&function, |row| row.0);
+            let closures = tables.closures;
+            let closure = closures.binary_search_by_key(&function, |row| row.function);
             if let Some(slot) = entries.get_mut(function as usize) {
                 *slot = Some(CompiledBody {
                     enter,
                     wants: wants.map_or(&[], |index| tables.wants[index].1),
+                    closure: closure.ok().map(|index| &closures[index]),
                 });
             }
         }
@@ -484,6 +502,11 @@ impl Aot2Program {
     /// Remembers from now on where bodies leave.
     pub fn record_leaves(&self) {
         self.leaves.get_or_init(Mutex::default);
+    }
+
+    /// Whether [`Self::record_leaves`] asked for statistics.
+    pub(super) fn records(&self) -> bool {
+        self.leaves.get().is_some()
     }
 
     /// A body handed over a frame of `function` at instruction `pc`.

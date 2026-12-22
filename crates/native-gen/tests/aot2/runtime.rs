@@ -1262,6 +1262,15 @@ impl Aot2Runtime for Machine<'_> {
             .table(array)
             .map_or(0, |table| table.entries.len() as i64)
     }
+    fn make_closure(
+        &mut self,
+        _function: u32,
+        _place: (u32, u32),
+        _flags: u32,
+        _captures: &[Aot2Val],
+    ) -> Aot2Res {
+        Aot2Res::DECLINED
+    }
     fn new_map(&mut self, _: u32) -> Aot2Val {
         self.heap.array(Table::default())
     }

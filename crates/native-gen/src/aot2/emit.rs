@@ -206,7 +206,7 @@ fn render_tables(out: &mut String, build: &Build<'_>, hashes: &[[u8; 16]], modul
     };
     let layout = &module.layout;
     out.push_str(
-        "\nuse phera_vm::aot2::{ClassRow, CopyRow, LoopRow, ProgramTables, UnitRow, Wanted};\nuse phera_vm::Vm;\n\n",
+        "\nuse phera_vm::aot2::{ClassRow, ClosureRow, CopyRow, LoopRow, ProgramTables, UnitRow, Wanted};\nuse phera_vm::Vm;\n\n",
     );
     out.push_str("pub static TABLES: ProgramTables = ProgramTables {\n    units: &[\n");
     let firsts = |unit: usize| {
@@ -330,6 +330,14 @@ fn render_tables(out: &mut String, build: &Build<'_>, hashes: &[[u8; 16]], modul
     out.push_str("    ],\n    wants: &[\n");
     for (function, wants) in &module.wants {
         let _ = writeln!(out, "        ({function}, &[{}]),", wanted(wants));
+    }
+    out.push_str("    ],\n    closures: &[\n");
+    for (function, scope, is_static) in &module.closures {
+        let scope = scope.map(|class| class.0);
+        let _ = writeln!(
+            out,
+            "        ClosureRow {{ function: {function}, scope: {scope:?}, is_static: {is_static} }},"
+        );
     }
     out.push_str("    ],\n};\n");
 }

@@ -467,7 +467,7 @@ impl Vm {
     /// A new object of a class whose construction is plain.
     fn aot2_instance(&mut self, class: ClassIndex) -> Option<Value> {
         let class = self.classes.class(class);
-        let template = class.property_template.as_ref()?;
+        let template = class.template()?;
         let destructs = class
             .magic
             .as_ref()
@@ -510,9 +510,9 @@ impl Vm {
     fn plain_instance(&mut self, class: ClassIndex) -> Value {
         self.request_heap_mut().settle();
         let parked = self.classes.try_take_recycled(class);
-        let template = |class: &Class| class.property_template.clone().unwrap_or_default();
+        let template = |class: &Class| class.template().cloned().unwrap_or_default();
         if let Some(object) = parked
-            && let Some(template) = &self.classes.class(class).property_template
+            && let Some(template) = self.classes.class(class).template()
             && object.init_recycled_from_template(template)
         {
             return Value::Object(object);
@@ -538,7 +538,7 @@ impl Vm {
             return None;
         }
         let class = self.classes.class(class).clone();
-        let template = class.property_template.as_ref()?.clone();
+        let template = class.template()?.clone();
         self.flush_shadows();
         let object = self.classes.allocate_with_properties(class, template);
         self.initialize_throwable(&object, TraceOrigin::Construction);
@@ -1054,6 +1054,16 @@ impl Aot2Runtime for Vm {
             Value::Array(array) => array.len() as i64,
             _ => 0,
         }
+    }
+    fn make_closure(
+        &mut self,
+        function: u32,
+        place: (u32, u32),
+        flags: u32,
+        captures: &[Aot2Val],
+    ) -> Aot2Res {
+        let object = self.closure_object(function, place, flags, captures);
+        self.found(object.map(Value::Object))
     }
     fn new_map(&mut self, entries: u32) -> Aot2Val {
         let array = PhpArray::with_map_capacity(entries as usize);

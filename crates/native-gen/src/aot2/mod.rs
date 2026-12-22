@@ -158,6 +158,9 @@ pub struct Aot2Module {
     /// What a body takes its parameters to be beyond what they declare, by
     /// its dense number, ascending.
     pub wants: Vec<(u32, Vec<(usize, SoundType)>)>,
+    /// The bodies that are functions of closures, ascending: the number, the
+    /// class around the expression, and whether there is no `$this`.
+    pub closures: Vec<(u32, Option<ClassRef>, bool)>,
 }
 
 /// A body the interpreter can go on in when it comes to a loop's start.
@@ -297,9 +300,19 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
         })
         .filter(|(_, wants)| !wants.is_empty())
         .collect();
+    let closures = lowered
+        .keys()
+        .filter(|&&function| world.is_closure(function))
+        .map(|&function| {
+            let scope = world.owner(function).map(|(class, _)| class);
+            let number = world.layout.function_id(function);
+            (number, scope, world.is_static(function))
+        })
+        .collect();
     Aot2Module {
         source,
         wants,
+        closures,
         bodies,
         skipped,
         selection,

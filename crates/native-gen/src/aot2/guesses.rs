@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use phera_bytecode::facts::{ClassBound, FunctionRef, SoundMask, SoundType};
-use phera_bytecode::{Function, Instruction as I, SymbolId};
+use phera_bytecode::{Function, Instruction as I, Parameter, SymbolId};
 
 use super::resolve::{Callee, World};
 
@@ -37,6 +37,9 @@ type Place = (FunctionRef, usize);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Reached {
     Function(FunctionRef),
+    /// The same, but it is only made here: these are the values the closure
+    /// finds behind its parameters.
+    Captures(FunctionRef),
     /// Any method of this lowercase name.
     Method(Box<str>),
 }
@@ -76,7 +79,9 @@ impl Guesses {
         let mut arriving: BTreeMap<Place, Vec<Option<SoundType>>> = BTreeMap::new();
         for call in calls {
             let targets = match &call.callee {
-                Reached::Function(function) => std::slice::from_ref(function),
+                Reached::Function(function) | Reached::Captures(function) => {
+                    std::slice::from_ref(function)
+                }
                 Reached::Method(name) => methods.get(name).map_or(&[][..], Vec::as_slice),
             };
             for &target in targets {
@@ -86,16 +91,21 @@ impl Guesses {
                 if is_called_by_runtime(&f.name) {
                     continue;
                 }
-                for (index, parameter) in f.parameters.iter().enumerate() {
-                    if parameter.by_reference || parameter.variadic {
+                let first = match call.callee {
+                    Reached::Captures(_) => f.parameters.len(),
+                    _ => 0,
+                };
+                for index in first..super::lower::arity(f) {
+                    let is_taken = |it: &Parameter| it.by_reference || it.variadic;
+                    if f.parameters.get(index).is_some_and(is_taken) {
                         continue;
                     }
                     let given = match &call.args {
                         None => None,
-                        Some(args) => match args.get(index) {
+                        Some(args) => match args.get(index - first) {
                             None => continue,
                             Some(&given) => {
-                                let declared = world.declared_in(target, parameter.ty);
+                                let declared = world.declared_parameter(target, f, index);
                                 arrival(world, given, declared)
                             }
                         },
@@ -109,12 +119,10 @@ impl Guesses {
             if next.banned.contains(&place) {
                 continue;
             }
-            let declared = world.declared_in(
-                place.0,
-                world
-                    .function(place.0)
-                    .and_then(|(_, f)| f.parameters[place.1].ty),
-            );
+            let Some((_, f)) = world.function(place.0) else {
+                continue;
+            };
+            let declared = world.declared_parameter(place.0, f, place.1);
             let known = self.parameters.get(&place).copied();
             let is_guess = |ty: SoundType| is_useful(world, ty, declared);
             let all = |types: &mut dyn Iterator<Item = SoundType>| {

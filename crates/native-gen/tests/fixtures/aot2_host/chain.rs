@@ -268,10 +268,6 @@ pub fn aot2_u0_f5_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
     let mut r4 = Aot2Val::UNDEF;
     let mut r5 = Aot2Val::UNDEF;
     let mut r6 = Aot2Val::UNDEF;
-    if rt.is_switched_off(AOT2_U0_F5.func_id) {
-        let t = [a0, a1];
-        if let Some(exit) = enter_off(rt, &AOT2_U0_F5, this, &t) { return exit; }
-    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r2 = rt.constant(23);
@@ -343,7 +339,7 @@ pub fn aot2_u0_f5<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Ao
 }
 static AOT2_U0_F5: Aot2Fn = Aot2Fn {
     func_id: 5,
-    frame_flags: 0,
+    frame_flags: 16,
     params: 2,
     slots: &[0, 1, 2, 3, 4, 5, 6],
     sites: &[
@@ -373,10 +369,6 @@ static AOT2_U0_F5: Aot2Fn = Aot2Fn {
 #[inline(never)]
 pub fn aot2_u0_f6_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r0 = Aot2Val::UNDEF;
-    if rt.is_switched_off(AOT2_U0_F6.func_id) {
-        let t = [];
-        if let Some(exit) = enter_off(rt, &AOT2_U0_F6, this, &t) { return exit; }
-    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r0 = Aot2Val::UNDEF;
@@ -402,7 +394,7 @@ pub fn aot2_u0_f6<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Ao
 }
 static AOT2_U0_F6: Aot2Fn = Aot2Fn {
     func_id: 6,
-    frame_flags: 0,
+    frame_flags: 16,
     params: 0,
     slots: &[0],
     sites: &[
@@ -734,7 +726,7 @@ pub fn aot2_u0_f12<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> A
 }
 static AOT2_U0_F12: Aot2Fn = Aot2Fn {
     func_id: 12,
-    frame_flags: 0,
+    frame_flags: 16,
     params: 1,
     slots: &[0, 1],
     sites: &[
@@ -1351,7 +1343,7 @@ pub fn registry<R: Aot2Runtime>() -> [(u32, Aot2Entry<R>); 17] {
     ]
 }
 
-use phera_vm::aot2::{ClassRow, CopyRow, LoopRow, ProgramTables, UnitRow, Wanted};
+use phera_vm::aot2::{ClassRow, ClosureRow, CopyRow, LoopRow, ProgramTables, UnitRow, Wanted};
 use phera_vm::Vm;
 
 pub static TABLES: ProgramTables = ProgramTables {
@@ -1520,5 +1512,10 @@ pub static TABLES: ProgramTables = ProgramTables {
         LoopRow { function: 13, pc: 6, wants: &[Wanted { slot: 0, mask: 0x1ff, class: None }, Wanted { slot: 1, mask: 0x1ff, class: None }, Wanted { slot: 2, mask: 0x3ff, class: None }, Wanted { slot: 4, mask: 0x40, class: None }, Wanted { slot: 12, mask: 0x100, class: None }], entry: aot2_u0_f13_l6::<Vm> },
     ],
     wants: &[
+    ],
+    closures: &[
+        ClosureRow { function: 5, scope: None, is_static: false },
+        ClosureRow { function: 6, scope: None, is_static: false },
+        ClosureRow { function: 12, scope: None, is_static: false },
     ],
 };

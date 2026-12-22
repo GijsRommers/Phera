@@ -117,7 +117,7 @@ impl Vm {
             )));
         }
         Self::check_script_construction(&class)?;
-        let properties = if let Some(template) = &class.property_template {
+        let properties = if let Some(template) = class.template() {
             template.clone()
         } else {
             let mut properties = phera_value::Properties::for_class(&*class);
@@ -131,6 +131,7 @@ impl Vm {
                     properties.insert(property.key.clone(), value);
                 }
             }
+            let _ = class.evaluated_template.set(properties.clone());
             properties
         };
         let object = self

@@ -1199,7 +1199,7 @@ impl Vm {
         class: std::rc::Rc<crate::classes::Class>,
         properties: phera_value::PhpArray,
     ) -> NativeResult {
-        let object = if let Some(template) = &class.property_template {
+        let object = if let Some(template) = class.template() {
             self.classes
                 .allocate_with_properties(class.clone(), template.clone())
         } else {

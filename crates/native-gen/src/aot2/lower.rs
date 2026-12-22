@@ -552,11 +552,17 @@ impl Graph {
 /// The abstract value a parameter arrives with, the same for the caller and
 /// the body. The frame checks or coerces arguments before either runs.
 fn parameter(world: &World<'_>, target: FunctionRef, f: &Function, index: usize) -> Slot {
-    let parameter = &f.parameters[index];
+    let mut ty = world.parameter_in(target, f, index);
+    let Some(parameter) = f.parameters.get(index) else {
+        // What a closure captured, or that there was nothing.
+        if world.guesses.parameter(target, index).is_none() {
+            ty.mask = ty.mask.union(SoundMask::UNDEF);
+        }
+        return Slot::typed(ty);
+    };
     if parameter.variadic {
         return Slot::ARRAY;
     }
-    let mut ty = world.parameter_in(target, f, index);
     if parameter.has_default {
         ty.mask = ty.mask.union(SoundMask::UNDEF);
     }
@@ -573,6 +579,12 @@ pub(super) fn guessed(world: &World<'_>, target: FunctionRef) -> Vec<(usize, Sou
     guesses
         .map(|(index, _)| (index, parameter(world, target, f, index).ty()))
         .collect()
+}
+
+/// How many values a body is called with: the parameters, and behind them
+/// what a closure captured.
+pub(super) fn arity(f: &Function) -> usize {
+    f.parameters.len() + usize::from(f.captures)
 }
 
 fn parameter_type(slot: Slot) -> &'static str {
@@ -620,11 +632,9 @@ pub(super) fn eligible(unit: &CompiledUnit, f: &Function) -> Result<(), SkipReas
         Err(SkipReason::ReturnsReference)
     } else if f.dynamic_scope && reads_names(unit, f) {
         Err(SkipReason::DynamicScope)
-    } else if f.captures > 0 {
-        Err(SkipReason::Captures)
     } else if f.parameters.iter().any(|parameter| parameter.by_reference) {
         Err(SkipReason::ReferenceParameter)
-    } else if f.parameters.len() > MAX_PARAMETERS {
+    } else if arity(f) > MAX_PARAMETERS {
         Err(SkipReason::TooManyParameters)
     } else {
         Ok(())
@@ -866,6 +876,10 @@ impl<'a> Body<'a> {
         if world.is_trait_method(target) {
             return Err(SkipReason::TraitMethod);
         }
+        // Each closure object has its own.
+        if world.is_closure(target) && !f.statics.is_empty() {
+            return Err(SkipReason::Captures);
+        }
         let source = world.source(target);
         let is_shadowed = |op: &I| match *op {
             I::InitCall { function } | I::GuardBuiltin { function, .. } => {
@@ -943,7 +957,7 @@ impl<'a> Body<'a> {
         let mut state = vec![Slot::EMPTY; self.flow.slots];
         let locals = self.f.locals.len().min(state.len());
         state[..locals].fill(Slot::UNDEF);
-        for (index, slot) in state.iter_mut().enumerate().take(self.f.parameters.len()) {
+        for (index, slot) in state.iter_mut().enumerate().take(arity(self.f)) {
             *slot = parameter(self.world, self.target, self.f, index);
             slot.owned &= self.mode == Mode::Body;
         }
@@ -1833,7 +1847,7 @@ impl<'a> Body<'a> {
     fn signature(&self) -> (String, String) {
         let mut parameters = String::new();
         let mut locals = String::new();
-        for index in 0..self.f.parameters.len() {
+        for index in 0..arity(self.f) {
             let slot = parameter(self.world, self.target, self.f, index);
             let _ = write!(parameters, ", a{index}: {}", parameter_type(slot));
         }
@@ -1841,8 +1855,8 @@ impl<'a> Body<'a> {
             if self.reps[slot] == 0 {
                 continue;
             }
-            let argument = (slot < self.f.parameters.len())
-                .then(|| parameter(self.world, self.target, self.f, slot));
+            let argument =
+                (slot < arity(self.f)).then(|| parameter(self.world, self.target, self.f, slot));
             let (name, start) = match self.pure(slot) {
                 Some(Rep::Int) => ("i", "0i64".to_owned()),
                 Some(Rep::Bool) => ("b", "false".to_owned()),
@@ -1922,7 +1936,7 @@ impl<'a> Body<'a> {
     }
 
     fn render_body(&self, code: &str) -> Result<String, SkipReason> {
-        let arity = self.f.parameters.len();
+        let arity = arity(self.f);
         let mut text = if self.start.is_some() {
             self.loop_head()
         } else {
@@ -1989,17 +2003,19 @@ impl<'a> Body<'a> {
     /// interpreter, even by the compiled callers that call it directly.
     /// Their frames wait on the shadow stack, as for any slow call.
     fn switch_off_check(&self) -> String {
-        if !self
+        // The runtime looks before it enters a closure, and is the only one
+        // that does.
+        let observes = self
             .compiled
             .get(&self.target)
-            .is_some_and(|it| it.observes)
-        {
+            .is_some_and(|it| it.observes);
+        if !observes || self.world.is_closure(self.target) {
             return String::new();
         }
         let table = self.static_name();
         let mut boxed = Vec::new();
         let mut drops = String::new();
-        for index in 0..self.f.parameters.len() {
+        for index in 0..arity(self.f) {
             let slot = parameter(self.world, self.target, self.f, index);
             boxed.push(match slot.rep() {
                 Rep::Int => {
@@ -2021,7 +2037,7 @@ impl<'a> Body<'a> {
     /// an optional one that was not passed.
     fn entry_wrapper(&self) -> String {
         let name = body_name(self.target);
-        let arity = self.f.parameters.len();
+        let arity = arity(self.f);
         let names: Vec<String> = (0..arity).map(|index| format!("a{index}")).collect();
         let mut text = format!(
             "pub fn {name}<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {{\n    let &[{}] = args else {{ return Aot2Exit::DECLINED }};\n",
@@ -2100,11 +2116,13 @@ impl<'a> Body<'a> {
             .iter()
             .map(|text| format!("&[{text}]"))
             .collect();
-        let flags = if self.is_static {
-            abi::ShadowFrame::STATIC_CLASS
-        } else {
-            0
-        };
+        let mut flags = 0;
+        if self.is_static {
+            flags |= abi::ShadowFrame::STATIC_CLASS;
+        }
+        if self.world.is_closure(self.target) {
+            flags |= abi::ShadowFrame::CLOSURE;
+        }
         format!(
             "static {}: Aot2Fn = Aot2Fn {{\n    func_id: {},\n    frame_flags: {flags},\n    params: {},\n    slots: &{slots:?},\n    sites: &[\n{sites}    ],\n    reps: &[\n{sets}    ],\n    pending: &[{}],\n    statics: &{:?},\n}};\n",
             self.static_name(),

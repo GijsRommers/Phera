@@ -1,13 +1,14 @@
 //! Instructions that are not calls.
 
-use phera_bytecode::facts::{ClassBound, FunctionRef, SoundMask, SoundType};
+use phera_bytecode::facts::{ClassBound, FunctionRef, SoundMask, SoundType, UnitRef};
 use phera_bytecode::{
-    BinaryOp, BuiltinUnary, CallResult, CaptureKind, CastKind, FetchMode, IncDec, Instruction as I,
-    PathBase, PathId, Reg, SymbolId, TRAIT_CLASS_NAME, Target, TypeId, TypeMask, UnaryOp,
+    BinaryOp, BuiltinUnary, CallResult, CaptureKind, CastKind, ClosureBinding, FetchMode, IncDec,
+    Instruction as I, PathBase, PathId, Reg, SymbolId, TRAIT_CLASS_NAME, Target, TypeId, TypeMask,
+    UnaryOp,
 };
 
 use super::super::flow::Kind;
-use super::super::resolve::Callee;
+use super::super::resolve::{Callee, closure_in};
 use super::{Body, DESTRUCTIBLE, LOADED, Mode, Next, Operand, Rep, Slot, State, VALUE, abi};
 
 const SCALAR_NUMBER: SoundMask = SoundMask(SoundMask::INT.0 | SoundMask::FLOAT.0);
@@ -26,7 +27,10 @@ impl Body<'_> {
                 dst,
                 result,
             } => self.frameless_step(state, native, args, count, dst, result),
-            Kind::Bridge { last } => self.bridge_call(state, index, last),
+            Kind::Bridge { last } => match self.make_closure(state, index, last) {
+                Some(()) => Next::Continue,
+                None => self.bridge_call(state, index, last),
+            },
             Kind::Opaque => self.side_exit(state),
         }
     }
@@ -34,6 +38,9 @@ impl Body<'_> {
     /// For an instruction without code of its own: the interpreter runs it in
     /// this frame where it can, or else the rest of this activation.
     pub(super) fn side_exit(&mut self, state: &mut State) -> Next {
+        if self.make_closure(state, self.at, self.at).is_some() {
+            return Next::Continue;
+        }
         match self.bridge_step(state) {
             Some(next) => next,
             None if self.probing => self.guess(state),
@@ -645,6 +652,70 @@ impl Body<'_> {
                     && !written
             }
         }
+    }
+
+    /// A closure expression, whose captures are the steps in front of `last`.
+    fn make_closure(&mut self, state: &mut State, first: usize, last: usize) -> Option<()> {
+        let Kind::Op(I::MakeClosure {
+            dst,
+            function,
+            binding,
+        }) = self.flow.steps[last].kind
+        else {
+            return None;
+        };
+        if self.mode != Mode::Body {
+            return None;
+        }
+        let mut captured = Vec::new();
+        for step in &self.flow.steps[first..last] {
+            match step.kind {
+                // The interpreter warns about a variable without a value.
+                Kind::Op(I::Capture { src, kind })
+                    if kind == CaptureKind::Quiet
+                        || kind == CaptureKind::Value
+                            && state[src.index()].rep() != Rep::Empty
+                            && !state[src.index()].may_be(SoundMask::UNDEF) =>
+                {
+                    captured.push(src.index());
+                }
+                _ => return None,
+            }
+        }
+        let closure = closure_in(UnitRef(self.home as u32), function);
+        let types = captured.iter().map(|&reg| state[reg].ty()).collect();
+        self.note_captures(closure, types);
+        let (mut texts, mut boxes) = (Vec::new(), Vec::new());
+        for reg in captured {
+            self.load_text(state, reg);
+            let (text, made) = match state[reg] {
+                Slot::UNDEF => ("Aot2Val::UNDEF".to_owned(), None),
+                _ => self.boxed(state, Operand::Reg(reg)),
+            };
+            texts.push(text);
+            boxes.push(made);
+        }
+        let mut flags = 0;
+        if self.is_static {
+            flags |= abi::STATIC_AROUND;
+        }
+        if binding == ClosureBinding::Static {
+            flags |= abi::STATIC_CLOSURE;
+        }
+        self.named.insert(closure);
+        let temp = self.temp();
+        self.line(&format!(
+            "let {temp} = rt.make_closure({}, (this, {}), {flags}, &[{}]);",
+            self.world.layout.function_id(closure),
+            self.func(),
+            texts.join(", ")
+        ));
+        self.drop_boxes(&boxes);
+        self.decline_if(state, &format!("{temp}.declined()"));
+        self.release(state, dst.index());
+        let object = Slot::of(SoundMask::OBJECT);
+        self.set(state, dst.index(), object, &format!("{temp}.val()"));
+        Some(())
     }
 
     /// Whether the call that starts at `init` takes every argument by value.

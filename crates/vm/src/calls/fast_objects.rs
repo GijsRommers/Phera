@@ -58,7 +58,7 @@ impl Machine<'_> {
                 return Step::Slow;
             }
         };
-        let Some(template) = class.property_template.as_ref() else {
+        let Some(template) = class.template() else {
             return Step::Slow;
         };
         // An object with a destructor makes the plain loop unsafe: the

@@ -19,7 +19,7 @@ use phera_value::{ArrayKey, Object, Value};
 use std::rc::Rc;
 
 use super::abi::{Aot2Exit, Aot2Site, Aot2Val, NO_THIS, ShadowFrame};
-use super::frames::{Leave, MAX_ARGUMENTS, SHADOWS, call_at};
+use super::frames::{Entered, Leave, MAX_ARGUMENTS, SHADOWS, call_at};
 use super::program::Kind;
 use super::targets::Found;
 use super::world::Target;
@@ -33,6 +33,7 @@ use crate::calls::pending::php_window;
 use crate::calls::prepared_call::CallKind;
 use crate::classes::method_table::MethodKind;
 use crate::classes::{Class, ClassIndex, MethodBody};
+use crate::closures::ClosureState;
 use crate::code_table::FunctionIndex;
 use crate::exceptions::Thrown;
 use crate::function_facts::FunctionShape;
@@ -565,6 +566,7 @@ impl Vm {
             || self.object_ids.has_due()
             || !self.aot2_world_holds()
         {
+            self.note_reason(|| "a destructor, a handler or a declaration".to_owned());
             self.aot2.answer = Some(value);
             return LEFT;
         }
@@ -575,12 +577,24 @@ impl Vm {
         Aot2Exit::Return(self.request_heap_mut().import(value))
     }
 
+    /// Why bodies are about to leave, for the statistics.
+    #[inline]
+    fn note_reason(&mut self, reason: impl FnOnce() -> String) {
+        if self.code.aot2().is_some_and(|code| code.program.records()) {
+            self.aot2.reason = reason();
+        }
+    }
+
     /// Ends the arrangement: every waiting body hands over its frame, and
     /// the interpreter goes on with `leave` on top of them.
     #[cold]
     #[inline(never)]
     pub(super) fn suspend(&mut self, (stop, start): (usize, usize), leave: Leave) -> Aot2Exit {
         self.lift(stop, start);
+        self.note_reason(|| match &leave {
+            Ok(exit) => exit.describe(),
+            Err(error) => format!("{error:?}"),
+        });
         self.aot2.leave = Some(leave);
         LEFT
     }
@@ -791,6 +805,11 @@ impl Vm {
         {
             return Aot2Exit::DECLINED;
         }
+        if let Value::Object(closure) = &callee
+            && let Some(exit) = self.call_closure(closure, args, take)
+        {
+            return exit;
+        }
         self.call_prepared(args, take, move |vm| {
             if let Value::Object(object) = &callee {
                 let parts = (&mut vm.call_stack, &mut vm.registers);
@@ -802,6 +821,154 @@ impl Vm {
             let callee = vm.resolve_callable_for(&callee, usage)?;
             vm.prepare_call(callee)
         })
+    }
+
+    /// What a closure expression in the function `func` makes.
+    pub(super) fn closure_object(
+        &mut self,
+        number: u32,
+        (this, func): (u32, u32),
+        flags: u32,
+        captures: &[Aot2Val],
+    ) -> Option<Rc<Object>> {
+        use super::abi::{STATIC_AROUND, STATIC_CLOSURE};
+        let function = self.aot2_function(number)?;
+        let context = match self.aot2_scope(func) {
+            None => None,
+            Some(scope) => {
+                let scope = self.classes.class(scope).clone();
+                let (receiver, called) = if flags & STATIC_AROUND != 0 {
+                    let called = self.aot2.class_index(this)?;
+                    (None, self.classes.class(called).clone())
+                } else {
+                    let receiver = self.request_heap().object(this)?.clone();
+                    let called = self.class_of_object(&receiver).ok()?;
+                    (Some(receiver), called)
+                };
+                Some(crate::classes::MethodContext {
+                    receiver: receiver.filter(|_| flags & STATIC_CLOSURE == 0),
+                    scope,
+                    called,
+                    invocation: crate::classes::Invocation::Method,
+                })
+            }
+        };
+        self.settle_objects();
+        let body = self.code.function(function);
+        let statics = (!body.statics.is_empty()).then(Default::default);
+        let first = self.code.facts(function).unit_first;
+        let local = function.index() - self.code.declared(first, 0).index();
+        let callee = self.code.cache(first).closure_signature(local, || {
+            Rc::new(crate::closures::closure_callee(&self.code, function))
+        });
+        let heap = self.request_heap();
+        let captures = captures
+            .iter()
+            .map(|&word| (!word.is_undef()).then(|| heap.export(word)))
+            .collect();
+        let binding = match flags & STATIC_CLOSURE {
+            0 => phera_bytecode::ClosureBinding::Bound,
+            _ => phera_bytecode::ClosureBinding::Static,
+        };
+        self.allocate_closure(ClosureState {
+            origin: crate::closures::ClosureOrigin::Lexical,
+            callee,
+            captures,
+            context,
+            binding,
+            statics,
+        })
+        .ok()
+    }
+
+    /// Calls the compiled function of a closure with arguments it takes as
+    /// they are.
+    fn call_closure(
+        &mut self,
+        closure: &Rc<Object>,
+        args: &[Aot2Val],
+        take: u32,
+    ) -> Option<Aot2Exit> {
+        let function = crate::closures::closure_function(closure)?;
+        let (number, body) = self.code.aot2()?.entry(function)?;
+        body.closure?;
+        let facts = self.code.facts(function);
+        let (parameters, required) = (facts.parameters as usize, facts.required as usize);
+        let captures = usize::from(self.code.function(function).captures);
+        let arity = parameters + captures;
+        if facts.shape != FunctionShape::Plain
+            || args.len() > parameters
+            || args.len() < required
+            || arity > MAX_ARGUMENTS
+            || self.aot2.shadows.len() >= SHADOWS
+        {
+            return None;
+        }
+        let mut words = [Aot2Val::UNDEF; MAX_ARGUMENTS];
+        for (index, &arg) in args.iter().enumerate() {
+            words[index] = self.fitted(function, index, arg)?;
+        }
+        let sent = body
+            .wants
+            .partition_point(|want| (want.slot as usize) < parameters);
+        let (wants, captured) = body.wants.split_at(sent);
+        if !self.are_wanted_words(&words[..parameters], wants) {
+            return None;
+        }
+        {
+            let native = closure.native.borrow();
+            let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
+            let by_reference = |value: &Option<Value>| matches!(value, Some(Value::Reference(_)));
+            if state.captures.len() != captures || state.captures.iter().any(by_reference) {
+                return None;
+            }
+            let fits = |want: &super::program::Wanted| {
+                let value = state.captures[want.slot as usize - parameters].as_ref();
+                value.is_some_and(|value| self.is_wanted(value, want))
+            };
+            if !captured.iter().all(fits) {
+                return None;
+            }
+        }
+        let this = self.entered_closure(function, closure)?;
+        let native = closure.native.borrow();
+        if let Some(state) = native.as_ref()?.downcast_ref::<ClosureState>() {
+            for (word, value) in words[parameters..].iter_mut().zip(&state.captures) {
+                if let Some(value) = value {
+                    *word = self.request_heap_mut().import(value.clone());
+                }
+            }
+        }
+        drop(native);
+        for (index, &word) in words[..args.len()].iter().enumerate() {
+            if take >> index & 1 == 0 && word.is_rc() {
+                self.request_heap_mut().inc(word);
+            }
+        }
+        if std::mem::take(&mut self.aot2.spread)
+            && let Some(caller) = self.aot2.shadows.last_mut()
+        {
+            caller.frame.flags |= (args.len() as u32 + 1) << ShadowFrame::SENT_SHIFT;
+        }
+        self.count_aot2_entry(number);
+        self.enter_closure(closure.clone());
+        let handle = match &this {
+            Entered::Object(this) => this.handle(),
+            Entered::Class(class) => *class,
+            Entered::None => NO_THIS,
+        };
+        let mut exit = (body.enter)(self, handle, &words[..arity]);
+        if matches!(exit, Aot2Exit::Deopt { .. }) {
+            if args.len() < parameters {
+                self.record_passed(args.len());
+            }
+            exit = self.resume_body(exit, function, number);
+        }
+        self.aot2.closures.pop();
+        if let Entered::Object(this) = this {
+            self.request_heap_mut().dec(this);
+        }
+        Some(exit)
     }
 
     pub(super) fn slow_clone(&mut self, object: Aot2Val) -> Aot2Exit {
@@ -895,6 +1062,29 @@ impl Vm {
                 Aot2Exit::Return(Aot2Val::NULL)
             }
             exit => exit,
+        }
+    }
+}
+
+impl BatchExit {
+    /// For the statistics of compiled code.
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            Self::Instruction(instruction) => format!("{instruction:?}"),
+            Self::NativeCall(_) => "a native call that may wait".to_owned(),
+            Self::NativeView(..) => "a property getter".to_owned(),
+            Self::NativeMethodHook(..) => "a property hook".to_owned(),
+            Self::BindCall(_) => "an argument with __toString".to_owned(),
+            Self::Compare(_) | Self::CompareBranch { .. } => "a comparison".to_owned(),
+            Self::UndefinedBinary { .. } | Self::UndefinedBinaryBranch { .. } => {
+                "an undefined operand".to_owned()
+            }
+            Self::Returned(_) => "a return".to_owned(),
+            Self::GeneratorSuspended => "a generator".to_owned(),
+            Self::Yield => "its share of time".to_owned(),
+            Self::Handlers => "a handler".to_owned(),
+            Self::Destructors => "a destructor".to_owned(),
+            Self::GeneratorTracking => "the first generator".to_owned(),
         }
     }
 }

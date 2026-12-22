@@ -1527,6 +1527,17 @@ impl Body<'_> {
         }
     }
 
+    /// The same for what a closure expression captures.
+    pub(super) fn note_captures(&mut self, closure: FunctionRef, types: Vec<SoundType>) {
+        if self.emitting && self.config.host_checks_names {
+            self.sent.push(Sent {
+                pc: u32::MAX,
+                callee: Reached::Captures(closure),
+                args: Some(types),
+            });
+        }
+    }
+
     fn given_type(&self, state: &State, arg: Given) -> SoundType {
         use phera_bytecode::Constant;
         let mask = match arg {

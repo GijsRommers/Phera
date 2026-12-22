@@ -1887,7 +1887,7 @@ pub fn aot2_u0_f15<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> A
 }
 static AOT2_U0_F15: Aot2Fn = Aot2Fn {
     func_id: 15,
-    frame_flags: 0,
+    frame_flags: 16,
     params: 1,
     slots: &[0, 1],
     sites: &[
@@ -1908,10 +1908,6 @@ pub fn aot2_u0_f16_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r0 = a0;
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
-    if rt.is_switched_off(AOT2_U0_F16.func_id) {
-        let t = [a0];
-        if let Some(exit) = enter_off(rt, &AOT2_U0_F16, this, &t) { return exit; }
-    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r1 = Aot2Val::UNDEF;
@@ -1939,7 +1935,7 @@ pub fn aot2_u0_f16<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> A
 }
 static AOT2_U0_F16: Aot2Fn = Aot2Fn {
     func_id: 16,
-    frame_flags: 0,
+    frame_flags: 16,
     params: 1,
     slots: &[0, 1, 2],
     sites: &[
@@ -1964,31 +1960,31 @@ pub fn aot2_u0_f0_l61<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'l1: loop {
-                let t72 = {
+                let t68 = {
                     if !enter(rt, &AOT2_U0_F0_L61, 0, this, &[]) { break 'd 0; }
-                    let t73 = aot2_u0_f13_a1(rt, r1.handle(), i2);
+                    let t69 = aot2_u0_f13_a1(rt, r1.handle(), i2);
                     rt.pop_shadow();
-                    t73
+                    t69
                 };
-                let t74 = match t72 {
-                    Aot2Exit::Return(t74) => t74,
+                let t70 = match t68 {
+                    Aot2Exit::Return(t70) => t70,
                     exit => break 'x (0, exit)
                 };
-                r8 = t74;
-                let t75 = rt.echo(r8);
-                if !t75 {
+                r8 = t70;
+                let t71 = rt.echo(r8);
+                if !t71 {
                     break 'd 1;
                 }
                 drop_ref(rt, r8);
                 r8 = Aot2Val(0xfffb81000000000a);
-                let t76 = rt.echo(r8);
-                if !t76 {
+                let t72 = rt.echo(r8);
+                if !t72 {
                     break 'd 2;
                 }
-                let Some(t77) = i2.checked_add(1i64) else {
+                let Some(t73) = i2.checked_add(1i64) else {
                     break 'd 3;
                 };
-                i2 = t77;
+                i2 = t73;
                 if i2 < 3i64 {
                     if rt.interrupted() {
                         break 'd 4;
@@ -2690,7 +2686,7 @@ pub fn registry<R: Aot2Runtime>() -> [(u32, Aot2Entry<R>); 16] {
     ]
 }
 
-use phera_vm::aot2::{ClassRow, CopyRow, LoopRow, ProgramTables, UnitRow, Wanted};
+use phera_vm::aot2::{ClassRow, ClosureRow, CopyRow, LoopRow, ProgramTables, UnitRow, Wanted};
 use phera_vm::Vm;
 
 pub static TABLES: ProgramTables = ProgramTables {
@@ -2856,5 +2852,9 @@ pub static TABLES: ProgramTables = ProgramTables {
         LoopRow { function: 10, pc: 3, wants: &[Wanted { slot: 0, mask: 0x1ff, class: None }, Wanted { slot: 1, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x8, class: None }], entry: aot2_u0_f10_l3::<Vm> },
     ],
     wants: &[
+    ],
+    closures: &[
+        ClosureRow { function: 15, scope: None, is_static: false },
+        ClosureRow { function: 16, scope: None, is_static: false },
     ],
 };

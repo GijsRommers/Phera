@@ -11,7 +11,10 @@ use phera_bytecode::facts::{
     AotClassLayout, Assumptions, ClassBound, ClassFlags, ClassRef, DeclUniqueness,
     FunctionBuildFacts, FunctionRef, MethodFlags, PropFlags, SoundMask, SoundType, UnitRef,
 };
-use phera_bytecode::{ClassKind, CompiledUnit, Function, SymbolId, TypeId, TypeMask};
+use phera_bytecode::{
+    ClassKind, ClosureBinding, CompiledUnit, Function, FunctionId, Instruction as I, SymbolId,
+    TypeId, TypeMask,
+};
 
 use phera_vm::aot2::fallback_sites;
 
@@ -169,6 +172,8 @@ pub(super) struct World<'a> {
     owners: BTreeMap<FunctionRef, (ClassRef, MethodFlags)>,
     /// What traits declare themselves: no class yet, so no body either.
     trait_methods: BTreeSet<FunctionRef>,
+    /// The functions of closure expressions.
+    closures: BTreeSet<FunctionRef>,
     /// The runtime's native table, by name.
     natives: BTreeMap<&'a str, u32>,
     /// The lowercase names of the runtime's functions.
@@ -178,6 +183,12 @@ pub(super) struct World<'a> {
     /// The program declares every subclass of its classes.
     hierarchy: bool,
     pub guesses: Guesses,
+}
+
+/// The function a closure expression in `unit` makes objects of.
+pub(super) fn closure_in(unit: UnitRef, function: FunctionId) -> FunctionRef {
+    let function = 1 + function.index() as u32;
+    FunctionRef { unit, function }
 }
 
 impl<'a> World<'a> {
@@ -199,6 +210,44 @@ impl<'a> World<'a> {
         for function in &trait_methods {
             owners.remove(function);
         }
+        let mut closures = BTreeSet::new();
+        // A closure is written behind the function around it.
+        for (unit, code) in (0..).map(UnitRef).zip(&program.units) {
+            let functions = std::iter::once(&code.unit.main).chain(&code.unit.functions);
+            let numbered = (0..)
+                .zip(functions)
+                .map(|(function, f)| (FunctionRef { unit, function }, f));
+            let mut around: Vec<_> = numbered.collect();
+            while let Some((outer, f)) = around.pop() {
+                for op in &f.instructions {
+                    let I::MakeClosure {
+                        function, binding, ..
+                    } = *op
+                    else {
+                        continue;
+                    };
+                    let inner = closure_in(unit, function);
+                    let owner = owners.get(&outer).copied().map(|(class, flags)| {
+                        let is_static = binding == ClosureBinding::Static
+                            || flags.contains(MethodFlags::STATIC);
+                        let flags = if is_static {
+                            MethodFlags::STATIC
+                        } else {
+                            MethodFlags::NONE
+                        };
+                        (class, flags)
+                    });
+                    let is_new = match owner {
+                        Some(owner) => owners.insert(inner, owner) != Some(owner),
+                        None => trait_methods.contains(&outer) && trait_methods.insert(inner),
+                    };
+                    closures.insert(inner);
+                    if is_new && let Some(f) = code.unit.functions.get(function.index()) {
+                        around.push((inner, f));
+                    }
+                }
+            }
+        }
         Self {
             layout: ProgramLayout::new(program, &classes.copies, None),
             natives: config
@@ -211,6 +260,7 @@ impl<'a> World<'a> {
             classes,
             owners,
             trait_methods,
+            closures,
             names: config.host_checks_names
                 || program
                     .facts
@@ -247,7 +297,18 @@ impl<'a> World<'a> {
     pub fn parameter_in(&self, function: FunctionRef, f: &Function, index: usize) -> SoundType {
         self.guesses
             .parameter(function, index)
-            .unwrap_or_else(|| self.declared_in(function, f.parameters[index].ty))
+            .unwrap_or_else(|| self.declared_parameter(function, f, index))
+    }
+
+    /// What a parameter declares; the captured values of a closure follow
+    /// its parameters.
+    pub fn declared_parameter(
+        &self,
+        function: FunctionRef,
+        f: &Function,
+        index: usize,
+    ) -> SoundType {
+        self.declared_in(function, f.parameters.get(index).and_then(|it| it.ty))
     }
 
     pub fn copies(&self) -> &[TraitCopy] {
@@ -326,6 +387,10 @@ impl<'a> World<'a> {
 
     pub fn is_trait_method(&self, function: FunctionRef) -> bool {
         self.trait_methods.contains(&function)
+    }
+
+    pub fn is_closure(&self, function: FunctionRef) -> bool {
+        self.closures.contains(&function)
     }
 
     pub fn is_static(&self, function: FunctionRef) -> bool {

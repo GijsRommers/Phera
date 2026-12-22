@@ -925,7 +925,7 @@ pub fn registry<R: Aot2Runtime>() -> [(u32, Aot2Entry<R>); 15] {
     ]
 }
 
-use phera_vm::aot2::{ClassRow, CopyRow, LoopRow, ProgramTables, UnitRow, Wanted};
+use phera_vm::aot2::{ClassRow, ClosureRow, CopyRow, LoopRow, ProgramTables, UnitRow, Wanted};
 use phera_vm::Vm;
 
 pub static TABLES: ProgramTables = ProgramTables {
@@ -1083,5 +1083,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (3, &[Wanted { slot: 1, mask: 0x220, class: None }]),
         (13, &[Wanted { slot: 1, mask: 0x20, class: None }]),
         (18, &[Wanted { slot: 0, mask: 0x40, class: None }]),
+    ],
+    closures: &[
     ],
 };
