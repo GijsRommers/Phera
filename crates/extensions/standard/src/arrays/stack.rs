@@ -3,7 +3,7 @@
 
 use phera_extension_api::value::to_array;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value, args,
+    FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value, args,
 };
 
 use super::{IntegerKeys, append_entry, change_array_argument};
@@ -114,7 +114,13 @@ const ARRAY_UNSHIFT: FunctionEntry = FunctionEntry::lean(
 
 fn array_unshift(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     change_array_argument(arguments, |array| {
-        let mut result = PhpArray::new();
+        if array
+            .splice_list(0..0, arguments[1..].iter().cloned())
+            .is_some()
+        {
+            return Ok(Value::Int(array.len() as i64));
+        }
+        let mut result = PhpArray::with_capacity(array.len() + arguments.len() - 1);
         for value in &arguments[1..] {
             result.push(value.clone())?;
         }
@@ -139,7 +145,7 @@ fn array_unshift(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
 /// $a = ["a", "b", "c", "d"];
 /// array_splice($a, 1, 2, "X"); // ["b", "c"], and $a is ["a", "X", "d"]
 /// ```
-const ARRAY_SPLICE: FunctionEntry = FunctionEntry::sync(
+const ARRAY_SPLICE: FunctionEntry = FunctionEntry::lean(
     "array_splice",
     &[
         Param::new("array", ParamType::Array).by_ref(),
@@ -150,13 +156,19 @@ const ARRAY_SPLICE: FunctionEntry = FunctionEntry::sync(
     array_splice,
 );
 
-fn array_splice(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_splice(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let replacement = to_array(args::value(arguments, 3), context.diagnostics());
     change_array_argument(arguments, |array| {
         let offset = args::int(arguments, 1).unwrap_or_default();
         let removed_range = clamped_range(array.len(), offset, args::int(arguments, 2));
-        let mut removed = PhpArray::new();
-        let mut kept = PhpArray::new();
+        if let Some(removed) =
+            array.splice_list(removed_range.clone(), replacement.values().cloned())
+        {
+            return Ok(Value::from(removed));
+        }
+        let mut removed = PhpArray::with_capacity(removed_range.len());
+        let mut kept =
+            PhpArray::with_capacity(array.len() - removed_range.len() + replacement.len());
         for (key, value) in array.iter().take(removed_range.start) {
             append_entry(&mut kept, key, value, IntegerKeys::Renumber)?;
         }

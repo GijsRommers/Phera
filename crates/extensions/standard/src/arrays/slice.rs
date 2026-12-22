@@ -4,7 +4,7 @@ use phera_extension_api::{
     FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value, args,
 };
 
-use super::{IntegerKeys, append_entry};
+use super::{IntegerKeys, append_copy};
 use crate::arguments::required_array;
 use crate::offsets::clamped_range;
 
@@ -52,18 +52,15 @@ pub fn slice(
     let range = clamped_range(array.len(), offset, length);
     // With no holes, ordinals are physical offsets even when the first
     // integer key is nonzero. Build the result without synthesizing keys.
-    if let Some((base, slots)) = array.list_slots()
-        && slots.len() == array.len()
-    {
+    if let Some((base, _)) = array.dense_slots() {
         let start = if preserve {
             base + range.start as i64
         } else {
             0
         };
-        let values = slots[range]
-            .iter()
-            .map(|value| value.as_ref().expect("dense list").clone());
-        return Ok(PhpArray::from_indexed_values(start, values)?);
+        if let Some(result) = array.copy_dense_range(range.clone(), start) {
+            return Ok(result);
+        }
     }
     let keys = IntegerKeys::preserve_if(preserve);
     let mut result = PhpArray::with_capacity(range.len());
@@ -71,7 +68,7 @@ pub fn slice(
         && let Some(position) = array.position_at(range.start)
     {
         for (key, value) in array.iter_from(position).take(range.len()) {
-            append_entry(&mut result, key, value, keys)?;
+            append_copy(array, &mut result, key, value, keys)?;
         }
     }
     Ok(result)
@@ -105,7 +102,14 @@ pub fn reverse(
     preserve: bool,
 ) -> Result<PhpArray, phera_extension_api::NativeError> {
     if !preserve && let Some((_, slots)) = array.list_slots() {
-        let values = slots.iter().rev().flatten().cloned();
+        if slots.len() == array.len() {
+            let values = slots
+                .iter()
+                .rev()
+                .map(|slot| array.copy_element(slot.as_ref().expect("dense list")));
+            return Ok(PhpArray::from_values(values, slots.len()));
+        }
+        let values = slots.iter().rev().flatten().map(|v| array.copy_element(v));
         return Ok(PhpArray::from_values(values, array.len()));
     }
     let keys = IntegerKeys::preserve_if(preserve);
@@ -114,7 +118,7 @@ pub fn reverse(
         .rev()
         .filter_map(|pos| array.entry_at(pos))
     {
-        append_entry(&mut result, key, value, keys)?;
+        append_copy(array, &mut result, key, value, keys)?;
     }
     Ok(result)
 }

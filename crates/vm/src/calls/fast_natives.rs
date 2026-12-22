@@ -615,10 +615,7 @@ fn eval_one(pure: PureNative, value: &Value) -> Option<Value> {
             if array.is_empty() {
                 return Some(Value::empty_array());
             }
-            Some(Value::from(PhpArray::from_values(
-                array.keys().map(Value::from),
-                array.len(),
-            )))
+            Some(Value::from(array.keys_list()))
         }
         PureNative::ArrayValues => {
             let Value::Array(array) = value else {
@@ -733,7 +730,7 @@ fn eval_two(pure: PureNative, first: &Value, second: &Value) -> Option<Value> {
             first.as_str_bytes()?.ends_with(second.as_str_bytes()?),
         )),
         PureNative::StrContains => Some(Value::Bool(
-            find_bytes(first.as_str_bytes()?, second.as_str_bytes()?).is_some(),
+            search_bytes(first.as_str_bytes()?, second.as_str_bytes()?).is_some(),
         )),
         PureNative::Strpos | PureNative::Strrpos => {
             eval_position(pure, first.as_str_bytes()?, second.as_str_bytes()?, 0)
@@ -776,7 +773,7 @@ fn eval_two(pure: PureNative, first: &Value, second: &Value) -> Option<Value> {
                 if idx > 0 {
                     out.push(glue);
                 }
-                match &*value.deref() {
+                match value {
                     Value::InternedStr(s) => out.push(s.as_bytes()),
                     Value::String(s) => out.push(s.as_bytes()),
                     Value::Int(n) => out.push_integer(*n),
@@ -791,6 +788,9 @@ fn eval_two(pure: PureNative, first: &Value, second: &Value) -> Option<Value> {
             let (Value::Array(a), Value::Array(b)) = (first, second) else {
                 return None;
             };
+            if let Some(result) = a.merge_lists(b) {
+                return Some(Value::from(result));
+            }
             let mut result = PhpArray::with_capacity(a.len() + b.len());
             for array in [a, b] {
                 for (key, value) in array.iter() {
@@ -887,7 +887,7 @@ fn eval_position(pure: PureNative, haystack: &[u8], needle: &[u8], offset: i64) 
     match pure {
         PureNative::Strpos => {
             let start = contained_offset(haystack.len(), offset)?;
-            Some(match find_bytes(&haystack[start..], needle) {
+            Some(match search_bytes(&haystack[start..], needle) {
                 Some(pos) => Value::Int((start + pos) as i64),
                 None => Value::Bool(false),
             })
@@ -948,6 +948,9 @@ fn in_array(needle: &Value, haystack: &Value, strict: bool) -> Option<Value> {
     };
     if needle.is_reference() || (!strict && needle.is_object()) {
         return None;
+    }
+    if strict && let Some(key) = haystack.strict_scalar_search(needle) {
+        return Some(Value::Bool(key.is_some()));
     }
     let needle_bytes = needle.as_str_bytes();
     for candidate in haystack.values() {
@@ -1040,6 +1043,23 @@ fn eval_trim(pure: PureNative, original_val: &Value, chars: &[u8]) -> Option<Val
     } else {
         Some(Value::from(trimmed))
     }
+}
+
+/// Slice membership uses the standard library's vectorized byte search.
+/// Check one block at a time so an early match still stops the scan.
+#[inline]
+fn search_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let Some(&first) = needle.first() else {
+        return Some(0);
+    };
+    let mut rest = haystack;
+    while let Some((block, tail)) = rest.split_first_chunk::<64>() {
+        if block.contains(&first) {
+            break;
+        }
+        rest = tail;
+    }
+    find_bytes(rest, needle).map(|pos| haystack.len() - rest.len() + pos)
 }
 
 #[inline]

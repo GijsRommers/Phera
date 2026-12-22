@@ -71,6 +71,29 @@ const ARRAY_COLUMN: FunctionEntry = FunctionEntry::sync(
     array_column,
 );
 
+/// No index conversion can raise a diagnostic in the two-argument form
+/// with an ordinary column key. Leave coercion to argument validation.
+pub(super) fn register_quiet(registry: &mut phera_extension_api::Registry) {
+    registry.register_quiet("array_column", |_, slots| {
+        let [Some(Value::Array(rows)), Some(key)] = slots else {
+            return None;
+        };
+        let column = match key {
+            Value::Null => None,
+            Value::Int(_) | Value::InternedStr(_) | Value::String(_) => {
+                Some(ArrayKey::from_value(key).ok()?)
+            }
+            _ => return None,
+        };
+        Some(column_list(rows, column.as_ref()))
+    });
+}
+
+fn column_list(rows: &PhpArray, column: Option<&ArrayKey>) -> Value {
+    let cells = rows.values().filter_map(|row| column_value(row, column));
+    Value::from(PhpArray::from_values(cells, rows.len()))
+}
+
 fn array_column(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let key_argument = |index: usize| -> Result<Option<ArrayKey>, NativeError> {
         match args::value(arguments, index) {
@@ -80,22 +103,16 @@ fn array_column(context: &mut dyn Context, arguments: &[Value]) -> NativeResult 
     };
     let column = key_argument(1)?;
     let index = key_argument(2)?;
+    let rows = required_array(arguments, 0);
+    let Some(index) = index else {
+        return Ok(column_list(rows, column.as_ref()));
+    };
     let mut result = PhpArray::new();
-    for row in required_array(arguments, 0).values() {
-        let row = row.deref();
-        let cell = |key: &ArrayKey| match &*row {
-            Value::Array(array) => array.get(key).cloned(),
-            Value::Object(object) => object.get(key),
-            _ => None,
+    for row in rows.values() {
+        let Some(value) = column_value(row, column.as_ref()) else {
+            continue;
         };
-        let value = match &column {
-            None => row.clone(),
-            Some(key) => match cell(key) {
-                Some(value) => value.deref().clone(),
-                None => continue,
-            },
-        };
-        match index.as_ref().and_then(cell) {
+        match column_value(row, Some(&index)) {
             Some(key) => {
                 let key = ArrayKey::from_value_diag(&key, context.diagnostics())?;
                 result.insert(key, value);
@@ -106,6 +123,34 @@ fn array_column(context: &mut dyn Context, arguments: &[Value]) -> NativeResult 
         }
     }
     Ok(Value::from(result))
+}
+
+/// A null column selects the row itself. Borrow ordinary cells until the
+/// final copy, dereferencing only the reference cells.
+fn column_value(row: &Value, key: Option<&ArrayKey>) -> Option<Value> {
+    let borrowed;
+    let row = if row.is_reference() {
+        borrowed = row.deref();
+        &*borrowed
+    } else {
+        row
+    };
+    let Some(key) = key else {
+        return Some(row.clone());
+    };
+    let value = match row {
+        Value::Array(array) => match key {
+            ArrayKey::Interned(name) => array.get_interned(name),
+            ArrayKey::Int(index) => array.get_int(*index),
+            ArrayKey::String(name) => array.get_str(name),
+        }?,
+        Value::Object(object) => return Some(object.get(key)?.deref().clone()),
+        _ => return None,
+    };
+    Some(match value {
+        Value::Reference(_) => value.deref().clone(),
+        _ => value.clone(),
+    })
 }
 
 /// `array_chunk(array $array, int $length, bool $preserve_keys = false):
