@@ -32,12 +32,7 @@ pub fn failed(reason: &str) -> NativeError {
 }
 
 pub fn got_scalar(value: &Value) -> NativeError {
-    let name = match value {
-        Value::Bool(true) => "true".into(),
-        Value::Bool(false) => "false".into(),
-        other => other.type_name(),
-    };
-    failed(&format!("not an array (got {name})"))
+    failed(&format!("not an array (got {})", value.value_name()))
 }
 
 pub fn rejected(filter: &str, input: &[u8]) -> NativeError {

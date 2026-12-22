@@ -20,11 +20,7 @@ pub(crate) fn required_array(arguments: &[Value], index: usize) -> &Rc<PhpArray>
 /// max(false); // max(): Argument #1 ($value) must be of type array, false given
 /// ```
 pub(crate) fn given_type(value: &Value) -> String {
-    match value {
-        Value::Bool(false) => "false".into(),
-        Value::Bool(true) => "true".into(),
-        _ => value.type_name(),
-    }
+    value.value_name()
 }
 
 /// Array elements can be stringable even when the outer argument is an array.

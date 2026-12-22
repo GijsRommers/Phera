@@ -319,7 +319,7 @@ fn function_target(value: &Value) -> Result<FunctionTarget, phera_extension_api:
         }
         _ => Err(exception(format!(
             "ReflectionParameter::__construct(): Argument #1 ($function) must be a string, an array(class, method), or a callable object, {} given",
-            value.type_name()
+            value.value_name()
         ))),
     }
 }

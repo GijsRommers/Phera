@@ -402,15 +402,19 @@ impl Vm {
             return Err(NativeError::error("Cannot exit from a debugger expression"));
         }
         let value = self.get(register);
-        if value.is_object()
-            && (self
-                .current()
-                .is_some_and(|frame| frame.function().strict_types)
-                || !Self::has_string_conversion(&value))
-        {
+        let rejected = match &value {
+            Value::Array(_) | Value::Resource(_) => true,
+            Value::Object(_) => {
+                self.current()
+                    .is_some_and(|frame| frame.function().strict_types)
+                    || !Self::has_string_conversion(&value)
+            }
+            _ => false,
+        };
+        if rejected {
             return Err(NativeError::type_error(format!(
                 "exit(): Argument #1 ($status) must be of type string|int, {} given",
-                value.type_name(),
+                value.value_name(),
             )));
         }
         if matches!(

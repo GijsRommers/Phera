@@ -16,6 +16,7 @@ use crate::magic_mutations::{
 };
 use crate::magic_places::{PathRead, PathReadStep};
 use crate::magic_references::{ReferenceGetter, ReferencePath, ReferenceStep, ReferenceUse};
+use crate::path_update::PropertyWrite;
 use crate::{AccessPath, Vm};
 
 pub(crate) enum ReadCompletion {
@@ -140,11 +141,12 @@ impl Vm {
         mode: FetchMode,
         completion: ReadCompletion,
     ) -> Result<(), NativeError> {
-        let update = matches!(
-            completion,
-            ReadCompletion::AssignOp(..) | ReadCompletion::IncDec(..)
-        );
-        let path = self.start_read_path(place, mode, update)?;
+        let write = match completion {
+            ReadCompletion::AssignOp(..) => Some(PropertyWrite::Assign),
+            ReadCompletion::IncDec(..) => Some(PropertyWrite::Increment),
+            _ => None,
+        };
+        let path = self.start_read_path(place, mode, write)?;
         self.continue_property_path(path, completion).await
     }
 

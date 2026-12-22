@@ -62,18 +62,12 @@ impl Call {
         let int = [Param::new("options", ParamType::Int)];
         match prepare_call(self.name(), &int, &mut value, context) {
             Ok(()) => Ok(std::mem::take(&mut value[0])),
-            Err(_) => {
-                let given = match &value[0] {
-                    Value::Bool(true) => "true".into(),
-                    Value::Bool(false) => "false".into(),
-                    other => other.type_name(),
-                };
-                Err(NativeError::type_error(format!(
-                    "{}(): Argument #{} ($options) must be of type array|int, {given} given",
-                    self.name(),
-                    self.number(),
-                )))
-            }
+            Err(_) => Err(NativeError::type_error(format!(
+                "{}(): Argument #{} ($options) must be of type array|int, {} given",
+                self.name(),
+                self.number(),
+                value[0].value_name(),
+            ))),
         }
     }
 }

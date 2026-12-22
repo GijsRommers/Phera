@@ -44,7 +44,7 @@ impl Initialization {
                     return Err(NativeError::type_error(format!(
                         "Lazy proxy factory must return an instance of a class compatible with {}, {} returned",
                         self.object.class.name(),
-                        result.type_name()
+                        result.value_name()
                     )));
                 };
                 if !proxy_compatible(&self.object, instance) {

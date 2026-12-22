@@ -299,9 +299,10 @@ async fn inspect_file(
     let format = format(object, arguments)?;
     let path = args::bytes(arguments, 0);
     if path.is_empty() {
-        let parameter = if index == 3 { "flags" } else { "filename" };
+        // The method has no $finfo before the name.
+        let position = index - 2;
         return Err(NativeError::value_error(format!(
-            "{name}(): Argument #2 (${parameter}) must not be empty"
+            "{name}(): Argument #{position} ($filename) must not be empty"
         )));
     }
     validate_stream_context(args::value(arguments, 2), name, index)?;

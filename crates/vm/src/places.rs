@@ -121,6 +121,21 @@ impl Vm {
         result.map(|()| keys)
     }
 
+    /// The value `unset($value[...])` starts from. PHP warns when the
+    /// variable itself is undefined, except for `unset($value->name)`.
+    pub(crate) fn read_unset_root(&mut self, place: &AccessPath, register: Reg) -> NativeResult {
+        let mut steps = place.steps()?;
+        let property = matches!(
+            steps.next(),
+            Some(Step::Property(_) | Step::DynamicProperty(_))
+        ) && steps.next().is_none();
+        let missing = match place.base()? {
+            PathBase::Register(_) if !property => Missing::Warn,
+            _ => Missing::Silent,
+        };
+        Ok(self.read_root(register, missing))
+    }
+
     /// Read through PHP references, suppressing missing-slot warnings when requested.
     pub(crate) fn read_place(&mut self, place: &AccessPath, missing: Missing) -> NativeResult {
         if place.base()? == PathBase::Globals {
@@ -130,7 +145,9 @@ impl Vm {
             return Ok(Value::Null);
         };
         let mut value = self.read_root(register, missing);
-        for step in place.steps()? {
+        let mut steps = place.steps()?.peekable();
+        while let Some(step) = steps.next() {
+            let missing = missing.of_step(steps.peek().is_none());
             value = self.ordinary_step(value, step, missing)?;
         }
         Ok(value)

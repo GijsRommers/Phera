@@ -24,9 +24,11 @@ impl Vm {
         } else {
             None
         };
-        let cursor = register.map_or(Value::Null, |register| {
-            self.read_root(register, Missing::Silent)
-        });
+        let cursor = match (register, &operation) {
+            (None, _) => Value::Null,
+            (Some(register), PropertyMutation::Unset) => self.read_unset_root(&place, register)?,
+            (Some(register), _) => self.read_root(register, Missing::Silent),
+        };
         Ok(MutationPath {
             place,
             operation,

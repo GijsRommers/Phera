@@ -9,7 +9,7 @@ use crate::{
     access_mode::{Binding, Creation, Missing},
     inline_stack::InlineStack,
     ops,
-    path_update::PathKey,
+    path_update::{PathKey, PropertyWrite},
 };
 use phera_value::Value;
 
@@ -106,7 +106,7 @@ impl Vm {
                 src: source,
             })));
         }
-        let (register, keys, left) = self.read_indexed_update(&place)?;
+        let (register, keys, left) = self.read_indexed_update(&place, PropertyWrite::Assign)?;
         let right = self.operand(source).clone();
         if (left.is_object() || right.is_object())
             && let Some(value) = self.native_binary(operator, &left, &right)?
@@ -162,7 +162,7 @@ impl Vm {
                 path,
             })));
         }
-        let (register, keys, old) = self.read_indexed_update(&place)?;
+        let (register, keys, old) = self.read_indexed_update(&place, PropertyWrite::Increment)?;
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         let value = if matches!(mode, IncDec::PreIncrement | IncDec::PostIncrement) {
             phera_value::increment(&old, &mut diagnostics.buffer)
@@ -192,6 +192,7 @@ impl Vm {
     fn read_indexed_update(
         &mut self,
         place: &AccessPath,
+        write: PropertyWrite,
     ) -> Result<(Option<Reg>, InlineStack<PathKey>, Value), NativeError> {
         let register = self.base_register(place, Creation::Existing, Missing::Warn)?;
         if let Some((class, name)) = crate::static_places::static_base(place.base()?) {
@@ -206,12 +207,16 @@ impl Vm {
             self.read_root(register, Missing::Warn)
         });
         let mut keys = InlineStack::new();
-        for step in place.steps()? {
+        let mut steps = place.steps()?.peekable();
+        while let Some(step) = steps.next() {
             let phera_bytecode::Step::Index(index) = step else {
-                return Err(NativeError::error("Cannot use [] for reading"));
+                self.check_append_update(&value)?;
+                value = Value::Null;
+                keys.push(PathKey::Index(None));
+                continue;
             };
             let key = self.write_index_key(&value, index)?;
-            value = self.read_writable_index(value, &key)?;
+            value = self.read_writable_index(value, &key, steps.peek().copied(), write)?;
             keys.push(PathKey::Index(Some(key)));
         }
         Ok((register, keys, value))

@@ -172,6 +172,25 @@ impl Value {
         }
     }
 
+    /// `zend_zval_value_name`: like `type_name()` but booleans are named by
+    /// their value (`true`/`false`) rather than `bool`. PHP uses this in
+    /// messages that name the value itself, such as
+    /// `Call to a member function foo() on false`.
+    pub fn value_name(&self) -> String {
+        match &*self.deref() {
+            Value::Bool(true) => "true".into(),
+            Value::Bool(false) => "false".into(),
+            Value::Null => "null".into(),
+            Value::Int(_) => "int".into(),
+            Value::Float(_) => "float".into(),
+            Value::InternedStr(_) | Value::String(_) => "string".into(),
+            Value::Array(_) => "array".into(),
+            Value::Object(o) => o.class.name().to_string(),
+            Value::Resource(_) => "resource".into(),
+            Value::Reference(_) => "reference".into(),
+        }
+    }
+
     /// The name `gettype()` reports.
     pub fn gettype_name(&self) -> &'static str {
         match &*self.deref() {

@@ -166,13 +166,9 @@ fn matches_kind(this: &Object, kind: &Value, array_entry: bool) -> Result<bool, 
             } else {
                 "must be of type string|int|array"
             };
-            let given = match kind {
-                Value::Bool(true) => "true".to_string(),
-                Value::Bool(false) => "false".to_string(),
-                other => other.type_name(),
-            };
             Err(NativeError::type_error(format!(
-                "PhpToken::is(): Argument #1 ($kind) {requirement}, {given} given"
+                "PhpToken::is(): Argument #1 ($kind) {requirement}, {} given",
+                kind.value_name()
             )))
         }
     }

@@ -62,11 +62,7 @@ impl Extension for Hash {
 /// How PHP names a wrong argument in a `TypeError`: `true` and `false`
 /// rather than `bool`, otherwise the type or the class.
 fn given(value: &Value) -> String {
-    match value {
-        Value::Bool(true) => "true".to_string(),
-        Value::Bool(false) => "false".to_string(),
-        other => other.type_name(),
-    }
+    value.value_name()
 }
 
 /// Runs `work` on one of Tokio's blocking threads and waits for it without

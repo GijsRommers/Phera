@@ -118,10 +118,14 @@ fn map_arguments(arguments: &[Value]) -> Result<MapInputs, NativeError> {
     let mut arrays = MapInputs::new();
     for (index, value) in arguments.iter().enumerate().skip(1) {
         let Value::Array(array) = &*value.deref() else {
+            // PHP names the parameter only for argument #2; #3 and later have
+            // no name in the message.
+            let name = if index == 1 { " ($array)" } else { "" };
             return Err(NativeError::type_error(format!(
-                "array_map(): Argument #{} ($array) must be of type array, {} given",
+                "array_map(): Argument #{}{} must be of type array, {} given",
                 index + 1,
-                value.type_name()
+                name,
+                value.value_name()
             )));
         };
         arrays.push(array.clone());

@@ -533,9 +533,9 @@ impl Vm {
         if name.eq_ignore_ascii_case("class") {
             let value = self.read_local(class);
             let Value::Object(object) = value else {
-                return Err(NativeError::error(format!(
+                return Err(NativeError::type_error(format!(
                     "Cannot use \"::class\" on {}",
-                    value.type_name()
+                    value.value_name()
                 )));
             };
             self.set(destination, Value::from(object.class.name()));

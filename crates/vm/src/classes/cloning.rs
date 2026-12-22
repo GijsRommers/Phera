@@ -125,7 +125,7 @@ impl Vm {
         let Value::Object(original) = value.deref().clone() else {
             return Err(NativeError::type_error(format!(
                 "clone(): Argument #1 ($object) must be of type object, {} given",
-                value.type_name()
+                value.value_name()
             )));
         };
         let with = match with {
@@ -133,7 +133,7 @@ impl Vm {
             Some(other) => {
                 return Err(NativeError::type_error(format!(
                     "clone(): Argument #2 ($withProperties) must be of type array, {} given",
-                    other.type_name()
+                    other.value_name()
                 )));
             }
             None => None,
