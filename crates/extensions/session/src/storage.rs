@@ -1,5 +1,6 @@
 //! A session calls `open`, `read`, then `write` or `updateTimestamp`, then `close`.
 
+use phera_extension_api::Flag;
 use phera_extension_api::{Context, NativeError, PhpString, Value};
 
 use crate::{files, settings, state::state, user_handler as user};
@@ -165,7 +166,7 @@ pub async fn collect(
             user::call(context, object, "gc", vec![Value::Int(lifetime)], function).await?;
         match result {
             Some(Value::Int(value)) if value >= 0 => Ok(Some(value)),
-            Some(Value::Bool(true)) => Ok(Some(1)),
+            Some(Value::Boolean(Flag::True)) => Ok(Some(1)),
             _ => Ok(None),
         }
     } else {

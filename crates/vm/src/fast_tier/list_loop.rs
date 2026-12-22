@@ -16,6 +16,7 @@
 //!   index, a hole, a type mismatch, a reference element or an overflow, and
 //!   yields on budget exhaustion; earlier writes are already in the array.
 
+use phera_value::Double;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -166,7 +167,7 @@ impl ListElem for i64 {
     fn store(self, slot: &mut Option<Value>) -> bool {
         match slot {
             Some(Value::Int(number)) => *number = self,
-            Some(value @ Value::Float(_)) => *value = Value::Int(self),
+            Some(value @ Value::Double(_)) => *value = Value::Int(self),
             _ => return false,
         }
         true
@@ -203,14 +204,14 @@ impl ListElem for f64 {
     #[inline(always)]
     fn from_value(v: &Value) -> Option<Self> {
         match *v {
-            Value::Float(f) => Some(f),
+            Value::Double(f) => Some(f.get()),
             _ => None,
         }
     }
     #[inline(always)]
     fn store(self, slot: &mut Option<Value>) -> bool {
         match slot {
-            Some(Value::Float(number)) => *number = self,
+            Some(Value::Double(number)) => *number = Double::new(self),
             Some(value @ Value::Int(_)) => *value = Value::Float(self),
             _ => return false,
         }
@@ -308,7 +309,7 @@ fn run_on_array_rc(
     };
     // Detect element type from first present slot.
     let is_float = match elements.slots().iter().find_map(Option::as_ref) {
-        Some(Value::Float(_)) => true,
+        Some(Value::Double(_)) => true,
         Some(Value::Int(_)) => false,
         _ => return None,
     };

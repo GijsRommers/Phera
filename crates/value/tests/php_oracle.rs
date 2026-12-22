@@ -53,9 +53,9 @@ fn enc_key(k: &ArrayKey) -> String {
 fn enc_value(v: &Value) -> String {
     match v {
         Value::Null => "N".to_string(),
-        Value::Bool(b) => format!("B:{}", u8::from(*b)),
+        Value::Boolean(b) => format!("B:{}", u8::from(b.get())),
         Value::Int(i) => format!("I:{i}"),
-        Value::Float(f) => enc_float(*f),
+        Value::Double(f) => enc_float(f.get()),
         Value::InternedStr(s) => format!("S:{}", hex(s.as_bytes())),
         Value::String(s) => format!("S:{}", hex(s.as_bytes())),
         Value::Array(a) => {

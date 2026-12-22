@@ -61,8 +61,8 @@ pub fn bitwise_not(a: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError>
     let a = deref_clone(a);
     match &a {
         Value::Int(x) => Ok(Value::Int(!x)),
-        Value::Float(f) => {
-            let l = crate::convert::float_to_key_int(*f, d);
+        Value::Double(f) => {
+            let l = crate::convert::float_to_key_int(f.get(), d);
             Ok(Value::Int(!l))
         }
         Value::InternedStr(_) | Value::String(_) => Ok(Value::String(PhpString::from(

@@ -73,7 +73,7 @@ impl Vm {
                 let name = match &value {
                     Value::InternedStr(name) => name.to_string_lossy(),
                     Value::String(name) => name.to_string_lossy(),
-                    Value::Float(_) => {
+                    Value::Double(_) => {
                         phera_value::to_php_string(&value, &mut phera_value::NoDiagnostics)?
                             .to_string_lossy()
                     }
@@ -109,7 +109,7 @@ impl Vm {
         if let Value::Array(array) = &array {
             let found = match &key {
                 Value::Int(key) => Some(array.contains_int(*key)),
-                Value::Bool(key) => Some(array.contains_int(i64::from(*key))),
+                Value::Boolean(key) => Some(array.contains_int(i64::from(key.get()))),
                 Value::InternedStr(key) => Some(array.contains_interned(key)),
                 Value::String(key) => Some(array.contains_str(key)),
                 _ => None,

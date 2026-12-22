@@ -29,10 +29,10 @@ fn time_is_a_plausible_unix_timestamp() {
 
 #[test]
 fn microtime_has_both_forms() {
-    let Value::Float(seconds) = invoke("microtime", vec![Value::Bool(true)]) else {
+    let Value::Double(seconds) = invoke("microtime", vec![Value::Bool(true)]) else {
         panic!("microtime(true) returns a float");
     };
-    assert!(seconds > 1_767_225_600.0);
+    assert!(seconds.get() > 1_767_225_600.0);
 
     let text = invoke("microtime", vec![]);
     let Value::String(text) = text else {

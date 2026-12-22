@@ -6,6 +6,7 @@
 //! $rows->attachIterator($ids, 'id');
 //! ```
 
+use phera_extension_api::Flag;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
@@ -220,7 +221,7 @@ fn run<'a>(
 
 async fn is_valid(context: &mut dyn Context, iterator: Rc<Object>) -> Result<bool, NativeError> {
     let result = context.call_method(iterator, "valid", Vec::new()).await?;
-    Ok(matches!(&*result.deref(), Value::Bool(true)))
+    Ok(matches!(&*result.deref(), Value::Boolean(Flag::True)))
 }
 
 fn runtime(message: impl Into<String>) -> NativeError {

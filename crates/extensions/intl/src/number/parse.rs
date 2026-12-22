@@ -228,7 +228,7 @@ fn position(arguments: &[Value], index: usize) -> i64 {
             let value = value.try_borrow().ok()?;
             let offset = match &*value {
                 Value::Int(value) => *value,
-                Value::Float(value) => *value as i64,
+                Value::Double(value) => value.get() as i64,
                 Value::InternedStr(value) => std::str::from_utf8(value.as_bytes())
                     .ok()
                     .and_then(|value| value.parse::<i64>().ok())

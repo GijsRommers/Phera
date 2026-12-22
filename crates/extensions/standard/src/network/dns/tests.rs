@@ -32,7 +32,7 @@ fn mx_uses_only_mail_exchangers_in_successful_answers() {
             Value::Reference(weights.clone()),
         ];
         let result = mx_answer(&args, &response.answers).expect("valid answers");
-        assert!(matches!(result, Value::Bool(found) if found == success));
+        assert!(matches!(result, Value::Boolean(found) if found.get() == success));
         let hosts = hosts.borrow();
         let weights = weights.borrow();
         let (Value::Array(hosts), Value::Array(weights)) = (&*hosts, &*weights) else {

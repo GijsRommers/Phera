@@ -1,5 +1,6 @@
 //! Scripts, byte errors and boundary offsets crossed with the encoding options.
 mod support;
+use phera_extension_api::Flag;
 use phera_extension_api::Value;
 use support::Matrix;
 #[test]
@@ -161,7 +162,7 @@ fn hostile_arguments() {
             for count in [0, 1, 6] {
                 let empty_output_encoding = f == "mb_http_output"
                     && count == 1
-                    && (matches!(value, Value::Bool(false))
+                    && (matches!(value, Value::Boolean(Flag::False))
                         || matches!(&value, Value::String(text) if text.is_empty()));
                 let reads_output_encoding =
                     count == 0 && matches!(f, "mb_http_output" | "mb_get_info");

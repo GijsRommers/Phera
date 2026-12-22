@@ -322,9 +322,11 @@ const I64_END: f64 = -(i64::MIN as f64);
 fn integer(value: &Value) -> Result<i64, EncodeError> {
     match value {
         Value::Int(number) => Ok(*number),
-        Value::Bool(flag) => Ok(i64::from(*flag)),
-        Value::Float(number) if number.fract() == 0.0 && (I64_MIN..I64_END).contains(number) => {
-            Ok(*number as i64)
+        Value::Boolean(flag) => Ok(i64::from(flag.get())),
+        Value::Double(number)
+            if number.get().fract() == 0.0 && (I64_MIN..I64_END).contains(&number.get()) =>
+        {
+            Ok(number.get() as i64)
         }
         Value::InternedStr(_) | Value::String(_) => {
             let text = value.as_str_bytes().unwrap_or_default();
@@ -368,9 +370,9 @@ fn uint64(value: &Value) -> Result<u64, EncodeError> {
 
 fn float(value: &Value) -> Result<f64, EncodeError> {
     match value {
-        Value::Float(number) => Ok(*number),
+        Value::Double(number) => Ok(number.get()),
         Value::Int(number) => Ok(*number as f64),
-        Value::Bool(flag) => Ok(f64::from(u8::from(*flag))),
+        Value::Boolean(flag) => Ok(f64::from(u8::from(flag.get()))),
         Value::InternedStr(_) | Value::String(_) => {
             let text = value.as_str_bytes().unwrap_or_default();
             std::str::from_utf8(text)
@@ -384,9 +386,9 @@ fn float(value: &Value) -> Result<f64, EncodeError> {
 
 fn boolean(value: &Value) -> Result<bool, EncodeError> {
     match value {
-        Value::Bool(flag) => Ok(*flag),
+        Value::Boolean(flag) => Ok(flag.get()),
         Value::Int(number) => Ok(*number != 0),
-        Value::Float(number) => Ok(*number != 0.0),
+        Value::Double(number) => Ok(number.get() != 0.0),
         Value::InternedStr(_) | Value::String(_) => Ok(!matches!(
             value.as_str_bytes().unwrap_or_default(),
             b"" | b"0"

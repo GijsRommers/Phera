@@ -1,5 +1,6 @@
 //! Conversions between PHP value types, matching PHP 8.5.
 
+use crate::Flag;
 use crate::ObjectCast;
 
 use crate::array::{ArrayKey, PhpArray};
@@ -319,15 +320,15 @@ fn float_string_to_int(d: f64) -> i64 {
 pub fn to_bool(v: &Value) -> bool {
     match &*v.deref() {
         Value::Null => false,
-        Value::Bool(b) => *b,
+        Value::Boolean(b) => b.get(),
         Value::Int(i) => *i != 0,
-        Value::Float(f) => *f != 0.0, // NaN is true, -0.0 is false
+        Value::Double(f) => f.get() != 0.0, // NaN is true, -0.0 is false
         Value::InternedStr(s) => s.is_truthy(),
         Value::String(s) => !(s.is_empty() || (s.len() == 1 && s[0] == b'0')),
         Value::Array(a) => !a.is_empty(),
         Value::Object(object) => !matches!(
             object.class.cast(object, ObjectCast::Bool),
-            Some(Value::Bool(false))
+            Some(Value::Boolean(Flag::False))
         ),
         Value::Resource(_) => true,
         Value::Reference(_) => unreachable!("deref returns non-reference values"),
@@ -337,8 +338,8 @@ pub fn to_bool(v: &Value) -> bool {
 /// `(bool)` cast: warns when a NaN is coerced, like PHP's
 /// `convert_to_bool`.
 pub fn cast_to_bool(v: &Value, diag: &mut dyn Diagnostics) -> bool {
-    if let Value::Float(f) = &*v.deref()
-        && f.is_nan()
+    if let Value::Double(f) = &*v.deref()
+        && f.get().is_nan()
     {
         diag.warning("unexpected NAN value was coerced to bool".to_string());
     }
@@ -351,9 +352,9 @@ pub fn cast_to_bool(v: &Value, diag: &mut dyn Diagnostics) -> bool {
 pub fn to_int(v: &Value, diag: &mut dyn Diagnostics) -> Result<i64, OpError> {
     match &*v.deref() {
         Value::Null => Ok(0),
-        Value::Bool(b) => Ok(*b as i64),
+        Value::Boolean(b) => Ok(b.get() as i64),
         Value::Int(i) => Ok(*i),
-        Value::Float(f) => Ok(float_to_int_cast(*f, diag)),
+        Value::Double(f) => Ok(float_to_int_cast(f.get(), diag)),
         Value::InternedStr(s) => Ok(match parse_numeric(s.as_bytes()).value {
             Some(NumVal::Int(i)) => i,
             Some(NumVal::Float(f)) => float_string_to_int(f),
@@ -385,15 +386,15 @@ pub fn to_int(v: &Value, diag: &mut dyn Diagnostics) -> Result<i64, OpError> {
 pub fn to_float(v: &Value, diag: &mut dyn Diagnostics) -> Result<f64, OpError> {
     match &*v.deref() {
         Value::Null => Ok(0.0),
-        Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
+        Value::Boolean(b) => Ok(if b.get() { 1.0 } else { 0.0 }),
         Value::Int(i) => Ok(*i as f64),
-        Value::Float(f) => Ok(*f),
+        Value::Double(f) => Ok(f.get()),
         Value::InternedStr(s) => Ok(strtod_prefix(s.as_bytes())),
         Value::String(s) => Ok(strtod_prefix(s.as_bytes())),
         Value::Array(a) => Ok(if a.is_empty() { 0.0 } else { 1.0 }),
         Value::Object(o) => {
-            if let Some(Value::Float(value)) = o.class.cast(o, ObjectCast::Float) {
-                return Ok(value);
+            if let Some(Value::Double(value)) = o.class.cast(o, ObjectCast::Float) {
+                return Ok(value.get());
             }
             diag.warning(format!(
                 "Object of class {} could not be converted to float",
@@ -412,14 +413,14 @@ pub fn to_float(v: &Value, diag: &mut dyn Diagnostics) -> Result<f64, OpError> {
 pub fn to_php_string(v: &Value, diag: &mut dyn Diagnostics) -> Result<PhpString, OpError> {
     match &*v.deref() {
         Value::Null => Ok(PhpString::new()),
-        Value::Bool(b) => Ok(PhpString::from(if *b { "1" } else { "" })),
+        Value::Boolean(b) => Ok(PhpString::from(if b.get() { "1" } else { "" })),
         Value::Int(i) => Ok(crate::integer_text::integer_string(*i)),
-        Value::Float(f) => {
-            if f.is_nan() {
+        Value::Double(f) => {
+            if f.get().is_nan() {
                 diag.warning("unexpected NAN value was coerced to string".to_string());
             }
             Ok(PhpString::from(float_repr_with_precision(
-                *f,
+                f.get(),
                 diag.float_precision(),
             )))
         }
@@ -453,16 +454,18 @@ pub fn to_string_value(v: &Value, diag: &mut dyn Diagnostics) -> Result<Value, O
         Value::Int(i @ 0..=9) => Ok(Value::InternedStr(crate::InternedStr::byte(
             b'0' + *i as u8,
         ))),
-        Value::Bool(true) => Ok(Value::InternedStr(crate::InternedStr::byte(b'1'))),
-        Value::Null | Value::Bool(false) => Ok(Value::InternedStr(crate::InternedStr::empty())),
+        Value::Boolean(Flag::True) => Ok(Value::InternedStr(crate::InternedStr::byte(b'1'))),
+        Value::Null | Value::Boolean(Flag::False) => {
+            Ok(Value::InternedStr(crate::InternedStr::empty()))
+        }
         _ => to_php_string(v, diag).map(Value::String),
     }
 }
 
 /// `(array)` cast. NaN warns, like PHP's `convert_scalar_to_array`.
 pub fn to_array(v: &Value, diag: &mut dyn Diagnostics) -> PhpArray {
-    if let Value::Float(f) = &*v.deref()
-        && f.is_nan()
+    if let Value::Double(f) = &*v.deref()
+        && f.get().is_nan()
     {
         diag.warning("unexpected NAN value was coerced to array".to_string());
     }
@@ -472,9 +475,9 @@ pub fn to_array(v: &Value, diag: &mut dyn Diagnostics) -> PhpArray {
         Value::Object(o) => o.lazy_properties(),
         val => {
             let scalar = match val {
-                Value::Bool(b) => Value::Bool(*b),
+                Value::Boolean(b) => Value::Bool(b.get()),
                 Value::Int(i) => Value::Int(*i),
-                Value::Float(f) => Value::Float(*f),
+                Value::Double(f) => Value::Float(f.get()),
                 Value::InternedStr(s) => Value::InternedStr(s),
                 Value::String(s) => Value::String(s.clone()),
                 Value::Resource(r) => Value::Resource(r.clone()),

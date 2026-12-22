@@ -1,5 +1,6 @@
 //! Objects and resources: handle semantics (clones share the instance).
 
+use crate::Double;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -336,8 +337,8 @@ impl Object {
         };
         match properties.slot_entry_fast(slot) {
             Some(Some(Value::Int(integer))) => (3, *integer as u64),
-            Some(Some(Value::Float(float))) => (4, float.to_bits()),
-            Some(Some(Value::Bool(b))) => (2, u64::from(*b)),
+            Some(Some(Value::Double(float))) => (4, float.get().to_bits()),
+            Some(Some(Value::Boolean(b))) => (2, u64::from(b.get())),
             Some(Some(Value::Null)) => (1, 0),
             _ => (0, 0),
         }
@@ -351,7 +352,7 @@ impl Object {
         };
         match properties.slot_entry_fast(slot) {
             Some(Some(Value::Int(integer))) => SlotRead::Int(*integer),
-            Some(Some(Value::Float(float))) => SlotRead::Float(*float),
+            Some(Some(Value::Double(float))) => SlotRead::Float(float.get()),
             Some(Some(Value::Reference(_))) => SlotRead::Slow,
             Some(Some(value)) => SlotRead::Value(value.clone()),
             Some(None) => SlotRead::Missing,
@@ -389,8 +390,8 @@ impl Object {
             return false;
         };
         match properties.slot_entry_mut_fast(slot) {
-            Some(Some(Value::Float(target))) => {
-                *target = value;
+            Some(Some(Value::Double(target))) => {
+                *target = Double::new(value);
                 true
             }
             Some(entry @ None) if fill_missing => {

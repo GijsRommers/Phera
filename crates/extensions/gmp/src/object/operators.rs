@@ -48,17 +48,19 @@ fn operand(context: &mut dyn Context, value: &Value) -> Result<BigInt> {
             return integer::parse(string.as_bytes(), 0)
                 .ok_or_else(|| NativeError::value_error("Number is not an integer string"));
         }
-        Value::Bool(flag) if !context.strict_types() => Some(BigInt::from(i32::from(*flag))),
-        Value::Float(float)
+        Value::Boolean(flag) if !context.strict_types() => {
+            Some(BigInt::from(i32::from(flag.get())))
+        }
+        Value::Double(float)
             if !context.strict_types()
-                && *float >= i64::MIN as f64
-                && *float < -(i64::MIN as f64) =>
+                && float.get() >= i64::MIN as f64
+                && float.get() < -(i64::MIN as f64) =>
         {
-            let int = *float as i64;
-            if int as f64 != *float {
+            let int = float.get() as i64;
+            if int as f64 != float.get() {
                 context.deprecated(format!(
                     "Implicit conversion from float {} to int loses precision",
-                    value::float_repr(*float)
+                    value::float_repr(float.get())
                 ));
             }
             Some(BigInt::from(int))
@@ -90,7 +92,7 @@ fn shift(context: &mut dyn Context, op: Op, left: &Value, right: &Value) -> Resu
     let bits = match right {
         Value::Int(integer) => *integer,
         Value::Object(object) if object.class.name() == "GMP" => integer::to_int(&number(object)),
-        Value::Float(_) => value::to_int(right, context.diagnostics())?,
+        Value::Double(_) => value::to_int(right, context.diagnostics())?,
         Value::InternedStr(text) => {
             let numeric = value::parse_numeric(text.as_bytes());
             match numeric.value {
@@ -188,7 +190,7 @@ pub(super) fn binary(
             let order = match (left, right) {
                 (Value::Null, _) => Ordering::Less,
                 (_, Value::Null) => Ordering::Greater,
-                (Value::Bool(_), _) | (_, Value::Bool(_)) => {
+                (Value::Boolean(_), _) | (_, Value::Boolean(_)) => {
                     value::to_bool(left).cmp(&value::to_bool(right))
                 }
                 _ => operand(context, left)?.cmp(&operand(context, right)?),

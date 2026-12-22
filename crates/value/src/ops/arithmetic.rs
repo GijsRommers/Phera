@@ -56,9 +56,9 @@ fn add_fast(
             Some(v) => Ok(Value::Int(v)),
             None => Ok(Value::Float(*x as f64 + *y as f64)),
         },
-        (Value::Int(x), Value::Float(y)) => Ok(Value::Float(*x as f64 + y)),
-        (Value::Float(x), Value::Int(y)) => Ok(Value::Float(x + *y as f64)),
-        (Value::Float(x), Value::Float(y)) => Ok(Value::Float(x + y)),
+        (Value::Int(x), Value::Double(y)) => Ok(Value::Float(*x as f64 + y.get())),
+        (Value::Double(x), Value::Int(y)) => Ok(Value::Float(x.get() + *y as f64)),
+        (Value::Double(x), Value::Double(y)) => Ok(Value::Float(x.get() + y.get())),
         (Value::Array(x), Value::Array(y)) => Ok(array_union(x, y)),
         _ => match fast(a, b, sigil, diag)? {
             NumVal2::II(x, y) => match x.checked_add(y) {
@@ -81,9 +81,9 @@ fn sub_fast(
             Some(v) => Ok(Value::Int(v)),
             None => Ok(Value::Float(*x as f64 - *y as f64)),
         },
-        (Value::Int(x), Value::Float(y)) => Ok(Value::Float(*x as f64 - y)),
-        (Value::Float(x), Value::Int(y)) => Ok(Value::Float(x - *y as f64)),
-        (Value::Float(x), Value::Float(y)) => Ok(Value::Float(x - y)),
+        (Value::Int(x), Value::Double(y)) => Ok(Value::Float(*x as f64 - y.get())),
+        (Value::Double(x), Value::Int(y)) => Ok(Value::Float(x.get() - *y as f64)),
+        (Value::Double(x), Value::Double(y)) => Ok(Value::Float(x.get() - y.get())),
         _ => match fast(a, b, sigil, diag)? {
             NumVal2::II(x, y) => match x.checked_sub(y) {
                 Some(v) => Ok(Value::Int(v)),
@@ -105,9 +105,9 @@ fn mul_fast(
             let (p, d, ov) = signed_mul(*x, *y);
             Ok(if ov { Value::Float(d) } else { Value::Int(p) })
         }
-        (Value::Int(x), Value::Float(y)) => Ok(Value::Float(*x as f64 * y)),
-        (Value::Float(x), Value::Int(y)) => Ok(Value::Float(x * *y as f64)),
-        (Value::Float(x), Value::Float(y)) => Ok(Value::Float(x * y)),
+        (Value::Int(x), Value::Double(y)) => Ok(Value::Float(*x as f64 * y.get())),
+        (Value::Double(x), Value::Int(y)) => Ok(Value::Float(x.get() * *y as f64)),
+        (Value::Double(x), Value::Double(y)) => Ok(Value::Float(x.get() * y.get())),
         _ => match fast(a, b, sigil, diag)? {
             NumVal2::II(x, y) => {
                 let (p, d, ov) = signed_mul(x, y);
@@ -139,23 +139,23 @@ fn div_fast(
                 Value::Float(*x as f64 / *y as f64)
             })
         }
-        (Value::Int(x), Value::Float(y)) => {
-            if *y == 0.0 {
+        (Value::Int(x), Value::Double(y)) => {
+            if y.get() == 0.0 {
                 return Err(dbz());
             }
-            Ok(Value::Float(*x as f64 / y))
+            Ok(Value::Float(*x as f64 / y.get()))
         }
-        (Value::Float(x), Value::Int(y)) => {
+        (Value::Double(x), Value::Int(y)) => {
             if *y == 0 {
                 return Err(dbz());
             }
-            Ok(Value::Float(x / *y as f64))
+            Ok(Value::Float(x.get() / *y as f64))
         }
-        (Value::Float(x), Value::Float(y)) => {
-            if *y == 0.0 {
+        (Value::Double(x), Value::Double(y)) => {
+            if y.get() == 0.0 {
                 return Err(dbz());
             }
-            Ok(Value::Float(x / y))
+            Ok(Value::Float(x.get() / y.get()))
         }
         _ => {
             let (na, nb) = to_number2(a, b, sigil, diag)?;
@@ -215,9 +215,9 @@ fn pow_fast(
             }
             Ok(Value::Int(l1))
         }
-        (Value::Int(x), Value::Float(y)) => Ok(Value::Float(safe_pow(*x as f64, *y, diag))),
-        (Value::Float(x), Value::Int(y)) => Ok(Value::Float(safe_pow(*x, *y as f64, diag))),
-        (Value::Float(x), Value::Float(y)) => Ok(Value::Float(safe_pow(*x, *y, diag))),
+        (Value::Int(x), Value::Double(y)) => Ok(Value::Float(safe_pow(*x as f64, y.get(), diag))),
+        (Value::Double(x), Value::Int(y)) => Ok(Value::Float(safe_pow(x.get(), *y as f64, diag))),
+        (Value::Double(x), Value::Double(y)) => Ok(Value::Float(safe_pow(x.get(), y.get(), diag))),
         _ => {
             let (na, nb) = to_number2(a, b, sigil, diag)?;
             let fa = |n: NumVal| match n {

@@ -264,8 +264,8 @@ fn setopt(context: &mut dyn Context, values: &[Value]) -> NativeResult {
 fn option_number(value: &Value) -> i64 {
     match &*value.deref() {
         Value::Int(number) => *number,
-        Value::Bool(flag) => i64::from(*flag),
-        Value::Float(float) => *float as i64,
+        Value::Boolean(flag) => i64::from(flag.get()),
+        Value::Double(float) => float.get() as i64,
         Value::InternedStr(string) => String::from_utf8_lossy(string.as_bytes())
             .parse()
             .unwrap_or(0),

@@ -394,12 +394,12 @@ impl Encoder {
     fn primitive(&mut self, value: &Value) {
         match value {
             Value::Null => self.output.extend_from_slice(b"null"),
-            Value::Bool(boolean) => {
+            Value::Boolean(boolean) => {
                 self.output
-                    .extend_from_slice(if *boolean { b"true" } else { b"false" })
+                    .extend_from_slice(if boolean.get() { b"true" } else { b"false" })
             }
             Value::Int(integer) => push_integer(&mut self.output, *integer),
-            Value::Float(number) => self.number(*number),
+            Value::Double(number) => self.number(number.get()),
             Value::InternedStr(bytes) => self.string(bytes.as_bytes()),
             Value::String(bytes) => self.string(bytes.as_bytes()),
             Value::Resource(_) => self.failure(Error::Unsupported),

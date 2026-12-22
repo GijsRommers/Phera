@@ -3,6 +3,7 @@
 //! Extensions see owned snapshots and opaque initializer handles. The runtime
 //! keeps ownership of linked classes, function bytecode and access checks.
 
+use phera_value::Flag;
 use std::rc::{Rc, Weak};
 
 use phera_value::{Object, PhpArray, Value};
@@ -157,10 +158,10 @@ impl SlotAccess {
         };
         let own = match value {
             Value::Null => TypeMask::NULL,
-            Value::Bool(true) => TypeMask::TRUE,
-            Value::Bool(false) => TypeMask::FALSE,
+            Value::Boolean(Flag::True) => TypeMask::TRUE,
+            Value::Boolean(Flag::False) => TypeMask::FALSE,
             Value::Int(_) => TypeMask::INT,
-            Value::Float(_) => TypeMask::FLOAT,
+            Value::Double(_) => TypeMask::FLOAT,
             Value::InternedStr(_) | Value::String(_) => TypeMask::STRING,
             Value::Array(_) => TypeMask::ARRAY,
             Value::Object(_) => TypeMask::OBJECT,

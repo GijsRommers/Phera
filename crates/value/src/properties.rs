@@ -186,8 +186,8 @@ impl Clone for PropertySlots {
                     out[i] = match &values[i] {
                         None => None,
                         Some(Value::Int(n)) => Some(Value::Int(*n)),
-                        Some(Value::Float(f)) => Some(Value::Float(*f)),
-                        Some(Value::Bool(b)) => Some(Value::Bool(*b)),
+                        Some(Value::Double(f)) => Some(Value::Float(f.get())),
+                        Some(Value::Boolean(b)) => Some(Value::Bool(b.get())),
                         Some(Value::Null) => Some(Value::Null),
                         Some(other) => Some(other.clone()),
                     };
@@ -389,8 +389,8 @@ impl Properties {
                     dst[i] = match &src[i] {
                         None => None,
                         Some(Value::Int(n)) => Some(Value::Int(*n)),
-                        Some(Value::Float(f)) => Some(Value::Float(*f)),
-                        Some(Value::Bool(b)) => Some(Value::Bool(*b)),
+                        Some(Value::Double(f)) => Some(Value::Float(f.get())),
+                        Some(Value::Boolean(b)) => Some(Value::Bool(b.get())),
                         Some(Value::Null) => Some(Value::Null),
                         Some(other) => Some(other.clone()),
                     };
@@ -794,7 +794,9 @@ impl Properties {
                 .zip(original)
                 .all(|(a, b)| match (a, b) {
                     (Some(Value::Int(x)), Some(Value::Int(y))) => x == y,
-                    (Some(Value::Float(x)), Some(Value::Float(y))) => x.to_bits() == y.to_bits(),
+                    (Some(Value::Double(x)), Some(Value::Double(y))) => {
+                        x.get().to_bits() == y.get().to_bits()
+                    }
                     (None, None) => true,
                     (Some(x), Some(y)) => std::mem::discriminant(x) == std::mem::discriminant(y),
                     _ => false,

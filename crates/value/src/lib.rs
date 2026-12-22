@@ -16,6 +16,7 @@ mod lazy_object;
 mod object;
 mod ops;
 mod properties;
+mod scalar;
 mod string;
 pub mod val8;
 mod value;
@@ -55,6 +56,7 @@ pub use ops::{
     try_identical_leaf, unary_plus,
 };
 pub use properties::{DeferredProperty, Properties, PropertyLayout};
+pub use scalar::{Double, Flag};
 pub use string::{PhpString, StringBuilder, TextKind};
 pub use value::{Value, ValueRef};
 pub use weak_object::WeakObject;

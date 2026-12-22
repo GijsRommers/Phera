@@ -70,9 +70,11 @@ impl Writer {
         self.sequence = self.sequence.saturating_add(1);
         match value {
             Value::Null => self.bytes(b"N;"),
-            Value::Bool(value) => self.bytes(if value { b"b:1;" } else { b"b:0;" }),
+            Value::Boolean(value) => self.bytes(if value.get() { b"b:1;" } else { b"b:0;" }),
             Value::Int(value) => self.bytes(format!("i:{value};").as_bytes()),
-            Value::Float(value) => self.bytes(format!("d:{};", float_repr(value)).as_bytes()),
+            Value::Double(value) => {
+                self.bytes(format!("d:{};", float_repr(value.get())).as_bytes())
+            }
             Value::InternedStr(string) => self.string(string.as_bytes()),
             Value::String(string) => self.string(string.as_bytes()),
             Value::Resource(_) => self.bytes(b"i:0;"),

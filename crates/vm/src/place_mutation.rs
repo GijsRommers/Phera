@@ -8,6 +8,7 @@ use crate::{
 };
 use phera_bytecode::{PathBase, Step};
 use phera_extension_api::{NativeError, NativeResult};
+use phera_value::Flag;
 use phera_value::Value;
 use std::{cell::RefCell, rc::Rc};
 
@@ -83,8 +84,9 @@ impl Vm {
             && !keys.is_empty()
         {
             let current = self.get(register);
-            let promote_array = matches!(&*current.deref(), Value::Null | Value::Bool(false))
-                && matches!(keys.iter().next(), Some(PathKey::Index(_)));
+            let promote_array =
+                matches!(&*current.deref(), Value::Null | Value::Boolean(Flag::False))
+                    && matches!(keys.iter().next(), Some(PathKey::Index(_)));
             if promote_array {
                 drop(current);
                 let storage = self.prepare_static_array_promotion(class, name)?;

@@ -724,11 +724,11 @@ impl Machine<'_> {
                 {
                     Some(Value::Int(*integer))
                 }
-                Some(Some(Value::Float(float)))
+                Some(Some(Value::Double(float)))
                     if (untyped_p0 || param0_mask.intersects(TypeMask::FLOAT))
                         && (untyped_ret || return_mask.intersects(TypeMask::FLOAT)) =>
                 {
-                    Some(Value::Float(*float))
+                    Some(Value::Float(float.get()))
                 }
                 Some(Some(value)) if !value.is_reference() => {
                     let own = crate::types::own_type(value);

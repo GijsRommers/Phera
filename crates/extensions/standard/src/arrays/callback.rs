@@ -114,7 +114,7 @@ impl UserComparison<'_> {
             .await?;
         let result = result.deref().clone();
         if bools == BoolResult::AskAgain
-            && let Value::Bool(greater) = result
+            && let Value::Boolean(greater) = result
         {
             if !self.deprecated {
                 context.deprecated(format!(
@@ -124,7 +124,7 @@ impl UserComparison<'_> {
                 ));
                 self.deprecated = true;
             }
-            if !greater {
+            if !greater.get() {
                 let swapped = context.call(callback, vec![right, left]).await?;
                 return Ok(to_int(&swapped, context.diagnostics())?.cmp(&0).reverse());
             }

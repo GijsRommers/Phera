@@ -64,7 +64,7 @@ impl UserDirectory {
                 Ok(Value::Bool(false))
             }
             Some(value) => {
-                if matches!(&*value.deref(), Value::Null | Value::Bool(_)) {
+                if matches!(&*value.deref(), Value::Null | Value::Boolean(_)) {
                     return Ok(Value::Bool(false));
                 }
                 let name = context.stringify(&value).await?;

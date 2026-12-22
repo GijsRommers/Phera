@@ -142,8 +142,8 @@ pub fn bind_value(
     arguments: &[Value],
 ) -> NativeResult {
     let type_code = match &*args::value(arguments, 1).deref() {
-        Value::Int(_) | Value::Bool(_) => kind::INTEGER,
-        Value::Float(_) => kind::FLOAT,
+        Value::Int(_) | Value::Boolean(_) => kind::INTEGER,
+        Value::Double(_) => kind::FLOAT,
         Value::Null => kind::NULL,
         _ => kind::TEXT,
     };

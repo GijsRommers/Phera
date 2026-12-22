@@ -3,6 +3,7 @@
 
 use phera_bytecode::{Reg, Step};
 use phera_extension_api::{NativeError, NativeResult};
+use phera_value::Flag;
 use phera_value::{ArrayKey, Diagnostics, Value};
 
 use crate::{
@@ -35,13 +36,13 @@ impl Vm {
         let value = diagnostics.vm.operand(register);
         let key = match &*value.deref() {
             Value::Int(i) => ArrayKey::Int(*i),
-            Value::Bool(b) => {
+            Value::Boolean(b) => {
                 if missing == Missing::Warn {
                     diagnostics
                         .buffer
                         .warning("String offset cast occurred".to_string());
                 }
-                ArrayKey::Int(*b as i64)
+                ArrayKey::Int(b.get() as i64)
             }
             Value::Null => {
                 if missing == Missing::Warn {
@@ -51,15 +52,15 @@ impl Vm {
                 }
                 ArrayKey::Int(0)
             }
-            Value::Float(f) => {
+            Value::Double(f) => {
                 if missing == Missing::Isset {
                     // isset/empty warn of a float that is no integer at all,
                     // and then of every one that loses precision.
-                    let index = phera_value::float_to_int_cast(*f, &mut diagnostics.buffer);
-                    if index as f64 != *f {
+                    let index = phera_value::float_to_int_cast(f.get(), &mut diagnostics.buffer);
+                    if index as f64 != f.get() {
                         diagnostics.buffer.deprecated(format!(
                             "Implicit conversion from float {} to int loses precision",
-                            phera_value::float_repr(*f)
+                            phera_value::float_repr(f.get())
                         ));
                     }
                     ArrayKey::Int(index)
@@ -73,7 +74,7 @@ impl Vm {
                     // "not representable" warning: NAN/INF give 0, out-of-range
                     // wraps modulo 2^64.
                     let mut silent = phera_value::NoDiagnostics;
-                    ArrayKey::Int(phera_value::float_to_int_cast(*f, &mut silent))
+                    ArrayKey::Int(phera_value::float_to_int_cast(f.get(), &mut silent))
                 }
             }
             Value::InternedStr(s) => {
@@ -151,7 +152,7 @@ impl Vm {
     pub(crate) fn check_write_container(&mut self, current: &Value) -> Result<(), NativeError> {
         match current {
             Value::Array(_) | Value::Null | Value::InternedStr(_) | Value::String(_) => {}
-            Value::Bool(false) => self.diagnostic(
+            Value::Boolean(Flag::False) => self.diagnostic(
                 "Deprecated",
                 "Automatic conversion of false to array is deprecated".into(),
             ),
@@ -233,7 +234,7 @@ impl Vm {
                 }
             });
         }
-        if matches!(current, Value::Null | Value::Bool(false)) {
+        if matches!(current, Value::Null | Value::Boolean(Flag::False)) {
             self.warn(format!("Undefined array key {}", display_key(key)));
             return Ok(Value::Null);
         }
@@ -250,7 +251,7 @@ impl Vm {
         match current {
             Value::Array(_) => {}
             Value::Null => return Ok(None),
-            Value::Bool(false) => {
+            Value::Boolean(Flag::False) => {
                 self.diagnostic(
                     "Deprecated",
                     "Automatic conversion of false to array is deprecated".into(),
@@ -321,9 +322,9 @@ impl Vm {
         let name = crate::path_update::property_name(key);
         if let Some(property) = property
             && mutation != Mutation::Unset
-            && stored
-                .as_ref()
-                .is_none_or(|value| matches!(&*value.deref(), Value::Null | Value::Bool(false)))
+            && stored.as_ref().is_none_or(|value| {
+                matches!(&*value.deref(), Value::Null | Value::Boolean(Flag::False))
+            })
         {
             check_property_array_promotion(property)?;
         }

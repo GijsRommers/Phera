@@ -2,6 +2,7 @@
 
 mod fields;
 
+use phera_extension_api::Flag;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -66,7 +67,7 @@ pub(crate) fn get(_: &mut dyn Context, values: &[Value]) -> NativeResult {
     let mut result = PhpArray::new();
     for &(name, option) in fields::ARRAY_FIELDS {
         let mut value = field(&easy, option)?;
-        if matches!(value, Value::Bool(false)) {
+        if matches!(value, Value::Boolean(Flag::False)) {
             value = if option == CURLINFO_CONTENT_TYPE {
                 Value::Null
             } else if option == CURLINFO_HEADER_OUT {

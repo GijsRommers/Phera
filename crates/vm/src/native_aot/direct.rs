@@ -1290,9 +1290,9 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
                     return None;
                 }
             }
-            Value::Float(float) => {
+            Value::Double(float) => {
                 if untyped || site.type_mask.intersects(phera_bytecode::TypeMask::FLOAT) {
-                    Value::Float(*float)
+                    Value::Float(float.get())
                 } else {
                     return None;
                 }
@@ -1673,9 +1673,9 @@ pub fn cast(kind: CastKind, value: &Value) -> Option<Value> {
         }
         (CastKind::Bool, value) => Value::Bool(condition(value)?),
         (CastKind::Int, Value::Int(integer)) => Value::Int(*integer),
-        (CastKind::Int, Value::Bool(boolean)) => Value::Int(i64::from(*boolean)),
+        (CastKind::Int, Value::Boolean(boolean)) => Value::Int(i64::from(boolean.get())),
         (CastKind::Int, Value::Null) => Value::Int(0),
-        (CastKind::Float, Value::Float(float)) => Value::Float(*float),
+        (CastKind::Float, Value::Double(float)) => Value::Float(float.get()),
         (CastKind::Float, Value::Int(integer)) => Value::Float(*integer as f64),
         (CastKind::String, Value::InternedStr(_) | Value::String(_)) => value.clone(),
         _ => return None,
@@ -1686,7 +1686,7 @@ pub fn cast(kind: CastKind, value: &Value) -> Option<Value> {
 #[inline(always)]
 pub fn condition(value: &Value) -> Option<bool> {
     match value {
-        Value::Float(number) if number.is_nan() => None,
+        Value::Double(number) if number.get().is_nan() => None,
         Value::Reference(_) => None,
         _ => Some(truthy(value)),
     }
@@ -1696,7 +1696,7 @@ pub fn condition(value: &Value) -> Option<bool> {
 #[inline(always)]
 pub fn truthy(value: &Value) -> bool {
     match value {
-        Value::Bool(value) => *value,
+        Value::Boolean(value) => value.get(),
         Value::Int(value) => *value != 0,
         Value::Null => false,
         other => to_bool(other),

@@ -29,7 +29,7 @@ impl Vm {
         match &*value.deref() {
             Value::InternedStr(_) | Value::String(_) => return Ok(None),
             Value::Null if property.nullable => return Ok(None),
-            Value::Int(_) | Value::Float(_) | Value::Bool(_) if !strict => return Ok(None),
+            Value::Int(_) | Value::Double(_) | Value::Boolean(_) if !strict => return Ok(None),
             Value::Object(_) if !strict && Self::has_string_conversion(value) => {}
             _ => {
                 let expected = if property.nullable {

@@ -125,7 +125,7 @@ impl Binding {
             (ParameterType::String, value) => {
                 Value::String(to_php_string(value, context.diagnostics())?)
             }
-            (ParameterType::Int, Value::Bool(value)) => Value::Int(i64::from(*value)),
+            (ParameterType::Int, Value::Boolean(value)) => Value::Int(i64::from(value.get())),
             (ParameterType::Bool, Value::Int(value)) => Value::Bool(*value != 0),
             _ => return Ok(true),
         };

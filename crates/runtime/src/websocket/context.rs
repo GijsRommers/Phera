@@ -5,6 +5,7 @@
 //! are rejected with `TypeError`. Total encoded bytes are capped by INI
 //! `phera.ws_max_context_bytes` (default 16 KiB).
 
+use phera_value::Flag;
 use std::rc::Rc;
 
 use phera_extension_api::{Context, NativeError, ini};
@@ -81,15 +82,15 @@ fn encode_value(
 ) -> Result<(), NativeError> {
     match &*value.deref() {
         Value::Null => out.push(TAG_NULL),
-        Value::Bool(false) => out.push(TAG_FALSE),
-        Value::Bool(true) => out.push(TAG_TRUE),
+        Value::Boolean(Flag::False) => out.push(TAG_FALSE),
+        Value::Boolean(Flag::True) => out.push(TAG_TRUE),
         Value::Int(number) => {
             out.push(TAG_INT);
             out.extend_from_slice(&number.to_le_bytes());
         }
-        Value::Float(number) => {
+        Value::Double(number) => {
             out.push(TAG_FLOAT);
-            out.extend_from_slice(&number.to_bits().to_le_bytes());
+            out.extend_from_slice(&number.get().to_bits().to_le_bytes());
         }
         Value::InternedStr(text) => {
             encode_bytes_value(text.as_bytes(), out, limit)?;

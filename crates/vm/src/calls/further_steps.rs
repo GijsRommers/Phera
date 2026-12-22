@@ -614,9 +614,9 @@ fn is_plain_scalar(value: &Value) -> bool {
     matches!(
         value,
         Value::Null
-            | Value::Bool(_)
+            | Value::Boolean(_)
             | Value::Int(_)
-            | Value::Float(_)
+            | Value::Double(_)
             | Value::InternedStr(_)
             | Value::String(_)
     )

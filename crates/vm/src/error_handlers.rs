@@ -7,6 +7,7 @@
 
 use crate::{Vm, diagnostics::SourceLocation};
 use phera_extension_api::{CompileDiagnosticKind, Context, NativeError, NativeResult};
+use phera_value::Flag;
 use phera_value::{PhpString, Value};
 
 /// Callable plus the error-level mask accepted by set_error_handler.
@@ -208,7 +209,7 @@ impl Vm {
                     .await;
                 self.error_handlers.active = false;
                 self.error_handlers.warning_site = previous_site;
-                !matches!(result?, Value::Bool(false))
+                !matches!(result?, Value::Boolean(Flag::False))
             } else {
                 false
             };

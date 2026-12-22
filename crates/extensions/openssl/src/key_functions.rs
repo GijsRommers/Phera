@@ -1,5 +1,6 @@
 //! `openssl_pkey_export_to_file($key, 'private.pem', 'passphrase')` writes PEM.
 
+use phera_extension_api::Flag;
 use std::rc::Rc;
 
 use phera_extension_api::{
@@ -315,7 +316,7 @@ async fn export_pem(
     };
     let option = |name| args::array(arguments, 3)?.get(&ArrayKey::str(name));
     let encryption = if let Some(password) =
-        password.filter(|_| !matches!(option("encrypt_key"), Some(Value::Bool(false))))
+        password.filter(|_| !matches!(option("encrypt_key"), Some(Value::Boolean(Flag::False))))
     {
         let cipher = match option("encrypt_key_cipher") {
             Some(Value::Int(5)) => Encryption::Aes128,

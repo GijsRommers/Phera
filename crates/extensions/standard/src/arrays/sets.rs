@@ -5,6 +5,7 @@
 use foldhash::{HashSet, HashSetExt};
 use std::cmp::Ordering;
 
+use phera_extension_api::Flag;
 use phera_extension_api::{
     ArrayKey, Context, FunctionEntry, LocalFuture, NativeEnv, NativeResult, Param, ParamType,
     PhpArray, Registry, Value, args, finish_now,
@@ -285,8 +286,8 @@ fn string_key(value: &Value) -> Option<ArrayKey> {
         Value::Int(n) => ArrayKey::Int(*n),
         Value::InternedStr(s) => s.to_array_key(),
         Value::String(s) => ArrayKey::from_string(s.clone()),
-        Value::Bool(true) => ArrayKey::Int(1),
-        Value::Bool(false) | Value::Null => ArrayKey::interned(b""),
+        Value::Boolean(Flag::True) => ArrayKey::Int(1),
+        Value::Boolean(Flag::False) | Value::Null => ArrayKey::interned(b""),
         _ => return None,
     })
 }

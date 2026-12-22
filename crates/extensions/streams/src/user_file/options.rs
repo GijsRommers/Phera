@@ -49,7 +49,7 @@ impl UserFile {
             .invoke(context, "stream_lock", vec![Value::Int(operation)])
             .await?
         {
-            Some(Value::Bool(value)) => Ok(value),
+            Some(Value::Boolean(value)) => Ok(value.get()),
             None if operation == 0 => Ok(true),
             None => {
                 missing(context, &self.object, function, "stream_lock", "");
@@ -73,7 +73,7 @@ impl UserFile {
             .invoke(context, "stream_truncate", vec![Value::Int(size as i64)])
             .await?
         {
-            Some(Value::Bool(value)) => Ok(value),
+            Some(Value::Boolean(value)) => Ok(value.get()),
             Some(value) => {
                 context.warning(format!(
                     "{function}(): {}::stream_truncate value must be of type bool, {} given",
