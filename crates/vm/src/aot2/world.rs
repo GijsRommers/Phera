@@ -48,7 +48,7 @@ impl Aot2Code {
             units: Rc::new(vec![0; program.tables().units.len()]),
             ids: Rc::default(),
             copies: Rc::new(vec![0; program.copies()]),
-            off: program.bodies() == 0,
+            off: program.bodies() == 0 && program.tables().loops.is_empty(),
             program,
         }
     }
@@ -125,6 +125,18 @@ impl Aot2Code {
             return None;
         }
         Some((number, self.program.entry(number)?))
+    }
+
+    /// The bodies that start at a loop of `function`.
+    pub(super) fn loops(&self, function: FunctionIndex) -> &'static [super::LoopRow] {
+        match self.number(function) {
+            Some(number) if !self.off => self.program.loops_of(number),
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn has_loops(&self) -> bool {
+        !self.off && !self.program.tables().loops.is_empty()
     }
 
     pub(crate) fn is_off(&self) -> bool {

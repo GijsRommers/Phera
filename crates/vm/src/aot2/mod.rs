@@ -8,6 +8,7 @@ mod frames;
 mod getters;
 mod heap;
 mod host;
+mod loops;
 mod natives;
 mod paths;
 mod program;
@@ -17,7 +18,8 @@ mod world;
 pub use crate::fast_tier::{Kernel, kernel_functions};
 pub use natives::{NativeFacts, native_facts};
 pub use program::{
-    Aot2Entry, Aot2Program, ClassRow, CopyRow, ProgramTables, UnitRow, fallback_sites, layout_hash,
+    Aot2Entry, Aot2Program, ClassRow, CopyRow, LoopRow, ProgramTables, UnitRow, Wanted,
+    fallback_sites, layout_hash,
 };
 pub(crate) use world::{Aot2Code, Aot2State};
 

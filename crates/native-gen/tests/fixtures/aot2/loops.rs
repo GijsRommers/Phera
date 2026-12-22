@@ -1487,6 +1487,821 @@ static AOT2_U0_F21: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
+/// `sum`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f1_l3<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1, a2] = regs else { return Aot2Exit::DECLINED };
+    let mut i0 = take_int(rt, a0);
+    let mut i1 = take_int(rt, a1);
+    let mut i2 = take_int(rt, a2);
+    let mut i3 = 0i64;
+    let site: u32 = 'd: {
+        {
+            'l1: loop {
+                let Some(t7) = i2.checked_mul(3i64) else {
+                    break 'd 0;
+                };
+                i3 = t7;
+                i3 = i3.wrapping_rem(7i64);
+                let Some(t8) = i1.checked_add(i3) else {
+                    break 'd 1;
+                };
+                i1 = t8;
+                let Some(t9) = i2.checked_add(1i64) else {
+                    break 'd 2;
+                };
+                i2 = t9;
+                if i2 < i0 {
+                    if rt.interrupted() {
+                        break 'd 0;
+                    }
+                    continue 'l1;
+                }
+                break 'd 3;
+            }
+        }
+    };
+    deopt(rt, &AOT2_U0_F1_L3, site, this, Aot2Exit::DECLINED, &[Aot2Val::raw_int(i0), Aot2Val::raw_int(i1), Aot2Val::raw_int(i2), Aot2Val::raw_int(i3)])
+}
+static AOT2_U0_F1_L3: Aot2Fn = Aot2Fn {
+    func_id: 1,
+    frame_flags: 0,
+    params: 1,
+    slots: &[0, 1, 2, 3],
+    sites: &[
+        Aot2Site::new(3, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(5, 0, 0, 0, 1, 0, 0x0, 0x0),
+        Aot2Site::new(6, 0, 0, 0, 1, 0, 0x0, 0x0),
+        Aot2Site::new(8, 0, 0, 0, 2, 0, 0x0, 0x0),
+    ],
+    reps: &[
+        RepSet { boxed: 0x0, int: 0x7, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x0, int: 0xf, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x0, int: 0x3, boolean: 0x0, float: 0x0, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `primes`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f2_l4<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1, a2] = regs else { return Aot2Exit::DECLINED };
+    let mut i0 = take_int(rt, a0);
+    let mut i1 = take_int(rt, a1);
+    let mut i2 = take_int(rt, a2);
+    let mut b3 = false;
+    let mut i4 = 0i64;
+    let mut i5 = 0i64;
+    let mut r6 = Aot2Val::UNDEF;
+    let mut i8 = 0i64;
+    let site: u32 = 'd: {
+        {
+            'l1: loop {
+                b3 = true;
+                i5 = 2;
+                i4 = i5;
+                'l6: loop {
+                    'b7: {
+                        let Some(t9) = i4.checked_mul(i4) else {
+                            break 'd 0;
+                        };
+                        i8 = t9;
+                        if i8 <= i2 {
+                            if i4 == 0 {
+                                break 'd 1;
+                            }
+                            r6 = Aot2Val::raw_int(i2.wrapping_rem(i4));
+                            if !(r6.to_raw_int() == 0i64) {
+                                let Some(t10) = i4.checked_add(1i64) else {
+                                    break 'd 2;
+                                };
+                                i4 = t10;
+                                if rt.interrupted() {
+                                    break 'd 0;
+                                }
+                                continue 'l6;
+                            }
+                            r6 = Aot2Val::raw_bool(false);
+                            b3 = r6.to_raw_bool();
+                            break 'b7;
+                        }
+                        break 'b7;
+                    }
+                    'b9: {
+                        if !(b3) {
+                            break 'b9;
+                        }
+                        let Some(t11) = i1.checked_add(1i64) else {
+                            break 'd 3;
+                        };
+                        i1 = t11;
+                        break 'b9;
+                    }
+                    let Some(t12) = i2.checked_add(1i64) else {
+                        break 'd 4;
+                    };
+                    i2 = t12;
+                    if i2 < i0 {
+                        if rt.interrupted() {
+                            break 'd 5;
+                        }
+                        continue 'l1;
+                    }
+                    break 'd 6;
+                }
+            }
+        }
+    };
+    deopt(rt, &AOT2_U0_F2_L4, site, this, Aot2Exit::DECLINED, &[Aot2Val::raw_int(i0), Aot2Val::raw_int(i1), Aot2Val::raw_int(i2), Aot2Val::raw_bool(b3), Aot2Val::raw_int(i4)])
+}
+static AOT2_U0_F2_L4: Aot2Fn = Aot2Fn {
+    func_id: 2,
+    frame_flags: 0,
+    params: 1,
+    slots: &[0, 1, 2, 3, 4],
+    sites: &[
+        Aot2Site::new(15, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(8, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(14, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(18, 0, 0, 0, 1, 0, 0x0, 0x0),
+        Aot2Site::new(19, 0, 0, 0, 1, 0, 0x0, 0x0),
+        Aot2Site::new(4, 0, 0, 0, 1, 0, 0x0, 0x0),
+        Aot2Site::new(21, 0, 0, 0, 2, 0, 0x0, 0x0),
+    ],
+    reps: &[
+        RepSet { boxed: 0x0, int: 0x17, boolean: 0x8, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x0, int: 0x7, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x0, int: 0x3, boolean: 0x0, float: 0x0, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `collatz`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f3_l2<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1] = regs else { return Aot2Exit::DECLINED };
+    let mut i0 = take_int(rt, a0);
+    let mut i1 = take_int(rt, a1);
+    let mut i3 = 0i64;
+    let mut i4 = 0i64;
+    let mut i6 = 0i64;
+    let site: u32 = 'd: {
+        {
+            'l1: loop {
+                'b4: {
+                    i4 = i0 & 1i64;
+                    if !(i4 == 0i64) {
+                        i6 = 3;
+                        let Some(t7) = i6.checked_mul(i0) else {
+                            break 'd 0;
+                        };
+                        i6 = t7;
+                        let Some(t8) = i6.checked_add(1i64) else {
+                            break 'd 1;
+                        };
+                        i6 = t8;
+                        i3 = i6;
+                        break 'b4;
+                    }
+                    i3 = i0.wrapping_shr(1i64 as u32);
+                    break 'b4;
+                }
+                i0 = i3;
+                let Some(t9) = i1.checked_add(1i64) else {
+                    break 'd 2;
+                };
+                i1 = t9;
+                if i0 != 1i64 {
+                    if rt.interrupted() {
+                        break 'd 3;
+                    }
+                    continue 'l1;
+                }
+                break 'd 4;
+            }
+        }
+    };
+    deopt(rt, &AOT2_U0_F3_L2, site, this, Aot2Exit::DECLINED, &[Aot2Val::raw_int(i0), Aot2Val::raw_int(i1), Aot2Val::raw_int(i3), Aot2Val::raw_int(i6)])
+}
+static AOT2_U0_F3_L2: Aot2Fn = Aot2Fn {
+    func_id: 3,
+    frame_flags: 0,
+    params: 1,
+    slots: &[0, 1, 3, 6],
+    sites: &[
+        Aot2Site::new(7, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(8, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(11, 0, 0, 0, 1, 0, 0x0, 0x0),
+        Aot2Site::new(2, 0, 0, 0, 2, 0, 0x0, 0x0),
+        Aot2Site::new(13, 0, 0, 0, 2, 0, 0x0, 0x0),
+    ],
+    reps: &[
+        RepSet { boxed: 0x0, int: 0xb, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x0, int: 0x7, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x0, int: 0x3, boolean: 0x0, float: 0x0, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `grow`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f4_l3<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1, a2] = regs else { return Aot2Exit::DECLINED };
+    let mut i0 = take_int(rt, a0);
+    let mut i1 = take_int(rt, a1);
+    let mut i2 = take_int(rt, a2);
+    let site: u32 = 'd: {
+        {
+            'l1: loop {
+                let Some(t5) = i1.checked_mul(3i64) else {
+                    break 'd 0;
+                };
+                i1 = t5;
+                let Some(t6) = i2.checked_add(1i64) else {
+                    break 'd 1;
+                };
+                i2 = t6;
+                if i2 < i0 {
+                    if rt.interrupted() {
+                        break 'd 0;
+                    }
+                    continue 'l1;
+                }
+                break 'd 2;
+            }
+        }
+    };
+    deopt(rt, &AOT2_U0_F4_L3, site, this, Aot2Exit::DECLINED, &[Aot2Val::raw_int(i0), Aot2Val::raw_int(i1), Aot2Val::raw_int(i2)])
+}
+static AOT2_U0_F4_L3: Aot2Fn = Aot2Fn {
+    func_id: 4,
+    frame_flags: 0,
+    params: 1,
+    slots: &[0, 1, 2],
+    sites: &[
+        Aot2Site::new(3, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(4, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(6, 0, 0, 0, 1, 0, 0x0, 0x0),
+    ],
+    reps: &[
+        RepSet { boxed: 0x0, int: 0x7, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x0, int: 0x3, boolean: 0x0, float: 0x0, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `mean`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f6_l3<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1, a2, a3] = regs else { return Aot2Exit::DECLINED };
+    let mut f0 = a0.as_float();
+    let mut i1 = take_int(rt, a1);
+    let mut f2 = a2.as_float();
+    let mut i3 = take_int(rt, a3);
+    let mut f5 = 0f64;
+    let mut f6 = 0f64;
+    let site: u32 = 'd: {
+        {
+            'l1: loop {
+                'b3: {
+                    f5 = f0 * (i3 as f64);
+                    f2 = f2 + f5;
+                    f5 = f64::from_bits(0x412e848000000000);
+                    if f2 > f5 {
+                        break 'b3;
+                    }
+                    f6 = f64::from_bits(0x3fe0000000000000);
+                    f2 = f2 - f6;
+                    break 'b3;
+                }
+                let Some(t3) = i3.checked_add(1i64) else {
+                    break 'd 0;
+                };
+                i3 = t3;
+                if i3 < i1 {
+                    if rt.interrupted() {
+                        break 'd 1;
+                    }
+                    continue 'l1;
+                }
+                break 'd 2;
+            }
+        }
+    };
+    deopt(rt, &AOT2_U0_F6_L3, site, this, Aot2Exit::DECLINED, &[Aot2Val::raw_float(f0), Aot2Val::raw_int(i1), Aot2Val::raw_float(f2), Aot2Val::raw_int(i3)])
+}
+static AOT2_U0_F6_L3: Aot2Fn = Aot2Fn {
+    func_id: 6,
+    frame_flags: 0,
+    params: 2,
+    slots: &[0, 1, 2, 3],
+    sites: &[
+        Aot2Site::new(9, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(3, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(11, 0, 0, 0, 1, 0, 0x0, 0x0),
+    ],
+    reps: &[
+        RepSet { boxed: 0x0, int: 0xa, boolean: 0x0, float: 0x5, literals: &[] },
+        RepSet { boxed: 0x0, int: 0x2, boolean: 0x0, float: 0x5, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `flags`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f7_l3<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1, a2] = regs else { return Aot2Exit::DECLINED };
+    let mut i0 = take_int(rt, a0);
+    let mut r1 = a1;
+    let mut b2 = a2.is_true();
+    let mut r4 = Aot2Val::UNDEF;
+    let mut b5 = false;
+    let site: u32 = 'd: {
+        {
+            'l1: loop {
+                'b4: {
+                    if !(b2) {
+                        r4 = rt.constant(18);
+                        break 'b4;
+                    }
+                    r4 = rt.constant(17);
+                    break 'b4;
+                }
+                let t7 = rt.append(r1, r4);
+                if t7.declined() {
+                    break 'd 0;
+                }
+                r1 = t7.val();
+                r4 = Aot2Val::raw_bool(b2);
+                b5 = !(r4.to_raw_bool());
+                b2 = b5;
+                let Some(t8) = i0.checked_add(-1i64) else {
+                    break 'd 1;
+                };
+                i0 = t8;
+                if i0 > 0i64 {
+                    if rt.interrupted() {
+                        break 'd 2;
+                    }
+                    continue 'l1;
+                }
+                break 'd 3;
+            }
+        }
+    };
+    deopt(rt, &AOT2_U0_F7_L3, site, this, Aot2Exit::DECLINED, &[Aot2Val::raw_int(i0), r1, Aot2Val::raw_bool(b2), r4, Aot2Val::raw_bool(b5)])
+}
+static AOT2_U0_F7_L3: Aot2Fn = Aot2Fn {
+    func_id: 7,
+    frame_flags: 0,
+    params: 1,
+    slots: &[0, 1, 2, 4, 5],
+    sites: &[
+        Aot2Site::new(7, 0, 0, 0, 0, 0, 0x2, 0x0),
+        Aot2Site::new(11, 0, 0, 0, 1, 0, 0x2, 0x0),
+        Aot2Site::new(3, 0, 0, 0, 2, 0, 0x2, 0x0),
+        Aot2Site::new(13, 0, 0, 0, 3, 0, 0x2, 0x0),
+    ],
+    reps: &[
+        RepSet { boxed: 0xa, int: 0x1, boolean: 0x4, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x2, int: 0x1, boolean: 0x1c, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x2, int: 0x1, boolean: 0x4, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x2, int: 0x1, boolean: 0x0, float: 0x0, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `climb`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f8_l2<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1, a2] = regs else { return Aot2Exit::DECLINED };
+    let mut r0 = a0;
+    let mut i1 = take_int(rt, a1);
+    let mut i2 = take_int(rt, a2);
+    let site: u32 = 'd: {
+        {
+            'l1: loop {
+                let t5 = inc_dec(rt, r0, 1);
+                if t5.declined() {
+                    break 'd 0;
+                }
+                if !release(rt, r0) {
+                    let _ = release(rt, t5.val());
+                    break 'd 0;
+                }
+                r0 = t5.val();
+                let Some(t6) = i2.checked_add(1i64) else {
+                    break 'd 1;
+                };
+                i2 = t6;
+                if i2 < i1 {
+                    if rt.interrupted() {
+                        break 'd 0;
+                    }
+                    continue 'l1;
+                }
+                break 'd 2;
+            }
+        }
+    };
+    deopt(rt, &AOT2_U0_F8_L2, site, this, Aot2Exit::DECLINED, &[r0, Aot2Val::raw_int(i1), Aot2Val::raw_int(i2)])
+}
+static AOT2_U0_F8_L2: Aot2Fn = Aot2Fn {
+    func_id: 8,
+    frame_flags: 0,
+    params: 2,
+    slots: &[0, 1, 2],
+    sites: &[
+        Aot2Site::new(2, 0, 0, 0, 0, 0, 0x1, 0x0),
+        Aot2Site::new(3, 0, 0, 0, 0, 0, 0x1, 0x0),
+        Aot2Site::new(5, 0, 0, 0, 1, 0, 0x1, 0x0),
+    ],
+    reps: &[
+        RepSet { boxed: 0x1, int: 0x6, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x1, int: 0x2, boolean: 0x0, float: 0x0, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `rise`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f9_l2<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1, a2] = regs else { return Aot2Exit::DECLINED };
+    let mut i0 = take_int(rt, a0);
+    let mut i1 = take_int(rt, a1);
+    let mut i2 = take_int(rt, a2);
+    let site: u32 = 'd: {
+        {
+            'l1: loop {
+                let Some(t5) = i0.checked_add(1i64) else {
+                    break 'd 0;
+                };
+                i0 = t5;
+                let Some(t6) = i2.checked_add(1i64) else {
+                    break 'd 1;
+                };
+                i2 = t6;
+                if i2 < i1 {
+                    if rt.interrupted() {
+                        break 'd 0;
+                    }
+                    continue 'l1;
+                }
+                break 'd 2;
+            }
+        }
+    };
+    deopt(rt, &AOT2_U0_F9_L2, site, this, Aot2Exit::DECLINED, &[Aot2Val::raw_int(i0), Aot2Val::raw_int(i1), Aot2Val::raw_int(i2)])
+}
+static AOT2_U0_F9_L2: Aot2Fn = Aot2Fn {
+    func_id: 9,
+    frame_flags: 0,
+    params: 2,
+    slots: &[0, 1, 2],
+    sites: &[
+        Aot2Site::new(2, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(3, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(5, 0, 0, 0, 1, 0, 0x0, 0x0),
+    ],
+    reps: &[
+        RepSet { boxed: 0x0, int: 0x7, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x0, int: 0x3, boolean: 0x0, float: 0x0, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `fall`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f10_l1<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1] = regs else { return Aot2Exit::DECLINED };
+    let mut i0 = take_int(rt, a0);
+    let mut i1 = take_int(rt, a1);
+    let mut i3 = 0i64;
+    let site: u32 = 'd: {
+        {
+            'l1: loop {
+                let Some(t5) = i0.checked_add(-1i64) else {
+                    break 'd 0;
+                };
+                i0 = t5;
+                i3 = i1;
+                let Some(t6) = i1.checked_add(-1i64) else {
+                    break 'd 1;
+                };
+                i1 = t6;
+                if i3 > 0i64 {
+                    if rt.interrupted() {
+                        break 'd 0;
+                    }
+                    continue 'l1;
+                }
+                break 'd 2;
+            }
+        }
+    };
+    deopt(rt, &AOT2_U0_F10_L1, site, this, Aot2Exit::DECLINED, &[Aot2Val::raw_int(i0), Aot2Val::raw_int(i1), Aot2Val::raw_int(i3)])
+}
+static AOT2_U0_F10_L1: Aot2Fn = Aot2Fn {
+    func_id: 10,
+    frame_flags: 0,
+    params: 2,
+    slots: &[0, 1, 3],
+    sites: &[
+        Aot2Site::new(1, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(2, 0, 0, 0, 1, 0, 0x0, 0x0),
+        Aot2Site::new(4, 0, 0, 0, 0, 0, 0x0, 0x0),
+    ],
+    reps: &[
+        RepSet { boxed: 0x0, int: 0x3, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x0, int: 0x7, boolean: 0x0, float: 0x0, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `gather`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f11_l2<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1, a2, a3] = regs else { return Aot2Exit::DECLINED };
+    let mut i0 = take_int(rt, a0);
+    let mut i1 = take_int(rt, a1);
+    let mut i2 = take_int(rt, a2);
+    let mut i3 = take_int(rt, a3);
+    let site: u32 = 'd: {
+        {
+            'l1: loop {
+                let Some(t5) = i0.checked_add(i1) else {
+                    break 'd 0;
+                };
+                i0 = t5;
+                let Some(t6) = i3.checked_add(1i64) else {
+                    break 'd 1;
+                };
+                i3 = t6;
+                if i3 < i2 {
+                    if rt.interrupted() {
+                        break 'd 0;
+                    }
+                    continue 'l1;
+                }
+                break 'd 2;
+            }
+        }
+    };
+    deopt(rt, &AOT2_U0_F11_L2, site, this, Aot2Exit::DECLINED, &[Aot2Val::raw_int(i0), Aot2Val::raw_int(i1), Aot2Val::raw_int(i2), Aot2Val::raw_int(i3)])
+}
+static AOT2_U0_F11_L2: Aot2Fn = Aot2Fn {
+    func_id: 11,
+    frame_flags: 0,
+    params: 3,
+    slots: &[0, 1, 2, 3],
+    sites: &[
+        Aot2Site::new(2, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(3, 0, 0, 0, 0, 0, 0x0, 0x0),
+        Aot2Site::new(5, 0, 0, 0, 1, 0, 0x0, 0x0),
+    ],
+    reps: &[
+        RepSet { boxed: 0x0, int: 0xf, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x0, int: 0x7, boolean: 0x0, float: 0x0, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `label`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f16_l5<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1, a2, a3, a4, a19] = regs else { return Aot2Exit::DECLINED };
+    let mut r0 = a0;
+    let mut r1 = a1;
+    let mut r2 = a2;
+    let mut r3 = a3;
+    let mut r4 = a4;
+    let mut r19 = a19;
+    let (site, exit) = 'x: {
+        let site: u32 = 'd: {
+            'l1: loop {
+                let t24 = rt.iter_next(r19);
+                if t24.is_undef() {
+                    break 'd 0;
+                }
+                if !release(rt, r2) { break 'x (1, Aot2Exit::Return(t24)); }
+                r2 = t24;
+                drop_ref(rt, r3);
+                r3 = rt.iter_key(r19);
+                let t25 = add(rt, r3, r2);
+                if t25.declined() {
+                    break 'd 2;
+                }
+                if !release(rt, r0) {
+                    let _ = release(rt, t25.val());
+                    break 'd 2;
+                }
+                r0 = t25.val();
+                if rt.interrupted() {
+                    break 'd 3;
+                }
+                continue 'l1;
+            }
+        };
+        (site, Aot2Exit::DECLINED)
+    };
+    leave(rt, &AOT2_U0_F16_L5, site, this, exit, &[r0, r1, r2, r3, r4, r19])
+}
+static AOT2_U0_F16_L5: Aot2Fn = Aot2Fn {
+    func_id: 16,
+    frame_flags: 0,
+    params: 2,
+    slots: &[0, 1, 2, 3, 4, 19],
+    sites: &[
+        Aot2Site::new(8, 0, 0, 0, 0, 0, 0x3f, 0x0),
+        Aot2Site::new(5, 0, 4, 0, 0, 0, 0x3f, 0x0),
+        Aot2Site::new(6, 0, 0, 0, 0, 0, 0x3f, 0x0),
+        Aot2Site::new(5, 0, 0, 0, 0, 0, 0x3f, 0x0),
+    ],
+    reps: &[
+        RepSet { boxed: 0x3f, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `early`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f20_l2<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1, a2, a3, a4, a13] = regs else { return Aot2Exit::DECLINED };
+    let mut r0 = a0;
+    let mut i1 = take_int(rt, a1);
+    let mut r2 = a2;
+    let mut r3 = a3;
+    let mut r4 = a4;
+    let mut r13 = a13;
+    let (site, exit) = 'x: {
+        let site: u32 = 'd: {
+            'l1: loop {
+                'b9: {
+                    let t14 = rt.iter_next(r13);
+                    if t14.is_undef() {
+                        break 'b9;
+                    }
+                    if !release(rt, r2) { break 'x (0, Aot2Exit::Return(t14)); }
+                    r2 = t14;
+                    drop_ref(rt, r3);
+                    r3 = rt.iter_key(r13);
+                    let t15 = box_int(rt, i1);
+                    let t16 = identical(rt, r2, t15);
+                    drop_ref(rt, t15);
+                    if !(t16) {
+                        let t17 = less(rt, r2, Aot2Val::small(0));
+                        if t17 == COMPARE_DECLINED {
+                            break 'd 1;
+                        }
+                        if !(t17 != 0) {
+                            if rt.interrupted() {
+                                break 'd 2;
+                            }
+                            continue 'l1;
+                        }
+                        drop_ref(rt, r13);
+                        if !release(rt, r4) {
+                            break 'd 3;
+                        }
+                        r4 = Aot2Val::UNDEF;
+                        r13 = Aot2Val::UNDEF;
+                        break 'b9;
+                    }
+                    if !rt.type_matches(r3, 44) {
+                        break 'd 4;
+                    }
+                    r3 = Aot2Val::raw_int(take_int(rt, r3));
+                    let t18 = Aot2Exit::Return(box_int(rt, r3.to_raw_int()));
+                    break 'x (5, t18);
+                }
+                break 'd 6;
+            }
+        };
+        (site, Aot2Exit::DECLINED)
+    };
+    leave(rt, &AOT2_U0_F20_L2, site, this, exit, &[r0, Aot2Val::raw_int(i1), r2, r3, r4, r13])
+}
+static AOT2_U0_F20_L2: Aot2Fn = Aot2Fn {
+    func_id: 20,
+    frame_flags: 0,
+    params: 2,
+    slots: &[0, 1, 2, 3, 4, 13],
+    sites: &[
+        Aot2Site::new(2, 0, 4, 0, 0, 0, 0x3d, 0x0),
+        Aot2Site::new(6, 0, 0, 0, 0, 0, 0x3d, 0x0),
+        Aot2Site::new(2, 0, 0, 0, 0, 0, 0x3d, 0x0),
+        Aot2Site::new(8, 0, 0, 0, 1, 0, 0x1d, 0x0),
+        Aot2Site::new(4, 0, 0, 0, 0, 0, 0x3d, 0x0),
+        Aot2Site::new(4, 0, 0, 0, 2, 0, 0x35, 0x0),
+        Aot2Site::new(12, 0, 0, 0, 0, 0, 0x3d, 0x0),
+    ],
+    reps: &[
+        RepSet { boxed: 0x3d, int: 0x2, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x1d, int: 0x2, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0x35, int: 0xa, boolean: 0x0, float: 0x0, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `show`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f21_l5<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1, a2, a3, a4, a16] = regs else { return Aot2Exit::DECLINED };
+    let mut r0 = a0;
+    let mut r1 = a1;
+    let mut r2 = a2;
+    let mut r3 = a3;
+    let mut r4 = a4;
+    let mut r6 = Aot2Val::UNDEF;
+    let mut r7 = Aot2Val::UNDEF;
+    let mut r16 = a16;
+    let (site, exit) = 'x: {
+        let site: u32 = 'd: {
+            'l2: loop {
+                let t40 = rt.iter_next(r16);
+                if t40.is_undef() {
+                    break 'd 0;
+                }
+                if !release(rt, r2) { break 'x (1, Aot2Exit::Return(t40)); }
+                r2 = t40;
+                drop_ref(rt, r3);
+                r3 = rt.iter_key(r16);
+                r7 = rt.constant(24);
+                let t41 = rt.concat(r3, r7);
+                if t41.declined() {
+                    break 'd 2;
+                }
+                r6 = t41.val();
+                let t42 = {
+                    if !enter(rt, &AOT2_U0_F21_L5, 3, this, &[r0]) { break 'd 3; }
+                    let t43 = own(rt, r2);
+                    let t44 = aot2_u0_f21_a1(rt, NO_THIS, t43);
+                    rt.pop_shadow();
+                    t44
+                };
+                let t45 = match t42 {
+                    Aot2Exit::Return(t45) => t45,
+                    exit => break 'x (3, exit)
+                };
+                r7 = t45;
+                let t46 = rt.append(r6, r7);
+                if t46.declined() {
+                    break 'd 4;
+                }
+                r6 = t46.val();
+                let t47 = rt.array_push(r1, r6);
+                if t47.declined() {
+                    break 'd 5;
+                }
+                r1 = t47.val();
+                drop_ref(rt, r6);
+                drop_ref(rt, r7);
+                if rt.interrupted() {
+                    break 'd 6;
+                }
+                continue 'l2;
+            }
+        };
+        (site, Aot2Exit::DECLINED)
+    };
+    leave(rt, &AOT2_U0_F21_L5, site, this, exit, &[r0, r1, r2, r3, r4, r6, r7, r16])
+}
+static AOT2_U0_F21_L5: Aot2Fn = Aot2Fn {
+    func_id: 21,
+    frame_flags: 0,
+    params: 1,
+    slots: &[0, 1, 2, 3, 4, 6, 7, 16],
+    sites: &[
+        Aot2Site::new(13, 0, 0, 0, 0, 0, 0x9f, 0x0),
+        Aot2Site::new(5, 0, 4, 0, 0, 0, 0x9f, 0x0),
+        Aot2Site::new(7, 0, 0, 0, 1, 0, 0x9f, 0x0),
+        Aot2Site::new(8, 21, 0, 0, 2, 0, 0xbf, 0x0),
+        Aot2Site::new(9, 0, 0, 0, 3, 0, 0xff, 0x0),
+        Aot2Site::new(10, 0, 0, 0, 3, 0, 0xff, 0x0),
+        Aot2Site::new(5, 0, 0, 0, 0, 0, 0x9f, 0x0),
+    ],
+    reps: &[
+        RepSet { boxed: 0x9f, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0xdf, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0xbf, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+        RepSet { boxed: 0xff, int: 0x0, boolean: 0x0, float: 0x0, literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
 pub type Aot2Entry<R> = fn(&mut R, u32, &[Aot2Val]) -> Aot2Exit;
 
 /// Every compiled function: its dense number and its entry.

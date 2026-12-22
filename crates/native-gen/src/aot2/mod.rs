@@ -39,7 +39,7 @@ use std::fmt::Write as _;
 
 use phera_bytecode::CompiledUnit;
 use phera_bytecode::facts::{
-    ClassRef, FunctionRef, ProgramFacts, SoundMask, UnitBuildFacts, UnitRef,
+    ClassRef, FunctionRef, ProgramFacts, SoundMask, SoundType, UnitBuildFacts, UnitRef,
 };
 use phera_bytecode::word_op::WordUnit;
 
@@ -151,6 +151,21 @@ pub struct Aot2Module {
     pub slots: Vec<u64>,
     /// Functions without a body that bodies call by their number.
     pub named: BTreeSet<FunctionRef>,
+    /// The bodies that start at a loop, ascending by function and place.
+    pub loops: Vec<Aot2Loop>,
+}
+
+/// A body the interpreter can go on in when it comes to a loop's start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Aot2Loop {
+    pub function: FunctionRef,
+    pub func_id: u32,
+    /// The instruction the loop goes back to.
+    pub pc: u32,
+    /// The registers it takes over, with what they must be.
+    pub wants: Vec<(usize, SoundType)>,
+    /// What the budget charged for it.
+    pub bytes: u32,
 }
 
 impl Aot2Module {
@@ -181,8 +196,13 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
     let mut drafts = Vec::new();
     for &function in &functions {
         match Body::lower(&world, config, &everything, function, Mode::Body) {
-            Ok(lowered) => drafts.push((function, lowered)),
+            Ok(lowered) => drafts.push(((function, None), lowered)),
             Err(reason) => skipped.push((function, reason)),
+        }
+    }
+    for place in loop_places(&world, config, &functions) {
+        if let Ok(lowered) = lower_place(&world, config, &everything, place) {
+            drafts.push((place, lowered));
         }
     }
     let measured = verify::body_sizes(&config.measured);
@@ -194,12 +214,14 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
     for (index, gain) in gains.of(&all) {
         expected[index] = gain;
     }
-    for ((function, lowered), gain) in drafts.iter().zip(expected) {
+    for ((place, lowered), gain) in drafts.iter().zip(expected) {
+        let (function, start) = *place;
         let bytes = measured
             .get(&(function.unit.0, function.function))
             .copied()
+            .filter(|_| start.is_none())
             .unwrap_or(budget::estimated_bytes(lowered.words));
-        charged.insert(*function, bytes);
+        charged.insert(*place, bytes);
         candidates.push(gain, bytes, HelperSet::used_by(&lowered.source));
     }
     let sizes = HelperSizes::new(|name| verify::helper_size(&config.measured, name));
@@ -232,12 +254,14 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
     let source = code.render(config, &world.layout);
     let Code {
         bodies: lowered,
+        loops,
         observers,
         ..
     } = code;
 
     let named = lowered
         .values()
+        .chain(loops.values())
         .flat_map(|body| &body.named)
         .filter(|&function| !lowered.contains_key(function))
         .copied()
@@ -252,7 +276,7 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
                 .map_or_else(String::new, |(_, f)| f.name.clone()),
             words: body.words,
             sites: body.sites,
-            bytes: charged[&function],
+            bytes: charged[&(function, None)],
             observes: observers.contains(&function),
         })
         .collect();
@@ -272,7 +296,56 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
             .collect(),
         layout: world.layout.clone(),
         named,
+        loops: loops
+            .into_iter()
+            .map(|((function, pc), body)| Aot2Loop {
+                function,
+                func_id: world.layout.function_id(function),
+                pc,
+                wants: body.wants,
+                bytes: charged[&(function, Some(pc))],
+            })
+            .collect(),
     }
+}
+
+/// A function's body, or the one that starts at the loop at an instruction.
+type Place = (FunctionRef, Option<u32>);
+
+fn lower_place(
+    world: &World<'_>,
+    config: &Aot2Config,
+    compiled: &CompiledSet,
+    (function, start): Place,
+) -> Result<Lowered, SkipReason> {
+    match start {
+        Some(pc) => Body::lower_loop(world, config, compiled, function, pc),
+        None => Body::lower(world, config, compiled, function, Mode::Body),
+    }
+}
+
+/// The outermost loops of the program. With a profile there are none: it is
+/// of a server, whose requests do not stay in one loop for long.
+fn loop_places(world: &World<'_>, config: &Aot2Config, functions: &[FunctionRef]) -> Vec<Place> {
+    if !config.calls.is_empty() && !config.everything {
+        return Vec::new();
+    }
+    let mains = world.owns_its_globals().then(|| {
+        (0..world.program.units.len() as u32).map(|unit| FunctionRef {
+            unit: UnitRef(unit),
+            function: 0,
+        })
+    });
+    mains
+        .into_iter()
+        .flatten()
+        .chain(functions.iter().copied())
+        .filter_map(|function| Some((function, world.function(function)?.1)))
+        .flat_map(|(function, f)| {
+            let starts = lower::loops(f).into_iter();
+            starts.map(move |(pc, _)| (function, Some(pc)))
+        })
+        .collect()
 }
 
 /// What the candidates gain in each other's company.
@@ -284,7 +357,7 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
 /// profile, every function that ran is wanted, and only the ones Tier 2 has a
 /// kernel for must still prove that they beat it.
 struct Gains<'a> {
-    drafts: &'a [(FunctionRef, Lowered)],
+    drafts: &'a [(Place, Lowered)],
     /// In the profile, if there is one. One for every candidate.
     calls: Option<BTreeMap<FunctionRef, i64>>,
     /// By draft: whether it is judged by [`worth`].
@@ -292,13 +365,13 @@ struct Gains<'a> {
 }
 
 impl<'a> Gains<'a> {
-    fn new(world: &World<'_>, config: &Aot2Config, drafts: &'a [(FunctionRef, Lowered)]) -> Self {
+    fn new(world: &World<'_>, config: &Aot2Config, drafts: &'a [(Place, Lowered)]) -> Self {
         // A profile knows a trait's method, not the class that ran it.
         let mut shares: BTreeMap<FunctionRef, i64> = BTreeMap::new();
-        for (function, _) in drafts {
+        for ((function, _), _) in drafts {
             *shares.entry(world.source(*function)).or_default() += 1;
         }
-        let calls = drafts.iter().map(|&(function, _)| {
+        let calls = drafts.iter().map(|&((function, _), _)| {
             let source = world.source(function);
             let calls = config.calls.get(&source).copied().unwrap_or(0);
             let calls = i64::try_from(calls).unwrap_or(i64::MAX);
@@ -307,7 +380,7 @@ impl<'a> Gains<'a> {
             (function, share)
         });
         let profiled = !config.calls.is_empty();
-        let judged = |&(function, _): &(FunctionRef, Lowered)| {
+        let judged = |&((function, _), _): &(Place, Lowered)| {
             let kernel = || config.kernels.contains(&world.source(function));
             !config.everything && (!profiled || kernel())
         };
@@ -336,7 +409,7 @@ impl<'a> Gains<'a> {
         }
         let wanted = members.iter().filter(|&&index| !self.judged[index]);
         found.extend(wanted.map(|&index| {
-            let (function, lowered) = &self.drafts[index];
+            let ((function, _), lowered) = &self.drafts[index];
             (index, calls(*function).saturating_mul(lowered.words as i64))
         }));
         found
@@ -350,6 +423,7 @@ struct Code {
     /// The inline forms the bodies contain.
     leaves: Vec<Lowered>,
     bodies: BTreeMap<FunctionRef, Lowered>,
+    loops: BTreeMap<(FunctionRef, u32), Lowered>,
     observers: BTreeSet<FunctionRef>,
 }
 
@@ -358,15 +432,26 @@ impl Code {
         world: &World<'_>,
         config: &Aot2Config,
         leaves: &BTreeSet<FunctionRef>,
-        chosen: impl Iterator<Item = FunctionRef> + Clone,
+        chosen: impl Iterator<Item = Place> + Clone,
     ) -> Self {
+        let starts = chosen
+            .clone()
+            .filter_map(|(function, start)| Some((function, start?)));
+        let chosen = chosen.filter_map(|(function, start)| start.is_none().then_some(function));
         // Who calls whom is settled now, and with it who needs a frame.
         let quiet = compiled_set(leaves, chosen.clone(), &BTreeSet::new());
         let observers = observers(&lower_all(world, config, &quiet, chosen.clone()));
         let compiled = compiled_set(leaves, chosen.clone(), &observers);
         let bodies = lower_all(world, config, &compiled, chosen);
+        let loops: BTreeMap<_, _> = starts
+            .filter_map(|(function, pc)| {
+                let lowered = Body::lower_loop(world, config, &compiled, function, pc).ok()?;
+                Some(((function, pc), lowered))
+            })
+            .collect();
         let inlined: BTreeSet<FunctionRef> = bodies
             .values()
+            .chain(loops.values())
             .flat_map(|body| body.leaves.iter().copied())
             .collect();
         let leaves = inlined
@@ -376,19 +461,24 @@ impl Code {
         Self {
             leaves,
             bodies,
+            loops,
             observers,
         }
     }
 
     fn sources(&self) -> impl Iterator<Item = &str> {
         let code = self.leaves.iter().chain(self.bodies.values());
+        let code = code.chain(self.loops.values());
         code.map(|lowered| lowered.source.as_str())
     }
 
     /// The functions there is code of.
     fn functions(&self) -> BTreeSet<FunctionRef> {
-        let leaves = self.bodies.values().flat_map(|body| &body.leaves);
-        self.bodies.keys().chain(leaves).copied().collect()
+        let code = self.bodies.values().chain(self.loops.values());
+        let leaves = code.flat_map(|body| &body.leaves).copied();
+        let loops = self.loops.keys().map(|&(function, _)| function);
+        let bodies = self.bodies.keys().copied();
+        bodies.chain(loops).chain(leaves).collect()
     }
 
     fn helpers(&self) -> HelperSet {

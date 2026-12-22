@@ -54,6 +54,7 @@ code!(offcall, "fixtures/aot2_host/offcall.rs");
 code!(natives, "fixtures/aot2_host/natives.rs");
 code!(scope, "fixtures/aot2_host/scope.rs");
 code!(statics, "fixtures/aot2_host/statics.rs");
+code!(turns, "fixtures/aot2_host/turns.rs");
 code!(world, "fixtures/aot2_host/world.rs");
 
 fn fixture(file: &str) -> PathBuf {
@@ -213,6 +214,22 @@ fn missing_methods_and_replaced_receivers_are_called_as_php_does() {
 #[test]
 fn calls_with_few_targets_still_find_the_methods_of_unseen_classes() {
     check("arms", arms::TABLES);
+}
+
+#[test]
+fn long_loops_go_on_in_compiled_code() {
+    check("turns", turns::TABLES);
+    let registry = Arc::new(NativeAotRegistry::new(native_abi()).with_aot2(turns::TABLES));
+    let program = registry.aot2().expect("bodies").clone();
+    program.record_leaves();
+    let runtime = Runtime::new()
+        .try_with_native_registry(registry)
+        .expect("matching runtime ABI hash");
+    runtime
+        .run_file_blocking(fixture("turns.php"), &[], None)
+        .expect("run the script in Phera");
+    let entered = program.loops_entered();
+    assert!(entered >= 12, "{}", program.report());
 }
 
 #[test]

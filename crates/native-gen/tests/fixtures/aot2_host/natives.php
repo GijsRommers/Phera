@@ -266,3 +266,27 @@ echo padded('X', 5, 'long enough', STR_PAD_LEFT), padded('ABCDE', 5, '', 42), "\
 echo padded('x', 7, '-', STR_PAD_RIGHT), "\n";
 echo thrown(fn () => padded('x', 2, '', STR_PAD_LEFT)), "\n";
 echo thrown(fn () => padded('x', 2, '0', 42)), "\n";
+
+/** Constants in variables, lent to natives by value and beside an output. */
+function lent(string $text): string
+{
+    $line = 'get,api,ping';
+    $pattern = '~^/archive/(\d+)$~';
+    $out = '';
+    for ($i = 0; $i < 3; ++$i) {
+        $parts = explode(',', $line);
+        $out .= count($parts) . strlen($line) . implode('/', $parts);
+        if (preg_match($pattern, $text, $match)) {
+            $out .= $match[1];
+        }
+        $line = $line . $i;
+    }
+    if (!preg_match('~(\w+)~', $text, $word)) {
+        throw new InvalidArgumentException($text);
+    }
+    return $out . $word[1] . $line . $pattern;
+}
+
+foreach (['/archive/42', 'other', '!'] as $text) {
+    echo thrown(fn () => print(lent($text))), "\n";
+}

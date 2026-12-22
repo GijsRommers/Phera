@@ -891,15 +891,31 @@ impl Vm {
                     self.request_heap_mut().import(value)
                 });
         }
+        self.count_aot2_entry(number);
+        let entry = |vm: &mut Self, handle| entry(vm, handle, args);
+        self.run_body(frame, number, this, entry, stop, false)
+    }
+
+    /// Runs a body over the current frame, whose registers it has taken.
+    /// `is_loop`: it did not start with the function.
+    #[inline(always)]
+    pub(super) fn run_body(
+        &mut self,
+        frame: Frame,
+        number: u32,
+        this: Entered,
+        entry: impl FnOnce(&mut Self, u32) -> Aot2Exit,
+        stop: usize,
+        is_loop: bool,
+    ) -> Option<Leave> {
         let handle = match &this {
             Entered::Object(value) => value.handle(),
             Entered::Class(number) => *number,
             Entered::None => NO_THIS,
         };
-        self.count_aot2_entry(number);
         let outer = std::mem::replace(&mut self.aot2.entry, self.aot2.shadows.len());
         self.aot2.nested += 1;
-        let exit = entry(self, handle, args);
+        let exit = entry(self, handle);
         self.aot2.nested -= 1;
         debug_assert_eq!(self.aot2.shadows.len(), self.aot2.entry);
         self.aot2.entry = outer;
@@ -925,7 +941,9 @@ impl Vm {
                 if pc == Aot2Exit::NO_EFFECT && self.aot2.recorded.is_empty() {
                     return Some(Err(internal_error!("a compiled body refused to start")));
                 }
-                self.count_aot2_leave(frame.function, number);
+                if !is_loop {
+                    self.count_aot2_leave(frame.function, number);
+                }
                 let leave = self.rebuild(true);
                 self.aot2.skip = self.call_stack.current().is_some_and(|top| top.ip() == 0);
                 leave
@@ -973,20 +991,32 @@ impl Vm {
     fn enterable(&mut self, frame: Frame) -> Option<(u32, Entry, Entered, usize)> {
         let (number, entry) = self.code.aot2()?.entry(frame.function)?;
         let count = self.code.facts(frame.function).parameters as usize;
-        if self.aot2.nested >= NESTING
-            || self.aot2.shadows.len() + SPARE > SHADOWS
-            || frame.has_extras()
-            || frame.returns_to_native_loop()
-            || frame.discards_result()
-            || self.argument_origin != crate::calls::callback_binding::ArgumentOrigin::Php
-            || self.debugger.is_some()
-            || self.count_instructions
+        if !self.stands_in(frame)
             || count > MAX_ARGUMENTS
             || self.holds_argument_reference(frame.base(), count)
         {
             return None;
         }
-        let this = match frame.kind() {
+        Some((number, entry, self.entered_as(frame)?, count))
+    }
+
+    /// Whether a body can stand in for a frame like this one now.
+    #[inline(always)]
+    pub(super) fn stands_in(&self, frame: Frame) -> bool {
+        self.aot2.nested < NESTING
+            && self.aot2.shadows.len() + SPARE <= SHADOWS
+            && !frame.has_extras()
+            && !frame.returns_to_native_loop()
+            && !frame.discards_result()
+            && self.argument_origin == crate::calls::callback_binding::ArgumentOrigin::Php
+            && self.debugger.is_none()
+            && !self.count_instructions
+    }
+
+    /// What a body gets as `this` in place of the frame.
+    #[inline(always)]
+    pub(super) fn entered_as(&mut self, frame: Frame) -> Option<Entered> {
+        Some(match frame.kind() {
             CallKind::Function => Entered::None,
             CallKind::Method | CallKind::Constructor => {
                 match self.registers.stored_at(frame.start()) {
@@ -1010,8 +1040,7 @@ impl Vm {
             }
             // Its scope and `$this` are the closure object's.
             CallKind::Closure => return None,
-        };
-        Some((number, entry, this, count))
+        })
     }
 
     /// Whether one of the `count` argument registers from `base` holds a PHP
@@ -1104,7 +1133,7 @@ pub(super) const MAX_ARGUMENTS: usize = 16;
 
 type Entry = super::program::Aot2Entry<Vm>;
 
-enum Entered {
+pub(super) enum Entered {
     Object(Aot2Val),
     Class(u32),
     None,

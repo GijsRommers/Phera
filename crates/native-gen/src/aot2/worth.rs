@@ -25,6 +25,8 @@ use std::collections::BTreeMap;
 
 use phera_bytecode::facts::FunctionRef;
 
+use super::Place;
+
 /// Cycles saved by an instruction that is compiled: its fetch and dispatch,
 /// and the tag tests of its operands.
 const STEP: i64 = 8;
@@ -64,6 +66,10 @@ const ENTRY: i64 = 300;
 const SEEN_ENTRY: i64 = 1500;
 /// How often a loop is expected to go round.
 const ROUNDS: i64 = 8;
+/// How often a body that starts at a loop is expected to run. It is entered
+/// when the interpreter has gone round for a while, so what is certain is
+/// that there are more turns than [`ROUNDS`].
+const LOOPS: i64 = 8;
 /// Deeper loops count no more than this deep.
 const DEEPEST: u32 = 4;
 /// No body runs more often than this, whatever recursion says.
@@ -179,7 +185,7 @@ fn called(text: &str) -> impl Iterator<Item = &str> {
 /// each. `runs` says how often each was called in a profile;
 /// without one, everything is called once from outside.
 pub fn worthwhile(
-    candidates: &[(FunctionRef, &Worth)],
+    candidates: &[(Place, &Worth)],
     runs: Option<&dyn Fn(FunctionRef) -> i64>,
 ) -> Vec<(usize, i64)> {
     let mut kept: Vec<usize> = (0..candidates.len()).collect();
@@ -209,20 +215,26 @@ struct Set {
 }
 
 impl Set {
-    fn new(members: &[(FunctionRef, &Worth)], runs: Option<&dyn Fn(FunctionRef) -> i64>) -> Self {
+    fn new(members: &[(Place, &Worth)], runs: Option<&dyn Fn(FunctionRef) -> i64>) -> Self {
         let number: BTreeMap<FunctionRef, usize> = members
             .iter()
             .enumerate()
-            .map(|(at, &(function, _))| (function, at))
+            .filter(|(_, ((_, start), _))| start.is_none())
+            .map(|(at, &((function, _), _))| (function, at))
             .collect();
         // A profile has counted the calls between the bodies already. Else
         // they add to the runs of the callee, from caller to callee a few
         // times over, which is enough for the order.
         let mut inner = vec![0_i64; members.len()];
-        let mut ran: Vec<i64> = members
+        let from_outside: Vec<i64> = members
             .iter()
-            .map(|&(function, _)| runs.map_or(1, |runs| runs(function)))
+            .map(|&((function, start), _)| match (runs, start) {
+                (Some(runs), _) => runs(function),
+                (None, Some(_)) => LOOPS,
+                (None, None) => 1,
+            })
             .collect();
+        let mut ran = from_outside.clone();
         for _ in 0..if runs.is_some() { 1 } else { 6 } {
             inner.fill(0);
             for (&(_, worth), &ran) in members.iter().zip(&ran) {
@@ -234,12 +246,12 @@ impl Set {
                 }
             }
             if runs.is_none() {
-                for (ran, inner) in ran.iter_mut().zip(&inner) {
-                    *ran = (1 + inner).min(MOST_RUNS);
+                for ((ran, inner), first) in ran.iter_mut().zip(&inner).zip(&from_outside) {
+                    *ran = (first + inner).min(MOST_RUNS);
                 }
             }
         }
-        let gain = |(at, &(_, worth)): (usize, &(FunctionRef, &Worth))| {
+        let gain = |(at, &(_, worth)): (usize, &(Place, &Worth))| {
             let calls = worth.calls.iter().map(|(target, count)| {
                 let inside = number.contains_key(target);
                 count * if inside { CALL } else { -CALL_OUT } / 64
@@ -320,8 +332,15 @@ mod tests {
         worth
     }
 
+    fn bodies<'a>(candidates: &[(FunctionRef, &'a Worth)]) -> Vec<(Place, &'a Worth)> {
+        let places = candidates.iter();
+        places
+            .map(|&(function, worth)| ((function, None), worth))
+            .collect()
+    }
+
     fn kept(candidates: &[(FunctionRef, &Worth)]) -> Vec<usize> {
-        let kept = worthwhile(candidates, None);
+        let kept = worthwhile(&bodies(candidates), None);
         kept.into_iter().map(|(index, _)| index).collect()
     }
 
@@ -356,11 +375,22 @@ mod tests {
         let mut caller = arithmetic(200, 0);
         caller.step((0, None), "aot2_u0_f2_a0(rt, 0)", &[function(2)]);
         let callee = arithmetic(6, 0);
-        let candidates = [(function(1), &caller), (function(2), &callee)];
+        let candidates = bodies(&[(function(1), &caller), (function(2), &callee)]);
         let same = |_| 100;
         let mostly_outside = |at: FunctionRef| if at.function == 2 { 10_000 } else { 100 };
         assert_eq!(worthwhile(&candidates, Some(&same)).len(), 2);
         assert!(worthwhile(&candidates, Some(&mostly_outside)).is_empty());
+    }
+
+    #[test]
+    fn a_loop_entered_on_its_own_brings_its_callees_along() {
+        let mut around = arithmetic(2, 1);
+        around.step((1, None), "aot2_u0_f2_a0(rt, 0)", &[function(2)]);
+        let callee = arithmetic(6, 0);
+        let main = ((function(0), Some(9)), &around);
+        let kept = worthwhile(&[main, ((function(2), None), &callee)], None);
+        assert_eq!(kept.len(), 2);
+        assert!(worthwhile(&[((function(2), None), &callee)], None).is_empty());
     }
 
     #[test]

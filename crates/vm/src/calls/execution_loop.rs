@@ -257,16 +257,33 @@ impl Vm {
         stop: usize,
         work: &mut usize,
     ) -> Result<BatchExit, NativeError> {
-        let exit = if self.generator_releases.is_some() {
-            self.run_batch_loop::<true>(stop, work)
-        } else {
-            self.run_batch_loop::<false>(stop, work)
-        }?;
+        let exit = self.run_batch_steps(stop, work)?;
         if matches!(exit, BatchExit::Yield) || *work >= YIELD_AFTER_STEPS {
             *work = 0;
             self.check_execution_time()?;
+            if matches!(exit, BatchExit::Yield)
+                && self
+                    .code
+                    .aot2()
+                    .is_some_and(crate::aot2::Aot2Code::has_loops)
+            {
+                return self.enter_aot2_loop(stop, work);
+            }
         }
         Ok(exit)
+    }
+
+    #[inline(always)]
+    pub(crate) fn run_batch_steps(
+        &mut self,
+        stop: usize,
+        work: &mut usize,
+    ) -> Result<BatchExit, NativeError> {
+        if self.generator_releases.is_some() {
+            self.run_batch_loop::<true>(stop, work)
+        } else {
+            self.run_batch_loop::<false>(stop, work)
+        }
     }
 
     #[inline(never)]

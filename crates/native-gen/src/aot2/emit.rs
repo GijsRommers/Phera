@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use phera_bytecode::facts::{DeclUniqueness, FunctionRef, ProgramFacts, UnitRef};
+use phera_bytecode::facts::{ClassBound, DeclUniqueness, FunctionRef, ProgramFacts, UnitRef};
 use phera_bytecode::{CompiledUnit, SymbolId};
 use phera_compiler::lower_word_unit;
 
@@ -117,7 +117,7 @@ pub fn emit(build: &Build<'_>) -> Option<Emitted> {
         return None;
     }
     let module = generate(&program, &config);
-    if module.bodies.is_empty() {
+    if module.bodies.is_empty() && module.loops.is_empty() {
         return None;
     }
     let mut source = format!(
@@ -203,7 +203,7 @@ fn render_tables(out: &mut String, build: &Build<'_>, hashes: &[[u8; 16]], modul
     };
     let layout = &module.layout;
     out.push_str(
-        "\nuse phera_vm::aot2::{ClassRow, CopyRow, ProgramTables, UnitRow};\nuse phera_vm::Vm;\n\n",
+        "\nuse phera_vm::aot2::{ClassRow, CopyRow, LoopRow, ProgramTables, UnitRow, Wanted};\nuse phera_vm::Vm;\n\n",
     );
     out.push_str("pub static TABLES: ProgramTables = ProgramTables {\n    units: &[\n");
     let firsts = |unit: usize| {
@@ -313,5 +313,27 @@ fn render_tables(out: &mut String, build: &Build<'_>, hashes: &[[u8; 16]], modul
         let gap = if index % 16 == 0 { "\n        " } else { " " };
         let _ = write!(out, "{gap}{function},");
     }
-    out.push_str("\n    ],\n};\n");
+    out.push_str("\n    ],\n    loops: &[\n");
+    for body in &module.loops {
+        let wants = body.wants.iter().map(|&(slot, ty)| {
+            let class = match ty.class {
+                ClassBound::Exact(class) => format!("Some((true, {}))", class.0),
+                ClassBound::Within(class) => format!("Some((false, {}))", class.0),
+                _ => "None".to_owned(),
+            };
+            format!(
+                "Wanted {{ slot: {slot}, mask: {:#x}, class: {class} }}",
+                ty.mask.0
+            )
+        });
+        let _ = writeln!(
+            out,
+            "        LoopRow {{ function: {}, pc: {}, wants: &[{}], entry: {}::<Vm> }},",
+            body.func_id,
+            body.pc,
+            wants.collect::<Vec<_>>().join(", "),
+            lower::loop_name(body.function, body.pc)
+        );
+    }
+    out.push_str("    ],\n};\n");
 }

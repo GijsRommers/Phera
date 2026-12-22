@@ -1061,6 +1061,11 @@ impl Body<'_> {
             let next = self.finish(state, value, &text, dst.index(), discarded(result), &[]);
             return Some((call, next));
         }
+        for index in start..call {
+            if let Kind::Op(I::Move { src, .. }) = self.flow.steps[index].kind {
+                self.load_text(state, src.index());
+            }
+        }
         let mut texts = [const { String::new() }; 3];
         let mut boxes = [const { None }; 3];
         for index in start..call {
@@ -1338,6 +1343,11 @@ impl Body<'_> {
                     return self.side_exit(state);
                 }
                 bound.push((index, reg));
+            }
+        }
+        for arg in args {
+            if let Given::Reg { reg, .. } = *arg {
+                self.load_text(state, reg);
             }
         }
         self.release_early(state, dst.index(), args, &[]);

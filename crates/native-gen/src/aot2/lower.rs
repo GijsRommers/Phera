@@ -301,6 +301,8 @@ pub(super) struct Lowered {
     pub words: usize,
     pub sites: usize,
     pub worth: Worth,
+    /// For a body that starts at a loop: what it takes over from the frame.
+    pub wants: Vec<(usize, SoundType)>,
 }
 
 pub(super) struct Body<'a> {
@@ -318,6 +320,17 @@ pub(super) struct Body<'a> {
     scope: Option<ClassRef>,
     is_static: bool,
     mode: Mode,
+    /// Where the body starts if not at the function's first instruction: at
+    /// this one, which a loop goes back to. See [`Body::lower_loop`].
+    start: Option<u32>,
+    /// The last instruction of that loop. What comes after it is left to the
+    /// interpreter: it runs once, and the next loop has a body of its own.
+    last: u32,
+    /// The block it starts with.
+    root: usize,
+    /// It is only looked at what registers are likely to hold, so steps
+    /// without code do not end it.
+    probing: bool,
 
     // Analysis.
     entry: Vec<Option<State>>,
@@ -376,7 +389,11 @@ struct Graph {
 }
 
 impl Graph {
-    fn new(blocks: usize, edges: &BTreeSet<(usize, usize)>) -> Result<Self, SkipReason> {
+    fn new(
+        blocks: usize,
+        edges: &BTreeSet<(usize, usize)>,
+        root: usize,
+    ) -> Result<Self, SkipReason> {
         let mut successors = vec![Vec::new(); blocks];
         let mut predecessors = vec![Vec::new(); blocks];
         for &(from, to) in edges {
@@ -385,8 +402,8 @@ impl Graph {
         }
         let mut postorder = Vec::with_capacity(blocks);
         let mut seen = vec![false; blocks];
-        let mut stack = vec![(0, 0)];
-        seen[0] = true;
+        let mut stack = vec![(root, 0)];
+        seen[root] = true;
         while let Some((block, next)) = stack.pop() {
             // Highest first, so that source order survives where it can.
             let count = successors[block].len();
@@ -409,7 +426,7 @@ impl Graph {
         // Cooper, Harvey and Kennedy's iteration, on reverse postorder
         // positions.
         let mut dominator = vec![usize::MAX; blocks];
-        dominator[0] = 0;
+        dominator[root] = root;
         let meet = |dominator: &[usize], mut a: usize, mut b: usize| {
             while a != b {
                 while order[a] > order[b] {
@@ -512,6 +529,30 @@ pub(super) fn body_name(target: FunctionRef) -> String {
     format!("aot2_u{}_f{}", target.unit.0, target.function)
 }
 
+/// The body that starts at the loop at `pc`.
+pub(super) fn loop_name(target: FunctionRef, pc: u32) -> String {
+    format!("{}_l{pc}", body_name(target))
+}
+
+/// The outermost loops of a function: the instruction that others behind it
+/// jump back to, and the last one that is part of the loop.
+pub(super) fn loops(f: &Function) -> Vec<(u32, u32)> {
+    let mut found: Vec<(u32, u32)> = (0..)
+        .zip(&f.instructions)
+        .filter_map(|(pc, &op)| Some((super::flow::target(Kind::Op(op))?.0, pc)))
+        .filter(|&(start, end)| start <= end)
+        .collect();
+    found.sort_unstable();
+    let mut loops: Vec<(u32, u32)> = Vec::new();
+    for (start, end) in found {
+        match loops.last_mut() {
+            Some((_, last)) if start <= *last => *last = end.max(*last),
+            _ => loops.push((start, end)),
+        }
+    }
+    loops
+}
+
 /// Functions no body can stand for, whatever their instructions.
 pub(super) fn eligible(unit: &CompiledUnit, f: &Function) -> Result<(), SkipReason> {
     if f.is_generator {
@@ -547,7 +588,6 @@ pub(super) fn called_name(unit: &CompiledUnit, op: I) -> Option<String> {
 /// function that asks for its arguments with `func_get_args()`, which the
 /// interpreter answers from the waiting frame.
 fn reads_names(unit: &CompiledUnit, f: &Function) -> bool {
-    use phera_bytecode::PathBase;
     let known = |op: &I| {
         matches!(op, I::BuiltinFrame { .. })
             || called_name(unit, *op).is_some_and(|name| {
@@ -555,16 +595,23 @@ fn reads_names(unit: &CompiledUnit, f: &Function) -> bool {
                 asks.contains(&&*name) || bridge::SCOPE_READERS.contains(&&*name)
             })
     };
+    let includes = |op: &I| matches!(op, I::Include { .. });
+    !f.instructions.iter().any(known)
+        || f.instructions.iter().any(includes)
+        || writes_names(unit, f)
+}
+
+/// [`reads_names`] for `{main}`, which the compiler always marks: any file
+/// may be included. That is an exit there, after which its frame has all of
+/// its variables again.
+fn writes_names(unit: &CompiledUnit, f: &Function) -> bool {
+    use phera_bytecode::PathBase;
     let named = |path: &phera_bytecode::Path| matches!(path.base, PathBase::Named(_));
     let reaches = |op: &I| {
-        matches!(
-            op,
-            I::Eval { .. } | I::Include { .. } | I::BindDynamicGlobal { .. }
-        ) || called_name(unit, *op).is_some_and(|name| ["extract", "parse_str"].contains(&&*name))
+        matches!(op, I::Eval { .. } | I::BindDynamicGlobal { .. })
+            || called_name(unit, *op).is_some_and(|name| ["extract", "parse_str"].contains(&&*name))
     };
-    !f.instructions.iter().any(known)
-        || f.paths.iter().any(named)
-        || f.instructions.iter().any(reaches)
+    f.paths.iter().any(named) || f.instructions.iter().any(reaches)
 }
 
 /// A function short enough to evaluate inside its callers, and without any
@@ -632,8 +679,106 @@ impl<'a> Body<'a> {
         target: FunctionRef,
         mode: Mode,
     ) -> Result<Lowered, SkipReason> {
+        let mut body = Self::new(world, config, compiled, target, mode)?;
+        let state = body.entry_state();
+        body.analyze(state)?;
+        body.emit()
+    }
+
+    /// A body that takes over from the interpreter where a loop starts its
+    /// next turn, for a loop that began in the interpreter: in `{main}`, or
+    /// in a function whose body left before the loop was over.
+    ///
+    /// ```text
+    /// interpreter: … turn 65536 ─┐ registers     ┌─> …
+    /// this body:                 └─> turn 65537 ─┘ where it leaves
+    /// ```
+    ///
+    /// What the registers hold there when the function runs from its start is
+    /// not certain here: the interpreter also goes on where a body would have
+    /// left. So these types are what the runtime checks, once, on entry.
+    pub fn lower_loop(
+        world: &'a World<'a>,
+        config: &'a Aot2Config,
+        compiled: &'a CompiledSet,
+        target: FunctionRef,
+        pc: u32,
+    ) -> Result<Lowered, SkipReason> {
+        let mut body = Self::new(world, config, compiled, target, Mode::Body)?;
+        // Their variables are references, which no body takes over.
+        let binds = |op: &I| matches!(op, I::BindStatic { .. } | I::BindGlobal { .. });
+        if body.f.instructions.iter().any(binds) {
+            return Err(SkipReason::Captures);
+        }
+        let step = body
+            .flow
+            .step_at(phera_bytecode::Target(pc))
+            .filter(|&step| body.flow.is_start(step) && body.flow.steps[step].pc == pc)
+            .ok_or(SkipReason::Malformed)?;
+        if body.flow.open_plans(step).next().is_some() {
+            return Err(SkipReason::Malformed);
+        }
+        let root = body.flow.block_at(step);
+        let state = body.entry_state();
+        body.probing = true;
+        body.analyze(state)?;
+        let known = body.entry[root].take();
+        body.probing = false;
+        let state = body.loop_state(step, known.as_ref());
+        body.start = Some(pc);
+        body.root = root;
+        let loops = loops(body.f).into_iter();
+        body.last = loops
+            .filter(|&(start, _)| start == pc)
+            .map(|(_, last)| last)
+            .next()
+            .ok_or(SkipReason::Malformed)?;
+        body.entry.fill(None);
+        body.edges.clear();
+        body.throwers.fill(u32::MAX);
+        body.reps.fill(0);
+        body.changed.clear();
+        body.analyze(state)?;
+        body.emit()
+    }
+
+    /// The registers a loop needs, `known` being what they are when the
+    /// function ran from its start.
+    fn loop_state(&mut self, step: usize, known: Option<&State>) -> State {
+        let locals = self.f.locals.len();
+        (0..self.flow.slots)
+            .map(|slot| {
+                let is_live = self.flow.live.contains(step, slot);
+                let is_iterator = slot >= self.flow.first_iterator;
+                if slot >= self.flow.first_pending {
+                    return Slot::EMPTY;
+                }
+                match known.map(|known| known[slot]) {
+                    Some(value) if value.rep() == Rep::Empty || value == Slot::UNDEF => value,
+                    Some(value) => Slot::typed(value.ty()),
+                    None if is_iterator && is_live => Slot::of(SoundMask::RESOURCE),
+                    None if is_live || slot < locals => {
+                        Slot::of(SoundMask(VALUE.0 | SoundMask::UNDEF.0))
+                    }
+                    None => Slot::EMPTY,
+                }
+            })
+            .collect()
+    }
+
+    fn new(
+        world: &'a World<'a>,
+        config: &'a Aot2Config,
+        compiled: &'a CompiledSet,
+        target: FunctionRef,
+        mode: Mode,
+    ) -> Result<Self, SkipReason> {
         let (unit, f) = world.function(target).ok_or(SkipReason::Malformed)?;
-        eligible(unit, f)?;
+        if !world.is_main(target) {
+            eligible(unit, f)?;
+        } else if writes_names(unit, f) {
+            return Err(SkipReason::DynamicScope);
+        }
         if world.is_trait_method(target) {
             return Err(SkipReason::TraitMethod);
         }
@@ -672,6 +817,10 @@ impl<'a> Body<'a> {
             scope: owner,
             is_static: world.is_static(target),
             mode,
+            start: None,
+            last: u32::MAX,
+            root: 0,
+            probing: false,
             entry: vec![None; blocks],
             edges: BTreeSet::new(),
             throwers: vec![u32::MAX; f.handlers.len()],
@@ -701,9 +850,7 @@ impl<'a> Body<'a> {
             absorbed: None,
         };
         body.statics = body.written_statics();
-        body.analyze()?;
-        body.graph = Graph::new(blocks, &body.edges)?;
-        body.emit()
+        Ok(body)
     }
 
     fn entry_state(&mut self) -> State {
@@ -714,21 +861,23 @@ impl<'a> Body<'a> {
             *slot = parameter(self.world, self.target, self.f, index);
             slot.owned &= self.mode == Mode::Body;
         }
-        for (index, &slot) in state.iter().enumerate() {
-            self.note_rep(index, slot);
-        }
         state
     }
 
-    fn analyze(&mut self) -> Result<(), SkipReason> {
-        self.entry[0] = Some(self.entry_state());
-        self.changed.insert(0);
+    /// Finds what every block starts with when the body starts with `state`.
+    fn analyze(&mut self, state: State) -> Result<(), SkipReason> {
+        for (index, &slot) in state.iter().enumerate() {
+            self.note_rep(index, slot);
+        }
+        self.entry[self.root] = Some(state);
+        self.changed.insert(self.root);
         while let Some(block) = self.changed.pop_first() {
             self.out.clear();
             self.block(block);
-            if let Some(reason) = self.failure {
+            if let Some(reason) = self.failure.take_if(|_| !self.probing) {
                 return Err(reason);
             }
+            self.failure = None;
         }
         self.out.clear();
         self.callees.clear();
@@ -739,9 +888,10 @@ impl<'a> Body<'a> {
     }
 
     fn emit(mut self) -> Result<Lowered, SkipReason> {
+        self.graph = Graph::new(self.entry.len(), &self.edges, self.root)?;
         self.emitting = true;
         self.depth = 3;
-        self.tree(0);
+        self.tree(self.root);
         if let Some(reason) = self.failure {
             return Err(reason);
         }
@@ -750,15 +900,27 @@ impl<'a> Body<'a> {
             Mode::Body => self.render_body(&code)?,
             Mode::Leaf => self.render_leaf(&code),
         };
+        let wants = match self.start {
+            Some(_) => self
+                .wanted()
+                .map(|(slot, value)| (slot, value.ty()))
+                .collect(),
+            None => Vec::new(),
+        };
+        let words = match self.start {
+            Some(_) => self.reached(),
+            None => self.flow.words,
+        };
         Ok(Lowered {
             source,
             callees: self.callees,
             leaves: self.leaves,
             named: self.named,
             slow_calls: self.slow_calls,
-            words: self.flow.words,
+            words,
             sites: self.sites.len(),
             worth: self.worth,
+            wants,
         })
     }
 
@@ -816,6 +978,10 @@ impl<'a> Body<'a> {
             return self.landing(handler, &mut state);
         }
         let mut index = self.flow.starts[block];
+        if !self.covers(self.flow.steps[index].pc) {
+            self.at = index;
+            return self.decline(&state);
+        }
         let depth = self.graph.depth.get(block).copied().unwrap_or(0);
         let mut worth = Worth::default();
         loop {
@@ -899,6 +1065,11 @@ impl<'a> Body<'a> {
         }
     }
 
+    /// Whether an instruction is among those the body has code for.
+    fn covers(&self, pc: u32) -> bool {
+        pc <= self.last && self.start.is_none_or(|start| start <= pc)
+    }
+
     /// Where an exception arrives: drops what the `try` block had under way
     /// and gives the handler its exception.
     fn landing(&mut self, handler: usize, state: &mut State) {
@@ -954,6 +1125,7 @@ impl<'a> Body<'a> {
         let handler = landing_of(self.f, pc)?;
         self.f.handlers[handler]
             .catch
+            .filter(|target| self.covers(target.0))
             .map(|_| self.flow.starts.len() + handler)
     }
 
@@ -1491,8 +1663,35 @@ impl<'a> Body<'a> {
         Some(format!("DENSE_CLASS | {temp}"))
     }
 
+    /// The name of the generated function.
+    fn name(&self) -> String {
+        match self.start {
+            Some(pc) => loop_name(self.target, pc),
+            None => body_name(self.target),
+        }
+    }
+
     fn static_name(&self) -> String {
-        body_name(self.target).to_uppercase()
+        self.name().to_uppercase()
+    }
+
+    /// Steps in blocks that this body can come to.
+    fn reached(&self) -> usize {
+        let ends = self.flow.starts.iter().skip(1).copied();
+        let ends = ends.chain([self.flow.steps.len()]);
+        let blocks = self.flow.starts.iter().zip(ends).zip(&self.entry);
+        blocks
+            .filter(|(_, entry)| entry.is_some())
+            .map(|((start, end), _)| end - start)
+            .sum()
+    }
+
+    /// The registers a body that starts at a loop takes over.
+    fn wanted(&self) -> impl Iterator<Item = (usize, Slot)> {
+        let state = self.entry[self.root].iter().flatten().copied();
+        state
+            .enumerate()
+            .filter(|&(_, value)| value.rep() != Rep::Empty && value != Slot::UNDEF)
     }
 
     /// The parameters as `enter` and the slow calls take them.
@@ -1554,17 +1753,66 @@ impl<'a> Body<'a> {
         )
     }
 
-    fn render_body(&self, code: &str) -> Result<String, SkipReason> {
-        let (parameters, locals) = self.signature();
-        let name = body_name(self.target);
-        let arity = self.f.parameters.len();
+    /// The first lines of a body that starts at a loop: it takes the
+    /// registers from an array, in the order of [`Body::wanted`].
+    fn loop_head(&self) -> String {
+        let wanted: Vec<_> = self.wanted().collect();
+        let names: Vec<String> = wanted.iter().map(|(slot, _)| format!("a{slot}")).collect();
         let mut text = format!(
-            "/// {}\n#[inline(never)]\npub fn {name}_a{arity}<R: Aot2Runtime>(rt: &mut R, this: u32{parameters}) -> Aot2Exit {{\n{locals}",
-            doc(&self.f.name)
+            "/// {}, from a loop on\n#[inline(never)]\npub fn {}<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {{\n    let &[{}] = regs else {{ return Aot2Exit::DECLINED }};\n",
+            doc(&self.f.name),
+            self.name(),
+            names.join(", ")
         );
-        text.push_str(&self.switch_off_check());
+        for slot in 0..self.flow.slots {
+            if self.reps[slot] == 0 {
+                continue;
+            }
+            let given = wanted.iter().find(|(wanted, _)| *wanted == slot);
+            let given = given.map(|&(_, value)| {
+                let word = Self::unbox(value, &format!("a{slot}"));
+                (value.rep(), word)
+            });
+            let (name, start) = match (self.pure(slot), given) {
+                (Some(Rep::Int), given) => ("i", given.map_or("0i64".to_owned(), |it| it.1)),
+                (Some(Rep::Bool), given) => ("b", given.map_or("false".to_owned(), |it| it.1)),
+                (Some(Rep::Float), given) => ("f", given.map_or("0f64".to_owned(), |it| it.1)),
+                (_, None) => ("r", "Aot2Val::UNDEF".to_owned()),
+                (_, Some((rep, word))) => (
+                    "r",
+                    match rep {
+                        Rep::Int => format!("Aot2Val::raw_int({word})"),
+                        Rep::Bool => format!("Aot2Val::raw_bool({word})"),
+                        Rep::Float => format!("Aot2Val::raw_float({word})"),
+                        _ => word,
+                    },
+                ),
+            };
+            let _ = writeln!(text, "    let mut {name}{slot} = {start};");
+        }
+        text
+    }
+
+    fn render_body(&self, code: &str) -> Result<String, SkipReason> {
+        let arity = self.f.parameters.len();
+        let mut text = if self.start.is_some() {
+            self.loop_head()
+        } else {
+            let (parameters, locals) = self.signature();
+            let mut text = format!(
+                "/// {}\n#[inline(never)]\npub fn {}_a{arity}<R: Aot2Runtime>(rt: &mut R, this: u32{parameters}) -> Aot2Exit {{\n{locals}",
+                doc(&self.f.name),
+                self.name(),
+            );
+            text.push_str(&self.switch_off_check());
+            text
+        };
+        let entry = match self.start {
+            Some(_) => String::new(),
+            None => self.entry_wrapper(),
+        };
         if self.sites.is_empty() {
-            let _ = write!(text, "{code}}}\n{}", self.entry_wrapper());
+            let _ = write!(text, "{code}}}\n{entry}");
             return Ok(text);
         }
         // Dense numbers for the registers any site mentions. Parameters come
@@ -1604,7 +1852,7 @@ impl<'a> Body<'a> {
                 );
             }
         }
-        text.push_str(&self.entry_wrapper());
+        text.push_str(&entry);
         text.push_str(&self.render_table(&slots));
         Ok(text)
     }

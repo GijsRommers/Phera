@@ -1,0 +1,224 @@
+//! Entering compiled code where a loop starts its next turn.
+//!
+//! ```php
+//! for ($i = 0; $i < 1_000_000; $i++) { $total += area($shapes[$i % 8]); }
+//! ```
+//!
+//! A body is entered with its function. The loops of `{main}` have no such
+//! moment, and a body that left before its loop leaves that loop to the
+//! interpreter. So a loop has a body of its own ([`super::LoopRow`]), and the
+//! interpreter, which stops after every `YIELD_AFTER_STEPS` turns anyway, looks
+//! then whether it stands at one:
+//!
+//! ```text
+//! interpreter  … turn 65536 | registers match? ─> body: turn 65537 … end
+//! ```
+//!
+//! What the body relies on is what the registers hold, and that is checked
+//! here, once, before anything moves. Leaving is what leaving a function's
+//! body is: the frame is still there and gets its registers back.
+
+use phera_bytecode::facts::SoundMask;
+use phera_extension_api::NativeError;
+use phera_value::Value;
+
+use super::abi::Aot2Val;
+use super::frames::Leave;
+use super::program::{LoopRow, Wanted};
+use crate::Vm;
+use crate::calls::execution_loop::{BatchExit, YIELD_AFTER_STEPS};
+use crate::calls::frame::{Frame, IteratorState, TraversalMode};
+use crate::classes::Class;
+
+/// How many turns and calls the interpreter runs one by one to come to a
+/// loop's start, from wherever its budget ran out.
+const STEPS: usize = 64;
+/// Which of the innermost frames are looked at for a loop worth that.
+const FRAMES: usize = 4;
+/// A body that went round this often is entered again as soon as it left.
+const PAID_TURNS: u32 = 256;
+
+/// What came of a look at the current instruction.
+enum Look {
+    Ran(Option<Leave>),
+    /// No loop starts here.
+    Elsewhere,
+    /// The loop's body wants something else.
+    Refused,
+}
+
+impl Vm {
+    /// Goes on in compiled code after a [`BatchExit::Yield`], if a loop's
+    /// start is near.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn enter_aot2_loop(
+        &mut self,
+        stop: usize,
+        work: &mut usize,
+    ) -> Result<BatchExit, NativeError> {
+        for _ in 0..STEPS {
+            if !self.near_aot2_loop(stop) {
+                break;
+            }
+            let turns = self.aot2.rounds;
+            match self.run_aot2_loop(stop) {
+                Look::Ran(leave) => {
+                    if self.aot2.rounds.wrapping_sub(turns) >= PAID_TURNS {
+                        *work = YIELD_AFTER_STEPS - 1;
+                    }
+                    return leave.unwrap_or(Ok(BatchExit::Yield));
+                }
+                Look::Refused => break,
+                Look::Elsewhere => {}
+            }
+            *work = YIELD_AFTER_STEPS - 1;
+            let exit = self.run_batch_steps(stop, work)?;
+            if !matches!(exit, BatchExit::Yield) {
+                *work = 0;
+                return Ok(exit);
+            }
+        }
+        *work = 0;
+        Ok(BatchExit::Yield)
+    }
+
+    /// Whether one of the innermost frames of this run has a loop with a
+    /// body.
+    fn near_aot2_loop(&self, stop: usize) -> bool {
+        let Some(code) = self.code.aot2() else {
+            return false;
+        };
+        let own = self.call_stack.frames().get(stop..).unwrap_or_default();
+        let mut near = own.iter().rev().take(FRAMES);
+        near.any(|frame| !code.loops(frame.function).is_empty())
+    }
+
+    /// Runs the body that starts where the current frame stands.
+    fn run_aot2_loop(&mut self, stop: usize) -> Look {
+        let (Some(&frame), Some(code)) = (self.call_stack.current(), self.code.aot2()) else {
+            return Look::Refused;
+        };
+        let rows = code.loops(frame.function);
+        let at = rows.binary_search_by_key(&(frame.ip() as u32), |row| row.pc);
+        let (Some(number), Ok(at)) = (code.number(frame.function), at) else {
+            return Look::Elsewhere;
+        };
+        let row = &rows[at];
+        if !self.aot2_world_holds()
+            || self.object_ids.has_due()
+            || !self.stands_in(frame)
+            || !self.is_loop_state(frame, row)
+        {
+            return Look::Refused;
+        }
+        let Some(this) = self.entered_as(frame) else {
+            return Look::Refused;
+        };
+        let regs = self.take_loop_state(frame, row.wants);
+        if let Some(code) = self.code.aot2() {
+            code.program.count_loop();
+        }
+        let entry = |vm: &mut Self, handle| (row.entry)(vm, handle, &regs);
+        Look::Ran(self.run_body(frame, number, this, entry, stop, true))
+    }
+
+    /// Whether the frame holds what the loop's body takes over, and nothing
+    /// that would be lost.
+    fn is_loop_state(&mut self, frame: Frame, row: &LoopRow) -> bool {
+        let base = frame.base();
+        let body = self.code.function(frame.function);
+        let (locals, registers) = (body.locals.len(), usize::from(body.registers));
+        // The variables of the script are nobody else's only while no file
+        // runs in its scope.
+        let is_main = self.code.facts(frame.function).unit_first == frame.function;
+        if is_main && self.call_stack.depth() != 1
+            || self.call_stack.has_calls_from(base)
+            || self
+                .finally_stack
+                .last()
+                .is_some_and(|saved| saved.frame_base >= base)
+        {
+            return false;
+        }
+        let wanted = |slot: usize| row.wants.iter().any(|want| want.slot as usize == slot);
+        let is_set = |slot| matches!(self.registers.stored_at(base + slot), Some(Some(_)));
+        if (0..locals).any(|slot| is_set(slot) && !wanted(slot)) {
+            return false;
+        }
+        row.wants.iter().all(|want| {
+            let slot = want.slot as usize;
+            if slot >= registers {
+                let loops = self.call_stack.current_iterators_present();
+                let state = loops.and_then(|loops| loops.get_mut((slot - registers) as u16));
+                return state.is_some_and(|state| walks_array(state));
+            }
+            match self.registers.stored_at(base + slot) {
+                Some(Some(value)) => self.is_wanted(value, want),
+                _ => want.mask & SoundMask::UNDEF.0 != 0,
+            }
+        })
+    }
+
+    fn is_wanted(&self, value: &Value, want: &Wanted) -> bool {
+        let kind = match value {
+            Value::Null => SoundMask::NULL,
+            Value::Bool(false) => SoundMask::FALSE,
+            Value::Bool(true) => SoundMask::TRUE,
+            Value::Int(_) => SoundMask::INT,
+            Value::Float(_) => SoundMask::FLOAT,
+            Value::String(_) | Value::InternedStr(_) => SoundMask::STRING,
+            Value::Array(_) => SoundMask::ARRAY,
+            Value::Object(_) => SoundMask::OBJECT,
+            // A reference, or what no body knows.
+            _ => return false,
+        };
+        if want.mask & kind.0 == 0 {
+            return false;
+        }
+        let (Value::Object(object), Some((exact, class))) = (value, want.class) else {
+            return true;
+        };
+        let own = object.class.as_any().downcast_ref::<Class>();
+        let (Some(own), Some(class)) = (own, self.aot2.class_index(class)) else {
+            return false;
+        };
+        own.index == class || !exact && own.derives_from_index(class)
+    }
+
+    /// Empties the frame's registers into the list the body takes.
+    fn take_loop_state(&mut self, frame: Frame, wants: &[Wanted]) -> Vec<Aot2Val> {
+        let base = frame.base();
+        let registers = usize::from(self.code.function(frame.function).registers);
+        let mut regs = Vec::with_capacity(wants.len());
+        for want in wants {
+            let slot = want.slot as usize;
+            let word = if slot >= registers {
+                let loops = self.call_stack.current_iterators_mut();
+                let state = loops.remove(&((slot - registers) as u16));
+                state.map_or(Aot2Val::UNDEF, |state| {
+                    self.request_heap_mut().continue_iter(state)
+                })
+            } else {
+                let value = self.registers.take_defined(base + slot);
+                value.map_or(Aot2Val::UNDEF, |value| {
+                    self.request_heap_mut().import(value)
+                })
+            };
+            regs.push(word);
+        }
+        self.call_stack.settle_iterators();
+        // Temporaries nothing reads any more.
+        let window = crate::calls::pending::php_window(&self.code, frame.function);
+        self.registers.clear_arguments(base, window);
+        regs
+    }
+}
+
+fn walks_array(state: &IteratorState) -> bool {
+    state.snapshot.is_some()
+        && state.traversal.is_none()
+        && state.traversal_mode == TraversalMode::Value
+        && state.property_hooks.is_none()
+        && state.source.is_none()
+}

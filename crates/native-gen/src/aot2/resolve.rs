@@ -261,6 +261,48 @@ impl<'a> World<'a> {
         }
     }
 
+    /// Whether `function` is the top-level code of a file.
+    pub fn is_main(&self, function: FunctionRef) -> bool {
+        function.function == 0 && (function.unit.0 as usize) < self.program.units.len()
+    }
+
+    /// Whether the variables of the script's top-level code are only ever
+    /// named there, so that a body may keep them to itself: no function
+    /// binds a global or reads `$GLOBALS`, and no code runs that the build
+    /// did not see.
+    pub fn owns_its_globals(&self) -> bool {
+        use phera_bytecode::{Instruction as I, PathBase};
+        let holds = self.program.facts.audit.holds;
+        let sealed = holds.contains(Assumptions::SEALED_NAMES)
+            && holds.contains(Assumptions::SEALED_HIERARCHY);
+        let mut functions = self
+            .program
+            .units
+            .iter()
+            .flat_map(|unit| std::iter::once(&unit.unit.main).chain(&unit.unit.functions));
+        let mut names = self
+            .program
+            .units
+            .iter()
+            .flat_map(|unit| &unit.unit.symbols);
+        let shares = |op: &I| match op {
+            I::BindGlobal { .. } | I::BindDynamicGlobal { .. } | I::Eval { .. } => true,
+            I::Include { .. } => !sealed,
+            _ => false,
+        };
+        !functions.any(|f| {
+            f.instructions.iter().any(shares)
+                || f.paths
+                    .iter()
+                    .any(|path| matches!(path.base, PathBase::Globals | PathBase::GlobalNamed { .. }))
+        })
+            // Without a function of its own it includes files.
+            && !names.any(|name| {
+                let name = name.name.trim_start_matches('\\');
+                name.to_ascii_lowercase().starts_with("spl_autoload")
+            })
+    }
+
     pub fn owner(&self, function: FunctionRef) -> Option<(ClassRef, MethodFlags)> {
         self.owners.get(&function).copied()
     }

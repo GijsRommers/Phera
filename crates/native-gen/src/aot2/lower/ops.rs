@@ -34,14 +34,34 @@ impl Body<'_> {
     pub(super) fn side_exit(&mut self, state: &mut State) -> Next {
         match self.bridge_step(state) {
             Some(next) => next,
+            None if self.probing => self.guess(state),
             None => self.abandon(state),
         }
+    }
+
+    /// Goes on as if the interpreter had run this step.
+    fn guess(&mut self, state: &mut State) -> Next {
+        let kind = self.flow.steps[self.at].kind;
+        let writes = |slot| super::super::flow::writes(self.f, kind, Reg(slot as u16));
+        let written: Vec<usize> = (0..self.flow.first_iterator)
+            .filter(|&slot| writes(slot))
+            .collect();
+        for slot in written {
+            // More than one is likely not to be what it does, but what is not
+            // known about it.
+            let value = match state[slot].mask.contains(SoundMask::UNDEF) {
+                true => Slot::of(SoundMask(super::VALUE.0 | SoundMask::UNDEF.0)),
+                false => Slot::VALUE,
+            };
+            self.set(state, slot, value, "");
+        }
+        Next::Continue
     }
 
     /// Hands the rest of this activation to the interpreter.
     pub(super) fn abandon(&mut self, state: &State) -> Next {
         // A body that always does so before its first branch only adds work.
-        if self.current == 0 {
+        if self.current == self.root {
             self.failure = Some(super::SkipReason::Unsupported(self.pc()));
         }
         self.decline(state);
@@ -500,6 +520,10 @@ impl Body<'_> {
             I::Throw { source } => {
                 self.is_cold = true;
                 return self.throw(state, source);
+            }
+            // `{main}` ends in the interpreter, which has more to do then.
+            I::Return { .. } | I::ReturnNull if self.world.is_main(self.target) => {
+                return self.side_exit(state);
             }
             I::Return { src } => return self.give_back(state, src),
             I::ReturnNull => return self.give_back_null(state),

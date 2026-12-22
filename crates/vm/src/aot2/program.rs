@@ -90,6 +90,30 @@ pub fn fallback_sites(
     })
 }
 
+/// A register that a body starting at a loop takes over from the frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Wanted {
+    /// Past the registers: a running `foreach`.
+    pub slot: u16,
+    /// The kinds of value it may hold, as in
+    /// [`SoundMask`](phera_bytecode::facts::SoundMask).
+    pub mask: u16,
+    /// An object is of exactly this class, by its number, or (`false`) of it
+    /// or one below it.
+    pub class: Option<(bool, u32)>,
+}
+
+/// A body that starts at a loop of a function, or of `{main}`.
+#[derive(Clone, Copy)]
+pub struct LoopRow {
+    pub function: u32,
+    /// The instruction the loop goes back to.
+    pub pc: u32,
+    /// What it takes, in the order it takes them.
+    pub wants: &'static [Wanted],
+    pub entry: Aot2Entry<Vm>,
+}
+
 /// The generated tables.
 #[derive(Clone, Copy)]
 pub struct ProgramTables {
@@ -115,6 +139,8 @@ pub struct ProgramTables {
     /// The compiled functions whose callers announce themselves on the
     /// shadow stack before a direct call, ascending.
     pub observers: &'static [u32],
+    /// Ascending by function, then by instruction.
+    pub loops: &'static [LoopRow],
 }
 
 /// How often a function was entered, and left before its end.
@@ -163,6 +189,8 @@ pub struct Aot2Program {
     tallies: Box<[Tally]>,
     /// The VMs that entered a body so far.
     vms: AtomicU32,
+    /// How often a loop went on in a body of its own.
+    loops: AtomicU32,
     /// Where bodies left. Only filled when somebody asked ([`Aot2Program::record_leaves`]).
     leaves: OnceLock<Mutex<Leaves>>,
 }
@@ -239,6 +267,7 @@ impl Aot2Program {
                 .collect(),
             tallies: (0..functions).map(|_| Tally::default()).collect(),
             vms: AtomicU32::new(0),
+            loops: AtomicU32::new(0),
             leaves: OnceLock::new(),
             tables,
         }
@@ -255,6 +284,23 @@ impl Aot2Program {
 
     pub fn bodies(&self) -> usize {
         self.tables.entries.len()
+    }
+
+    /// The bodies that start at a loop of this function.
+    pub(super) fn loops_of(&self, function: u32) -> &'static [LoopRow] {
+        let loops = self.tables.loops;
+        let first = loops.partition_point(|row| row.function < function);
+        let count = loops[first..].partition_point(|row| row.function == function);
+        &loops[first..first + count]
+    }
+
+    /// How often a loop went on in a body of its own.
+    pub fn loops_entered(&self) -> u32 {
+        self.loops.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn count_loop(&self) {
+        self.loops.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(super) fn tables(&self) -> &ProgramTables {
@@ -462,6 +508,12 @@ impl Aot2Program {
             ran.len(),
             sum(|row| row.1),
             sum(|row| row.2)
+        );
+        let _ = writeln!(
+            text,
+            "aot2: {} loops; entered {} times",
+            self.tables.loops.len(),
+            self.loops_entered()
         );
         for &(number, entered, left) in &ran {
             let off = if self.is_off(number) { " off" } else { "" };
