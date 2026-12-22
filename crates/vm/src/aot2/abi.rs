@@ -546,6 +546,17 @@ pub trait Aot2Runtime: Aot2Finish {
     /// `$this->p .= $value`, in place when the string is not shared.
     #[must_use]
     fn append_prop_slot(&mut self, this: u32, slot: u32, value: Aot2Val) -> bool;
+    /// `array_pop($this->p)`: a built-in function of
+    /// [`crate::aot2::CHANGES_ARRAYS`] on the array in a slot, with the
+    /// arguments behind the first. Declines before any effect.
+    fn change_prop_slot(
+        &mut self,
+        symbol: u32,
+        this: u32,
+        slot: u32,
+        args: &[Aot2Val],
+        take: u32,
+    ) -> Aot2Res;
     /// `$this->p[k1][k2] = $value`. An `UNDEF` key appends. Declines unless
     /// the slot holds an array.
     #[must_use]

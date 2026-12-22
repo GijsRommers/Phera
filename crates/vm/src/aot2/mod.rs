@@ -18,7 +18,7 @@ mod words;
 mod world;
 
 pub use crate::fast_tier::{Kernel, kernel_functions};
-pub use natives::{NativeFacts, native_facts};
+pub use natives::{CHANGES_ARRAYS, NativeFacts, native_facts};
 pub use program::{
     Aot2Entry, Aot2Program, ClassRow, ClosureRow, CopyRow, LoopRow, ProgramTables, UnitRow, Wanted,
     fallback_sites, layout_hash,

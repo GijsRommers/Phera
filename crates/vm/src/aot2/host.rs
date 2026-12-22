@@ -241,7 +241,7 @@ impl Vm {
     }
 
     #[inline(always)]
-    fn aot2_object(&self, handle: u32) -> Option<&Object> {
+    pub(super) fn aot2_object(&self, handle: u32) -> Option<&Object> {
         let object = self.request_heap().object(handle)?;
         if self.classes.has_lazy_objects && object.lazy().is_some() {
             return None;
@@ -881,6 +881,20 @@ impl Aot2Runtime for Vm {
             })
             .flatten()
             .is_some()
+    }
+    fn change_prop_slot(
+        &mut self,
+        symbol: u32,
+        this: u32,
+        slot: u32,
+        args: &[Aot2Val],
+        take: u32,
+    ) -> Aot2Res {
+        let answer = match self.aot2_target(symbol) {
+            Target::Native(id) => self.native_on_slot(id, (this, slot), args, take),
+            _ => None,
+        };
+        answer.map_or(Aot2Res::DECLINED, Aot2Res::new)
     }
     fn write_prop_path(&mut self, this: u32, slot: u32, keys: &[Aot2Val], value: Aot2Val) -> bool {
         let value = self.request_heap().export(value);

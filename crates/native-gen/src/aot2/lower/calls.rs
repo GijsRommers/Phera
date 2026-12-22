@@ -30,7 +30,7 @@ use super::{
 
 /// An argument at the moment of the call.
 #[derive(Debug, Clone, Copy)]
-enum Given {
+pub(super) enum Given {
     /// `take`: the call empties the register.
     Reg {
         reg: usize,
@@ -1569,7 +1569,7 @@ impl Body<'_> {
         self.finish_boxed(state, value, temp, dst, discard, &[])
     }
 
-    fn native_answer(&self, id: u32) -> Slot {
+    pub(super) fn native_answer(&self, id: u32) -> Slot {
         match self.config.natives[id as usize].returns {
             SoundMask::NONE => Slot::VALUE,
             mask => Slot::of(mask),
@@ -1796,7 +1796,7 @@ impl Body<'_> {
 
     /// The arguments as borrowed boxes, the mask of those the call takes over
     /// and the boxes to drop afterwards.
-    fn boxed_args(
+    pub(super) fn boxed_args(
         &mut self,
         state: &State,
         args: &[Given],
@@ -2352,7 +2352,7 @@ impl Body<'_> {
     // Afterwards.
 
     /// As [`Self::finish`], with the value still in its box.
-    fn finish_boxed(
+    pub(super) fn finish_boxed(
         &mut self,
         state: &mut State,
         value: Slot,
@@ -2494,7 +2494,7 @@ fn leaf_drops(state: &State, args: &[Given]) -> String {
         .join(" ")
 }
 
-fn take_args(state: &mut State, args: &[Given]) {
+pub(super) fn take_args(state: &mut State, args: &[Given]) {
     for reg in taken(args) {
         state[reg] = Slot::EMPTY;
     }

@@ -14,7 +14,7 @@
 
 use phera_bytecode::TypeMask;
 use phera_extension_api::{FunctionEntry, NativeFn, NativeId, Registry, StringWindowFn};
-use phera_value::{ShortStr, Value};
+use phera_value::{PhpArray, ShortStr, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -28,6 +28,7 @@ use crate::calls::callback_binding::ArgumentBinding;
 use crate::calls::fast_natives::eval_borrowed;
 use crate::calls::native_signature::{exact_types, native_type};
 use crate::calls::sync_native::{NativeLink, PureNative};
+use crate::typed_references::dissolve_property;
 
 /// Functions whose answer depends on their arguments only, so that calling
 /// one a second time, for its diagnostic, changes nothing. Parameters by
@@ -177,6 +178,23 @@ const BY_REFERENCE: &[(&str, bool)] = &[
     ("reset", true),
     ("rsort", false),
     ("sort", false),
+];
+
+/// Functions of [`BY_REFERENCE`] that raise nothing for an array and
+/// arguments of the declared types, so they can run on the array of a
+/// property without anybody seeing the property meanwhile. A full array is
+/// the exception, and is looked for before.
+pub const CHANGES_ARRAYS: &[&str] = &[
+    "array_pop",
+    "array_push",
+    "array_shift",
+    "array_unshift",
+    "end",
+    "krsort",
+    "ksort",
+    "next",
+    "prev",
+    "reset",
 ];
 
 /// What a build has to know about a native function.
@@ -819,6 +837,67 @@ impl Vm {
         };
         self.write_back_refs((args, refs), values);
         self.after_native(place, result, call.dst)
+    }
+
+    /// [`CHANGES_ARRAYS`] on the array in slot `slot` of an object.
+    pub(super) fn native_on_slot(
+        &mut self,
+        id: NativeId,
+        (this, slot): (u32, u32),
+        args: &[Aot2Val],
+        take: u32,
+    ) -> Option<Aot2Val> {
+        let link = self.native_link(id)?;
+        let body = link.lean?;
+        let count = args.len() + 1;
+        if count > REFERRED || link.selects() || !link.takes(count) {
+            return None;
+        }
+        self.request_heap_mut().settle();
+        let mut values = [const { None }; REFERRED];
+        for (index, &arg) in args.iter().enumerate() {
+            let value = Some(self.request_heap().export(arg));
+            if arg.is_ref() || index + 1 < LINKED && !link.accepts_at(index + 1, &value) {
+                return None;
+            }
+            values[index + 1] = value;
+        }
+        // The object keeps the slot; for the call it is empty.
+        let object = self.aot2_object(this)?;
+        let array = object.update(|properties| {
+            properties.layout()?;
+            let target = properties.slot_mut(slot as usize)?;
+            if target.is_reference() && !dissolve_property(object, target) {
+                return None;
+            }
+            let has_room = |array: &PhpArray| {
+                let next = array.next_free_index();
+                next.is_some_and(|next| next.checked_add(count as i64).is_some())
+            };
+            match target {
+                Value::Array(array) if has_room(array) => {
+                    Some(std::mem::replace(target, Value::Null))
+                }
+                _ => None,
+            }
+        });
+        let cell = Rc::new(RefCell::new(array.flatten()?));
+        values[0] = Some(Value::Reference(Rc::clone(&cell)));
+        let answer = self.run_lean_quietly(body, &values[..count], true);
+        values[0] = None;
+        let array = match Rc::try_unwrap(cell) {
+            Ok(cell) => cell.into_inner(),
+            Err(cell) => cell.borrow().clone(),
+        };
+        self.aot2_object(this)?.update(|properties| {
+            if let Some(target) = properties.slot_mut(slot as usize) {
+                *target = array;
+            }
+        });
+        debug_assert!(answer.is_ok(), "a function that raises nothing");
+        let answer = answer.ok()?;
+        self.release_taken(args, take);
+        Some(self.request_heap_mut().import(answer))
     }
 
     fn write_back_refs(

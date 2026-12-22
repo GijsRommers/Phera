@@ -44,6 +44,7 @@ const HELPERS: &[Helper] = &[
     ("peek_prop_slot", 56, &[]),
     ("write_prop_slot", 160, &["inc_ref", "dec_ref"]),
     ("append_prop_slot", 240, &["append"]),
+    ("change_prop_slot", 280, &[]),
     ("write_prop_path", 320, &["write_dims"]),
     ("unset_prop_path", 240, &["unset_dims"]),
     ("peek_prop", 320, &[]),

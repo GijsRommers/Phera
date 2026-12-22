@@ -1723,14 +1723,26 @@ pub fn aot2_u0_f26_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     }
     let (site, exit): (u32, Aot2Exit) = 'x: {
         {
-            r0 = Aot2Val::UNDEF;
-            let mut t4 = [r0];
-            let t5 = bridge(rt, &AOT2_U0_F26, 0, this, 3, 1, &[0], &mut t4, &[]);
-            r0 = t4[0];
-            let t6 = match t5 {
-                Aot2Exit::Return(t6) => t6,
-                exit => break 'x (0, exit)
-            };
+            'm6: {
+                'q6: {
+                    let t10 = rt.change_prop_slot(39, this, 1, &[], 0);
+                    if t10.declined() {
+                        break 'q6;
+                    }
+                    let t10 = t10.val();
+                    r0 = t10;
+                    break 'm6;
+                }
+                // declined
+                r0 = Aot2Val::UNDEF;
+                let mut t7 = [r0];
+                let t8 = bridge(rt, &AOT2_U0_F26, 0, this, 3, 1, &[0], &mut t7, &[]);
+                r0 = t7[0];
+                let t9 = match t8 {
+                    Aot2Exit::Return(t9) => t9,
+                    exit => break 'x (0, exit)
+                };
+            }
             return Aot2Exit::Return(r0);
         }
     };

@@ -24,11 +24,13 @@ use phera_bytecode::{
     BinaryOp, BuiltinUnary, CallResult, CastKind, FetchMode, Function, Instruction as I, PathBase,
     PathId, Reg, SiteArgument,
 };
+use phera_vm::aot2::CHANGES_ARRAYS;
 
 use super::super::flow::{
     Arg, Kind, Plan, Reference, Step, is_bridged, may_convert, operands, writes,
 };
 use super::super::resolve::{Callee, World, references_of};
+use super::calls::{Given, take_args};
 use super::{Aot2Config, Body, Mode, Next, Operand, Rep, Slot, State, VALUE};
 
 /// Generated text, and where it has blocks inside.
@@ -181,6 +183,80 @@ impl Body<'_> {
             }
         }
         self.bridge(state, first, end)
+    }
+
+    /// `array_pop($this->stack)`: the function gets the array out of the
+    /// property's slot, instead of a reference the property would then have
+    /// to be. Only where the other arguments are ready.
+    pub(super) fn change_property(
+        &mut self,
+        state: &mut State,
+        index: usize,
+        last: usize,
+    ) -> Option<Next> {
+        let plan = self.flow.bridged.iter().find(|plan| plan.init == index)?;
+        let plan = plan.clone();
+        let init = self.behind_guards(self.flow.steps[index].pc);
+        let (I::InitCall { function }, Kind::Op(I::Call { dst, result, .. })) =
+            (self.f.instructions[init], self.flow.steps[last].kind)
+        else {
+            return None;
+        };
+        let only_sends = plan.plain && plan.sends.len() == last - index - 1;
+        let Callee::Native(name) = self.world.callee(self.home, function) else {
+            return None;
+        };
+        let [Arg::Path { path, .. }, others @ ..] = plan.args.as_slice() else {
+            return None;
+        };
+        if !only_sends || self.mode != Mode::Body || !CHANGES_ARRAYS.contains(&&*name) {
+            return None;
+        }
+        let args = self.ready(state, others, dst.index())?;
+        let native = self.world.native(&name)?;
+        let answer = self.native_answer(native);
+        let discard = result == CallResult::Discarded;
+        let symbol = self.symbol_id(function);
+        if self.is_temp(dst.index()) && !self.path_reads(*path, dst.index()) {
+            self.release(state, dst.index());
+        }
+        let fast = |body: &mut Self, state: &mut State| {
+            let (handle, slot) = body.plain_slot(state, *path)?;
+            let (texts, take, boxes) = body.boxed_args(state, &args);
+            let temp = body.temp();
+            body.line(&format!(
+                "let {temp} = rt.change_prop_slot({symbol}, {handle}, {slot}, &[{}], {take});",
+                texts.join(", ")
+            ));
+            body.drop_boxes(&boxes);
+            body.decline_if(state, &format!("{temp}.declined()"));
+            body.line(&format!("let {temp} = {temp}.val();"));
+            take_args(state, &args);
+            // What is left to do for the answer comes behind the call.
+            let at = std::mem::replace(&mut body.at, last);
+            body.finish_boxed(state, answer, &temp, dst.index(), discard, &[]);
+            body.at = at;
+            Some(())
+        };
+        self.attempt_or(state, None, fast, |body, state| {
+            Some(body.bridge_call(state, index, last))
+        })
+    }
+
+    /// Arguments that are in registers or constant, and have a value.
+    fn ready(&self, state: &State, args: &[Arg], dst: usize) -> Option<Vec<Given>> {
+        let given = |arg: &Arg| match *arg {
+            Arg::Reg { reg, take } => {
+                let has_value = state[reg].rep() != Rep::Empty
+                    && !state[reg].may_be(SoundMask::UNDEF)
+                    && self.bound(state, reg).is_none()
+                    && reg != dst;
+                has_value.then_some(Given::Reg { reg, take })
+            }
+            Arg::Const(id) => Some(Given::Const(id)),
+            _ => None,
+        };
+        args.iter().map(given).collect()
     }
 
     /// A call, or a closure with its captures, as a whole.
@@ -464,6 +540,17 @@ impl Body<'_> {
         made: Option<(usize, Slot)>,
         fast: impl FnOnce(&mut Self, &mut State) -> Option<()>,
     ) -> Option<Next> {
+        self.attempt_or(state, made, fast, Self::bridge_step)
+    }
+
+    /// The same with another way to go on where `fast` declines.
+    fn attempt_or(
+        &mut self,
+        state: &mut State,
+        made: Option<(usize, Slot)>,
+        fast: impl FnOnce(&mut Self, &mut State) -> Option<()>,
+        slow: impl FnOnce(&mut Self, &mut State) -> Option<Next>,
+    ) -> Option<Next> {
         if self.mode == Mode::Leaf || self.fallback.is_some() {
             return None;
         }
@@ -471,8 +558,8 @@ impl Body<'_> {
         let label = self.temps + 1;
         self.temps = label;
         self.depth += 1;
-        let mut slow = state.clone();
-        let bridged = self.bridge_step(&mut slow);
+        let mut later = state.clone();
+        let bridged = slow(self, &mut later);
         let slow_text = self.take_text();
         let mut quick = state.clone();
         self.depth += 1;
@@ -485,9 +572,9 @@ impl Body<'_> {
         done?;
         if let Some((dst, value)) = made {
             quick[dst] = value;
-            slow[dst] = value;
+            later[dst] = value;
         }
-        self.either(state, label, (quick, fast_text), (slow, slow_text));
+        self.either(state, label, (quick, fast_text), (later, slow_text));
         Some(Next::Continue)
     }
 

@@ -152,6 +152,8 @@ impl Liveness {
 pub(super) struct Flow {
     pub steps: Vec<Step>,
     pub plans: Vec<Plan>,
+    /// The ones the interpreter makes as a whole ([`Kind::Bridge`]).
+    pub bridged: Vec<Plan>,
     pub references: Vec<Reference>,
     /// Block starts, ascending. A landing follows for every handler.
     pub starts: Vec<usize>,
@@ -208,6 +210,7 @@ impl Flow {
         let mut flow = Self {
             steps,
             plans: Vec::new(),
+            bridged: Vec::new(),
             references: Vec::new(),
             starts: Vec::new(),
             live: Liveness::default(),
@@ -493,7 +496,8 @@ impl Flow {
                 |(first, step)| matches!(step.kind, Kind::Bridge { last } if first <= at && at <= last),
             )
         };
-        self.plans.retain(|plan| !inside(plan.init));
+        let plans = std::mem::take(&mut self.plans).into_iter();
+        (self.bridged, self.plans) = plans.partition(|plan| inside(plan.init));
         self.references.retain(|bound| !inside(bound.make));
     }
 

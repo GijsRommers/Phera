@@ -1140,6 +1140,15 @@ impl Body<'_> {
         Some(())
     }
 
+    /// The object and the slot of a declared property an array can be in.
+    pub(super) fn plain_slot(&mut self, state: &mut State, path: PathId) -> Option<(String, u32)> {
+        let Place::Property(handle, slot) = self.place(state, path)? else {
+            return None;
+        };
+        self.accepts(&slot, Slot::ARRAY)
+            .then_some((handle, slot.index))
+    }
+
     /// `<path> .= $src`.
     fn append_path(
         &mut self,

@@ -1175,6 +1175,16 @@ impl Aot2Runtime for Machine<'_> {
         self.set_slot(object, slot as usize, value);
         true
     }
+    fn change_prop_slot(
+        &mut self,
+        _symbol: u32,
+        _this: u32,
+        _slot: u32,
+        _args: &[Aot2Val],
+        _take: u32,
+    ) -> Aot2Res {
+        Aot2Res::DECLINED
+    }
     fn append_prop_slot(&mut self, this: u32, slot: u32, value: Aot2Val) -> bool {
         let object = self.this(this);
         let old = self.heap.slots(object)[slot as usize];

@@ -1166,14 +1166,26 @@ pub fn aot2_u0_f17_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r0 = Aot2Val::UNDEF;
-            let mut t4 = [r0];
-            let t5 = bridge(rt, &AOT2_U0_F17, 0, this, 3, 1, &[0], &mut t4, &[]);
-            r0 = t4[0];
-            let t6 = match t5 {
-                Aot2Exit::Return(t6) => t6,
-                exit => break 'x (0, exit)
-            };
+            'm6: {
+                'q6: {
+                    let t10 = rt.change_prop_slot(22, this, 1, &[], 0);
+                    if t10.declined() {
+                        break 'q6;
+                    }
+                    let t10 = t10.val();
+                    r0 = t10;
+                    break 'm6;
+                }
+                // declined
+                r0 = Aot2Val::UNDEF;
+                let mut t7 = [r0];
+                let t8 = bridge(rt, &AOT2_U0_F17, 0, this, 3, 1, &[0], &mut t7, &[]);
+                r0 = t7[0];
+                let t9 = match t8 {
+                    Aot2Exit::Return(t9) => t9,
+                    exit => break 'x (0, exit)
+                };
+            }
             if !rt.type_matches(r0, 9) {
                 break 'd 1;
             }
@@ -1270,14 +1282,26 @@ pub fn aot2_u0_f19_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r0 = Aot2Val::UNDEF;
-            let mut t4 = [r0];
-            let t5 = bridge(rt, &AOT2_U0_F19, 0, this, 3, 1, &[0], &mut t4, &[]);
-            r0 = t4[0];
-            let t6 = match t5 {
-                Aot2Exit::Return(t6) => t6,
-                exit => break 'x (0, exit)
-            };
+            'm6: {
+                'q6: {
+                    let t10 = rt.change_prop_slot(24, this, 1, &[], 0);
+                    if t10.declined() {
+                        break 'q6;
+                    }
+                    let t10 = t10.val();
+                    r0 = t10;
+                    break 'm6;
+                }
+                // declined
+                r0 = Aot2Val::UNDEF;
+                let mut t7 = [r0];
+                let t8 = bridge(rt, &AOT2_U0_F19, 0, this, 3, 1, &[0], &mut t7, &[]);
+                r0 = t7[0];
+                let t9 = match t8 {
+                    Aot2Exit::Return(t9) => t9,
+                    exit => break 'x (0, exit)
+                };
+            }
             if !rt.type_matches(r0, 11) {
                 break 'd 1;
             }
@@ -1317,14 +1341,26 @@ pub fn aot2_u0_f20_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r0 = Aot2Val::UNDEF;
-            let mut t4 = [r0];
-            let t5 = bridge(rt, &AOT2_U0_F20, 0, this, 3, 1, &[0], &mut t4, &[]);
-            r0 = t4[0];
-            let t6 = match t5 {
-                Aot2Exit::Return(t6) => t6,
-                exit => break 'x (0, exit)
-            };
+            'm6: {
+                'q6: {
+                    let t10 = rt.change_prop_slot(25, this, 1, &[], 0);
+                    if t10.declined() {
+                        break 'q6;
+                    }
+                    let t10 = t10.val();
+                    r0 = t10;
+                    break 'm6;
+                }
+                // declined
+                r0 = Aot2Val::UNDEF;
+                let mut t7 = [r0];
+                let t8 = bridge(rt, &AOT2_U0_F20, 0, this, 3, 1, &[0], &mut t7, &[]);
+                r0 = t7[0];
+                let t9 = match t8 {
+                    Aot2Exit::Return(t9) => t9,
+                    exit => break 'x (0, exit)
+                };
+            }
             if !rt.type_matches(r0, 12) {
                 break 'd 1;
             }
@@ -1754,11 +1790,11 @@ pub fn aot2_u0_f28_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r0 = Aot2Val::UNDEF;
-            let mut t4 = [r0];
-            let t5 = bridge(rt, &AOT2_U0_F28, 0, this, 3, 1, &[0], &mut t4, &[]);
-            r0 = t4[0];
-            let t6 = match t5 {
-                Aot2Exit::Return(t6) => t6,
+            let mut t12 = [r0];
+            let t13 = bridge(rt, &AOT2_U0_F28, 0, this, 3, 1, &[0], &mut t12, &[]);
+            r0 = t12[0];
+            let t14 = match t13 {
+                Aot2Exit::Return(t14) => t14,
                 exit => break 'x (0, exit)
             };
             if !release(rt, r0) {

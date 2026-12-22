@@ -608,3 +608,122 @@ for ($i = 0; $i < 3; $i++) {
     }
     var_dump($bound);
 }
+
+// Built-in functions that take an array by reference, on properties.
+final class Dropped
+{
+    public function __construct(public string $name) {}
+    public function __destruct()
+    {
+        echo '~', $this->name;
+    }
+}
+class Stack
+{
+    public array $items = [];
+    public array|string $either = [];
+    protected ?array $maybe = null;
+    public $untyped = ['x' => 1, 'y' => 2];
+    public readonly array $fixed;
+    private ?Stack $inner = null;
+
+    public function push(mixed $value): int
+    {
+        return array_push($this->items, $value);
+    }
+    public function pushes(mixed $a, int $b): int
+    {
+        array_unshift($this->items, $a, $b);
+        return array_push($this->items, $a, $b, 'end');
+    }
+    public function pop(): mixed
+    {
+        return array_pop($this->items);
+    }
+    public function drop(): void
+    {
+        array_pop($this->items);
+        echo '.';
+        array_shift($this->items);
+        echo '.';
+    }
+    public function last(): mixed
+    {
+        return end($this->items);
+    }
+    public function walk(): string
+    {
+        $text = '';
+        for ($value = reset($this->untyped); $value !== false; $value = next($this->untyped)) {
+            $text .= key($this->untyped) . '=' . $value . ',';
+        }
+        return $text . var_export(prev($this->untyped), true);
+    }
+    public function sorted(): string
+    {
+        $this->either = ['b' => 1, 'a' => 2, 'c' => 3];
+        ksort($this->either);
+        $text = implode(',', array_keys($this->either));
+        krsort($this->either);
+        return $text . implode(',', array_keys($this->either));
+    }
+    public function nested(int $depth): mixed
+    {
+        $this->inner ??= new Stack();
+        array_push($this->inner->items, $depth);
+        return array_shift($this->inner->items);
+    }
+    public function wrong(int $which): mixed
+    {
+        return match ($which) {
+            0 => array_pop($this->maybe),
+            1 => array_push($this->fixed, 1),
+            2 => end($this->nowhere),
+        };
+    }
+    public function fix(): void
+    {
+        $this->fixed = [1];
+    }
+    public function &shared(): array
+    {
+        return $this->items;
+    }
+}
+function stacks(int $i): void
+{
+    $stack = new Stack();
+    echo $stack->push($i), $stack->push("text $i"), $stack->push([$i]), $stack->pushes($i, 2);
+    echo json_encode([$stack->last(), $stack->pop(), $stack->pop(), $stack->items]), "\n";
+    $copy = $stack->items;
+    $reference = &$stack->shared();
+    $stack->push('both');
+    $stack->pop();
+    $stack->push('kept');
+    echo json_encode([$copy, $reference, $stack->items]), "\n";
+    unset($reference);
+    $stack->items = [new Dropped("a$i"), 1, new Dropped("b$i")];
+    $stack->drop();
+    $stack->items = [new Dropped("c$i")];
+    $held = $stack->pop();
+    echo json_encode([$stack->pop(), $stack->last(), count($stack->items)]), $held->name;
+    $held = null;
+    echo $stack->walk(), $stack->sorted(), $stack->nested($i), "\n";
+    $stack->items = [PHP_INT_MAX => 1];
+    try {
+        $stack->push(1);
+    } catch (Error $e) {
+        echo $e->getMessage(), count($stack->items), "\n";
+    }
+    $stack->fix();
+    foreach ([0, 1, 2] as $which) {
+        try {
+            var_dump(@$stack->wrong($which));
+        } catch (Error $e) {
+            echo get_class($e), $e->getMessage(), "\n";
+        }
+    }
+}
+for ($i = 0; $i < 6; $i++) {
+    stacks($i);
+}

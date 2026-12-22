@@ -29,7 +29,10 @@ impl Body<'_> {
             } => self.frameless_step(state, native, args, count, dst, result),
             Kind::Bridge { last } => match self.make_closure(state, index, last) {
                 Some(()) => Next::Continue,
-                None => self.bridge_call(state, index, last),
+                None => match self.change_property(state, index, last) {
+                    Some(next) => next,
+                    None => self.bridge_call(state, index, last),
+                },
             },
             Kind::Opaque => self.side_exit(state),
         }
