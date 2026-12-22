@@ -20,6 +20,7 @@ mod placeholders;
 mod pool;
 mod registering;
 mod registration;
+mod sqlstate;
 mod statement;
 mod statement_class;
 mod statement_execute;
