@@ -28,7 +28,6 @@ impl Vm {
             left.target,
             value.clone(),
             WriteCompletion::Update(destination, value),
-            crate::path_update::PropertyError::Default,
         )
         .await
     }
@@ -41,23 +40,7 @@ impl Vm {
         destination: Reg,
     ) -> Result<(), NativeError> {
         let old = target.value;
-        // When the write target is a property of a non-object root, PHP
-        // reports the property error without running the increment: no
-        // "Decrement on type null has no effect" deprecation precedes it.
-        let non_object_root = match &target.target {
-            Some(UpdateTarget::Resolved { register, keys }) => {
-                let root = self.read_root(*register, crate::access_mode::Missing::Silent);
-                !root.is_object()
-                    && matches!(
-                        keys.iter().next(),
-                        Some(crate::path_update::PathKey::Property(_))
-                    )
-            }
-            _ => false,
-        };
-        let value = if non_object_root {
-            old.clone()
-        } else {
+        let value = {
             let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
             match mode {
                 IncDec::PreIncrement | IncDec::PostIncrement => {
@@ -68,9 +51,7 @@ impl Vm {
                 }
             }
         };
-        if !non_object_root
-            && let Some(limit) = crate::typed_increment::IntegerLimit::reached(&old, &value, mode)
-        {
+        if let Some(limit) = crate::typed_increment::IntegerLimit::reached(&old, &value, mode) {
             match &target.target {
                 Some(UpdateTarget::Resolved { register, keys }) => {
                     self.check_increment_place(place, *register, keys, limit)?;
@@ -93,7 +74,6 @@ impl Vm {
             target.target,
             value,
             WriteCompletion::Update(destination, result),
-            crate::path_update::PropertyError::Increment,
         )
         .await
     }
@@ -106,25 +86,17 @@ impl Vm {
         target: Option<UpdateTarget>,
         value: Value,
         completion: WriteCompletion,
-        error: crate::path_update::PropertyError,
     ) -> Result<(), NativeError> {
         match target {
             Some(UpdateTarget::Resolved { register, keys }) => {
                 let current = self.read_root(register, crate::access_mode::Missing::Silent);
                 let mut value = value;
                 if !self.validate_property_mutation(current, &keys, &mut value, Mutation::Assign)? {
-                    self.write_resolved_place(
-                        place,
-                        register,
-                        *keys,
-                        value,
-                        Binding::ByValue,
-                        error,
-                    )?;
+                    self.write_resolved_place(place, register, *keys, value, Binding::ByValue)?;
                 }
             }
             Some(UpdateTarget::Indirect { root, keys }) => {
-                self.write_detached_place(root, &keys, value, Mutation::Assign, error)
+                self.write_detached_place(root, &keys, value, Mutation::Assign)
                     .await?;
             }
             Some(UpdateTarget::Dimension(object, offset)) => {

@@ -78,15 +78,9 @@ impl Vm {
         };
         let mut keys = InlineStack::new();
         keys.push(PathKey::Property(key));
-        self.write_detached_place(
-            Value::Object(object),
-            &keys,
-            value,
-            Mutation::Assign,
-            crate::path_update::PropertyError::Default,
-        )
-        .await
-        .map(|_| None)
+        self.write_detached_place(Value::Object(object), &keys, value, Mutation::Assign)
+            .await
+            .map(|_| None)
     }
 
     pub(crate) async fn write_detached_place(
@@ -95,7 +89,6 @@ impl Vm {
         keys: &InlineStack<PathKey>,
         mut value: Value,
         mutation: Mutation,
-        error: crate::path_update::PropertyError,
     ) -> Result<Option<Value>, NativeError> {
         let mut converted = None;
         if mutation == Mutation::Assign
@@ -132,7 +125,6 @@ impl Vm {
             keys,
             value,
             mutation,
-            error,
             &mut diagnostics.buffer,
             &diagnostics.vm.property_references,
         )?;

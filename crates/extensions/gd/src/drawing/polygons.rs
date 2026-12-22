@@ -67,12 +67,16 @@ fn polygon(
         ((points.len() / 2) as i64, count_or_color)
     };
     if count < 3 {
-        return Err(value_error(
-            name,
-            3,
-            "num_points_or_color",
-            "must be greater than or equal to 3",
-        ));
+        return Err(if args::int(values, 3).is_some() {
+            value_error(
+                name,
+                3,
+                "num_points_or_color",
+                "must be greater than or equal to 3",
+            )
+        } else {
+            value_error(name, 2, "points", "must have at least 3 points")
+        });
     }
     if count as usize > points.len() / 2 {
         return Err(NativeError::value_error(format!(

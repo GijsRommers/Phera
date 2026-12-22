@@ -298,14 +298,7 @@ impl Vm {
         {
             return Ok(Some(converted));
         }
-        self.write_resolved_place(
-            place,
-            register,
-            keys,
-            value,
-            Binding::ByValue,
-            crate::path_update::PropertyError::Default,
-        )?;
+        self.write_resolved_place(place, register, keys, value, Binding::ByValue)?;
         Ok(None)
     }
 

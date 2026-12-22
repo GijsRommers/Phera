@@ -7,14 +7,31 @@ use phera_value::{ArrayKey, Diagnostics, PhpArray, Value, to_php_string};
 
 use crate::{inline_stack::InlineStack, reference_holders::ReferenceHolders};
 
-/// The PHP verb for a failed property write on a non-object. PHP chooses
-/// between `assign`, `modify` and `increment/decrement` by operation.
+/// What PHP calls the write of a property that turns out not to be on an
+/// object.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PropertyError {
-    /// Decide from the path position and mutation kind.
-    Default,
-    /// `$v->x++` and `$v->x--`: `Attempt to increment/decrement property`.
+pub(crate) enum PropertyWrite {
+    /// A step on the way to what is written, or a reference to the property.
+    Modify,
+    Assign,
+    /// `$value->count++`.
     Increment,
+}
+
+impl PropertyWrite {
+    #[cold]
+    pub(crate) fn error(self, key: &ArrayKey, value: &Value) -> NativeError {
+        let verb = match self {
+            Self::Modify => "modify",
+            Self::Assign => "assign",
+            Self::Increment => "increment/decrement",
+        };
+        NativeError::error(format!(
+            "Attempt to {verb} property \"{}\" on {}",
+            property_name(key),
+            value.value_name()
+        ))
+    }
 }
 
 /// Parents retain each detached container while an iterative write visits its child.
@@ -36,12 +53,11 @@ enum Parent {
 }
 
 /// Mutate a detached root in place and restore it before returning any failure.
-pub(crate) fn update(
+pub(super) fn update(
     current: &mut Value,
     keys: &InlineStack<PathKey>,
     value: Value,
     mutation: crate::access_mode::Mutation,
-    error: PropertyError,
     diagnostics: &mut dyn Diagnostics,
     references: &Rc<RefCell<ReferenceHolders>>,
 ) -> Result<(), NativeError> {
@@ -52,7 +68,6 @@ pub(crate) fn update(
         keys,
         value,
         mutation,
-        error,
         diagnostics,
         references,
     )
@@ -70,7 +85,6 @@ fn walk(
     keys: &InlineStack<PathKey>,
     value: Value,
     mutation: crate::access_mode::Mutation,
-    error: PropertyError,
     diagnostics: &mut dyn Diagnostics,
     references: &RefCell<ReferenceHolders>,
 ) -> Result<(), NativeError> {
@@ -101,25 +115,14 @@ fn walk(
                         restore(current, parents);
                         return Ok(());
                     }
-                    let verb = match error {
-                        // `increment/decrement` is only for the final step of
-                        // the path; a middle step is an indirect modification.
-                        PropertyError::Increment if steps.peek().is_none() => "increment/decrement",
-                        _ => {
-                            if steps.peek().is_some()
-                                || mutation == crate::access_mode::Mutation::Bind
-                            {
-                                "modify"
-                            } else {
-                                "assign"
-                            }
-                        }
+                    let write = if steps.peek().is_some()
+                        || mutation == crate::access_mode::Mutation::Bind
+                    {
+                        PropertyWrite::Modify
+                    } else {
+                        PropertyWrite::Assign
                     };
-                    return Err(NativeError::error(format!(
-                        "Attempt to {verb} property \"{}\" on {}",
-                        property_name(key),
-                        current.value_name()
-                    )));
+                    return Err(write.error(key, current));
                 };
                 let child = crate::property_storage::take(object, key);
                 let Value::Object(object) = std::mem::replace(current, child) else {

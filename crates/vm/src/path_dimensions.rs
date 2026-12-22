@@ -8,6 +8,7 @@ use phera_value::{ArrayKey, Diagnostics, Value};
 use crate::{
     Vm,
     access_mode::{Missing, Mutation},
+    path_update::PropertyWrite,
     places::display_key,
 };
 
@@ -23,7 +24,7 @@ impl Vm {
     /// String offsets cast bool, null and float keys with PHP's
     /// `String offset cast occurred` warning on a plain read, silently for
     /// `??`, and with the array-key float diagnostics for isset/empty.
-    /// Array, object and resource keys are a TypeError on a read but simpy
+    /// Array, object and resource keys are a TypeError on a read but simply
     /// absent for isset/empty.
     pub(crate) fn path_string_index_key(
         &mut self,
@@ -189,7 +190,21 @@ impl Vm {
     }
 
     /// During read-modify-write, a missing parent dimension becomes an array.
-    pub(crate) fn read_writable_index(&mut self, current: Value, key: &ArrayKey) -> NativeResult {
+    /// `write` is what follows the last read, and `None` for a parent.
+    pub(crate) fn read_writable_index(
+        &mut self,
+        current: Value,
+        key: &ArrayKey,
+        write: Option<PropertyWrite>,
+    ) -> NativeResult {
+        if let (Some(write), Value::InternedStr(_) | Value::String(_), ArrayKey::Int(_)) =
+            (write, &current, key)
+        {
+            return Err(NativeError::error(match write {
+                PropertyWrite::Increment => "Cannot increment/decrement string offsets",
+                _ => "Cannot use assign-op operators with string offsets",
+            }));
+        }
         if matches!(current, Value::Null | Value::Bool(false)) {
             self.warn(format!("Undefined array key {}", display_key(key)));
             return Ok(Value::Null);

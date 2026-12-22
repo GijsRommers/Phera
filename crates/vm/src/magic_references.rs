@@ -316,7 +316,6 @@ impl Vm {
             keys,
             reference.clone(),
             Mutation::Bind,
-            crate::path_update::PropertyError::Default,
             &mut diagnostics.buffer,
             &diagnostics.vm.property_references,
         )?;
