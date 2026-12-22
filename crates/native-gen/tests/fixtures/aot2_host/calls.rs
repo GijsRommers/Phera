@@ -424,7 +424,7 @@ pub fn aot2_u0_f6_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                 break 'd 5;
             }
             let t29 = {
-                slow_static(rt, &AOT2_U0_F6, 6, this, 1, &[], &[])
+                slow_static(rt, &AOT2_U0_F6, 6, this, DENSE_CLASS | 1, &[], &[])
             };
             let t30 = match t29 {
                 Aot2Exit::Return(t30) => t30,
@@ -834,7 +834,7 @@ pub fn aot2_u0_f11_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             let t51 = {
                 let t52 = box_int(rt, i11);
                 let t53 = box_int(rt, r8.to_raw_int());
-                let t54 = slow_static(rt, &AOT2_U0_F11, 11, this, 1, &[t52, t53], &[r0]);
+                let t54 = slow_static(rt, &AOT2_U0_F11, 11, this, DENSE_CLASS | 1, &[t52, t53], &[r0]);
                 drop_ref(rt, t52);
                 drop_ref(rt, t53);
                 t54
@@ -859,7 +859,7 @@ pub fn aot2_u0_f11_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             }
             r7 = t57.val();
             let t58 = {
-                slow_static(rt, &AOT2_U0_F11, 15, this, 2, &[], &[r0])
+                slow_static(rt, &AOT2_U0_F11, 15, this, DENSE_CLASS | 0, &[], &[r0])
             };
             let t59 = match t58 {
                 Aot2Exit::Return(t59) => t59,
@@ -995,7 +995,7 @@ pub fn aot2_u0_f12_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             if !release(rt, t19) { break 'x (3, Aot2Exit::Return(t19)); }
             let t20 = {
                 let t21 = rt.constant(20);
-                slow_static(rt, &AOT2_U0_F12, 4, this, 5, &[t21], &[r0])
+                slow_static(rt, &AOT2_U0_F12, 4, this, DENSE_CLASS | 4, &[t21], &[r0])
             };
             let t22 = match t20 {
                 Aot2Exit::Return(t22) => t22,
@@ -1511,7 +1511,7 @@ pub fn aot2_u0_f18_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t29 = rt.instantiate(22, 18);
+            let t29 = rt.instantiate(DENSE_CLASS | 2, 18);
             if t29.declined() {
                 break 'd 0;
             }
@@ -1708,7 +1708,7 @@ pub fn aot2_u0_f0_l7<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'l1: loop {
-                let t47 = rt.instantiate(1, 0);
+                let t47 = rt.instantiate(DENSE_CLASS | 1, 0);
                 if t47.declined() {
                     break 'd 0;
                 }
@@ -1735,7 +1735,7 @@ pub fn aot2_u0_f0_l7<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                 if !t52 {
                     break 'd 3;
                 }
-                let t53 = rt.instantiate(2, 0);
+                let t53 = rt.instantiate(DENSE_CLASS | 0, 0);
                 if t53.declined() {
                     break 'd 4;
                 }

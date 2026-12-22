@@ -50,6 +50,7 @@ code!(finish, "fixtures/aot2_host/finish.rs");
 code!(getters, "fixtures/aot2_host/getters.rs");
 code!(magic, "fixtures/aot2_host/magic.rs");
 code!(namespaces, "fixtures/aot2_host/namespaces.rs");
+code!(objects, "fixtures/aot2_host/objects.rs");
 code!(offcall, "fixtures/aot2_host/offcall.rs");
 code!(natives, "fixtures/aot2_host/natives.rs");
 code!(scope, "fixtures/aot2_host/scope.rs");
@@ -194,6 +195,11 @@ fn getters_inline_and_static_elements_and_return_checks_stay_exact() {
 #[test]
 fn built_in_functions_and_methods_are_called_without_the_interpreter() {
     check("natives", natives::TABLES);
+}
+
+#[test]
+fn objects_that_take_over_the_memory_of_others_are_new_objects() {
+    check("objects", objects::TABLES);
 }
 
 #[test]

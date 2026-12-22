@@ -289,7 +289,7 @@ pub fn aot2_u0_f7_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t6 = rt.instantiate(12, 7);
+            let t6 = rt.instantiate(DENSE_CLASS | 0, 7);
             if t6.declined() {
                 break 'd 0;
             }
@@ -520,7 +520,7 @@ pub fn aot2_u0_f9_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exit
             i2 = r3.to_raw_int();
             'l2: loop {
                 if i2 < i0 {
-                    if !rt.can_call_static(6, 14, 9) {
+                    if !rt.can_call_static(DENSE_CLASS | 1, 14, 9) {
                         break 'd 0;
                     }
                     let t20 = {
@@ -745,7 +745,7 @@ pub fn aot2_u0_f9_l4<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'l1: loop {
-                if !rt.can_call_static(6, 14, 9) {
+                if !rt.can_call_static(DENSE_CLASS | 1, 14, 9) {
                     break 'd 0;
                 }
                 let t25 = {

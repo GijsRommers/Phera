@@ -586,7 +586,7 @@ pub fn aot2_u0_f14_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut f4 = 0f64;
     let site: u32 = 'd: {
         {
-            let t6 = rt.class_constant(4, 8, 14);
+            let t6 = rt.class_constant(DENSE_CLASS | 1, 8, 14);
             if t6.declined() {
                 break 'd 0;
             }
@@ -983,7 +983,7 @@ pub fn aot2_u0_f21_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t67 = rt.instantiate(5, 21);
+            let t67 = rt.instantiate(DENSE_CLASS | 2, 21);
             if t67.declined() {
                 break 'd 0;
             }
@@ -1001,7 +1001,7 @@ pub fn aot2_u0_f21_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
             };
             r7 = r18;
             r1 = r7;
-            let t70 = rt.instantiate(4, 21);
+            let t70 = rt.instantiate(DENSE_CLASS | 1, 21);
             if t70.declined() {
                 break 'd 2;
             }
@@ -1163,7 +1163,7 @@ pub fn aot2_u0_f21_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
                         if !release(rt, r7) { break 'x (23, Aot2Exit::Return(t99)); }
                         r7 = Aot2Val::raw_float(t99.as_float());
                         f3 = f3 + r7.to_raw_float();
-                        if !rt.can_call_static(10, 11, 21) {
+                        if !rt.can_call_static(DENSE_CLASS | 0, 11, 21) {
                             break 'd 24;
                         }
                         let Some(t100) = aot2_u0_f7_leaf(rt, 0) else {
@@ -1523,7 +1523,7 @@ pub fn aot2_u0_f21_l15<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
                     if !release(rt, r7) { break 'x (19, Aot2Exit::Return(t124)); }
                     r7 = Aot2Val::raw_float(t124.as_float());
                     f3 = f3 + r7.to_raw_float();
-                    if !rt.can_call_static(10, 11, 21) {
+                    if !rt.can_call_static(DENSE_CLASS | 0, 11, 21) {
                         break 'd 20;
                     }
                     let Some(t125) = aot2_u0_f7_leaf(rt, 0) else {

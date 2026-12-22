@@ -100,7 +100,7 @@ pub fn aot2_u0_f4_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                 break 'x (3, t15);
             }
             if !enter(rt, &AOT2_U0_F4, 4, this, &[r0]) { break 'd 4; }
-            let t16 = rt.instantiate(6, 4);
+            let t16 = rt.instantiate(DENSE_CLASS | 67, 4);
             rt.pop_shadow();
             if t16.declined() {
                 break 'd 4;
@@ -195,7 +195,7 @@ pub fn aot2_u0_f5_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: i64
                 Aot2Exit::Return(t14) => t14,
                 Aot2Exit::Exception => {
                     r3 = rt.take_exception();
-                    b6 = rt.catch_matches(r3, 6);
+                    b6 = rt.catch_matches(r3, DENSE_CLASS | 67);
                     if b6 {
                         r2 = r3;
                         let t15 = rt.peek_prop_slot(this, 1);
@@ -291,7 +291,7 @@ pub fn aot2_u0_f6_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: i64
                 break 'x (2, Aot2Exit::Return(Aot2Val::NULL));
             }
             if !enter(rt, &AOT2_U0_F6, 3, this, &[r0, Aot2Val::raw_int(i1)]) { break 'd 3; }
-            let t14 = rt.instantiate(4, 6);
+            let t14 = rt.instantiate(DENSE_CLASS | 13, 6);
             rt.pop_shadow();
             if t14.declined() {
                 break 'd 3;
@@ -523,7 +523,7 @@ pub fn aot2_u0_f9_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
                     Aot2Exit::Return(t18) => t18,
                     Aot2Exit::Exception => {
                         r7 = rt.take_exception();
-                        r8 = Aot2Val::raw_bool(rt.catch_matches(r7, 6));
+                        r8 = Aot2Val::raw_bool(rt.catch_matches(r7, DENSE_CLASS | 67));
                         if r8.to_raw_bool() {
                             if !release(rt, r7) {
                                 break 'd 5;
@@ -634,7 +634,7 @@ pub fn aot2_u0_f10_a3<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
                 Aot2Exit::Return(t27) => t27,
                 Aot2Exit::Exception => {
                     r4 = rt.take_exception();
-                    b6 = rt.catch_matches(r4, 6);
+                    b6 = rt.catch_matches(r4, DENSE_CLASS | 67);
                     if b6 {
                         r3 = r4;
                         r7 = rt.constant(21);
@@ -642,7 +642,7 @@ pub fn aot2_u0_f10_a3<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
                         break 'x (1, t28);
                     }
                     'b10: {
-                        b8 = rt.catch_matches(r4, 4);
+                        b8 = rt.catch_matches(r4, DENSE_CLASS | 13);
                         if b8 {
                             break 'b10;
                         }
@@ -821,11 +821,11 @@ pub fn aot2_u0_f11_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 Aot2Exit::Return(t14) => t14,
                 Aot2Exit::Exception => {
                     r2 = rt.take_exception();
-                    b4 = rt.catch_matches(r2, 6);
+                    b4 = rt.catch_matches(r2, DENSE_CLASS | 67);
                     if b4 {
                         r1 = r2;
                         if !enter(rt, &AOT2_U0_F11, 1, this, &[r0]) { break 'd 1; }
-                        let t15 = rt.instantiate(4, 11);
+                        let t15 = rt.instantiate(DENSE_CLASS | 13, 11);
                         rt.pop_shadow();
                         if t15.declined() {
                             break 'd 1;
@@ -1096,7 +1096,7 @@ pub fn aot2_u0_f14_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
                     Aot2Exit::Return(t22) => t22,
                     Aot2Exit::Exception => {
                         r9 = rt.take_exception();
-                        r10 = Aot2Val::raw_bool(rt.catch_matches(r9, 6));
+                        r10 = Aot2Val::raw_bool(rt.catch_matches(r9, DENSE_CLASS | 67));
                         if r10.to_raw_bool() {
                             r4 = r9;
                             let t23 = {
@@ -1344,7 +1344,7 @@ pub fn aot2_u0_f16_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t6 = rt.instantiate(22, 16);
+            let t6 = rt.instantiate(DENSE_CLASS | 46, 16);
             if t6.declined() {
                 break 'd 0;
             }
@@ -1410,7 +1410,7 @@ pub fn aot2_u0_f17_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t19 = rt.instantiate(22, 17);
+            let t19 = rt.instantiate(DENSE_CLASS | 46, 17);
             if t19.declined() {
                 break 'd 0;
             }
@@ -1433,7 +1433,7 @@ pub fn aot2_u0_f17_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             r3 = r7;
             r1 = r3;
             r3 = rt.new_array(2);
-            let t24 = rt.instantiate(22, 17);
+            let t24 = rt.instantiate(DENSE_CLASS | 46, 17);
             if t24.declined() {
                 break 'd 2;
             }
@@ -1551,7 +1551,7 @@ pub fn aot2_u0_f18_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t10 = rt.instantiate(22, 18);
+            let t10 = rt.instantiate(DENSE_CLASS | 46, 18);
             if t10.declined() {
                 break 'd 0;
             }
@@ -1749,7 +1749,7 @@ pub fn aot2_u0_f20_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: bool) -> Aot2Ex
                 return return_int(rt, r3.to_raw_int());
             }
             if !enter(rt, &AOT2_U0_F20, 1, this, &[Aot2Val::raw_bool(b0)]) { break 'd 1; }
-            let t7 = rt.instantiate(6, 20);
+            let t7 = rt.instantiate(DENSE_CLASS | 67, 20);
             rt.pop_shadow();
             if t7.declined() {
                 break 'd 1;
@@ -2000,7 +2000,7 @@ pub fn aot2_u0_f9_l4<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                     Aot2Exit::Return(t24) => t24,
                     Aot2Exit::Exception => {
                         r7 = rt.take_exception();
-                        r8 = Aot2Val::raw_bool(rt.catch_matches(r7, 6));
+                        r8 = Aot2Val::raw_bool(rt.catch_matches(r7, DENSE_CLASS | 67));
                         if r8.to_raw_bool() {
                             if !release(rt, r7) {
                                 break 'd 3;
@@ -2107,7 +2107,7 @@ pub fn aot2_u0_f14_l3<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
                     Aot2Exit::Return(t52) => t52,
                     Aot2Exit::Exception => {
                         r9 = rt.take_exception();
-                        r10 = Aot2Val::raw_bool(rt.catch_matches(r9, 6));
+                        r10 = Aot2Val::raw_bool(rt.catch_matches(r9, DENSE_CLASS | 67));
                         if r10.to_raw_bool() {
                             if !release(rt, r4) {
                                 break 'd 3;

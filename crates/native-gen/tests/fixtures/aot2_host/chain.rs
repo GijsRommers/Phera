@@ -1156,7 +1156,7 @@ pub fn aot2_u0_f17_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r4 = rt.new_array(1);
-            let t12 = rt.instantiate(29, 17);
+            let t12 = rt.instantiate(DENSE_CLASS | 4, 17);
             if t12.declined() {
                 break 'd 0;
             }

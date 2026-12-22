@@ -2065,7 +2065,7 @@ pub fn aot2_u0_f0_l30<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
                     break 'd 4;
                 }
                 r8 = r25;
-                let t392 = rt.instantiate(2, 0);
+                let t392 = rt.instantiate(DENSE_CLASS | 0, 0);
                 if t392.declined() {
                     break 'd 5;
                 }
@@ -2460,7 +2460,7 @@ pub fn aot2_u0_f0_l30<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
                         if !t471 {
                             break 'd 57;
                         }
-                        let t472 = rt.instantiate(15, 0);
+                        let t472 = rt.instantiate(DENSE_CLASS | 4, 0);
                         if t472.declined() {
                             break 'd 58;
                         }
@@ -2523,7 +2523,7 @@ pub fn aot2_u0_f0_l30<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
                         if !t484 {
                             break 'd 66;
                         }
-                        let t485 = rt.instantiate(17, 0);
+                        let t485 = rt.instantiate(DENSE_CLASS | 1, 0);
                         if t485.declined() {
                             break 'd 67;
                         }
@@ -2550,7 +2550,7 @@ pub fn aot2_u0_f0_l30<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
                         if !t490 {
                             break 'd 70;
                         }
-                        let t491 = rt.instantiate(17, 0);
+                        let t491 = rt.instantiate(DENSE_CLASS | 1, 0);
                         if t491.declined() {
                             break 'd 71;
                         }

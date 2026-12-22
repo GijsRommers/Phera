@@ -596,7 +596,7 @@ pub fn aot2_u0_f12_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
     let mut r30 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t76 = rt.instantiate(2, 12);
+            let t76 = rt.instantiate(DENSE_CLASS | 0, 12);
             if t76.declined() {
                 break 'd 0;
             }
@@ -614,7 +614,7 @@ pub fn aot2_u0_f12_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
             };
             r9 = r30;
             r1 = r9;
-            let t79 = rt.instantiate(3, 12);
+            let t79 = rt.instantiate(DENSE_CLASS | 1, 12);
             if t79.declined() {
                 break 'd 2;
             }

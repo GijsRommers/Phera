@@ -1142,7 +1142,7 @@ pub fn aot2_u0_f9_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
     let mut r13 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t9 = rt.instantiate(16, 9);
+            let t9 = rt.instantiate(DENSE_CLASS | 4, 9);
             if t9.declined() {
                 break 'd 0;
             }

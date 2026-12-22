@@ -305,7 +305,10 @@ pub(super) enum Frameless {
     Pad(NativeLink),
     /// Answered from the words, or else as `Pure` does if it can.
     Word(WordNative, Option<NativeLink>),
-    String { arities: u8, body: StringWindowFn },
+    String {
+        arities: u8,
+        body: StringWindowFn,
+    },
     Missing,
 }
 
@@ -424,6 +427,7 @@ impl Vm {
         let Some(body) = link.lean else {
             return Aot2Res::DECLINED;
         };
+        self.classes.flush_recycled();
         let values: [Option<Value>; N] =
             std::array::from_fn(|i| Some(self.request_heap().export(args[i])));
         if link.pure.is_none() && !link.accepts(&values) {
@@ -571,6 +575,7 @@ impl Vm {
                 };
                 if let Some(body) = link.lean {
                     let strict = self.code.facts(caller).strict_types();
+                    self.classes.flush_recycled();
                     let raised = match self.run_lean_quietly(body, values, strict) {
                         Ok(answer) => {
                             self.release_taken(args, take);
@@ -707,7 +712,7 @@ impl Vm {
         if link.lean.is_none() {
             self.flush_shadows();
         } else {
-            self.request_heap_mut().settle();
+            self.settle_objects();
         }
         // Commit: a by-reference argument moves its value into a fresh cell;
         // a moved by-value argument gives up its word.

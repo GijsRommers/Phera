@@ -1527,7 +1527,7 @@ pub fn aot2_u0_f0_l9<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                 if !t436 {
                     break 'd 37;
                 }
-                let t437 = rt.instantiate(5, 0);
+                let t437 = rt.instantiate(DENSE_CLASS | 0, 0);
                 if t437.declined() {
                     break 'd 38;
                 }
@@ -1555,7 +1555,7 @@ pub fn aot2_u0_f0_l9<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                     break 'd 41;
                 }
                 r5 = t441.val();
-                if !rt.can_call_static(5, 6, 0) {
+                if !rt.can_call_static(DENSE_CLASS | 0, 6, 0) {
                     break 'd 42;
                 }
                 if !release(rt, r6) {

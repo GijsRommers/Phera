@@ -1838,7 +1838,7 @@ pub fn aot2_u0_f25_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
         let site: u32 = 'd: {
             'b2: {
                 if !enter(rt, &AOT2_U0_F25, 0, this, &[]) { break 'd 0; }
-                let t7 = rt.instantiate(15, 25);
+                let t7 = rt.instantiate(DENSE_CLASS | 9, 25);
                 rt.pop_shadow();
                 if t7.declined() {
                     break 'd 0;

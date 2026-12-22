@@ -165,7 +165,7 @@ impl Heap {
     /// In line although compiled code has thousands of places that count: one
     /// shared copy made that code a quarter smaller and Laravel 3% slower.
     #[inline]
-    fn release(&mut self, handle: u32) {
+    pub(super) fn release(&mut self, handle: u32) {
         self.rcs[handle as usize] = 0;
         self.drop_slot(handle);
     }
@@ -333,17 +333,28 @@ impl Heap {
 
     #[inline(always)]
     pub(super) fn dec(&mut self, value: Aot2Val) {
+        if self.count_down(value) {
+            self.release(value.handle());
+        }
+    }
+
+    /// Gives up one reference. `true` when it was the last one to a cell,
+    /// which the caller then has to empty.
+    #[inline(always)]
+    pub(super) fn count_down(&mut self, value: Aot2Val) -> bool {
         if Self::is_iterator(value) {
             self.dec_iter(value);
-            return;
+            return false;
         }
-        let handle = value.handle();
-        let rc = &mut self.rcs[handle as usize];
+        let rc = &mut self.rcs[value.handle() as usize];
         debug_assert!(*rc != 0 && *rc & SCRATCH == 0, "released twice");
         *rc = rc.wrapping_sub(1);
-        if *rc == 0 {
-            self.release(handle);
-        }
+        *rc == 0
+    }
+
+    /// Empties the cell of an object [`Heap::count_down`] found dead.
+    pub(super) fn take_dead(&mut self, handle: u32) -> Option<Value> {
+        self.take_slot(handle)
     }
 
     /// The value behind a word. `temp` holds one that has no cell.

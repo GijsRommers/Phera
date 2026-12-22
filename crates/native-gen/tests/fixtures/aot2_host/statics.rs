@@ -543,7 +543,7 @@ pub fn aot2_u0_f14_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
         let site: u32 = 'd: {
             let t18 = rt.joined(14, 0);
             if t18.is_undef() {
-                let t19 = rt.class_constant(15, 26, 14);
+                let t19 = rt.class_constant(DENSE_CLASS | 2, 26, 14);
                 if t19.declined() {
                     break 'd 0;
                 }
@@ -580,7 +580,7 @@ pub fn aot2_u0_f14_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             r1 = t23;
             let t24 = rt.joined(14, 7);
             if t24.is_undef() {
-                let t25 = rt.class_constant(15, 26, 14);
+                let t25 = rt.class_constant(DENSE_CLASS | 2, 26, 14);
                 if t25.declined() {
                     break 'd 5;
                 }
@@ -600,7 +600,7 @@ pub fn aot2_u0_f14_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                     break 'd 8;
                 }
                 r2 = t27.val();
-                let t28 = rt.class_constant(15, 27, 14);
+                let t28 = rt.class_constant(DENSE_CLASS | 2, 27, 14);
                 if t28.declined() {
                     break 'd 9;
                 }
@@ -700,7 +700,7 @@ pub fn aot2_u0_f15_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
         let site: u32 = 'd: {
             let t9 = rt.joined(15, 0);
             if t9.is_undef() {
-                let t10 = rt.class_constant(15, 26, 15);
+                let t10 = rt.class_constant(DENSE_CLASS | 2, 26, 15);
                 if t10.declined() {
                     break 'd 0;
                 }
@@ -789,7 +789,7 @@ pub fn aot2_u0_f16_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
         {
             let t5 = rt.joined(16, 0);
             if t5.is_undef() {
-                let t6 = rt.class_constant(15, 30, 16);
+                let t6 = rt.class_constant(DENSE_CLASS | 2, 30, 16);
                 if t6.declined() {
                     break 'd 0;
                 }

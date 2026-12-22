@@ -2408,7 +2408,7 @@ pub fn aot2_u0_f0_l9<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                     exit => break 'x (0, exit)
                 };
                 if !release(rt, t1183) { break 'x (1, Aot2Exit::Return(t1183)); }
-                let t1184 = rt.instantiate(1, 0);
+                let t1184 = rt.instantiate(DENSE_CLASS | 2, 0);
                 if t1184.declined() {
                     break 'd 2;
                 }
@@ -2419,7 +2419,7 @@ pub fn aot2_u0_f0_l9<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                 }
                 r2 = r12;
                 r13 = rt.new_array(2);
-                let t1185 = rt.instantiate(2, 0);
+                let t1185 = rt.instantiate(DENSE_CLASS | 0, 0);
                 if t1185.declined() {
                     break 'd 4;
                 }
@@ -2430,7 +2430,7 @@ pub fn aot2_u0_f0_l9<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                     break 'd 5;
                 }
                 r13 = t1186.val();
-                let t1187 = rt.instantiate(3, 0);
+                let t1187 = rt.instantiate(DENSE_CLASS | 4, 0);
                 if t1187.declined() {
                     break 'd 6;
                 }
@@ -2457,7 +2457,7 @@ pub fn aot2_u0_f0_l9<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                         if !release(rt, r14) {
                             break 'd 11;
                         }
-                        let t1191 = rt.instantiate(5, 0);
+                        let t1191 = rt.instantiate(DENSE_CLASS | 3, 0);
                         if t1191.declined() {
                             break 'd 12;
                         }
@@ -3765,7 +3765,7 @@ pub fn aot2_u0_f0_l281<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'l79: loop {
-                let t766 = rt.instantiate(9, 0);
+                let t766 = rt.instantiate(DENSE_CLASS | 1, 0);
                 if t766.declined() {
                     break 'd 0;
                 }

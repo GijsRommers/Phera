@@ -38,10 +38,20 @@ pub(super) fn word_native(name: &str) -> Option<WordNative> {
         "ltrim" => |heap, args| trim(heap, args, true, false),
         "rtrim" => |heap, args| trim(heap, args, false, true),
         "strtolower" => |heap, args| {
-            mapped(heap, args, u8::is_ascii_uppercase, <[u8]>::make_ascii_lowercase)
+            mapped(
+                heap,
+                args,
+                u8::is_ascii_uppercase,
+                <[u8]>::make_ascii_lowercase,
+            )
         },
         "strtoupper" => |heap, args| {
-            mapped(heap, args, u8::is_ascii_lowercase, <[u8]>::make_ascii_uppercase)
+            mapped(
+                heap,
+                args,
+                u8::is_ascii_lowercase,
+                <[u8]>::make_ascii_uppercase,
+            )
         },
         "max" => |_, args| extreme(args, true),
         "min" => |_, args| extreme(args, false),

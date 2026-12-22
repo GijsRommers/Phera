@@ -920,7 +920,7 @@ pub fn aot2_u0_f15_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r0 = rt.new_array(7);
-            let t16 = rt.instantiate(11, 15);
+            let t16 = rt.instantiate(DENSE_CLASS | 0, 15);
             if t16.declined() {
                 break 'd 0;
             }
@@ -931,7 +931,7 @@ pub fn aot2_u0_f15_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                 break 'd 1;
             }
             r0 = t17.val();
-            let t18 = rt.instantiate(12, 15);
+            let t18 = rt.instantiate(DENSE_CLASS | 1, 15);
             if t18.declined() {
                 break 'd 2;
             }
@@ -943,7 +943,7 @@ pub fn aot2_u0_f15_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                 break 'd 4;
             }
             r0 = t19.val();
-            let t20 = rt.instantiate(13, 15);
+            let t20 = rt.instantiate(DENSE_CLASS | 3, 15);
             if t20.declined() {
                 break 'd 5;
             }
@@ -955,7 +955,7 @@ pub fn aot2_u0_f15_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                 break 'd 7;
             }
             r0 = t21.val();
-            let t22 = rt.instantiate(14, 15);
+            let t22 = rt.instantiate(DENSE_CLASS | 4, 15);
             if t22.declined() {
                 break 'd 8;
             }
@@ -967,7 +967,7 @@ pub fn aot2_u0_f15_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                 break 'd 10;
             }
             r0 = t23.val();
-            let t24 = rt.instantiate(15, 15);
+            let t24 = rt.instantiate(DENSE_CLASS | 5, 15);
             if t24.declined() {
                 break 'd 11;
             }
@@ -979,7 +979,7 @@ pub fn aot2_u0_f15_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                 break 'd 13;
             }
             r0 = t25.val();
-            let t26 = rt.instantiate(16, 15);
+            let t26 = rt.instantiate(DENSE_CLASS | 9, 15);
             if t26.declined() {
                 break 'd 14;
             }
@@ -991,7 +991,7 @@ pub fn aot2_u0_f15_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                 break 'd 16;
             }
             r0 = t27.val();
-            let t28 = rt.instantiate(17, 15);
+            let t28 = rt.instantiate(DENSE_CLASS | 6, 15);
             if t28.declined() {
                 break 'd 17;
             }
@@ -1089,7 +1089,7 @@ pub fn aot2_u0_f16_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                     if !release(rt, r1) {
                         break 'd 2;
                     }
-                    let t46 = rt.class_constant(20, 12, 16);
+                    let t46 = rt.class_constant(DENSE_CLASS | 11, 12, 16);
                     if t46.declined() {
                         break 'd 3;
                     }
@@ -1181,7 +1181,7 @@ pub fn aot2_u0_f16_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                     if !t63 {
                         break 'd 18;
                     }
-                    if rt.instance_of(r0, 19) {
+                    if rt.instance_of(r0, DENSE_CLASS | 2) {
                         let t64 = {
                             if !enter(rt, &AOT2_U0_F16, 19, this, &[]) { break 'd 19; }
                             let t65 = own(rt, r0);
@@ -1492,7 +1492,7 @@ pub fn aot2_u0_f16_l2<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
                     if !t73 {
                         break 'd 5;
                     }
-                    if rt.instance_of(r0, 19) {
+                    if rt.instance_of(r0, DENSE_CLASS | 2) {
                         let t74 = {
                             if !enter(rt, &AOT2_U0_F16_L2, 6, this, &[]) { break 'd 6; }
                             let t75 = own(rt, r0);

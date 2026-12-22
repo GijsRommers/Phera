@@ -50,16 +50,32 @@ struct Direct {
 /// The way through the runtime.
 #[derive(Debug, Clone)]
 enum Slow {
-    Method { receiver: String },
-    Named { receiver: String, name: String },
+    Method {
+        receiver: String,
+    },
+    Named {
+        receiver: String,
+        name: String,
+    },
     Function,
     /// As a native that answers the usual arguments without a frame, and
     /// for others as `Function`.
-    Tried { native: u32 },
-    Body { this: String, target: FunctionRef },
-    Static { class: String },
-    Value { callee: String },
-    Construct { object: String },
+    Tried {
+        native: u32,
+    },
+    Body {
+        this: String,
+        target: FunctionRef,
+    },
+    Static {
+        class: String,
+    },
+    Value {
+        callee: String,
+    },
+    Construct {
+        object: String,
+    },
 }
 
 /// One call, whatever instructions it is written as.
@@ -1847,7 +1863,7 @@ impl Body<'_> {
         }
         let observes = self.compiled[&arm.target].observes;
         self.callees.insert(arm.target);
-        self.targets.push(arm.target);
+        self.targets.get_or_insert_default().push(arm.target);
         self.admit_all(state, call, arm.target, site);
         if observes {
             let leave = self.break_decline(site);
@@ -1943,6 +1959,7 @@ impl Body<'_> {
         slow: Option<&Slow>,
     ) {
         self.leaves.insert(arm.target);
+        self.targets.get_or_insert_default();
         self.admit_all(state, call, arm.target, site);
         let args = self.pass_all(state, call, arm.target, false);
         let boxed = match self.answer_of(arm.target).rep() {
@@ -1981,6 +1998,7 @@ impl Body<'_> {
         let site = self.site(state);
         self.admit_all(state, call, arm.target, site);
         let args = self.pass_all(state, call, arm.target, false);
+        self.targets.get_or_insert_default();
         self.leaves.insert(arm.target);
         let temp = self.temp();
         self.line(&format!(

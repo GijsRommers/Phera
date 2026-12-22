@@ -47,7 +47,7 @@ use super::flow::{Arg, Flow, Kind, landing_of};
 use phera_vm::aot2::fallback_sites;
 
 use super::resolve::{Namespaced, World};
-use super::worth::{DECLINED, Worth};
+use super::worth::{DECLINED, ONCE, Worth, runs};
 use super::{Aot2Config, abi};
 
 /// A site's slots are one `u64` each way.
@@ -360,7 +360,9 @@ pub(super) struct Body<'a> {
     slow_calls: bool,
     worth: Worth,
     /// The functions the step being lowered may call directly.
-    targets: Vec<FunctionRef>,
+    /// The bodies the current step calls, if it calls PHP functions by their
+    /// code: none of them for one that is in line.
+    targets: Option<Vec<FunctionRef>>,
     /// The block being lowered ends in the interpreter or in a `throw`.
     is_cold: bool,
     /// Where the blocks are that the step being lowered has inside it.
@@ -386,11 +388,15 @@ struct Graph {
     is_loop: Vec<bool>,
     /// In how many loops each block is.
     depth: Vec<u32>,
+    /// How often each block is expected to run in one round of the loops it
+    /// is in, of [`ONCE`]: the ways out of a block are as likely as another.
+    share: Vec<i64>,
 }
 
 impl Graph {
+    /// `handlers`: the first block that an exception arrives at.
     fn new(
-        blocks: usize,
+        (blocks, handlers): (usize, usize),
         edges: &BTreeSet<(usize, usize)>,
         root: usize,
     ) -> Result<Self, SkipReason> {
@@ -478,6 +484,8 @@ impl Graph {
         }
         // A loop is what reaches a jump back to its head without the head.
         let mut depth = vec![0; blocks];
+        // Outer loops come first.
+        let mut loops: Vec<(usize, Vec<bool>)> = Vec::new();
         for &head in sequence.iter().filter(|&&block| is_loop[block]) {
             let mut inside = vec![false; blocks];
             inside[head] = true;
@@ -488,8 +496,29 @@ impl Graph {
                     open.extend(&predecessors[block]);
                 }
             }
-            for (depth, _) in depth.iter_mut().zip(inside).filter(|(_, inside)| *inside) {
+            for (depth, _) in depth.iter_mut().zip(&inside).filter(|(_, inside)| **inside) {
                 *depth += 1;
+            }
+            loops.push((head, inside));
+        }
+        let mut share = vec![0; blocks];
+        share[root] = ONCE;
+        for &block in &sequence {
+            share[block] = share[block].clamp(1, ONCE);
+            // Out of a loop goes what came into it, however it gets there.
+            let around = |to: usize| {
+                let left = |(_, inside): &&(usize, Vec<bool>)| inside[block] && !inside[to];
+                loops.iter().find(left).map(|(head, _)| *head)
+            };
+            let (stay, leave): (Vec<usize>, Vec<usize>) = successors[block]
+                .iter()
+                .partition(|&&to| around(to).is_none());
+            let stay: Vec<usize> = stay.into_iter().filter(|&to| to < handlers).collect();
+            for &to in stay.iter().filter(|&&to| order[to] > order[block]) {
+                share[to] += share[block] / stay.len() as i64;
+            }
+            for to in leave {
+                share[to] += around(to).map_or(0, |head| share[head]);
             }
         }
         Ok(Self {
@@ -498,6 +527,7 @@ impl Graph {
             is_merge,
             is_loop,
             depth,
+            share,
         })
     }
 }
@@ -842,7 +872,7 @@ impl<'a> Body<'a> {
             named: BTreeSet::new(),
             slow_calls: false,
             worth: Worth::default(),
-            targets: Vec::new(),
+            targets: None,
             is_cold: false,
             nested: Vec::new(),
             failure: None,
@@ -888,7 +918,11 @@ impl<'a> Body<'a> {
     }
 
     fn emit(mut self) -> Result<Lowered, SkipReason> {
-        self.graph = Graph::new(self.entry.len(), &self.edges, self.root)?;
+        self.graph = Graph::new(
+            (self.entry.len(), self.flow.starts.len()),
+            &self.edges,
+            self.root,
+        )?;
         self.emitting = true;
         self.depth = 3;
         self.tree(self.root);
@@ -983,12 +1017,14 @@ impl<'a> Body<'a> {
             return self.decline(&state);
         }
         let depth = self.graph.depth.get(block).copied().unwrap_or(0);
+        let share = self.graph.share.get(block).copied().unwrap_or(ONCE);
+        let runs = runs(depth, share);
         let mut worth = Worth::default();
         loop {
             self.at = index;
             let mut start = self.out.len();
             self.nested.clear();
-            self.targets.clear();
+            self.targets = None;
             self.passes_site();
             let next = if let Some(next) = self.statics_before(&mut state, index) {
                 next
@@ -1015,7 +1051,7 @@ impl<'a> Body<'a> {
                     start = nested.end;
                 }
                 text.push_str(&self.out[start..]);
-                worth.step((depth, kernel), &text, &self.targets);
+                worth.step((runs, kernel), &text, self.targets.as_deref());
                 // A `throw` or a way out is what rarely happens.
                 let ends =
                     matches!(next, Next::Ends) || self.flow.is_start(self.flow.steps[index].next);
@@ -1640,7 +1676,11 @@ impl<'a> Body<'a> {
     fn class_operand(&mut self, state: &State, class: SymbolId) -> Option<String> {
         let dense = |class: ClassRef| format!("DENSE_CLASS | {}", class.0);
         match self.class_word(class) {
-            None => Some(self.symbol_id(class).to_string()),
+            None => {
+                let name = &self.unit.symbols.get(class.index())?.name;
+                let known = self.world.named_class(name).map(dense);
+                Some(known.unwrap_or_else(|| self.symbol_id(class).to_string()))
+            }
             Some("self") => self.scope.map(dense),
             Some("parent") => self.world.class(self.scope?).parent.map(dense),
             Some(_) => self.called_class(state),

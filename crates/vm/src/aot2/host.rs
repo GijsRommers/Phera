@@ -204,6 +204,21 @@ impl Vm {
         self.found(value)
     }
 
+    #[inline(never)]
+    fn write_any_slot(&mut self, this: u32, slot: u32, value: Aot2Val) -> bool {
+        self.request_heap_mut().settle();
+        let value = self.request_heap().export(value);
+        let Some(object) = self.aot2_object(this) else {
+            return false;
+        };
+        let slot = slot as usize;
+        let mut value = Some(value);
+        if crate::calls::fast_properties::write_slot_direct(object, slot, &mut value, false) {
+            return true;
+        }
+        Self::fill_slot(object, slot, value)
+    }
+
     #[cold]
     #[inline(never)]
     fn fill_slot(object: &Object, slot: usize, mut value: Option<Value>) -> bool {
@@ -235,24 +250,29 @@ impl Vm {
     }
 
     /// The value of declared slot `slot`, as a scratch value if `SCRATCH`.
-    /// A number goes from the object into the word, without a [`Value`] on
-    /// the stack that is written in parts and read back as a whole.
+    /// What fits in a word goes from the object into it, and nothing here
+    /// needs a register saved; the rest is left to the functions below.
     #[inline]
     fn slot_word<const SCRATCH: bool>(&mut self, this: u32, slot: u32) -> Aot2Res {
         let Some(object) = self.aot2_object(this) else {
             return Aot2Res::DECLINED;
         };
-        let value = match object.read_slot_fast(slot as usize) {
-            SlotRead::Int(value) => match Aot2Val::int48(value) {
-                Some(word) => return Aot2Res::new(word),
-                None => return self.odd_slot::<SCRATCH>(this, slot),
-            },
-            SlotRead::Float(value) => return Aot2Res::new(Aot2Val::float(value)),
-            SlotRead::Value(value) => value,
-            SlotRead::Missing => return Aot2Res::DECLINED,
-            SlotRead::Slow => return self.odd_slot::<SCRATCH>(this, slot),
-        };
-        self.slot_result::<SCRATCH>(value)
+        let read =
+            object.with_properties(
+                |properties| match properties.slot_entry_fast(slot as usize) {
+                    Some(Some(Value::Reference(_))) | None => Err(None),
+                    Some(Some(value)) => Heap::read_value(value).map_err(Some),
+                    Some(None) => Ok(Aot2Val::UNDEF),
+                },
+            );
+        match read {
+            Some(Ok(word)) if !word.is_undef() => Aot2Res::new(word),
+            Some(Err(Some((tag, value)))) => {
+                Aot2Res::new(self.request_heap_mut().import_cell(tag, value, SCRATCH))
+            }
+            Some(Err(None)) => self.odd_slot::<SCRATCH>(this, slot),
+            _ => Aot2Res::DECLINED,
+        }
     }
 
     #[inline(always)]
@@ -265,14 +285,12 @@ impl Vm {
         })
     }
 
-    /// A number too wide for a word, or a reference, which reads as the value
-    /// it refers to: `array_pop($this->with)` leaves one in the slot.
+    /// A reference, which reads as the value it refers to: `array_pop($this->with)` leaves one in the slot.
     #[cold]
     #[inline(never)]
     fn odd_slot<const SCRATCH: bool>(&mut self, this: u32, slot: u32) -> Aot2Res {
         let read = |properties: &phera_value::Properties| match properties.slot(slot as usize)? {
             value @ Value::Reference(_) => Some(value.deref().clone()),
-            Value::Int(value) => Some(Value::Int(*value)),
             _ => None,
         };
         let object = self.aot2_object(this);
@@ -480,11 +498,36 @@ impl Vm {
         if class.is_throwable {
             return self.aot2_throwable(class.index);
         }
-        let (class, template) = (class.clone(), template.clone());
+        debug_assert!(template.layout().is_some() || template.is_empty());
+        let class = class.index;
+        self.aot2.note_plain(class);
+        Some(self.plain_instance(class))
+    }
+
+    /// A new object of a class [`Self::aot2_instance`] found plain. It takes
+    /// over the memory of one that compiled code just gave up, if it can.
+    #[inline]
+    fn plain_instance(&mut self, class: ClassIndex) -> Value {
         self.request_heap_mut().settle();
-        Some(Value::Object(
-            self.classes.allocate_with_properties(class, template),
-        ))
+        let parked = self.classes.try_take_recycled(class);
+        let template = |class: &Class| class.property_template.clone().unwrap_or_default();
+        if let Some(object) = parked
+            && let Some(template) = &self.classes.class(class).property_template
+            && object.init_recycled_from_template(template)
+        {
+            return Value::Object(object);
+        }
+        let class = self.classes.class(class).clone();
+        let template = template(&class);
+        Value::Object(self.classes.allocate_with_properties(class, template))
+    }
+
+    /// Gives up the object behind `handle`, whose last reference is gone.
+    #[inline(never)]
+    fn free_object(&mut self, handle: u32) {
+        if let Some(object) = self.request_heap_mut().take_dead(handle) {
+            self.classes.recycle_object(object);
+        }
     }
 
     /// A throwable remembers where it was made.
@@ -581,7 +624,13 @@ impl Aot2Runtime for Vm {
     }
     #[inline(always)]
     fn dec_ref(&mut self, value: Aot2Val) -> bool {
-        self.request_heap_mut().dec(value);
+        if self.request_heap_mut().count_down(value) {
+            if value.is_object() {
+                self.free_object(value.handle());
+            } else {
+                self.request_heap_mut().release(value.handle());
+            }
+        }
         true
     }
     #[inline]
@@ -593,7 +642,7 @@ impl Aot2Runtime for Vm {
             if let Some(&value) = regs.get(register)
                 && value.is_rc()
             {
-                self.request_heap_mut().dec(value);
+                let _ = self.dec_ref(value);
             }
         }
         true
@@ -793,17 +842,14 @@ impl Aot2Runtime for Vm {
     }
     #[inline]
     fn write_prop_slot(&mut self, this: u32, slot: u32, value: Aot2Val) -> bool {
-        self.request_heap_mut().settle();
-        let value = self.request_heap().export(value);
-        let Some(object) = self.aot2_object(this) else {
-            return false;
-        };
-        let slot = slot as usize;
-        let mut value = Some(value);
-        if crate::calls::fast_properties::write_slot_direct(object, slot, &mut value, false) {
+        // A number over a number: nothing is given up, and nothing noticed.
+        if value.is_int48()
+            && let Some(object) = self.aot2_object(this)
+            && object.write_slot_int_fast(slot as usize, value.small_int(), false)
+        {
             return true;
         }
-        Self::fill_slot(object, slot, value)
+        self.write_any_slot(this, slot, value)
     }
     fn append_prop_slot(&mut self, this: u32, slot: u32, value: Aot2Val) -> bool {
         self.request_heap_mut().settle();
@@ -1433,8 +1479,13 @@ impl Aot2Runtime for Vm {
         self.slow_clone(object)
     }
     fn instantiate(&mut self, class: u32, _func: u32) -> Aot2Res {
-        let class = self.aot2_class(class);
-        let object = class.and_then(|class| self.aot2_instance(class));
+        let Some(class) = self.aot2_class(class) else {
+            return Aot2Res::DECLINED;
+        };
+        let object = match self.aot2.is_plain(class) {
+            true => Some(self.plain_instance(class)),
+            false => self.aot2_instance(class),
+        };
         self.found(object)
     }
     fn constructor_failed(&mut self, _object: Aot2Val) {}

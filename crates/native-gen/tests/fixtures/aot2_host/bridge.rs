@@ -2520,7 +2520,7 @@ pub fn aot2_u0_f35_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t33 = rt.instantiate(50, 35);
+            let t33 = rt.instantiate(DENSE_CLASS | 15, 35);
             if t33.declined() {
                 break 'd 0;
             }
@@ -2570,7 +2570,7 @@ pub fn aot2_u0_f35_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
             };
             r6 = t41;
             r3 = r6;
-            let t42 = rt.instantiate(50, 35);
+            let t42 = rt.instantiate(DENSE_CLASS | 15, 35);
             if t42.declined() {
                 break 'd 7;
             }

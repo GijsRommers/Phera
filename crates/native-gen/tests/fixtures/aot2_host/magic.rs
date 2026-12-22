@@ -975,7 +975,7 @@ pub fn aot2_u0_f11_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t10 = rt.instantiate(15, 11);
+            let t10 = rt.instantiate(DENSE_CLASS | 0, 11);
             if t10.declined() {
                 break 'd 0;
             }

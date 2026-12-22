@@ -229,6 +229,9 @@ pub(crate) struct Aot2State {
     dense: Rc<Vec<u32>>,
     /// By class number of the program: its index plus one.
     linked: Rc<Vec<u32>>,
+    /// By class index: the ones `new` was found to need nothing but the
+    /// property template for, one bit each.
+    plain: Vec<u64>,
     /// The sites that ran in compiled code (`Aot2Runtime::passes`), one bit
     /// each.
     pub(super) passed: Vec<u64>,
@@ -296,6 +299,7 @@ impl Aot2State {
             literals: self.literals.clone(),
             dense: self.dense.clone(),
             linked: self.linked.clone(),
+            plain: self.plain.clone(),
             passed: self.passed.clone(),
             symbols: self.symbols.clone(),
             targets: self.targets.clone(),
@@ -306,6 +310,22 @@ impl Aot2State {
             ready: true,
             ..Self::default()
         }
+    }
+
+    #[inline(always)]
+    pub(super) fn is_plain(&self, class: ClassIndex) -> bool {
+        let class = class.number() as usize;
+        let word = self.plain.get(class / 64);
+        word.is_some_and(|word| word >> (class % 64) & 1 != 0)
+    }
+
+    #[cold]
+    pub(super) fn note_plain(&mut self, class: ClassIndex) {
+        let class = class.number() as usize;
+        if self.plain.len() <= class / 64 {
+            self.plain.resize(class / 64 + 1, 0);
+        }
+        self.plain[class / 64] |= 1 << (class % 64);
     }
 
     /// The program's number of a class, or [`NO_CLASS`].

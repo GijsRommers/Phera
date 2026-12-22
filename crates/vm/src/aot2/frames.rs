@@ -304,11 +304,19 @@ impl Vm {
         }
     }
 
+    /// Before code that is not compiled runs: gives up the scratch values and
+    /// the objects kept for reuse, whose numbers a new object would get.
+    #[inline(always)]
+    pub(super) fn settle_objects(&mut self) {
+        self.request_heap_mut().settle();
+        self.classes.flush_recycled();
+    }
+
     /// Gives every waiting activation a frame. The innermost one is then the
     /// current frame, behind its call.
     #[inline]
     pub(super) fn flush_shadows(&mut self) {
-        self.request_heap_mut().settle();
+        self.settle_objects();
         while self.aot2.flushed < self.aot2.shadows.len() {
             self.flush_next();
         }
@@ -920,10 +928,10 @@ impl Vm {
         debug_assert_eq!(self.aot2.shadows.len(), self.aot2.entry);
         self.aot2.entry = outer;
         self.aot2.flushed = self.aot2.shadows.len();
-        self.request_heap_mut().settle();
         if let Entered::Object(value) = this {
             self.request_heap_mut().dec(value);
         }
+        self.settle_objects();
         match exit {
             Aot2Exit::Return(value) => {
                 let value = self.request_heap_mut().take(value);

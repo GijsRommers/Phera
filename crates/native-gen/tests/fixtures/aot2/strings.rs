@@ -953,7 +953,7 @@ pub fn aot2_u0_f11_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                             r2 = rt.constant(39);
                             return Aot2Exit::Return(r2);
                         }
-                        if rt.instance_of(r0, 0) {
+                        if rt.instance_of(r0, DENSE_CLASS | 0) {
                             r1 = rt.constant(45);
                             let t11 = Aot2Exit::Return(r1);
                             break 'x (0, t11);

@@ -116,38 +116,49 @@ pub const DECLINED: &str = "// declined";
 pub const NATIVE: &str = "// native";
 const NATIVE_CALL: i64 = 100;
 
+/// One run of a block in each run of the body, as runs are counted.
+pub const ONCE: i64 = 64;
+
+/// How often a block runs that is in `depth` loops and in `share` of
+/// [`ONCE`] runs of what is around it.
+pub fn runs(depth: u32, share: i64) -> i64 {
+    ROUNDS.pow(depth.min(DEEPEST)) * share
+}
+
 /// What one run of a body is expected to gain, its calls to functions of the
 /// program apart.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Worth {
+    /// In 1/64ths of a cycle.
     saved: i64,
     /// How often a run calls other functions, in 1/64ths.
     calls: BTreeMap<FunctionRef, i64>,
 }
 
 impl Worth {
-    /// Adds an instruction in `depth` loops, of `kernel` if Tier 2 has one
-    /// for the function: its generated text, and the functions it may call
-    /// directly, of which a run calls one.
+    /// Adds an instruction that runs `runs` times ([`runs`]), of `kernel` if
+    /// Tier 2 has one for the function: its generated text, and the bodies
+    /// it may call directly, of which a run calls one. `None`: it calls none.
+    /// None of them at all are functions that are in line.
     pub fn step(
         &mut self,
-        (depth, kernel): (u32, Option<FunctionRef>),
+        (runs, kernel): (i64, Option<FunctionRef>),
         text: &str,
-        targets: &[FunctionRef],
+        targets: Option<&[FunctionRef]>,
     ) {
-        let rounds = ROUNDS.pow(depth.min(DEEPEST));
         // A call the arms nearly always cover.
-        let toll = if targets.is_empty() { toll(text) } else { 0 };
+        let toll = if targets.is_none() { toll(text) } else { 0 };
         let step = if kernel.is_some() {
             let generic = called(text).filter(|name| GENERICS.contains(name)).count();
             KERNEL_STEP - GENERIC * generic as i64
         } else {
             STEP
         };
-        self.saved += rounds * (step - toll);
+        self.saved += runs * (step - toll);
+        let targets = targets.unwrap_or_default();
         // Tier 2 makes its recursive calls without a frame as well.
         for &target in targets.iter().filter(|&&target| kernel != Some(target)) {
-            *self.calls.entry(target).or_default() += rounds * 64 / targets.len() as i64;
+            *self.calls.entry(target).or_default() += runs / targets.len() as i64;
         }
     }
 
@@ -240,7 +251,7 @@ impl Set {
             for (&(_, worth), &ran) in members.iter().zip(&ran) {
                 for (target, count) in &worth.calls {
                     if let Some(&callee) = number.get(target) {
-                        let calls = ran.saturating_mul(*count) / 64;
+                        let calls = ran.saturating_mul(*count) / ONCE;
                         inner[callee] = inner[callee].saturating_add(calls).min(MOST_RUNS);
                     }
                 }
@@ -254,13 +265,13 @@ impl Set {
         let gain = |(at, &(_, worth)): (usize, &(Place, &Worth))| {
             let calls = worth.calls.iter().map(|(target, count)| {
                 let inside = number.contains_key(target);
-                count * if inside { CALL } else { -CALL_OUT } / 64
+                count * if inside { CALL } else { -CALL_OUT }
             });
             let entries = match runs {
                 Some(_) => (ran[at] - inner[at]).max(0).saturating_mul(SEEN_ENTRY),
                 None => ENTRY,
             };
-            ran[at].saturating_mul(worth.saved + calls.sum::<i64>()) - entries
+            ran[at].saturating_mul(worth.saved + calls.sum::<i64>()) / ONCE - entries
         };
         Self {
             gains: members.iter().enumerate().map(gain).collect(),
@@ -327,7 +338,7 @@ mod tests {
     fn arithmetic(steps: usize, depth: u32) -> Worth {
         let mut worth = Worth::default();
         for _ in 0..steps {
-            worth.step((depth, None), "r1 = r1.wrapping_add(1);", &[]);
+            worth.step((runs(depth, ONCE), None), "r1 = r1.wrapping_add(1);", None);
         }
         worth
     }
@@ -353,7 +364,11 @@ mod tests {
     #[test]
     fn a_small_function_is_worth_it_where_a_body_calls_it() {
         let mut caller = arithmetic(2, 1);
-        caller.step((1, None), "aot2_u0_f2_a0(rt, 0)", &[function(2)]);
+        caller.step(
+            (runs(1, ONCE), None),
+            "aot2_u0_f2_a0(rt, 0)",
+            Some(&[function(2)]),
+        );
         let small = arithmetic(6, 0);
         assert_eq!(
             kept(&[(function(1), &caller), (function(2), &small)]),
@@ -364,16 +379,24 @@ mod tests {
     #[test]
     fn losers_take_their_callers_along() {
         let mut caller = arithmetic(10, 1);
-        caller.step((1, None), "aot2_u0_f2_a0(rt, 0)", &[function(2)]);
+        caller.step(
+            (runs(1, ONCE), None),
+            "aot2_u0_f2_a0(rt, 0)",
+            Some(&[function(2)]),
+        );
         let mut callee = arithmetic(4, 0);
-        callee.step((0, None), "bridge(rt, &F, 0)", &[]);
+        callee.step((runs(0, ONCE), None), "bridge(rt, &F, 0)", None);
         assert!(kept(&[(function(1), &caller), (function(2), &callee)]).is_empty());
     }
 
     #[test]
     fn a_profile_tells_entries_from_calls_between_bodies() {
         let mut caller = arithmetic(200, 0);
-        caller.step((0, None), "aot2_u0_f2_a0(rt, 0)", &[function(2)]);
+        caller.step(
+            (runs(0, ONCE), None),
+            "aot2_u0_f2_a0(rt, 0)",
+            Some(&[function(2)]),
+        );
         let callee = arithmetic(6, 0);
         let candidates = bodies(&[(function(1), &caller), (function(2), &callee)]);
         let same = |_| 100;
@@ -385,7 +408,11 @@ mod tests {
     #[test]
     fn a_loop_entered_on_its_own_brings_its_callees_along() {
         let mut around = arithmetic(2, 1);
-        around.step((1, None), "aot2_u0_f2_a0(rt, 0)", &[function(2)]);
+        around.step(
+            (runs(1, ONCE), None),
+            "aot2_u0_f2_a0(rt, 0)",
+            Some(&[function(2)]),
+        );
         let callee = arithmetic(6, 0);
         let main = ((function(0), Some(9)), &around);
         let kept = worthwhile(&[main, ((function(2), None), &callee)], None);
@@ -397,12 +424,16 @@ mod tests {
     fn tier_two_keeps_loops_over_values_of_unknown_type() {
         let mut worth = Worth::default();
         for _ in 0..5 {
-            worth.step((1, Some(function(1))), "let t1 = add(rt, r1, r2);", &[]);
+            worth.step(
+                (runs(1, ONCE), Some(function(1))),
+                "let t1 = add(rt, r1, r2);",
+                None,
+            );
         }
         assert!(kept(&[(function(1), &worth)]).is_empty());
         let mut typed = Worth::default();
         for _ in 0..20 {
-            typed.step((1, Some(function(1))), "i1 = i2 + i3;", &[]);
+            typed.step((runs(1, ONCE), Some(function(1))), "i1 = i2 + i3;", None);
         }
         assert_eq!(kept(&[(function(1), &typed)]), [0]);
     }
@@ -410,7 +441,11 @@ mod tests {
     #[test]
     fn a_small_loser_stays_for_its_caller() {
         let mut caller = arithmetic(20, 1);
-        caller.step((1, None), "aot2_u0_f2_a0(rt, 0)", &[function(2)]);
+        caller.step(
+            (runs(1, ONCE), None),
+            "aot2_u0_f2_a0(rt, 0)",
+            Some(&[function(2)]),
+        );
         let getter = arithmetic(1, 0);
         let pair = [(function(1), &caller), (function(2), &getter)];
         assert_eq!(kept(&pair), [0, 1]);
