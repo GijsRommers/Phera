@@ -424,6 +424,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fast_numeric_writes_cannot_escape_a_prepared_fork() {
+        let source = r#"<?php
+            class Numbers { public int $n = 2; public float $f = 0.0; public int $unset; }
+            $numbers = new Numbers;
+            Phera\snapshot();
+            echo $numbers->n;
+        "#;
+        let unit = Arc::new(phera_compiler::compile(source, "numbers.php").unwrap());
+        let mut boot = Vm::new(Arc::new(Registry::new()));
+        let BootOutcome::Snapshot(snapshot) = boot.boot(unit).await else {
+            panic!("expected snapshot");
+        };
+        for change in 0..=4 {
+            let mut vm = snapshot.fork().unwrap();
+            let object = vm.classes.objects[0].upgrade().unwrap();
+            assert_eq!(object.read_slot_int_fast(0), Some(2));
+            assert_eq!(object.read_slot_copy_fast(1), (4, 0.0_f64.to_bits()));
+            assert_eq!(object.read_slot_copy_fast(2), (0, 0));
+            match change {
+                0 => assert!(object.write_slot_int_fast(0, 3, false)),
+                1 => assert!(object.write_slot_float_fast(1, -0.0, false)),
+                2 => assert!(object.write_slot_int_fast(2, 4, true)),
+                3 => assert_eq!(object.inc_dec_slot_int_fast(0, 1, false), Some(3)),
+                _ => {}
+            }
+            drop(object);
+            vm.recycle();
+        }
+    }
+
+    #[tokio::test]
     async fn prepared_objects_are_exclusive_and_keep_their_edges() {
         let source = r#"<?php
             class Link { public ?Link $next = null; public int $n = 2; }

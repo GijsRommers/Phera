@@ -217,7 +217,7 @@ impl Object {
             class: self.class.clone(),
             properties: RefCell::new(self.properties.take()),
             native: RefCell::new(self.native.take()),
-            pristine: Cell::new(false),
+            intact: Cell::new(false),
             destruction: Cell::new(Destruction::Done),
             attachments: Cell::new(self.attachments.take()),
             pool: Some(hold),

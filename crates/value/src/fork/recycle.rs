@@ -142,7 +142,7 @@ impl RecyclePlan {
                 continue;
             }
             let obj = slot.upgrade()?;
-            if !obj.pristine.get()
+            if !obj.intact.get()
                 || obj.destruction() != Destruction::Never
                 || !obj
                     .pool
@@ -202,7 +202,7 @@ impl PreparedGraph {
                     slot.as_ref().is_none_or(|obj| {
                         Rc::strong_count(obj) == owners
                             && Rc::weak_count(obj) == 0
-                            && obj.pristine.get()
+                            && obj.intact.get()
                             && obj.native.try_borrow().is_ok_and(|n| n.is_none())
                     })
                 })
@@ -228,11 +228,21 @@ impl Fork<'_> {
         let Some(plan) = &layout.recycle else { return };
         if !prepared.exclusive
             || !Rc::ptr_eq(&prepared.plan, plan)
-            || layout
+            || !layout
                 .indexed_objects
                 .iter()
-                .flatten()
-                .any(|source| !source.upgrade().is_some_and(|o| o.pristine.get()))
+                .zip(&prepared.objects)
+                .all(|(source, slot)| {
+                    let Some(copy) = slot else { return true };
+                    let Some(original) = source.as_ref().and_then(Weak::upgrade) else {
+                        return false;
+                    };
+                    original.intact.get()
+                        && original
+                            .properties
+                            .try_borrow()
+                            .is_ok_and(|props| copy.properties.borrow().numeric_slots_match(&props))
+                })
         {
             return;
         }

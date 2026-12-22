@@ -46,7 +46,7 @@ impl Fork<'_> {
             class: original.class.clone(),
             properties: RefCell::new(crate::Properties::default()),
             native: RefCell::new(None),
-            pristine: Cell::new(false),
+            intact: Cell::new(false),
             destruction: Cell::new(Destruction::Never),
             attachments: Cell::new(None),
             pool: Some(PoolHold {
@@ -217,7 +217,7 @@ impl Fork<'_> {
                 copy.mark_destructed();
                 continue;
             }
-            copy.pristine.set(true);
+            copy.intact.set(true);
             let handle = Rc::downgrade(&copy);
             let index = copy.id.saturating_sub(1) as usize;
             if let Some(slot) = weak.get_mut(index)

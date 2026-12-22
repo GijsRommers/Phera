@@ -71,7 +71,7 @@ impl Object {
         use_it: impl FnOnce(&mut Attachment) -> R,
     ) -> Option<R> {
         let mut list = self.attachments.take()?;
-        self.pristine.set(false);
+        self.intact.set(false);
         let result = list
             .iter_mut()
             .find(|attached| attached.owner == owner)
@@ -84,7 +84,7 @@ impl Object {
     /// one keeps its own and gives back the value it held, for the caller
     /// to drop. So `None` says that the entry is new.
     pub fn attach(&self, owner: usize, slot: u32, value: Value) -> Option<Value> {
-        self.pristine.set(false);
+        self.intact.set(false);
         let mut list = self.attachments.take().unwrap_or_default();
         let replaced = match list.iter_mut().find(|attached| attached.owner == owner) {
             Some(attached) => Some(std::mem::replace(&mut attached.value, value)),
@@ -101,7 +101,7 @@ impl Object {
     /// to drop.
     pub fn detach(&self, owner: usize) -> Option<Value> {
         let mut list = self.attachments.take()?;
-        self.pristine.set(false);
+        self.intact.set(false);
         let removed = list
             .iter()
             .position(|attached| attached.owner == owner)
@@ -133,7 +133,7 @@ impl Object {
     /// Empties the attachments, for breaking a garbage cycle apart and for
     /// the end of a request; returns them, for the caller to drop.
     pub fn take_attachments(&self) -> Vec<Value> {
-        self.pristine.set(false);
+        self.intact.set(false);
         self.attachments
             .take()
             .map(|list| list.into_iter().map(|attached| attached.value).collect())
