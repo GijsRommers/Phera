@@ -46,8 +46,68 @@ function rows($db) {
     return mysqli_query($db, "SELECT 42 AS i, 1e0 AS f, CAST(1.25 AS DECIMAL(5,2)) AS d,
         CAST('2026-02-01' AS DATE) AS day, NULL AS n, '🐾' AS utf8, 0xFF AS binary_value");
 }
+class Text {
+    public static $log = [];
+    public function __construct(public string $text) {}
+    public function __toString(): string { self::$log[] = $this->text; return $this->text; }
+}
+/** The row, the order of the conversions and the types of the variables afterwards. */
+function bound($db, $types, $a, $b) {
+    static $calls = 0;
+    Text::$log = [];
+    // Another text each time: MySQL keeps the types a statement ran with.
+    $stmt = $db->prepare('SELECT ?, ? /* ' . ++$calls . ' */');
+    if ($types === null) {
+        $done = $stmt->execute([&$a, &$b]);
+    } else {
+        $stmt->bind_param($types, $a, $b);
+        $done = $stmt->execute();
+    }
+    return [$done, $stmt->get_result()->fetch_row(), Text::$log, gettype($a), gettype($b)];
+}
 "#;
 const CALLS: &[(&str, &str)] = &[
+    (
+        "text-objects-in-a-list",
+        "bound($db, null, new Text('x'), new Text('y'))",
+    ),
+    (
+        "text-objects",
+        "bound($db, 'ss', new Text('4'), new Text('5'))",
+    ),
+    (
+        "text-object-as-integer",
+        "bound($db, 'si', new Text('4'), new Text('5'))",
+    ),
+    (
+        "text-object-as-double",
+        "bound($db, 'ds', new Text('4'), new Text('5'))",
+    ),
+    (
+        "text-object-as-blob",
+        "bound($db, 'sb', new Text('4'), new Text('5'))",
+    ),
+    (
+        "object-without-text",
+        "bound($db, 'ss', new Text('4'), new stdClass)",
+    ),
+    (
+        "object-without-text-in-a-list",
+        "bound($db, null, new Text('4'), new stdClass)",
+    ),
+    (
+        "text-object-in-execute-query",
+        "$db->execute_query('SELECT ?', [new Text('q')])->fetch_row()",
+    ),
+    (
+        "integer-too-large",
+        "bound($db, 'ii', '99999999999999999999', 1e30)",
+    ),
+    ("integer-from-text", "bound($db, 'ii', '12abc', true)"),
+    (
+        "integer-limits",
+        "bound($db, 'ii', '9223372036854775807', PHP_INT_MIN)",
+    ),
     (
         "prepared-insert-warnings",
         "(function () use ($db) {
