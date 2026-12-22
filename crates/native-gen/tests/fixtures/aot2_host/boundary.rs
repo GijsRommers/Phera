@@ -42,10 +42,6 @@ pub fn aot2_u0_f16_leaf<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> O
 pub fn aot2_u0_f1_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
     let mut r0 = a0;
     let mut r1 = Aot2Val::UNDEF;
-    if rt.is_switched_off(AOT2_U0_F1.func_id) {
-        let t = [a0];
-        if let Some(exit) = enter_off(rt, &AOT2_U0_F1, this, &t) { return exit; }
-    }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'b2: {
@@ -55,22 +51,14 @@ pub fn aot2_u0_f1_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                 }
                 r1 = rt.constant(20);
                 r0 = own(rt, r1);
-                let mut t6 = [r0];
-                let t7 = bridge(rt, &AOT2_U0_F1, 0, this, 4, 1, &[0], &mut t6, &[r0]);
-                r0 = t6[0];
-                let t8 = match t7 {
-                    Aot2Exit::Return(t8) => t8,
-                    exit => break 'x (0, exit)
-                };
                 break 'b2;
             }
-            let t9 = rt.this_value(this);
-            let t10 = rt.write_prop(t9, 1, r0, 1);
-            if !t10 {
-                break 'd 1;
+            let t2 = rt.write_prop_slot(this, 0, r0);
+            if !t2 {
+                break 'd 0;
             }
             if !(r0.is_rc() || r1.is_rc()) { return Aot2Exit::Return(Aot2Val::NULL); }
-            break 'x (2, Aot2Exit::Return(Aot2Val::NULL));
+            break 'x (1, Aot2Exit::Return(Aot2Val::NULL));
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -86,7 +74,6 @@ static AOT2_U0_F1: Aot2Fn = Aot2Fn {
     params: 1,
     slots: &[0, 1],
     sites: &[
-        Aot2Site::new(3, 0, 0, 0, 0, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
         Aot2Site::new(4, 0, 0, 0, 0, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
         Aot2Site::new(5, 0, 0, 0, 0, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
     ],
@@ -1197,7 +1184,7 @@ pub fn aot2_u0_f14_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t20 = rt.call_frameless_1(101, r0, 0);
+            let t20 = rt.call_frameless_1(102, r0, 0);
             if t20.declined() {
                 break 'd 0;
             }
@@ -1209,7 +1196,7 @@ pub fn aot2_u0_f14_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
             // native
             let t21 = {
                 let t22 = box_int(rt, i9);
-                let t23 = rt.call_frameless_3(102, r7, r8, t22, 3);
+                let t23 = rt.call_frameless_3(103, r7, r8, t22, 3);
                 let t24 = if t23.declined() { slow_function(rt, &AOT2_U0_F14, 1, this, &[r7, r8, t22], &[r0, r1]) } else { Aot2Exit::Return(t23.val()) };
                 drop_ref(rt, t22);
                 t24
@@ -1313,14 +1300,14 @@ pub fn aot2_u0_f15_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'b3: {
-                let t5 = rt.call_frameless_2(78, r0, Aot2Val::small(2), 0);
+                let t5 = rt.call_frameless_2(79, r0, Aot2Val::small(2), 0);
                 if t5.declined() {
                     break 'd 0;
                 }
                 let t5 = t5.val();
                 drop_ref(rt, t5);
                 b1 = false;
-                let t6 = rt.call_frameless_2(81, r0, r0, 0);
+                let t6 = rt.call_frameless_2(82, r0, r0, 0);
                 if t6.declined() {
                     break 'd 1;
                 }
@@ -1329,7 +1316,7 @@ pub fn aot2_u0_f15_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 if !(b2) {
                     break 'b3;
                 }
-                let t7 = rt.call_frameless_2(75, r0, Aot2Val(0xfffb810000000064), 0);
+                let t7 = rt.call_frameless_2(76, r0, Aot2Val(0xfffb810000000064), 0);
                 if t7.declined() {
                     break 'd 2;
                 }
@@ -2024,50 +2011,50 @@ pub fn aot2_u0_f0_l196<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'l21: loop {
-                let t375 = rt.iter_next(r80);
-                if t375.is_undef() {
+                let t372 = rt.iter_next(r80);
+                if t372.is_undef() {
                     break 'd 0;
                 }
-                if !release(rt, r6) { break 'x (1, Aot2Exit::Return(t375)); }
-                r6 = t375;
+                if !release(rt, r6) { break 'x (1, Aot2Exit::Return(t372)); }
+                r6 = t372;
                 r46 = own(rt, r6);
                 // native
-                let t376 = {
+                let t373 = {
                     slow_function(rt, &AOT2_U0_F0_L196, 2, this, &[r46], &[])
                 };
-                let t377 = match t376 {
-                    Aot2Exit::Return(t377) => t377,
+                let t374 = match t373 {
+                    Aot2Exit::Return(t374) => t374,
                     exit => break 'x (2, exit)
                 };
-                if !release(rt, t377) { break 'x (3, Aot2Exit::Return(t377)); }
+                if !release(rt, t374) { break 'x (3, Aot2Exit::Return(t374)); }
                 i50 = 1;
                 r49 = Aot2Val(0xfffb83000041a9c3);
-                let t378 = {
+                let t375 = {
                     if !enter(rt, &AOT2_U0_F0_L196, 4, this, &[]) { break 'd 4; }
-                    let t379 = box_int(rt, i50);
-                    let t380 = aot2_u0_f14_a2(rt, NO_THIS, r49, t379);
+                    let t376 = box_int(rt, i50);
+                    let t377 = aot2_u0_f14_a2(rt, NO_THIS, r49, t376);
                     rt.pop_shadow();
-                    t380
+                    t377
                 };
-                let t381 = match t378 {
-                    Aot2Exit::Return(t381) => t381,
+                let t378 = match t375 {
+                    Aot2Exit::Return(t378) => t378,
                     exit => break 'x (4, exit)
                 };
-                r46 = t381;
-                let t382 = rt.call_frameless_1(22, r46, 1);
-                if t382.declined() {
+                r46 = t378;
+                let t379 = rt.call_frameless_1(23, r46, 1);
+                if t379.declined() {
                     break 'd 5;
                 }
-                let t382 = t382.val();
-                r29 = t382;
-                let t383 = rt.echo(r29);
-                if !t383 {
+                let t379 = t379.val();
+                r29 = t379;
+                let t380 = rt.echo(r29);
+                if !t380 {
                     break 'd 6;
                 }
                 drop_ref(rt, r29);
                 r29 = Aot2Val(0xfffb81000000000a);
-                let t384 = rt.echo(r29);
-                if !t384 {
+                let t381 = rt.echo(r29);
+                if !t381 {
                     break 'd 7;
                 }
                 if rt.interrupted() {
@@ -2563,6 +2550,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_reverse",
         "array_slice",
         "array_values",
+        "assert",
         "base64_decode",
         "base64_encode",
         "bin2hex",
@@ -2674,8 +2662,8 @@ pub static TABLES: ProgramTables = ProgramTables {
         (28, "Slots::none", aot2_u0_f28::<Vm>),
     ],
     observers: &[
-        1, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 17, 18, 19, 20, 21,
-        22, 26, 27,
+        3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 17, 18, 19, 20, 21, 22,
+        26, 27,
     ],
     loops: &[
         LoopRow { function: 0, pc: 196, wants: &[Wanted { slot: 0, mask: 0x80, class: Some((true, 88)) }, Wanted { slot: 1, mask: 0x40, class: None }, Wanted { slot: 2, mask: 0x280, class: None }, Wanted { slot: 3, mask: 0x20, class: None }, Wanted { slot: 4, mask: 0x20, class: None }, Wanted { slot: 5, mask: 0x1ff, class: None }, Wanted { slot: 6, mask: 0x3ff, class: None }, Wanted { slot: 27, mask: 0x40, class: None }, Wanted { slot: 80, mask: 0x100, class: None }], entry: aot2_u0_f0_l196::<Vm> },
@@ -2688,6 +2676,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (15, &[Wanted { slot: 0, mask: 0x20, class: None }]),
         (19, &[Wanted { slot: 1, mask: 0x20, class: None }]),
     ],
+    collectors: &[],
     closures: &[
     ],
 };

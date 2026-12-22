@@ -3560,6 +3560,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_reverse",
         "array_slice",
         "array_values",
+        "assert",
         "base64_decode",
         "base64_encode",
         "bin2hex",
@@ -3699,6 +3700,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (30, &[Wanted { slot: 0, mask: 0x20, class: None }]),
         (32, &[Wanted { slot: 0, mask: 0x80, class: Some((false, 8)) }]),
     ],
+    collectors: &[],
     closures: &[
         ClosureRow { function: 1, scope: None, is_static: false, references: 0x0 },
     ],

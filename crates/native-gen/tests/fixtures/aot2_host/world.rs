@@ -229,7 +229,7 @@ pub fn aot2_u0_f6_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             rt.passes(2);
-            let t6 = rt.call_frameless_1(92, r0, 0);
+            let t6 = rt.call_frameless_1(93, r0, 0);
             if t6.declined() {
                 break 'd 0;
             }
@@ -866,6 +866,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_reverse",
         "array_slice",
         "array_values",
+        "assert",
         "base64_decode",
         "base64_encode",
         "bin2hex",
@@ -969,6 +970,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     ],
     wants: &[
     ],
+    collectors: &[],
     closures: &[
     ],
 };

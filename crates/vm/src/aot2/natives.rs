@@ -63,6 +63,7 @@ const FRAMELESS: &[(&str, TypeMask)] = &[
     ("array_sum", UNKNOWN),
     ("array_unique", TypeMask::ARRAY),
     ("array_values", TypeMask::ARRAY),
+    ("assert", TypeMask::BOOL),
     ("base64_decode", UNKNOWN),
     ("base64_encode", TypeMask::STRING),
     ("bin2hex", TypeMask::STRING),
@@ -688,9 +689,20 @@ impl Vm {
         let (Some((caller, frame)), Some(link)) = place else {
             return Aot2Exit::DECLINED;
         };
-        if count > REFERRED || !link.takes(count) || link.selects() {
+        let Some(entry) = self.registry.function_at(id) else {
+            return Aot2Exit::DECLINED;
+        };
+        // A link has the first few parameters: `preg_match()` takes five.
+        let is_longer = count > LINKED && count <= entry.params.len() && !link.selects();
+        if count > REFERRED || !link.takes(count) && !is_longer || link.selects() {
             return Aot2Exit::DECLINED;
         }
+        let accepts = |index: usize, value: &Option<Value>| match entry.params.get(index) {
+            Some(parameter) if index >= LINKED => value
+                .as_ref()
+                .is_some_and(|value| exact_types(parameter).intersects(native_type(value))),
+            _ => link.accepts_at(index, value),
+        };
         let Some(call) = call_at(&self.code, caller, frame.resume_pc as usize) else {
             return Aot2Exit::DECLINED;
         };
@@ -706,23 +718,16 @@ impl Vm {
         }
         // `array_pop(array &$array)`: what the variable holds has to have the
         // type, as the reference made for it is new.
-        let entry = self.registry.function_at(id);
-        let fits = entry.is_some_and(|entry| {
-            entry
-                .params
-                .iter()
-                .enumerate()
-                .take(count)
-                .all(|(index, parameter)| {
-                    if !is_variable(index) {
-                        return true;
-                    }
-                    let mut parameter = *parameter;
-                    parameter.by_ref = false;
-                    let expected = exact_types(&parameter);
-                    let fits = |value: &Value| expected.intersects(native_type(value));
-                    self.within_variable(args[index], fits) == Some(true)
-                })
+        let mut parameters = entry.params.iter().enumerate().take(count);
+        let fits = parameters.all(|(index, parameter)| {
+            if !is_variable(index) {
+                return true;
+            }
+            let mut parameter = *parameter;
+            parameter.by_ref = false;
+            let expected = exact_types(&parameter);
+            let fits = |value: &Value| expected.intersects(native_type(value));
+            self.within_variable(args[index], fits) == Some(true)
         });
         let given = values
             .iter()
@@ -732,7 +737,7 @@ impl Vm {
         if !fits
             || !given
                 .into_iter()
-                .all(|(index, value)| link.accepts_at(index, value))
+                .all(|(index, value)| accepts(index, value))
         {
             return Aot2Exit::DECLINED;
         }
@@ -854,6 +859,9 @@ impl Vm {
         link
     }
 }
+
+/// The parameters a [`NativeLink`] describes.
+const LINKED: usize = 4;
 
 /// The arguments a call that writes to its variables has at most.
 const REFERRED: usize = 6;

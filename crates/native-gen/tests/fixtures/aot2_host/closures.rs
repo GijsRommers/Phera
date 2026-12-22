@@ -3273,7 +3273,7 @@ pub fn aot2_u0_f43_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             r5 = Aot2Val(0xfffb830000203c20);
             // native
             let t46 = {
-                let t47 = rt.call_frameless_2(47, r5, r6, 2);
+                let t47 = rt.call_frameless_2(48, r5, r6, 2);
                 if t47.declined() { slow_function(rt, &AOT2_U0_F43, 12, this, &[r5, r6], &[r0]) } else { Aot2Exit::Return(t47.val()) }
             };
             let t48 = match t46 {
@@ -4538,7 +4538,7 @@ pub fn aot2_u0_f0_l262<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
                             break 'd 5;
                         }
                         let t569 = {
-                            let t570 = rt.call_frameless_2(47, r64, r65, 2);
+                            let t570 = rt.call_frameless_2(48, r64, r65, 2);
                             if t570.declined() { slow_function(rt, &AOT2_U0_F0_L262, 6, this, &[r64, r65], &[]) } else { Aot2Exit::Return(t570.val()) }
                         };
                         let t571 = match t569 {
@@ -4596,7 +4596,7 @@ pub fn aot2_u0_f0_l262<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
                         };
                         r65 = t579;
                         r64 = Aot2Val(0xfffb81000000002c);
-                        let t580 = rt.call_frameless_2(47, r64, r65, 2);
+                        let t580 = rt.call_frameless_2(48, r64, r65, 2);
                         if t580.declined() {
                             break 'd 11;
                         }
@@ -5785,6 +5785,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_reverse",
         "array_slice",
         "array_values",
+        "assert",
         "base64_decode",
         "base64_encode",
         "bin2hex",
@@ -5934,6 +5935,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     ],
     wants: &[
     ],
+    collectors: &[],
     closures: &[
         ClosureRow { function: 1, scope: None, is_static: false, references: 0x0 },
         ClosureRow { function: 5, scope: None, is_static: false, references: 0x0 },

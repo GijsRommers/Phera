@@ -2,9 +2,9 @@
 
 use phera_bytecode::facts::{ClassBound, FunctionRef, SoundMask, SoundType, UnitRef};
 use phera_bytecode::{
-    BinaryOp, BuiltinUnary, CallResult, CaptureKind, CastKind, ClosureBinding, FetchMode, IncDec,
-    Instruction as I, PathBase, PathId, Reg, SymbolId, TRAIT_CLASS_NAME, Target, TypeId, TypeMask,
-    UnaryOp,
+    BinaryOp, BuiltinFrame, BuiltinUnary, CallResult, CaptureKind, CastKind, ClosureBinding,
+    FetchMode, IncDec, Instruction as I, PathBase, PathId, Reg, SymbolId, TRAIT_CLASS_NAME, Target,
+    TypeId, TypeMask, UnaryOp,
 };
 
 use super::super::flow::Kind;
@@ -604,6 +604,24 @@ impl Body<'_> {
                 if !self.check_return(state, source.index()) {
                     return self.side_exit(state);
                 }
+            }
+            // A default the compiler could not check, such as a constant.
+            I::CheckType { local, ty } => {
+                let slot = local.index();
+                self.defined(state, slot);
+                if self.cell(slot).is_some()
+                    || state[slot].rep() == Rep::Empty
+                    || !self.check_declared(state, slot, ty)
+                {
+                    return self.side_exit(state);
+                }
+            }
+            I::BuiltinFrame {
+                op: BuiltinFrame::AssertionsDisabled,
+                dst,
+            } => {
+                self.release(state, dst.index());
+                self.set(state, dst.index(), Slot::BOOL, "rt.assertions_off()");
             }
             I::FetchProp { .. }
             | I::AssignProp { .. }
@@ -1784,14 +1802,17 @@ impl Body<'_> {
     /// or a `TypeError` is the interpreter's, so the body leaves before any
     /// effect when the value does not already pass.
     fn check_return(&mut self, state: &mut State, slot: usize) -> bool {
-        let value = state[slot];
-        if value.rep() == Rep::Empty {
-            return false;
-        }
-        let Some(id) = self.f.return_type else {
+        match self.f.return_type {
+            _ if state[slot].rep() == Rep::Empty => false,
+            Some(id) => self.check_declared(state, slot, id),
             // Nothing declared: there is nothing to validate.
-            return true;
-        };
+            None => true,
+        }
+    }
+
+    /// The same for any type this function's file declares.
+    fn check_declared(&mut self, state: &mut State, slot: usize, id: TypeId) -> bool {
+        let value = state[slot];
         let Some(ty) = self.unit.types.get(id.index()) else {
             return false;
         };

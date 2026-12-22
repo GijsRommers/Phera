@@ -285,6 +285,21 @@ impl ReferenceHolders {
         }
     }
 
+    /// Ends the bindings of `object` to one reference, whatever property it
+    /// is in.
+    pub(crate) fn untrack_reference(object: &Object, reference: &Rc<RefCell<Value>>) {
+        let address = Rc::as_ptr(reference) as usize;
+        if let Ok(mut payload) = object.native_payload_mut()
+            && let Some(references) = payload
+                .as_mut()
+                .and_then(|native| native.downcast_mut::<ObjectReferences>())
+        {
+            references
+                .slots
+                .retain(|_, binding| binding.reference != address);
+        }
+    }
+
     pub(crate) fn sole_object_holder(
         &self,
         reference: &Rc<RefCell<Value>>,

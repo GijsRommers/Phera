@@ -40,6 +40,20 @@ pub(crate) fn dissolve(slot: &mut Value) -> bool {
     true
 }
 
+/// [`dissolve`] for a property slot of `object`. The binding that ties the
+/// cell to the property ends with it: from here on the declaration is checked
+/// as for any other property.
+#[cold]
+pub(crate) fn dissolve_property(object: &phera_value::Object, slot: &mut Value) -> bool {
+    if let Value::Reference(cell) = slot
+        && Rc::strong_count(cell) == 1
+        && Rc::weak_count(cell) != 0
+    {
+        crate::reference_holders::ReferenceHolders::untrack_reference(object, cell);
+    }
+    dissolve(slot)
+}
+
 /// Whether [`dissolve`] would.
 pub(crate) fn is_sole(cell: &Rc<RefCell<Value>>) -> bool {
     Rc::strong_count(cell) == 1 && Rc::weak_count(cell) == 0

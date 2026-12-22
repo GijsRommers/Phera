@@ -1683,7 +1683,8 @@ pub(crate) fn write_slot_direct(
             properties.layout()?;
             match properties.slot_mut(slot) {
                 Some(destination) => {
-                    if destination.is_reference() && !crate::typed_references::dissolve(destination)
+                    if destination.is_reference()
+                        && !crate::typed_references::dissolve_property(object, destination)
                     {
                         return Some(false);
                     }

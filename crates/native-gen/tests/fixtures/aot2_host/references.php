@@ -565,3 +565,46 @@ for ($i = 0; $i < 3; $i++) {
     }
     var_dump($kept);
 }
+
+// A property that a call bound is one with a value of its own again.
+final class Bound
+{
+    public $any = 0;
+    public int $number = 0;
+    public string $text = '';
+    public array $list = [];
+}
+function bump(&$value): void { $value++; }
+function rewrite(Bound $it, int $by): string
+{
+    bump($it->any);
+    bump($it->number);
+    $alias = &$it->text;
+    $it->text = 'through';
+    $seen = $alias;
+    unset($alias);
+    for ($i = 0; $i < 3; $i++) {
+        $it->any = [$by, $i];
+        $it->number = $by + $i;
+        $it->text = "text $i";
+        $it->text .= '!';
+        $it->list[] = $i;
+    }
+    return $seen . json_encode($it);
+}
+for ($i = 0; $i < 3; $i++) {
+    $bound = new Bound();
+    $list = &$bound->list;
+    echo rewrite($bound, $i), json_encode($list);
+    $copy = clone $bound;
+    $bound->list[] = 'shared';
+    unset($list);
+    $bound->list[] = 'own';
+    echo json_encode([$copy, $bound]), "\n";
+    try {
+        $bound->number = "n$i";
+    } catch (TypeError $e) {
+        echo $e->getMessage(), "\n";
+    }
+    var_dump($bound);
+}

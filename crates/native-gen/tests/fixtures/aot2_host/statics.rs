@@ -111,7 +111,7 @@ pub fn aot2_u0_f2_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                 r6 = own(rt, r0);
                 // native
                 let t19 = {
-                    let t20 = rt.call_frameless_1(92, r6, 1);
+                    let t20 = rt.call_frameless_1(93, r6, 1);
                     if t20.declined() { slow_function(rt, &AOT2_U0_F2, 2, this, &[r6], &[r0]) } else { Aot2Exit::Return(t20.val()) }
                 };
                 let t21 = match t19 {
@@ -1023,6 +1023,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_reverse",
         "array_slice",
         "array_values",
+        "assert",
         "base64_decode",
         "base64_encode",
         "bin2hex",
@@ -1129,6 +1130,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         (6, &[Wanted { slot: 0, mask: 0x8, class: None }]),
         (10, &[Wanted { slot: 0, mask: 0x208, class: None }]),
     ],
+    collectors: &[],
     closures: &[
     ],
 };

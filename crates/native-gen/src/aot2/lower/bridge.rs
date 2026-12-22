@@ -346,17 +346,7 @@ impl Body<'_> {
 
     /// The variable a read starts from.
     fn only_read_root(&self, op: I) -> Option<Reg> {
-        let (I::Fetch { dst, path, .. }
-        | I::FetchProp { dst, path, .. }
-        | I::FetchIndex { dst, path, .. }
-        | I::IssetPath { dst, path }) = op
-        else {
-            return None;
-        };
-        match self.f.paths.get(path.index())?.base {
-            PathBase::Register(root) if root != dst => Some(root),
-            _ => None,
-        }
+        read_root(self.f, op)
     }
 
     /// Registers an instruction can leave without a value.
@@ -594,6 +584,26 @@ impl Body<'_> {
         let moved = nested.iter().map(|block| block.start + at..block.end + at);
         self.nested.extend(moved);
     }
+}
+
+/// See [`Body::only_read_root`].
+fn read_root(f: &Function, op: I) -> Option<Reg> {
+    let (I::Fetch { dst, path, .. }
+    | I::FetchProp { dst, path, .. }
+    | I::FetchIndex { dst, path, .. }
+    | I::IssetPath { dst, path }) = op
+    else {
+        return None;
+    };
+    match f.paths.get(path.index())?.base {
+        PathBase::Register(root) if root != dst => Some(root),
+        _ => None,
+    }
+}
+
+/// Whether `op` leaves `reg` as it is, although it is the root of a path.
+pub(super) fn only_reads(f: &Function, op: I, reg: Reg) -> bool {
+    read_root(f, op) == Some(reg)
 }
 
 /// The register the last of some bridged instructions certainly fills, and

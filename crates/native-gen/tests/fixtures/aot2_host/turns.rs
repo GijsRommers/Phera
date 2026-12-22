@@ -529,7 +529,7 @@ pub fn aot2_u0_f11_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
                         if !(i7 > 100i64) {
                             break 'b5;
                         }
-                        let t30 = rt.call_frameless_2(93, r3, Aot2Val::small(50), 0);
+                        let t30 = rt.call_frameless_2(94, r3, Aot2Val::small(50), 0);
                         if t30.declined() {
                             break 'd 3;
                         }
@@ -1751,7 +1751,7 @@ pub fn aot2_u0_f0_l297<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
                 i120 = 3;
                 let t277 = box_int(rt, i119);
                 let t278 = box_int(rt, i120);
-                let t279 = rt.call_frameless_2(49, t277, t278, 0);
+                let t279 = rt.call_frameless_2(50, t277, t278, 0);
                 drop_ref(rt, t277);
                 drop_ref(rt, t278);
                 if t279.declined() {
@@ -2261,6 +2261,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_reverse",
         "array_slice",
         "array_values",
+        "assert",
         "base64_decode",
         "base64_encode",
         "bin2hex",
@@ -2380,6 +2381,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     ],
     wants: &[
     ],
+    collectors: &[],
     closures: &[
     ],
 };

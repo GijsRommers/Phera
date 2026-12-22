@@ -168,6 +168,9 @@ pub struct Aot2Module {
     /// What a body takes its parameters to be beyond what they declare, by
     /// its dense number, ascending.
     pub wants: Vec<(u32, Vec<(usize, SoundType)>)>,
+    /// The variadic ones whose callers can collect the last arguments
+    /// ([`lower::collects`]), ascending.
+    pub collectors: Vec<u32>,
     /// The bodies that are functions of closures, ascending: the number, the
     /// class around the expression, whether there is no `$this`, and which
     /// values are references.
@@ -311,6 +314,11 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
         })
         .filter(|(_, wants)| !wants.is_empty())
         .collect();
+    let collectors = lowered
+        .keys()
+        .filter(|&&function| lower::collects(&world, function))
+        .map(|&function| world.layout.function_id(function))
+        .collect();
     let closures = lowered
         .keys()
         .filter(|&&function| world.is_closure(function))
@@ -325,6 +333,7 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
     Aot2Module {
         source,
         wants,
+        collectors,
         closures,
         bodies,
         skipped,
@@ -661,7 +670,7 @@ const CLASSES_PER_TRAIT: usize = 4;
 /// How often the copy of a trait's method ran, if the profile says so.
 fn runs_in_class(world: &World<'_>, config: &Aot2Config, copy: &TraitCopy) -> Option<u64> {
     let classes = config.in_classes.get(&copy.source)?;
-    let calls = classes.get(&*world.class(copy.class).name);
+    let calls = classes.get(&world.class(copy.class).name.to_ascii_lowercase());
     Some(calls.copied().unwrap_or(0))
 }
 

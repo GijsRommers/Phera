@@ -1087,6 +1087,20 @@ impl Aot2Runtime for Machine<'_> {
     fn constant(&mut self, constant: u32) -> Aot2Val {
         self.heap.own(self.constants[constant as usize])
     }
+    fn collect(&mut self, args: &[Aot2Val], take: u32) -> Aot2Val {
+        let mut array = Aot2Val::EMPTY_ARR;
+        for (index, &arg) in args.iter().enumerate() {
+            let value = match take >> index & 1 {
+                0 => self.own(arg),
+                _ => arg,
+            };
+            array = self.store(array, &[Aot2Val::UNDEF], value);
+        }
+        array
+    }
+    fn assertions_off(&mut self) -> bool {
+        false
+    }
     fn named_constant(&mut self, _symbol: u32) -> Aot2Res {
         Aot2Res::DECLINED
     }

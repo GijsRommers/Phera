@@ -104,7 +104,9 @@ pub fn emit(build: &Build<'_>) -> Option<Emitted> {
         calls.insert(function, entry.calls.max(1));
         steps.insert(function, entry.steps);
         if !entry.classes.is_empty() {
-            in_classes.insert(function, entry.classes.iter().cloned().collect());
+            let classes = entry.classes.iter();
+            let classes = classes.map(|(name, calls)| (name.to_ascii_lowercase(), *calls));
+            in_classes.insert(function, classes.collect());
         }
     }
     let config = Aot2Config {
@@ -343,7 +345,8 @@ fn render_tables(out: &mut String, build: &Build<'_>, hashes: &[[u8; 16]], modul
     for (function, wants) in &module.wants {
         let _ = writeln!(out, "        ({function}, &[{}]),", wanted(wants));
     }
-    out.push_str("    ],\n    closures: &[\n");
+    let _ = write!(out, "    ],\n    collectors: &{:?}", module.collectors);
+    out.push_str(",\n    closures: &[\n");
     for (function, scope, is_static, references) in &module.closures {
         let scope = scope.map(|class| class.0);
         let _ = writeln!(

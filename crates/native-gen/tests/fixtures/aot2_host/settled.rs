@@ -1615,7 +1615,7 @@ pub fn aot2_u0_f25_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             r2 = Aot2Val(0xfffb81000000002c);
             // native
             let t11 = {
-                let t12 = rt.call_frameless_2(47, r2, r3, 2);
+                let t12 = rt.call_frameless_2(48, r2, r3, 2);
                 if t12.declined() { slow_function(rt, &AOT2_U0_F25, 2, this, &[r2, r3], &[r0]) } else { Aot2Exit::Return(t12.val()) }
             };
             let t13 = match t11 {
@@ -2446,7 +2446,7 @@ pub fn aot2_u0_f38_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             r4 = own(rt, r0);
             // native
             let t5 = {
-                let t6 = rt.call_frameless_3(79, r2, r3, r4, 7);
+                let t6 = rt.call_frameless_3(80, r2, r3, r4, 7);
                 if t6.declined() { slow_function(rt, &AOT2_U0_F38, 0, this, &[r2, r3, r4], &[r0]) } else { Aot2Exit::Return(t6.val()) }
             };
             let t7 = match t5 {
@@ -4270,7 +4270,7 @@ pub fn aot2_u0_f0_l107<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
                         break 'd 25;
                     }
                     let t480 = {
-                        let t481 = rt.call_frameless_2(47, r32, r33, 2);
+                        let t481 = rt.call_frameless_2(48, r32, r33, 2);
                         if t481.declined() { slow_function(rt, &AOT2_U0_F0_L107, 26, this, &[r32, r33], &[]) } else { Aot2Exit::Return(t481.val()) }
                     };
                     let t482 = match t480 {
@@ -5126,6 +5126,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_reverse",
         "array_slice",
         "array_values",
+        "assert",
         "base64_decode",
         "base64_encode",
         "bin2hex",
@@ -5277,6 +5278,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     wants: &[
         (18, &[Wanted { slot: 0, mask: 0x8, class: None }]),
     ],
+    collectors: &[],
     closures: &[
         ClosureRow { function: 14, scope: Some(98), is_static: true, references: 0x0 },
         ClosureRow { function: 15, scope: Some(98), is_static: true, references: 0x0 },

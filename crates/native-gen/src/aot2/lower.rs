@@ -42,7 +42,7 @@ use std::fmt::Write as _;
 use phera_bytecode::facts::{
     ClassBound, ClassRef, FunctionFlags, FunctionRef, SoundMask, SoundType,
 };
-use phera_bytecode::{CompiledUnit, Function, Instruction as I, SymbolId};
+use phera_bytecode::{CompiledUnit, Function, Instruction as I, SymbolId, TypeMask};
 
 use super::flow::{Arg, Flow, Kind, landing_of};
 use phera_vm::aot2::fallback_sites;
@@ -593,6 +593,42 @@ pub(super) fn guessed(world: &World<'_>, target: FunctionRef) -> Vec<(usize, Sou
     guesses
         .map(|(index, _)| (index, parameter(world, target, f, index).ty()))
         .collect()
+}
+
+/// Whether compiled callers can collect the last arguments of a variadic
+/// function in an array themselves. A trace shows what was passed, and a
+/// frame made later finds that in the variable, unless the body writes to it.
+pub(super) fn collects(world: &World<'_>, target: FunctionRef) -> bool {
+    let Some((unit, f)) = world.function(target) else {
+        return false;
+    };
+    let Some((last, index)) = f.parameters.last().zip(f.parameters.len().checked_sub(1)) else {
+        return false;
+    };
+    let widens = last.ty.is_some_and(|ty| {
+        let mask = unit
+            .types
+            .get(ty.index())
+            .map_or(TypeMask::FLOAT, |ty| ty.mask);
+        mask.intersects(TypeMask::FLOAT) && !mask.intersects(TypeMask::INT)
+    });
+    let home = world.source(target).unit.0 as usize;
+    last.variadic
+        && !last.by_reference
+        && !widens
+        && !f.observes_arguments
+        && !f.dynamic_scope
+        && !f.instructions.iter().any(|&op| {
+            let mut written = false;
+            let known = super::flow::operands(
+                f,
+                op,
+                |_| {},
+                |reg| written |= reg.index() == index && !bridge::only_reads(f, op, reg),
+            );
+            written || !known
+        })
+        && !cells::cells_of(world, (home, target, f)).contains(&index)
 }
 
 /// How many values a body is called with: the parameters, and behind them

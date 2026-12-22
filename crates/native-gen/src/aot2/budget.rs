@@ -35,6 +35,8 @@ const HELPERS: &[Helper] = &[
     ("type_matches", 240, &["type_mask", "class_of"]),
     ("constant", 24, &[]),
     ("named_constant", 160, &[]),
+    ("assertions_off", 30, &[]),
+    ("collect", 200, &[]),
     ("class_constant", 200, &[]),
     ("class_name", 24, &[]),
     ("this_value", 24, &[]),

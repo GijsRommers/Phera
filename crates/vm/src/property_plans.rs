@@ -130,8 +130,8 @@ impl Vm {
             .update(
                 |properties| match properties.get_mut_at(&property.key, property.slot_hint) {
                     Some(slot) => {
-                        let is_plain =
-                            !slot.is_reference() || crate::typed_references::dissolve(slot);
+                        let is_plain = !slot.is_reference()
+                            || crate::typed_references::dissolve_property(&property.object, slot);
                         if is_plain {
                             *slot = value.clone();
                         }

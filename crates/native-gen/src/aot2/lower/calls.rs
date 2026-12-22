@@ -24,7 +24,8 @@ use super::super::resolve::{
 };
 use super::ops::discarded;
 use super::{
-    Body, Mode, Next, Operand, Rep, Slot, State, body_name, eligible, parameter, result_of,
+    Body, Mode, Next, Operand, Rep, Slot, State, body_name, collects, eligible, parameter,
+    result_of,
 };
 
 /// An argument at the moment of the call.
@@ -1701,13 +1702,18 @@ impl Body<'_> {
             .get(&target)
             .is_some_and(|info| info.body || info.leaf && lends(state, args))
             && eligible(unit, f).is_ok()
-            && args.len() <= f.parameters.len()
+            && (args.len() <= f.parameters.len() || collects(self.world, target))
             && f.parameters.iter().enumerate().all(|(index, parameter)| {
-                !parameter.variadic
-                    && match args.get(index) {
-                        Some(&arg) => self.may_pass(state, target, (index, parameter), arg),
-                        None => parameter.has_default,
-                    }
+                if parameter.variadic {
+                    let mut collected = args.iter().skip(index);
+                    return collects(self.world, target)
+                        && collected
+                            .all(|&arg| self.may_pass(state, target, (index, parameter), arg));
+                }
+                match args.get(index) {
+                    Some(&arg) => self.may_pass(state, target, (index, parameter), arg),
+                    None => parameter.has_default,
+                }
             })
     }
 
@@ -2116,17 +2122,44 @@ impl Body<'_> {
     /// Everything after `this` in a call of a compiled function.
     fn pass_all(&mut self, state: &State, call: &Call, target: FunctionRef, own: bool) -> String {
         let count = self.arity(target);
-        (0..count)
+        let parameters = self.world.function(target).map(|(_, f)| &f.parameters);
+        let variadic = parameters
+            .and_then(|it| it.last())
+            .is_some_and(|it| it.variadic);
+        let mut passed: String = (0..count - usize::from(variadic))
             .map(|index| {
                 let arg = call.args.get(index).copied();
                 format!(", {}", self.pass(state, target, index, arg, own))
             })
-            .collect()
+            .collect();
+        if variadic {
+            let extra = call.args.get(count - 1..).unwrap_or_default();
+            passed.push_str(", ");
+            passed.push_str(&self.collect(state, extra));
+        }
+        passed
+    }
+
+    /// The array a variadic parameter gets, which the callee owns.
+    fn collect(&mut self, state: &State, extra: &[Given]) -> String {
+        if extra.is_empty() {
+            return "Aot2Val::EMPTY_ARR".to_owned();
+        }
+        let (texts, take, boxes) = self.boxed_args(state, extra);
+        let temp = self.temp();
+        self.line(&format!(
+            "let {temp} = rt.collect(&[{}], {take:#x});",
+            texts.join(", ")
+        ));
+        self.drop_boxes(&boxes);
+        temp
     }
 
     fn admit_all(&mut self, state: &State, call: &Call, target: FunctionRef, site: usize) {
+        // All that a variadic parameter collects has its type.
+        let last = self.arity(target).saturating_sub(1);
         for (index, &arg) in call.args.iter().enumerate() {
-            self.admit(state, target, index, arg, site);
+            self.admit(state, target, index.min(last), arg, site);
         }
     }
 

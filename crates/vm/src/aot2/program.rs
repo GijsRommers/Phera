@@ -124,6 +124,8 @@ pub(crate) struct CompiledBody {
     pub wants: &'static [Wanted],
     /// [`ProgramTables::closures`].
     pub closure: Option<&'static ClosureRow>,
+    /// It is one of [`ProgramTables::collectors`].
+    pub collects: bool,
 }
 
 /// The function of a closure expression, whose body finds the captured
@@ -170,6 +172,9 @@ pub struct ProgramTables {
     /// The build saw every compiled caller pass that; everyone else has to
     /// look first. Ascending by function.
     pub wants: &'static [(u32, &'static [Wanted])],
+    /// Variadic functions that never write to the variable with the collected
+    /// arguments, so that a trace can read it there. Ascending.
+    pub collectors: &'static [u32],
     /// The compiled functions of closures, ascending.
     pub closures: &'static [ClosureRow],
 }
@@ -270,6 +275,7 @@ impl Aot2Program {
                     enter,
                     wants: wants.map_or(&[], |index| tables.wants[index].1),
                     closure: closure.ok().map(|index| &closures[index]),
+                    collects: tables.collectors.binary_search(&function).is_ok(),
                 });
             }
         }

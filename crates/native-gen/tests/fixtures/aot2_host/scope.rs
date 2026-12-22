@@ -938,7 +938,7 @@ pub fn aot2_u0_f13_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             }
             if t15 != 0 {
                 r6 = own(rt, r0);
-                let t16 = rt.call_frameless_1(92, r6, 1);
+                let t16 = rt.call_frameless_1(93, r6, 1);
                 if t16.declined() {
                     break 'd 2;
                 }
@@ -1144,7 +1144,7 @@ pub fn aot2_u0_f16_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             r3 = t18;
             // native
             let t19 = {
-                let t20 = rt.call_frameless_1(96, r3, 1);
+                let t20 = rt.call_frameless_1(97, r3, 1);
                 if t20.declined() { slow_function(rt, &AOT2_U0_F16, 8, this, &[r3], &[r0]) } else { Aot2Exit::Return(t20.val()) }
             };
             if !matches!(t19, Aot2Exit::Return(_)) { break 'x (8, t19); }
@@ -2210,6 +2210,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_reverse",
         "array_slice",
         "array_values",
+        "assert",
         "base64_decode",
         "base64_encode",
         "bin2hex",
@@ -2321,6 +2322,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     ],
     wants: &[
     ],
+    collectors: &[],
     closures: &[
         ClosureRow { function: 10, scope: Some(0), is_static: false, references: 0x0 },
         ClosureRow { function: 15, scope: None, is_static: false, references: 0x1 },

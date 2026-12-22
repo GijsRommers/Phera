@@ -18,6 +18,7 @@ pub(super) type WordNative = fn(&mut Heap, &[Aot2Val]) -> Option<Aot2Val>;
 /// The function for a built-in one, by its lowercase name.
 pub(super) fn word_native(name: &str) -> Option<WordNative> {
     Some(match name {
+        "assert" => holds,
         "chr" => chr,
         "ord" => ord,
         "ctype_alnum" => |heap, args| in_class(heap, args, u8::is_ascii_alphanumeric),
@@ -99,6 +100,17 @@ fn two(heap: &mut Heap, args: &[Aot2Val], test: fn(&[u8], &[u8]) -> bool) -> Opt
     let mut temps = [Bytes::default(); 2];
     let [text, part] = strings(heap, args, &mut temps)?;
     Some(Aot2Val::bool(test(text, part)))
+}
+
+/// `assert($condition, 'text')`, where the condition holds.
+fn holds(_: &mut Heap, args: &[Aot2Val]) -> Option<Aot2Val> {
+    let (condition, text) = match *args {
+        [condition] => (condition, Aot2Val::NULL),
+        [condition, text] => (condition, text),
+        _ => return None,
+    };
+    let plain = text.is_string() || text.is_null();
+    (condition == Aot2Val::bool(true) && plain).then_some(condition)
 }
 
 fn strcmp(heap: &mut Heap, args: &[Aot2Val]) -> Option<Aot2Val> {

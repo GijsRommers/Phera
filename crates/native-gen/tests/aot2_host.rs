@@ -22,6 +22,7 @@ use std::sync::Arc;
 use phera_aot::ImageTarget;
 use phera_bytecode::facts::{BuildMode, SoundMask};
 use phera_extension_api::testing::oracle::{find_php, php_version_id};
+use phera_native_gen::HotEntry;
 use phera_native_gen::aot2::emit::{Build, Emitted, emit};
 use phera_native_gen::aot2::{Native, budget};
 use phera_runtime::Runtime;
@@ -59,6 +60,7 @@ code!(natives, "fixtures/aot2_host/natives.rs");
 code!(references, "fixtures/aot2_host/references.rs");
 code!(scope, "fixtures/aot2_host/scope.rs");
 code!(settled, "fixtures/aot2_host/settled.rs");
+code!(collected, "fixtures/aot2_host/collected.rs");
 code!(wide, "fixtures/aot2_host/wide.rs");
 code!(statics, "fixtures/aot2_host/statics.rs");
 code!(texts, "fixtures/aot2_host/texts.rs");
@@ -73,12 +75,21 @@ fn fixture(file: &str) -> PathBuf {
 
 /// What `phera build --aot2-all` makes of a script.
 fn generate(name: &str) -> Emitted {
+    let code = std::fs::read_to_string(fixture(&format!("{name}.php"))).expect("read script");
+    generate_from(&code, |_| None)
+}
+
+/// The same for code with the profile `hot` makes of its unit.
+fn generate_from(
+    code: &str,
+    hot: impl FnOnce(&phera_bytecode::CompiledUnit) -> Option<Vec<HotEntry>>,
+) -> Emitted {
     let directory = tempfile::tempdir().expect("temporary directory");
-    let script = directory.path().join("index.php");
-    std::fs::copy(fixture(&format!("{name}.php")), script).expect("copy script");
+    std::fs::write(directory.path().join("index.php"), code).expect("write script");
     let world = Program::load(directory.path(), BuildMode::Hybrid).world;
     let mut unit = phera_bytecode::CompiledUnit::clone(&world.units[0].unit);
     unit.facts = Some(Arc::new(world.unit_facts[0].clone()));
+    let hot = hot(&unit);
     let native = |native: phera_vm::aot2::NativeFacts| Native {
         name: native.name,
         frameless: native.frameless,
@@ -94,10 +105,10 @@ fn generate(name: &str) -> Emitted {
             .map(native)
             .collect(),
         builtins: &native_inventory(ImageTarget::Cli).functions,
-        hot: None,
+        hot: hot.as_deref(),
         budget: 4 * budget::DEFAULT_BUDGET,
         kernels: vec![Vec::new()],
-        everything: true,
+        everything: hot.is_none(),
     });
     let module = module.expect("bodies");
     if std::env::var_os("PHERA_AOT2_STATISTICS").is_some() {
@@ -194,6 +205,21 @@ fn a_function_with_many_registers_is_compiled() {
     check("wide", wide::TABLES);
     let names: Vec<_> = wide::TABLES.entries.iter().map(|entry| entry.1).collect();
     assert!(names.contains(&"wide"), "{names:?}");
+}
+
+#[test]
+fn collected_arguments_are_what_a_trace_shows() {
+    check("collected", collected::TABLES);
+    // `shifted` and `lists` write to theirs, `floats` converts them.
+    let names = collected::TABLES.entries.iter();
+    let names = names.filter(|entry| collected::TABLES.collectors.contains(&entry.0));
+    let names: Vec<_> = names.map(|entry| entry.1).collect();
+    for name in ["Kinds::is", "Kinds::any", "Kinds::of", "traced", "keeps"] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+    for name in ["shifted", "lists", "floats"] {
+        assert!(!names.contains(&name), "{name}: {names:?}");
+    }
 }
 
 #[test]
@@ -427,4 +453,53 @@ fn a_switched_off_body_runs_in_the_interpreter_for_its_direct_callers() {
         String::from_utf8_lossy(&again.output),
         String::from_utf8_lossy(&first.output)
     );
+}
+
+/// More classes use the trait than get a copy of its method each without a
+/// profile; one that names the class it ran in, as PHP writes it, gets one.
+#[test]
+fn a_trait_has_bodies_for_the_classes_the_profile_names() {
+    let code = r#"<?php
+trait Counts {
+    private int $count = 0;
+    public function count(int $by): int {
+        for ($i = 0; $i < $by; $i++) { $this->count += $i & 3; }
+        return $this->count;
+    }
+}
+final class FirstOne { use Counts; }
+final class SecondOne { use Counts; }
+final class ThirdOne { use Counts; }
+final class FourthOne { use Counts; }
+final class FifthOne { use Counts; }
+echo (new FifthOne)->count(1000), (new FirstOne)->count(3);
+"#;
+    let made = generate_from(code, |unit| {
+        let function = 1 + unit
+            .functions
+            .iter()
+            .position(|function| function.name.contains("count"))
+            .expect("the method") as u32;
+        Some(vec![HotEntry {
+            at: (unit.source_hash.expect("a hash"), function),
+            calls: 100_000,
+            steps: 10_000_000,
+            classes: vec![("FifthOne".to_owned(), 100_000)],
+        }])
+    });
+    let table = |name: &str| -> Vec<&str> {
+        let table = made.source.split(name).nth(1).expect("a table");
+        let rows = table.lines().skip(1).map(str::trim);
+        rows.take_while(|row| *row != "],").collect()
+    };
+    let copies = table("\n    copies: &[");
+    let [copy] = copies.as_slice() else {
+        panic!("one copy: {copies:?}");
+    };
+    let class = copy.split("class: ").nth(1).expect("its class");
+    let class: usize = class[..class.find(',').expect("a number")]
+        .parse()
+        .expect("a number");
+    let class = table("\n    classes: &[")[class];
+    assert!(class.contains("\"fifthone\""), "{class}");
 }

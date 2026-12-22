@@ -732,6 +732,12 @@ impl Aot2Runtime for Vm {
             _ => self.make_constant(constant),
         }
     }
+    fn collect(&mut self, args: &[Aot2Val], take: u32) -> Aot2Val {
+        self.collected(args, take)
+    }
+    fn assertions_off(&mut self) -> bool {
+        self.assertions_disabled()
+    }
     fn named_constant(&mut self, symbol: u32) -> Aot2Res {
         let Some((first, local)) = self.aot2_place(Kind::Symbol, symbol) else {
             return Aot2Res::DECLINED;
@@ -859,7 +865,9 @@ impl Aot2Runtime for Vm {
             .update(|properties| {
                 properties.layout()?;
                 let target = properties.slot_mut(slot as usize)?;
-                if matches!(target, Value::Reference(_)) {
+                if target.is_reference()
+                    && !crate::typed_references::dissolve_property(object, target)
+                {
                     return None;
                 }
                 if crate::fast_values::append_operand(target, value) {

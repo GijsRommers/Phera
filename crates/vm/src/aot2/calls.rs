@@ -15,7 +15,7 @@
 
 use phera_bytecode::{NameId, Reg, TypeMask, Visibility};
 use phera_extension_api::{FunctionEntry, NativeError};
-use phera_value::{ArrayKey, Object, Value};
+use phera_value::{ArrayKey, Object, PhpArray, Value};
 use smallvec::SmallVec;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -197,12 +197,21 @@ impl Vm {
         if mask.intersects(TypeMask::FLOAT) && value.is_int48() {
             return Some(Aot2Val::float(value.small_int() as f64));
         }
+        self.is_declared_object(function, index, value)
+            .then_some(value)
+    }
+
+    /// Whether `value` is an object of a class parameter `index` declares.
+    fn is_declared_object(&self, function: FunctionIndex, index: usize, value: Aot2Val) -> bool {
+        let parameter = self.code.function(function).parameters.get(index);
+        let Some(declared) = parameter.and_then(|parameter| parameter.ty) else {
+            return false;
+        };
         if !value.is_object() {
-            return None;
+            return false;
         }
         let object = self.request_heap().cell(value.handle());
-        let declared = self.code.function(function).parameters.get(index)?.ty?;
-        let matches = crate::class_types::fast_class_type_matches(
+        crate::class_types::fast_class_type_matches(
             &self.code,
             &self.classes,
             function,
@@ -211,8 +220,7 @@ impl Vm {
         ) || crate::types::closure_for_callable(
             object,
             &self.code.unit(function).types[declared.index()],
-        );
-        matches.then_some(value)
+        )
     }
 
     /// A complete window of by-value arguments: whether each typed one
@@ -255,7 +263,10 @@ impl Vm {
             || count < facts.required as usize
             || parameters > MAX_ARGUMENTS
         {
-            return self.call_bound(call, args, take);
+            return match self.call_collecting(call, args, take) {
+                Some(exit) => exit,
+                None => self.call_bound(call, args, take),
+            };
         }
         // A complete, by-value argument window already has the callee's
         // representation. Only padding and coercion need a second window.
@@ -347,6 +358,77 @@ impl Vm {
         self.push_php_frame(frame);
         self.set_called_of(call);
         self.run_callee((stop, start), None, None)
+    }
+
+    /// Calls the body of a variadic function. `None` leaves everything as it
+    /// was: there is no such body, or an argument to convert.
+    fn call_collecting(&mut self, call: PhpCall, args: &[Aot2Val], take: u32) -> Option<Aot2Exit> {
+        let (number, body) = self.code.aot2()?.entry(call.function)?;
+        let facts = self.code.facts(call.function);
+        let parameters = facts.parameters as usize;
+        let fixed = parameters.checked_sub(1)?;
+        if !body.collects
+            || parameters > MAX_ARGUMENTS
+            || args.len() < facts.required as usize
+            || self.aot2.shadows.len() >= SHADOWS
+        {
+            return None;
+        }
+        let mut words = [Aot2Val::UNDEF; MAX_ARGUMENTS];
+        let count = args.len().min(fixed);
+        for (index, &arg) in args[..count].iter().enumerate() {
+            words[index] = self.fitted(call.function, index, arg)?;
+        }
+        let extra = &args[count..];
+        let mask = u32::from(self.code.parameter_masks(call.function)[fixed].0);
+        let fits = |&arg: &Aot2Val| {
+            let is_typed = || {
+                self.aot2_mask(arg) & mask != 0
+                    || self.is_declared_object(call.function, fixed, arg)
+            };
+            !arg.is_ref() && (!facts.is_typed(fixed) || is_typed())
+        };
+        if !extra.iter().all(fits) {
+            return None;
+        }
+        // Only the first ones can be more than their declared types.
+        if !self.are_wanted_words(&words[..parameters], body.wants) {
+            return None;
+        }
+        let this = self.body_this(call.this)?;
+        if std::mem::take(&mut self.aot2.spread)
+            && let Some(caller) = self.aot2.shadows.last_mut()
+        {
+            caller.frame.flags |= (args.len() as u32 + 1) << ShadowFrame::SENT_SHIFT;
+        }
+        words[fixed] = self.collected(extra, take.checked_shr(count as u32).unwrap_or(0));
+        for (index, &word) in words[..count].iter().enumerate() {
+            if take >> index & 1 == 0 && word.is_rc() {
+                self.request_heap_mut().inc(word);
+            }
+        }
+        self.count_aot2_entry(number);
+        Some(match (body.enter)(self, this, &words[..parameters]) {
+            exit @ Aot2Exit::Deopt { .. } => {
+                if args.len() < parameters {
+                    self.record_passed(args.len());
+                }
+                self.resume_body(exit, call.function, number)
+            }
+            exit => exit,
+        })
+    }
+
+    /// See [`super::abi::Aot2Runtime::collect`].
+    pub(super) fn collected(&mut self, args: &[Aot2Val], take: u32) -> Aot2Val {
+        if args.is_empty() {
+            return Aot2Val::EMPTY_ARR;
+        }
+        let values = args.iter().enumerate().map(|(index, &arg)| {
+            self.take_argument(arg, take.checked_shr(index as u32).unwrap_or(0) & 1 != 0)
+        });
+        let array = PhpArray::from_values(values, args.len());
+        self.request_heap_mut().import(Value::Array(Rc::new(array)))
     }
 
     fn body_this(&self, this: This) -> Option<u32> {

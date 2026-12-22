@@ -20,7 +20,7 @@
 //! socket to wait for), those are [lifted](Vm::lift) off first and put back
 //! on top, behind windows that may have moved.
 
-use phera_bytecode::{Instruction, Reg};
+use phera_bytecode::{ArgumentLayout, Instruction, Reg};
 use phera_extension_api::NativeError;
 use phera_value::{Object, Value};
 use std::cell::RefCell;
@@ -365,6 +365,37 @@ impl Vm {
             };
             self.registers.put(base + slot, value);
         }
+        if index != self.aot2.entry {
+            self.note_collected();
+        }
+    }
+
+    /// Notes in the frame of a variadic function what it was called with,
+    /// which its variable still has ([`super::ProgramTables::collectors`]).
+    fn note_collected(&mut self) {
+        let Some(&top) = self.call_stack.current() else {
+            return;
+        };
+        let function = self.code.function(top.function);
+        let Some(fixed) = function.parameters.len().checked_sub(1) else {
+            return;
+        };
+        if function.argument_layout != ArgumentLayout::Variadic {
+            return;
+        }
+        let place = top.base() + fixed;
+        let kept = self.registers.one(place);
+        let [Some(Value::Array(collected))] = kept.as_slice() else {
+            return;
+        };
+        let sent = fixed + collected.len();
+        let collected = collected.clone();
+        let extras = self.call_stack.current_extras_mut();
+        if sent > function.parameters.len() {
+            extras.arguments.supplied = Some(sent);
+            extras.arguments.count = Some(sent);
+        }
+        extras.variadic = Some(collected);
     }
 
     /// Pushes an empty frame for a compiled activation, called by `caller`
@@ -513,7 +544,8 @@ impl Vm {
         let mut entered = entered;
         let bridged = self.aot2.resume.is_some();
         while let Some(frame) = recorded.pop() {
-            if !std::mem::take(&mut entered) {
+            let is_new = !std::mem::take(&mut entered);
+            if is_new {
                 let place = self.aot2.shadows.len();
                 self.push_frame_of(frame.frame, caller.map(|frame| (frame, true)), place);
                 if let Some(passed) = frame.passed
@@ -531,7 +563,11 @@ impl Vm {
             }
             caller = Some(frame.frame);
             let innermost = recorded.is_empty();
-            if let Err(error) = self.fill_frame(frame, innermost) {
+            let filled = self.fill_frame(frame, innermost);
+            if is_new {
+                self.note_collected();
+            }
+            if let Err(error) = filled {
                 // Only the innermost frame can stand at a lookup that fails.
                 leave = Some(Err(error));
                 break;

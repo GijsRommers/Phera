@@ -310,7 +310,7 @@ pub fn aot2_u0_f5_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
             r3 = Aot2Val(0xfffb81000000002f);
             // native
             let t21 = {
-                let t22 = rt.call_frameless_2(47, r3, r4, 2);
+                let t22 = rt.call_frameless_2(48, r3, r4, 2);
                 if t22.declined() { slow_function(rt, &AOT2_U0_F5, 6, this, &[r3, r4], &[r0, r1]) } else { Aot2Exit::Return(t22.val()) }
             };
             let t23 = match t21 {
@@ -1406,6 +1406,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_reverse",
         "array_slice",
         "array_values",
+        "assert",
         "base64_decode",
         "base64_encode",
         "bin2hex",
@@ -1517,6 +1518,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     ],
     wants: &[
     ],
+    collectors: &[],
     closures: &[
         ClosureRow { function: 5, scope: None, is_static: false, references: 0x0 },
         ClosureRow { function: 6, scope: None, is_static: false, references: 0x0 },

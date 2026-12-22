@@ -512,6 +512,11 @@ pub trait Aot2Runtime: Aot2Finish {
     // Constants. A string constant is never counted.
     fn constant(&mut self, constant: u32) -> Aot2Val;
     fn named_constant(&mut self, symbol: u32) -> Aot2Res;
+    /// The array a variadic parameter gets. The bits of `take` mark the
+    /// arguments whose references go into it.
+    fn collect(&mut self, args: &[Aot2Val], take: u32) -> Aot2Val;
+    /// Whether `assert()` does not even evaluate its condition.
+    fn assertions_off(&mut self) -> bool;
     fn class_constant(&mut self, class: u32, name: u32, func: u32) -> Aot2Res;
     /// `$class::NAME` of a class name or an object; not for `class`.
     fn class_constant_of(&mut self, class: Aot2Val, name: u32, func: u32) -> Aot2Res;
