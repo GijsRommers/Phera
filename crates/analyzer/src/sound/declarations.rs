@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use phera_bytecode::facts::{DeclUniqueness, FunctionRef, UnitRef};
-use phera_bytecode::{ClassId, FunctionId, Instruction};
+use phera_bytecode::{ClassId, CompiledUnit, FunctionId, Instruction};
 
 use super::CompiledWorldUnit;
+use super::control::never_runs;
 
 /// One `function name() {}` in the build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,23 @@ pub(crate) struct ClassSite {
     pub(crate) unit: u32,
     pub(crate) class: ClassId,
     pub(crate) hoisted: bool,
+}
+
+/// Whether nothing declares the class when its file runs. Libraries that
+/// renamed a class write the old name down for tools that only read:
+///
+/// ```php
+/// class_alias(Node::class, 'Old\Node');
+/// if (false) { class Node extends \New\Node {} }
+/// ```
+fn is_only_written(unit: &CompiledUnit, class: ClassId) -> bool {
+    let mut bodies = std::iter::once(&unit.main).chain(&unit.functions);
+    let found = bodies.find_map(|body| {
+        let declares = |code: &Instruction| *code == Instruction::DeclareClass { class };
+        let at = body.instructions.iter().position(declares)?;
+        Some((body, at))
+    });
+    found.is_some_and(|(body, at)| never_runs(body, at))
 }
 
 /// Every declaration of the build by its lowercased name, in unit order.
@@ -64,14 +82,18 @@ impl<'a> Declarations<'a> {
             }
             for (class, declaration) in unit.classes.iter().enumerate() {
                 let class = ClassId(class as u32);
-                classes
+                let sites = classes
                     .entry(declaration.name.to_ascii_lowercase())
-                    .or_default()
-                    .push(ClassSite {
+                    .or_default();
+                let hoisted = unit.hoisted_classes.contains(&class);
+                // Its name stays: something may still mean it.
+                if hoisted || !is_only_written(unit, class) {
+                    sites.push(ClassSite {
                         unit: index,
                         class,
-                        hoisted: unit.hoisted_classes.contains(&class),
+                        hoisted,
                     });
+                }
             }
         }
         Self {
@@ -161,8 +183,39 @@ mod tests {
     use super::Declarations;
     use crate::sound::test_support::{class, function, named, unit_of, world_unit};
     use phera_bytecode::facts::{DeclUniqueness, FunctionRef, UnitRef};
-    use phera_bytecode::{ClassId, FunctionId, Instruction};
+    use phera_bytecode::{ClassId, FunctionId, Instruction, Reg, Target};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_class_behind_false_is_not_declared() {
+        // if (false) { class Old {} }   and, in another file, class Old {}
+        let mut a = unit_of(vec![
+            Instruction::LoadBool {
+                dst: Reg(0),
+                value: false,
+            },
+            Instruction::JumpIfNot {
+                condition: Reg(0),
+                target: Target(3),
+            },
+            Instruction::DeclareClass { class: ClassId(0) },
+            Instruction::ReturnNull,
+        ]);
+        a.classes = vec![class("Old", None)];
+        let mut b = unit_of(vec![Instruction::DeclareClass { class: ClassId(0) }]);
+        b.classes = vec![class("Old", None)];
+        let none = BTreeSet::new();
+        let class = |units: &[_]| Declarations::collect(units, &none, &none).class("old");
+        let units = vec![world_unit("a.php", a), world_unit("b.php", b)];
+        assert_eq!(class(&units[..1]), DeclUniqueness::Unknown);
+        assert_eq!(
+            class(&units),
+            DeclUniqueness::Unique {
+                unit: UnitRef(1),
+                hoisted: false
+            }
+        );
+    }
 
     #[test]
     fn declarations_are_counted_across_files() {

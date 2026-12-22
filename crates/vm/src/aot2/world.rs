@@ -413,15 +413,20 @@ impl Vm {
                     }
                 }
                 Ok(None) => {}
-                Err(()) => holds = false,
+                Err(()) => {
+                    program.note_stop(|| class.name.to_string());
+                    holds = false;
+                }
             }
         }
         if aliases != now.1 {
             // `class_alias(Foreign::class, 'App\Known')`.
-            holds &= !self
-                .classes
-                .alias_names()
-                .any(|name| program.class_named(name).is_some());
+            let mut names = self.classes.alias_names();
+            let known = names.find(|name| program.class_named(name).is_some());
+            if let Some(name) = known {
+                program.note_stop(|| format!("an alias {name}"));
+                holds = false;
+            }
         }
         if functions != now.2 {
             for function in self.function_table.declaration_order().skip(functions) {
@@ -433,10 +438,14 @@ impl Vm {
                     .and_then(|code| code.number(function))
                     .and_then(|number| program.place(Kind::Function, number))
                     .map(|(unit, _)| unit);
-                holds &= match home {
+                let expected = match home {
                     Some(_) => home == unit,
                     None => !program.is_fallback(&name),
                 };
+                if !expected {
+                    program.note_stop(|| format!("{name}()"));
+                    holds = false;
+                }
             }
             // A name may now find a function of its own namespace.
             self.aot2.symbols.fill(None);

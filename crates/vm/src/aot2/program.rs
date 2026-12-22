@@ -224,6 +224,8 @@ pub struct Aot2Program {
     loops: AtomicU32,
     /// Where bodies left. Only filled when somebody asked ([`Aot2Program::record_leaves`]).
     leaves: OnceLock<Mutex<Leaves>>,
+    /// The declaration that turned everything off, noted with them.
+    stopped: OnceLock<String>,
 }
 
 /// Which of the numberings a number belongs to.
@@ -307,6 +309,7 @@ impl Aot2Program {
             vms: AtomicU32::new(0),
             loops: AtomicU32::new(0),
             leaves: OnceLock::new(),
+            stopped: OnceLock::new(),
             tables,
         }
     }
@@ -513,6 +516,13 @@ impl Aot2Program {
         self.leaves.get().is_some()
     }
 
+    /// No body runs any more because of this declaration.
+    pub(super) fn note_stop(&self, describe: impl FnOnce() -> String) {
+        if self.records() {
+            self.stopped.get_or_init(describe);
+        }
+    }
+
     /// A body handed over a frame of `function` at instruction `pc`.
     #[cold]
     pub(super) fn note_leave(
@@ -558,6 +568,9 @@ impl Aot2Program {
             self.tables.loops.len(),
             self.loops_entered()
         );
+        if let Some(name) = self.stopped.get() {
+            let _ = writeln!(text, "aot2: stopped by {name}");
+        }
         for &(number, entered, left) in &ran {
             let off = if self.is_off(number) { " off" } else { "" };
             let _ = writeln!(text, "aot2: {entered:>10} {left:>8}{off} {}", name(number));

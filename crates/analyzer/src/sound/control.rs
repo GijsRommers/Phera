@@ -1,7 +1,7 @@
 //! Where control can enter the middle of a function: `if ($ok) { ... }`
 //! jumps past its body, and a `catch` starts where the handler table says.
 
-use phera_bytecode::{Function, Instruction, PathId, Target};
+use phera_bytecode::{Function, Instruction, PathId, Reg, Target};
 
 /// The instruction this one can jump to. No instruction has two targets.
 ///
@@ -173,6 +173,54 @@ pub(crate) fn jump_entries(function: &Function) -> Vec<bool> {
     entries
 }
 
+/// Whether nothing can run the instruction at `at`, as in `if (false) { … }`:
+/// the constant condition is loaded right before its branch.
+pub(crate) fn never_runs(function: &Function, at: usize) -> bool {
+    let code = &function.instructions;
+    let entries = jump_entries(function);
+    let handlers = function.handlers.iter();
+    let caught = handlers.flat_map(|handler| [handler.catch, handler.finally]);
+    let after = function.method_sites.iter().map(|site| Some(site.after));
+    let mut open: Vec<usize> = caught.chain(after).flatten().map(Target::index).collect();
+    open.push(0);
+    let mut seen = vec![0_u64; code.len().div_ceil(64)];
+    while let Some(index) = open.pop() {
+        let Some(&instruction) = code.get(index) else {
+            continue;
+        };
+        if index == at {
+            return false;
+        }
+        if seen[index / 64] >> (index % 64) & 1 != 0 {
+            continue;
+        }
+        seen[index / 64] |= 1 << (index % 64);
+        let constant = |condition: Reg| match index.checked_sub(1).map(|before| code[before]) {
+            Some(Instruction::LoadBool { dst, value }) if dst == condition && !entries[index] => {
+                Some(value)
+            }
+            _ => None,
+        };
+        let jumps = match instruction {
+            Instruction::Jump { .. } => Some(true),
+            Instruction::JumpIf { condition, .. } => constant(condition),
+            Instruction::JumpIfNot { condition, .. } => constant(condition).map(|value| !value),
+            _ => None,
+        };
+        if jumps != Some(false) {
+            open.extend(branch_target(&instruction).map(Target::index));
+        }
+        let ends = matches!(
+            instruction,
+            Instruction::Return { .. } | Instruction::ReturnNull | Instruction::Throw { .. }
+        );
+        if jumps != Some(true) && !ends {
+            open.push(index + 1);
+        }
+    }
+    true
+}
+
 /// The access path an instruction walks, such as `$a['x']` of `$a['x'] = 1`.
 pub(crate) fn path_of(instruction: &Instruction) -> Option<PathId> {
     match *instruction {
@@ -197,8 +245,35 @@ pub(crate) fn path_of(instruction: &Instruction) -> Option<PathId> {
 
 #[cfg(test)]
 mod tests {
-    use super::jump_entries;
+    use super::{jump_entries, never_runs};
     use phera_bytecode::{Function, Handler, Instruction, Reg, Target};
+
+    #[test]
+    fn a_block_behind_false_never_runs() {
+        // if (false) { Nop } Nop
+        let branch = |value, target| Function {
+            instructions: vec![
+                Instruction::LoadBool { dst: Reg(0), value },
+                Instruction::JumpIfNot {
+                    condition: Reg(0),
+                    target: Target(3),
+                },
+                Instruction::Nop,
+                Instruction::Nop,
+                Instruction::Jump { target },
+                Instruction::Nop,
+            ]
+            .into(),
+            ..Function::default()
+        };
+        let never = |function: &Function| -> Vec<usize> {
+            (0..6).filter(|&at| never_runs(function, at)).collect()
+        };
+        assert_eq!(never(&branch(false, Target(4))), [2, 5]);
+        assert_eq!(never(&branch(true, Target(4))), [5]);
+        // Another way to the branch, with another condition.
+        assert_eq!(never(&branch(false, Target(1))), [5]);
+    }
 
     #[test]
     fn jumps_and_handlers_mark_where_control_can_arrive() {

@@ -38,6 +38,7 @@ macro_rules! code {
         mod $name;
     };
 }
+code!(aliases, "fixtures/aot2_host/aliases.rs");
 code!(arithmetic, "fixtures/aot2_host/arithmetic.rs");
 code!(arms, "fixtures/aot2_host/arms.rs");
 code!(boundary, "fixtures/aot2_host/boundary.rs");
@@ -169,6 +170,22 @@ fn clones_run_their_hook_and_spreads_fill_defaults() {
 #[test]
 fn members_are_found_by_name() {
     check("dynamic", dynamic::TABLES);
+}
+
+#[test]
+fn a_renamed_class_leaves_compiled_code_on() {
+    check("aliases", aliases::TABLES);
+    let registry = Arc::new(NativeAotRegistry::new(native_abi()).with_aot2(aliases::TABLES));
+    let program = registry.aot2().expect("bodies").clone();
+    program.record_leaves();
+    let runtime = Runtime::new()
+        .try_with_native_registry(registry)
+        .expect("matching runtime ABI hash");
+    runtime
+        .run_file_blocking(fixture("aliases.php"), &[], None)
+        .expect("run the script in Phera");
+    let entered: u32 = program.statistics().iter().map(|row| row.1).sum();
+    assert!(entered >= 50, "{}", program.report());
 }
 
 #[test]
