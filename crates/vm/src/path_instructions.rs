@@ -233,7 +233,14 @@ impl Vm {
                     .base_register(place, Creation::Create, Missing::Silent)?
                     .ok_or_else(|| internal_error!("missing indexed update"))?,
             };
-            self.write_resolved_place(place, register, keys, value, Binding::ByValue)
+            self.write_resolved_place(
+                place,
+                register,
+                keys,
+                value,
+                Binding::ByValue,
+                crate::path_update::PropertyError::Default,
+            )
         }
     }
 

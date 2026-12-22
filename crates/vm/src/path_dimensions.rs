@@ -21,44 +21,80 @@ impl Vm {
     }
 
     /// String offsets cast bool, null and float keys with PHP's
-    /// `String offset cast occurred` warning instead of the array rules.
-    pub(crate) fn path_string_index_key(&mut self, register: Reg) -> Result<ArrayKey, NativeError> {
+    /// `String offset cast occurred` warning on a plain read, silently for
+    /// `??`, and with the array-key float diagnostics for isset/empty.
+    /// Array, object and resource keys are a TypeError on a read but simpy
+    /// absent for isset/empty.
+    pub(crate) fn path_string_index_key(
+        &mut self,
+        register: Reg,
+        missing: Missing,
+    ) -> Result<ArrayKey, NativeError> {
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         let value = diagnostics.vm.operand(register);
         let key = match &*value.deref() {
             Value::Int(i) => ArrayKey::Int(*i),
             Value::Bool(b) => {
-                diagnostics
-                    .buffer
-                    .warning("String offset cast occurred".to_string());
+                if missing == Missing::Warn {
+                    diagnostics
+                        .buffer
+                        .warning("String offset cast occurred".to_string());
+                }
                 ArrayKey::Int(*b as i64)
             }
             Value::Null => {
-                diagnostics
-                    .buffer
-                    .warning("String offset cast occurred".to_string());
+                if missing == Missing::Warn {
+                    diagnostics
+                        .buffer
+                        .warning("String offset cast occurred".to_string());
+                }
                 ArrayKey::Int(0)
             }
             Value::Float(f) => {
-                diagnostics
-                    .buffer
-                    .warning("String offset cast occurred".to_string());
-                ArrayKey::Int(*f as i64)
+                if missing == Missing::Isset {
+                    // isset/empty use the array-key conversion: a deprecation
+                    // when truncation loses precision, a warning for NAN/INF.
+                    ArrayKey::Int(phera_value::float_to_key_int(*f, &mut diagnostics.buffer))
+                } else {
+                    if missing == Missing::Warn {
+                        diagnostics
+                            .buffer
+                            .warning("String offset cast occurred".to_string());
+                    }
+                    // A plain read and `??` cast like `(int)` but without the
+                    // "not representable" warning: NAN/INF give 0, out-of-range
+                    // wraps modulo 2^64.
+                    let mut silent = phera_value::NoDiagnostics;
+                    ArrayKey::Int(phera_value::float_to_int_cast(*f, &mut silent))
+                }
             }
             Value::InternedStr(s) => s.to_array_key(),
             Value::String(s) => ArrayKey::from_string(s.clone()),
             Value::Array(_) => {
+                if missing == Missing::Isset {
+                    return Ok(ArrayKey::Int(i64::MIN));
+                }
                 return Err(NativeError::type_error(
                     "Cannot access offset of type array on string",
                 ));
             }
             Value::Object(o) => {
+                if missing == Missing::Isset {
+                    return Ok(ArrayKey::Int(i64::MIN));
+                }
                 return Err(NativeError::type_error(format!(
                     "Cannot access offset of type {} on string",
                     o.class.name()
                 )));
             }
-            Value::Resource(r) => ArrayKey::Int(r.id),
+            Value::Resource(_) => {
+                if missing == Missing::Isset {
+                    return Ok(ArrayKey::Int(i64::MIN));
+                }
+                return Err(NativeError::type_error(
+                    "Cannot access offset of type resource on string",
+                ));
+            }
             Value::Reference(_) => unreachable!("deref returns non-reference values"),
         };
         Ok(key)
@@ -89,7 +125,7 @@ impl Vm {
     ) -> Result<ArrayKey, NativeError> {
         self.check_write_container(current)?;
         if matches!(current, Value::InternedStr(_) | Value::String(_)) {
-            self.path_string_index_key(index)
+            self.path_string_index_key(index, Missing::Warn)
         } else {
             self.path_index_key(index)
         }

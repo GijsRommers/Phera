@@ -144,7 +144,7 @@ impl Vm {
                             PathKey::Index(Some(self.read_index_key(index, missing)?))
                         }
                         Value::InternedStr(_) | Value::String(_) => {
-                            PathKey::Index(Some(self.path_string_index_key(index)?))
+                            PathKey::Index(Some(self.path_string_index_key(index, missing)?))
                         }
                         _ => {
                             // No offset is converted if the container cannot be indexed.

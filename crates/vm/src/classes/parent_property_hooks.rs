@@ -150,6 +150,7 @@ impl Vm {
                     &path,
                     value.clone(),
                     crate::access_mode::Mutation::Assign,
+                    crate::path_update::PropertyError::Default,
                 )
                 .await?;
                 Ok(value)

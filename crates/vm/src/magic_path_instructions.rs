@@ -28,6 +28,7 @@ impl Vm {
             left.target,
             value.clone(),
             WriteCompletion::Update(destination, value),
+            crate::path_update::PropertyError::Default,
         )
         .await
     }
@@ -40,7 +41,23 @@ impl Vm {
         destination: Reg,
     ) -> Result<(), NativeError> {
         let old = target.value;
-        let value = {
+        // When the write target is a property of a non-object root, PHP
+        // reports the property error without running the increment: no
+        // "Decrement on type null has no effect" deprecation precedes it.
+        let non_object_root = match &target.target {
+            Some(UpdateTarget::Resolved { register, keys }) => {
+                let root = self.read_root(*register, crate::access_mode::Missing::Silent);
+                !root.is_object()
+                    && matches!(
+                        keys.iter().next(),
+                        Some(crate::path_update::PathKey::Property(_))
+                    )
+            }
+            _ => false,
+        };
+        let value = if non_object_root {
+            old.clone()
+        } else {
             let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
             match mode {
                 IncDec::PreIncrement | IncDec::PostIncrement => {
@@ -51,7 +68,9 @@ impl Vm {
                 }
             }
         };
-        if let Some(limit) = crate::typed_increment::IntegerLimit::reached(&old, &value, mode) {
+        if !non_object_root
+            && let Some(limit) = crate::typed_increment::IntegerLimit::reached(&old, &value, mode)
+        {
             match &target.target {
                 Some(UpdateTarget::Resolved { register, keys }) => {
                     self.check_increment_place(place, *register, keys, limit)?;
@@ -69,24 +88,12 @@ impl Vm {
             IncDec::PostIncrement | IncDec::PostDecrement => old,
             IncDec::PreIncrement | IncDec::PreDecrement => value.clone(),
         };
-        // PHP reports `Attempt to increment/decrement property` (not `assign`)
-        // when the write target is a property of a non-object.
-        if let Some(UpdateTarget::Resolved { register, keys }) = &target.target {
-            let root = self.read_root(*register, crate::access_mode::Missing::Silent);
-            if let Some(error) = crate::path_update::check_non_object_property(
-                &root,
-                keys,
-                crate::path_update::PropertyError::Increment,
-                Mutation::Assign,
-            ) {
-                return Err(error);
-            }
-        }
         self.finish_path_update(
             place,
             target.target,
             value,
             WriteCompletion::Update(destination, result),
+            crate::path_update::PropertyError::Increment,
         )
         .await
     }
@@ -99,17 +106,25 @@ impl Vm {
         target: Option<UpdateTarget>,
         value: Value,
         completion: WriteCompletion,
+        error: crate::path_update::PropertyError,
     ) -> Result<(), NativeError> {
         match target {
             Some(UpdateTarget::Resolved { register, keys }) => {
                 let current = self.read_root(register, crate::access_mode::Missing::Silent);
                 let mut value = value;
                 if !self.validate_property_mutation(current, &keys, &mut value, Mutation::Assign)? {
-                    self.write_resolved_place(place, register, *keys, value, Binding::ByValue)?;
+                    self.write_resolved_place(
+                        place,
+                        register,
+                        *keys,
+                        value,
+                        Binding::ByValue,
+                        error,
+                    )?;
                 }
             }
             Some(UpdateTarget::Indirect { root, keys }) => {
-                self.write_detached_place(root, &keys, value, Mutation::Assign)
+                self.write_detached_place(root, &keys, value, Mutation::Assign, error)
                     .await?;
             }
             Some(UpdateTarget::Dimension(object, offset)) => {

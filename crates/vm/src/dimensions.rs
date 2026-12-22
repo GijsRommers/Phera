@@ -250,7 +250,7 @@ impl Vm {
                     self.read_path_index(value, &key, missing)
                 }
                 Value::InternedStr(_) | Value::String(_) => {
-                    let key = self.path_string_index_key(register)?;
+                    let key = self.path_string_index_key(register, missing)?;
                     self.read_path_index(value, &key, missing)
                 }
                 _ => self.read_nonarray_offset(value, missing),

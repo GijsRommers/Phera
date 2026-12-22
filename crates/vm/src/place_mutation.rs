@@ -68,7 +68,14 @@ impl Vm {
             }
             keys
         };
-        self.write_resolved_place(place, register, keys, value, binding)
+        self.write_resolved_place(
+            place,
+            register,
+            keys,
+            value,
+            binding,
+            crate::path_update::PropertyError::Default,
+        )
     }
 
     pub(crate) fn write_resolved_place(
@@ -78,6 +85,7 @@ impl Vm {
         keys: crate::inline_stack::InlineStack<PathKey>,
         mut value: Value,
         binding: Binding,
+        error: crate::path_update::PropertyError,
     ) -> Result<(), NativeError> {
         if let Some((class, name)) = crate::static_places::static_base(place.base()?)
             && !keys.is_empty()
@@ -88,7 +96,7 @@ impl Vm {
             if promote_array {
                 drop(current);
                 let storage = self.prepare_static_array_promotion(class, name)?;
-                self.write_validated_place(place, register, keys, value, binding)?;
+                self.write_validated_place(place, register, keys, value, binding, error)?;
                 storage.value_initialized.set(true);
                 return Ok(());
             }
@@ -96,7 +104,7 @@ impl Vm {
                 self.validate_static_mutation(class, name, &mut value, PropertyChange::Indirect)?;
             }
         }
-        self.write_validated_place(place, register, keys, value, binding)
+        self.write_validated_place(place, register, keys, value, binding, error)
     }
 
     fn write_validated_place(
@@ -106,6 +114,7 @@ impl Vm {
         keys: crate::inline_stack::InlineStack<PathKey>,
         mut value: Value,
         binding: Binding,
+        error: crate::path_update::PropertyError,
     ) -> Result<(), NativeError> {
         if binding == Binding::ByReference
             && matches!(keys.iter().last(), Some(PathKey::Index(_)))
@@ -141,7 +150,7 @@ impl Vm {
             &keys,
             value,
             binding.into(),
-            crate::path_update::PropertyError::Default,
+            error,
             &mut diagnostics.buffer,
             &diagnostics.vm.property_references,
         );
@@ -278,7 +287,14 @@ impl Vm {
             let current = self.read_root(register, Missing::Silent);
             let mut pending = reference.clone();
             if !self.validate_property_mutation(current, &keys, &mut pending, Mutation::Bind)? {
-                self.write_resolved_place(place, register, keys, pending, Binding::ByReference)?;
+                self.write_resolved_place(
+                    place,
+                    register,
+                    keys,
+                    pending,
+                    Binding::ByReference,
+                    crate::path_update::PropertyError::Default,
+                )?;
             }
         }
         Ok(reference)

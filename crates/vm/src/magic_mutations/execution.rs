@@ -65,7 +65,14 @@ impl Vm {
                         &mut value,
                         binding.into(),
                     )? {
-                        self.write_resolved_place(place, register, *keys, value, binding)?;
+                        self.write_resolved_place(
+                            place,
+                            register,
+                            *keys,
+                            value,
+                            binding,
+                            crate::path_update::PropertyError::Default,
+                        )?;
                     }
                     Ok(None)
                 }
@@ -98,8 +105,14 @@ impl Vm {
                     }
                     PropertyMutation::Unset => (Value::Null, Mutation::Unset),
                 };
-                self.write_detached_place(root, &keys, value, mutation)
-                    .await
+                self.write_detached_place(
+                    root,
+                    &keys,
+                    value,
+                    mutation,
+                    crate::path_update::PropertyError::Default,
+                )
+                .await
             }
         }
         .map(MutationStep::Complete)

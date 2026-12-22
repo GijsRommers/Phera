@@ -102,8 +102,10 @@ fn walk(
                         return Ok(());
                     }
                     let verb = match error {
-                        PropertyError::Increment => "increment/decrement",
-                        PropertyError::Default => {
+                        // `increment/decrement` is only for the final step of
+                        // the path; a middle step is an indirect modification.
+                        PropertyError::Increment if steps.peek().is_none() => "increment/decrement",
+                        _ => {
                             if steps.peek().is_some()
                                 || mutation == crate::access_mode::Mutation::Bind
                             {
@@ -364,56 +366,4 @@ pub(crate) fn property_name(key: &ArrayKey) -> String {
         }
         ArrayKey::Int(index) => index.to_string(),
     }
-}
-
-/// Walk a resolved write path and return the error PHP reports when a
-/// property step meets a non-object, before any detach happens. Used by
-/// increment/decrement writes, which name the operation in the message.
-pub(crate) fn check_non_object_property(
-    root: &Value,
-    keys: &InlineStack<PathKey>,
-    error: PropertyError,
-    mutation: crate::access_mode::Mutation,
-) -> Option<NativeError> {
-    let mut current = root.deref().clone();
-    let mut steps = keys.iter().peekable();
-    while let Some(key) = steps.next() {
-        match key {
-            PathKey::Property(name) => {
-                if !matches!(current, Value::Object(_)) {
-                    if mutation == crate::access_mode::Mutation::Unset {
-                        return None;
-                    }
-                    let verb = match error {
-                        PropertyError::Increment => "increment/decrement",
-                        PropertyError::Default => {
-                            if steps.peek().is_some()
-                                || mutation == crate::access_mode::Mutation::Bind
-                            {
-                                "modify"
-                            } else {
-                                "assign"
-                            }
-                        }
-                    };
-                    return Some(NativeError::error(format!(
-                        "Attempt to {verb} property \"{}\" on {}",
-                        property_name(name),
-                        current.value_name()
-                    )));
-                }
-                if let Value::Object(object) = &current {
-                    current = crate::property_storage::read(object, name)
-                        .unwrap_or_default()
-                        .deref()
-                        .clone();
-                }
-            }
-            PathKey::Index(_) => {
-                // Array dimensions on non-objects have their own messages.
-                return None;
-            }
-        }
-    }
-    None
 }
