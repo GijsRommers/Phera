@@ -261,7 +261,7 @@ pub(crate) struct Aot2State {
     /// body. The next one is that body's, whose frame the interpreter made.
     pub(super) entry: usize,
     /// Interpreter entries that have not returned.
-    pub(super) nested: u32,
+    pub(crate) nested: u32,
     /// What leaving bodies handed over, innermost first.
     pub(super) recorded: Vec<Recorded>,
     pub(super) lifted: Option<Box<Lifted>>,

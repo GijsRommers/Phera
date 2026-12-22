@@ -57,6 +57,21 @@ fn ready<T>(future: impl Future<Output = Result<T, NativeError>>) -> Result<T, N
 }
 
 impl Vm {
+    /// [`Self::settle`], if compiled code waits below the loop. Without it
+    /// the shell does the work as cheaply, and a look that finds PHP code to
+    /// run would only cost time.
+    #[inline(always)]
+    pub(crate) fn settle_below(
+        &mut self,
+        exit: BatchExit,
+        stop: usize,
+    ) -> Result<Option<BatchExit>, NativeError> {
+        if self.aot2.nested == 0 {
+            return Ok(Some(exit));
+        }
+        self.settle(exit, stop)
+    }
+
     /// Does what the loop would leave for, if that runs no PHP code.
     /// Otherwise the answer is `exit` again, with nothing done.
     #[cold]

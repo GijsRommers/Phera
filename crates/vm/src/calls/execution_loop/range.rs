@@ -78,7 +78,7 @@ impl Vm {
                 }
             };
             if let Some(exit) = exit?
-                && let Some(exit) = self.settle(exit, stop)?
+                && let Some(exit) = self.settle_below(exit, stop)?
             {
                 return Ok(Some(exit));
             }
