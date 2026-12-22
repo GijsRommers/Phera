@@ -349,7 +349,11 @@ pub fn aot2_u0_f10_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 };
             }
             let t14 = Aot2Exit::Return(r2);
-            break 'x (2, t14);
+            if !release(rt, r0) { break 'x (2, t14); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r1) { break 'x (2, t14); }
+            r1 = Aot2Val::UNDEF;
+            return t14;
         }
     };
     leave(rt, &AOT2_U0_F10, site, this, exit, &[r0, r1, r2])
@@ -519,7 +523,11 @@ pub fn aot2_u0_f14_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
             }
             r2 = t15.val();
             let t16 = Aot2Exit::Return(r2);
-            break 'x (6, t16);
+            if !release(rt, r0) { break 'x (6, t16); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r1) { break 'x (6, t16); }
+            r1 = Aot2Val::UNDEF;
+            return t16;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -597,7 +605,9 @@ pub fn aot2_u0_f15_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: i6
                 break 'd 3;
             }
             let t14 = Aot2Exit::Return(r2);
-            break 'x (4, t14);
+            if !release(rt, r0) { break 'x (4, t14); }
+            r0 = Aot2Val::UNDEF;
+            return t14;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -751,7 +761,11 @@ pub fn aot2_u0_f16_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 };
             }
             let t50 = Aot2Exit::Return(r1);
-            break 'x (11, t50);
+            if !release(rt, r0) { break 'x (11, t50); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r4) { break 'x (11, t50); }
+            r4 = Aot2Val::UNDEF;
+            return t50;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -894,8 +908,11 @@ pub fn aot2_u0_f17_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                     };
                 }
                 let t44 = Aot2Exit::Return(r3);
-                if !(r0.is_rc() || r4.is_rc()) { return t44; }
-                break 'x (6, t44);
+                if !release(rt, r0) { break 'x (6, t44); }
+                r0 = Aot2Val::UNDEF;
+                if !release(rt, r4) { break 'x (6, t44); }
+                r4 = Aot2Val::UNDEF;
+                return t44;
             }
             if !release(rt, r3) { break 'd 7; }
             if !release(rt, r4) { break 'd 8; }
@@ -938,7 +955,13 @@ pub fn aot2_u0_f17_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                     };
                 }
                 let t54 = Aot2Exit::Return(r5);
-                break 'x (12, t54);
+                if !release(rt, r0) { break 'x (12, t54); }
+                r0 = Aot2Val::UNDEF;
+                if !release(rt, r1) { break 'x (12, t54); }
+                r1 = Aot2Val::UNDEF;
+                if !release(rt, r6) { break 'x (12, t54); }
+                r6 = Aot2Val::UNDEF;
+                return t54;
             }
             if !rt.throw(r2) {
                 break 'd 13;
@@ -1141,7 +1164,11 @@ pub fn aot2_u0_f19_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                                     break 'q11;
                                 }
                                 let t22 = Aot2Exit::Return(r8);
-                                break 'x (5, t22);
+                                if !release(rt, r0) { break 'x (5, t22); }
+                                r0 = Aot2Val::UNDEF;
+                                if !release(rt, r2) { break 'x (5, t22); }
+                                r2 = Aot2Val::UNDEF;
+                                return t22;
                             }
                             if !rt.throw(r3) {
                                 break 'q11;
@@ -1179,7 +1206,11 @@ pub fn aot2_u0_f19_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                                 break 'd 4;
                             }
                             let t17 = Aot2Exit::Return(r8);
-                            break 'x (5, t17);
+                            if !release(rt, r0) { break 'x (5, t17); }
+                            r0 = Aot2Val::UNDEF;
+                            if !release(rt, r2) { break 'x (5, t17); }
+                            r2 = Aot2Val::UNDEF;
+                            return t17;
                         }
                         if !rt.throw(r3) {
                             break 'd 6;
@@ -1195,7 +1226,11 @@ pub fn aot2_u0_f19_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             }
             r6 = Aot2Val(0xfffb84006564616d);
             let t23 = Aot2Exit::Return(r6);
-            break 'x (9, t23);
+            if !release(rt, r0) { break 'x (9, t23); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r1) { break 'x (9, t23); }
+            r1 = Aot2Val::UNDEF;
+            return t23;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -1329,8 +1364,9 @@ pub fn aot2_u0_f20_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 break 'd 9;
             }
             let t36 = Aot2Exit::Return(r1);
-            if !(r0.is_rc()) { return t36; }
-            break 'x (10, t36);
+            if !release(rt, r0) { break 'x (10, t36); }
+            r0 = Aot2Val::UNDEF;
+            return t36;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -1568,8 +1604,11 @@ pub fn aot2_u0_f23_a4<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
                 break 'd 6;
             }
             let t20 = Aot2Exit::Return(r4);
-            if !(r0.is_rc() || r2.is_rc()) { return t20; }
-            break 'x (7, t20);
+            if !release(rt, r0) { break 'x (7, t20); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r2) { break 'x (7, t20); }
+            r2 = Aot2Val::UNDEF;
+            return t20;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -1637,8 +1676,9 @@ pub fn aot2_u0_f24_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 break 'd 2;
             }
             let t10 = Aot2Exit::Return(r1);
-            if !(r0.is_rc()) { return t10; }
-            break 'x (3, t10);
+            if !release(rt, r0) { break 'x (3, t10); }
+            r0 = Aot2Val::UNDEF;
+            return t10;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -1780,8 +1820,11 @@ pub fn aot2_u0_f25_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             }
             r2 = t43.val();
             let t44 = Aot2Exit::Return(r2);
-            if !(r0.is_rc() || r1.is_rc()) { return t44; }
-            break 'x (11, t44);
+            if !release(rt, r0) { break 'x (11, t44); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r1) { break 'x (11, t44); }
+            r1 = Aot2Val::UNDEF;
+            return t44;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -1849,8 +1892,9 @@ pub fn aot2_u0_f26_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             };
             r1 = t9;
             let t10 = Aot2Exit::Return(r1);
-            if !(r0.is_rc()) { return t10; }
-            break 'x (2, t10);
+            if !release(rt, r0) { break 'x (2, t10); }
+            r0 = Aot2Val::UNDEF;
+            return t10;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -2023,8 +2067,9 @@ pub fn aot2_u0_f28_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             };
             r1 = t9;
             let t10 = Aot2Exit::Return(r1);
-            if !(r0.is_rc()) { return t10; }
-            break 'x (2, t10);
+            if !release(rt, r0) { break 'x (2, t10); }
+            r0 = Aot2Val::UNDEF;
+            return t10;
         };
         (site, Aot2Exit::DECLINED)
     };

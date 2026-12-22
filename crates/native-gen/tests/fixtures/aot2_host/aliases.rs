@@ -469,7 +469,9 @@ pub fn aot2_u0_f6_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                 };
                 r6 = t35;
                 let t36 = Aot2Exit::Return(r6);
-                break 'x (9, t36);
+                if !release(rt, r0) { break 'x (9, t36); }
+                r0 = Aot2Val::UNDEF;
+                return t36;
             }
             if !rt.throw(r1) {
                 break 'd 10;
@@ -588,7 +590,9 @@ pub fn aot2_u0_f7_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                     break 'd 6;
                 }
                 let t18 = Aot2Exit::Return(r5);
-                break 'x (7, t18);
+                if !release(rt, r0) { break 'x (7, t18); }
+                r0 = Aot2Val::UNDEF;
+                return t18;
             }
             if !rt.throw(r1) {
                 break 'd 8;

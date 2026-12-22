@@ -1950,21 +1950,31 @@ impl Body<'_> {
         Next::Ends
     }
 
-    /// Returns with the registers but `result` still held: at once when none
-    /// of a few turns out to be counted.
+    /// Returns with the registers but `result` still held. A few are given up
+    /// here; for more it is one call, unless none turns out to be counted.
     fn leave_at(&mut self, state: &State, site: usize, result: Option<usize>, exit: &str) {
-        let held: Vec<String> = (0..state.len())
-            .filter(|&slot| Some(slot) != result && state[slot].holds())
-            .map(|slot| format!("r{slot}.is_rc()"))
-            .collect();
+        const FEW: usize = 3;
+        let others = (0..state.len()).filter(|&slot| Some(slot) != result);
+        let held: Vec<usize> = others.filter(|&slot| state[slot].holds()).collect();
+        if held.len() <= FEW {
+            for slot in held {
+                let leave = self.break_exit(site, exit);
+                self.line(&format!("if !release(rt, r{slot}) {{ {leave} }}"));
+                self.line(&format!("r{slot} = Aot2Val::UNDEF;"));
+            }
+            self.line(&format!("return {exit};"));
+            return;
+        }
         // Short, interned and pinned strings and the shared empty array
         // need no release. Only an object or resource always has a cell.
         let always = SoundMask::OBJECT.0 | SoundMask::RESOURCE.0;
-        let certain = (0..state.len()).any(|slot| {
-            Some(slot) != result && state[slot].holds() && state[slot].mask.0 & !always == 0
-        });
-        if held.len() <= 4 && !certain {
-            self.line(&format!("if !({}) {{ return {exit}; }}", held.join(" || ")));
+        let certain = held.iter().any(|&slot| state[slot].mask.0 & !always == 0);
+        if held.len() == FEW + 1 && !certain {
+            let counted: Vec<_> = held.iter().map(|slot| format!("r{slot}.is_rc()")).collect();
+            self.line(&format!(
+                "if !({}) {{ return {exit}; }}",
+                counted.join(" || ")
+            ));
         }
         let text = self.break_exit(site, exit);
         self.line(&text);

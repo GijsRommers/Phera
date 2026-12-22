@@ -357,8 +357,11 @@ pub fn aot2_u0_f2_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
             }
             r2 = t39.val();
             let t40 = Aot2Exit::Return(r2);
-            if !(r0.is_rc() || r1.is_rc()) { return t40; }
-            break 'x (16, t40);
+            if !release(rt, r0) { break 'x (16, t40); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r1) { break 'x (16, t40); }
+            r1 = Aot2Val::UNDEF;
+            return t40;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -556,7 +559,13 @@ pub fn aot2_u0_f4_a3<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
             drop_ref(rt, r3);
             r3 = Aot2Val::raw_bool(true);
             let t14 = Aot2Exit::Return(Aot2Val::bool(r3.to_raw_bool()));
-            break 'x (2, t14);
+            if !release(rt, r0) { break 'x (2, t14); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r1) { break 'x (2, t14); }
+            r1 = Aot2Val::UNDEF;
+            if !release(rt, r5) { break 'x (2, t14); }
+            r5 = Aot2Val::UNDEF;
+            return t14;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -641,13 +650,15 @@ pub fn aot2_u0_f6_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
             if !(t4 != 0) {
                 i4 = 0;
                 let t5 = Aot2Exit::Return(box_int(rt, i4));
-                if !(r0.is_rc()) { return t5; }
-                break 'x (1, t5);
+                if !release(rt, r0) { break 'x (1, t5); }
+                r0 = Aot2Val::UNDEF;
+                return t5;
             }
             i3 = 1;
             let t6 = Aot2Exit::Return(box_int(rt, i3));
-            if !(r0.is_rc()) { return t6; }
-            break 'x (2, t6);
+            if !release(rt, r0) { break 'x (2, t6); }
+            r0 = Aot2Val::UNDEF;
+            return t6;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -690,8 +701,11 @@ pub fn aot2_u0_f7_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
             }
             b2 = !(truthy(rt, r1));
             let t2 = Aot2Exit::Return(Aot2Val::bool(b2));
-            if !(r0.is_rc() || r1.is_rc()) { return t2; }
-            break 'x (1, t2);
+            if !release(rt, r0) { break 'x (1, t2); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r1) { break 'x (1, t2); }
+            r1 = Aot2Val::UNDEF;
+            return t2;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -732,8 +746,11 @@ pub fn aot2_u0_f8_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
             }
             b2 = truthy(rt, r1);
             let t2 = Aot2Exit::Return(Aot2Val::bool(b2));
-            if !(r0.is_rc() || r1.is_rc()) { return t2; }
-            break 'x (1, t2);
+            if !release(rt, r0) { break 'x (1, t2); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r1) { break 'x (1, t2); }
+            r1 = Aot2Val::UNDEF;
+            return t2;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -778,8 +795,11 @@ pub fn aot2_u0_f9_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
             let t5 = truthy(rt, r1);
             b2 = t4 != t5;
             let t6 = Aot2Exit::Return(Aot2Val::bool(b2));
-            if !(r0.is_rc() || r1.is_rc()) { return t6; }
-            break 'x (1, t6);
+            if !release(rt, r0) { break 'x (1, t6); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r1) { break 'x (1, t6); }
+            r1 = Aot2Val::UNDEF;
+            return t6;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -854,8 +874,11 @@ pub fn aot2_u0_f10_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             }
             r1 = t9.val();
             let t10 = Aot2Exit::Return(r1);
-            if !(r0.is_rc() || r3.is_rc()) { return t10; }
-            break 'x (6, t10);
+            if !release(rt, r0) { break 'x (6, t10); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r3) { break 'x (6, t10); }
+            r3 = Aot2Val::UNDEF;
+            return t10;
         };
         (site, Aot2Exit::DECLINED)
     };

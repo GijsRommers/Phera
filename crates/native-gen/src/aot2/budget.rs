@@ -6,7 +6,7 @@
 //! body that needs `concat` pays for `concat`, the next one gets it for free.
 
 /// What the bodies and their helpers may take together.
-pub const DEFAULT_BUDGET: u32 = 56 * 1024;
+pub const DEFAULT_BUDGET: u32 = 128 * 1024;
 /// The same for a build with a profile, which says what is worth the room.
 /// The functions a request spends its time in call each other, so half of them
 /// gain less than half: on Laravel, 128 KiB were slower than none, and beyond
