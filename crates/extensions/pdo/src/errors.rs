@@ -36,7 +36,7 @@ impl PdoError for DbError {
             "22P02" => "Invalid text representation",
             "22012" => "Division by zero",
             "08006" => "Connection failure",
-            "08P01" => "<<Unknown error>>",
+            "" | "08P01" => "<<Unknown error>>",
             "42S02" => "Base table or view not found",
             "42S22" => "Column not found",
             "IM001" => "Driver does not support this function",
