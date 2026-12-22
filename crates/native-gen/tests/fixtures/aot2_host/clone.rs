@@ -1513,12 +1513,9 @@ pub fn aot2_u0_f23_a4<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
             if !release(rt, r6) {
                 break 'd 7;
             }
-            if !r4.is_string() {
-                break 'd 8;
-            }
             let t20 = Aot2Exit::Return(r4);
             if !(r0.is_rc() || r2.is_rc()) { return t20; }
-            break 'x (9, t20);
+            break 'x (8, t20);
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -1542,7 +1539,6 @@ static AOT2_U0_F23: Aot2Fn = Aot2Fn {
         Aot2Site::new(18, 24, 0, 13, 5, 0, 0x6e5, 0x780),
         Aot2Site::new(19, 0, 0, 0, 6, 0, 0x75, 0x0),
         Aot2Site::new(19, 0, 0, 0, 7, 0, 0x55, 0x0),
-        Aot2Site::new(20, 0, 0, 0, 8, 0, 0x15, 0x0),
         Aot2Site::new(20, 0, 0, 0, 8, 0, 0x15, 0x10),
     ],
     reps: &[
@@ -2806,6 +2802,14 @@ pub static TABLES: ProgramTables = ProgramTables {
         "chunk_split",
         "cos",
         "crc32",
+        "ctype_alnum",
+        "ctype_alpha",
+        "ctype_digit",
+        "ctype_lower",
+        "ctype_punct",
+        "ctype_space",
+        "ctype_upper",
+        "ctype_xdigit",
         "dechex",
         "decbin",
         "decoct",
@@ -2832,7 +2836,9 @@ pub static TABLES: ProgramTables = ProgramTables {
         "lcfirst",
         "log",
         "ltrim",
+        "max",
         "md5",
+        "min",
         "number_format",
         "ord",
         "pi",

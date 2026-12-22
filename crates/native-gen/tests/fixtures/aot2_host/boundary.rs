@@ -1003,13 +1003,13 @@ pub fn aot2_u0_f14_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
     let mut r6 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t8 = rt.call_frameless_1(91, r0, 0);
+            let t8 = rt.call_frameless_1(101, r0, 0);
             if t8.declined() {
                 break 'd 0;
             }
             let t8 = t8.val();
             r2 = t8;
-            let t9 = rt.call_frameless_3(92, r0, r1, Aot2Val::small(1), 0);
+            let t9 = rt.call_frameless_3(102, r0, r1, Aot2Val::small(1), 0);
             if t9.declined() {
                 break 'd 1;
             }
@@ -1083,14 +1083,14 @@ pub fn aot2_u0_f15_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'b3: {
-                let t6 = rt.call_frameless_2(68, r0, Aot2Val::small(2), 0);
+                let t6 = rt.call_frameless_2(78, r0, Aot2Val::small(2), 0);
                 if t6.declined() {
                     break 'd 0;
                 }
                 let t6 = t6.val();
                 drop_ref(rt, t6);
                 b1 = false;
-                let t7 = rt.call_frameless_2(71, r0, r0, 0);
+                let t7 = rt.call_frameless_2(81, r0, r0, 0);
                 if t7.declined() {
                     break 'd 1;
                 }
@@ -1100,7 +1100,7 @@ pub fn aot2_u0_f15_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                     break 'b3;
                 }
                 let t8 = rt.constant(32);
-                let t9 = rt.call_frameless_2(65, r0, t8, 0);
+                let t9 = rt.call_frameless_2(75, r0, t8, 0);
                 if t9.declined() {
                     break 'd 2;
                 }
@@ -2305,6 +2305,14 @@ pub static TABLES: ProgramTables = ProgramTables {
         "chunk_split",
         "cos",
         "crc32",
+        "ctype_alnum",
+        "ctype_alpha",
+        "ctype_digit",
+        "ctype_lower",
+        "ctype_punct",
+        "ctype_space",
+        "ctype_upper",
+        "ctype_xdigit",
         "dechex",
         "decbin",
         "decoct",
@@ -2331,7 +2339,9 @@ pub static TABLES: ProgramTables = ProgramTables {
         "lcfirst",
         "log",
         "ltrim",
+        "max",
         "md5",
+        "min",
         "number_format",
         "ord",
         "pi",

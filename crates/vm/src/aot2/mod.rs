@@ -13,6 +13,7 @@ mod natives;
 mod paths;
 mod program;
 mod targets;
+mod words;
 mod world;
 
 pub use crate::fast_tier::{Kernel, kernel_functions};
@@ -21,6 +22,7 @@ pub use program::{
     Aot2Entry, Aot2Program, ClassRow, CopyRow, LoopRow, ProgramTables, UnitRow, Wanted,
     fallback_sites, layout_hash,
 };
+pub use words::often_declines;
 pub(crate) use world::{Aot2Code, Aot2State};
 
 /// The text of [`abi`], for a build that compiles generated code on its own.

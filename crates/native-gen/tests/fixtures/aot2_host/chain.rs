@@ -315,7 +315,7 @@ pub fn aot2_u0_f5_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
             };
             r4 = t18;
             r3 = rt.constant(25);
-            let t19 = rt.call_frameless_2(39, r3, r4, 2);
+            let t19 = rt.call_frameless_2(47, r3, r4, 2);
             if t19.declined() {
                 break 'd 6;
             }
@@ -1427,6 +1427,14 @@ pub static TABLES: ProgramTables = ProgramTables {
         "chunk_split",
         "cos",
         "crc32",
+        "ctype_alnum",
+        "ctype_alpha",
+        "ctype_digit",
+        "ctype_lower",
+        "ctype_punct",
+        "ctype_space",
+        "ctype_upper",
+        "ctype_xdigit",
         "dechex",
         "decbin",
         "decoct",
@@ -1453,7 +1461,9 @@ pub static TABLES: ProgramTables = ProgramTables {
         "lcfirst",
         "log",
         "ltrim",
+        "max",
         "md5",
+        "min",
         "number_format",
         "ord",
         "pi",

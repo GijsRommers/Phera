@@ -35,7 +35,7 @@ pub fn aot2_u0_f1_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                         break 'd 1;
                     }
                     let t35 = rt.constant(12);
-                    let t36 = rt.call_frameless_2(39, t35, r1, 0);
+                    let t36 = rt.call_frameless_2(47, t35, r1, 0);
                     if t36.declined() {
                         break 'd 2;
                     }
@@ -65,7 +65,7 @@ pub fn aot2_u0_f1_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                     }
                     r3 = r7;
                     let t39 = rt.constant(20);
-                    let t40 = rt.call_frameless_2(71, r3, t39, 0);
+                    let t40 = rt.call_frameless_2(81, r3, t39, 0);
                     if t40.declined() {
                         break 'd 7;
                     }
@@ -538,7 +538,7 @@ pub fn aot2_u0_f4_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
                         break 'd 1;
                     }
                     let t25 = rt.constant(34);
-                    let t26 = rt.call_frameless_2(39, t25, r2, 0);
+                    let t26 = rt.call_frameless_2(47, t25, r2, 0);
                     if t26.declined() {
                         break 'd 2;
                     }
@@ -862,7 +862,7 @@ pub fn aot2_u0_f6_a3<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
                         }
                         r11 = t37.val();
                         let t38 = rt.constant(12);
-                        let t39 = rt.call_frameless_2(39, t38, r4, 0);
+                        let t39 = rt.call_frameless_2(47, t38, r4, 0);
                         if t39.declined() {
                             break 'd 13;
                         }
@@ -2708,7 +2708,7 @@ pub fn aot2_u0_f1_l3<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                     }
                     r3 = r7;
                     let t49 = rt.constant(20);
-                    let t50 = rt.call_frameless_2(71, r3, t49, 0);
+                    let t50 = rt.call_frameless_2(81, r3, t49, 0);
                     if t50.declined() {
                         break 'd 4;
                     }
@@ -3518,6 +3518,14 @@ pub static TABLES: ProgramTables = ProgramTables {
         "chunk_split",
         "cos",
         "crc32",
+        "ctype_alnum",
+        "ctype_alpha",
+        "ctype_digit",
+        "ctype_lower",
+        "ctype_punct",
+        "ctype_space",
+        "ctype_upper",
+        "ctype_xdigit",
         "dechex",
         "decbin",
         "decoct",
@@ -3544,7 +3552,9 @@ pub static TABLES: ProgramTables = ProgramTables {
         "lcfirst",
         "log",
         "ltrim",
+        "max",
         "md5",
+        "min",
         "number_format",
         "ord",
         "pi",

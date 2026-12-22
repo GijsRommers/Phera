@@ -21,6 +21,7 @@ use std::rc::Rc;
 use super::abi::{Aot2Exit, Aot2Res, Aot2Val};
 use super::frames::call_at;
 use super::heap::Heap;
+use super::words::{WordNative, word_native};
 use super::world::Query;
 use crate::Vm;
 use crate::calls::callback_binding::ArgumentBinding;
@@ -130,12 +131,12 @@ const FRAMELESS: &[(&str, TypeMask)] = &[
     ("str_starts_with", TypeMask::BOOL),
     ("strcasecmp", TypeMask::INT),
     ("strcmp", TypeMask::INT),
-    ("stripos", UNKNOWN),
+    ("stripos", POSITION),
     ("strncasecmp", TypeMask::INT),
     ("strncmp", TypeMask::INT),
-    ("strpos", UNKNOWN),
+    ("strpos", POSITION),
     ("strrev", TypeMask::STRING),
-    ("strrpos", UNKNOWN),
+    ("strrpos", POSITION),
     ("strstr", UNKNOWN),
     ("strtolower", TypeMask::STRING),
     ("strtoupper", TypeMask::STRING),
@@ -152,6 +153,7 @@ const FRAMELESS: &[(&str, TypeMask)] = &[
 ];
 /// What it answers is not recorded here.
 const UNKNOWN: TypeMask = TypeMask(0);
+const POSITION: TypeMask = TypeMask::INT.union(TypeMask::FALSE);
 
 /// Functions that replace a variable of their caller and run no PHP code,
 /// with whether they do so for every argument. The others compare elements,
@@ -192,7 +194,11 @@ pub struct NativeFacts {
 pub fn native_facts(registry: &Registry) -> Vec<NativeFacts> {
     let mut facts: Vec<NativeFacts> = FRAMELESS
         .iter()
-        .filter(|(name, _)| registry.get_folded_function(name).is_some_and(is_quiet))
+        .filter(|(name, _)| {
+            registry
+                .get_folded_function(name)
+                .is_some_and(|entry| is_quiet(entry) || word_native(name).is_some())
+        })
         .map(|&(name, returns)| NativeFacts {
             name: name.to_owned(),
             frameless: true,
@@ -297,6 +303,8 @@ fn short_pad(heap: &Heap, args: &[Aot2Val]) -> Option<Aot2Val> {
 pub(super) enum Frameless {
     Pure(NativeLink),
     Pad(NativeLink),
+    /// Answered from the words, or else as `Pure` does if it can.
+    Word(WordNative, Option<NativeLink>),
     String { arities: u8, body: StringWindowFn },
     Missing,
 }
@@ -312,7 +320,9 @@ impl Vm {
                 let Some(link) = NativeLink::new(*entry, &self.registry) else {
                     return Frameless::Missing;
                 };
-                if let Some(body) = self.registry.string_window_body(entry.id) {
+                if let Some(word) = word_native(name) {
+                    Frameless::Word(word, is_quiet(entry).then_some(link))
+                } else if let Some(body) = self.registry.string_window_body(entry.id) {
                     let mut arities = 0;
                     for n in 1..=3 {
                         if link.takes(n) && link.accepts_string_window(n) {
@@ -345,6 +355,16 @@ impl Vm {
     ) -> Aot2Res {
         let link = match self.aot2.natives.get(native as usize).copied() {
             Some(Frameless::Pure(link)) => link,
+            Some(Frameless::Word(word, link)) => {
+                if let Some(answer) = word(self.request_heap_mut(), &args) {
+                    self.release_taken(&args, take);
+                    return Aot2Res::new(answer);
+                }
+                match link {
+                    Some(link) => link,
+                    None => return Aot2Res::DECLINED,
+                }
+            }
             Some(Frameless::Pad(link)) => {
                 if link.takes(N)
                     && let Some(answer) = short_pad(self.request_heap(), &args)

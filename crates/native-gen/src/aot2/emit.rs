@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use phera_bytecode::facts::{ClassBound, DeclUniqueness, FunctionRef, ProgramFacts, UnitRef};
 use phera_bytecode::{CompiledUnit, SymbolId};
 use phera_compiler::lower_word_unit;
+use phera_vm::aot2::often_declines;
 
 use super::{Aot2Config, Aot2Module, Aot2Program, Aot2Unit, Native, generate, lower};
 
@@ -63,7 +64,7 @@ pub fn emit(build: &Build<'_>) -> Option<Emitted> {
     let frameless: BTreeSet<&str> = build
         .natives
         .iter()
-        .filter(|native| native.frameless)
+        .filter(|native| native.frameless && !often_declines(&native.name))
         .map(|native| native.name.as_str())
         .collect();
     let words: Vec<_> = build

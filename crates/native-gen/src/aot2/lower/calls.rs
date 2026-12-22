@@ -16,6 +16,8 @@ use phera_bytecode::{
     SymbolId,
 };
 
+use phera_vm::aot2::often_declines;
+
 use super::super::abi::{Aot2Site, ShadowFrame};
 use super::super::flow::{Arg, Kind, Plan};
 use super::super::resolve::{CLASSES_PER_ARM, Callee, Constructor, MethodTargets};
@@ -51,6 +53,9 @@ enum Slow {
     Method { receiver: String },
     Named { receiver: String, name: String },
     Function,
+    /// As a native that answers the usual arguments without a frame, and
+    /// for others as `Function`.
+    Tried { native: u32 },
     Body { this: String, target: FunctionRef },
     Static { class: String },
     Value { callee: String },
@@ -791,7 +796,13 @@ impl Body<'_> {
         dst: Reg,
         result: CallResult,
     ) -> Next {
-        let call = Call {
+        let call = self.symbol(function, args, dst, result);
+        self.perform(state, call)
+    }
+
+    /// A call of whatever the function's name stands for when it runs.
+    fn symbol(&self, function: SymbolId, args: Vec<Given>, dst: Reg, result: CallResult) -> Call {
+        Call {
             arms: Vec::new(),
             slow: Some(Slow::Function),
             callee: self.symbol_id(function),
@@ -802,8 +813,7 @@ impl Body<'_> {
             answer: Slot::VALUE,
             after: Vec::new(),
             object: None,
-        };
-        self.perform(state, call)
+        }
     }
 
     /// The method `class::method()` runs, its `this`, and whether the class
@@ -989,11 +999,22 @@ impl Body<'_> {
             let pc = self.pc();
             return self.reference_call(state, function, references, pc, &args, dst, result);
         }
-        if native.frameless && args.len() <= 3 {
+        let tried = native.frameless && args.len() <= 3;
+        if tried && !often_declines(name) {
             return self.frameless(state, id, &args, dst.index(), discarded(result));
         }
         self.line(super::super::worth::NATIVE);
-        self.symbol_call(state, function, args, dst, result)
+        self.perform(
+            state,
+            Call {
+                slow: Some(match tried && args.len() == 2 {
+                    true => Slow::Tried { native: id },
+                    false => Slow::Function,
+                }),
+                answer: self.native_answer(id),
+                ..self.symbol(function, args, dst, result)
+            },
+        )
     }
 
     /// Lend the inputs of a straight-line native argument window. Nothing
@@ -1289,14 +1310,16 @@ impl Body<'_> {
         dst: usize,
         discard: bool,
     ) -> Next {
-        let mask = self.config.natives[id as usize].returns;
-        let value = Slot::of(if mask == SoundMask::NONE {
-            super::VALUE
-        } else {
-            mask
-        });
+        let value = self.native_answer(id);
         self.line(&format!("let {temp} = {temp}.val();"));
         self.finish_boxed(state, value, temp, dst, discard, &[])
+    }
+
+    fn native_answer(&self, id: u32) -> Slot {
+        match self.config.natives[id as usize].returns {
+            SoundMask::NONE => Slot::VALUE,
+            mask => Slot::of(mask),
+        }
     }
 
     fn direct_references(&self, function: SymbolId) -> Option<u32> {
@@ -1855,14 +1878,32 @@ impl Body<'_> {
         if let &Slow::Body { target, .. } = slow {
             self.named.insert(target);
         }
-        let (texts, _, boxes) = self.boxed_args(state, &call.args);
+        let (texts, take, boxes) = self.boxed_args(state, &call.args);
         let (name, extra) = slow_text(slow);
+        let tried = match slow {
+            Slow::Tried { native } => {
+                let temp = self.temp();
+                let count = texts.len();
+                let list = texts.join(", ");
+                self.line(&format!(
+                    "let {temp} = rt.call_frameless_{count}({native}, {list}, {take});"
+                ));
+                Some(temp)
+            }
+            _ => None,
+        };
         let text = format!(
             "{name}(rt, &{}, {site}, this, {extra}&[{}], {})",
             self.static_name(),
             texts.join(", "),
             self.parameters()
         );
+        let text = match tried {
+            Some(quick) => format!(
+                "if {quick}.declined() {{ {text} }} else {{ Aot2Exit::Return({quick}.val()) }}"
+            ),
+            None => text,
+        };
         if boxes.iter().all(Option::is_none) {
             return self.line(&text);
         }
@@ -2053,7 +2094,7 @@ fn slow_text(slow: &Slow) -> (&'static str, String) {
     match slow {
         Slow::Method { receiver } => ("slow_method", format!("{receiver}, ")),
         Slow::Named { receiver, name } => ("slow_named", format!("{receiver}, {name}, ")),
-        Slow::Function => ("slow_function", String::new()),
+        Slow::Function | Slow::Tried { .. } => ("slow_function", String::new()),
         Slow::Body { this, .. } => ("slow_body", format!("{this}, ")),
         Slow::Static { class } => ("slow_static", format!("{class}, ")),
         Slow::Value { callee } => ("slow_value", format!("{callee}, ")),

@@ -109,7 +109,8 @@ impl Heap {
                 unreachable!("vacant heap cell must contain a link")
             };
             self.free_head = next as u32;
-            *cell = value;
+            // The link is a number: there is nothing to drop.
+            std::mem::forget(std::mem::replace(cell, value));
             return handle;
         }
         self.grow(value)
@@ -209,7 +210,15 @@ impl Heap {
     pub(super) fn import(&mut self, value: Value) -> Aot2Val {
         debug_assert!(!value.is_reference());
         match Self::classify(&value) {
-            Ok(word) => word,
+            Ok(word) => {
+                // Most of them are numbers, which own nothing.
+                if matches!(value, Value::String(_) | Value::Array(_)) {
+                    drop(value);
+                } else {
+                    std::mem::forget(value);
+                }
+                word
+            }
             Err(tag) => Aot2Val(tag | u64::from(self.alloc(value, 1))),
         }
     }
@@ -304,6 +313,15 @@ impl Heap {
         } else {
             self.adopt(handle, rc);
         }
+    }
+
+    /// The word with a reference for whoever gets it.
+    #[inline]
+    pub(super) fn shared(&mut self, word: Aot2Val) -> Aot2Val {
+        if word.is_rc() {
+            self.inc(word);
+        }
+        word
     }
 
     /// The body keeps a scratch value.
@@ -593,7 +611,6 @@ impl Heap {
         Aot2Val::other(Aot2Val::OTHER_ITER, index)
     }
 
-    #[inline(always)]
     /// A loop the interpreter began, which goes on where it stands.
     pub(super) fn continue_iter(&mut self, state: crate::calls::frame::IteratorState) -> Aot2Val {
         let array = state.snapshot.unwrap_or_default();
@@ -610,6 +627,7 @@ impl Heap {
         word
     }
 
+    #[inline(always)]
     pub(super) fn iter_mut(&mut self, value: Aot2Val) -> Option<&mut ArrayIter> {
         self.iters.get_mut(value.handle() as usize)?.as_mut()
     }

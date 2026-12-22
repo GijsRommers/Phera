@@ -38,7 +38,7 @@ pub fn aot2_u0_f1_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                         break 'd 1;
                     }
                     let t45 = rt.constant(20);
-                    let t46 = rt.call_frameless_2(39, t45, r1, 0);
+                    let t46 = rt.call_frameless_2(47, t45, r1, 0);
                     if t46.declined() {
                         break 'd 2;
                     }
@@ -67,7 +67,7 @@ pub fn aot2_u0_f1_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                     }
                     r3 = r8;
                     let t49 = rt.constant(9);
-                    let t50 = rt.call_frameless_2(71, r3, t49, 0);
+                    let t50 = rt.call_frameless_2(81, r3, t49, 0);
                     if t50.declined() {
                         break 'd 7;
                     }
@@ -2078,7 +2078,7 @@ pub fn aot2_u0_f1_l3<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                     }
                     r3 = r8;
                     let t64 = rt.constant(9);
-                    let t65 = rt.call_frameless_2(71, r3, t64, 0);
+                    let t65 = rt.call_frameless_2(81, r3, t64, 0);
                     if t65.declined() {
                         break 'd 4;
                     }
@@ -2765,6 +2765,14 @@ pub static TABLES: ProgramTables = ProgramTables {
         "chunk_split",
         "cos",
         "crc32",
+        "ctype_alnum",
+        "ctype_alpha",
+        "ctype_digit",
+        "ctype_lower",
+        "ctype_punct",
+        "ctype_space",
+        "ctype_upper",
+        "ctype_xdigit",
         "dechex",
         "decbin",
         "decoct",
@@ -2791,7 +2799,9 @@ pub static TABLES: ProgramTables = ProgramTables {
         "lcfirst",
         "log",
         "ltrim",
+        "max",
         "md5",
+        "min",
         "number_format",
         "ord",
         "pi",
