@@ -6,6 +6,7 @@ use phera_extension_api::NativeError;
 use phera_value::Value;
 
 use crate::Vm;
+use crate::function_table::FunctionTable;
 
 impl Vm {
     /// `CallMethod` that the loop handed over: run the `InitMethodCall` that
@@ -65,14 +66,22 @@ impl Vm {
             .ok_or_else(|| internal_error!("declaration"))?;
         let main = self.code.facts(frame.frame.function).unit_first;
         let index = self.code.declared(main, function.index());
-        let name = self.code.function(index).name.to_ascii_lowercase();
-        if let Some(previous) = self.function_table.get(&name) {
+        let written = &self.code.function(index).name;
+        let name = written.to_ascii_lowercase();
+        let previous = if let Some(previous) = self.function_table.get(&name) {
             let previous_line = self.code.function(previous).definition_line;
+            let previous_file = &self.code.unit(previous).file;
+            Some(format!(
+                " (previously declared in {previous_file}:{previous_line})"
+            ))
+        } else if FunctionTable::is_builtin(&self.registry, &name) {
+            Some(String::new())
+        } else {
+            None
+        };
+        if let Some(previous) = previous {
+            let message = format!("Cannot redeclare function {written}(){previous}");
             let location = self.location();
-            let message = format!(
-                "Cannot redeclare function {name}() (previously declared in {}:{previous_line})",
-                self.code.unit(previous).file
-            );
             return Err(self.fatal_error(1, message, location));
         }
         self.function_table.insert(name, index);
