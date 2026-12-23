@@ -129,7 +129,7 @@ impl Machine<'_> {
     }
 
     /// A whole-slot assignment to an already initialized, unaliased
-    /// static property. As in base_register, keep the cell in scratch.
+    /// static property.
     pub(super) fn write_static(
         &mut self,
         position: Position,
@@ -151,18 +151,20 @@ impl Machine<'_> {
             return None;
         }
         let base = position.frame.base();
-        let operand = self.registers.slot_at(base + src.index());
-        let value = operand.as_deref()?.as_ref()?;
-        if !packed.accepts_write(crate::types::own_type(value))
-            || self
-                .registers
-                .slot_at(base + scratch.index())
-                .as_deref()?
-                .is_some()
-        {
+        let value = self.registers.stored_at(base + src.index())?.as_ref()?;
+        if !packed.accepts_write(crate::types::own_type(value)) {
             return None;
         }
+        let value = value.clone();
         let cell = storage.reference.try_borrow().ok()?;
+        // The VM's handlers keep the cell here for the length of one
+        // instruction. Nothing reads it later.
+        let scratch = base + scratch.index();
+        if let Some(Some(Value::Reference(held))) = self.registers.stored_at(scratch)
+            && std::rc::Rc::ptr_eq(held, &cell)
+        {
+            drop(self.registers.take(scratch));
+        }
         if std::rc::Rc::strong_count(&cell) != 1 {
             return None;
         }
@@ -170,26 +172,47 @@ impl Machine<'_> {
         if current.is_reference() {
             return None;
         }
-        *current = value.clone();
+        let replaced = std::mem::replace(&mut *current, value);
         drop(current);
-        self.registers
-            .put(base + scratch.index(), Value::Reference(cell.clone()));
+        drop(replaced);
         Some(Step::Done(position.ip))
     }
 
-    fn static_slot(
+    pub(super) fn static_slot(
         &self,
         function: crate::code_table::FunctionIndex,
         path: &phera_bytecode::Path,
         scope: Option<crate::classes::ClassIndex>,
         called: impl FnOnce() -> Option<crate::classes::ClassIndex>,
     ) -> Option<crate::classes::property_table::PackedStaticProp> {
-        let PathBase::NamedStaticProperty { class, name, .. } = path.base else {
+        let PathBase::NamedStaticProperty { name, .. } = path.base else {
             return None;
         };
         if path.steps.len() > MOST_KEYS {
             return None;
         }
+        let packed = self
+            .static_class(function, path, scope, called)?
+            .static_prop_table()
+            .get(self.code.unit_prop_key(function, name))?;
+        if !packed.visible_to(scope, self.classes) {
+            return None;
+        }
+        Some(packed)
+    }
+
+    /// The class that `path`, a static property, names. Not a trait: using
+    /// its own static is deprecated.
+    pub(super) fn static_class(
+        &self,
+        function: crate::code_table::FunctionIndex,
+        path: &phera_bytecode::Path,
+        scope: Option<crate::classes::ClassIndex>,
+        called: impl FnOnce() -> Option<crate::classes::ClassIndex>,
+    ) -> Option<&crate::classes::Class> {
+        let PathBase::NamedStaticProperty { class, .. } = path.base else {
+            return None;
+        };
         let key = self.code.unit_symbol_key(function, class);
         let target = if !key.is_relative() {
             self.code
@@ -202,15 +225,6 @@ impl Machine<'_> {
         } else {
             self.classes.class(called()?).as_ref()
         };
-        if target.kind == phera_bytecode::ClassKind::Trait {
-            return None;
-        }
-        let packed = target
-            .static_prop_table()
-            .get(self.code.unit_prop_key(function, name))?;
-        if !packed.visible_to(scope, self.classes) {
-            return None;
-        }
-        Some(packed)
+        (target.kind != phera_bytecode::ClassKind::Trait).then_some(target)
     }
 }

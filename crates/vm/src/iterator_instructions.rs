@@ -15,7 +15,12 @@ impl Vm {
         subject: Reg,
     ) -> Result<bool, NativeError> {
         let place = self.path(path)?;
-        let value = self.read_place(&place, crate::access_mode::Missing::Warn)?;
+        // A missing element becomes null, as in any other reference to it.
+        let missing = match place.steps()?.next() {
+            Some(_) => crate::access_mode::Missing::Silent,
+            None => crate::access_mode::Missing::Warn,
+        };
+        let value = self.read_place(&place, missing)?;
         if let phera_value::Value::Object(ref object) = value {
             if object.class.is_traversable() || object.lazy().is_some() {
                 self.set(subject, value);

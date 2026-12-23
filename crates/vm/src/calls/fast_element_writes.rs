@@ -93,27 +93,28 @@ impl Machine<'_> {
                 let Some(keys) = self.write_keys(position, &path_body.steps) else {
                     return Step::Slow;
                 };
-                match self.registers.array_mut_at(base + root.index()) {
-                    Some(array) if writable_creating(array, keys.as_slice(), keys.target) => {
-                        match write_creating(array, keys.as_slice(), keys.target, value) {
-                            Some(old) => (true, old),
-                            None => (false, None),
+                let written = self
+                    .registers
+                    .update_array(base + root.index(), |array| {
+                        if !writable_creating(array, keys.as_slice(), keys.target) {
+                            return None;
                         }
-                    }
-                    _ => (false, None),
-                }
+                        write_creating(array, keys.as_slice(), keys.target, value)
+                    })
+                    .flatten();
+                (written.is_some(), written.flatten())
             }
-            (base_path, steps)
-                if steps
-                    .iter()
-                    .any(|step| matches!(step, PathStep::Property(_))) =>
-            {
-                match self.write_property_element_fast(position, base_path, steps, value) {
-                    Some(old) => (true, old),
-                    None => (false, None),
+            _ => {
+                let mut value = Some(value);
+                let mut written = self.write_element_at(position, path_body, &mut value);
+                if written.is_none()
+                    && self.classes.has_dimensions
+                    && let Some(value) = value
+                {
+                    written = self.write_native_property_element(position, path_body, value);
                 }
+                (written.is_some(), written.flatten())
             }
-            _ => (false, None),
         };
         drop(old);
         if !written {

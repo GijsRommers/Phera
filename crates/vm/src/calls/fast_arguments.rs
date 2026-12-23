@@ -20,8 +20,9 @@ use std::rc::Rc;
 use phera_bytecode::{ConstId, Path, PathBase, PathId, Reg, Target, TypeId};
 use phera_value::{ArrayKey, Value};
 
+use crate::calls::call_state::CallTarget;
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::calls::prepared_call::{CallFlags, PreparedCallee};
+use crate::calls::prepared_call::{CallFlags, PreparedCall, PreparedCallee};
 
 impl Machine<'_> {
     /// Validate the whole spread before writing any argument. The VM handles
@@ -168,12 +169,54 @@ impl Machine<'_> {
         }
     }
 
-    /// `SendLocal` to an untyped by-reference parameter of a PHP function,
-    /// or to a by-reference parameter of a lean native call, from a
-    /// function's own local: the local becomes a reference if it is not
-    /// one, and the parameter shares it. Top-level code (whose variables
-    /// may be globals), frames with variables made by name and typed PHP
-    /// parameters take the general path.
+    /// Whether parameter `index` of a prepared call takes a reference (and
+    /// is not variadic), which the general send would store as it is: a
+    /// native parameter's type is the function's to check, and a PHP
+    /// function's is for [`Self::accepts_reference`].
+    pub(super) fn takes_reference(&self, call: &PreparedCall, index: usize) -> bool {
+        let plain = call.flags == CallFlags::default();
+        match call.callee {
+            PreparedCallee::Php(function) => plain && self.code.takes_reference(function, index),
+            PreparedCallee::Native(id) => plain && self.native_takes_reference(id, index),
+            // `sort($this->names)`, which can call back into PHP code.
+            PreparedCallee::General => {
+                call.flags == CallFlags::DETAILS
+                    && self.stack.top_callee().is_some_and(|callee| {
+                        matches!(callee.target, CallTarget::Native(_))
+                            && callee.parameters.get(index).is_some_and(|parameter| {
+                                parameter.by_reference && !parameter.variadic
+                            })
+                    })
+            }
+            PreparedCallee::Constructed => false,
+        }
+    }
+
+    /// Whether such a parameter takes a reference to `value` without a
+    /// conversion: always, but for the declared type of a PHP function's.
+    pub(super) fn accepts_reference(
+        &self,
+        callee: PreparedCallee,
+        index: usize,
+        value: &Value,
+    ) -> bool {
+        match callee {
+            PreparedCallee::Php(function) => {
+                !self.code.facts(function).is_typed(index)
+                    || self
+                        .code
+                        .parameter_masks(function)
+                        .get(index)
+                        .is_some_and(|mask| mask.intersects(crate::types::own_type(value)))
+            }
+            _ => true,
+        }
+    }
+
+    /// `SendLocal` to a by-reference parameter, from a function's own
+    /// local: the local becomes a reference if it is not one, and the
+    /// parameter shares it. Top-level code (whose variables may be globals)
+    /// and frames with variables made by name take the general path.
     #[cold]
     #[inline(never)]
     pub(super) fn send_reference(&mut self, position: Position, local: Reg) -> Step {
@@ -181,36 +224,25 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let index = call.sent as usize;
-        let takes_reference = match call.callee {
-            PreparedCallee::Php(function) => {
-                let facts = self.code.facts(function);
-                self.code.takes_reference(function, index) && !facts.is_typed(index)
-            }
-            // `preg_match($pattern, $subject, $matches)` in a namespace: the
-            // general send would make the same reference and store it as it
-            // is (a native parameter's type is the function's to check).
-            PreparedCallee::Native(id) => self.native_takes_reference(id, index),
-            PreparedCallee::General | PreparedCallee::Constructed => false,
-        };
         let frame = position.frame;
-        if !takes_reference
-            || call.flags != Default::default()
+        if !self.takes_reference(&call, index)
             || (frame.has_extras() && !self.variables_are_registers())
             || self.code.local(frame.function).is_none()
         {
             return Step::Slow;
         }
         let slot = frame.base() + local.index();
-        let reference = match self.registers.stored_at(slot) {
-            Some(Some(Value::Reference(cell))) => Value::Reference(cell.clone()),
-            Some(_) => {
-                let cell = Rc::new(RefCell::new(self.registers.take(slot)));
-                let reference = Value::Reference(cell);
-                self.registers.put_empty(slot, reference.clone());
-                reference
-            }
-            None => return Step::Slow,
+        let accepted = match self.registers.stored_at(slot) {
+            Some(Some(value)) => value
+                .try_deref()
+                .is_ok_and(|value| self.accepts_reference(call.callee, index, &value)),
+            Some(None) => self.accepts_reference(call.callee, index, &Value::Null),
+            None => false,
         };
+        if !accepted {
+            return Step::Slow;
+        }
+        let reference = self.register_reference(slot);
         self.registers.put(call.base() + index, reference);
         if let Some(call) = self.stack.last_call_mut() {
             call.mark_sent(index, true);
@@ -226,6 +258,34 @@ impl Machine<'_> {
     #[inline(never)]
     fn variables_are_registers(&self) -> bool {
         self.stack.current_extras().variables_are_registers()
+    }
+
+    /// Whether the running code reaches its variables through its registers
+    /// alone, not by name as well: then a local can become a reference, or
+    /// be unset, in its register.
+    pub(super) fn locals_are_registers(&self, position: Position) -> bool {
+        let frame = position.frame;
+        !(frame.has_extras() && !self.variables_are_registers())
+            && !self.code.function(frame.function).dynamic_scope
+            && self.code.local(frame.function).is_some()
+    }
+
+    /// Makes `local` a reference, if it is not one, and gives another handle
+    /// on it.
+    pub(super) fn local_reference(&mut self, position: Position, local: Reg) -> Option<Value> {
+        let slot = position.frame.base() + local.index();
+        (self.locals_are_registers(position) && slot < self.registers.len())
+            .then(|| self.register_reference(slot))
+    }
+
+    fn register_reference(&mut self, slot: usize) -> Value {
+        if let Some(Some(Value::Reference(cell))) = self.registers.stored_at(slot) {
+            return Value::Reference(cell.clone());
+        }
+        let cell = Rc::new(RefCell::new(self.registers.take(slot)));
+        self.registers
+            .put_empty(slot, Value::Reference(cell.clone()));
+        Value::Reference(cell)
     }
 
     /// Whether parameter `index` of a lean native call takes a reference
@@ -259,21 +319,21 @@ impl Machine<'_> {
     ) -> Step {
         let frame = position.frame;
         let function = self.code.function(frame.function);
-        if (frame.has_extras() && !self.variables_are_registers())
-            || function.dynamic_scope
-            || self.code.local(frame.function).is_none()
-        {
+        if !self.locals_are_registers(position) {
             return Step::Slow;
         }
-        let Some(Path {
-            base: PathBase::Register(local),
-            steps,
-        }) = function.paths.get(path.index())
-        else {
+        let Some(path) = function.paths.get(path.index()) else {
             return Step::Slow;
         };
+        let Path {
+            base: PathBase::Register(local),
+            steps,
+        } = path
+        else {
+            return self.make_place_reference(position, destination, path);
+        };
         if !steps.is_empty() {
-            return Step::Slow;
+            return self.make_place_reference(position, destination, path);
         }
         let slot = frame.base() + local.index();
         if fuse
@@ -287,15 +347,7 @@ impl Machine<'_> {
         if slot >= self.registers.len() {
             return Step::Slow;
         }
-        let reference = match self.registers.stored_at(slot) {
-            Some(Some(Value::Reference(cell))) => Value::Reference(cell.clone()),
-            _ => {
-                let cell = Rc::new(RefCell::new(self.registers.take(slot)));
-                self.registers
-                    .put_empty(slot, Value::Reference(cell.clone()));
-                Value::Reference(cell)
-            }
-        };
+        let reference = self.register_reference(slot);
         self.registers
             .put_fast(frame.base() + destination.index(), reference);
         Step::Done(position.ip)

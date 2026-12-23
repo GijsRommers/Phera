@@ -1,0 +1,110 @@
+Target::__construct of Target $x
+Target::__construct of Target $next
+pTarget1
+CTarget
+string(1) "p"
+string(1) "p"
+NULL
+string(7) "default"
+
+Deprecated: Creation of dynamic property ReflectionProperty::$nope is deprecated in %DIR%/t05-built-in-properties.php on line 20
+next2next
+n2024
+
+Warning: Cannot bind closure to scope of internal class ErrorException, this will be an error in PHP 9 in %DIR%/t05-built-in-properties.php on line 32
+
+12false
+[1,2,3,0]
+bool(false)
+NULL
+Target::__construct of Target $x
+Target::__construct of Target $next
+pTarget1
+CTarget
+string(1) "p"
+string(1) "p"
+NULL
+string(7) "default"
+
+Deprecated: Creation of dynamic property ReflectionProperty::$nope is deprecated in %DIR%/t05-built-in-properties.php on line 20
+next2next
+n2024
+
+Warning: Cannot bind closure to scope of internal class ErrorException, this will be an error in PHP 9 in %DIR%/t05-built-in-properties.php on line 32
+
+12false
+[1,2,3,1]
+bool(false)
+NULL
+Target::__construct of Target $x
+Target::__construct of Target $next
+pTarget1
+CTarget
+string(1) "p"
+string(1) "p"
+NULL
+string(7) "default"
+
+Deprecated: Creation of dynamic property ReflectionProperty::$nope is deprecated in %DIR%/t05-built-in-properties.php on line 20
+next2next
+n2024
+
+Warning: Cannot bind closure to scope of internal class ErrorException, this will be an error in PHP 9 in %DIR%/t05-built-in-properties.php on line 32
+
+12false
+[1,2,3,2]
+bool(false)
+NULL
+<0>301
+bool(false)
+string(4) "none"
+Typed property Base::$late must not be accessed before initialization
+<0>{"a":"<0>","late":null}
+<1>311
+bool(false)
+string(4) "none"
+Typed property Base::$late must not be accessed before initialization
+<1>{"a":"<1>","late":null}
+<2>321
+bool(false)
+string(4) "none"
+Typed property Base::$late must not be accessed before initialization
+<2>{"a":"<2>","late":null}
+array(1) {
+  [0]=>
+  int(1)
+}
+int(1)
+NULL
+bool(false)
+<0>!401
+bool(false)
+string(4) "none"
+Typed property Base::$late must not be accessed before initialization
+<0>!{"a":"<0>!","late":null}
+<1>!411
+bool(false)
+string(4) "none"
+Typed property Base::$late must not be accessed before initialization
+<1>!{"a":"<1>!","late":null}
+<2>!421
+bool(false)
+string(4) "none"
+Typed property Base::$late must not be accessed before initialization
+<2>!{"a":"<2>!","late":null}
+array(1) {
+  [0]=>
+  int(1)
+}
+int(1)
+NULL
+bool(false)
+Property Virtual::$v is write-only0
+N0
+Indirect modification of Named::$name is not allowed
+Property Virtual::$v is write-only1
+N1
+Indirect modification of Named::$name is not allowed
+Property Virtual::$v is write-only2
+N2
+Indirect modification of Named::$name is not allowed

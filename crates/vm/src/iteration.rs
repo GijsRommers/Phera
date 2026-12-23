@@ -55,10 +55,7 @@ impl Vm {
         } else if let Value::Array(array) = element {
             Some(array)
         } else {
-            self.warn(format!(
-                "foreach() argument must be of type array|object, {} given",
-                element.value_name()
-            ));
+            self.warn_not_iterable(&element);
             None
         };
         self.call_stack.current_iterators_mut().insert(
@@ -82,6 +79,13 @@ impl Vm {
         Ok(true)
     }
 
+    fn warn_not_iterable(&mut self, value: &Value) {
+        self.warn(format!(
+            "foreach() argument must be of type array|object, {} given",
+            value.value_name()
+        ));
+    }
+
     /// By-reference foreach follows a live place instead of an array snapshot.
     pub(crate) fn iter_start_reference(
         &mut self,
@@ -89,11 +93,10 @@ impl Vm {
         place: AccessPath,
     ) -> Result<(), NativeError> {
         let value = self.read_place(&place, crate::access_mode::Missing::Warn)?;
-        if !value.is_array() && !value.is_object() {
-            self.warn(format!(
-                "foreach() argument must be of type array|object, {} given",
-                value.value_name()
-            ));
+        // Warned about here, once: without a source the loop has no rounds.
+        let iterable = value.is_array() || value.is_object();
+        if !iterable {
+            self.warn_not_iterable(&value);
         }
         self.call_stack.current_iterators_mut().insert(
             iterator.0,
@@ -102,7 +105,7 @@ impl Vm {
                 traversal: None,
                 traversal_mode: frame::TraversalMode::Value,
                 property_hooks: None,
-                source: Some(place),
+                source: iterable.then_some(place),
                 position: None,
                 started: false,
                 bulk_resume: false,
@@ -153,7 +156,10 @@ impl Vm {
                     self.keep_iterator(iterator, state);
                     return Ok(true);
                 }
-                _ => None,
+                value => {
+                    self.warn_not_iterable(&value);
+                    None
+                }
             }
         } else {
             state.snapshot.clone()

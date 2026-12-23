@@ -30,9 +30,6 @@ fn readable_property(
     let body = table.function(function);
 
     let props = class.property_table();
-    if props.has_native_props() {
-        return None;
-    }
     let path = body.paths.get(id.index())?;
     let (PathBase::This { .. }, [Step::Property(name)]) = (path.base, path.steps.as_slice()) else {
         return None;

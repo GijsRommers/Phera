@@ -62,6 +62,29 @@ enum Parent {
     },
 }
 
+/// What a walk has left behind.
+struct Above {
+    /// The value the path started at, once the walk went on from a reference or an
+    /// object below it (see [`Above::start_over`]).
+    root: Option<Value>,
+    parents: InlineStack<Parent>,
+}
+
+impl Above {
+    /// Goes on from a reference or an object as if the path started there. What is above
+    /// it is complete without it and is put back first: an array or object that contains
+    /// itself leads there again, and must not find the hole that a detached child leaves.
+    fn start_over(&mut self, current: &mut Value) {
+        if self.parents.is_empty() || !matches!(current, Value::Reference(_) | Value::Object(_)) {
+            return;
+        }
+        let shared = current.clone();
+        restore(current, &mut self.parents);
+        let above = std::mem::replace(current, shared);
+        self.root.get_or_insert(above);
+    }
+}
+
 /// Mutate a detached root in place and restore it before returning any failure.
 pub(super) fn update(
     current: &mut Value,
@@ -71,19 +94,33 @@ pub(super) fn update(
     diagnostics: &mut dyn Diagnostics,
     references: &Rc<RefCell<ReferenceHolders>>,
 ) -> Result<(), NativeError> {
-    let mut parents = InlineStack::new();
+    let mut above = Above {
+        root: None,
+        parents: InlineStack::new(),
+    };
     let result = walk(
         current,
-        &mut parents,
+        &mut above,
         keys,
         value,
         mutation,
         diagnostics,
         references,
     )
-    .and_then(|()| rebuild(current, &mut parents, mutation, diagnostics, references));
+    .and_then(|()| {
+        rebuild(
+            current,
+            &mut above.parents,
+            mutation,
+            diagnostics,
+            references,
+        )
+    });
     if result.is_err() {
-        restore(current, &mut parents);
+        restore(current, &mut above.parents);
+    }
+    if let Some(root) = above.root {
+        *current = root;
     }
     result
 }
@@ -91,7 +128,7 @@ pub(super) fn update(
 /// Validate each step before detaching its owner; no failure can lose the active child.
 fn walk(
     current: &mut Value,
-    parents: &mut InlineStack<Parent>,
+    above: &mut Above,
     keys: &InlineStack<PathKey>,
     value: Value,
     mutation: crate::access_mode::Mutation,
@@ -100,6 +137,7 @@ fn walk(
 ) -> Result<(), NativeError> {
     let mut steps = keys.iter().peekable();
     while let Some(key) = steps.next() {
+        above.start_over(current);
         if let Value::Reference(reference) = current {
             let mut slot = reference
                 .try_borrow_mut()
@@ -115,14 +153,14 @@ fn walk(
             let Value::Reference(reference) = std::mem::replace(current, child) else {
                 return Err(internal_error!("detached reference"));
             };
-            parents.push(Parent::Reference(reference));
+            above.parents.push(Parent::Reference(reference));
         }
         match key {
             PathKey::Property(key) => {
                 let Value::Object(object) = current else {
                     if mutation == crate::access_mode::Mutation::Unset {
                         // PHP: unset() on a property of a non-object does nothing.
-                        restore(current, parents);
+                        restore(current, &mut above.parents);
                         return Ok(());
                     }
                     let write = PropertyWrite::of(mutation, steps.peek().is_none());
@@ -132,7 +170,7 @@ fn walk(
                 let Value::Object(object) = std::mem::replace(current, child) else {
                     return Err(internal_error!("detached object"));
                 };
-                parents.push(Parent::Object {
+                above.parents.push(Parent::Object {
                     object,
                     key: key.clone(),
                 });
@@ -151,7 +189,7 @@ fn walk(
                     else {
                         return Ok(());
                     };
-                    parents.push(parent);
+                    above.parents.push(parent);
                     *current = Value::Null;
                     continue;
                 }
@@ -174,10 +212,13 @@ fn walk(
                 let Value::Array(array) = std::mem::take(current) else {
                     return Err(internal_error!("detached array"));
                 };
-                parents.push(Parent::Array { array, key });
+                above.parents.push(Parent::Array { array, key });
                 *current = child;
             }
         }
+    }
+    if mutation == crate::access_mode::Mutation::Assign && current.is_reference() {
+        above.start_over(current);
     }
     if let Value::Reference(reference) = current
         && mutation == crate::access_mode::Mutation::Assign

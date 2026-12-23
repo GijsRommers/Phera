@@ -28,6 +28,9 @@ const STATIC_COLLISION: u16 = 1 << 6;
 const HAS_PRIVATE_SHADOW: u16 = 1 << 7;
 const HAS_CLASS_TYPE: u16 = 1 << 8;
 const SET_VIS_SHIFT: u16 = 9;
+/// A read is not a look at the slot: it runs a `get` hook, or fails
+/// because the property is virtual.
+const HOOKS_READ: u16 = 1 << 11;
 
 const TABLE_HAS_NATIVE_PROPS: u8 = 1 << 0;
 const TABLE_HAS_MAGIC_GET: u8 = 1 << 1;
@@ -69,7 +72,7 @@ impl PackedProp {
 
     #[inline(always)]
     pub(crate) fn is_plain_readable(self) -> bool {
-        self.flags & (HAS_HOOKS | STATIC_COLLISION) == 0
+        self.flags & (HOOKS_READ | STATIC_COLLISION) == 0
     }
 
     #[inline(always)]
@@ -283,8 +286,11 @@ impl PropertyTable {
                 Visibility::Protected => VIS_PROTECTED,
                 Visibility::Private => VIS_PRIVATE,
             };
-            if prop.hooks.is_some() {
+            if let Some(linked) = &prop.hooks {
                 flags |= HAS_HOOKS;
+                if linked.hooks.get.is_some() || linked.hooks.is_virtual {
+                    flags |= HOOKS_READ;
+                }
             }
             if prop.is_readonly {
                 flags |= IS_READONLY;
@@ -485,20 +491,12 @@ impl PropertyTable {
 
     /// Resolve a declared property by interned [`PropKey`] and caller scope.
     /// Handles lexical private shadowing identically to PHP.
-    #[inline(always)]
-    pub(crate) fn resolve(&self, key: PropKey, scope: Option<ClassIndex>) -> Option<PackedProp> {
-        if self.has_native_props() {
-            return None;
-        }
-        self.resolve_declared(key, scope)
-    }
-
+    ///
+    /// A class whose built-in code answers for its properties has no entries
+    /// (see [`Self::build`]). One that only adds to what a listing of the
+    /// object shows does (`$parameter->name` of a `ReflectionParameter`).
     #[inline]
-    pub(crate) fn resolve_declared(
-        &self,
-        key: PropKey,
-        scope: Option<ClassIndex>,
-    ) -> Option<PackedProp> {
+    pub(crate) fn resolve(&self, key: PropKey, scope: Option<ClassIndex>) -> Option<PackedProp> {
         let entry = self.find_primary(key.0)?;
         if entry.flags & HAS_PRIVATE_SHADOW == 0 {
             return Some(entry);

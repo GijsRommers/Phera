@@ -1106,8 +1106,7 @@ impl Machine<'_> {
                             {
                                 let callee_body = self.code.function(function);
                                 let table = class.property_table();
-                                if !table.has_native_props()
-                                    && let Some(path_body) = callee_body.paths.get(path.index())
+                                if let Some(path_body) = callee_body.paths.get(path.index())
                                     && let [PathStep::Property(prop_name)] =
                                         path_body.steps.as_slice()
                                     && let Some(packed) = table.resolve(
