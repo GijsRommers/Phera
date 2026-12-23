@@ -310,7 +310,20 @@ pub(crate) enum NativeCaller {
         arguments: Vec<Value>,
         declaration: Option<std::rc::Rc<phera_extension_api::reflection::AttributeSite>>,
     },
+    /// A PHP function whose arguments are converted before its frame is
+    /// made: `f($object)` of `function f(string $s)` is in the trace of the
+    /// object's `__toString()`, which PHP calls from inside `f()`.
+    Entering(Box<EnteredFunction>),
     Internal(Option<crate::diagnostics::SourceLocation>),
+}
+
+pub(crate) struct EnteredFunction {
+    pub(crate) name: String,
+    pub(crate) scope: Option<String>,
+    pub(crate) object: Option<std::rc::Rc<phera_value::Object>>,
+    pub(crate) arguments: Value,
+    /// Where its parameters are.
+    pub(crate) location: crate::diagnostics::SourceLocation,
 }
 
 impl NativeCaller {
@@ -320,6 +333,7 @@ impl NativeCaller {
             Self::Method { name, .. } => Some(name),
             Self::ArrayMap(_) => Some("array_map"),
             Self::Function { name, .. } => Some(name),
+            Self::Entering(function) => Some(&function.name),
             Self::Internal(_) => None,
         }
     }
@@ -330,6 +344,7 @@ impl NativeCaller {
             Self::ArrayMap(arguments)
             | Self::Method { arguments, .. }
             | Self::Function { arguments, .. } => NativeTrace::snapshot_arguments(arguments),
+            Self::Entering(function) => function.arguments.clone(),
             Self::Internal(_) => Value::Null,
         }
     }
@@ -337,6 +352,7 @@ impl NativeCaller {
     pub(crate) fn object(&self) -> Option<&std::rc::Rc<phera_value::Object>> {
         match self {
             Self::Method { object, .. } => Some(object),
+            Self::Entering(function) => function.object.as_ref(),
             _ => None,
         }
     }
@@ -347,6 +363,7 @@ impl NativeCaller {
                 declaration: Some(site),
                 ..
             } => Some((&site.file, site.line)),
+            Self::Entering(function) => Some((&function.location.file, function.location.line)),
             Self::Internal(Some(location)) => Some((&location.file, location.line)),
             _ => None,
         }

@@ -5,9 +5,14 @@ use phera_extension_api::{NativeError, Param, ParamType};
 use phera_value::Value;
 
 use crate::Vm;
-use crate::calls::call_view::CallView;
+use crate::calls::call_view::{ArgumentSlots, CallView};
 use crate::calls::callback_binding::ArgumentOrigin;
-use crate::calls::prepared_call::{CallFlags, PreparedCallee};
+use crate::calls::prepared_call::{CallFlags, PreparedCall, PreparedCallee};
+use crate::code_table::FunctionIndex;
+use crate::diagnostics::SourceLocation;
+use crate::error_traces::{EnteredFunction, NativeCaller};
+use crate::exception_traces::materialize_trace_arguments;
+use crate::sensitive_parameters::is_sensitive_at;
 
 impl Vm {
     #[cold]
@@ -71,7 +76,11 @@ let operand = self.registers.one(slots.slot(index));
                 self.needs_string_coercion(&value, ty, crate::types::TypeChecking::Coerce)
             });
             let value = if convertible {
-                self.coerce_stringable(value).await?
+                let entered = self.entered_function(function, &call, slots);
+                self.push_native_callback(NativeCaller::Entering(Box::new(entered)));
+                let converted = self.coerce_stringable(value).await;
+                self.native_callback_sites.pop();
+                converted?
             } else {
                 match self.with_argument_origin(origin, |vm| {
                     vm.check_window_argument((function, &call), parameter, index, value)
@@ -84,6 +93,41 @@ let operand = self.registers.one(slots.slot(index));
             self.registers.put(slot, value);
         }
         Ok(())
+    }
+
+    /// The frame a call will get, for the trace of a method that converts one
+    /// of its arguments.
+    fn entered_function(
+        &mut self,
+        entry: FunctionIndex,
+        call: &PreparedCall,
+        slots: ArgumentSlots,
+    ) -> EnteredFunction {
+        let context = self.prepared_context(entry, call).method();
+        let arguments = if self.error_handlers.trace_ignore_args {
+            Value::empty_array()
+        } else {
+            let snapshot = (0..call.sent as usize)
+                .map(|index| {
+                    let value = self.registers.one(slots.slot(index)).as_slice()[0]
+                        .as_ref()
+                        .map_or(Value::Null, |value| value.deref().clone());
+                    (None, value, is_sensitive_at(&self.code, entry, index))
+                })
+                .collect();
+            materialize_trace_arguments(&mut self.classes, snapshot)
+        };
+        let function = self.code.function(entry);
+        EnteredFunction {
+            name: self.code.function_name(entry).to_owned(),
+            scope: context.as_ref().map(|context| context.scope.name.clone()),
+            object: context.and_then(|context| context.receiver),
+            arguments,
+            location: SourceLocation {
+                file: self.code.unit(entry).file.clone(),
+                line: function.definition_line as usize,
+            },
+        }
     }
 
     pub(crate) fn call_is_strict(&self, origin: ArgumentOrigin, flags: CallFlags) -> bool {

@@ -59,7 +59,7 @@ impl Vm {
                 if has_default {
                     continue;
                 }
-                return Err(self.missing_argument(entry, call.sent as usize));
+                return Err(self.missing_argument(entry, call));
             };
             if deferred {
                 let value = self.check_window_argument((entry, call), index, index, value)?;
@@ -141,12 +141,13 @@ impl Vm {
             true => String::new(),
             false => unit.names[parameter.name.index()].clone(),
         };
-        let function_name = self.code.function_name(entry);
-        let function_name = function_name
-            .split('\0')
-            .next()
-            .unwrap_or(function_name)
-            .to_owned();
+        let function_name = types::argument_function_name(
+            self.code.function_name(entry),
+            self.prepared_context(entry, call)
+                .method()
+                .as_ref()
+                .map(|context| context.scope.name.as_str()),
+        );
         let declared = &unit.types[declaration.index()];
         let context = (scope == types::DeclarationScope::Relative
             || declared.mask.intersects(phera_bytecode::TypeMask::CALLABLE))
@@ -172,19 +173,29 @@ impl Vm {
     }
 
     /// Arity errors keep the caller's source location and the complete supplied arity.
-    pub(crate) fn missing_argument(&self, function: FunctionIndex, supplied: usize) -> NativeError {
-        let name = self.code.function_name(function);
-        let function = self.code.function(function);
+    pub(crate) fn missing_argument(
+        &self,
+        entry: FunctionIndex,
+        call: &PreparedCall,
+    ) -> NativeError {
+        let context = self.prepared_context(entry, call).method();
+        let scope = context.as_ref().map(|context| context.scope.name.as_str());
+        let name = types::return_function_name(self.code.function_name(entry), scope);
+        // PHP prints it as a C string, and the name of a closure of an
+        // anonymous class has a NUL in it.
+        let name = name.split('\0').next().unwrap_or_default();
+        let supplied = call.sent;
+        let function = self.code.function(entry);
         let required = function
             .parameters
             .iter()
             .filter(|parameter| !parameter.has_default && !parameter.variadic)
             .count();
-        let qualifier = if required == function.parameters.len() {
-            "exactly"
-        } else {
-            "at least"
-        };
+        let optional = function
+            .parameters
+            .iter()
+            .any(|parameter| parameter.has_default);
+        let qualifier = if !optional { "exactly" } else { "at least" };
         let location = if self.argument_origin == ArgumentOrigin::Callback {
             String::new()
         } else {
