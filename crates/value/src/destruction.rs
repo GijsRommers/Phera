@@ -47,7 +47,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::array::PhpArray;
 use crate::object::{Object, ObjectIds};
+use crate::value::Value;
 
 mod resource_release;
 pub use resource_release::{ReleasedResource, ResourceRelease};
@@ -72,6 +74,39 @@ pub enum Doomed {
     /// The id of an object freed while what it held still waited for its
     /// destructor; see [`DeferredId`].
     Id(DeferredId),
+    /// A generator whose `finally` blocks are to run and whose variables
+    /// are to be released now; the interpreter keeps it.
+    Generator,
+    /// The rest of a release that stopped at the object before it in the
+    /// queue; see [`Unreleased`].
+    Rest(Unreleased),
+}
+
+/// Values that are still to be released, the next one last.
+///
+/// PHP releases the values of an array one after the other, and runs the
+/// destructor of an object before it looks at the next value:
+///
+/// ```php
+/// $shared = new Named('shared');
+/// $list = [new Named('first', $shared), new Named('second'), [$shared]];
+/// $shared = null;
+/// $list = null;       // first, second, shared
+/// ```
+///
+/// When `first` goes, `shared` has two owners. If the whole list were
+/// released before `first` runs its destructor, `first` would be the last
+/// owner of `shared`, which would go before `second`. So a release stops at
+/// an object that waits for its destructor and leaves the values it did not
+/// reach in the queue.
+#[derive(Debug)]
+pub struct Unreleased(Vec<Value>);
+
+impl Drop for Unreleased {
+    /// Goes on with the release, up to the next destructor.
+    fn drop(&mut self) {
+        PhpArray::drop_values(std::mem::take(&mut self.0));
+    }
 }
 
 /// The id of an object that is gone, kept taken until the destructors
@@ -118,12 +153,18 @@ pub(crate) struct DoomedObjects {
     /// are none, no release can make one due, and the interpreter runs its
     /// fast paths without looking.
     due: Cell<usize>,
+    /// When each object with a destructor was made, by its id: the cycle
+    /// collector destroys in that order, as an id may be a reused one.
+    made: RefCell<Vec<u32>>,
+    /// How many such objects the request has made.
+    count: Cell<u32>,
 }
 
 impl DoomedObjects {
     pub(crate) fn restart(&self) {
         debug_assert!(self.queue.borrow().is_empty());
         self.due.set(0);
+        self.count.set(0);
         self.waiting.set(false);
         self.closed.set(false);
     }
@@ -149,6 +190,20 @@ impl DoomedObjects {
         }));
     }
 
+    /// Numbers a new object with a destructor.
+    fn expect(&self, id: u32) {
+        self.due.set(self.due.get() + 1);
+        let number = self.count.get().wrapping_add(1);
+        self.count.set(number);
+        if let Ok(mut made) = self.made.try_borrow_mut() {
+            let index = id as usize;
+            if index >= made.len() {
+                made.resize(index + 1, 0);
+            }
+            made[index] = number;
+        }
+    }
+
     fn push(&self, released: Doomed) {
         // The queue is only ever borrowed for a push or a `take`, neither of
         // which can drop an object, so this borrow cannot be taken already.
@@ -170,7 +225,7 @@ impl Object {
         if self.destruction.get() != Destruction::Due {
             self.destruction.set(Destruction::Due);
             if let Some(pool) = &self.pool {
-                pool.doomed.due.set(pool.doomed.due.get() + 1);
+                pool.doomed.expect(self.id);
             }
         }
     }
@@ -190,6 +245,15 @@ impl Object {
     /// destructor is due there; `None` for an object made without one.
     pub fn pool(&self) -> Option<Rc<ObjectIds>> {
         self.pool.as_deref().cloned()
+    }
+
+    /// Whether releases made before this one still wait for the interpreter.
+    /// A release that comes to this object then has to wait behind them.
+    #[inline]
+    pub fn waits_for_releases(&self) -> bool {
+        self.pool
+            .as_ref()
+            .is_some_and(|pool| pool.doomed.holds_released())
     }
 
     /// Records that the destructor has run (or must no longer run).
@@ -254,6 +318,35 @@ impl ObjectIds {
         self.doomed.due.get() != 0
     }
 
+    /// Sorts objects with a destructor by when they were made.
+    pub fn sort_by_age(&self, objects: &mut [Rc<Object>]) {
+        let made = self.doomed.made.borrow();
+        objects.sort_by_key(|object| made.get(object.id as usize).copied());
+    }
+
+    /// Whether releases wait for the interpreter (not only a wake-up for
+    /// other work).
+    #[inline]
+    pub fn holds_released(&self) -> bool {
+        self.doomed.holds_released()
+    }
+
+    /// A generator was released, which the interpreter has to close.
+    pub fn close_generator(&self) {
+        if !self.doomed.closed.get() {
+            self.doomed.push(Doomed::Generator);
+        }
+    }
+
+    /// Leaves the values of a release that stopped for the interpreter, the
+    /// next one last. Without one that waits, they are released here.
+    pub fn release_later(&self, values: Vec<Value>) {
+        let rest = Unreleased(values);
+        if !rest.0.is_empty() && self.doomed.holds_released() {
+            self.doomed.push(Doomed::Rest(rest));
+        }
+    }
+
     /// Whether some object waits for its destructor. Cheap: one flag.
     #[inline]
     pub fn has_doomed(&self) -> bool {
@@ -265,6 +358,14 @@ impl ObjectIds {
     /// automatic cycle collection).
     pub fn wake_interpreter(&self) {
         self.doomed.waiting.set(true);
+    }
+
+    /// Moves what waits for the interpreter to `due`, the next one last.
+    pub fn take_doomed_into(&self, due: &mut Vec<Doomed>) {
+        self.doomed.waiting.set(false);
+        if let Ok(mut queue) = self.doomed.queue.try_borrow_mut() {
+            due.extend(queue.drain(..).rev());
+        }
     }
 
     /// The objects waiting for their destructor, in the order they were

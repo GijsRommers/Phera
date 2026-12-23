@@ -120,7 +120,7 @@ impl Compiler<'_> {
             line,
         );
         self.emit(call, line);
-        let temporary_objects = self.send_arguments(arguments, line)?;
+        self.send_arguments(arguments, line)?;
         // PHP uses the written condition as the default failure message.
         if let Some((description, name)) = self.assertion_text(arguments) {
             let description = self.literal(Constant::Bytes(description), line)?;
@@ -136,7 +136,7 @@ impl Compiler<'_> {
                 line,
             );
         }
-        let source = self.finish_call(temporary_objects, line)?;
+        let source = self.finish_call(line)?;
         self.emit(
             Instruction::Move {
                 destination,
@@ -185,8 +185,8 @@ impl Compiler<'_> {
             self.emit(Instruction::FinishCallable { destination: dst }, line);
             return Ok(dst);
         };
-        let temporary_objects = self.send_arguments(arguments, line)?;
-        self.finish_call(temporary_objects, line)
+        self.send_arguments(arguments, line)?;
+        self.finish_call(line)
     }
 
     /// Finish a call directly into a reserved result slot.
@@ -196,8 +196,8 @@ impl Compiler<'_> {
         destination: Reg,
         line: usize,
     ) -> Result<(), CompileError> {
-        let temporary_objects = self.send_arguments(arguments, line)?;
-        self.finish_call_to(temporary_objects, destination, line);
+        self.send_arguments(arguments, line)?;
+        self.finish_call_to(destination, line);
         Ok(())
     }
 
@@ -205,37 +205,24 @@ impl Compiler<'_> {
         &mut self,
         arguments: &[ast::Argument],
         line: usize,
-    ) -> Result<Vec<Reg>, CompileError> {
-        let mut temporary_objects = Vec::new();
+    ) -> Result<(), CompileError> {
         for argument in arguments {
             let mark = self.mark_temporaries();
-            // An object created for the call (`f(new A)`) keeps its register
-            // until `finish_call` clears it after the call; any other
-            // argument's temporaries are free once it has been sent.
-            match self.send_argument(argument, line)? {
-                Some(register) => temporary_objects.push(register),
-                None => self.release_temporaries(mark),
-            }
+            let start = self.temporaries_start();
+            self.send_argument(argument, line)?;
+            self.release_consumed(start, line);
+            self.release_temporaries(mark);
         }
-        Ok(temporary_objects)
+        Ok(())
     }
 
-    pub(super) fn finish_call(
-        &mut self,
-        temporary_objects: Vec<Reg>,
-        line: usize,
-    ) -> Result<Reg, CompileError> {
+    pub(super) fn finish_call(&mut self, line: usize) -> Result<Reg, CompileError> {
         let destination = self.allocate_register()?;
-        self.finish_call_to(temporary_objects, destination, line);
+        self.finish_call_to(destination, line);
         Ok(destination)
     }
 
-    pub(super) fn finish_call_to(
-        &mut self,
-        temporary_objects: Vec<Reg>,
-        destination: Reg,
-        line: usize,
-    ) {
+    pub(super) fn finish_call_to(&mut self, destination: Reg, line: usize) {
         self.emit(
             Instruction::FinishCall {
                 destination,
@@ -243,19 +230,10 @@ impl Compiler<'_> {
             },
             line,
         );
-        // The argument window owns a constructed object for the duration of the call.
-        // Drop the compiler's copy before a following call can observe a weak reference.
-        for register in temporary_objects {
-            self.emit(Instruction::Clear { register }, line);
-        }
     }
 
     /// Evaluates one argument and hands it to the call being set up.
-    fn send_argument(
-        &mut self,
-        argument: &ast::Argument,
-        line: usize,
-    ) -> Result<Option<Reg>, CompileError> {
+    fn send_argument(&mut self, argument: &ast::Argument, line: usize) -> Result<(), CompileError> {
         let source = if !argument.spread && crate::helpers::reference_capable(&argument.value) {
             crate::ir::ArgumentSource::Place(self.readable_place(&argument.value)?)
         } else if argument.spread
@@ -268,14 +246,6 @@ impl Compiler<'_> {
         } else {
             crate::ir::ArgumentSource::Value(self.compile_expression(&argument.value)?)
         };
-        let temporary = match &source {
-            crate::ir::ArgumentSource::Value(register)
-                if matches!(argument.value.kind, ast::ExpressionKind::New { .. }) =>
-            {
-                Some(*register)
-            }
-            _ => None,
-        };
         self.emit(
             Instruction::Send {
                 argument: Argument {
@@ -287,6 +257,6 @@ impl Compiler<'_> {
             },
             line,
         );
-        Ok(temporary)
+        Ok(())
     }
 }

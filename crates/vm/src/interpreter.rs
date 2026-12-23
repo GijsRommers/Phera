@@ -259,7 +259,10 @@ impl Vm {
     /// them made due (the generators' variables), before the script goes
     /// on: `unset($generator); echo ...;` destructs its locals first.
     async fn drain_released_generators(&mut self) -> Result<(), NativeError> {
-        self.drain_generator_releases().await?;
+        // They wait in line with the objects released before and after them.
+        if !self.destructors_due() {
+            self.drain_generator_releases().await?;
+        }
         if self.destructors_due() {
             self.run_destructors().await?;
         }

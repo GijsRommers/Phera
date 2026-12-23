@@ -261,7 +261,7 @@ impl Compiler<'_> {
     ) -> Result<Reg, CompileError> {
         let dst = lhs;
         if self.start_scope_pipe(lhs, right, line) {
-            self.finish_call_to(Vec::new(), dst, line);
+            self.finish_call_to(dst, line);
             return Ok(dst);
         }
         let name = self.compile_expression(right)?;

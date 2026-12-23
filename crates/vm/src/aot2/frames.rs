@@ -293,7 +293,8 @@ impl Vm {
                 self.registers.clear_arguments(frame.base(), count);
             }
         } else if let Some(frame) = self.call_stack.pop() {
-            self.registers.release_frame(frame.start(), frame.base());
+            self.registers
+                .release_frame(&self.object_ids, frame.start(), frame.base());
         }
     }
 

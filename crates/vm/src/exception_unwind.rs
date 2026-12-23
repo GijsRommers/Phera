@@ -200,7 +200,8 @@ impl Vm {
             self.abandon_calls_unconstructed(frame.start());
             self.mark_failed_constructor(&frame);
             self.release_temporaries(&frame);
-            self.registers.release_frame(frame.start(), frame.base());
+            self.registers
+                .release_frame(&self.object_ids, frame.start(), frame.base());
         }
         self.restore_lexical_silence(None);
         Ok(())

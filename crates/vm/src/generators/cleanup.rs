@@ -73,7 +73,7 @@ impl Drop for Generator {
                 closure: self.closure.take(),
             });
             if let Some(pool) = self.pool.upgrade() {
-                pool.wake_interpreter();
+                pool.close_generator();
             }
         }
     }

@@ -278,7 +278,8 @@ impl Vm {
             // A return out of `foreach` lets go of what it iterates over first.
             self.release_temporaries(&frame);
         }
-        self.registers.release_frame(frame.start(), frame.base());
+        self.registers
+            .release_frame(&self.object_ids, frame.start(), frame.base());
         // The loop gives such an entry a register; should one return any
         // other way, its kept `__isset` guard goes with it.
         if let Some((_, _, kept)) = then_get

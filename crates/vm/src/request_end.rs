@@ -102,7 +102,8 @@ impl Vm {
             self.call_stack.abandon_calls_from(frame.start());
             self.closure_captures
                 .retain(|capture| capture.base < frame.base());
-            self.registers.release_frame(frame.start(), frame.base());
+            self.registers
+                .release_frame(&self.object_ids, frame.start(), frame.base());
         }
     }
 
