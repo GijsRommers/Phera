@@ -54,8 +54,8 @@ pub(super) fn word_native(name: &str) -> Option<WordNative> {
                 <[u8]>::make_ascii_uppercase,
             )
         },
-        "max" => |_, args| extreme(args, true),
-        "min" => |_, args| extreme(args, false),
+        "max\0two" => |_, args| of_two(args, |a, b| a >= b, |a, b| a >= b),
+        "min\0two" => |_, args| of_two(args, |a, b| a < b, |a, b| a < b),
         "intdiv" => intdiv,
         "floor" => |_, args| rounded(args, f64::floor),
         "ceil" => |_, args| rounded(args, f64::ceil),
@@ -64,9 +64,9 @@ pub(super) fn word_native(name: &str) -> Option<WordNative> {
 }
 
 /// Functions that also take what they have no answer for here, such as
-/// `max($array)`, so that a call that declined has to be made after all.
+/// `max($a, 'text')`, so that a call that declined has to be made after all.
 pub fn often_declines(name: &str) -> bool {
-    matches!(name, "max" | "min")
+    matches!(name, "max\0two" | "min\0two")
 }
 
 type Bytes = [u8; Aot2Val::SMALL_STR_MAX];
@@ -238,23 +238,23 @@ fn part_of(heap: &mut Heap, text: Aot2Val, range: std::ops::Range<usize>) -> Opt
     Some(heap.import(part))
 }
 
-fn extreme(args: &[Aot2Val], largest: bool) -> Option<Aot2Val> {
+/// `max($a, $b)` and `min($a, $b)` written with two arguments: the first one
+/// if `takes_first` says so, and the second one otherwise. That also decides
+/// between two that are equal, two zeros and NAN.
+fn of_two(
+    args: &[Aot2Val],
+    takes_first: fn(i64, i64) -> bool,
+    takes_first_float: fn(f64, f64) -> bool,
+) -> Option<Aot2Val> {
     let &[a, b] = args else { return None };
-    // Of two that are equal, the first.
-    let second = if a.is_int48() && b.is_int48() {
-        let (a, b) = (a.small_int(), b.small_int());
-        if largest { b > a } else { b < a }
+    let first = if a.is_int48() && b.is_int48() {
+        takes_first(a.small_int(), b.small_int())
     } else if a.is_float() && b.is_float() {
-        let (a, b) = (a.as_float(), b.as_float());
-        // NaN and two zeros: which one it is depends on how PHP is called.
-        if a.is_nan() || b.is_nan() || a == b && a.is_sign_negative() != b.is_sign_negative() {
-            return None;
-        }
-        if largest { b > a } else { b < a }
+        takes_first_float(a.as_float(), b.as_float())
     } else {
         return None;
     };
-    Some(if second { b } else { a })
+    Some(if first { a } else { b })
 }
 
 fn intdiv(_: &mut Heap, args: &[Aot2Val]) -> Option<Aot2Val> {
@@ -288,5 +288,27 @@ fn find(text: &[u8], part: &[u8]) -> Option<usize> {
             }
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `min()` keeps the second argument unless the first is smaller, `max()`
+    /// takes the first unless it is smaller. Zeros and NAN show it.
+    #[test]
+    fn two_arguments_that_neither_order_choose_as_php_does() {
+        let answer = |name: &str, a: f64, b: f64| {
+            let args = [Aot2Val::float(a), Aot2Val::float(b)];
+            let answer = word_native(name).and_then(|word| word(&mut Heap::default(), &args));
+            answer.expect("an answer for two floats").as_float()
+        };
+        assert!(answer("min\0two", -0.0, 0.0).is_sign_positive());
+        assert!(answer("max\0two", -0.0, 0.0).is_sign_negative());
+        assert_eq!(answer("min\0two", f64::NAN, 1.0), 1.0);
+        assert_eq!(answer("max\0two", f64::NAN, 1.0), 1.0);
+        assert!(answer("min\0two", 1.0, f64::NAN).is_nan());
+        assert!(answer("max\0two", 1.0, f64::NAN).is_nan());
     }
 }

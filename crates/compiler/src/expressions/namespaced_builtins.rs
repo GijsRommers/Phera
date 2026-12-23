@@ -134,7 +134,7 @@ impl Compiler<'_> {
             } else {
                 this.emit(
                     Instruction::StartCall {
-                        name: fallback.to_owned(),
+                        name: this.called_name(fallback.to_owned(), arguments),
                         fallback: None,
                     },
                     line,

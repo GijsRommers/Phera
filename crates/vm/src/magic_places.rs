@@ -271,6 +271,17 @@ impl Vm {
                             HookRead::Storage => {}
                         }
                     }
+                    if let (Some(object), Some(name)) = (&owner, &name)
+                        && self.is_element_property(object, name)?
+                    {
+                        let element = self.element_for_update(object, name).await?;
+                        value = element.deref().clone();
+                        path.indirect = Some(Box::new(IndirectPath {
+                            root: element,
+                            keys: InlineStack::new(),
+                        }));
+                        continue;
+                    }
                     if let Some(object) = &owner
                         && matches!(steps.peek(), Some(Step::Index(_) | Step::Append))
                         && let Some(class) = self.classes.for_object(object)

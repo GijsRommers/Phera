@@ -20,7 +20,8 @@ impl Compiler<'_> {
             }
             StatementKind::Echo(expressions) => self.compile_echo(expressions, line)?,
             StatementKind::InlineHtml(value) => self.compile_inline_html(value, line)?,
-            StatementKind::Block(body) => self.block(body, DeclarationTiming::AtExecution)?,
+            // Bare braces at the top level are still the top level.
+            StatementKind::Block(body) => self.block(body, timing)?,
             StatementKind::If {
                 condition,
                 then,

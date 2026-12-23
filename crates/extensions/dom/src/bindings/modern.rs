@@ -89,6 +89,7 @@ pub(super) const HOOKS: ClassHooks = ClassHooks {
         read,
         mutate,
         string_property: Some(string_property),
+        is_element: None,
     }),
     properties: Some(properties::view::view),
     ..ClassHooks::EMPTY

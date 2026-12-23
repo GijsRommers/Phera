@@ -6883,7 +6883,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     units: &[
         UnitRow { hash: [255, 140, 40, 185, 9, 49, 199, 16, 148, 155, 62, 20, 156, 133, 135, 220], constants: 0, names: 0, symbols: 0, types: 0, functions: 0, sites: 0 },
     ],
-    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 36, names: 42, symbols: 40, types: 94, functions: 60, sites: 109 },
+    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 36, names: 42, symbols: 41, types: 94, functions: 60, sites: 109 },
     sites: 109,
     classes: &[
         ClassRow { name: "app\\due", unit: 0, class: 0, layout: 8214644863799815893 },
@@ -7146,9 +7146,9 @@ pub static TABLES: ProgramTables = ProgramTables {
         "lcfirst",
         "log",
         "ltrim",
-        "max",
+        "max\0two",
         "md5",
-        "min",
+        "min\0two",
         "number_format",
         "ord",
         "pi",

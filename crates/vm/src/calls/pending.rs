@@ -234,16 +234,17 @@ impl Vm {
         } else if let Some(fallback) = definition
             .fallback
             .as_ref()
-            .filter(|name| self.exists(name))
+            .filter(|name| self.exists(ordinary_name(name)))
         {
             fallback
         } else {
             &definition.name
         };
+        let policy_name = definition.fallback.as_deref().unwrap_or(&definition.name);
         let callee = self.resolve_named_callee(
             name,
-            &definition.written,
-            definition.fallback.as_deref().unwrap_or(&definition.name),
+            ordinary_name(&definition.written),
+            ordinary_name(policy_name),
         )?;
         Ok(match callee.target {
             CallTarget::User(function) => LinkedFunction::Php(function),
@@ -270,7 +271,13 @@ impl Vm {
 
     /// Snapshot the signature and target so argument evaluation cannot change resolution.
     pub(crate) fn resolve_callee(&self, name: &str) -> Result<Callee, NativeError> {
-        self.resolve_named_callee(name, name, name)
+        // Only the compiler writes the name of a two-argument function.
+        let known = if ordinary_name(name) == name {
+            name
+        } else {
+            ""
+        };
+        self.resolve_named_callee(known, name, name)
     }
 
     fn resolve_named_callee(
@@ -283,7 +290,7 @@ impl Vm {
         if let Some(index) = self.function_table.get(&lower) {
             return Ok(self.function_callee(index));
         }
-        if let Some(entry) = self.registry.get_folded_function(&lower) {
+        if let Some(entry) = self.registry.get_called_function(&lower) {
             return Ok(self.code.native_callee(*entry));
         }
         let (name, target, parameters): (_, _, Vec<_>) = if let Some(intrinsic) =
@@ -432,6 +439,12 @@ impl Vm {
             crate::request_end::Exit,
         ))))
     }
+}
+
+/// The name PHP code knows a compiled function name by.
+fn ordinary_name(name: &str) -> &str {
+    name.strip_suffix(phera_source::TWO_ARGUMENTS)
+        .unwrap_or(name)
 }
 
 /// How many registers the window of a call to the PHP function `function`

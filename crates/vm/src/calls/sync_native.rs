@@ -540,6 +540,17 @@ impl Vm {
                         None => Ok(Some(BatchExit::NativeCall(destination))),
                     }
                 }
+                CallTarget::Intrinsic(
+                    intrinsic @ (crate::intrinsics::Intrinsic::CallUserFunc
+                    | crate::intrinsics::Intrinsic::CallUserFuncArray),
+                ) => {
+                    let spread =
+                        matches!(intrinsic, crate::intrinsics::Intrinsic::CallUserFuncArray);
+                    match self.start_forwarded_call(destination, spread)? {
+                        Some(exit) => Ok(exit),
+                        None => Ok(Some(BatchExit::NativeCall(destination))),
+                    }
+                }
                 CallTarget::Intrinsic(crate::intrinsics::Intrinsic::FunctionExists) => {
                     Ok(self.function_exists_call(call, destination))
                 }
@@ -778,8 +789,17 @@ impl Vm {
         let result = body(self, arguments);
         self.native_view_depth = previous_view;
         self.native_called_class = previous_class;
-        if binding.has_native_frame() && pending != self.error_handlers.pending.len() {
-            self.attach_native_diagnostics(pending, name, arguments);
+        if pending != self.error_handlers.pending.len() {
+            if binding.has_native_frame() {
+                self.attach_native_diagnostics(pending, name, arguments);
+            }
+            if let Ok(value) = result {
+                if self.output_writer.buffers.pending.is_some() {
+                    self.output_writer.chunk_caller = Some(name);
+                }
+                self.store_result(destination, value);
+                return Ok(None);
+            }
         }
         match result {
             Ok(value) => {

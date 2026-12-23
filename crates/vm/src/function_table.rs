@@ -42,6 +42,14 @@ impl FunctionTable {
             || crate::intrinsics::Intrinsic::resolve_folded(&name).is_some()
     }
 
+    /// Whether PHP itself has the function, so that a program cannot declare
+    /// it. The functions in `Phera\` are not PHP's.
+    pub(crate) fn is_builtin(registry: &phera_extension_api::Registry, lowercase: &str) -> bool {
+        !lowercase.starts_with("phera\\")
+            && (registry.get_folded_function(lowercase).is_some()
+                || crate::intrinsics::Intrinsic::resolve_folded(lowercase).is_some())
+    }
+
     /// Redeclaration checks stay at the caller because main and include differ.
     pub(crate) fn insert(&mut self, lowercase_name: String, function: FunctionIndex) {
         self.resolved.get_mut().clear();

@@ -3,7 +3,7 @@
 use phera_extension_api::value::{smart_strcmp, threeway};
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, Registry,
-    Value, value,
+    Selector, Value, value,
 };
 
 use crate::arguments::given_type;
@@ -15,6 +15,18 @@ pub(super) fn register(registry: &mut Registry) {
     registry.register_quiet("max", |_, slots| integer_extremum(slots, Extremum::Maximum));
     registry.function_with_native_frame(MAX);
     registry.function_with_native_frame(MIN);
+    registry.two_argument_function(
+        FunctionEntry::asynchronous(MAX.name, MAX.params, |context, arguments| {
+            Extremum::Maximum.of_two(context, arguments)
+        }),
+        Selector::Quiet(|_, slots| Extremum::Maximum.of_plain_two(slots), None),
+    );
+    registry.two_argument_function(
+        FunctionEntry::asynchronous(MIN.name, MIN.params, |context, arguments| {
+            Extremum::Minimum.of_two(context, arguments)
+        }),
+        Selector::Quiet(|_, slots| Extremum::Minimum.of_plain_two(slots), None),
+    );
 }
 
 fn integer_extremum(slots: &[Option<Value>], extremum: Extremum) -> Option<Value> {
@@ -73,11 +85,73 @@ impl Extremum {
             Self::Maximum => candidate > best,
         }
     }
+
+    /// Whether a call written with two arguments answers the first one.
+    /// PHP compiles it into a function of its own, in which `min` keeps the
+    /// second argument unless the first is smaller:
+    ///
+    /// ```php
+    /// min(1, 1.0);        // 1.0
+    /// min(...[1, 1.0]);   // 1
+    /// max(NAN, 1);        // 1
+    /// ```
+    fn takes_first<T: PartialOrd>(self, first: T, second: T) -> bool {
+        match self {
+            Self::Minimum => first < second,
+            Self::Maximum => first >= second,
+        }
+    }
+
+    /// [`Self::takes_first`] for numbers that compare as numbers of one
+    /// type, and `None` for all others.
+    fn takes_first_number(self, first: &Value, second: &Value) -> Option<bool> {
+        if let (Value::Int(first), Value::Int(second)) = (first, second) {
+            return Some(self.takes_first(first, second));
+        }
+        let (first, second) = exact_float(first).zip(exact_float(second))?;
+        Some(self.takes_first(first, second))
+    }
+
+    /// The answer for two numbers or two strings, which compare without a
+    /// diagnostic and without PHP code.
+    fn of_plain_two(self, slots: &[Option<Value>]) -> Option<Value> {
+        let [Some(first), Some(second)] = slots else {
+            return None;
+        };
+        let takes_first = match self.takes_first_number(first, second) {
+            Some(takes_first) => takes_first,
+            None => {
+                let order = smart_strcmp(first.as_str_bytes()?, second.as_str_bytes()?);
+                self.takes_first(order, 0)
+            }
+        };
+        Some(if takes_first { first } else { second }.clone())
+    }
+
+    fn of_two(
+        self,
+        context: &mut dyn Context,
+        arguments: Vec<Value>,
+    ) -> LocalFuture<'_, NativeResult> {
+        Box::pin(async move {
+            let [first, second] = arguments.as_slice() else {
+                return extremum_with_objects(context, arguments, self).await;
+            };
+            let takes_first = match self.takes_first_number(first, second) {
+                Some(takes_first) => takes_first,
+                None => self.takes_first(context.compare(first, second).await?, 0),
+            };
+            Ok(if takes_first { first } else { second }
+                .try_deref()?
+                .clone())
+        })
+    }
 }
 
 /// `max(mixed $value, mixed ...$values): mixed`, or `max(array $value)`.
 ///
 /// Values are compared as with `<` and `>`; of equal ones, the first wins.
+/// A call written with two arguments differs: see [`Extremum::takes_first`].
 ///
 /// ```php
 /// max(1, "5", 3.5); // "5"

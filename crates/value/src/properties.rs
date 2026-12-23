@@ -917,6 +917,20 @@ impl Properties {
         }
     }
 
+    /// Whether dropping these properties frees no array, object or reference
+    /// that could hold more of them.
+    #[inline]
+    pub(crate) fn holds_no_owners(&self) -> bool {
+        let slots: &[Option<Value>] = match &self.slots {
+            PropertySlots::Empty => &[],
+            PropertySlots::Inline { len, values } => &values[..usize::from(*len).min(INLINE_SLOTS)],
+            PropertySlots::Heap(HeapSlots::Owned(slots)) => slots,
+            PropertySlots::Heap(HeapSlots::Deferred { .. }) => return false,
+            PropertySlots::Heap(HeapSlots::Shared { slots, .. }) => slots,
+        };
+        self.others.is_none() && !slots.iter().any(may_recurse_on_drop)
+    }
+
     /// Moves every value out, for a release that must not recurse. They go
     /// in last first, so that `pop` frees them in PHP's order: the
     /// properties the class does not declare first, then the declared

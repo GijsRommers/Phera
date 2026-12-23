@@ -255,6 +255,22 @@ impl Vm {
         result
     }
 
+    /// The element that `$list->name += 1` reads and writes when a property
+    /// is an element: a reference to it, unless the class overrides
+    /// `offsetGet()`.
+    pub(crate) async fn element_for_update(
+        &mut self,
+        object: &Rc<Object>,
+        name: &str,
+    ) -> NativeResult {
+        let offset = Value::from(name);
+        let read_write = phera_extension_api::DimensionReferenceMode::ReadWrite;
+        match self.dimension_reference(object, offset.clone(), read_write) {
+            Some(element) => element,
+            None => self.dimension_get(object.clone(), offset).await,
+        }
+    }
+
     pub(crate) async fn plan_property_read(
         &mut self,
         value: Value,
@@ -272,7 +288,14 @@ impl Vm {
                 .map(|value| ReadProperty::stored(value).into());
         };
         let name = property_name(&key);
-        let native = if mode == PropertyRead::Update {
+        let native = if mode == PropertyRead::Update && self.is_element_property(object, &name)? {
+            Some(
+                self.element_for_update(object, &name)
+                    .await?
+                    .deref()
+                    .clone(),
+            )
+        } else if mode == PropertyRead::Update {
             crate::properties::native_property_access(object)
                 .map(|access| {
                     (access.read)(
@@ -332,6 +355,14 @@ impl Vm {
                 .map(|value| ReadProperty::stored(value).into());
         };
         if let Some(stored) = stored {
+            if mode == PropertyRead::Update
+                && class
+                    .magic
+                    .as_ref()
+                    .is_some_and(|magic| magic.get.is_none())
+            {
+                self.notice_static_instance_access(&class, &name);
+            }
             return Ok(ReadProperty::stored(stored).into());
         }
         if accessible

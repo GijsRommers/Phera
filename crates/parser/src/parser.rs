@@ -332,6 +332,18 @@ impl<'src> Parser<'src> {
         ParseError::new(message, self.current().span)
     }
 
+    /// PHP's parse error for the current token. `expecting` is what PHP says
+    /// could have come instead; empty when it names nothing.
+    pub(crate) fn unexpected(&self, expecting: &str) -> ParseError {
+        let unexpected = self.describe_unexpected();
+        let expecting = if expecting.is_empty() {
+            String::new()
+        } else {
+            format!(", expecting {expecting}")
+        };
+        self.error(format!("syntax error, unexpected {unexpected}{expecting}"))
+    }
+
     pub(crate) fn error_at(&self, span: Span, message: impl Into<String>) -> ParseError {
         ParseError::new(message, span)
     }

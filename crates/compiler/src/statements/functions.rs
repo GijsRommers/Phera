@@ -9,6 +9,11 @@ use crate::ir::{Constant, Instruction, Parameter};
 use crate::policies::DeclarationTiming;
 use crate::{CompileError, Compiler};
 
+/// PHP has no functions of its own in `Phera\`, so a program may declare them.
+pub(crate) fn is_phera_name(lowercase_name: &str) -> bool {
+    lowercase_name.starts_with("phera\\")
+}
+
 /// Borrow AST nodes while lowering so long expression trees are never cloned.
 pub(crate) struct FunctionSource<'a> {
     pub(crate) span: phera_source::Span,
@@ -76,10 +81,8 @@ impl<'ast> Compiler<'ast> {
         } else {
             format!("{}\\{}", self.namespace, declaration.name)
         };
-        if timing == DeclarationTiming::Hoisted
-            && self.hoisted_names.contains(&name.to_ascii_lowercase())
-        {
-            return Err(self.error(format!("Cannot redeclare function {name}()"), line));
+        if timing == DeclarationTiming::Hoisted {
+            self.check_redeclaration(&name, line)?;
         }
         let mut builder = self.function_builder(declaration, &name, captures, line)?;
         let is_closure = declaration.name.starts_with("{closure:");
@@ -178,6 +181,26 @@ impl<'ast> Compiler<'ast> {
         self.append_function(builder, timing, line)
     }
 
+    /// A function that is declared before the file runs cannot have the name
+    /// of an earlier one in the file or of a built-in function.
+    fn check_redeclaration(&self, name: &str, line: usize) -> Result<(), CompileError> {
+        let lower = name.to_ascii_lowercase();
+        let previous = if let Some(previous) = self.hoisted_names.get(&lower) {
+            format!(" (previously declared in {}:{previous})", self.file)
+        } else if self
+            .native_functions
+            .is_some_and(|natives| !is_phera_name(&lower) && (natives.lookup)(&lower).is_some())
+        {
+            String::new()
+        } else {
+            return Ok(());
+        };
+        Err(self.error(
+            format!("Cannot redeclare function {name}(){previous}"),
+            line,
+        ))
+    }
+
     /// Nested declarations use indices relative to their builder until attached to the unit.
     pub(super) fn append_function(
         &mut self,
@@ -190,7 +213,7 @@ impl<'ast> Compiler<'ast> {
             self.hoisted.push(id);
             if let Some(function) = self.functions.get(id) {
                 self.hoisted_names
-                    .insert(function.name.to_ascii_lowercase());
+                    .insert(function.name.to_ascii_lowercase(), line);
             }
         } else if timing == DeclarationTiming::AtExecution {
             self.emit(Instruction::Declare(id), line);

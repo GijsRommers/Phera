@@ -3,9 +3,12 @@
 
 use phera_bytecode::{CallbackArguments, Reg};
 use phera_extension_api::NativeError;
-use phera_value::Value;
+use phera_value::{ArrayKey, PhpArray, Value};
 
+use super::native_frames::NativeFrame;
 use crate::Vm;
+use crate::error_traces::{NativeCaller, NativeTrace};
+use crate::intrinsics::Intrinsic;
 
 impl Vm {
     pub(crate) async fn autoload_user_callback(
@@ -59,6 +62,64 @@ impl Vm {
         ))
     }
 
+    /// `call_user_func()` and `call_user_func_array()` called as built-ins:
+    /// they stand in the traces of the callback, as `array_map()` does.
+    pub(super) async fn forward_call(
+        &mut self,
+        intrinsic: Intrinsic,
+        arguments: Vec<Value>,
+        named: &[(usize, phera_value::PhpString)],
+        origin: super::callback_binding::ArgumentOrigin,
+    ) -> phera_extension_api::NativeResult {
+        let name = match intrinsic {
+            Intrinsic::CallUserFunc => "call_user_func",
+            _ => "call_user_func_array",
+        };
+        let mut retained = self.call_stack.native_arguments();
+        retained.extend_from_slice(&arguments);
+        let site = if named.is_empty() {
+            NativeCaller::Function {
+                name,
+                arguments: retained,
+            }
+        } else {
+            let trace = named_arguments_trace(name, &retained, named);
+            self.call_stack.recycle_native_arguments(retained);
+            NativeCaller::Saved(trace)
+        };
+        self.push_native_callback(site);
+        let result = if matches!(intrinsic, Intrinsic::CallUserFunc) && !named.is_empty() {
+            self.invoke_named_user_callback(arguments, named).await
+        } else {
+            self.intrinsic_origin(intrinsic, arguments, origin, false)
+                .await
+        };
+        // What the callback raised is handled while the site is there.
+        let result = match result {
+            Ok(value) if !self.error_handlers.pending.is_empty() => {
+                self.drain_error_handlers().await.map(|()| value)
+            }
+            result => result,
+        };
+        match self.native_callback_sites.pop().map(|site| site.native) {
+            Some(NativeCaller::Function { arguments, .. }) => {
+                if let Err(error) = &result {
+                    self.record_native_failure(error, NativeFrame::Function(name), &arguments);
+                }
+                self.call_stack.recycle_native_arguments(arguments);
+            }
+            Some(NativeCaller::Saved(trace)) => {
+                if let Err(error) = &result
+                    && self.needs_native_failure_frame(error)
+                {
+                    self.failed_native = Some(trace);
+                }
+            }
+            _ => {}
+        }
+        result
+    }
+
     /// A regular call_user_func can receive names for the callback's parameters.
     pub(crate) async fn invoke_named_user_callback(
         &mut self,
@@ -66,7 +127,6 @@ impl Vm {
         named: &[(usize, phera_value::PhpString)],
     ) -> phera_extension_api::NativeResult {
         use super::callback_binding::ArgumentOrigin;
-        use phera_value::{ArrayKey, PhpArray};
 
         let mut arguments = arguments.into_iter();
         let callback = arguments
@@ -91,4 +151,29 @@ impl Vm {
         self.invoke_array_callback_origin(callee, &forwarded, ArgumentOrigin::Callback)
             .await
     }
+}
+
+/// `call_user_func($callback, 1, last: 2)` shows the arguments the callback
+/// takes by name under their names.
+fn named_arguments_trace(
+    name: &str,
+    arguments: &[Value],
+    named: &[(usize, phera_value::PhpString)],
+) -> NativeTrace {
+    let mut trace = NativeTrace::new(name, arguments);
+    let mut keyed = PhpArray::new();
+    if let Value::Array(values) = &trace.arguments {
+        for (index, value) in values.values().enumerate() {
+            match named.iter().find(|(position, _)| *position == index) {
+                Some((_, name)) => {
+                    keyed.insert(ArrayKey::String(name.clone()), value.clone());
+                }
+                None => {
+                    let _ = keyed.push(value.clone());
+                }
+            }
+        }
+    }
+    trace.arguments = Value::from(keyed);
+    trace
 }

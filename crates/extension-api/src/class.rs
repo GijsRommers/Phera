@@ -399,7 +399,13 @@ pub struct NativePropertyAccess {
     pub read: ReadNativeProperty,
     pub mutate: MutateNativeProperty,
     pub string_property: Option<fn(&Object, &str) -> Option<NativeStringProperty>>,
+    /// Whether a property is an element of the object used as an array, as
+    /// with `ArrayObject::ARRAY_AS_PROPS`: changing it in place then works
+    /// as `$object['name']` does.
+    pub is_element: Option<IsElementProperty>,
 }
+
+pub type IsElementProperty = fn(&dyn Context, &Object, &str) -> Result<bool, NativeError>;
 
 impl NativePropertyAccess {
     pub const fn new(read: ReadNativeProperty, mutate: MutateNativeProperty) -> Self {
@@ -407,6 +413,7 @@ impl NativePropertyAccess {
             read,
             mutate,
             string_property: None,
+            is_element: None,
         }
     }
 }

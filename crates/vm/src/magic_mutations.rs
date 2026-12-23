@@ -110,7 +110,7 @@ impl Vm {
                 match (step, &operation) {
                     (Step::Index(index), PropertyMutation::Unset) => {
                         let Some(key) =
-                            self.unset_index_key(&current, index, steps.peek().copied())?
+                            self.unset_index_key(&cursor, index, steps.peek().copied())?
                         else {
                             return Ok(OverloadedMutation::Handled);
                         };
@@ -176,6 +176,17 @@ impl Vm {
                         path.detached = Some(value);
                         path.resolved = InlineStack::new();
                         continue;
+                    }
+                    let in_place = !last
+                        || matches!(operation, PropertyMutation::Write(_, Binding::ByReference));
+                    if in_place && self.is_element_property(object, &display)? {
+                        return Ok(OverloadedMutation::Dimension(
+                            crate::dimensions::DimensionPath {
+                                object: object.clone(),
+                                offset: Value::from(&*display),
+                                suffix: steps.collect(),
+                            },
+                        ));
                     }
                     let converted;
                     let change = match (last, &mut *operation) {

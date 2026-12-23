@@ -13,20 +13,24 @@ use crate::{Vm, ops};
 
 impl Vm {
     /// Read a local before applying the literal, retaining undefined-variable warnings.
+    /// An object can bring its own operators or run `__toString()`: the caller
+    /// then leaves for `binary_with_strings`, as `Binary` does.
     pub(crate) fn execute_binary_int(
         &mut self,
         operator: BinaryOp,
         destination: Reg,
         left: Reg,
         right: i32,
-    ) -> Result<(), NativeError> {
-        let left = self.read_local(left);
-        if left.is_object()
-            && let Some(value) =
-                self.native_binary(operator, &left, &Value::Int(i64::from(right)))?
-        {
-            self.set(destination, value);
-            return Ok(());
+    ) -> Result<Option<BatchExit>, NativeError> {
+        let lhs = left;
+        let left = self.read_local(lhs);
+        if left.is_object() {
+            return Ok(Some(BatchExit::Instruction(Instruction::BinaryInt {
+                dst: destination,
+                op: operator,
+                lhs,
+                rhs: right,
+            })));
         }
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         let result = ops::binary(
@@ -36,8 +40,8 @@ impl Vm {
             &mut diagnostics.buffer,
         );
         drop(diagnostics);
-        self.set(destination, result?);
-        Ok(())
+        self.store_result(destination, result?);
+        Ok(None)
     }
 
     /// Borrow operands so arithmetic does not add array or string owners.
@@ -131,6 +135,8 @@ impl Vm {
         drop(right);
         if self.diagnostic_reporter.has_pending() {
             self.flush_operator_diagnostics();
+            self.store_result(destination, result?);
+            return Ok(None);
         }
         self.set(destination, result?);
         Ok(None)
@@ -163,7 +169,7 @@ impl Vm {
         } else {
             self.get(rhs)
         };
-        let value = self.binary_with_strings(op, left, right).await?;
+        let value = self.settled_binary(op, left, right).await?;
         self.set(destination, value);
         Ok(())
     }
@@ -351,7 +357,7 @@ impl Vm {
     ) -> Option<BatchExit> {
         match step {
             StringComparisonStep::Complete(order) => {
-                self.set(destination, comparison_value(operator, order));
+                self.store_result(destination, comparison_value(operator, order));
                 None
             }
             work => Some(BatchExit::Compare(PendingComparison {
@@ -462,7 +468,7 @@ impl Vm {
             }
         };
         drop(diagnostics);
-        self.set(destination, result);
+        self.store_result(destination, result);
 
         Ok(())
     }
@@ -511,17 +517,12 @@ impl Vm {
         {
             self.check_increment_reference(&cell, limit)?;
         }
-        self.assign_local(local, value.clone())?;
-        self.set(
-            destination,
-            if matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement) {
-                old
-            } else {
-                value
-            },
-        );
-
-        Ok(())
+        let result = if matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement) {
+            old
+        } else {
+            value.clone()
+        };
+        self.store_local(local, value, Some((destination, result)))
     }
 
     /// Increment or decrement a local variable whose expression result is dead
@@ -566,8 +567,7 @@ impl Vm {
         {
             self.check_increment_reference(&cell, limit)?;
         }
-        self.assign_local(local, value)?;
-        Ok(())
+        self.store_local(local, value, None)
     }
 }
 
@@ -584,16 +584,16 @@ impl Vm {
                 .and_then(|frame| frame.slots(&vm.registers).get(register.index()))
                 .is_some_and(|x| x.is_none())
         };
-        // `$missing += 1` reads a variable that was never assigned. The
-        // slow path warns for it and lets an error handler run before the
-        // result is stored, as PHP does.
+        // `$missing += $nowhere` reads variables that were never assigned.
+        // The slow path warns once for each and lets an error handler run
+        // before the result is stored, as PHP does.
         // A conversion warning can run PHP. Snapshot both operands and let
         // the handler run before committing the assignment. In particular,
         // do not convert the RHS speculatively and again on fallback.
         if unassigned(self, local)
+            || unassigned(self, source)
             || (operator == BinaryOp::Concat
-                && (unassigned(self, source)
-                    || self.operand(local).is_array()
+                && (self.operand(local).is_array()
                     || self.operand(source).is_array()
                     || self.concat_uses_object(local, source)))
         {
@@ -602,10 +602,6 @@ impl Vm {
                 local,
                 src: source,
             })));
-        }
-        // A compiler-elided local snapshot must retain its undefined-variable notice.
-        if unassigned(self, source) {
-            self.read_local(source);
         }
         let reference = self
             .current()
@@ -631,7 +627,7 @@ impl Vm {
             let left = (*self.operand(local)).clone();
             let right = (*self.operand(source)).clone();
             if let Some(value) = self.native_binary(operator, &left, &right)? {
-                self.assign_local(local, value)?;
+                self.store_local(local, value, None)?;
                 return Ok(None);
             }
         }
@@ -643,7 +639,7 @@ impl Vm {
             &mut diagnostics.buffer,
         );
         drop(diagnostics);
-        self.assign_local(local, value?)?;
+        self.store_local(local, value?, None)?;
         Ok(None)
     }
 
@@ -667,7 +663,7 @@ impl Vm {
             &mut diagnostics.buffer,
         );
         drop(diagnostics);
-        self.set(destination, value?);
+        self.store_result(destination, value?);
         Ok(())
     }
 }

@@ -7,6 +7,7 @@ use phera_extension_api::NativeError;
 use crate::{
     AccessPath, Vm,
     access_mode::{Binding, Creation, Missing},
+    deferred_stores::IndexedStore,
     inline_stack::InlineStack,
     ops,
     path_update::{PathKey, PropertyWrite},
@@ -71,7 +72,7 @@ impl Vm {
                 if !root.is_null() {
                     self.warn(format!("Cannot use {} as array", root.type_name()));
                 }
-                self.set(destination, phera_value::Value::Null);
+                self.store_result(destination, phera_value::Value::Null);
                 return Ok(None);
             }
         }
@@ -83,7 +84,7 @@ impl Vm {
                 FetchMode::Isset | FetchMode::Empty => crate::access_mode::Missing::Isset,
             },
         )?;
-        self.set(destination, value);
+        self.store_result(destination, value);
         Ok(None)
     }
 
@@ -96,8 +97,11 @@ impl Vm {
         source: Reg,
     ) -> Result<Option<BatchExit>, NativeError> {
         let place = self.path(path)?;
+        // An object on the right may convert through PHP code. That is known
+        // before the place is read, which warns about a missing key.
         if (self.classes.has_dimensions && self.prepare_dimension(&place)?)
             || place.has_properties()?
+            || (operator == BinaryOp::Concat && self.operand(source).is_object())
         {
             return Ok(Some(BatchExit::Instruction(Instruction::AssignOpPath {
                 op: operator,
@@ -107,6 +111,7 @@ impl Vm {
             })));
         }
         let (register, keys, left) = self.read_indexed_update(&place, PropertyWrite::Assign)?;
+        let found_in = self.update_found_in(register);
         let right = self.operand(source).clone();
         if (left.is_object() || right.is_object())
             && let Some(value) = self.native_binary(operator, &left, &right)?
@@ -136,8 +141,15 @@ impl Vm {
         );
         drop(diagnostics);
         let value = value?;
-        self.finish_indexed_update(&place, register, keys, value.clone())?;
-        self.set(destination, value);
+        self.store_indexed(IndexedStore {
+            place,
+            register,
+            keys,
+            found_in,
+            value: value.clone(),
+            destination,
+            result: value,
+        })?;
         Ok(None)
     }
 
@@ -163,6 +175,7 @@ impl Vm {
             })));
         }
         let (register, keys, old) = self.read_indexed_update(&place, PropertyWrite::Increment)?;
+        let found_in = self.update_found_in(register);
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         let value = if matches!(mode, IncDec::PreIncrement | IncDec::PostIncrement) {
             phera_value::increment(&old, &mut diagnostics.buffer)
@@ -176,15 +189,20 @@ impl Vm {
         {
             self.check_increment_place(&place, register, &keys, limit)?;
         }
-        self.finish_indexed_update(&place, register, keys, value.clone())?;
-        self.set(
+        let result = if matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement) {
+            old
+        } else {
+            value.clone()
+        };
+        self.store_indexed(IndexedStore {
+            place,
+            register,
+            keys,
+            found_in,
+            value,
             destination,
-            if matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement) {
-                old
-            } else {
-                value
-            },
-        );
+            result,
+        })?;
         Ok(None)
     }
 
@@ -222,7 +240,7 @@ impl Vm {
         Ok((register, keys, value))
     }
 
-    fn finish_indexed_update(
+    pub(crate) fn finish_indexed_update(
         &mut self,
         place: &AccessPath,
         register: Option<Reg>,

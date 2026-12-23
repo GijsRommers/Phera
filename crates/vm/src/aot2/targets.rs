@@ -748,7 +748,7 @@ impl Vm {
                 return Some(self.answered(value, args, take));
             }
             Ok(value) => {
-                self.set(destination, value);
+                self.store_result(destination, value);
                 Ok(None)
             }
             // Nothing happened yet: the prepared call misses it again, and

@@ -92,6 +92,7 @@ impl Vm {
         loop {
             pending.work = match pending.work {
                 StringComparisonStep::Complete(order) => {
+                    self.settle_diagnostics().await?;
                     self.set(
                         pending.destination,
                         comparison_value(pending.operator, order),

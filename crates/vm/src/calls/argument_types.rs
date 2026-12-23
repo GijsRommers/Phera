@@ -1,6 +1,8 @@
 //! PHP parameter coercion after argument evaluation.
 
+use super::callback_binding::ArgumentOrigin;
 use crate::{Vm, types};
+use phera_bytecode::{Reg, TypeId};
 use phera_extension_api::{NativeEnv, NativeError, NativeResult};
 use phera_value::Value;
 
@@ -41,20 +43,8 @@ impl Vm {
         if let Some(caller_location) = caller_location {
             self.diagnostic_location = caller_location;
         }
-        let result = result.map_err(|error| match error {
-            NativeError::Throw { class, message, .. } => {
-                let number = index + 1;
-                let label = if parameter.is_empty() {
-                    String::new()
-                } else {
-                    format!(" (${parameter})")
-                };
-                let message =
-                    format!("{function}(): Argument #{number}{label} {message}{location_suffix}");
-                NativeError::throw(class, message)
-            }
-            other => other,
-        })?;
+        let result = result
+            .map_err(|error| argument_error(error, function, index, parameter, &location_suffix))?;
         if let Value::Reference(reference) = value {
             *reference
                 .try_borrow_mut()
@@ -63,5 +53,95 @@ impl Vm {
         } else {
             Ok(result)
         }
+    }
+
+    /// Whether the default of a `string` parameter is an object that
+    /// converts, which runs its `__toString()`.
+    pub(crate) fn default_needs_text(&self, local: Reg, ty: TypeId) -> bool {
+        let value = self.get(local);
+        value.is_object()
+            && self
+                .current()
+                .and_then(|frame| frame.unit().types.get(ty.index()))
+                .is_some_and(|declared| {
+                    self.needs_string_coercion(&value, declared, self.checking_of_defaults())
+                })
+    }
+
+    fn checking_of_defaults(&self) -> types::TypeChecking {
+        self.calling_frame()
+            .is_some_and(|caller| caller.function().strict_types)
+            .into()
+    }
+
+    /// `function f(int $limit = LIMIT)`: PHP checks the value of a default
+    /// that is no literal as it checks an argument the caller passed. The
+    /// caller's `strict_types` decides whether a scalar converts.
+    pub(crate) fn check_default(&mut self, local: Reg, ty: TypeId) -> NativeResult {
+        let frame = self.current().ok_or_else(|| internal_error!("frame"))?;
+        let entry = frame.frame.function;
+        let unit = self.code.unit(entry).clone();
+        let declared = unit
+            .types
+            .get(ty.index())
+            .ok_or_else(|| internal_error!("type"))?;
+        let relative =
+            self.code.cache(entry).type_scopes[ty.index()] == types::DeclarationScope::Relative;
+        let context = (relative || declared.mask.intersects(phera_bytecode::TypeMask::CALLABLE))
+            .then(|| frame.method())
+            .flatten();
+        let scoped = context
+            .as_ref()
+            .filter(|_| relative)
+            .map(|context| crate::closure_types::parameter_type(declared, context));
+        let checking = self.checking_of_defaults();
+        types::coerce_in_scope(
+            self.get(local),
+            scoped.as_ref().unwrap_or(declared),
+            checking,
+            self,
+            context.as_ref(),
+        )
+        .map_err(|error| {
+            let function = self.code.function(entry);
+            let name = function.locals[local.index()];
+            let index = function
+                .parameters
+                .iter()
+                .position(|parameter| parameter.name == name)
+                .unwrap_or_default();
+            let suffix = self.calling_frame().map_or_else(String::new, |caller| {
+                let file = &self.code.unit(caller.frame.function).file;
+                ArgumentOrigin::Php.location_suffix(file, caller.line())
+            });
+            let function = self.code.function_name(entry);
+            let function = function.split('\0').next().unwrap_or(function);
+            argument_error(error, function, index, &unit.names[name.index()], &suffix)
+        })
+    }
+}
+
+/// The TypeError of an argument names the function and the parameter.
+fn argument_error(
+    error: NativeError,
+    function: &str,
+    index: usize,
+    parameter: &str,
+    location_suffix: &str,
+) -> NativeError {
+    match error {
+        NativeError::Throw { class, message, .. } => {
+            let number = index + 1;
+            let label = if parameter.is_empty() {
+                String::new()
+            } else {
+                format!(" (${parameter})")
+            };
+            NativeError::throw(
+                class,
+                format!("{function}(): Argument #{number}{label} {message}{location_suffix}"),
+            )
+        }
+        other => other,
     }
 }

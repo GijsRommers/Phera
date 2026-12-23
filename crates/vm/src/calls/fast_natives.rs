@@ -61,16 +61,6 @@ impl Machine<'_> {
         {
             return step;
         }
-        if matches!(
-            self.stack.top_callee().map(|callee| &callee.target),
-            Some(CallTarget::Intrinsic(
-                crate::intrinsics::Intrinsic::CallUserFunc
-            ))
-        ) {
-            return self
-                .forward_closure(position, destination, call)
-                .unwrap_or(Step::Slow);
-        }
         // An async registration can select a lean implementation for
         // these actual arguments. Only ordinary caller binding can use
         // the current file's strict_types in the lean environment.

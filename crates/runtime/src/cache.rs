@@ -427,8 +427,9 @@ fn compile_unit_on_stack(
 ) -> Result<CompiledUnit, CompileError> {
     let natives = phera_compiler::NativeFunctions {
         lookup: &|name| {
-            let Some(entry) = registry.get_function(name) else {
-                return phera_vm::is_intrinsic_function(name)
+            let name = phera_extension_api::folded_name(name);
+            let Some(entry) = registry.get_called_function(&name) else {
+                return phera_vm::is_intrinsic_function(&name)
                     .then_some(phera_compiler::NativeFunction::General);
             };
             Some(match entry.handler {

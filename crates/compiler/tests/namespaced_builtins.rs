@@ -4,6 +4,11 @@
 use phera_bytecode::{BuiltinUnary, Instruction, TypeMask};
 use phera_compiler::{NativeFunction, NativeFunctions};
 
+/// Every name but those of the test's own functions.
+fn is_native(name: &str) -> bool {
+    name != "f" && !name.contains('\\')
+}
+
 /// The instructions of function `f` in `source`, compiled with every native
 /// function enabled.
 fn function_instructions(source: &str) -> Vec<Instruction> {
@@ -11,7 +16,7 @@ fn function_instructions(source: &str) -> Vec<Instruction> {
 }
 
 fn function(source: &str) -> phera_bytecode::Function {
-    let lookup = |_: &str| Some(NativeFunction::General);
+    let lookup = |name: &str| is_native(name).then_some(NativeFunction::General);
     let fold = |_: &str, _: &[u8]| None;
     let natives = NativeFunctions {
         lookup: &lookup,
@@ -205,7 +210,7 @@ fn namespaced_direct_native_calls_are_guarded() {
             positional: 2,
             by_reference: 0,
         }),
-        _ => Some(NativeFunction::General),
+        _ => is_native(name).then_some(NativeFunction::General),
     };
     let fold = |_: &str, _: &[u8]| None;
     let natives = NativeFunctions {

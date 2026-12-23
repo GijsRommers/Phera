@@ -183,7 +183,12 @@ impl Vm {
                 }
                 return Ok(exit);
             }
-            I::CheckType { local, ty } => self.check_local_type(local, ty)?,
+            I::CheckType { local, ty } => {
+                if self.default_needs_text(local, ty) {
+                    return Ok(Some(BatchExit::Instruction(instruction)));
+                }
+                self.check_local_type(local, ty)?;
+            }
             I::IncDecLocal { mode, dst, local } => self.execute_inc_dec(mode, dst, local)?,
             I::IncLocalJump {
                 local,
@@ -205,14 +210,16 @@ impl Vm {
                 lhs,
                 rhs,
                 target,
-            } => self.binary_int_branch(op, lhs, rhs, target, false, work)?,
+            } => return self.binary_int_branch(op, lhs, rhs, target, false, work),
             I::BinaryIntBranchIf {
                 op,
                 lhs,
                 rhs,
                 target,
-            } => self.binary_int_branch(op, lhs, rhs, target, true, work)?,
-            I::BinaryInt { op, dst, lhs, rhs } => self.execute_binary_int(op, dst, lhs, rhs)?,
+            } => return self.binary_int_branch(op, lhs, rhs, target, true, work),
+            I::BinaryInt { op, dst, lhs, rhs } => {
+                return self.execute_binary_int(op, dst, lhs, rhs);
+            }
             I::Binary { dst, op, lhs, rhs } => return self.execute_binary(op, dst, lhs, rhs),
             I::BinaryBranch {
                 op,
@@ -359,7 +366,7 @@ impl Vm {
             I::Throw { source } => return Err(self.throw_operand(source)?),
 
             I::Echo { src } => {
-                if self.operand(src).is_object() {
+                if self.echo_runs_code(src) {
                     return Ok(Some(BatchExit::Instruction(instruction)));
                 }
                 self.echo_value(src)?;

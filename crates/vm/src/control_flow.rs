@@ -10,6 +10,7 @@ use phera_value::{Value, cast_to_bool, to_bool};
 
 use crate::Vm;
 use crate::calls::execution_loop::BatchExit;
+use crate::deferred_stores::DeferredStore;
 
 impl Vm {
     /// Implements PHP Jump semantics outside the dispatch loop.
@@ -87,16 +88,36 @@ impl Vm {
 
 impl Vm {
     /// PHP scalar comparison coercion runs before deciding whether to branch.
+    /// An object can compare itself (`$number > 1` with `BcMath\Number`): the
+    /// `BatchExit` completes that, as it does for `BinaryBranch`.
     pub(crate) fn binary_int_branch(
         &mut self,
         operator: BinaryOp,
-        left: Reg,
+        lhs: Reg,
         right: i32,
         target: Target,
         when: bool,
         work: &mut usize,
-    ) -> Result<(), NativeError> {
-        let left = self.read_local(left);
+    ) -> Result<Option<BatchExit>, NativeError> {
+        let left = self.read_local(lhs);
+        if left.is_object() {
+            let (op, rhs) = (operator, right);
+            return Ok(Some(BatchExit::Instruction(if when {
+                phera_bytecode::Instruction::BinaryIntBranchIf {
+                    op,
+                    lhs,
+                    rhs,
+                    target,
+                }
+            } else {
+                phera_bytecode::Instruction::BinaryIntBranch {
+                    op,
+                    lhs,
+                    rhs,
+                    target,
+                }
+            })));
+        }
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         let value = crate::ops::binary(
             operator,
@@ -111,7 +132,7 @@ impl Vm {
             }
             self.jump(target)?;
         }
-        Ok(())
+        Ok(None)
     }
 
     /// `BinaryBranch`: the comparison is `Binary`'s own, computed into the
@@ -136,7 +157,17 @@ impl Vm {
         let scratch = Reg(scratch);
         let exit = match self.execute_binary(operator, scratch, lhs, rhs)? {
             Some(exit) => exit,
-            None => return self.take_branch(scratch, target, when, work),
+            None => {
+                // Decided, but not taken before the handlers ran.
+                if let Some(DeferredStore::Register(_, value)) = self.error_handlers.stores.pop() {
+                    let jumps = to_bool(&value) == when;
+                    self.error_handlers
+                        .stores
+                        .push(DeferredStore::Branch(target, jumps));
+                    return Ok(None);
+                }
+                return self.take_branch(scratch, target, when, work);
+            }
         };
         Ok(Some(match exit {
             BatchExit::UndefinedBinary { op, lhs, rhs, .. } => BatchExit::UndefinedBinaryBranch {
@@ -221,7 +252,7 @@ impl Vm {
         } else {
             self.get(rhs)
         };
-        let value = self.binary_with_strings(op, left, right).await?;
+        let value = self.settled_binary(op, left, right).await?;
         if to_bool(&value) == when {
             if self.backward(target) {
                 *work += 1;

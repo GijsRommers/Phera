@@ -21,7 +21,7 @@ impl Parser<'_> {
             | EndForeach | EndIf | EndSwitch | EndWhile | Extends | Finally | Implements
             | InstanceOf | InsteadOf | Or | Private | Protected | Public | PrivateSet
             | ProtectedSet | PublicSet | Var | Xor => {
-                let unexpected = self.describe_goto_token();
+                let unexpected = self.describe_unexpected();
                 let expectation = if top { ", expecting end of file" } else { "" };
                 return Err(self.error(format!(
                     "syntax error, unexpected {unexpected}{expectation}"
@@ -49,14 +49,14 @@ impl Parser<'_> {
     pub(super) fn parse_goto(&mut self) -> Result<StatementKind, ParseError> {
         self.bump()?;
         if !self.at_strict_identifier() {
-            let unexpected = self.describe_goto_token();
+            let unexpected = self.describe_unexpected();
             return Err(self.error(format!(
                 "syntax error, unexpected {unexpected}, expecting identifier"
             )));
         }
         let name = self.parse_strict_identifier()?;
         if !self.eat(TokenKind::Semicolon)? && !self.eat(TokenKind::CloseTag)? {
-            let unexpected = self.describe_goto_token();
+            let unexpected = self.describe_unexpected();
             return Err(self.error(format!(
                 "syntax error, unexpected {unexpected}, expecting \";\""
             )));
@@ -64,7 +64,8 @@ impl Parser<'_> {
         Ok(StatementKind::Goto(name))
     }
 
-    fn describe_goto_token(&self) -> String {
+    /// The current token as PHP's parse errors name it.
+    pub(crate) fn describe_unexpected(&self) -> String {
         let kind = match self.kind() {
             TokenKind::Identifier => "identifier",
             TokenKind::QualifiedName => "namespaced name",
@@ -90,7 +91,15 @@ impl Parser<'_> {
                 };
                 return format!("{description} \"{contents}\"");
             }
+            TokenKind::InlineHtml => return format!("T_INLINE_HTML \"{}\"", self.text()),
             TokenKind::DoubleQuote => return "double-quote mark".into(),
+            TokenKind::StartHeredoc => {
+                let text = self.text();
+                let line = text.lines().next().unwrap_or_default();
+                return format!("heredoc start \"{line}\"");
+            }
+            // PHP's parser gets a close tag as the `;` that it stands for.
+            TokenKind::CloseTag => return "token \";\"".into(),
             TokenKind::YieldFrom => return "token \"yield from\"".into(),
             TokenKind::MagicDir
             | TokenKind::MagicFile

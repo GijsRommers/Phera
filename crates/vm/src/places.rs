@@ -133,7 +133,14 @@ impl Vm {
             PathBase::Register(_) if !property => Missing::Warn,
             _ => Missing::Silent,
         };
-        Ok(self.read_root(register, missing))
+        let value = self.read_root(register, missing);
+        // A variable that is a reference stays one (`unset_index_key` asks).
+        // The register of a static property always holds one.
+        let is_static = crate::static_places::static_base(place.base()?).is_some();
+        match self.raw_local(register) {
+            reference @ Value::Reference(_) if !is_static => Ok(reference),
+            _ => Ok(value),
+        }
     }
 
     /// Read through PHP references, suppressing missing-slot warnings when requested.

@@ -208,19 +208,19 @@ impl Vm {
                     ) && let Some(value) =
                         self.finish_native_window_at(Some(destination)).await?
                     {
-                        self.set(destination, value);
+                        self.store_result(destination, value);
                     }
                 }
                 BatchExit::NativeCall(destination) => {
                     if let Some(value) = self.finish_native_window_at(Some(destination)).await? {
-                        self.set(destination, value);
+                        self.store_result(destination, value);
                     }
                 }
                 BatchExit::NativeView(destination, error) => {
                     if let Some(value) =
                         Box::pin(self.complete_native_view_result(destination, Err(*error))).await?
                     {
-                        self.set(destination, value);
+                        self.store_result(destination, value);
                     }
                 }
                 BatchExit::NativeMethodHook(destination, hook) => {
@@ -232,7 +232,7 @@ impl Vm {
                     ))
                     .await?
                     {
-                        self.set(destination, value);
+                        self.store_result(destination, value);
                     }
                 }
                 BatchExit::Instruction(instruction) => {
@@ -270,6 +270,10 @@ impl Vm {
         let returned_hook = self.returned_hook.take();
         if !self.error_handlers.pending.is_empty() {
             self.drain_error_handlers().await?;
+            // What the instruction stored replaced a last reference.
+            if self.destructors_due() {
+                Box::pin(self.run_destructors()).await?;
+            }
         }
         if self.output_pending() {
             self.drain_output().await?;

@@ -290,6 +290,7 @@ pub(super) fn register(registry: &mut Registry) {
                 read,
                 mutate,
                 string_property: None,
+                is_element: None,
             }),
             clone: Some(NativeClone::Forbidden),
             ..ClassHooks::EMPTY
