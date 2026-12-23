@@ -692,7 +692,6 @@ impl Vm {
         self.finish_callee(value.unwrap_or_default())
     }
 
-    /// A body the runtime called left: the interpreter finishes it.
     /// Whether only the outer loop can go on with what the bodies left for.
     /// Each body on the way there keeps what it recorded, and nothing is
     /// put back in between: with thousands of frames above thousands of
@@ -718,6 +717,7 @@ impl Vm {
             || self.destructors_due()
     }
 
+    /// A body the runtime called left: the interpreter finishes it.
     #[cold]
     #[inline(never)]
     fn resume_body(&mut self, exit: Aot2Exit, function: FunctionIndex, number: u32) -> Aot2Exit {

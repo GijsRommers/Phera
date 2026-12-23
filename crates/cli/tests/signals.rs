@@ -63,20 +63,28 @@ fn a_signal_ends_a_script_that_does_not_block_it() {
 
 #[test]
 fn programs_inherit_the_signals_the_script_blocks() {
+    // `exec()` and `passthru()` start `/bin/sh`, and dash unblocks all signals
+    // where bash does not: `run()` compares those two with PHP.
     let output = run(r#"<?php
         function show() {
-            echo exec('grep SigBlk /proc/self/status'), "\n";
+            echo 'exec ', exec('grep SigBlk /proc/self/status'), "\n";
             $process = proc_open(['grep', 'SigBlk', '/proc/self/status'], [1 => ['pipe', 'w']], $pipes);
-            echo stream_get_contents($pipes[1]);
+            echo 'direct ', stream_get_contents($pipes[1]);
             proc_close($process);
+            echo 'passthru ';
             passthru('grep SigBlk /proc/self/status');
         }
         show();
         pcntl_sigprocmask(SIG_BLOCK, [SIGTERM]);
         show();
         "#);
+    let output = String::from_utf8_lossy(&output.stdout);
+    let direct: Vec<_> = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("direct "))
+        .collect();
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "SigBlk:\t0000000000000000\n".repeat(3) + &"SigBlk:\t0000000000004000\n".repeat(3)
+        direct,
+        ["SigBlk:\t0000000000000000", "SigBlk:\t0000000000004000"]
     );
 }
