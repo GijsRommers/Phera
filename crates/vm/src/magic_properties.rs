@@ -332,6 +332,14 @@ impl Vm {
                 .map(|value| ReadProperty::stored(value).into());
         };
         if let Some(stored) = stored {
+            if mode == PropertyRead::Update
+                && class
+                    .magic
+                    .as_ref()
+                    .is_some_and(|magic| magic.get.is_none())
+            {
+                self.notice_static_instance_access(&class, &name);
+            }
             return Ok(ReadProperty::stored(stored).into());
         }
         if accessible

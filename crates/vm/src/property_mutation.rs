@@ -345,6 +345,10 @@ impl Vm {
             .iter()
             .any(|property| property.name == name)
         {
+            // `$object->name += 1` is one access.
+            if self.diagnostic_reporter.updating_at == Some(self.call_stack.depth()) {
+                return;
+            }
             self.diagnostic(
                 "Notice",
                 format!(

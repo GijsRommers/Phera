@@ -78,6 +78,20 @@ impl Vm {
         .await
     }
 
+    /// Whether the read of `$object->name += 1` has told the program that
+    /// `name` is a static property. `__get` reads a property that is not
+    /// there without that notice.
+    fn read_gave_static_notice(
+        &self,
+        object: &phera_value::Object,
+        key: &phera_value::ArrayKey,
+    ) -> bool {
+        self.classes.for_object(object).is_some_and(|class| {
+            !class.static_properties.is_empty()
+                && (class.magic.as_ref().is_none_or(|magic| magic.get.is_none()) || object.has(key))
+        })
+    }
+
     /// An indirect update writes through the original __get result, including
     /// its reference identity. Rewalking the PHP path would run __get again.
     async fn finish_path_update(
@@ -103,10 +117,13 @@ impl Vm {
                 self.dimension_set(object, offset, value).await?;
             }
             Some(UpdateTarget::Property { object, key }) => {
-                if let Some(setter) = self
-                    .plan_selected_property_write(object, key, value)
-                    .await?
-                {
+                let noticed = self.read_gave_static_notice(&object, &key);
+                let updating_at = noticed.then(|| self.call_stack.depth());
+                let outer =
+                    std::mem::replace(&mut self.diagnostic_reporter.updating_at, updating_at);
+                let setter = self.plan_selected_property_write(object, key, value).await;
+                self.diagnostic_reporter.updating_at = outer;
+                if let Some(setter) = setter? {
                     return self
                         .suspend_for_hook(
                             setter.function,
