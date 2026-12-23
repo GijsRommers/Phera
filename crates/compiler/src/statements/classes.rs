@@ -328,6 +328,30 @@ impl Compiler<'_> {
         let can_hoist = timing == DeclarationTiming::Hoisted
             && declaration.kind != ast::ClassKind::Enum
             && traits.is_empty();
+        let mut interfaces: Vec<String> = declaration
+            .implements
+            .iter()
+            .chain(declaration.extends.iter().skip(
+                if declaration.kind == ast::ClassKind::Interface {
+                    0
+                } else {
+                    1
+                },
+            ))
+            .map(|interface| self.resolve(interface, NameKind::Class).0)
+            .collect();
+        // `class Label { function __toString() {} }` implements Stringable, so
+        // it is declared where it stands, like every class with an interface.
+        if declaration.kind != ast::ClassKind::Trait
+            && methods
+                .iter()
+                .any(|method| method.name.eq_ignore_ascii_case("__toString"))
+            && !interfaces
+                .iter()
+                .any(|interface| interface.eq_ignore_ascii_case("Stringable"))
+        {
+            interfaces.push("Stringable".into());
+        }
         let index = self.classes.len();
         let allows_dynamic_properties = metadata.attributes.iter().any(|attribute| {
             attribute
@@ -339,18 +363,7 @@ impl Compiler<'_> {
             line: line as u32,
             name: name.clone(),
             parent,
-            interfaces: declaration
-                .implements
-                .iter()
-                .chain(declaration.extends.iter().skip(
-                    if declaration.kind == ast::ClassKind::Interface {
-                        0
-                    } else {
-                        1
-                    },
-                ))
-                .map(|interface| self.resolve(interface, NameKind::Class).0)
-                .collect(),
+            interfaces,
             kind: match (declaration.kind, &declaration.name) {
                 (ast::ClassKind::Interface, _) => ClassKind::Interface,
                 (ast::ClassKind::Trait, _) => ClassKind::Trait,
