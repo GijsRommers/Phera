@@ -74,6 +74,10 @@ pub enum SkipReason {
     TooManySlots(u32),
     /// A `goto` into a loop.
     Irreducible,
+    /// The generator wrote a jump to a block whose label is not around the
+    /// jump. It is a bug of the generator; the interpreter runs the function
+    /// rather than the build failing on it.
+    LabelOutOfScope,
     /// The first block always leaves for the interpreter at this instruction.
     Unsupported(u32),
     /// It calls `strlen()` in a namespace where the program also has
@@ -363,6 +367,8 @@ pub(super) struct Body<'a> {
 
     // Emission.
     graph: Graph,
+    /// The labels around the code being written: [`Labels`].
+    labels: Labels,
     out: String,
     depth: usize,
     temps: usize,
@@ -552,6 +558,34 @@ impl Graph {
             depth,
             share,
         })
+    }
+}
+
+/// The labels around the code being written, a bit per block: of the blocks
+/// that merges are placed behind (`'b{block}`) and of loop heads
+/// (`'l{block}`). A block's code is not inside itself, so a label is never
+/// open twice.
+#[derive(Debug, Clone, Default)]
+struct Labels {
+    merges: Vec<u64>,
+    loops: Vec<u64>,
+}
+
+impl Labels {
+    fn set(words: &mut Vec<u64>, block: usize, open: bool) {
+        let word = block / 64;
+        if word >= words.len() {
+            words.resize(word + 1, 0);
+        }
+        let bit = 1 << (block % 64);
+        match open {
+            true => words[word] |= bit,
+            false => words[word] &= !bit,
+        }
+    }
+
+    fn has(words: &[u64], block: usize) -> bool {
+        words.get(block / 64).is_some_and(|word| word >> (block % 64) & 1 != 0)
     }
 }
 
@@ -1007,6 +1041,7 @@ impl<'a> Body<'a> {
             changed: BTreeSet::new(),
             emitting: false,
             graph: Graph::default(),
+            labels: Labels::default(),
             out: String::new(),
             depth: 0,
             temps: 0,
@@ -1123,10 +1158,15 @@ impl<'a> Body<'a> {
         if is_loop {
             self.line(&format!("'l{block}: loop {{"));
             self.depth += 1;
+            Labels::set(&mut self.labels.loops, block, true);
         }
-        let merges = std::mem::take(&mut self.graph.merges[block]);
+        // Not taken: a block can be written more than once. Both ways of
+        // `either` reach it, or a way is written and then given up for
+        // another (`attempt_or`). Every copy needs the labels of its merges.
+        let merges = self.graph.merges[block].clone();
         self.within(block, &merges);
         if is_loop {
+            Labels::set(&mut self.labels.loops, block, false);
             self.depth -= 1;
             self.line("}");
         }
@@ -1138,7 +1178,9 @@ impl<'a> Body<'a> {
         };
         self.line(&format!("'b{last}: {{"));
         self.depth += 1;
+        Labels::set(&mut self.labels.merges, last, true);
         self.within(block, rest);
+        Labels::set(&mut self.labels.merges, last, false);
         self.depth -= 1;
         self.line("}");
         self.tree(last);
@@ -1387,15 +1429,25 @@ impl<'a> Body<'a> {
                 self.line("}");
             }
             self.at = outer;
-            self.line(&format!("continue 'l{block};"));
+            self.jump("continue 'l", Labels::has(&self.labels.loops, block), block);
         } else if self.graph.is_merge[block] {
-            self.line(&format!("break 'b{block};"));
+            self.jump("break 'b", Labels::has(&self.labels.merges, block), block);
         } else {
             let outer = self.at;
             self.tree(block);
             self.at = outer;
             self.current = from;
         }
+    }
+
+    /// Writes a jump to the label of a block. Where that label is not around
+    /// the jump, Rust would refuse the whole crate; the function is left to
+    /// the interpreter instead.
+    fn jump(&mut self, jump: &str, is_open: bool, block: usize) {
+        if !is_open {
+            self.failure.get_or_insert(SkipReason::LabelOutOfScope);
+        }
+        self.line(&format!("{jump}{block};"));
     }
 
     /// Turns the registers of one state into the representations of a state

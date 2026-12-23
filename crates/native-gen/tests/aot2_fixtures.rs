@@ -101,3 +101,51 @@ fn scalar_casts_in_leaves_and_borrowed_abs_stay_unboxed() {
     assert!(module.source.contains(".checked_abs()"));
     assert!(!module.source.contains("rt.call_frameless_1("));
 }
+
+/// The labels a generated function jumps to that it never opens.
+fn undeclared_labels(source: &str) -> Vec<String> {
+    let mut missing = Vec::new();
+    for function in source.split("\npub fn ").skip(1) {
+        let name = function.split('<').next().unwrap_or_default();
+        let declared = |label: &str| {
+            [": {", ": loop {"]
+                .iter()
+                .any(|opens| function.contains(&format!("'{label}{opens}")))
+        };
+        for jump in ["break '", "continue '"] {
+            for rest in function.split(jump).skip(1) {
+                let label: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric())
+                    .collect();
+                if !declared(&label) {
+                    missing.push(format!("{name}: '{label}"));
+                }
+            }
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    missing
+}
+
+#[test]
+fn every_jump_goes_to_a_label_the_function_opens() {
+    let program = program::Program::new(
+        r#"<?php
+        if (!function_exists('f')) {
+            function f() {
+                for (;;) {
+                    try { foreach ($this->hs as $v) {} } catch (Throwable) {}
+                    isset($r);
+                    try { foreach ($c as &$v) unset($v); } catch (Throwable) {}
+                }
+            }
+        }
+        "#,
+    );
+    let module = program.generate(|_| {});
+    assert!(module.source.contains("pub fn "), "{}", module.source);
+    let missing = undeclared_labels(&module.source);
+    assert!(missing.is_empty(), "{missing:?} in\n{}", module.source);
+}
