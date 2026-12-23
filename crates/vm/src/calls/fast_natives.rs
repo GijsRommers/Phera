@@ -107,8 +107,7 @@ impl Machine<'_> {
                     CallTarget::Intrinsic(crate::intrinsics::Intrinsic::ArrayMap)
                         if self.runs_lean()
                             && !self.count_instructions
-                            && self.stack.depth() < self.frame_limit
-                            && !self.ids.has_due() =>
+                            && self.stack.depth() < self.frame_limit =>
                     {
                         let [Some(callback), Some(Value::Array(input))] = window else {
                             return None;

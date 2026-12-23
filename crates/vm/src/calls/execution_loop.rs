@@ -635,11 +635,15 @@ impl<'a> Machine<'a> {
         }
         let mut facts = self.code.facts(frame.function);
         if !hot
-            && !guarded
             && facts.fast_candidate != crate::function_facts::FastCandidate::None
             && !facts.fast_disabled.get()
         {
-            match self.try_run_fast_chain(Position { frame, ip }, compiled, count) {
+            let position = Position { frame, ip };
+            let after = match guarded {
+                true => self.try_run_fast_chain::<true>(position, compiled, count),
+                false => self.try_run_fast_chain::<false>(position, compiled, count),
+            };
+            match after {
                 Ok(next) => {
                     frame = next.frame;
                     ip = next.ip;
@@ -738,7 +742,7 @@ impl<'a> Machine<'a> {
                             }
                         }
                         facts = self.code.facts(frame.function);
-                        if !hot && !guarded && !facts.fast_disabled.get() {
+                        if !hot && !facts.fast_disabled.get() {
                             let fc = facts.fast_candidate;
                             if fc >= crate::function_facts::FastCandidate::EntryLoop
                                 && (fc == crate::function_facts::FastCandidate::All || ip == 0)
@@ -746,11 +750,15 @@ impl<'a> Machine<'a> {
                                 self.executed += executed;
                                 executed = 0;
                                 self.work = work;
-                                match self.try_run_fast_chain(
-                                    Position { frame, ip },
-                                    compiled,
-                                    count,
-                                ) {
+                                let position = Position { frame, ip };
+                                let after =
+                                    match guarded {
+                                        true => self
+                                            .try_run_fast_chain::<true>(position, compiled, count),
+                                        false => self
+                                            .try_run_fast_chain::<false>(position, compiled, count),
+                                    };
+                                match after {
                                     Ok(after) => {
                                         frame = after.frame;
                                         ip = after.ip;
@@ -802,11 +810,10 @@ impl<'a> Machine<'a> {
             }
         }
         let mut facts = self.code.facts(frame.function);
-        if !GUARDED
-            && facts.fast_candidate != crate::function_facts::FastCandidate::None
+        if facts.fast_candidate != crate::function_facts::FastCandidate::None
             && !facts.fast_disabled.get()
         {
-            match self.try_run_fast_chain(Position { frame, ip }, COMPILED, false) {
+            match self.try_run_fast_chain::<GUARDED>(Position { frame, ip }, COMPILED, false) {
                 Ok(next) => {
                     frame = next.frame;
                     ip = next.ip;
@@ -987,13 +994,13 @@ impl<'a> Machine<'a> {
                             }
                         }
                         facts = self.code.facts(frame.function);
-                        if !GUARDED && !facts.fast_disabled.get() {
+                        if !facts.fast_disabled.get() {
                             let fc = facts.fast_candidate;
                             if fc >= crate::function_facts::FastCandidate::EntryLoop
                                 && (fc == crate::function_facts::FastCandidate::All || ip == 0)
                             {
                                 self.work = work;
-                                match self.try_run_fast_chain(
+                                match self.try_run_fast_chain::<GUARDED>(
                                     Position { frame, ip },
                                     COMPILED,
                                     false,
@@ -1408,7 +1415,7 @@ impl<'a> Machine<'a> {
     /// goes on in the compiled chain.
     #[cold]
     #[inline(never)]
-    fn try_run_fast_chain(
+    fn try_run_fast_chain<const GUARDED: bool>(
         &mut self,
         mut position: Position,
         compiled: bool,
@@ -1417,7 +1424,7 @@ impl<'a> Machine<'a> {
         let start = position;
         loop {
             let Some(exit) = self.try_run_fast(position) else {
-                return self.after_fast_chain(position, start, compiled, count);
+                return self.after_fast_chain::<GUARDED>(position, start, compiled, count);
             };
             match exit {
                 crate::fast_tier::FastExit::Returned(next) => {
@@ -1428,7 +1435,7 @@ impl<'a> Machine<'a> {
                     {
                         continue;
                     }
-                    return self.after_fast_chain(position, start, compiled, count);
+                    return self.after_fast_chain::<GUARDED>(position, start, compiled, count);
                 }
                 crate::fast_tier::FastExit::Deopt {
                     position: next,
@@ -1447,7 +1454,7 @@ impl<'a> Machine<'a> {
                     if yield_now {
                         return Err(LoopExit::Yield);
                     }
-                    return self.after_fast_chain(position, start, compiled, count);
+                    return self.after_fast_chain::<GUARDED>(position, start, compiled, count);
                 }
             }
         }
@@ -1458,7 +1465,7 @@ impl<'a> Machine<'a> {
     /// VM has refused the AOT 2.0 body of a frame that Tier 2 left where it
     /// was, at `start`, and would refuse it for ever.
     #[inline(always)]
-    fn after_fast_chain(
+    fn after_fast_chain<const GUARDED: bool>(
         &mut self,
         position: Position,
         start: Position,
@@ -1468,7 +1475,7 @@ impl<'a> Machine<'a> {
         if compiled
             && self
                 .code
-                .runs_compiled::<false>(position.frame.function, position.ip)
+                .runs_compiled::<GUARDED>(position.frame.function, position.ip)
         {
             let function = position.frame.function;
             if position.ip == 0
@@ -1481,12 +1488,12 @@ impl<'a> Machine<'a> {
             {
                 return Ok(position);
             }
-            return self.try_run_compiled_chain::<false>(position, count);
+            return self.try_run_compiled_chain::<GUARDED>(position, count);
         }
         Ok(position)
     }
 
-    /// Try to run the current unguarded frame on the Tier-2 compact register VM.
+    /// Try to run the current frame on the Tier-2 compact register VM.
     #[cold]
     #[inline(never)]
     fn try_run_fast(&mut self, position: Position) -> Option<crate::fast_tier::FastExit> {
@@ -1529,21 +1536,40 @@ impl<'a> Machine<'a> {
             .fast_stack
             .get_or_insert_with(|| Box::new(crate::fast_tier::FastStack::new()));
         fast_stack.scratch.echo_open = self.echo.is_some_and(crate::output::EchoGate::allows);
-        Some(crate::fast_tier::exec::run_fast(
-            self.code,
-            self.classes,
-            &table,
-            self.stack,
-            self.registers,
-            fast_stack,
-            position,
-            entry_fast,
-            fast_ip as usize,
-            self.stop,
-            self.frame_limit,
-            &mut self.work,
-            &mut self.executed,
-        ))
+        let waiting = cfg!(debug_assertions) && self.ids.holds_released();
+        macro_rules! run_fast {
+            ($stack:expr) => {
+                crate::fast_tier::exec::run_fast(
+                    self.code,
+                    self.classes,
+                    &table,
+                    self.stack,
+                    self.registers,
+                    $stack,
+                    position,
+                    entry_fast,
+                    fast_ip as usize,
+                    self.stop,
+                    self.frame_limit,
+                    &mut self.work,
+                    &mut self.executed,
+                )
+            };
+        }
+        let exit = if self.ids.has_due() {
+            let plain = std::mem::replace(&mut **fast_stack, crate::fast_tier::FastStack::new());
+            let mut guarded = plain.with_due::<true>();
+            let exit = run_fast!(&mut guarded);
+            **fast_stack = guarded.with_due();
+            exit
+        } else {
+            run_fast!(&mut **fast_stack)
+        };
+        debug_assert!(
+            waiting || !self.ids.holds_released(),
+            "Tier 2 leaves every release that runs a destructor to the interpreter"
+        );
+        Some(exit)
     }
 
     /// Out-of-line entry to [`Machine::step`] for cold callers (`interpret_one`,

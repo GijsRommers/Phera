@@ -23,7 +23,7 @@ use crate::code_table::{CodeTable, FunctionIndex};
 use crate::fast_tier::int_rec::run_int_rec_entry;
 use crate::fast_tier::oop::{self, FrameOop, OopCallResult};
 use crate::fast_tier::scalar_loop::{ScalarExit, try_run_scalar_loop};
-use crate::fast_tier::stack::{FastFrame, FastStack};
+use crate::fast_tier::stack::{FastFrame, FastStack, FreeSlots};
 use crate::fast_tier::{
     CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE, CMP_NOT_IDENT, FastEntry, FastExit,
     FastFunction, Op, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT,
@@ -170,12 +170,12 @@ fn compare_nums_slow(cmp: u8, lt: u8, lb: u64, rt: u8, rb: u64) -> Option<bool> 
 
 #[cold]
 #[inline(never)]
-fn release_dst_slot(
+fn release_dst_slot<const DUE: bool>(
     idx: u32,
     dst: usize,
     local_count: u8,
     heap: &mut [Option<Value>],
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
 ) -> bool {
     if dst < local_count as usize
         && heap
@@ -183,6 +183,9 @@ fn release_dst_slot(
             .and_then(Option::as_ref)
             .is_some_and(Value::is_reference)
     {
+        return false;
+    }
+    if free_heap.keeps_slot(heap, u64::from(idx)) {
         return false;
     }
     if let Some(slot) = heap.get_mut(idx as usize) {
@@ -194,7 +197,7 @@ fn release_dst_slot(
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn write_scalar(
+fn write_scalar<const DUE: bool>(
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     dst: usize,
@@ -202,7 +205,7 @@ fn write_scalar(
     bit: u64,
     local_count: u8,
     heap: &mut [Option<Value>],
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
 ) -> bool {
     if t[dst] == TAG_HEAP && !release_dst_slot(v[dst] as u32, dst, local_count, heap, free_heap) {
         return false;
@@ -216,14 +219,14 @@ fn write_scalar(
 /// the register's bits, anything else in a heap slot. Out of line, so the
 /// method-call arm of the loop stays small.
 #[inline(never)]
-fn write_leaf_literal(
+fn write_leaf_literal<const DUE: bool>(
     (t, v): (&mut [u8; 256], &mut [u64; 256]),
     dst: usize,
     value: Option<Value>,
     local_count: u8,
     has_heap: &mut bool,
     heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
 ) -> bool {
     let (tag, bits) = match value {
         Some(Value::Null) => (TAG_NULL, 0),
@@ -238,7 +241,7 @@ fn write_leaf_literal(
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn write_heap(
+fn write_heap<const DUE: bool>(
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     dst: usize,
@@ -246,7 +249,7 @@ fn write_heap(
     local_count: u8,
     has_heap: &mut bool,
     heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
 ) -> bool {
     if t[dst] == TAG_HEAP {
         let idx = v[dst] as usize;
@@ -256,6 +259,9 @@ fn write_heap(
                 .and_then(Option::as_ref)
                 .is_some_and(Value::is_reference)
         {
+            return false;
+        }
+        if free_heap.keeps_slot(heap, idx as u64) {
             return false;
         }
         if let Some(slot) = heap.get_mut(idx) {
@@ -361,7 +367,7 @@ fn num_binary_slow(kind: u8, lt: u8, lb: u64, rt: u8, rb: u64) -> Option<(u8, u6
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn move_heap_slow(
+fn move_heap_slow<const DUE: bool>(
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     dst: usize,
@@ -369,7 +375,7 @@ fn move_heap_slow(
     local_count: u8,
     has_heap: &mut bool,
     heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
     consts: &[Value],
 ) -> bool {
     let Some(val) = read_owned_value(TAG_HEAP, src_idx, heap, consts) else {
@@ -380,7 +386,7 @@ fn move_heap_slow(
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn assign_take_heap_slow(
+fn assign_take_heap_slow<const DUE: bool>(
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     dst: usize,
@@ -388,7 +394,7 @@ fn assign_take_heap_slow(
     local_count: u8,
     has_heap: &mut bool,
     heap: &mut [Option<Value>],
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
     classes: &mut ClassTable,
 ) -> bool {
     let src_idx = v[src] as usize;
@@ -409,6 +415,9 @@ fn assign_take_heap_slow(
         return false;
     }
     if dst != src {
+        if t[dst] == TAG_HEAP && free_heap.keeps_slot(heap, v[dst]) {
+            return false;
+        }
         if t[dst] == TAG_HEAP
             && let Some(slot) = heap.get_mut(v[dst] as usize)
         {
@@ -427,14 +436,14 @@ fn assign_take_heap_slow(
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn str_append_helper(
+fn str_append_helper<const DUE: bool>(
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     loc: usize,
     src: usize,
     has_heap: &mut bool,
     heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
     consts: &[Value],
 ) -> bool {
     let lt = t[loc];
@@ -486,14 +495,14 @@ fn str_append_helper(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn str_append_owned_bytes(
+fn str_append_owned_bytes<const DUE: bool>(
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     loc: usize,
     rhs_bytes: &[u8],
     has_heap: &mut bool,
     heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
     consts: &[Value],
 ) -> bool {
     let lt = t[loc];
@@ -544,7 +553,7 @@ fn str_append_owned_bytes(
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn new_array_helper(
+fn new_array_helper<const DUE: bool>(
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     dst: usize,
@@ -552,7 +561,7 @@ fn new_array_helper(
     local_count: u8,
     has_heap: &mut bool,
     heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
 ) -> bool {
     write_heap(
         t,
@@ -581,7 +590,7 @@ fn array_get_int_fast(arr: &PhpArray, key: i64) -> Option<&Value> {
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn arr_get_int_helper(
+fn arr_get_int_helper<const DUE: bool>(
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     dst: usize,
@@ -591,7 +600,7 @@ fn arr_get_int_helper(
     local_count: u8,
     has_heap: &mut bool,
     heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
     consts: &[Value],
 ) -> bool {
     if t[idx_r] != TAG_INT {
@@ -674,7 +683,7 @@ fn arr_get_int_helper(
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn arr_2d_get_int_helper(
+fn arr_2d_get_int_helper<const DUE: bool>(
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     dst: usize,
@@ -685,7 +694,7 @@ fn arr_2d_get_int_helper(
     local_count: u8,
     has_heap: &mut bool,
     heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
 ) -> bool {
     if t[arr_r] != TAG_HEAP || t[idx1_r] != TAG_INT || t[idx2_r] != TAG_INT {
         return false;
@@ -723,9 +732,16 @@ fn arr_2d_get_int_helper(
     }
 }
 
+/// Whether replacing or removing the element at `key` would run PHP code.
+#[cold]
+#[inline(never)]
+fn element_is_kept(array: &PhpArray, key: i64) -> bool {
+    array_get_int_fast(array, key).is_some_and(Value::release_runs_code)
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn arr_set_int_helper(
+fn arr_set_int_helper<const DUE: bool>(
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     arr_r: usize,
@@ -733,7 +749,7 @@ fn arr_set_int_helper(
     src_r: usize,
     has_heap: &mut bool,
     heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
     consts: &[Value],
 ) -> bool {
     if t[idx_r] != TAG_INT {
@@ -767,6 +783,9 @@ fn arr_set_int_helper(
     }
     let set_in = |rc: &mut Rc<PhpArray>, val: Value| -> bool {
         let arr = Rc::make_mut(rc);
+        if DUE && element_is_kept(arr, key) {
+            return false;
+        }
         if let Some((start, slots)) = arr.list_slots_mut() {
             let off = key.wrapping_sub(start);
             if off >= 0
@@ -801,7 +820,7 @@ fn arr_set_int_helper(
 /// 2D integer-indexed array write `$arr[$i1][$i2] = $src` (with auto-vivification).
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn arr_2d_set_int_helper(
+fn arr_2d_set_int_helper<const DUE: bool>(
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     arr_r: usize,
@@ -810,7 +829,7 @@ fn arr_2d_set_int_helper(
     src_r: usize,
     has_heap: &mut bool,
     heap: &mut Vec<Option<Value>>,
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
     consts: &[Value],
 ) -> bool {
     if t[i1_r] != TAG_INT || t[i2_r] != TAG_INT {
@@ -857,6 +876,9 @@ fn arr_2d_set_int_helper(
         match slot {
             Value::Array(inner_rc) => {
                 let inner = Rc::make_mut(inner_rc);
+                if DUE && element_is_kept(inner, k2) {
+                    return false;
+                }
                 if let Some((start, slots)) = inner.list_slots_mut() {
                     let off = k2.wrapping_sub(start);
                     if off >= 0
@@ -1143,7 +1165,7 @@ fn arr_add_from_arr_loop_helper(
 /// Hoisted-slice inner loop for `for ($k = ...; $k <= lim; $k += $step) unset($flags[$k])`.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn arr_unset_step_loop_helper(
+fn arr_unset_step_loop_helper<const DUE: bool>(
     t: &[u8; 256],
     v: &mut [u64; 256],
     arr_r: usize,
@@ -1165,9 +1187,16 @@ fn arr_unset_step_loop_helper(
         if let Some((start, slots, dead)) = arr.list_slots_mut_with_dead() {
             loop {
                 let off = k.wrapping_sub(start);
-                if off >= 0 && (off as usize) < slots.len() && slots[off as usize].take().is_some()
+                if off >= 0
+                    && let Some(slot) = slots.get_mut(off as usize)
                 {
-                    *dead += 1;
+                    if DUE && slot.as_ref().is_some_and(Value::release_runs_code) {
+                        v[k_r] = k as u64;
+                        return ArrayLoopExit::Bail(budget_start.saturating_sub(budget));
+                    }
+                    if slot.take().is_some() {
+                        *dead += 1;
+                    }
                 }
                 let Some(next_k) = k.checked_add(step) else {
                     v[k_r] = k as u64;
@@ -1192,7 +1221,7 @@ fn arr_unset_step_loop_helper(
 /// Hoisted-slice inner loop for `for ($k = ...; $k <= lim; $k += $step) $arr[$k] = $val`.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn arr_set_reg_step_loop_helper(
+fn arr_set_reg_step_loop_helper<const DUE: bool>(
     t: &[u8; 256],
     v: &mut [u64; 256],
     arr_r: usize,
@@ -1232,7 +1261,9 @@ fn arr_set_reg_step_loop_helper(
                     return ArrayLoopExit::Bail(budget_start.saturating_sub(budget));
                 }
                 match &mut slots[off as usize] {
-                    Some(existing) if !existing.is_reference() => {
+                    Some(existing)
+                        if !existing.is_reference() && !(DUE && existing.release_runs_code()) =>
+                    {
                         *existing = val.clone();
                     }
                     _ => {
@@ -1434,7 +1465,7 @@ fn arr_push_from_arr_helper(
 }
 
 #[inline(never)]
-fn arr_unset_int_helper(
+fn arr_unset_int_helper<const DUE: bool>(
     t: &[u8; 256],
     v: &[u64; 256],
     arr_r: usize,
@@ -1447,14 +1478,22 @@ fn arr_unset_int_helper(
     let key = v[idx_r] as i64;
     match heap.get_mut(v[arr_r] as usize) {
         Some(Some(Value::Array(rc))) => {
-            let _ = Rc::make_mut(rc).remove_int(key);
+            let array = Rc::make_mut(rc);
+            if DUE && element_is_kept(array, key) {
+                return false;
+            }
+            let _ = array.remove_int(key);
             true
         }
         Some(Some(Value::Reference(cell))) => {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 match &mut *guard {
                     Value::Array(rc) => {
-                        let _ = Rc::make_mut(rc).remove_int(key);
+                        let array = Rc::make_mut(rc);
+                        if DUE && element_is_kept(array, key) {
+                            return false;
+                        }
+                        let _ = array.remove_int(key);
                         true
                     }
                     _ => false,
@@ -1480,9 +1519,9 @@ enum CallSetup<'a> {
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn call_fast_setup<'a>(
+fn call_fast_setup<'a, const DUE: bool>(
     fast_table: &'a [FastEntry],
-    fast_stack: &mut FastStack,
+    fast_stack: &mut FastStack<DUE>,
     cur_fn_idx: FunctionIndex,
     cur_fn: &'a FastFunction,
     cur_has_heap: bool,
@@ -1553,6 +1592,15 @@ fn call_fast_setup<'a>(
             .return_mask
             .is_none_or(|m| return_mask_fits(m, TAG_NULL, 0, &fast_stack.heap, consts))
     {
+        let arguments = base + args_base..base + args_base + count;
+        if DUE
+            && fast_stack.release_runs_code(
+                arguments.filter(|_| !by_copy).chain([base + dst as usize]),
+                std::iter::empty(),
+            )
+        {
+            return CallSetup::Bail;
+        }
         if fast_stack.tags[base + dst as usize] == TAG_HEAP
             && !release_dst_slot(
                 fast_stack.bits[base + dst as usize] as u32,
@@ -1634,9 +1682,79 @@ fn call_fast_setup<'a>(
     }
 }
 
+/// The frame that a return leaves.
+struct Returning {
+    base: usize,
+    registers: u8,
+    has_heap: bool,
+    /// The register that is returned.
+    result: Option<u8>,
+    this_slot: u32,
+    this_borrowed: bool,
+    is_constructor: bool,
+}
+
+/// Whether a return would run PHP code: the frame gives up its registers and
+/// its `$this`, and the result replaces what the caller has there.
+///
+/// It takes copies, so that nothing in `run_fast` has to live in memory for
+/// it.
+#[cold]
+#[inline(never)]
+fn return_runs_code<const DUE: bool>(
+    fast_stack: &FastStack<DUE>,
+    (stack, registers): (&CallStack, &Registers),
+    (entry_frame, entry_vm_base): (Frame, usize),
+    frame: Returning,
+) -> bool {
+    let caller = fast_stack.frames.last();
+    let result = frame
+        .result
+        .filter(|_| !frame.is_constructor)
+        .map(|register| frame.base + register as usize);
+    let count = match frame.has_heap || caller.is_none() {
+        true => frame.registers as usize,
+        false => 0,
+    };
+    let held = (frame.base..frame.base + count).filter(|&at| Some(at) != result);
+    let this = fast_stack
+        .heap
+        .get(frame.this_slot as usize)
+        .and_then(Option::as_ref);
+    if let Some(caller) = caller {
+        let destination = caller.base as usize + caller.return_dst as usize;
+        let this = this.filter(|_| !frame.is_constructor && !frame.this_borrowed);
+        return fast_stack.release_runs_code(held.chain([destination]), this.into_iter());
+    }
+    let destination = stack
+        .caller()
+        .zip(entry_frame.destination())
+        .map(|(caller, destination)| caller.base() + destination.index());
+    let outside = (entry_frame.start()..entry_vm_base)
+        .chain(destination)
+        .filter_map(|at| registers.value_at(at));
+    fast_stack.release_runs_code(held, this.into_iter().chain(outside))
+}
+
+/// Whether giving up what these registers hold would run PHP code.
+#[cold]
+#[inline(never)]
+fn registers_run_code(
+    (t, v): (&[u8; 256], &[u64; 256]),
+    heap: &[Option<Value>],
+    registers: impl IntoIterator<Item = Option<usize>>,
+) -> bool {
+    let held = registers
+        .into_iter()
+        .flatten()
+        .filter(|&register| t[register] == TAG_HEAP)
+        .filter_map(|register| heap.get(v[register] as usize)?.as_ref());
+    phera_value::releases_run_code(held)
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn call_noop_slow(
+fn call_noop_slow<const DUE: bool>(
     t: &mut [u8; 256],
     v: &mut [u64; 256],
     dst: usize,
@@ -1645,7 +1763,7 @@ fn call_noop_slow(
     by_copy: bool,
     local_count: u8,
     heap: &mut [Option<Value>],
-    free_heap: &mut Vec<u32>,
+    free_heap: &mut FreeSlots<DUE>,
 ) -> bool {
     for i in 0..count {
         let at = t[args_base + i];
@@ -1660,6 +1778,10 @@ fn call_noop_slow(
         {
             return false;
         }
+    }
+    let arguments = (args_base..args_base + count).filter(|_| !by_copy);
+    if DUE && registers_run_code((t, v), heap, arguments.map(Some).chain([Some(dst)])) {
+        return false;
     }
     if t[dst] == TAG_HEAP && !release_dst_slot(v[dst] as u32, dst, local_count, heap, free_heap) {
         return false;
@@ -1711,13 +1833,13 @@ fn exec_fast_echo(
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_fast(
+pub(crate) fn run_fast<const DUE: bool>(
     code: &CodeTable,
     classes: &mut ClassTable,
     fast_table: &[FastEntry],
     stack: &mut CallStack,
     registers: &mut Registers,
-    fast_stack: &mut FastStack,
+    fast_stack: &mut FastStack<DUE>,
     position: Position,
     entry_fast: &FastFunction,
     entry_fast_ip: usize,
@@ -1783,6 +1905,7 @@ pub(crate) fn run_fast(
     }
 
     fast_stack.reset();
+    debug_assert_eq!(DUE, classes.ids().has_due());
     let mut cur_has_heap =
         fast_stack.load_entry_from_vm(registers, entry_vm_base, entry_fast.reg_count as usize);
 
@@ -3123,6 +3246,9 @@ pub(crate) fn run_fast(
                 Op::Clear => {
                     let r = op.a as usize;
                     if t[r] == TAG_HEAP {
+                        if free_heap.keeps_slot(heap, v[r]) {
+                            break 'frame_loop;
+                        }
                         let idx = v[r] as u32;
                         if let Some(slot) = heap.get_mut(idx as usize) {
                             if let Some(old) = slot.take() {
@@ -3734,7 +3860,7 @@ pub(crate) fn run_fast(
                 }
                 Op::ArrUnsetStepLoop => {
                     let budget = YIELD_AFTER_STEPS.saturating_sub(work).max(1);
-                    match arr_unset_step_loop_helper(
+                    match arr_unset_step_loop_helper::<DUE>(
                         t,
                         v,
                         op.a as usize,
@@ -3761,7 +3887,7 @@ pub(crate) fn run_fast(
                 }
                 Op::ArrSetRegStepLoop => {
                     let budget = YIELD_AFTER_STEPS.saturating_sub(work).max(1);
-                    match arr_set_reg_step_loop_helper(
+                    match arr_set_reg_step_loop_helper::<DUE>(
                         t,
                         v,
                         op.a as usize,
@@ -3807,7 +3933,7 @@ pub(crate) fn run_fast(
                     ip += 1;
                 }
                 Op::ArrUnsetInt => {
-                    if !arr_unset_int_helper(t, v, op.a as usize, op.b as usize, heap) {
+                    if !arr_unset_int_helper::<DUE>(t, v, op.a as usize, op.b as usize, heap) {
                         break 'frame_loop;
                     }
                     ip += 1;
@@ -4350,6 +4476,25 @@ pub(crate) fn run_fast(
                         break 'frame_loop;
                     }
 
+                    if DUE
+                        && return_runs_code(
+                            fast_stack,
+                            (stack, registers),
+                            (entry_frame, entry_vm_base),
+                            Returning {
+                                base,
+                                registers: cur_reg_count,
+                                has_heap: cur_has_heap,
+                                result: (op.op == Op::ReturnReg).then_some(op.a),
+                                this_slot: cur_this_slot,
+                                this_borrowed: cur_this_borrowed,
+                                is_constructor: cur_is_constructor,
+                            },
+                        )
+                    {
+                        break 'frame_loop;
+                    }
+
                     if let Some(caller_fast) = fast_stack.frames.pop() {
                         let (final_t, final_b) = if cur_is_constructor {
                             if cur_has_heap {
@@ -4362,7 +4507,7 @@ pub(crate) fn run_fast(
                             (TAG_HEAP, u64::from(cur_this_slot))
                         } else {
                             if ret_t == TAG_HEAP && op.op == Op::ReturnReg {
-                                t[op.a as usize] = TAG_UNINIT;
+                                fast_stack.tags[base + op.a as usize] = TAG_UNINIT;
                             }
                             if cur_has_heap {
                                 fast_stack.release_frame_heap_recycling(
@@ -4426,7 +4571,7 @@ pub(crate) fn run_fast(
                         break 'frame_loop;
                     };
                     if ret_t == TAG_HEAP && op.op == Op::ReturnReg {
-                        t[op.a as usize] = TAG_UNINIT;
+                        fast_stack.tags[base + op.a as usize] = TAG_UNINIT;
                     }
                     let Some(ret_value) = fast_stack.take_value(ret_t, ret_b, cur_oop.consts)
                     else {
@@ -4625,7 +4770,7 @@ pub(crate) fn run_fast(
                                 )
                         };
                         wrote_scalar
-                            || oop::assign_prop_other_fast(
+                            || oop::assign_prop_other_fast::<DUE>(
                                 classes,
                                 object,
                                 cached,
@@ -4645,7 +4790,7 @@ pub(crate) fn run_fast(
                         {
                             true
                         } else {
-                            oop::assign_prop_other_fast(
+                            oop::assign_prop_other_fast::<DUE>(
                                 classes,
                                 object,
                                 cached,
@@ -4656,7 +4801,7 @@ pub(crate) fn run_fast(
                             )
                         }
                     } else {
-                        oop::assign_prop_other_fast(
+                        oop::assign_prop_other_fast::<DUE>(
                             classes,
                             object,
                             cached,
@@ -4672,6 +4817,9 @@ pub(crate) fn run_fast(
                     ip += 1;
                 }
                 Op::IncDecProp => {
+                    if window!().is_kept(op.a as usize) {
+                        break 'frame_loop;
+                    }
                     let mode = op.c & 3;
                     let is_this = (op.c & 4) != 0;
                     let obj_heap_idx = if is_this {
@@ -4792,6 +4940,20 @@ pub(crate) fn run_fast(
                         break 'frame_loop;
                     };
                     if t[recv_r] != TAG_HEAP {
+                        break 'frame_loop;
+                    }
+                    // The call gives up its receiver, and replaces what
+                    // `dst` holds.
+                    if DUE
+                        && registers_run_code(
+                            (t, v),
+                            heap,
+                            [
+                                receiver_taken.then_some(recv_r),
+                                Some(dst).filter(|&dst| dst != recv_r),
+                            ],
+                        )
+                    {
                         break 'frame_loop;
                     }
                     let recv_heap_idx = v[recv_r] as u32;
@@ -5467,13 +5629,7 @@ pub(crate) fn run_fast(
                             && (cached & oop::NEW_CLASS_NO_CTOR_BIT) != 0
                         {
                             let dst = op.a as usize;
-                            let dst_ok = dst >= cur_local_count as usize
-                                || t[dst] != TAG_HEAP
-                                || heap
-                                    .get(v[dst] as usize)
-                                    .and_then(Option::as_ref)
-                                    .is_none_or(|val| !val.is_reference());
-                            if dst_ok {
+                            if !window!().is_kept(dst) {
                                 let class_idx = crate::classes::ClassIndex::from_number(
                                     (cached & oop::NEW_CLASS_NUM_MASK) - 1,
                                 );
@@ -5792,12 +5948,12 @@ fn oop_load<'a>(
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn materialize_deopt(
+fn materialize_deopt<const DUE: bool>(
     code: &CodeTable,
     classes: &mut ClassTable,
     stack: &mut CallStack,
     registers: &mut Registers,
-    fast_stack: &mut FastStack,
+    fast_stack: &mut FastStack<DUE>,
     entry_frame: Frame,
     entry_reg_count: usize,
     cur_fn_idx: FunctionIndex,
