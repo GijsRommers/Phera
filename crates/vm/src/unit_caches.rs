@@ -522,6 +522,13 @@ pub(crate) enum SiteOutcome {
     /// (`$property->getValue($object)`): the site runs the handler on the
     /// arguments it finds in their registers and stores its value.
     Direct(Getter, crate::calls::native_signature::DirectMasks),
+    /// A public native method with a quiet handler, which the site runs
+    /// (`$parameter->getAttributes()`).
+    Quiet(phera_extension_api::QuietMethod),
+    /// A public native method that needs the whole VM but waits for nothing
+    /// (`$class->getConstructor()`): the batch loop calls it at the site
+    /// (`crate::calls::native_sites`).
+    Sync,
     /// Any other native method: the general sequence that follows prepares
     /// and calls it.
     Native,

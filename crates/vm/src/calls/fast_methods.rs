@@ -25,7 +25,7 @@ use phera_value::{Object, SlotRead, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
-use crate::calls::native_signature::direct_site;
+use crate::calls::native_signature::{direct_site, site_outcome};
 use crate::calls::php_windows::push_php_call;
 use crate::calls::prepared_call::CallKind;
 use crate::calls::window_context::WindowContext;
@@ -987,6 +987,14 @@ impl Machine<'_> {
                 (handler, &masks),
                 destination,
             ),
+            SiteOutcome::Quiet(handler) => {
+                let object = object.clone();
+                self.call_site_quiet(position, (body, site), &object, handler, destination)
+            }
+            SiteOutcome::Sync => {
+                let object = object.clone();
+                self.call_site_sync(position, (body, site), object, destination)
+            }
             SiteOutcome::Native if !site.receiver_taken => {
                 let object = object.clone();
                 self.call_site_native(position, (body, site), &object, destination)
@@ -1210,31 +1218,13 @@ impl Machine<'_> {
                 let MethodBody::Native(entry) = extra.method.body else {
                     return SiteOutcome::Vm;
                 };
-                // A getter, as `run_direct_getter` takes it for `InitMethodCall`.
-                if site.arguments == 0
-                    && entry.params.is_empty()
-                    && packed.visibility() == Visibility::Public
-                    && !Self::shadowed_by_private(
-                        self.classes,
-                        self.caller_scope(position),
-                        key,
-                        packed,
-                    )
-                    && let Some(getter) = entry.direct
-                {
-                    return SiteOutcome::Getter(getter);
-                }
-                // A direct handler with arguments, as `call_site_direct` runs it.
+                let scope = self.caller_scope(position);
                 if packed.visibility() == Visibility::Public
-                    && !Self::shadowed_by_private(
-                        self.classes,
-                        self.caller_scope(position),
-                        key,
-                        packed,
-                    )
-                    && let Some((handler, masks)) = direct_site(entry, site.arguments as usize)
+                    && !Self::shadowed_by_private(self.classes, scope, key, packed)
+                    && let Some(outcome) =
+                        site_outcome(&extra.method, entry, site.arguments as usize)
                 {
-                    return SiteOutcome::Direct(handler, masks);
+                    return outcome;
                 }
                 SiteOutcome::Native
             }

@@ -8,6 +8,7 @@ use std::{
 
 use foldhash::HashMap;
 
+use phera_extension_api::reflection::ReflectorKind;
 use phera_value::{Object, ObjectIds, Value};
 
 use super::method_table::MethodTable;
@@ -46,6 +47,8 @@ pub(crate) struct ClassDefinitions {
     /// Every class, by number.
     numbered: Vec<Rc<Class>>,
     closure: Option<ClassIndex>,
+    /// The built-in reflector classes, by `ReflectorKind`.
+    reflectors: [Option<ClassIndex>; ReflectorKind::ALL.len()],
     pub(crate) has_property_views: bool,
     /// The built-in classes by the process key of their lowercased name, as
     /// class number plus one (0: none).
@@ -68,6 +71,19 @@ impl ClassDefinitions {
                 self.by_key.resize(slot + 1, 0);
             }
             self.by_key[slot] = number + 1;
+        }
+        for (slot, kind) in self.reflectors.iter_mut().zip(ReflectorKind::ALL) {
+            *slot = self
+                .entries
+                .get(&kind.class_name().to_ascii_lowercase())
+                .filter(|class| {
+                    let layout = class.layout.as_ref();
+                    let keys = layout.map_or(&[][..], |layout| layout.keys());
+                    keys.iter()
+                        .map(phera_value::ArrayKey::as_str_bytes)
+                        .eq(kind.properties().iter().map(|name| Some(name.as_bytes())))
+                })
+                .map(|class| class.index);
         }
     }
 
@@ -499,6 +515,35 @@ impl ClassTable {
             }
         }
         self.get_lowercase(&name.to_ascii_lowercase())
+    }
+
+    /// A new object of a built-in reflector class, with a value for each of
+    /// its properties.
+    #[inline(never)]
+    pub(crate) fn allocate_reflector(
+        &mut self,
+        kind: ReflectorKind,
+        names: &[Value],
+    ) -> Option<Rc<Object>> {
+        let native = self.native.definitions();
+        let index = (*native.reflectors.get(kind as usize)?)?;
+        let class = native.numbered.get(index.0 as usize)?.clone();
+        if names.len() != kind.properties().len() {
+            return None;
+        }
+        if names.is_empty() {
+            return Some(self.allocate(class));
+        }
+        let mut slots = [const { None }; 4];
+        for (slot, name) in slots.iter_mut().zip(names) {
+            *slot = Some(name.clone());
+        }
+        let properties = phera_value::Properties::from_inline_slots(
+            class.layout.clone(),
+            names.len() as u8,
+            slots,
+        );
+        Some(self.allocate_with_properties(class, properties))
     }
 
     /// Value-owned leases implement PHP's LIFO reuse without inspecting weak handles.

@@ -36,7 +36,7 @@ pub(crate) enum RelationQuery {
 impl RelationQuery {
     /// PHP's default for the third argument: `is_a` does not look a string
     /// first argument up, `is_subclass_of` does.
-    fn default_allow_string(self) -> bool {
+    pub(crate) fn default_allow_string(self) -> bool {
         matches!(self, Self::IsSubclassOf)
     }
 }

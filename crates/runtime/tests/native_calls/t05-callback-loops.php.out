@@ -1,0 +1,58 @@
+filter
+  {closure:%DIR%/t05-callback-loops.php:15} - [1]
+  array_filter 15 [[3,1,2],"closure"]
+filter key
+  {closure:%DIR%/t05-callback-loops.php:16} - ["b"]
+  array_filter 16 [{"a":1,"b":2},"closure",2]
+filter a
+  {closure:%DIR%/t05-callback-loops.php:17} - [1,"a"]
+  array_filter 17 [{"a":1},"closure",1]
+reduce
+  {closure:%DIR%/t05-callback-loops.php:18} - [14,2]
+  array_reduce 18 [[3,1,2],"closure",10]
+16
+usort
+  {closure:%DIR%/t05-callback-loops.php:20} - [3,1]
+  usort 20 [[3,1,2],"closure"]
+usort changed
+  {closure:%DIR%/t05-callback-loops.php:20} - [3,1]
+  usort 20 [[3,1,2,9],"closure"]
+[1,2,3]
+uksort
+  {closure:%DIR%/t05-callback-loops.php:26} - ["b","a"]
+  uksort 26 [{"b":2,"a":1},"closure"]
+uasort
+  {closure:%DIR%/t05-callback-loops.php:27} - [1,2]
+  uasort 27 [{"a":1,"b":2},"closure"]
+{"b":2,"a":1}
+  {closure:%DIR%/t05-callback-loops.php:31} 1
+  array_filter 2
+gone array_filter 1
+gone array_filter 2
+after array_filter
+  {closure:%DIR%/t05-callback-loops.php:31} 2
+  array_reduce 2
+gone array_reduce 1
+gone array_reduce 2
+after array_reduce
+{closure:%DIR%/t05-callback-loops.php:39}(): Argument #2 ($b) must be of type array, int given 2
+[1,2,3]
+[{"1":2},[3]]
+few: closure/1/- array_filter/2/51 closure/0/72
+filter: closure/1/- array_filter/2/52 closure/0/72
+map: closure/1/- array_map/2/53 closure/0/72
+reduce: closure/2/- array_reduce/2/54 closure/0/72
+usort: closure/2/- usort/2/55 closure/0/72
+uasort: closure/2/- uasort/2/56 closure/0/72
+walk: closure/2/- array_walk/2/57 closure/0/72
+walk by reference: closure/2/- array_walk/2/58 closure/0/72
+walk recursive: closure/2/- array_walk_recursive/2/59 closure/0/72
+any: closure/2/- array_any/2/60 closure/0/72
+any variadic: closure/2/- array_any/2/61 closure/0/72
+find by reference: closure/2/- array_find/2/62 closure/0/72
+preg: closure/1/- preg_replace_callback/3/63 closure/0/72
+preg variadic: closure/1/- preg_replace_callback/3/64 closure/0/72
+udiff: closure/2/- array_udiff/3/65 closure/0/72
+forward: forward_static_call/2/66 closure/0/72
+forward array: closure/1/- forward_static_call_array/2/67 closure/0/72
+call: closure/1/68 closure/0/72

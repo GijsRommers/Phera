@@ -1,0 +1,383 @@
+string(4) "S101"
+
+Warning: Array to string conversion in %DIR%/t06-defined-and-compacted.php on line 22
+string(8) "S10Array"
+ArgumentCountError: define() expects at least 2 arguments, 1 given
+  define/1/9
+  {closure:all():9}/0/7
+  r/1/9
+  all/2/24
+ArgumentCountError: define() expects at least 2 arguments, 0 given
+  define/0/9
+  {closure:all():9}/0/7
+  r/1/9
+  all/2/24
+
+Warning: define(): Argument #3 ($case_insensitive) is ignored since declaration of case-insensitive constants is no longer supported in %DIR%/t06-defined-and-compacted.php on line 9
+bool(true)
+bool(true)
+ArgumentCountError: define() expects at most 3 arguments, 4 given
+  define/4/9
+  {closure:all():9}/0/7
+  r/1/9
+  all/2/24
+ts
+bool(true)
+int(5)
+TypeError: define(): Argument #1 ($constant_name) must be of type string, S2 given
+  define/2/10
+  {closure:all():10}/0/7
+  r/1/10
+  all/2/24
+
+Deprecated: define(): Passing null to parameter #1 ($constant_name) of type string is deprecated in %DIR%/t06-defined-and-compacted.php on line 10
+bool(true)
+bool(true)
+int(5)
+TypeError: define(): Argument #1 ($constant_name) must be of type string, array given
+  define/2/10
+  {closure:all():10}/0/7
+  r/1/10
+  all/2/24
+TypeError: define(): Argument #1 ($constant_name) must be of type string, En given
+  define/2/10
+  {closure:all():10}/0/7
+  r/1/10
+  all/2/24
+bool(true)
+TypeError: define(): Argument #3 ($case_insensitive) must be of type bool, array given
+  define/3/10
+  {closure:all():10}/0/7
+  r/1/10
+  all/2/24
+ts
+bool(false)
+ts
+bool(true)
+ts
+int(5)
+TypeError: function_exists(): Argument #1 ($function) must be of type string, S2 given
+  function_exists/1/11
+  {closure:all():11}/0/7
+  r/1/11
+  all/2/24
+
+Deprecated: function_exists(): Passing null to parameter #1 ($function) of type string is deprecated in %DIR%/t06-defined-and-compacted.php on line 11
+bool(false)
+ValueError: define(): Argument #1 ($constant_name) cannot be a class constant
+  define/2/11
+  {closure:all():11}/0/7
+  r/1/11
+  all/2/24
+bool(true)
+
+Warning: define(): Argument #3 ($case_insensitive) is ignored since declaration of case-insensitive constants is no longer supported in %DIR%/t06-defined-and-compacted.php on line 11
+bool(true)
+
+Warning: compact(): Argument #2 must be string or array of strings, int given in %DIR%/t06-defined-and-compacted.php on line 13
+
+Warning: compact(): Argument #3 must be string or array of strings, float given in %DIR%/t06-defined-and-compacted.php on line 13
+
+Warning: compact(): Argument #3 must be string or array of strings, true given in %DIR%/t06-defined-and-compacted.php on line 13
+
+Warning: compact(): Argument #3 must be string or array of strings, null given in %DIR%/t06-defined-and-compacted.php on line 13
+
+Warning: compact(): Argument #3 must be string or array of strings, S2 given in %DIR%/t06-defined-and-compacted.php on line 13
+
+Warning: compact(): Argument #4 must be string or array of strings, S1 given in %DIR%/t06-defined-and-compacted.php on line 13
+
+Warning: compact(): Undefined variable $no in %DIR%/t06-defined-and-compacted.php on line 13
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+}
+
+Warning: compact(): Undefined variable $zz in %DIR%/t06-defined-and-compacted.php on line 14
+array(1) {
+  ["a"]=>
+  int(1)
+}
+Error: Recursion detected
+  compact/2/15
+  {closure:all():15}/0/7
+  r/1/15
+  all/2/24
+array(1) {
+  ["a"]=>
+  int(1)
+}
+
+Warning: compact(): Argument #1 must be string or array of strings, resource given in %DIR%/t06-defined-and-compacted.php on line 17
+array(0) {
+}
+int(1)
+Error: Cannot call forward_static_call() when no class scope is active
+  forward_static_call/2/18
+  {closure:all():18}/0/7
+  r/1/18
+  all/2/24
+TypeError: forward_static_call_array(): Argument #1 ($callback) must be a valid callback, function "nope" not found or invalid function name
+  forward_static_call_array/2/18
+  {closure:all():18}/0/7
+  r/1/18
+  all/2/24
+string(3) "S91"
+TypeError: {closure:{closure:all():20}:20}(): Argument #1 ($x) must be of type int, array given
+  {closure:{closure:all():20}:20}/1/-
+  preg_replace_callback_array/2/20
+  {closure:all():20}/0/7
+  r/1/20
+  all/2/24
+ArgumentCountError: define() expects at least 2 arguments, 1 given
+  define/1/9
+  {closure:all():9}/0/7
+  r/1/9
+  all/2/24
+ArgumentCountError: define() expects at least 2 arguments, 0 given
+  define/0/9
+  {closure:all():9}/0/7
+  r/1/9
+  all/2/24
+h: define(): Argument #3 ($case_insensitive) is ignored since declaration of case-insensitive constants is no longer supported define/3 {closure:all():9}/0
+h: Constant TWO already defined, this will be an error in PHP 9 define/3 {closure:all():9}/0
+bool(false)
+h: Constant TWO3 already defined, this will be an error in PHP 9 define/3 {closure:all():9}/0
+bool(false)
+ArgumentCountError: define() expects at most 3 arguments, 4 given
+  define/4/9
+  {closure:all():9}/0/7
+  r/1/9
+  all/2/24
+ts
+h: Constant abc already defined, this will be an error in PHP 9 define/2 {closure:all():10}/0
+bool(false)
+int(5)
+TypeError: define(): Argument #1 ($constant_name) must be of type string, S2 given
+  define/2/10
+  {closure:all():10}/0/7
+  r/1/10
+  all/2/24
+h: define(): Passing null to parameter #1 ($constant_name) of type string is deprecated define/2 {closure:all():10}/0
+h: Constant  already defined, this will be an error in PHP 9 define/2 {closure:all():10}/0
+bool(false)
+h: Constant 12 already defined, this will be an error in PHP 9 define/2 {closure:all():10}/0
+bool(false)
+int(5)
+TypeError: define(): Argument #1 ($constant_name) must be of type string, array given
+  define/2/10
+  {closure:all():10}/0/7
+  r/1/10
+  all/2/24
+TypeError: define(): Argument #1 ($constant_name) must be of type string, En given
+  define/2/10
+  {closure:all():10}/0/7
+  r/1/10
+  all/2/24
+h: Constant 1.5 already defined, this will be an error in PHP 9 define/2 {closure:all():10}/0
+bool(false)
+TypeError: define(): Argument #3 ($case_insensitive) must be of type bool, array given
+  define/3/10
+  {closure:all():10}/0/7
+  r/1/10
+  all/2/24
+ts
+bool(false)
+ts
+bool(true)
+ts
+int(5)
+TypeError: function_exists(): Argument #1 ($function) must be of type string, S2 given
+  function_exists/1/11
+  {closure:all():11}/0/7
+  r/1/11
+  all/2/24
+h: function_exists(): Passing null to parameter #1 ($function) of type string is deprecated function_exists/1 {closure:all():11}/0
+bool(false)
+ValueError: define(): Argument #1 ($constant_name) cannot be a class constant
+  define/2/11
+  {closure:all():11}/0/7
+  r/1/11
+  all/2/24
+h: Constant ONE1 already defined, this will be an error in PHP 9 define/2 {closure:all():11}/0
+bool(false)
+h: define(): Argument #3 ($case_insensitive) is ignored since declaration of case-insensitive constants is no longer supported define/3 {closure:all():11}/0
+h: Constant T9 already defined, this will be an error in PHP 9 define/3 {closure:all():11}/0
+bool(false)
+h: compact(): Argument #2 must be string or array of strings, int given compact/5 {closure:all():13}/0
+h: compact(): Argument #3 must be string or array of strings, float given compact/5 {closure:all():13}/0
+h: compact(): Argument #3 must be string or array of strings, true given compact/5 {closure:all():13}/0
+h: compact(): Argument #3 must be string or array of strings, null given compact/5 {closure:all():13}/0
+h: compact(): Argument #3 must be string or array of strings, S2 given compact/5 {closure:all():13}/0
+h: compact(): Argument #4 must be string or array of strings, S1 given compact/5 {closure:all():13}/0
+h: compact(): Undefined variable $no compact/5 {closure:all():13}/0
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+}
+h: compact(): Undefined variable $zz compact/2 {closure:all():14}/0
+array(1) {
+  ["a"]=>
+  int(1)
+}
+Error: Recursion detected
+  compact/2/15
+  {closure:all():15}/0/7
+  r/1/15
+  all/2/24
+array(1) {
+  ["a"]=>
+  int(1)
+}
+h: compact(): Argument #1 must be string or array of strings, resource given compact/1 {closure:all():17}/0
+array(0) {
+}
+int(1)
+Error: Cannot call forward_static_call() when no class scope is active
+  forward_static_call/2/18
+  {closure:all():18}/0/7
+  r/1/18
+  all/2/24
+TypeError: forward_static_call_array(): Argument #1 ($callback) must be a valid callback, function "nope" not found or invalid function name
+  forward_static_call_array/2/18
+  {closure:all():18}/0/7
+  r/1/18
+  all/2/24
+string(3) "S91"
+TypeError: {closure:{closure:all():20}:20}(): Argument #1 ($x) must be of type int, array given
+  {closure:{closure:all():20}:20}/1/-
+  preg_replace_callback_array/2/20
+  {closure:all():20}/0/7
+  r/1/20
+  all/2/24
+LogicException: 
+  im/1/-
+  invoke/2/30
+  {closure:%DIR%/t06-defined-and-compacted.php:30}/0/27
+  shown/1/30
+LogicException: 
+  im/1/-
+  invokeArgs/2/31
+  {closure:%DIR%/t06-defined-and-compacted.php:31}/0/27
+  shown/1/31
+LogicException: 
+  st/1/-
+  invoke/2/32
+  {closure:%DIR%/t06-defined-and-compacted.php:32}/0/27
+  shown/1/32
+LogicException: 
+  st/1/-
+  invokeArgs/2/33
+  {closure:%DIR%/t06-defined-and-compacted.php:33}/0/27
+  shown/1/33
+Error: Unknown named parameter $a
+  invokeArgs/2/34
+  {closure:%DIR%/t06-defined-and-compacted.php:34}/0/27
+  shown/1/34
+LogicException: 
+  __construct/1/-
+  newInstance/1/35
+  {closure:%DIR%/t06-defined-and-compacted.php:35}/0/27
+  shown/1/35
+LogicException: 
+  __construct/1/-
+  newInstanceArgs/1/36
+  {closure:%DIR%/t06-defined-and-compacted.php:36}/0/27
+  shown/1/36
+ArgumentCountError: Too few arguments to function shown(), 0 passed and exactly 1 expected
+  shown/0/-
+  invoke/0/37
+  {closure:%DIR%/t06-defined-and-compacted.php:37}/0/27
+  shown/1/37
+LogicException: 
+  {closure:{closure:%DIR%/t06-defined-and-compacted.php:38}:38}/1/-
+  invoke/1/38
+  {closure:%DIR%/t06-defined-and-compacted.php:38}/0/27
+  shown/1/38
+LogicException: 
+  {closure:{closure:%DIR%/t06-defined-and-compacted.php:39}:39}/1/-
+  invokeArgs/1/39
+  {closure:%DIR%/t06-defined-and-compacted.php:39}/0/27
+  shown/1/39
+TypeError: strlen(): Argument #1 ($string) must be of type string, array given
+  strlen/1/-
+  invoke/1/40
+  {closure:%DIR%/t06-defined-and-compacted.php:40}/0/27
+  shown/1/40
+TypeError: Base::im(): Argument #1 ($x) must be of type int, string given
+  im/1/-
+  invoke/2/30
+  {closure:%DIR%/t06-defined-and-compacted.php:30}/0/27
+  shown/1/30
+TypeError: Base::im(): Argument #1 ($x) must be of type int, string given
+  im/1/-
+  invokeArgs/2/31
+  {closure:%DIR%/t06-defined-and-compacted.php:31}/0/27
+  shown/1/31
+TypeError: Base::st(): Argument #1 ($x) must be of type int, string given
+  st/1/-
+  invoke/2/32
+  {closure:%DIR%/t06-defined-and-compacted.php:32}/0/27
+  shown/1/32
+TypeError: Base::st(): Argument #1 ($x) must be of type int, string given
+  st/1/-
+  invokeArgs/2/33
+  {closure:%DIR%/t06-defined-and-compacted.php:33}/0/27
+  shown/1/33
+Error: Unknown named parameter $a
+  invokeArgs/2/34
+  {closure:%DIR%/t06-defined-and-compacted.php:34}/0/27
+  shown/1/34
+TypeError: Base::__construct(): Argument #1 ($a) must be of type int, string given
+  __construct/1/-
+  newInstance/1/35
+  {closure:%DIR%/t06-defined-and-compacted.php:35}/0/27
+  shown/1/35
+TypeError: Base::__construct(): Argument #1 ($a) must be of type int, string given
+  __construct/1/-
+  newInstanceArgs/1/36
+  {closure:%DIR%/t06-defined-and-compacted.php:36}/0/27
+  shown/1/36
+ArgumentCountError: Too few arguments to function shown(), 0 passed and exactly 1 expected
+  shown/0/-
+  invoke/0/37
+  {closure:%DIR%/t06-defined-and-compacted.php:37}/0/27
+  shown/1/37
+TypeError: {closure:{closure:%DIR%/t06-defined-and-compacted.php:38}:38}(): Argument #1 ($x) must be of type int, string given
+  {closure:{closure:%DIR%/t06-defined-and-compacted.php:38}:38}/1/-
+  invoke/1/38
+  {closure:%DIR%/t06-defined-and-compacted.php:38}/0/27
+  shown/1/38
+TypeError: {closure:{closure:%DIR%/t06-defined-and-compacted.php:39}:39}(): Argument #1 ($x) must be of type int, string given
+  {closure:{closure:%DIR%/t06-defined-and-compacted.php:39}:39}/1/-
+  invokeArgs/1/39
+  {closure:%DIR%/t06-defined-and-compacted.php:39}/0/27
+  shown/1/39
+TypeError: strlen(): Argument #1 ($string) must be of type string, array given
+  strlen/1/-
+  invoke/1/40
+  {closure:%DIR%/t06-defined-and-compacted.php:40}/0/27
+  shown/1/40
+int(4)
+TypeError: Cannot assign string to property Kid::$tp of type ?int
+  setRawValue/2/43
+  {closure:%DIR%/t06-defined-and-compacted.php:43}/0/27
+  shown/1/43
+int(5)
+TypeError: Cannot assign array to property Kid::$tp of type ?int
+  setRawValue/2/43
+  {closure:%DIR%/t06-defined-and-compacted.php:43}/0/27
+  shown/1/43
+NULL
+TypeError: Cannot assign Kid to property Kid::$tp of type ?int
+  setRawValue/2/43
+  {closure:%DIR%/t06-defined-and-compacted.php:43}/0/27
+  shown/1/43
+h: Implicit conversion from float 1.5 to int loses precision setRawValue/2 {closure:%DIR%/t06-defined-and-compacted.php:43}/0
+int(1)
+h: Creation of dynamic property Base::$tp is deprecated setRawValue/2 {closure:%DIR%/t06-defined-and-compacted.php:44}/0
+NULL
+int(4)

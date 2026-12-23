@@ -4,7 +4,7 @@ use phera_extension_api::Flag;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{
-    ClassSelector, MemberInfo, MemberKind, Members, PropertyRead, ReflectorKind,
+    ClassSelector, FunctionTarget, MemberInfo, MemberKind, Members, PropertyRead, ReflectorKind,
 };
 use phera_extension_api::{
     ArrayKey, ConstantValue, Context, MethodEntry, NativeResult, Object, Param, ParamType,
@@ -43,6 +43,14 @@ pub(crate) const METHODS: [MethodEntry; 17] = [
     }),
     MethodEntry::public("getMethod", NAME, |c, o, a| {
         one(c, o, a, MemberKind::Method)
+    })
+    .with_quiet(|env, this, _, args| {
+        let [Some(name)] = args else {
+            return None;
+        };
+        let class = inspect(this, |class: &ReflectedClass| class.info.id).ok()?;
+        let name = String::from_utf8_lossy(name.as_str_bytes()?).into_owned();
+        crate::function::quiet_make(env, &FunctionTarget::LinkedMethod { class, name })
     }),
     MethodEntry::public("getProperty", NAME, |c, o, a| {
         one(c, o, a, MemberKind::Property)
@@ -50,10 +58,7 @@ pub(crate) const METHODS: [MethodEntry; 17] = [
     .with_quiet(|env, this, _, args| {
         let member = quiet_property(env, &reflected_class(this).ok()?, args)??;
         let names = member.property_names.as_ref()?;
-        let object = env.allocate("ReflectionProperty")?;
-        crate::bind_value(&object, Some(names[0].clone()), member.clone()).ok()?;
-        object.set(ArrayKey::str("class"), names[1].clone());
-        Some(Value::Object(object))
+        crate::quiet_reflector(env, ReflectorKind::Property, names, member.clone())
     }),
     MethodEntry::public("getReflectionConstant", NAME, |c, o, a| {
         one(c, o, a, MemberKind::Constant)
@@ -67,7 +72,15 @@ pub(crate) const METHODS: [MethodEntry; 17] = [
     }),
     MethodEntry::public("getConstants", FILTER, constants),
     MethodEntry::public("getConstant", NAME, constant),
-    MethodEntry::public("getConstructor", &[], constructor),
+    MethodEntry::public("getConstructor", &[], constructor).with_quiet(|env, this, _, _| {
+        let class = inspect(this, |class: &ReflectedClass| {
+            crate::frameless::get_constructor(&class.info)
+        });
+        match class.ok()? {
+            Some(class) => crate::function::quiet_make(env, &constructor_of(class)),
+            None => Some(Value::Null),
+        }
+    }),
     MethodEntry::public("getStaticProperties", &[], |c, o, _| {
         property_values(c, o, PropertyRead::Value)
     }),
@@ -126,7 +139,7 @@ fn has(
     let name = argument_name(args);
     if matches!(kind, MemberKind::Method) {
         let class = inspect(this, |class: &ReflectedClass| class.info.id)?;
-        let target = phera_extension_api::reflection::FunctionTarget::LinkedMethod { class, name };
+        let target = FunctionTarget::LinkedMethod { class, name };
         return Ok(Value::Bool(
             engine(context)?.reflect_function(&target).is_ok(),
         ));
@@ -156,10 +169,7 @@ fn one(
     let name = argument_name(args);
     if matches!(kind, MemberKind::Method) {
         let class = inspect(this, |class: &ReflectedClass| class.info.id)?;
-        return crate::function::make(
-            context,
-            phera_extension_api::reflection::FunctionTarget::LinkedMethod { class, name },
-        );
+        return crate::function::make(context, FunctionTarget::LinkedMethod { class, name });
     }
     let class = reflected_class(this)?;
     let declared = engine(context)?.reflect_members(ClassSelector::Linked(class.info.id), kind);
@@ -262,13 +272,14 @@ fn constructor(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]
     let Some(class) = class else {
         return Ok(Value::Null);
     };
-    crate::function::make(
-        context,
-        phera_extension_api::reflection::FunctionTarget::LinkedMethod {
-            class,
-            name: "__construct".into(),
-        },
-    )
+    crate::function::make(context, constructor_of(class))
+}
+
+fn constructor_of(class: u32) -> FunctionTarget {
+    FunctionTarget::LinkedMethod {
+        class,
+        name: "__construct".into(),
+    }
 }
 
 pub(crate) fn member_object(
@@ -283,8 +294,8 @@ pub(crate) fn member_object(
         // By its place in the class's member list, which the VM answers
         // without looking the method up by name.
         let target = match member.method {
-            Some(handle) => phera_extension_api::reflection::FunctionTarget::Member(handle),
-            None => phera_extension_api::reflection::FunctionTarget::Method {
+            Some(handle) => FunctionTarget::Member(handle),
+            None => FunctionTarget::Method {
                 class: member.lookup_class.clone(),
                 name: member.name.clone(),
             },

@@ -351,12 +351,14 @@ fn invoke<'a>(
     Box::pin(async move {
         let function = reflected(this.as_ref())?;
         let object = args::object(&args, 0).cloned();
-        let arguments = match mode {
-            Arguments::Array => argument_array(&args, 1),
-            Arguments::Forwarded(names) => forwarded_arguments(args, 1, names)?,
+        let (name, arguments) = match mode {
+            Arguments::Array => ("ReflectionMethod->invokeArgs", argument_array(&args, 1)),
+            Arguments::Forwarded(names) => (
+                "ReflectionMethod->invoke",
+                forwarded_arguments(args.clone(), 1, names)?,
+            ),
         };
-        engine(context)?
-            .reflect_invoke(function.target.clone(), object, arguments)
-            .await
+        let traced = (name, this, args);
+        crate::function::call(context, traced, function.target.clone(), object, arguments).await
     })
 }

@@ -24,6 +24,31 @@ use crate::Vm;
 use crate::classes::{Method, MethodBody, MethodContext};
 use crate::code_table::FunctionIndex;
 
+/// The environment of a quiet handler called from a function of the loop.
+/// A macro, so that the machine's other parts (its registers) stay free.
+macro_rules! quiet_env {
+    ($machine:expr, $caller:expr) => {
+        $crate::calls::fast_native_methods::QuietEnv {
+            native: $crate::calls::lean_natives::LoopEnv::new(
+                $machine.state,
+                $crate::ini::IniView::new(
+                    $machine.registry,
+                    $machine.ini_overrides,
+                    $machine
+                        .echo
+                        .and_then(|echo| echo.output.web_diagnostics_dev()),
+                ),
+                $machine.code.facts($caller).strict_types(),
+                $machine.property_references,
+            ),
+            code: $machine.code,
+            classes: $machine.classes,
+            reflection: $machine.reflection,
+        }
+    };
+}
+pub(super) use quiet_env;
+
 impl Machine<'_> {
     /// Retain the ordinary call details for named, missing or unhandled arguments.
     pub(super) fn prepare_direct_method(
@@ -232,22 +257,7 @@ impl Machine<'_> {
                     {
                         return None;
                     }
-                    let ini = crate::ini::IniView::new(
-                        self.registry,
-                        self.ini_overrides,
-                        self.echo.and_then(|echo| echo.output.web_diagnostics_dev()),
-                    );
-                    let mut env = QuietEnv {
-                        native: super::lean_natives::LoopEnv::new(
-                            self.state,
-                            ini,
-                            self.code.facts(position.frame.function).strict_types(),
-                            self.property_references,
-                        ),
-                        code: self.code,
-                        classes: self.classes,
-                        reflection: self.reflection,
-                    };
+                    let mut env = quiet_env!(self, position.frame.function);
                     handler(
                         &mut env,
                         context.receiver.as_ref(),
@@ -442,8 +452,32 @@ impl phera_extension_api::MethodEnv for QuietEnv<'_> {
         Some(self.classes.allocate_with_properties(class, template))
     }
 
+    fn reflector(
+        &mut self,
+        kind: phera_extension_api::reflection::ReflectorKind,
+        names: &[Value],
+    ) -> Option<Rc<Object>> {
+        self.classes.allocate_reflector(kind, names)
+    }
+
+    fn reflected_function(
+        &self,
+        target: &phera_extension_api::reflection::FunctionTarget,
+    ) -> Option<Rc<phera_extension_api::reflection::FunctionInfo>> {
+        use phera_extension_api::reflection::FunctionTarget as T;
+        let (class, name) = match target {
+            T::Named(name) => return self.reflection?.named_function(name),
+            T::Method { class, name } => (self.classes.get_ref(class)?.index, name),
+            T::LinkedMethod { class, name } => {
+                (crate::classes::ClassIndex::from_number(*class), name)
+            }
+            _ => return None,
+        };
+        self.reflection?.named_method(class, name).cloned()
+    }
+
     fn class_info(&self, name: &str) -> Option<Rc<phera_extension_api::reflection::ClassInfo>> {
-        self.reflection?.info(self.classes.get(name)?.index)
+        self.reflection?.info(self.classes.get_ref(name)?.index)
     }
 
     fn properties(&self, class: u32) -> Option<phera_extension_api::reflection::Members> {

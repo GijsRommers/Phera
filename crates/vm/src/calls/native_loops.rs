@@ -250,8 +250,7 @@ impl Vm {
             converts_arguments: false,
         });
         if let Err(error) = self.enter_loop_callback_with(&mut arguments) {
-            self.abandon_native_loop();
-            return Err(error);
+            return Err(self.end_failed_loop(error));
         }
         Ok(Some(None))
     }
@@ -399,11 +398,10 @@ impl Vm {
         }
         let site = match entry {
             None => NativeCaller::ArrayMap(arguments),
-            Some(entry) => {
-                let trace = self.native_function_trace(entry.name, &arguments);
-                self.call_stack.recycle_native_arguments(arguments);
-                NativeCaller::Saved(trace)
-            }
+            Some(entry) => NativeCaller::Function {
+                name: entry.name,
+                arguments,
+            },
         };
         self.push_native_callback(site);
         let origin = callee.argument_binding.origin(ArgumentOrigin::Callback);

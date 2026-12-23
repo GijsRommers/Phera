@@ -566,6 +566,34 @@ fn resolve_parent_name<'a>(class: &'a Class, declaring: &str) -> Option<&'a str>
     None
 }
 
+/// The classes the type of a property names, `self` and `parent` as the
+/// class they stand for. `None` for a type whose classes cannot be told by
+/// name alone: `static`, or alternatives of several (`(A&B)|null`).
+pub(crate) fn declared_class_names<'a>(
+    class: &'a Class,
+    property: &'a super::class::PropertyDefault,
+    declared: &'a phera_bytecode::Type,
+) -> Option<Vec<&'a str>> {
+    let display = declared.display.trim_start_matches('?');
+    if display.contains(['(', ')']) {
+        return None;
+    }
+    let separator = if declared.intersection { '&' } else { '|' };
+    let mut names = Vec::new();
+    for raw in display.split(separator) {
+        let name = raw.trim();
+        match name.to_ascii_lowercase().as_str() {
+            "null" | "false" | "true" | "bool" | "int" | "float" | "string" | "array"
+            | "object" | "iterable" | "callable" | "mixed" => {}
+            "static" => return None,
+            "self" => names.push(property.declaring.as_str()),
+            "parent" => names.push(resolve_parent_name(class, &property.declaring)?),
+            _ => names.push(name.trim_start_matches('\\')),
+        }
+    }
+    Some(names)
+}
+
 fn push_class_type_rule(
     class: &Class,
     prop: &super::class::PropertyDefault,
@@ -574,30 +602,10 @@ fn push_class_type_rule(
     rules: &mut Vec<ClassTypeRule>,
     keys_out: &mut Vec<NameKey>,
 ) {
-    let display = declared.display.trim_start_matches('?');
-    if display.contains(['(', ')']) {
+    let Some(names) = declared_class_names(class, prop, declared) else {
         return;
-    }
+    };
     let intersection = declared.intersection;
-    let separator = if intersection { '&' } else { '|' };
-    let mut names: Vec<&str> = Vec::new();
-    for raw in display.split(separator) {
-        let name = raw.trim();
-        let lower_check = name.to_ascii_lowercase();
-        match lower_check.as_str() {
-            "null" | "false" | "true" | "bool" | "int" | "float" | "string" | "array"
-            | "object" | "iterable" | "callable" | "mixed" => continue,
-            "static" => return,
-            "self" => names.push(prop.declaring.as_str()),
-            "parent" => {
-                let Some(parent) = resolve_parent_name(class, &prop.declaring) else {
-                    return;
-                };
-                names.push(parent);
-            }
-            _ => names.push(name.trim_start_matches('\\')),
-        }
-    }
     if names.is_empty() || keys_out.len() + names.len() > u16::MAX as usize {
         return;
     }

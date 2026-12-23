@@ -476,6 +476,18 @@ impl FunctionEntry {
         }
     }
 
+    /// Whether the body awaits PHP code its caller passed to it: a trace
+    /// taken in that code shows the function.
+    pub(crate) fn calls_back(&self) -> bool {
+        matches!(
+            self.handler,
+            NativeFn::Async(_) | NativeFn::DeprecatedAsync(_)
+        ) && self
+            .params
+            .iter()
+            .any(|param| matches!(param.ty, ParamType::Callable))
+    }
+
     /// How many arguments a call must pass at least.
     pub fn min_args(&self) -> usize {
         self.params.iter().filter(|param| !param.optional).count()

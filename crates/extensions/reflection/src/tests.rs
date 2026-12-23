@@ -172,6 +172,7 @@ fn sample_function_info(
         closure_scope: None,
         closure_called: None,
         attributes: Vec::new(),
+        names: std::cell::OnceCell::new(),
     })
 }
 
@@ -190,6 +191,7 @@ fn sample_parameter(name: &str, position: usize) -> ParameterInfo {
         default_display: None,
         internal: false,
         attributes: Vec::new(),
+        name_value: std::cell::OnceCell::new(),
     }
 }
 

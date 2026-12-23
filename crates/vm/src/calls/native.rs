@@ -467,6 +467,12 @@ impl Vm {
                         .await
                         .map(Some);
                 }
+                if self.runs_at_once(*intrinsic, arguments.first(), arguments.get(1)) {
+                    let name = &callee.name;
+                    return self
+                        .traced_synchronous_intrinsic(*intrinsic, name, arguments, origin, dynamic)
+                        .map(Some);
+                }
                 let retained = self.retain_native_arguments(&arguments);
                 let result =
                     Box::pin(self.intrinsic_origin(*intrinsic, arguments, origin, dynamic)).await;

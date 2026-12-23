@@ -477,17 +477,25 @@ impl Vm {
         if let Some(exit) = self.replay_lean(replay)? {
             return Ok(Some(exit));
         }
+        Ok(self.after_handed_back::<TRACK_GENERATORS>(work))
+    }
+
+    /// What a call the loop handed back made due: the batch leaves for it.
+    pub(super) fn after_handed_back<const TRACK_GENERATORS: bool>(
+        &mut self,
+        work: &mut usize,
+    ) -> Option<BatchExit> {
         if self.destructors_due() {
-            return Ok(Some(BatchExit::Destructors));
+            return Some(BatchExit::Destructors);
         }
         if self.pending_callbacks || (TRACK_GENERATORS && self.generator_releases_pending()) {
-            return Ok(Some(BatchExit::Handlers));
+            return Some(BatchExit::Handlers);
         }
         if *work >= YIELD_AFTER_STEPS {
             *work = 0;
-            return Ok(Some(BatchExit::Yield));
+            return Some(BatchExit::Yield);
         }
-        Ok(None)
+        None
     }
 
     /// Publish what a lean call the loop ran raised, and store its result

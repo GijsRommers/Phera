@@ -1,0 +1,247 @@
+//! A method site that calls a native method without preparing the call.
+//!
+//! ```php
+//! $constructor = $class->getConstructor();   // CallMethod
+//! ```
+//!
+//! The written-out call describes itself first: a record on the call stack
+//! with the method, its name and its parameters, then one send for each
+//! argument, then `Call`, which takes all of that apart again. A site that
+//! calls the same public method every time needs none of it. What the
+//! description is for is decided once, when the site resolves
+//! ([`site_outcome`]): the method takes this number of arguments, all by
+//! value. Left for each call are the arguments' own types.
+//!
+//! A quiet handler runs here, in the loop. Any other one borrows the whole
+//! VM, so the loop hands the call back ([`SiteCall`]) and the batch loop
+//! runs it. Whatever needs more than this goes on with the written-out call
+//! and finds everything as it was: an argument to convert, a variable that
+//! is a reference or undefined, a lazy object, a debugger.
+//!
+//! [`site_outcome`]: super::native_signature::site_outcome
+
+use std::rc::Rc;
+
+use phera_bytecode::{Function, MethodSite, Reg};
+use phera_extension_api::{NativeError, NativeMethod, QuietMethod};
+use phera_value::{Object, Value};
+
+use super::execution_loop::{BatchExit, HandedBack, Machine, Position, Step};
+use super::fast_native_methods::quiet_env;
+use super::native_frames::NativeFrame;
+use super::native_signature::{
+    DIRECT_SITE_ARGUMENTS, SYNC_SITE_ARGUMENTS, exact_types, native_type,
+};
+use crate::Vm;
+use crate::classes::{Class, Method, MethodBody};
+
+/// A native method's call, from the loop to the VM. The arguments are
+/// copies: the caller's registers keep theirs.
+pub(crate) struct SiteCall {
+    method: Rc<Method>,
+    receiver: Rc<Object>,
+    arguments: [Value; SYNC_SITE_ARGUMENTS],
+    count: usize,
+    destination: Reg,
+    /// The instruction after `CallMethod`, where the written-out call starts.
+    written_out: usize,
+    /// The register a receiver the call uses up was in.
+    taken_from: Option<usize>,
+}
+
+impl Machine<'_> {
+    /// `CallMethod` of a method with a quiet handler.
+    #[inline(never)]
+    pub(super) fn call_site_quiet(
+        &mut self,
+        position: Position,
+        (body, site): (&Function, &MethodSite),
+        object: &Rc<Object>,
+        handler: QuietMethod,
+        destination: Reg,
+    ) -> Step {
+        let Some(sent) = body.site_arguments.get(site.argument_range()) else {
+            return Step::Done(position.ip);
+        };
+        if !self.runs_lean()
+            || sent.len() > DIRECT_SITE_ARGUMENTS
+            || (self.classes.has_lazy_objects && object.lazy().is_some())
+        {
+            return Step::Done(position.ip);
+        }
+        // Lent out of their registers, and put back in the reverse order: a
+        // variable sent twice is there only once, so that call declines.
+        let base = position.frame.base();
+        let mut arguments: [Option<Value>; DIRECT_SITE_ARGUMENTS] = [None, None, None];
+        for (slot, argument) in arguments.iter_mut().zip(sent) {
+            self.registers
+                .swap_value(base + argument.register().index(), slot);
+        }
+        let lent = &arguments[..sent.len()];
+        let value = if lent
+            .iter()
+            .all(|slot| slot.as_ref().is_some_and(|value| !value.is_reference()))
+        {
+            let mut env = quiet_env!(self, position.frame.function);
+            handler(&mut env, Some(object), object.class.name(), lent)
+        } else {
+            None
+        };
+        for (slot, argument) in arguments.iter_mut().zip(sent).rev() {
+            self.registers
+                .swap_value(base + argument.register().index(), slot);
+        }
+        let Some(value) = value else {
+            return self.call_site_sync(position, (body, site), object.clone(), destination);
+        };
+        if site.receiver_taken {
+            drop(self.registers.take_defined(base + site.receiver.index()));
+        }
+        self.registers.put(base + destination.index(), value);
+        Step::Done(site.after.index())
+    }
+
+    /// `CallMethod` of a method that needs the VM: hands the call back.
+    #[inline(never)]
+    pub(super) fn call_site_sync(
+        &mut self,
+        position: Position,
+        (body, site): (&Function, &MethodSite),
+        receiver: Rc<Object>,
+        destination: Reg,
+    ) -> Step {
+        self.take_site_call(position, (body, site), receiver, destination)
+            .map_or(Step::Done(position.ip), |call| {
+                self.publish(site.after.index());
+                self.stack.handed_back = Some(HandedBack::Method(Box::new(call)));
+                Step::Yield
+            })
+    }
+
+    fn take_site_call(
+        &mut self,
+        position: Position,
+        (body, site): (&Function, &MethodSite),
+        receiver: Rc<Object>,
+        destination: Reg,
+    ) -> Option<SiteCall> {
+        if !self.runs_lean() || (self.classes.has_lazy_objects && receiver.lazy().is_some()) {
+            return None;
+        }
+        let key = self
+            .code
+            .unit_name_key(position.frame.function, site.method);
+        let class = receiver.class.as_any().downcast_ref::<Class>()?;
+        let table = self.classes.method_table(class);
+        let method = &table.extra(table.get(key)?)?.method;
+        let MethodBody::Native(entry) = &method.body else {
+            return None;
+        };
+        if entry.ready.is_some() || !matches!(entry.handler, NativeMethod::Sync(_)) {
+            return None;
+        }
+        let sent = body.site_arguments.get(site.argument_range())?;
+        let base = position.frame.base();
+        let mut arguments = [const { Value::Null }; SYNC_SITE_ARGUMENTS];
+        for ((slot, argument), parameter) in arguments.iter_mut().zip(sent).zip(entry.params) {
+            let register = self.registers.one(base + argument.register().index());
+            let [Some(value)] = register.as_slice() else {
+                return None;
+            };
+            if value.is_reference() || !exact_types(parameter).intersects(native_type(value)) {
+                return None;
+            }
+            *slot = value.clone();
+        }
+        let method = method.clone();
+        let taken_from = site
+            .receiver_taken
+            .then(|| base + site.receiver.index())
+            .inspect(|&register| drop(self.registers.take_defined(register)));
+        Some(SiteCall {
+            method,
+            receiver,
+            arguments,
+            count: sent.len(),
+            destination,
+            written_out: position.ip,
+            taken_from,
+        })
+    }
+}
+
+impl Vm {
+    /// The batch loop's step for a [`SiteCall`]: runs it, then leaves the
+    /// batch for what that made due, or `None` to build the loop again.
+    #[inline(never)]
+    pub(crate) fn after_site_call<const TRACK_GENERATORS: bool>(
+        &mut self,
+        call: SiteCall,
+        work: &mut usize,
+    ) -> Result<Option<BatchExit>, NativeError> {
+        *work += 1;
+        if let Some(exit) = self.run_site_call(call)? {
+            return Ok(Some(exit));
+        }
+        Ok(self.after_handed_back::<TRACK_GENERATORS>(work))
+    }
+
+    /// The method runs with the caller at the written-out `Call`, as its
+    /// line in warnings and traces.
+    fn run_site_call(&mut self, call: SiteCall) -> Result<Option<BatchExit>, NativeError> {
+        let MethodBody::Native(phera_extension_api::MethodEntry {
+            handler: NativeMethod::Sync(handler),
+            ..
+        }) = call.method.body
+        else {
+            return Err(internal_error!("native method site"));
+        };
+        let arguments = &call.arguments[..call.count];
+        let previous = self.native_called_class.take();
+        let pending = self.error_handlers.pending.len();
+        let result = handler(self, Some(&call.receiver), arguments);
+        self.native_called_class = previous;
+        if pending != self.error_handlers.pending.len() {
+            let name = format!("{}->{}", call.method.declaring, call.method.name);
+            self.attach_native_diagnostics(pending, &name, arguments);
+        }
+        match result {
+            Ok(value) => {
+                self.store_result(call.destination, value);
+                Ok(None)
+            }
+            Err(error)
+                if Self::is_reflected_hook(&error)
+                    || crate::lazy_continuation::ReflectInitialize::is_pending(&error) =>
+            {
+                Ok(Some(BatchExit::NativeMethodHook(
+                    call.destination,
+                    Box::new((error, call.method)),
+                )))
+            }
+            // The interpreter runs the instruction again once the class is
+            // loaded: the `CallMethod`.
+            Err(error) if crate::autoload::ClassMiss::is(&error) => {
+                self.write_out_site_call(call);
+                Err(error)
+            }
+            Err(error) => {
+                self.record_native_failure(&error, NativeFrame::Method(&call.method), arguments);
+                Err(error)
+            }
+        }
+    }
+
+    /// Puts the caller back after its `CallMethod`, as if the site had not
+    /// been tried.
+    #[cold]
+    #[inline(never)]
+    fn write_out_site_call(&mut self, call: SiteCall) {
+        if let Some(register) = call.taken_from {
+            self.registers.put(register, Value::Object(call.receiver));
+        }
+        if let Some(frame) = self.call_stack.current_mut() {
+            frame.set_ip(call.written_out);
+        }
+    }
+}

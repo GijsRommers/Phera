@@ -158,10 +158,7 @@ impl Vm {
         {
             let origin = state.origin;
             let entered = self.enter_converted_loop_callback(origin).await;
-            if entered.is_err() {
-                self.abandon_native_loop();
-            }
-            return entered;
+            return entered.map_err(|error| self.end_failed_loop(error));
         }
         let Some(value) = self
             .extension_loop()

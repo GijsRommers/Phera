@@ -197,15 +197,14 @@ fn allocate_reflector<T: Any>(
     names: &[Value],
     state: T,
 ) -> NativeResult {
-    if let Some(object) = engine(context)?.reflect_allocate(kind, names) {
+    let allocated = engine(context)
+        .ok()
+        .and_then(|engine| engine.reflect_allocate(kind, names));
+    if let Some(object) = allocated {
         bind_value(&object, None, state)?;
         return Ok(Value::Object(object));
     }
-    let class = match kind {
-        phera_extension_api::reflection::ReflectorKind::Property => "ReflectionProperty",
-        phera_extension_api::reflection::ReflectorKind::Attribute => "ReflectionAttribute",
-    };
-    let value = context.create_object(class, PhpArray::new())?;
+    let value = context.create_object(kind.class_name(), PhpArray::new())?;
     let Value::Object(object) = &value else {
         return Err(NativeError::error("Reflection object allocation failed"));
     };
@@ -214,6 +213,18 @@ fn allocate_reflector<T: Any>(
         object.set(ArrayKey::str("class"), class.clone());
     }
     Ok(value)
+}
+
+/// [`allocate_reflector`] from a quiet method.
+fn quiet_reflector<T: Any>(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    kind: phera_extension_api::reflection::ReflectorKind,
+    names: &[Value],
+    state: T,
+) -> Option<Value> {
+    let object = env.reflector(kind, names)?;
+    bind_value(&object, None, state).ok()?;
+    Some(Value::Object(object))
 }
 
 fn values(items: impl IntoIterator<Item = Value>) -> NativeResult {

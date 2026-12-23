@@ -84,6 +84,11 @@ impl Vm {
     }
 
     pub(crate) fn warn_duplicate_constant(&mut self, name: &str) {
+        // PHP keeps the namespace in lowercase.
+        let name = match name.rsplit_once('\\') {
+            Some((namespace, name)) => format!("{}\\{name}", namespace.to_ascii_lowercase()),
+            None => name.to_owned(),
+        };
         self.warn(format!(
             "Constant {name} already defined, this will be an error in PHP 9"
         ));

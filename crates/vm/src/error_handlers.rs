@@ -105,6 +105,67 @@ impl Vm {
         mut arguments: Vec<Value>,
         origin: crate::calls::callback_binding::ArgumentOrigin,
     ) -> NativeResult {
+        self.prepare_handler_call(function, &mut arguments, origin)?;
+        if !self.error_handlers.pending.is_empty() {
+            self.drain_error_handlers().await?;
+        }
+        if matches!(function, HandlerFunction::TriggerError) {
+            return self.trigger_error(&arguments).await;
+        }
+        if matches!(
+            function,
+            HandlerFunction::SetException | HandlerFunction::SetError
+        ) && let Some(callback) = arguments.first()
+        {
+            self.autoload_callable(callback).await?;
+        }
+        self.change_handler(function, &arguments)
+    }
+
+    /// Whether the call binds its arguments without a warning and names no
+    /// class that may have to be loaded.
+    pub(crate) fn handler_runs_at_once(
+        &self,
+        function: HandlerFunction,
+        callback: Option<&Value>,
+        levels: Option<&Value>,
+    ) -> bool {
+        if !self.error_handlers.pending.is_empty() {
+            return false;
+        }
+        match function {
+            HandlerFunction::SetException | HandlerFunction::SetError => {
+                matches!(levels, None | Some(Value::Int(_)))
+                    && match callback {
+                        Some(Value::Null | Value::Object(_)) => true,
+                        Some(Value::Array(parts)) => matches!(
+                            parts.get(&phera_value::ArrayKey::Int(0)),
+                            Some(Value::Object(_))
+                        ),
+                        _ => false,
+                    }
+            }
+            HandlerFunction::TriggerError => false,
+            _ => callback.is_none(),
+        }
+    }
+
+    pub(crate) fn handler_at_once(
+        &mut self,
+        function: HandlerFunction,
+        mut arguments: Vec<Value>,
+        origin: crate::calls::callback_binding::ArgumentOrigin,
+    ) -> NativeResult {
+        self.prepare_handler_call(function, &mut arguments, origin)?;
+        self.change_handler(function, &arguments)
+    }
+
+    fn prepare_handler_call(
+        &mut self,
+        function: HandlerFunction,
+        arguments: &mut [Value],
+        origin: crate::calls::callback_binding::ArgumentOrigin,
+    ) -> Result<(), NativeError> {
         let signature = function.signature();
         let tracking = self.error_handlers.error.is_some();
         let previous = if tracking {
@@ -112,18 +173,13 @@ impl Vm {
                 .native_site
                 .replace(crate::error_traces::NativeTrace::new(
                     signature.name,
-                    &arguments,
+                    arguments,
                 ))
         } else {
             None
         };
         let prepared = self.with_argument_origin(origin, |vm| {
-            phera_extension_api::prepare_call(
-                signature.name,
-                signature.parameters,
-                &mut arguments,
-                vm,
-            )
+            phera_extension_api::prepare_call(signature.name, signature.parameters, arguments, vm)
         });
         if tracking {
             self.error_handlers.native_site = previous;
@@ -131,19 +187,18 @@ impl Vm {
         if let Err(error) = prepared {
             self.failed_native = Some(crate::error_traces::NativeTrace::new(
                 signature.name,
-                &arguments,
+                arguments,
             ));
             return Err(error);
         }
-        if !self.error_handlers.pending.is_empty() {
-            self.drain_error_handlers().await?;
-        }
+        Ok(())
+    }
+
+    /// Installs, takes back or reads a handler, with its arguments bound.
+    fn change_handler(&mut self, function: HandlerFunction, arguments: &[Value]) -> NativeResult {
         match function {
             HandlerFunction::SetException | HandlerFunction::SetError => {
-                if let Some(callback) = arguments.first() {
-                    self.autoload_callable(callback).await?;
-                }
-                self.install_handler(function, &arguments)
+                self.install_handler(function, arguments)
             }
             HandlerFunction::RestoreException => {
                 self.error_handlers.exception =
@@ -168,7 +223,7 @@ impl Vm {
                 .as_ref()
                 .map(|handler| handler.callable.clone())
                 .unwrap_or_default()),
-            HandlerFunction::TriggerError => self.trigger_error(&arguments).await,
+            HandlerFunction::TriggerError => Err(internal_error!("handler function")),
         }
     }
 

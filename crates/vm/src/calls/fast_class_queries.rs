@@ -170,6 +170,29 @@ impl ClassTable {
                     Some(Value::Boolean(_)),
                 ],
             ) => Some(class_relations(function, self.loaded_class(name)?)),
+            (ClassFunction::GetParentClass, [Some(name)]) => {
+                let parent = self.loaded_class(name)?.parent.as_ref();
+                Some(parent.map_or(Value::Bool(false), |parent| parent.name_value.clone()))
+            }
+            (
+                ClassFunction::IsA | ClassFunction::IsSubclassOf,
+                [Some(name), Some(target), allow @ ..],
+            ) => {
+                let query = match function {
+                    ClassFunction::IsA => RelationQuery::IsA,
+                    _ => RelationQuery::IsSubclassOf,
+                };
+                let allowed = match allow {
+                    [] => query.default_allow_string(),
+                    [Some(Value::Boolean(allow))] => allow.get(),
+                    _ => return None,
+                };
+                let class = self.loaded_name(name)?;
+                let target = std::str::from_utf8(target.as_str_bytes()?).ok()?;
+                Some(Value::Bool(
+                    allowed && relation_holds(self, query, Some(class.clone()), target),
+                ))
+            }
             (
                 ClassFunction::ClassExists
                 | ClassFunction::InterfaceExists
@@ -209,15 +232,16 @@ impl ClassTable {
         }
     }
 
+    fn loaded_name(&self, name: &Value) -> Option<&Rc<Class>> {
+        self.get_ref(std::str::from_utf8(name.as_str_bytes()?).ok()?)
+    }
+
     /// Only classes already present in the request. A miss may autoload a
     /// class or raise a warning, through the general call.
     pub(crate) fn loaded_class<'a>(&'a self, value: &'a Value) -> Option<&'a Class> {
         match value {
             Value::Object(object) => object.class.as_any().downcast_ref::<Class>(),
-            name => {
-                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-                self.get_ref(name).map(Rc::as_ref)
-            }
+            name => self.loaded_name(name).map(Rc::as_ref),
         }
     }
 }
