@@ -584,16 +584,16 @@ impl Vm {
                 .and_then(|frame| frame.slots(&vm.registers).get(register.index()))
                 .is_some_and(|x| x.is_none())
         };
-        // `$missing += 1` reads a variable that was never assigned. The
-        // slow path warns for it and lets an error handler run before the
-        // result is stored, as PHP does.
+        // `$missing += $nowhere` reads variables that were never assigned.
+        // The slow path warns once for each and lets an error handler run
+        // before the result is stored, as PHP does.
         // A conversion warning can run PHP. Snapshot both operands and let
         // the handler run before committing the assignment. In particular,
         // do not convert the RHS speculatively and again on fallback.
         if unassigned(self, local)
+            || unassigned(self, source)
             || (operator == BinaryOp::Concat
-                && (unassigned(self, source)
-                    || self.operand(local).is_array()
+                && (self.operand(local).is_array()
                     || self.operand(source).is_array()
                     || self.concat_uses_object(local, source)))
         {
@@ -602,10 +602,6 @@ impl Vm {
                 local,
                 src: source,
             })));
-        }
-        // A compiler-elided local snapshot must retain its undefined-variable notice.
-        if unassigned(self, source) {
-            self.read_local(source);
         }
         let reference = self
             .current()
