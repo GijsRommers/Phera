@@ -109,7 +109,8 @@ impl Heap {
                 unreachable!("vacant heap cell must contain a link")
             };
             self.free_head = next as u32;
-            *cell = value;
+            // The link is a number: there is nothing to drop.
+            std::mem::forget(std::mem::replace(cell, value));
             return handle;
         }
         self.grow(value)
@@ -164,7 +165,7 @@ impl Heap {
     /// In line although compiled code has thousands of places that count: one
     /// shared copy made that code a quarter smaller and Laravel 3% slower.
     #[inline]
-    fn release(&mut self, handle: u32) {
+    pub(super) fn release(&mut self, handle: u32) {
         self.rcs[handle as usize] = 0;
         self.drop_slot(handle);
     }
@@ -209,7 +210,15 @@ impl Heap {
     pub(super) fn import(&mut self, value: Value) -> Aot2Val {
         debug_assert!(!value.is_reference());
         match Self::classify(&value) {
-            Ok(word) => word,
+            Ok(word) => {
+                // Most of them are numbers, which own nothing.
+                if matches!(value, Value::String(_) | Value::Array(_)) {
+                    drop(value);
+                } else {
+                    std::mem::forget(value);
+                }
+                word
+            }
             Err(tag) => Aot2Val(tag | u64::from(self.alloc(value, 1))),
         }
     }
@@ -306,6 +315,15 @@ impl Heap {
         }
     }
 
+    /// The word with a reference for whoever gets it.
+    #[inline]
+    pub(super) fn shared(&mut self, word: Aot2Val) -> Aot2Val {
+        if word.is_rc() {
+            self.inc(word);
+        }
+        word
+    }
+
     /// The body keeps a scratch value.
     #[inline]
     fn adopt(&mut self, handle: usize, rc: u32) {
@@ -315,17 +333,28 @@ impl Heap {
 
     #[inline(always)]
     pub(super) fn dec(&mut self, value: Aot2Val) {
+        if self.count_down(value) {
+            self.release(value.handle());
+        }
+    }
+
+    /// Gives up one reference. `true` when it was the last one to a cell,
+    /// which the caller then has to empty.
+    #[inline(always)]
+    pub(super) fn count_down(&mut self, value: Aot2Val) -> bool {
         if Self::is_iterator(value) {
             self.dec_iter(value);
-            return;
+            return false;
         }
-        let handle = value.handle();
-        let rc = &mut self.rcs[handle as usize];
+        let rc = &mut self.rcs[value.handle() as usize];
         debug_assert!(*rc != 0 && *rc & SCRATCH == 0, "released twice");
         *rc = rc.wrapping_sub(1);
-        if *rc == 0 {
-            self.release(handle);
-        }
+        *rc == 0
+    }
+
+    /// Empties the cell of an object [`Heap::count_down`] found dead.
+    pub(super) fn take_dead(&mut self, handle: u32) -> Option<Value> {
+        self.take_slot(handle)
     }
 
     /// The value behind a word. `temp` holds one that has no cell.
@@ -417,6 +446,19 @@ impl Heap {
         let mut a = [0; Aot2Val::SMALL_STR_MAX];
         let mut b = [0; Aot2Val::SMALL_STR_MAX];
         self.bytes(lhs, &mut a) == self.bytes(rhs, &mut b)
+    }
+
+    /// Two strings that fit in one word together.
+    #[inline(always)]
+    pub(super) fn join_short(lhs: Aot2Val, rhs: Aot2Val) -> Option<Aot2Val> {
+        const LENGTH: u32 = 40;
+        const BYTES: u64 = (1 << LENGTH) - 1;
+        if !lhs.is_small_str() || !rhs.is_small_str() {
+            return None;
+        }
+        let (first, second) = (lhs.0 >> LENGTH & 7, rhs.0 >> LENGTH & 7);
+        (first + second <= Aot2Val::SMALL_STR_MAX as u64)
+            .then(|| Aot2Val(lhs.0 + (second << LENGTH) + ((rhs.0 & BYTES) << (8 * first))))
     }
 
     pub(super) fn concat_strings(&mut self, lhs: Aot2Val, rhs: Aot2Val) -> Aot2Val {
@@ -591,6 +633,22 @@ impl Heap {
             }
         };
         Aot2Val::other(Aot2Val::OTHER_ITER, index)
+    }
+
+    /// A loop the interpreter began, which goes on where it stands.
+    pub(super) fn continue_iter(&mut self, state: crate::calls::frame::IteratorState) -> Aot2Val {
+        let array = state.snapshot.unwrap_or_default();
+        let next = match (state.started, state.position) {
+            (true, at) => at.and_then(|at| array.next_position(at)),
+            (false, _) => array.first_position(),
+        };
+        let word = self.add_iter(array);
+        if let Some(iter) = self.iter_mut(word) {
+            iter.next = next;
+            iter.current = state.position;
+            iter.started = state.started;
+        }
+        word
     }
 
     #[inline(always)]

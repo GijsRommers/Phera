@@ -43,6 +43,7 @@ macro_rules! fixture {
 }
 fixture!(loops, "fixtures/aot2/loops.rs");
 fixture!(objects, "fixtures/aot2/objects.rs");
+fixture!(references, "fixtures/aot2/references.rs");
 fixture!(exceptions, "fixtures/aot2/exceptions.rs");
 fixture!(strings, "fixtures/aot2/strings.rs");
 fixture!(split_strings, "fixtures/aot2/split/strings.rs");
@@ -166,6 +167,11 @@ fn properties_and_method_calls() {
             ShadowFrame::STATIC_CLASS,
         ],
     );
+}
+
+#[test]
+fn variables_that_are_references() {
+    Fixture::new("references").check(&references::registry(), &[PLAIN, ShadowFrame::AWAIT_RESULT]);
 }
 
 #[test]

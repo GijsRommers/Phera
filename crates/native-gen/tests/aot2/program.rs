@@ -25,6 +25,7 @@ pub fn natives() -> Vec<Native> {
         frameless: true,
         references: 0,
         returns,
+        accepts: [SoundMask::UNKNOWN; 3],
     };
     let int_or_false = SoundMask(SoundMask::INT.0 | SoundMask::FALSE.0);
     vec![
@@ -59,7 +60,8 @@ impl Program {
             project_root: root.to_path_buf(),
             mode,
             entries: vec!["index.php".into()],
-            include_globs: Vec::new(),
+            // `compile` hides where a file is, and so what it includes.
+            include_globs: vec!["*/*.php".to_owned()],
             exclude_globs: Vec::new(),
             include_dev: false,
             allow: Vec::new(),

@@ -49,7 +49,16 @@ eval('function ephemeral() {} ephemeral();');
     let unit = script_path.canonicalize().unwrap();
     let hash = base16ct::lower::encode_string(&phera_aot::blake2b_128(source.as_bytes()));
     let entry = |ordinal, calls, name| json!({"source_hash": hash, "ordinal": ordinal, "calls": calls, "name": name, "unit": unit});
-    let full: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+    // How many instructions ran is the compiler's business.
+    let read = || {
+        let mut profile: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+        for function in profile["functions"].as_array_mut().unwrap() {
+            let steps = function.as_object_mut().unwrap().remove("steps").unwrap();
+            assert!(steps.is_u64(), "{steps}");
+        }
+        profile
+    };
+    let full = read();
     assert_eq!(
         full,
         json!({
@@ -80,7 +89,7 @@ eval('function ephemeral() {} ephemeral();');
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let trimmed: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+    let trimmed = read();
     assert_eq!(
         trimmed,
         json!({"total_calls": 21, "functions": [entry(2, 15, "recur")]})

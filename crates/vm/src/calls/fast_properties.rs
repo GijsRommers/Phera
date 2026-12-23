@@ -1682,8 +1682,12 @@ pub(crate) fn write_slot_direct(
         .update(|properties| {
             properties.layout()?;
             match properties.slot_mut(slot) {
-                Some(Value::Reference(_)) => Some(false),
                 Some(destination) => {
+                    if destination.is_reference()
+                        && !crate::typed_references::dissolve_property(object, destination)
+                    {
+                        return Some(false);
+                    }
                     if let Some(moved) = value.take() {
                         *destination = moved;
                         Some(true)

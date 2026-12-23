@@ -39,7 +39,7 @@ use crate::classes::property_facts::PropertyFacts;
 use crate::{AccessPath, Vm};
 
 /// The object and the property a one-step path names.
-struct PlainProperty {
+pub(crate) struct PlainProperty {
     object: Rc<Object>,
     class: Rc<Class>,
     key: ArrayKey,
@@ -50,6 +50,17 @@ impl PlainProperty {
     /// The class's declaration of the property, if it declares it.
     fn declared(&self) -> Option<&PropertyDefault> {
         self.class.default_keyed(&self.key, |_| true)
+    }
+
+    /// Its value, if it has one.
+    pub(crate) fn stored(&self) -> Option<Value> {
+        self.object
+            .with_properties(|properties| {
+                properties
+                    .get_at(&self.key, self.slot_hint)
+                    .map(|value| value.deref().clone())
+            })
+            .flatten()
     }
 }
 
@@ -75,15 +86,7 @@ impl Vm {
         let Some(property) = self.plain_property(place, avoid)? else {
             return Ok(false);
         };
-        let value = property
-            .object
-            .with_properties(|properties| {
-                properties
-                    .get_at(&property.key, property.slot_hint)
-                    .map(|v| v.deref().clone())
-            })
-            .flatten();
-        let value = match value {
+        let value = match property.stored() {
             Some(value) => value,
             None if quiet => Value::Null,
             // An undefined or uninitialized property warns or throws there.
@@ -126,10 +129,13 @@ impl Vm {
             .object
             .update(
                 |properties| match properties.get_mut_at(&property.key, property.slot_hint) {
-                    Some(Value::Reference(_)) => false,
                     Some(slot) => {
-                        *slot = value.clone();
-                        true
+                        let is_plain = !slot.is_reference()
+                            || crate::typed_references::dissolve_property(&property.object, slot);
+                        if is_plain {
+                            *slot = value.clone();
+                        }
+                        is_plain
                     }
                     None if creates => {
                         properties.insert_at(
@@ -232,6 +238,16 @@ impl Vm {
             },
             _ => return Ok(None),
         };
+        self.plain_step(object, step, avoid)
+    }
+
+    /// The same for one property step from an object.
+    pub(crate) fn plain_step(
+        &mut self,
+        object: Rc<Object>,
+        step: Step,
+        avoid: PropertyFacts,
+    ) -> Result<Option<PlainProperty>, NativeError> {
         if object.lazy().is_some() {
             return Ok(None);
         }

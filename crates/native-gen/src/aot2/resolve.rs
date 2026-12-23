@@ -11,11 +11,15 @@ use phera_bytecode::facts::{
     AotClassLayout, Assumptions, ClassBound, ClassFlags, ClassRef, DeclUniqueness,
     FunctionBuildFacts, FunctionRef, MethodFlags, PropFlags, SoundMask, SoundType, UnitRef,
 };
-use phera_bytecode::{ClassKind, CompiledUnit, Function, SymbolId, TypeId, TypeMask};
+use phera_bytecode::{
+    CaptureKind, ClassKind, ClosureBinding, CompiledUnit, Function, FunctionId, Instruction as I,
+    SymbolId, TypeId, TypeMask, Visibility,
+};
 
 use phera_vm::aot2::fallback_sites;
 
-use super::classes::{Classes, Linked, PropertySlot, TraitCopy};
+use super::classes::{Classes, Linked, Literal, PropertySlot, TraitCopy};
+use super::guesses::Guesses;
 use super::{Aot2Config, Aot2Program};
 
 /// The most classes one inline class test may list for a target. Hot
@@ -43,13 +47,15 @@ pub struct ProgramLayout {
 }
 
 impl ProgramLayout {
-    /// The operands of files with a function among `used` get numbers, as no
-    /// other code mentions any. `None`: all of them.
+    /// The operands of files with a function among `used` get numbers, and
+    /// the constants of `quoted` files, as no other code mentions any.
+    /// `None`: all of them.
     pub(super) fn new(
         program: &Aot2Program<'_>,
         copies: &[TraitCopy],
-        used: Option<&BTreeSet<FunctionRef>>,
+        used: Option<(&BTreeSet<FunctionRef>, &BTreeSet<UnitRef>)>,
     ) -> Self {
+        let (used, quoted) = used.unzip();
         let copy_unit = UnitRef(program.units.len() as u32);
         let units = used.map(|used| -> BTreeSet<UnitRef> {
             let source = |function: &FunctionRef| match function.unit == copy_unit {
@@ -59,18 +65,20 @@ impl ProgramLayout {
             used.iter().map(source).collect()
         });
         let is_used = |unit| units.as_ref().is_none_or(|units| units.contains(&unit));
-        let sums = |all: bool, count: fn(&CompiledUnit) -> usize| -> Box<[u32]> {
-            let mut next = 0;
-            let mut firsts = vec![0];
-            for (index, unit) in (0..).zip(&program.units) {
-                if all || is_used(UnitRef(index)) {
-                    next += count(unit.unit) as u32;
+        let is_quoted = |unit| quoted.is_some_and(|units| units.contains(&unit));
+        let sums =
+            |is_used: &dyn Fn(UnitRef) -> bool, count: fn(&CompiledUnit) -> usize| -> Box<[u32]> {
+                let mut next = 0;
+                let mut firsts = vec![0];
+                for (index, unit) in (0..).zip(&program.units) {
+                    if is_used(UnitRef(index)) {
+                        next += count(unit.unit) as u32;
+                    }
+                    firsts.push(next);
                 }
-                firsts.push(next);
-            }
-            firsts.into()
-        };
-        let sites = sums(false, |unit| fallback_sites(unit).count());
+                firsts.into()
+            };
+        let sites = sums(&is_used, |unit| fallback_sites(unit).count());
         let mut next = sites[program.units.len()];
         let mut copy_sites = vec![next];
         for (function, copy) in (0..).zip(copies) {
@@ -83,11 +91,13 @@ impl ProgramLayout {
             copy_sites.push(next);
         }
         Self {
-            constants: sums(false, |unit| unit.constants.len()),
-            names: sums(false, |unit| unit.names.len()),
-            symbols: sums(false, |unit| unit.symbols.len()),
-            types: sums(false, |unit| unit.types.len()),
-            functions: sums(true, |unit| unit.functions.len() + 1),
+            constants: sums(&|unit| is_used(unit) || is_quoted(unit), |unit| {
+                unit.constants.len()
+            }),
+            names: sums(&is_used, |unit| unit.names.len()),
+            symbols: sums(&is_used, |unit| unit.symbols.len()),
+            types: sums(&is_used, |unit| unit.types.len()),
+            functions: sums(&|_| true, |unit| unit.functions.len() + 1),
             sites,
             copy_sites: copy_sites.into(),
         }
@@ -168,6 +178,12 @@ pub(super) struct World<'a> {
     owners: BTreeMap<FunctionRef, (ClassRef, MethodFlags)>,
     /// What traits declare themselves: no class yet, so no body either.
     trait_methods: BTreeSet<FunctionRef>,
+    /// The functions of closure expressions, with a bit for each variable
+    /// they capture by reference.
+    closures: BTreeMap<FunctionRef, u64>,
+    /// By lowercase name of a method: the arguments one of them takes by
+    /// reference.
+    references: BTreeMap<String, u64>,
     /// The runtime's native table, by name.
     natives: BTreeMap<&'a str, u32>,
     /// The lowercase names of the runtime's functions.
@@ -176,6 +192,21 @@ pub(super) struct World<'a> {
     names: bool,
     /// The program declares every subclass of its classes.
     hierarchy: bool,
+    pub guesses: Guesses,
+}
+
+/// The parameters by reference, a bit for each.
+pub(super) fn references_of(f: &Function) -> u64 {
+    let parameters = f.parameters.iter().take(64).enumerate();
+    parameters.fold(0, |bits, (index, parameter)| {
+        bits | u64::from(parameter.by_reference) << index
+    })
+}
+
+/// The function a closure expression in `unit` makes objects of.
+pub(super) fn closure_in(unit: UnitRef, function: FunctionId) -> FunctionRef {
+    let function = 1 + function.index() as u32;
+    FunctionRef { unit, function }
 }
 
 impl<'a> World<'a> {
@@ -197,7 +228,55 @@ impl<'a> World<'a> {
         for function in &trait_methods {
             owners.remove(function);
         }
-        Self {
+        let mut closures = BTreeMap::new();
+        // A closure is written behind the function around it.
+        for (unit, code) in (0..).map(UnitRef).zip(&program.units) {
+            let functions = std::iter::once(&code.unit.main).chain(&code.unit.functions);
+            let numbered = (0..)
+                .zip(functions)
+                .map(|(function, f)| (FunctionRef { unit, function }, f));
+            let mut around: Vec<_> = numbered.collect();
+            while let Some((outer, f)) = around.pop() {
+                for (at, op) in f.instructions.iter().enumerate() {
+                    let I::MakeClosure {
+                        function, binding, ..
+                    } = *op
+                    else {
+                        continue;
+                    };
+                    let inner = closure_in(unit, function);
+                    let owner = owners.get(&outer).copied().map(|(class, flags)| {
+                        let is_static = binding == ClosureBinding::Static
+                            || flags.contains(MethodFlags::STATIC);
+                        let flags = if is_static {
+                            MethodFlags::STATIC
+                        } else {
+                            MethodFlags::NONE
+                        };
+                        (class, flags)
+                    });
+                    let is_new = match owner {
+                        Some(owner) => owners.insert(inner, owner) != Some(owner),
+                        None => trait_methods.contains(&outer) && trait_methods.insert(inner),
+                    };
+                    let captures = f.instructions[..at].iter().rev();
+                    let captures = captures.map_while(|op| match op {
+                        I::Capture { kind, .. } => Some(*kind == CaptureKind::Reference),
+                        _ => None,
+                    });
+                    // The last one comes first.
+                    let captures = captures.fold((0u64, 0), |(bits, count), is_reference| {
+                        (bits << 1 | u64::from(is_reference), count + 1)
+                    });
+                    debug_assert!(captures.1 <= 64);
+                    closures.insert(inner, captures.0);
+                    if is_new && let Some(f) = code.unit.functions.get(function.index()) {
+                        around.push((inner, f));
+                    }
+                }
+            }
+        }
+        let mut world = Self {
             layout: ProgramLayout::new(program, &classes.copies, None),
             natives: config
                 .natives
@@ -209,6 +288,8 @@ impl<'a> World<'a> {
             classes,
             owners,
             trait_methods,
+            closures,
+            references: BTreeMap::new(),
             names: config.host_checks_names
                 || program
                     .facts
@@ -220,8 +301,20 @@ impl<'a> World<'a> {
                 .audit
                 .holds
                 .contains(Assumptions::SEALED_HIERARCHY),
+            guesses: Guesses::default(),
             program,
+        };
+        let mut references = BTreeMap::new();
+        for (function, name) in world.methods() {
+            let bits = world
+                .function(function)
+                .map_or(0, |(_, f)| references_of(f));
+            if bits != 0 {
+                *references.entry(name.to_owned()).or_default() |= bits;
+            }
         }
+        world.references = references;
+        world
     }
 
     pub fn class(&self, class: ClassRef) -> &'a AotClassLayout {
@@ -231,6 +324,31 @@ impl<'a> World<'a> {
     /// How the VM links a class of the program.
     pub fn linked(&self, class: ClassRef) -> &Linked {
         self.classes.class(class)
+    }
+
+    /// Every method of a class, with its lowercase name there.
+    pub fn methods(&self) -> impl Iterator<Item = (FunctionRef, &str)> {
+        let linked = self.classes.linked.iter();
+        let methods = linked.flat_map(|linked| &linked.methods);
+        methods.map(|method| (method.function, &*method.name))
+    }
+
+    /// The type of the values a parameter of a compiled body holds.
+    pub fn parameter_in(&self, function: FunctionRef, f: &Function, index: usize) -> SoundType {
+        self.guesses
+            .parameter(function, index)
+            .unwrap_or_else(|| self.declared_parameter(function, f, index))
+    }
+
+    /// What a parameter declares; the captured values of a closure follow
+    /// its parameters.
+    pub fn declared_parameter(
+        &self,
+        function: FunctionRef,
+        f: &Function,
+        index: usize,
+    ) -> SoundType {
+        self.declared_in(function, f.parameters.get(index).and_then(|it| it.ty))
     }
 
     pub fn copies(&self) -> &[TraitCopy] {
@@ -261,12 +379,72 @@ impl<'a> World<'a> {
         }
     }
 
+    /// Whether `function` is the top-level code of a file.
+    pub fn is_main(&self, function: FunctionRef) -> bool {
+        function.function == 0 && (function.unit.0 as usize) < self.program.units.len()
+    }
+
+    /// Whether the variables of the script's top-level code are only ever
+    /// named there, so that a body may keep them to itself: no function
+    /// binds a global or reads `$GLOBALS`, and no code runs that the build
+    /// did not see.
+    pub fn owns_its_globals(&self) -> bool {
+        use phera_bytecode::{Instruction as I, PathBase};
+        let holds = self.program.facts.audit.holds;
+        let sealed = holds.contains(Assumptions::SEALED_NAMES)
+            && holds.contains(Assumptions::SEALED_HIERARCHY);
+        let mut functions = self
+            .program
+            .units
+            .iter()
+            .flat_map(|unit| std::iter::once(&unit.unit.main).chain(&unit.unit.functions));
+        let mut names = self
+            .program
+            .units
+            .iter()
+            .flat_map(|unit| &unit.unit.symbols);
+        let shares = |op: &I| match op {
+            I::BindGlobal { .. } | I::BindDynamicGlobal { .. } | I::Eval { .. } => true,
+            I::Include { .. } => !sealed,
+            _ => false,
+        };
+        !functions.any(|f| {
+            f.instructions.iter().any(shares)
+                || f.paths
+                    .iter()
+                    .any(|path| matches!(path.base, PathBase::Globals | PathBase::GlobalNamed { .. }))
+        })
+            // Without a function of its own it includes files.
+            && !names.any(|name| {
+                let name = name.name.trim_start_matches('\\');
+                name.to_ascii_lowercase().starts_with("spl_autoload")
+            })
+    }
+
     pub fn owner(&self, function: FunctionRef) -> Option<(ClassRef, MethodFlags)> {
         self.owners.get(&function).copied()
     }
 
     pub fn is_trait_method(&self, function: FunctionRef) -> bool {
         self.trait_methods.contains(&function)
+    }
+
+    pub fn is_closure(&self, function: FunctionRef) -> bool {
+        self.closures.contains_key(&function)
+    }
+
+    /// Which of the values `f` is called with are references: a bit for each
+    /// parameter, and behind them for each captured variable.
+    pub fn references(&self, function: FunctionRef, f: &Function) -> u64 {
+        let captured = self.closures.get(&function).copied().unwrap_or(0);
+        let count = f.parameters.len() as u32;
+        let captured = captured.checked_shl(count).unwrap_or(0);
+        captured | references_of(f)
+    }
+
+    /// The arguments some method of this lowercase name takes by reference.
+    pub fn references_named(&self, name: &str) -> u64 {
+        self.references.get(name).copied().unwrap_or(0)
     }
 
     pub fn is_static(&self, function: FunctionRef) -> bool {
@@ -285,6 +463,26 @@ impl<'a> World<'a> {
             .binary_search_by(|class| class.name.as_ref().cmp(name.as_str()))
             .ok()?;
         is_unique(&classes[index]).then_some(ClassRef(index as u32))
+    }
+
+    /// The literal that `$class::$name` stands for in code of
+    /// `scope`, once the class is there.
+    pub fn literal_constant(
+        &self,
+        class: ClassRef,
+        name: &str,
+        scope: Option<ClassRef>,
+    ) -> Option<Literal> {
+        let constant = self.linked(class).constants.get(name)?;
+        let is_visible = match constant.visibility {
+            Visibility::Public => true,
+            Visibility::Protected => scope.is_some_and(|scope| self.derives(scope, constant.class)),
+            Visibility::Private => scope == Some(constant.class),
+        };
+        // `T::NAME` of a trait is an error.
+        (is_visible && self.class(class).kind != ClassKind::Trait)
+            .then_some(constant.literal)
+            .flatten()
     }
 
     /// Whether no class extends `class`.
@@ -366,7 +564,7 @@ impl<'a> World<'a> {
                     },
                     |class| self.instance_type(class),
                 );
-            result = result.union(class);
+            result = self.either(result, class);
         }
         if result.mask == SoundMask::NONE {
             any
@@ -394,6 +592,36 @@ impl<'a> World<'a> {
                     .ancestors
                     .iter()
                     .all(|&at| !self.class(at).ancestors.contains(&base) || certain(at))
+    }
+
+    /// A value of either type. Objects of two classes are ones of the class or
+    /// interface both derive from, the nearest parent first.
+    pub fn either(&self, a: SoundType, b: SoundType) -> SoundType {
+        let joined = a.union(b);
+        let bound = |ty: SoundType| match ty.class {
+            ClassBound::Exact(class) | ClassBound::Within(class)
+                if ty.mask.intersects(SoundMask::OBJECT) =>
+            {
+                Some(class)
+            }
+            _ => None,
+        };
+        if joined.class != ClassBound::Any {
+            return joined;
+        }
+        let (Some(one), Some(other)) = (bound(a), bound(b)) else {
+            return joined;
+        };
+        let above = &self.class(one).ancestors;
+        let shared = std::iter::successors(Some(one), |&class| self.class(class).parent)
+            .take(above.len() + 1)
+            .chain(std::iter::once(other))
+            .chain(above.iter().copied())
+            .find(|&class| self.derives(one, class) && self.derives(other, class));
+        SoundType {
+            mask: joined.mask,
+            class: shared.map_or(ClassBound::Any, ClassBound::Within),
+        }
     }
 
     pub fn callee(&self, unit: usize, symbol: SymbolId) -> Callee {
@@ -617,6 +845,42 @@ impl<'a> World<'a> {
         targets
     }
 
+    /// What a method called on such an object answers, whichever class below
+    /// the known one it is of: an override may narrow the declared type, but
+    /// never widen it. PHP checks that before the first such object exists.
+    pub fn promised(
+        &self,
+        receiver: SoundType,
+        name: &str,
+        scope: Option<ClassRef>,
+    ) -> Option<SoundType> {
+        let (ClassBound::Exact(class) | ClassBound::Within(class)) = receiver.class else {
+            return None;
+        };
+        if !self.names || receiver.mask != SoundMask::OBJECT {
+            return None;
+        }
+        let name = name.to_ascii_lowercase();
+        // A private method of the calling class is no override of this one.
+        let hides = |scope| {
+            let linked = self.linked(scope);
+            !linked.is_complete || linked.method(&name).is_some_and(|m| is_private(m.flags))
+        };
+        if scope.is_some_and(hides) {
+            return None;
+        }
+        let above = self.class(class).ancestors.iter().copied();
+        std::iter::once(class)
+            .chain(above.filter(|&at| self.derives(class, at)))
+            .filter_map(|at| self.linked(at).method(&name))
+            .find_map(|method| {
+                let id = self.function(method.function)?.1.return_type?;
+                (method.flags.contains(MethodFlags::PUBLIC)
+                    && !method.flags.contains(MethodFlags::STATIC))
+                .then(|| self.declared_in(method.function, Some(id)))
+            })
+    }
+
     /// The static method `static::name()` reaches in code of `scope`, when it
     /// is the same for every class of the program that can be the called one.
     pub fn late_static_target(&self, name: &str, scope: ClassRef) -> Option<FunctionRef> {
@@ -725,6 +989,10 @@ impl<'a> World<'a> {
                 ty.classes.iter().any(passes)
             }
     }
+}
+
+fn is_private(flags: MethodFlags) -> bool {
+    flags.contains(MethodFlags::PRIVATE)
 }
 
 fn is_unique(class: &AotClassLayout) -> bool {

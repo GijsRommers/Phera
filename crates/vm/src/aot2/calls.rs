@@ -14,12 +14,14 @@
 //! one of those calls.
 
 use phera_bytecode::{NameId, Reg, TypeMask, Visibility};
-use phera_extension_api::NativeError;
-use phera_value::{ArrayKey, Object, Value};
+use phera_extension_api::{FunctionEntry, NativeError};
+use phera_value::{ArrayKey, Object, PhpArray, Value};
+use smallvec::SmallVec;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::abi::{Aot2Exit, Aot2Site, Aot2Val, NO_THIS, ShadowFrame};
-use super::frames::{Leave, MAX_ARGUMENTS, SHADOWS, call_at};
+use super::frames::{Entered, Leave, MAX_ARGUMENTS, SHADOWS, call_at};
 use super::program::Kind;
 use super::targets::Found;
 use super::world::Target;
@@ -33,6 +35,7 @@ use crate::calls::pending::php_window;
 use crate::calls::prepared_call::CallKind;
 use crate::classes::method_table::MethodKind;
 use crate::classes::{Class, ClassIndex, MethodBody};
+use crate::closures::ClosureState;
 use crate::code_table::FunctionIndex;
 use crate::exceptions::Thrown;
 use crate::function_facts::FunctionShape;
@@ -171,6 +174,17 @@ impl Vm {
     fn fitted(&self, function: FunctionIndex, index: usize, value: Aot2Val) -> Option<Aot2Val> {
         let facts = self.code.facts(function);
         if !facts.takes_value(index) {
+            // A variable, for a parameter that takes one.
+            let heap = self.request_heap();
+            let fits = |value: &Value| {
+                self.code.parameter_masks(function)[index].intersects(crate::types::own_type(value))
+            };
+            let takes = value.is_ref()
+                && self.code.takes_reference(function, index)
+                && (!facts.is_typed(index) || heap.within(value, fits) == Some(true));
+            return takes.then_some(value);
+        }
+        if value.is_ref() {
             return None;
         }
         if !facts.is_typed(index) {
@@ -183,12 +197,21 @@ impl Vm {
         if mask.intersects(TypeMask::FLOAT) && value.is_int48() {
             return Some(Aot2Val::float(value.small_int() as f64));
         }
+        self.is_declared_object(function, index, value)
+            .then_some(value)
+    }
+
+    /// Whether `value` is an object of a class parameter `index` declares.
+    fn is_declared_object(&self, function: FunctionIndex, index: usize, value: Aot2Val) -> bool {
+        let parameter = self.code.function(function).parameters.get(index);
+        let Some(declared) = parameter.and_then(|parameter| parameter.ty) else {
+            return false;
+        };
         if !value.is_object() {
-            return None;
+            return false;
         }
         let object = self.request_heap().cell(value.handle());
-        let declared = self.code.function(function).parameters.get(index)?.ty?;
-        let matches = crate::class_types::fast_class_type_matches(
+        crate::class_types::fast_class_type_matches(
             &self.code,
             &self.classes,
             function,
@@ -197,8 +220,7 @@ impl Vm {
         ) || crate::types::closure_for_callable(
             object,
             &self.code.unit(function).types[declared.index()],
-        );
-        matches.then_some(value)
+        )
     }
 
     /// A complete window of by-value arguments: whether each typed one
@@ -241,7 +263,10 @@ impl Vm {
             || count < facts.required as usize
             || parameters > MAX_ARGUMENTS
         {
-            return self.call_bound(call, args, take);
+            return match self.call_collecting(call, args, take) {
+                Some(exit) => exit,
+                None => self.call_bound(call, args, take),
+            };
         }
         // A complete, by-value argument window already has the callee's
         // representation. Only padding and coercion need a second window.
@@ -250,6 +275,7 @@ impl Vm {
         let mut large;
         let words = if count == parameters
             && facts.takes_values_only()
+            && !args.iter().any(|arg| arg.is_ref())
             && self.typed_arguments_fit(call.function, args)
         {
             args
@@ -285,8 +311,9 @@ impl Vm {
             caller.frame.flags |= (count as u32 + 1) << ShadowFrame::SENT_SHIFT;
         }
         let compiled = self.code.aot2().and_then(|code| code.entry(call.function));
-        if let Some((number, entry)) = compiled
+        if let Some((number, body)) = compiled
             && self.aot2.shadows.len() < SHADOWS
+            && self.are_wanted_words(words, body.wants)
             && let Some(this) = self.body_this(call.this)
         {
             // The caller has already transferred the taken words.
@@ -299,7 +326,7 @@ impl Vm {
                 }
             }
             self.count_aot2_entry(number);
-            let exit = entry(self, this, words);
+            let exit = (body.enter)(self, this, words);
             return match exit {
                 Aot2Exit::Deopt { .. } => {
                     if count < parameters {
@@ -331,6 +358,77 @@ impl Vm {
         self.push_php_frame(frame);
         self.set_called_of(call);
         self.run_callee((stop, start), None, None)
+    }
+
+    /// Calls the body of a variadic function. `None` leaves everything as it
+    /// was: there is no such body, or an argument to convert.
+    fn call_collecting(&mut self, call: PhpCall, args: &[Aot2Val], take: u32) -> Option<Aot2Exit> {
+        let (number, body) = self.code.aot2()?.entry(call.function)?;
+        let facts = self.code.facts(call.function);
+        let parameters = facts.parameters as usize;
+        let fixed = parameters.checked_sub(1)?;
+        if !body.collects
+            || parameters > MAX_ARGUMENTS
+            || args.len() < facts.required as usize
+            || self.aot2.shadows.len() >= SHADOWS
+        {
+            return None;
+        }
+        let mut words = [Aot2Val::UNDEF; MAX_ARGUMENTS];
+        let count = args.len().min(fixed);
+        for (index, &arg) in args[..count].iter().enumerate() {
+            words[index] = self.fitted(call.function, index, arg)?;
+        }
+        let extra = &args[count..];
+        let mask = u32::from(self.code.parameter_masks(call.function)[fixed].0);
+        let fits = |&arg: &Aot2Val| {
+            let is_typed = || {
+                self.aot2_mask(arg) & mask != 0
+                    || self.is_declared_object(call.function, fixed, arg)
+            };
+            !arg.is_ref() && (!facts.is_typed(fixed) || is_typed())
+        };
+        if !extra.iter().all(fits) {
+            return None;
+        }
+        // Only the first ones can be more than their declared types.
+        if !self.are_wanted_words(&words[..parameters], body.wants) {
+            return None;
+        }
+        let this = self.body_this(call.this)?;
+        if std::mem::take(&mut self.aot2.spread)
+            && let Some(caller) = self.aot2.shadows.last_mut()
+        {
+            caller.frame.flags |= (args.len() as u32 + 1) << ShadowFrame::SENT_SHIFT;
+        }
+        words[fixed] = self.collected(extra, take.checked_shr(count as u32).unwrap_or(0));
+        for (index, &word) in words[..count].iter().enumerate() {
+            if take >> index & 1 == 0 && word.is_rc() {
+                self.request_heap_mut().inc(word);
+            }
+        }
+        self.count_aot2_entry(number);
+        Some(match (body.enter)(self, this, &words[..parameters]) {
+            exit @ Aot2Exit::Deopt { .. } => {
+                if args.len() < parameters {
+                    self.record_passed(args.len());
+                }
+                self.resume_body(exit, call.function, number)
+            }
+            exit => exit,
+        })
+    }
+
+    /// See [`super::abi::Aot2Runtime::collect`].
+    pub(super) fn collected(&mut self, args: &[Aot2Val], take: u32) -> Aot2Val {
+        if args.is_empty() {
+            return Aot2Val::EMPTY_ARR;
+        }
+        let values = args.iter().enumerate().map(|(index, &arg)| {
+            self.take_argument(arg, take.checked_shr(index as u32).unwrap_or(0) & 1 != 0)
+        });
+        let array = PhpArray::from_values(values, args.len());
+        self.request_heap_mut().import(Value::Array(Rc::new(array)))
     }
 
     fn body_this(&self, this: This) -> Option<u32> {
@@ -402,7 +500,7 @@ impl Vm {
         let calls = self.call_stack.call_depth();
         // A lookup that fails is repeated by the interpreter, which reports
         // it; so is a call that would bind a variable.
-        if prepare(self).is_err() || self.binds_reference(args.len()) {
+        if prepare(self).is_err() || self.lacks_reference(args) {
             self.call_stack.truncate_calls(calls);
             self.registers.truncate(start);
             return Aot2Exit::DECLINED;
@@ -413,7 +511,11 @@ impl Vm {
             return Aot2Exit::DECLINED;
         };
         for (index, &arg) in args.iter().enumerate() {
-            let value = self.take_argument(arg, take >> index & 1 != 0);
+            let mut value = self.take_argument(arg, take >> index & 1 != 0);
+            if arg.is_ref() && !self.takes_variable(index) {
+                let plain = value.deref().clone();
+                value = plain;
+            }
             if let Err(error) = self.store_sent_value(index, value) {
                 return self.run_callee((stop, start), Some(Err(error)), None);
             }
@@ -431,15 +533,118 @@ impl Vm {
         }
     }
 
-    fn binds_reference(&self, count: usize) -> bool {
+    /// A built-in that writes to variables of the waiting body, called as
+    /// `Init`, the sends and `Call` do: one with callbacks, with more
+    /// arguments than a link describes, or with one to convert. `refs` marks
+    /// the variables. Each gets back what the call left in it.
+    #[inline(never)]
+    pub(super) fn native_by_frame(
+        &mut self,
+        entry: FunctionEntry,
+        args: &mut [Aot2Val],
+        take: u32,
+        refs: u32,
+    ) -> Aot2Exit {
+        if args.len() > MAX_ARGUMENTS {
+            return Aot2Exit::DECLINED;
+        }
+        self.flush_shadows();
+        let place = (self.call_stack.depth(), self.registers.len());
+        let calls = self.call_stack.call_depth();
+        let callee = self.code.native_callee(entry);
+        let is_variable = |index: usize| refs >> index & 1 != 0;
+        let destination = match self.prepare_call(callee) {
+            Ok(()) if self.binds_variables(args.len(), is_variable) => self.result_register(),
+            _ => None,
+        };
+        let Some(destination) = destination else {
+            self.call_stack.truncate_calls(calls);
+            self.registers.truncate(place.1);
+            return Aot2Exit::DECLINED;
+        };
+        let mut cells: SmallVec<[(usize, Rc<RefCell<Value>>); 2]> = SmallVec::new();
+        let mut sent = Ok(());
+        for (index, arg) in args.iter_mut().enumerate() {
+            let value = if is_variable(index) && !arg.is_ref() {
+                let word = std::mem::replace(arg, Aot2Val::UNDEF);
+                let cell = Rc::new(RefCell::new(self.request_heap_mut().take(word)));
+                cells.push((index, cell.clone()));
+                Value::Reference(cell)
+            } else {
+                let value = self.take_argument(*arg, take >> index & 1 != 0);
+                match value {
+                    Value::Reference(cell) if !is_variable(index) => cell.borrow().clone(),
+                    value => value,
+                }
+            };
+            if sent.is_ok() {
+                sent = self.store_sent_value(index, value);
+            }
+        }
+        let exit = match sent.and_then(|()| self.enter_prepared_call(None)) {
+            Ok(CallEntry::Native) => {
+                let result = self.call_lean_native(destination);
+                self.after_native(place, result, destination)
+            }
+            Ok(CallEntry::Php) => self.run_callee(place, None, None),
+            Ok(CallEntry::ConvertStrings) => {
+                self.suspend(place, Ok(BatchExit::BindCall(destination)))
+            }
+            Err(error) => self.run_callee(place, Some(Err(error)), None),
+        };
+        let mut shared = false;
+        for (index, cell) in cells {
+            args[index] = match Rc::try_unwrap(cell).map(RefCell::into_inner) {
+                Ok(value) => self.request_heap_mut().import(value),
+                Err(cell) => {
+                    shared = true;
+                    self.request_heap_mut().import_reference(cell)
+                }
+            };
+        }
+        match shared {
+            true => self.leave_with_reference(exit),
+            false => exit,
+        }
+    }
+
+    /// A variable became a reference that something else holds too, and the
+    /// body has code for it as a value only.
+    #[cold]
+    pub(super) fn leave_with_reference(&mut self, exit: Aot2Exit) -> Aot2Exit {
+        match exit {
+            Aot2Exit::Return(word) => {
+                self.aot2.answer = Some(self.request_heap_mut().take(word));
+            }
+            Aot2Exit::Exception => {
+                if let Some(Value::Object(object)) = self.aot2.exception.take() {
+                    self.aot2.leave = Some(Err(Thrown::from_object(object).into_error()));
+                }
+            }
+            Aot2Exit::Deopt { .. } => {}
+        }
+        LEFT
+    }
+
+    /// Whether the prepared call takes exactly these arguments by reference.
+    fn binds_variables(&self, count: usize, is_variable: impl Fn(usize) -> bool) -> bool {
+        CallView::top(&self.code, &self.call_stack).is_ok_and(|view| !view.is_extract())
+            && (0..count).all(|index| self.takes_variable(index) == is_variable(index))
+    }
+
+    /// Whether the prepared call takes a variable where the body sent a value.
+    fn lacks_reference(&self, args: &[Aot2Val]) -> bool {
         let Ok(view) = CallView::top(&self.code, &self.call_stack) else {
             return true;
         };
-        if view.is_extract() {
-            return true;
-        }
-        let parameters = view.parameters();
-        (0..count).any(|index| {
+        view.is_extract()
+            || (0..args.len()).any(|index| !args[index].is_ref() && self.takes_variable(index))
+    }
+
+    /// Whether parameter `index` of the prepared call is by reference.
+    fn takes_variable(&self, index: usize) -> bool {
+        CallView::top(&self.code, &self.call_stack).is_ok_and(|view| {
+            let parameters = view.parameters();
             parameters
                 .receiving(index)
                 .is_some_and(|parameter| parameters.by_reference(parameter))
@@ -454,6 +659,10 @@ impl Vm {
         result: Result<Option<BatchExit>, NativeError>,
         destination: Reg,
     ) -> Aot2Exit {
+        let result = match result {
+            Ok(Some(exit)) => self.settle(exit, place.0),
+            result => result,
+        };
         match result {
             Ok(None) if self.call_stack.depth() > place.0 => {
                 self.run_callee(place, None, Some(destination))
@@ -564,6 +773,7 @@ impl Vm {
             || self.object_ids.has_due()
             || !self.aot2_world_holds()
         {
+            self.note_reason(|| "a destructor, a handler or a declaration".to_owned());
             self.aot2.answer = Some(value);
             return LEFT;
         }
@@ -574,12 +784,24 @@ impl Vm {
         Aot2Exit::Return(self.request_heap_mut().import(value))
     }
 
+    /// Why bodies are about to leave, for the statistics.
+    #[inline]
+    fn note_reason(&mut self, reason: impl FnOnce() -> String) {
+        if self.code.aot2().is_some_and(|code| code.program.records()) {
+            self.aot2.reason = reason();
+        }
+    }
+
     /// Ends the arrangement: every waiting body hands over its frame, and
     /// the interpreter goes on with `leave` on top of them.
     #[cold]
     #[inline(never)]
     pub(super) fn suspend(&mut self, (stop, start): (usize, usize), leave: Leave) -> Aot2Exit {
         self.lift(stop, start);
+        self.note_reason(|| match &leave {
+            Ok(exit) => exit.describe(),
+            Err(error) => format!("{error:?}"),
+        });
         self.aot2.leave = Some(leave);
         LEFT
     }
@@ -790,6 +1012,11 @@ impl Vm {
         {
             return Aot2Exit::DECLINED;
         }
+        if let Value::Object(closure) = &callee
+            && let Some(exit) = self.call_closure(closure, args, take)
+        {
+            return exit;
+        }
         self.call_prepared(args, take, move |vm| {
             if let Value::Object(object) = &callee {
                 let parts = (&mut vm.call_stack, &mut vm.registers);
@@ -801,6 +1028,157 @@ impl Vm {
             let callee = vm.resolve_callable_for(&callee, usage)?;
             vm.prepare_call(callee)
         })
+    }
+
+    /// What a closure expression in the function `func` makes.
+    pub(super) fn closure_object(
+        &mut self,
+        number: u32,
+        (this, func): (u32, u32),
+        flags: u32,
+        captures: &[Aot2Val],
+    ) -> Option<Rc<Object>> {
+        use super::abi::{STATIC_AROUND, STATIC_CLOSURE};
+        let function = self.aot2_function(number)?;
+        let context = match self.aot2_scope(func) {
+            None => None,
+            Some(scope) => {
+                let scope = self.classes.class(scope).clone();
+                let (receiver, called) = if flags & STATIC_AROUND != 0 {
+                    let called = self.aot2.class_index(this)?;
+                    (None, self.classes.class(called).clone())
+                } else {
+                    let receiver = self.request_heap().object(this)?.clone();
+                    let called = self.class_of_object(&receiver).ok()?;
+                    (Some(receiver), called)
+                };
+                Some(crate::classes::MethodContext {
+                    receiver: receiver.filter(|_| flags & STATIC_CLOSURE == 0),
+                    scope,
+                    called,
+                    invocation: crate::classes::Invocation::Method,
+                })
+            }
+        };
+        self.settle_objects();
+        let body = self.code.function(function);
+        let statics = (!body.statics.is_empty()).then(Default::default);
+        let first = self.code.facts(function).unit_first;
+        let local = function.index() - self.code.declared(first, 0).index();
+        let callee = self.code.cache(first).closure_signature(local, || {
+            Rc::new(crate::closures::closure_callee(&self.code, function))
+        });
+        let heap = self.request_heap();
+        let captures = captures
+            .iter()
+            .map(|&word| (!word.is_undef()).then(|| heap.export(word)))
+            .collect();
+        let binding = match flags & STATIC_CLOSURE {
+            0 => phera_bytecode::ClosureBinding::Bound,
+            _ => phera_bytecode::ClosureBinding::Static,
+        };
+        self.allocate_closure(ClosureState {
+            origin: crate::closures::ClosureOrigin::Lexical,
+            callee,
+            captures,
+            context,
+            binding,
+            statics,
+        })
+        .ok()
+    }
+
+    /// Calls the compiled function of a closure with arguments it takes as
+    /// they are.
+    fn call_closure(
+        &mut self,
+        closure: &Rc<Object>,
+        args: &[Aot2Val],
+        take: u32,
+    ) -> Option<Aot2Exit> {
+        let function = crate::closures::closure_function(closure)?;
+        let (number, body) = self.code.aot2()?.entry(function)?;
+        let references = body.closure?.references;
+        let facts = self.code.facts(function);
+        let (parameters, required) = (facts.parameters as usize, facts.required as usize);
+        let captures = usize::from(self.code.function(function).captures);
+        let arity = parameters + captures;
+        if facts.shape != FunctionShape::Plain
+            || args.len() > parameters
+            || args.len() < required
+            || arity > MAX_ARGUMENTS
+            || self.aot2.shadows.len() >= SHADOWS
+        {
+            return None;
+        }
+        let mut words = [Aot2Val::UNDEF; MAX_ARGUMENTS];
+        for (index, &arg) in args.iter().enumerate() {
+            words[index] = self.fitted(function, index, arg)?;
+        }
+        let sent = body
+            .wants
+            .partition_point(|want| (want.slot as usize) < parameters);
+        let (wants, captured) = body.wants.split_at(sent);
+        if !self.are_wanted_words(&words[..parameters], wants) {
+            return None;
+        }
+        {
+            let native = closure.native.borrow();
+            let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
+            let agrees = |(index, value): (usize, &Option<Value>)| {
+                let is_reference = matches!(value, Some(Value::Reference(_)));
+                is_reference == (references >> index & 1 != 0)
+            };
+            if state.captures.len() != captures || !state.captures.iter().enumerate().all(agrees) {
+                return None;
+            }
+            let fits = |want: &super::program::Wanted| {
+                let value = state.captures[want.slot as usize - parameters].as_ref();
+                value.is_some_and(|value| self.is_wanted(value, want))
+            };
+            if !captured.iter().all(fits) {
+                return None;
+            }
+        }
+        let this = self.entered_closure(function, closure)?;
+        let native = closure.native.borrow();
+        if let Some(state) = native.as_ref()?.downcast_ref::<ClosureState>() {
+            for (word, value) in words[parameters..].iter_mut().zip(&state.captures) {
+                if let Some(value) = value {
+                    *word = self.request_heap_mut().import_any(value.clone());
+                }
+            }
+        }
+        drop(native);
+        for (index, &word) in words[..args.len()].iter().enumerate() {
+            if take >> index & 1 == 0 && word.is_rc() {
+                self.request_heap_mut().inc(word);
+            }
+        }
+        if std::mem::take(&mut self.aot2.spread)
+            && let Some(caller) = self.aot2.shadows.last_mut()
+        {
+            caller.frame.flags |= (args.len() as u32 + 1) << ShadowFrame::SENT_SHIFT;
+        }
+        self.count_aot2_entry(number);
+        self.enter_closure(closure.clone());
+        let handle = match &this {
+            Entered::Object(this) => this.handle(),
+            Entered::Class(class) => *class,
+            Entered::None => NO_THIS,
+        };
+        let mut exit = (body.enter)(self, handle, &words[..arity]);
+        if matches!(exit, Aot2Exit::Deopt { .. }) {
+            if args.len() < parameters {
+                self.record_passed(args.len());
+            }
+            exit = self.resume_body(exit, function, number);
+        }
+        self.aot2.closures.pop();
+        if let Entered::Object(this) = this {
+            self.request_heap_mut().dec(this);
+        }
+        Some(exit)
     }
 
     pub(super) fn slow_clone(&mut self, object: Aot2Val) -> Aot2Exit {
@@ -894,6 +1272,29 @@ impl Vm {
                 Aot2Exit::Return(Aot2Val::NULL)
             }
             exit => exit,
+        }
+    }
+}
+
+impl BatchExit {
+    /// For the statistics of compiled code.
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            Self::Instruction(instruction) => format!("{instruction:?}"),
+            Self::NativeCall(_) => "a native call that may wait".to_owned(),
+            Self::NativeView(..) => "a property getter".to_owned(),
+            Self::NativeMethodHook(..) => "a property hook".to_owned(),
+            Self::BindCall(_) => "an argument with __toString".to_owned(),
+            Self::Compare(_) | Self::CompareBranch { .. } => "a comparison".to_owned(),
+            Self::UndefinedBinary { .. } | Self::UndefinedBinaryBranch { .. } => {
+                "an undefined operand".to_owned()
+            }
+            Self::Returned(_) => "a return".to_owned(),
+            Self::GeneratorSuspended => "a generator".to_owned(),
+            Self::Yield => "its share of time".to_owned(),
+            Self::Handlers => "a handler".to_owned(),
+            Self::Destructors => "a destructor".to_owned(),
+            Self::GeneratorTracking => "the first generator".to_owned(),
         }
     }
 }

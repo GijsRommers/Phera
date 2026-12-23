@@ -266,3 +266,127 @@ echo padded('X', 5, 'long enough', STR_PAD_LEFT), padded('ABCDE', 5, '', 42), "\
 echo padded('x', 7, '-', STR_PAD_RIGHT), "\n";
 echo thrown(fn () => padded('x', 2, '', STR_PAD_LEFT)), "\n";
 echo thrown(fn () => padded('x', 2, '0', 42)), "\n";
+
+/** Constants in variables, lent to natives by value and beside an output. */
+function lent(string $text): string
+{
+    $line = 'get,api,ping';
+    $pattern = '~^/archive/(\d+)$~';
+    $out = '';
+    for ($i = 0; $i < 3; ++$i) {
+        $parts = explode(',', $line);
+        $out .= count($parts) . strlen($line) . implode('/', $parts);
+        if (preg_match($pattern, $text, $match)) {
+            $out .= $match[1];
+        }
+        $line = $line . $i;
+    }
+    if (!preg_match('~(\w+)~', $text, $word)) {
+        throw new InvalidArgumentException($text);
+    }
+    return $out . $word[1] . $line . $pattern;
+}
+
+foreach (['/archive/42', 'other', '!'] as $text) {
+    echo thrown(fn () => print(lent($text))), "\n";
+}
+
+/** Natives that are answered from short strings and numbers. */
+function classes(string $c): string
+{
+    return implode('', array_map(intval(...), [
+        ctype_alnum($c), ctype_alpha($c), ctype_digit($c), ctype_lower($c),
+        ctype_punct($c), ctype_space($c), ctype_upper($c), ctype_xdigit($c),
+    ]));
+}
+
+foreach (['a', 'Z9', '7', ' ', "\t\v", '-', '', "\x80", "a\0", 'longer than a word', '0123456789abcdef'] as $text) {
+    echo bin2hex($text), ' ', classes($text), "\n";
+}
+
+function digit($c): bool
+{
+    return ctype_digit($c);
+}
+
+set_error_handler(function (int $level, string $message, string $file, int $line) {
+    echo "[$level] $message line $line\n";
+    return true;
+});
+var_dump(digit('5'), digit(5), digit(256), digit(null), digit([]), digit(1.5));
+
+function parts(string $text, int $start, ?int $length): string
+{
+    return json_encode([
+        substr($text, $start), substr($text, $start, $length), trim($text), ltrim($text), rtrim($text),
+        strtolower($text), strtoupper($text),
+    ]);
+}
+
+foreach (['', 'a', ' aB ', "\n Hello World\0", '   ', 'UPPER', 'lower case'] as $text) {
+    foreach ([[0, null], [1, 2], [-3, 2], [2, -1], [9, 1], [-99, 3], [1, -9], [0, 0], [PHP_INT_MIN, PHP_INT_MAX]] as [$start, $length]) {
+        echo parts($text, $start, $length), "\n";
+    }
+}
+
+function places(string $text, string $part, int $from): string
+{
+    return json_encode([
+        strpos($text, $part), str_contains($text, $part), str_starts_with($text, $part),
+        str_ends_with($text, $part), strcmp($text, $part), strpos($text, $part, $from),
+    ]);
+}
+
+foreach ([['', ''], ['abc', ''], ['abcabc', 'bc'], ['abcabc', 'bcd'], ['aab', 'ab'], ['a', 'abc'], ["x\0y", "\0"]] as [$text, $part]) {
+    foreach ([0, 1, -1, 3, 99] as $from) {
+        echo thrown(fn () => print(places($text, $part, $from))), "\n";
+    }
+}
+
+function numbers($a, $b): void
+{
+    var_dump(max($a, $b), min($a, $b));
+}
+
+function whole(int|float $a): void
+{
+    var_dump(floor($a), ceil($a));
+}
+
+foreach ([[1, 2], [2, 1], [1.5, 1.5], [-2.5, 0.5], ['10', 9], [PHP_INT_MAX, 1], [[1, 2], [1, 3]]] as [$a, $b]) {
+    numbers($a, $b);
+}
+foreach ([1.5, -1.5, 3, INF, -0.2, 1e300] as $a) {
+    whole($a);
+}
+
+function most(array $list): int
+{
+    return max($list) - min($list);
+}
+
+function divided(int $a, int $b): int
+{
+    return intdiv($a, $b);
+}
+
+echo most([3, 9, 4]), "\n";
+foreach ([[7, 2], [-7, 2], [7, 0], [PHP_INT_MIN, -1], [PHP_INT_MAX, 3]] as [$a, $b]) {
+    echo thrown(fn () => print(divided($a, $b))), "\n";
+}
+echo thrown(fn () => most([])), "\n";
+foreach (['A', '', 'AB'] as $c) {
+    var_dump(ordinal($c));
+}
+function ordinal(string $c): int
+{
+    return ord($c);
+}
+foreach ([65, 256, -1, 255] as $code) {
+    echo bin2hex(character($code)), "\n";
+}
+function character(int $code): string
+{
+    return chr($code);
+}
+restore_error_handler();

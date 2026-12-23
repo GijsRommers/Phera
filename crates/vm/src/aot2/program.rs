@@ -90,6 +90,57 @@ pub fn fallback_sites(
     })
 }
 
+/// A register that a body starting at a loop takes over from the frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Wanted {
+    /// Past the registers: a running `foreach`. With
+    /// [`CELL`](super::abi::CELL): the reference this register is, or nothing
+    /// if it has a value of its own.
+    pub slot: u16,
+    /// The kinds of value it may hold, as in
+    /// [`SoundMask`](phera_bytecode::facts::SoundMask).
+    pub mask: u16,
+    /// An object is of exactly this class, by its number, or (`false`) of it
+    /// or one below it.
+    pub class: Option<(bool, u32)>,
+}
+
+/// A body that starts at a loop of a function, or of `{main}`.
+#[derive(Clone, Copy)]
+pub struct LoopRow {
+    pub function: u32,
+    /// The instruction the loop goes back to.
+    pub pc: u32,
+    /// What it takes, in the order it takes them.
+    pub wants: &'static [Wanted],
+    pub entry: Aot2Entry<Vm>,
+}
+
+/// A compiled function as the runtime calls it.
+#[derive(Clone, Copy)]
+pub(crate) struct CompiledBody {
+    pub enter: Aot2Entry<Vm>,
+    /// [`ProgramTables::wants`].
+    pub wants: &'static [Wanted],
+    /// [`ProgramTables::closures`].
+    pub closure: Option<&'static ClosureRow>,
+    /// It is one of [`ProgramTables::collectors`].
+    pub collects: bool,
+}
+
+/// The function of a closure expression, whose body finds the captured
+/// values behind its parameters.
+#[derive(Clone, Copy, Debug)]
+pub struct ClosureRow {
+    pub function: u32,
+    /// The class around the expression, by dense number.
+    pub scope: Option<u32>,
+    /// It has no `$this`: `static function`, or written in a static method.
+    pub is_static: bool,
+    /// A bit for each value it is called with that is a reference.
+    pub references: u64,
+}
+
 /// The generated tables.
 #[derive(Clone, Copy)]
 pub struct ProgramTables {
@@ -115,6 +166,17 @@ pub struct ProgramTables {
     /// The compiled functions whose callers announce themselves on the
     /// shadow stack before a direct call, ascending.
     pub observers: &'static [u32],
+    /// Ascending by function, then by instruction.
+    pub loops: &'static [LoopRow],
+    /// What bodies take their parameters to be although nothing declares it.
+    /// The build saw every compiled caller pass that; everyone else has to
+    /// look first. Ascending by function.
+    pub wants: &'static [(u32, &'static [Wanted])],
+    /// Variadic functions that never write to the variable with the collected
+    /// arguments, so that a trace can read it there. Ascending.
+    pub collectors: &'static [u32],
+    /// The compiled functions of closures, ascending.
+    pub closures: &'static [ClosureRow],
 }
 
 /// How often a function was entered, and left before its end.
@@ -126,6 +188,10 @@ struct Tally {
     /// counts them.
     called: AtomicU32,
 }
+
+/// In place of the flags of a frame that was handed over, in the statistics:
+/// a call from there got real frames, for a callee in the interpreter.
+pub(super) const FRAMED: u32 = u32::MAX;
 
 /// A body that leaves this often is measured against how often it ran.
 const LEAVES_BEFORE_JUDGEMENT: u32 = 64;
@@ -152,7 +218,7 @@ pub struct Aot2Program {
     type_units: Box<[u16]>,
     function_units: Box<[u16]>,
     site_units: Box<[u16]>,
-    entries: Box<[Option<Aot2Entry<Vm>>]>,
+    entries: Box<[Option<CompiledBody>]>,
     /// By function number, one bit each: [`ProgramTables::observers`].
     observers: Box<[u64]>,
     /// By function number, one bit each: observing bodies that leave on
@@ -163,8 +229,12 @@ pub struct Aot2Program {
     tallies: Box<[Tally]>,
     /// The VMs that entered a body so far.
     vms: AtomicU32,
+    /// How often a loop went on in a body of its own.
+    loops: AtomicU32,
     /// Where bodies left. Only filled when somebody asked ([`Aot2Program::record_leaves`]).
     leaves: OnceLock<Mutex<Leaves>>,
+    /// The declaration that turned everything off, noted with them.
+    stopped: OnceLock<String>,
 }
 
 /// Which of the numberings a number belongs to.
@@ -196,9 +266,17 @@ impl Aot2Program {
         let copies = tables.copies.iter().map(|copy| copy.function + 1);
         let functions = copies.fold(tables.totals.functions, u32::max) as usize;
         let mut entries = vec![None; functions];
-        for &(function, _, entry) in tables.entries {
+        for &(function, _, enter) in tables.entries {
+            let wants = tables.wants.binary_search_by_key(&function, |row| row.0);
+            let closures = tables.closures;
+            let closure = closures.binary_search_by_key(&function, |row| row.function);
             if let Some(slot) = entries.get_mut(function as usize) {
-                *slot = Some(entry);
+                *slot = Some(CompiledBody {
+                    enter,
+                    wants: wants.map_or(&[], |index| tables.wants[index].1),
+                    closure: closure.ok().map(|index| &closures[index]),
+                    collects: tables.collectors.binary_search(&function).is_ok(),
+                });
             }
         }
         let mut by_hash = HashMap::with_capacity(units.len());
@@ -239,7 +317,9 @@ impl Aot2Program {
                 .collect(),
             tallies: (0..functions).map(|_| Tally::default()).collect(),
             vms: AtomicU32::new(0),
+            loops: AtomicU32::new(0),
             leaves: OnceLock::new(),
+            stopped: OnceLock::new(),
             tables,
         }
     }
@@ -255,6 +335,23 @@ impl Aot2Program {
 
     pub fn bodies(&self) -> usize {
         self.tables.entries.len()
+    }
+
+    /// The bodies that start at a loop of this function.
+    pub(super) fn loops_of(&self, function: u32) -> &'static [LoopRow] {
+        let loops = self.tables.loops;
+        let first = loops.partition_point(|row| row.function < function);
+        let count = loops[first..].partition_point(|row| row.function == function);
+        &loops[first..first + count]
+    }
+
+    /// How often a loop went on in a body of its own.
+    pub fn loops_entered(&self) -> u32 {
+        self.loops.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn count_loop(&self) {
+        self.loops.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(super) fn tables(&self) -> &ProgramTables {
@@ -328,7 +425,7 @@ impl Aot2Program {
     /// The body of function `number`, unless it left too often to be worth
     /// entering.
     #[inline]
-    pub(crate) fn entry(&self, number: u32) -> Option<Aot2Entry<Vm>> {
+    pub(crate) fn entry(&self, number: u32) -> Option<CompiledBody> {
         *self.entries.get(number as usize)?
     }
 
@@ -424,6 +521,18 @@ impl Aot2Program {
         self.leaves.get_or_init(Mutex::default);
     }
 
+    /// Whether [`Self::record_leaves`] asked for statistics.
+    pub(super) fn records(&self) -> bool {
+        self.leaves.get().is_some()
+    }
+
+    /// No body runs any more because of this declaration.
+    pub(super) fn note_stop(&self, describe: impl FnOnce() -> String) {
+        if self.records() {
+            self.stopped.get_or_init(describe);
+        }
+    }
+
     /// A body handed over a frame of `function` at instruction `pc`.
     #[cold]
     pub(super) fn note_leave(
@@ -463,6 +572,15 @@ impl Aot2Program {
             sum(|row| row.1),
             sum(|row| row.2)
         );
+        let _ = writeln!(
+            text,
+            "aot2: {} loops; entered {} times",
+            self.tables.loops.len(),
+            self.loops_entered()
+        );
+        if let Some(name) = self.stopped.get() {
+            let _ = writeln!(text, "aot2: stopped by {name}");
+        }
         for &(number, entered, left) in &ran {
             let off = if self.is_off(number) { " off" } else { "" };
             let _ = writeln!(text, "aot2: {entered:>10} {left:>8}{off} {}", name(number));
@@ -475,6 +593,10 @@ impl Aot2Program {
         leaves.sort_unstable_by(|a, b| b.cmp(a));
         for (count, (function, pc, flags), what) in leaves.into_iter().take(1000) {
             let name = name(function);
+            if flags == FRAMED {
+                let _ = writeln!(text, "aot2: framed {count:>8} {name} at {pc} {what}");
+                continue;
+            }
             let _ = writeln!(
                 text,
                 "aot2: left {count:>8} {name} at {pc} flags {flags} {what}"

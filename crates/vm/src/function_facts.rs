@@ -158,7 +158,7 @@ pub(crate) struct ColdFacts {
     /// The declared built-in types of each parameter, for the one-bit check.
     pub(crate) parameter_masks: Arc<[TypeMask]>,
     /// One bit per parameter that takes a reference (the first 64).
-    by_reference: u64,
+    pub(crate) by_reference: u64,
 }
 
 impl ColdFacts {

@@ -17,9 +17,12 @@
 
 use std::collections::BTreeMap;
 
-use phera_bytecode::facts::{ClassRef, DeclUniqueness, FunctionRef, MethodFlags, PropFlags};
+use phera_bytecode::facts::{
+    ClassRef, DeclUniqueness, FunctionRef, MethodFlags, PropFlags, UnitRef,
+};
 use phera_bytecode::{
-    ClassDeclaration, ClassKind, CompiledUnit, TraitAdaptation, TypeId, Visibility,
+    ClassDeclaration, ClassKind, CompiledUnit, Instruction as I, TraitAdaptation, TypeId, TypeMask,
+    Visibility,
 };
 
 use super::Aot2Program;
@@ -55,7 +58,7 @@ impl PropertySlot {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Linked {
     /// Sorted by name.
     pub methods: Vec<Method>,
@@ -65,6 +68,26 @@ pub(super) struct Linked {
     pub foreign_parent: bool,
     /// `None` when they are not known, or one has hooks.
     pub slots: Option<Vec<PropertySlot>>,
+    /// The constants a name can reach, unless a trait or an ancestor that
+    /// is not known might bring another one of that name.
+    pub constants: BTreeMap<Box<str>, ClassConstant>,
+}
+
+/// A constant of a class.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ClassConstant {
+    /// Where it is declared.
+    pub class: ClassRef,
+    pub visibility: Visibility,
+    /// What it is a name for, if it is no expression.
+    pub literal: Option<Literal>,
+}
+
+/// The instruction that loads a literal, in code of this file.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Literal {
+    pub unit: UnitRef,
+    pub load: I,
 }
 
 impl Linked {
@@ -192,6 +215,7 @@ impl Linker<'_> {
             self.add_trait_methods(class, at, &traits, &mut methods);
         }
         methods.sort_by(|a, b| a.name.cmp(&b.name));
+        let constants = self.constants(class, at, parent, &traits, is_complete);
         let inherited = match parent {
             None => Some(Vec::new()),
             Some(Some(parent)) => self.link(parent).slots,
@@ -201,10 +225,51 @@ impl Linker<'_> {
             methods,
             is_complete,
             foreign_parent: parent == Some(None),
+            constants,
             slots: inherited
                 .filter(|_| is_complete && at.class.kind != ClassKind::Enum)
                 .and_then(|slots| property_slots(class, at, slots, &traits)),
         }
+    }
+
+    fn constants(
+        &mut self,
+        class: ClassRef,
+        at: Declared<'_>,
+        parent: Option<Option<ClassRef>>,
+        traits: &[(ClassRef, Linked)],
+        is_complete: bool,
+    ) -> BTreeMap<Box<str>, ClassConstant> {
+        let mut constants = BTreeMap::new();
+        for constant in &at.class.constants {
+            let found = ClassConstant {
+                class,
+                visibility: constant.visibility,
+                literal: literal_of(at, constant),
+            };
+            constants.insert((*at.code.names[constant.name.index()]).into(), found);
+        }
+        if !is_complete {
+            return constants;
+        }
+        for (name, constant) in traits.iter().flat_map(|(_, used)| &used.constants) {
+            // The class that uses the trait declares it.
+            let found = ClassConstant { class, ..*constant };
+            constants.entry(name.clone()).or_insert(found);
+        }
+        let interfaces = at.class.interfaces.iter();
+        let interfaces = interfaces.map(|symbol| self.named(&at.code.symbols[symbol.index()].name));
+        for ancestor in parent.into_iter().chain(interfaces).collect::<Vec<_>>() {
+            let Some(ancestor) = ancestor else {
+                break;
+            };
+            for (name, constant) in self.link(ancestor).constants {
+                if constant.visibility != Visibility::Private {
+                    constants.entry(name).or_insert(constant);
+                }
+            }
+        }
+        constants
     }
 
     fn add_trait_methods(
@@ -270,6 +335,30 @@ impl Linker<'_> {
             }
         }
     }
+}
+
+/// `const LIMIT = 10;`: reading it runs nothing and says nothing.
+fn literal_of(at: Declared<'_>, constant: &phera_bytecode::ClassConstant) -> Option<Literal> {
+    use phera_bytecode::Constant;
+    let body = at.code.functions.get(constant.initializer.index())?;
+    let [load, I::Return { src }] = body.instructions[..] else {
+        return None;
+    };
+    let (dst, is_int) = match load {
+        I::LoadInt { dst, .. } => (dst, true),
+        I::LoadBool { dst, .. } | I::LoadNull { dst } => (dst, false),
+        I::LoadConst { dst, constant } => {
+            let value = at.code.constants.get(constant.index())?;
+            (dst, matches!(value, Constant::Int(_)))
+        }
+        _ => return None,
+    };
+    // `const float RATIO = 1;` is a float.
+    let ty = constant.ty.and_then(|ty| at.code.types.get(ty.index()));
+    let is_changed = is_int && ty.is_some_and(|ty| !ty.mask.intersects(TypeMask::INT));
+    let is_plain = dst == src && !is_changed && constant.metadata.attributes.is_empty();
+    let unit = UnitRef(at.unit);
+    is_plain.then_some(Literal { unit, load })
 }
 
 fn own_methods(at: Declared<'_>) -> Vec<Method> {

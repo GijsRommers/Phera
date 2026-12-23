@@ -30,6 +30,7 @@
 
 mod bridge;
 mod calls;
+mod cells;
 mod constants;
 mod ops;
 mod paths;
@@ -39,19 +40,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use phera_bytecode::facts::{
-    ClassBound, ClassRef, FunctionFlags, FunctionRef, SoundMask, SoundType,
+    ClassBound, ClassRef, FunctionFlags, FunctionRef, SoundMask, SoundType, UnitRef,
 };
-use phera_bytecode::{CompiledUnit, Function, Instruction as I, SymbolId};
+use phera_bytecode::{CompiledUnit, Function, Instruction as I, SymbolId, TypeMask};
 
-use super::flow::{Arg, Flow, landing_of};
+use super::flow::{Arg, Flow, Kind, landing_of};
 use phera_vm::aot2::fallback_sites;
 
+use super::guesses::Sent;
 use super::resolve::{Namespaced, World};
-use super::worth::{DECLINED, Worth};
+use super::worth::{DECLINED, ONCE, Worth, runs};
 use super::{Aot2Config, abi};
 
-/// A site's slots are one `u64` each way.
-const MAX_SLOTS: usize = 64;
 /// A longer argument list gains nothing from a register calling convention.
 const MAX_PARAMETERS: usize = 12;
 
@@ -70,8 +70,8 @@ pub enum SkipReason {
     /// A closure with `use` variables.
     Captures,
     TooManyParameters,
-    /// More than 64 registers are in use at exits.
-    TooManySlots,
+    /// More than [`abi::MAX_SLOTS`] registers are in use at exits.
+    TooManySlots(u32),
     /// A `goto` into a loop.
     Irreducible,
     /// The first block always leaves for the interpreter at this instruction.
@@ -107,7 +107,17 @@ pub(super) struct Slot {
     counted: bool,
     /// The reference, if counted, belongs to this register.
     owned: bool,
+    /// The string constant this register stands for, or [`LOADED`]. Its
+    /// local does not have the value then: whoever needs it as a value loads
+    /// it first ([`Body::load_text`]), and an exit names the constant.
+    literal: u32,
+    /// The string, if it is one, is a single byte in the word itself, such
+    /// as `$text[$i]`: nothing counts it, and equal ones are equal words.
+    byte: bool,
 }
+
+/// Not only known as a constant: the register's local has the value.
+const LOADED: u32 = u32::MAX;
 
 /// How a register's value is represented in the generated code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,12 +134,13 @@ const COUNTED: SoundMask = SoundMask(
         | SoundMask::ARRAY.0
         | SoundMask::OBJECT.0
         | SoundMask::RESOURCE.0
+        | cells::SHARED.0
         // An integer outside 48 bits, once it is boxed.
         | SoundMask::INT.0,
 );
 /// Releasing one of these can reach a destructor.
 const DESTRUCTIBLE: SoundMask =
-    SoundMask(SoundMask::ARRAY.0 | SoundMask::OBJECT.0 | SoundMask::RESOURCE.0);
+    SoundMask(SoundMask::ARRAY.0 | SoundMask::OBJECT.0 | SoundMask::RESOURCE.0 | cells::SHARED.0);
 /// Any value, but not an unassigned variable.
 const VALUE: SoundMask = SoundMask(SoundMask::UNKNOWN.0 & !SoundMask::UNDEF.0);
 
@@ -139,6 +150,14 @@ impl Slot {
         class: ClassBound::Any,
         counted: false,
         owned: false,
+        literal: LOADED,
+        byte: false,
+    };
+    const BYTE: Self = Self {
+        counted: false,
+        owned: false,
+        byte: true,
+        ..Self::STRING
     };
     const INT: Self = Self::of(SoundMask::INT);
     const BOOL: Self = Self::of(SoundMask::BOOL);
@@ -163,6 +182,8 @@ impl Slot {
             class: ty.class,
             counted,
             owned: counted,
+            literal: LOADED,
+            byte: false,
         }
     }
 
@@ -198,7 +219,7 @@ impl Slot {
 
     /// Either of two values that meet at a block entry. One that nothing
     /// reads again is dropped, unless it owns something.
-    fn join(self, other: Self, live: bool) -> Self {
+    fn join(self, other: Self, live: bool, world: &World<'_>) -> Self {
         let keep = |slot: Self| {
             if live || slot.holds() {
                 slot
@@ -221,7 +242,7 @@ impl Slot {
                 }
             }
             _ => {
-                let ty = a.ty().union(b.ty());
+                let ty = world.either(a.ty(), b.ty());
                 let mixed = Self::typed(ty).rep() == Rep::Boxed;
                 let int = mixed && (a.rep() == Rep::Int || b.rep() == Rep::Int);
                 Self {
@@ -229,6 +250,12 @@ impl Slot {
                     class: ty.class,
                     counted: a.counted || b.counted || int,
                     owned: a.owned || b.owned || int,
+                    literal: if a.literal == b.literal {
+                        a.literal
+                    } else {
+                        LOADED
+                    },
+                    byte: a.byte && b.byte,
                 }
             }
         }
@@ -282,11 +309,16 @@ pub(super) struct Lowered {
     pub leaves: BTreeSet<FunctionRef>,
     /// Functions it has called by their number.
     pub named: BTreeSet<FunctionRef>,
+    /// Files whose constants it loads, although it is from another one.
+    pub quoted: BTreeSet<UnitRef>,
     /// It hands control to code the generator does not know.
     pub slow_calls: bool,
     pub words: usize,
     pub sites: usize,
     pub worth: Worth,
+    /// For a body that starts at a loop: what it takes over from the frame.
+    pub wants: Vec<(usize, SoundType)>,
+    pub sent: Vec<Sent>,
 }
 
 pub(super) struct Body<'a> {
@@ -304,6 +336,20 @@ pub(super) struct Body<'a> {
     scope: Option<ClassRef>,
     is_static: bool,
     mode: Mode,
+    /// Where the body starts if not at the function's first instruction: at
+    /// this one, which a loop goes back to. See [`Body::lower_loop`].
+    start: Option<u32>,
+    /// The last instruction of that loop. What comes after it is left to the
+    /// interpreter: it runs once, and the next loop has a body of its own.
+    last: u32,
+    /// The block it starts with.
+    root: usize,
+    /// The temporaries nothing reads there, if it starts at a loop. The code
+    /// may leave something in them for the next turn, but gets nothing.
+    idle: BTreeSet<usize>,
+    /// It is only looked at what registers are likely to hold, so steps
+    /// without code do not end it.
+    probing: bool,
 
     // Analysis.
     entry: Vec<Option<State>>,
@@ -330,10 +376,13 @@ pub(super) struct Body<'a> {
     callees: BTreeSet<FunctionRef>,
     leaves: BTreeSet<FunctionRef>,
     named: BTreeSet<FunctionRef>,
+    quoted: BTreeSet<UnitRef>,
     slow_calls: bool,
     worth: Worth,
     /// The functions the step being lowered may call directly.
-    targets: Vec<FunctionRef>,
+    /// The bodies the current step calls, if it calls PHP functions by their
+    /// code: none of them for one that is in line.
+    targets: Option<Vec<FunctionRef>>,
     /// The block being lowered ends in the interpreter or in a `throw`.
     is_cold: bool,
     /// Where the blocks are that the step being lowered has inside it.
@@ -342,6 +391,11 @@ pub(super) struct Body<'a> {
     /// Inside an attempt ([`Body::attempt`]): its label, where a decline
     /// goes instead of to the interpreter.
     fallback: Option<usize>,
+    /// The next step, when the step being lowered did its work too.
+    absorbed: Option<usize>,
+    /// The instruction that names the callee of the call being lowered.
+    calling: u32,
+    sent: Vec<Sent>,
 }
 
 /// Blocks in the nesting order generated code gives them: reverse postorder,
@@ -357,10 +411,18 @@ struct Graph {
     is_loop: Vec<bool>,
     /// In how many loops each block is.
     depth: Vec<u32>,
+    /// How often each block is expected to run in one round of the loops it
+    /// is in, of [`ONCE`]: the ways out of a block are as likely as another.
+    share: Vec<i64>,
 }
 
 impl Graph {
-    fn new(blocks: usize, edges: &BTreeSet<(usize, usize)>) -> Result<Self, SkipReason> {
+    /// `handlers`: the first block that an exception arrives at.
+    fn new(
+        (blocks, handlers): (usize, usize),
+        edges: &BTreeSet<(usize, usize)>,
+        root: usize,
+    ) -> Result<Self, SkipReason> {
         let mut successors = vec![Vec::new(); blocks];
         let mut predecessors = vec![Vec::new(); blocks];
         for &(from, to) in edges {
@@ -369,8 +431,8 @@ impl Graph {
         }
         let mut postorder = Vec::with_capacity(blocks);
         let mut seen = vec![false; blocks];
-        let mut stack = vec![(0, 0)];
-        seen[0] = true;
+        let mut stack = vec![(root, 0)];
+        seen[root] = true;
         while let Some((block, next)) = stack.pop() {
             // Highest first, so that source order survives where it can.
             let count = successors[block].len();
@@ -393,7 +455,7 @@ impl Graph {
         // Cooper, Harvey and Kennedy's iteration, on reverse postorder
         // positions.
         let mut dominator = vec![usize::MAX; blocks];
-        dominator[0] = 0;
+        dominator[root] = root;
         let meet = |dominator: &[usize], mut a: usize, mut b: usize| {
             while a != b {
                 while order[a] > order[b] {
@@ -445,6 +507,8 @@ impl Graph {
         }
         // A loop is what reaches a jump back to its head without the head.
         let mut depth = vec![0; blocks];
+        // Outer loops come first.
+        let mut loops: Vec<(usize, Vec<bool>)> = Vec::new();
         for &head in sequence.iter().filter(|&&block| is_loop[block]) {
             let mut inside = vec![false; blocks];
             inside[head] = true;
@@ -455,8 +519,29 @@ impl Graph {
                     open.extend(&predecessors[block]);
                 }
             }
-            for (depth, _) in depth.iter_mut().zip(inside).filter(|(_, inside)| *inside) {
+            for (depth, _) in depth.iter_mut().zip(&inside).filter(|(_, inside)| **inside) {
                 *depth += 1;
+            }
+            loops.push((head, inside));
+        }
+        let mut share = vec![0; blocks];
+        share[root] = ONCE;
+        for &block in &sequence {
+            share[block] = share[block].clamp(1, ONCE);
+            // Out of a loop goes what came into it, however it gets there.
+            let around = |to: usize| {
+                let left = |(_, inside): &&(usize, Vec<bool>)| inside[block] && !inside[to];
+                loops.iter().find(left).map(|(head, _)| *head)
+            };
+            let (stay, leave): (Vec<usize>, Vec<usize>) = successors[block]
+                .iter()
+                .partition(|&&to| around(to).is_none());
+            let stay: Vec<usize> = stay.into_iter().filter(|&to| to < handlers).collect();
+            for &to in stay.iter().filter(|&&to| order[to] > order[block]) {
+                share[to] += share[block] / stay.len() as i64;
+            }
+            for to in leave {
+                share[to] += around(to).map_or(0, |head| share[head]);
             }
         }
         Ok(Self {
@@ -465,6 +550,7 @@ impl Graph {
             is_merge,
             is_loop,
             depth,
+            share,
         })
     }
 }
@@ -472,15 +558,88 @@ impl Graph {
 /// The abstract value a parameter arrives with, the same for the caller and
 /// the body. The frame checks or coerces arguments before either runs.
 fn parameter(world: &World<'_>, target: FunctionRef, f: &Function, index: usize) -> Slot {
-    let parameter = &f.parameters[index];
+    if world
+        .references(target, f)
+        .checked_shr(index as u32)
+        .unwrap_or(0)
+        & 1
+        != 0
+    {
+        let mut slot = cells::REFERENCE;
+        if f.parameters.get(index).is_some_and(|it| it.has_default) {
+            slot.mask = slot.mask.union(SoundMask::UNDEF);
+        }
+        return slot;
+    }
+    let mut ty = world.parameter_in(target, f, index);
+    let Some(parameter) = f.parameters.get(index) else {
+        // What a closure captured, or that there was nothing.
+        if world.guesses.parameter(target, index).is_none() {
+            ty.mask = ty.mask.union(SoundMask::UNDEF);
+        }
+        return Slot::typed(ty);
+    };
     if parameter.variadic {
         return Slot::ARRAY;
     }
-    let mut ty = world.declared_in(target, parameter.ty);
     if parameter.has_default {
         ty.mask = ty.mask.union(SoundMask::UNDEF);
     }
     Slot::typed(ty)
+}
+
+/// The parameters whose type is only a guess, which whoever is not a compiled
+/// caller has to look at.
+pub(super) fn guessed(world: &World<'_>, target: FunctionRef) -> Vec<(usize, SoundType)> {
+    let Some((_, f)) = world.function(target) else {
+        return Vec::new();
+    };
+    let guesses = world.guesses.of(target);
+    guesses
+        .map(|(index, _)| (index, parameter(world, target, f, index).ty()))
+        .collect()
+}
+
+/// Whether compiled callers can collect the last arguments of a variadic
+/// function in an array themselves. A trace shows what was passed, and a
+/// frame made later finds that in the variable, unless the body writes to it.
+pub(super) fn collects(world: &World<'_>, target: FunctionRef) -> bool {
+    let Some((unit, f)) = world.function(target) else {
+        return false;
+    };
+    let Some((last, index)) = f.parameters.last().zip(f.parameters.len().checked_sub(1)) else {
+        return false;
+    };
+    let widens = last.ty.is_some_and(|ty| {
+        let mask = unit
+            .types
+            .get(ty.index())
+            .map_or(TypeMask::FLOAT, |ty| ty.mask);
+        mask.intersects(TypeMask::FLOAT) && !mask.intersects(TypeMask::INT)
+    });
+    let home = world.source(target).unit.0 as usize;
+    last.variadic
+        && !last.by_reference
+        && !widens
+        && !f.observes_arguments
+        && !f.dynamic_scope
+        && !f.instructions.iter().any(|&op| {
+            let mut written = false;
+            let known = super::flow::operands(
+                f,
+                op,
+                |_| {},
+                |reg| written |= reg.index() == index && !bridge::only_reads(f, op, reg),
+            );
+            written || !known
+        })
+        && !cells::cells_of(world, (home, target, f)).contains(&index)
+}
+
+/// How many values a body is called with: the parameters, and behind them
+/// what a closure captured.
+pub(super) fn arity(f: &Function) -> usize {
+    f.parameters.len() + usize::from(f.captures)
 }
 
 fn parameter_type(slot: Slot) -> &'static str {
@@ -496,6 +655,30 @@ pub(super) fn body_name(target: FunctionRef) -> String {
     format!("aot2_u{}_f{}", target.unit.0, target.function)
 }
 
+/// The body that starts at the loop at `pc`.
+pub(super) fn loop_name(target: FunctionRef, pc: u32) -> String {
+    format!("{}_l{pc}", body_name(target))
+}
+
+/// The outermost loops of a function: the instruction that others behind it
+/// jump back to, and the last one that is part of the loop.
+pub(super) fn loops(f: &Function) -> Vec<(u32, u32)> {
+    let mut found: Vec<(u32, u32)> = (0..)
+        .zip(&f.instructions)
+        .filter_map(|(pc, &op)| Some((super::flow::target(Kind::Op(op))?.0, pc)))
+        .filter(|&(start, end)| start <= end)
+        .collect();
+    found.sort_unstable();
+    let mut loops: Vec<(u32, u32)> = Vec::new();
+    for (start, end) in found {
+        match loops.last_mut() {
+            Some((_, last)) if start <= *last => *last = end.max(*last),
+            _ => loops.push((start, end)),
+        }
+    }
+    loops
+}
+
 /// Functions no body can stand for, whatever their instructions.
 pub(super) fn eligible(unit: &CompiledUnit, f: &Function) -> Result<(), SkipReason> {
     if f.is_generator {
@@ -504,11 +687,9 @@ pub(super) fn eligible(unit: &CompiledUnit, f: &Function) -> Result<(), SkipReas
         Err(SkipReason::ReturnsReference)
     } else if f.dynamic_scope && reads_names(unit, f) {
         Err(SkipReason::DynamicScope)
-    } else if f.captures > 0 {
-        Err(SkipReason::Captures)
-    } else if f.parameters.iter().any(|parameter| parameter.by_reference) {
+    } else if f.parameters.iter().any(|it| it.by_reference && it.variadic) {
         Err(SkipReason::ReferenceParameter)
-    } else if f.parameters.len() > MAX_PARAMETERS {
+    } else if arity(f) > MAX_PARAMETERS {
         Err(SkipReason::TooManyParameters)
     } else {
         Ok(())
@@ -531,7 +712,6 @@ pub(super) fn called_name(unit: &CompiledUnit, op: I) -> Option<String> {
 /// function that asks for its arguments with `func_get_args()`, which the
 /// interpreter answers from the waiting frame.
 fn reads_names(unit: &CompiledUnit, f: &Function) -> bool {
-    use phera_bytecode::PathBase;
     let known = |op: &I| {
         matches!(op, I::BuiltinFrame { .. })
             || called_name(unit, *op).is_some_and(|name| {
@@ -539,16 +719,23 @@ fn reads_names(unit: &CompiledUnit, f: &Function) -> bool {
                 asks.contains(&&*name) || bridge::SCOPE_READERS.contains(&&*name)
             })
     };
+    let includes = |op: &I| matches!(op, I::Include { .. });
+    !f.instructions.iter().any(known)
+        || f.instructions.iter().any(includes)
+        || writes_names(unit, f)
+}
+
+/// [`reads_names`] for `{main}`, which the compiler always marks: any file
+/// may be included. That is an exit there, after which its frame has all of
+/// its variables again.
+fn writes_names(unit: &CompiledUnit, f: &Function) -> bool {
+    use phera_bytecode::PathBase;
     let named = |path: &phera_bytecode::Path| matches!(path.base, PathBase::Named(_));
     let reaches = |op: &I| {
-        matches!(
-            op,
-            I::Eval { .. } | I::Include { .. } | I::BindDynamicGlobal { .. }
-        ) || called_name(unit, *op).is_some_and(|name| ["extract", "parse_str"].contains(&&*name))
+        matches!(op, I::Eval { .. } | I::BindDynamicGlobal { .. })
+            || called_name(unit, *op).is_some_and(|name| ["extract", "parse_str"].contains(&&*name))
     };
-    !f.instructions.iter().any(known)
-        || f.paths.iter().any(named)
-        || f.instructions.iter().any(reaches)
+    f.paths.iter().any(named) || f.instructions.iter().any(reaches)
 }
 
 /// A function short enough to evaluate inside its callers, and without any
@@ -566,7 +753,9 @@ pub(super) fn is_leaf(world: &World<'_>, target: FunctionRef) -> bool {
     (tagged || f.instructions.len() <= MAX_LEAF)
         && f.handlers.is_empty()
         && eligible(unit, f).is_ok()
-        && f.parameters.iter().all(|p| !p.variadic && !p.has_default)
+        && f.parameters
+            .iter()
+            .all(|p| !p.variadic && !p.has_default && !p.by_reference)
         && f.instructions.iter().all(|op| {
             matches!(
                 op,
@@ -616,10 +805,157 @@ impl<'a> Body<'a> {
         target: FunctionRef,
         mode: Mode,
     ) -> Result<Lowered, SkipReason> {
+        let mut body = Self::new(world, config, compiled, target, mode)?;
+        let state = body.entry_state();
+        body.analyze(state)?;
+        body.emit()
+    }
+
+    /// What the calls of a function send, as far as it can be lowered.
+    pub fn calls_of(
+        world: &'a World<'a>,
+        config: &'a Aot2Config,
+        compiled: &'a CompiledSet,
+        target: FunctionRef,
+    ) -> Vec<Sent> {
+        let Ok(mut body) = Self::new(world, config, compiled, target, Mode::Body) else {
+            return Vec::new();
+        };
+        body.probing = true;
+        let state = body.entry_state();
+        if body.analyze(state).is_err() {
+            return Vec::new();
+        }
+        let blocks = (body.entry.len(), body.flow.starts.len());
+        let Ok(graph) = Graph::new(blocks, &body.edges, body.root) else {
+            return Vec::new();
+        };
+        body.graph = graph;
+        body.emitting = true;
+        body.tree(body.root);
+        body.sent
+    }
+
+    /// A body that takes over from the interpreter where a loop starts its
+    /// next turn, for a loop that began in the interpreter: in `{main}`, or
+    /// in a function whose body left before the loop was over.
+    ///
+    /// ```text
+    /// interpreter: … turn 65536 ─┐ registers     ┌─> …
+    /// this body:                 └─> turn 65537 ─┘ where it leaves
+    /// ```
+    ///
+    /// What the registers hold there when the function runs from its start is
+    /// not certain here: the interpreter also goes on where a body would have
+    /// left. So these types are what the runtime checks, once, on entry.
+    pub fn lower_loop(
+        world: &'a World<'a>,
+        config: &'a Aot2Config,
+        compiled: &'a CompiledSet,
+        target: FunctionRef,
+        pc: u32,
+    ) -> Result<Lowered, SkipReason> {
+        let mut body = Self::new(world, config, compiled, target, Mode::Body)?;
+        // Their variables are references, which no body takes over.
+        let binds = |op: &I| matches!(op, I::BindStatic { .. } | I::BindGlobal { .. });
+        if body.f.instructions.iter().any(binds) {
+            return Err(SkipReason::Captures);
+        }
+        let step = body
+            .flow
+            .step_at(phera_bytecode::Target(pc))
+            .filter(|&step| body.flow.is_start(step) && body.flow.steps[step].pc == pc)
+            .ok_or(SkipReason::Malformed)?;
+        if body.flow.open_plans(step).next().is_some() {
+            return Err(SkipReason::Malformed);
+        }
+        let root = body.flow.block_at(step);
+        let state = body.entry_state();
+        body.probing = true;
+        body.analyze(state)?;
+        let known = body.entry[root].take();
+        body.probing = false;
+        let state = body.loop_state(step, known.as_ref());
+        body.start = Some(pc);
+        body.root = root;
+        let locals = body.f.locals.len();
+        body.idle = (locals..body.flow.first_iterator)
+            .filter(|&slot| !body.flow.live.contains(step, slot))
+            .collect();
+        let loops = loops(body.f).into_iter();
+        body.last = loops
+            .filter(|&(start, _)| start == pc)
+            .map(|(_, last)| last)
+            .next()
+            .ok_or(SkipReason::Malformed)?;
+        body.entry.fill(None);
+        body.edges.clear();
+        body.throwers.fill(u32::MAX);
+        body.reps.fill(0);
+        body.changed.clear();
+        let mut state = state;
+        body.resume_cells(&mut state, known.as_ref());
+        body.analyze(state)?;
+        body.emit()
+    }
+
+    /// The registers a loop needs, `known` being what they are when the
+    /// function ran from its start.
+    fn loop_state(&mut self, step: usize, known: Option<&State>) -> State {
+        let locals = self.f.locals.len();
+        let has_handlers = !self.f.handlers.is_empty();
+        (0..self.flow.slots)
+            .map(|slot| {
+                let is_live = self.flow.live.contains(step, slot);
+                let is_iterator = slot >= self.flow.first_iterator;
+                if slot >= self.flow.first_pending {
+                    return Slot::EMPTY;
+                }
+                match known.map(|known| known[slot]) {
+                    // What an earlier turn left in a temporary is no part of
+                    // the loop: whoever starts the body clears it.
+                    Some(_) if !is_live && slot >= locals => Slot::EMPTY,
+                    // What no way through this code sets may still be set: by
+                    // the part that only the interpreter runs.
+                    Some(value) if value.rep() == Rep::Empty => value,
+                    Some(value) if value == Slot::UNDEF && (is_live || slot >= locals) => value,
+                    // Only to be given up; the analysis stopped caring what it is.
+                    Some(_) if !is_live => Slot::of(SoundMask(VALUE.0 | SoundMask::UNDEF.0)),
+                    // A `catch` clears the temporaries of its `try`, so that
+                    // is what keeps them alive here, whatever they hold.
+                    Some(_) if has_handlers && slot >= locals && !is_iterator => {
+                        Slot::of(SoundMask(VALUE.0 | SoundMask::UNDEF.0))
+                    }
+                    Some(value) => Slot::typed(value.ty()),
+                    None if is_iterator && is_live => Slot::of(SoundMask::RESOURCE),
+                    None if is_live || slot < locals => {
+                        Slot::of(SoundMask(VALUE.0 | SoundMask::UNDEF.0))
+                    }
+                    None => Slot::EMPTY,
+                }
+            })
+            .collect()
+    }
+
+    fn new(
+        world: &'a World<'a>,
+        config: &'a Aot2Config,
+        compiled: &'a CompiledSet,
+        target: FunctionRef,
+        mode: Mode,
+    ) -> Result<Self, SkipReason> {
         let (unit, f) = world.function(target).ok_or(SkipReason::Malformed)?;
-        eligible(unit, f)?;
+        if !world.is_main(target) {
+            eligible(unit, f)?;
+        } else if writes_names(unit, f) {
+            return Err(SkipReason::DynamicScope);
+        }
         if world.is_trait_method(target) {
             return Err(SkipReason::TraitMethod);
+        }
+        // Each closure object has its own.
+        if world.is_closure(target) && !f.statics.is_empty() {
+            return Err(SkipReason::Captures);
         }
         let source = world.source(target);
         let is_shadowed = |op: &I| match *op {
@@ -638,8 +974,11 @@ impl<'a> Body<'a> {
             .ok_or(SkipReason::Malformed)?;
         let owner = world.owner(target).map(|(class, _)| class);
         let home = source.unit.0 as usize;
-        let flow = Flow::new(f, words, |plan, steps| {
-            mode == Mode::Body && bridge::is_foreign((world, config), (home, f, owner), plan, steps)
+        let cells = (mode == Mode::Body).then(|| cells::cells_of(world, (home, target, f)));
+        let flow = Flow::new(f, words, cells, |plan, steps, cells| {
+            let function = (home, f, owner);
+            mode == Mode::Body
+                && bridge::is_foreign((world, config), function, (plan, steps), cells)
         })?;
         let blocks = flow.starts.len() + f.handlers.len();
         let slots = flow.slots;
@@ -656,6 +995,11 @@ impl<'a> Body<'a> {
             scope: owner,
             is_static: world.is_static(target),
             mode,
+            start: None,
+            last: u32::MAX,
+            root: 0,
+            idle: BTreeSet::new(),
+            probing: false,
             entry: vec![None; blocks],
             edges: BTreeSet::new(),
             throwers: vec![u32::MAX; f.handlers.len()],
@@ -675,56 +1019,67 @@ impl<'a> Body<'a> {
             callees: BTreeSet::new(),
             leaves: BTreeSet::new(),
             named: BTreeSet::new(),
+            quoted: BTreeSet::new(),
             slow_calls: false,
             worth: Worth::default(),
-            targets: Vec::new(),
+            targets: None,
             is_cold: false,
             nested: Vec::new(),
             failure: None,
             fallback: None,
+            absorbed: None,
+            calling: 0,
+            sent: Vec::new(),
         };
         body.statics = body.written_statics();
-        body.analyze()?;
-        body.graph = Graph::new(blocks, &body.edges)?;
-        body.emit()
+        Ok(body)
     }
 
     fn entry_state(&mut self) -> State {
         let mut state = vec![Slot::EMPTY; self.flow.slots];
         let locals = self.f.locals.len().min(state.len());
         state[..locals].fill(Slot::UNDEF);
-        for (index, slot) in state.iter_mut().enumerate().take(self.f.parameters.len()) {
+        for (index, slot) in state.iter_mut().enumerate().take(arity(self.f)) {
             *slot = parameter(self.world, self.target, self.f, index);
             slot.owned &= self.mode == Mode::Body;
         }
-        for (index, &slot) in state.iter().enumerate() {
-            self.note_rep(index, slot);
-        }
+        self.enter_cells(&mut state);
         state
     }
 
-    fn analyze(&mut self) -> Result<(), SkipReason> {
-        self.entry[0] = Some(self.entry_state());
-        self.changed.insert(0);
+    /// Finds what every block starts with when the body starts with `state`.
+    fn analyze(&mut self, state: State) -> Result<(), SkipReason> {
+        for (index, &slot) in state.iter().enumerate() {
+            self.note_rep(index, slot);
+        }
+        self.entry[self.root] = Some(state);
+        self.changed.insert(self.root);
         while let Some(block) = self.changed.pop_first() {
             self.out.clear();
             self.block(block);
-            if let Some(reason) = self.failure {
+            if let Some(reason) = self.failure.take_if(|_| !self.probing) {
                 return Err(reason);
             }
+            self.failure = None;
         }
         self.out.clear();
         self.callees.clear();
         self.leaves.clear();
         self.named.clear();
+        self.quoted.clear();
         self.slow_calls = false;
         Ok(())
     }
 
     fn emit(mut self) -> Result<Lowered, SkipReason> {
+        self.graph = Graph::new(
+            (self.entry.len(), self.flow.starts.len()),
+            &self.edges,
+            self.root,
+        )?;
         self.emitting = true;
         self.depth = 3;
-        self.tree(0);
+        self.tree(self.root);
         if let Some(reason) = self.failure {
             return Err(reason);
         }
@@ -733,15 +1088,29 @@ impl<'a> Body<'a> {
             Mode::Body => self.render_body(&code)?,
             Mode::Leaf => self.render_leaf(&code),
         };
+        let wants = match self.start {
+            Some(_) => self
+                .wanted()
+                .map(|(slot, value)| (self.register(slot), value.ty()))
+                .collect(),
+            None => Vec::new(),
+        };
+        let words = match self.start {
+            Some(_) => self.reached(),
+            None => self.flow.words,
+        };
         Ok(Lowered {
             source,
             callees: self.callees,
             leaves: self.leaves,
             named: self.named,
+            quoted: self.quoted,
             slow_calls: self.slow_calls,
-            words: self.flow.words,
+            words,
             sites: self.sites.len(),
             worth: self.worth,
+            wants,
+            sent: self.sent,
         })
     }
 
@@ -799,27 +1168,43 @@ impl<'a> Body<'a> {
             return self.landing(handler, &mut state);
         }
         let mut index = self.flow.starts[block];
+        if !self.covers(self.flow.steps[index].pc) {
+            self.at = index;
+            return self.decline(&state);
+        }
         let depth = self.graph.depth.get(block).copied().unwrap_or(0);
+        let share = self.graph.share.get(block).copied().unwrap_or(ONCE);
+        let runs = runs(depth, share);
         let mut worth = Worth::default();
         loop {
             self.at = index;
             let mut start = self.out.len();
             self.nested.clear();
-            self.targets.clear();
-            self.passes_site();
+            self.targets = None;
+            self.passes_sites();
+            let first = index;
             let next = if let Some(next) = self.statics_before(&mut state, index) {
+                next
+            } else if let Some(next) = self.cells_before(&mut state, index) {
                 next
             } else if let Some(last) = self.joined_constants(&mut state, index) {
                 index = last;
                 Next::Continue
             } else if self.statics.is_empty()
+                && self.flow.cells.is_empty()
                 && let Some((call, next)) = self.borrowed_window(&mut state, index)
             {
                 index = call;
                 next
             } else {
-                self.step(&mut state, index)
+                self.load_operands(&mut state, index);
+                let next = self.step(&mut state, index);
+                index = self.absorbed.take().unwrap_or(index);
+                next
             };
+            if next == Next::Continue {
+                self.cells_after(&mut state, first);
+            }
             if self.emitting {
                 let source = self.world.source(self.target);
                 let kernel = self.config.kernels.contains(&source).then_some(self.target);
@@ -829,7 +1214,7 @@ impl<'a> Body<'a> {
                     start = nested.end;
                 }
                 text.push_str(&self.out[start..]);
-                worth.step((depth, kernel), &text, &self.targets);
+                worth.step((runs, kernel), &text, self.targets.as_deref());
                 // A `throw` or a way out is what rarely happens.
                 let ends =
                     matches!(next, Next::Ends) || self.flow.is_start(self.flow.steps[index].next);
@@ -854,8 +1239,16 @@ impl<'a> Body<'a> {
 
     /// Notes that a call in a namespace ran, for which PHP then keeps the
     /// global function it found.
-    fn passes_site(&mut self) {
-        let pc = self.flow.steps[self.at].pc;
+    fn passes_sites(&mut self) {
+        let step = self.flow.steps[self.at];
+        self.passes_site(step.pc);
+        // `json_encode(strlen($text))`: the step is a guard behind a guard.
+        if step.at != step.pc {
+            self.passes_site(step.at);
+        }
+    }
+
+    fn passes_site(&mut self, pc: u32) {
         let (I::InitCall { function } | I::GuardBuiltin { function, .. }) =
             self.f.instructions[pc as usize]
         else {
@@ -879,19 +1272,26 @@ impl<'a> Body<'a> {
         }
     }
 
+    /// Whether an instruction is among those the body has code for.
+    fn covers(&self, pc: u32) -> bool {
+        pc <= self.last && self.start.is_none_or(|start| start <= pc)
+    }
+
     /// Where an exception arrives: drops what the `try` block had under way
     /// and gives the handler its exception.
     fn landing(&mut self, handler: usize, state: &mut State) {
         let f = self.f;
         let handler_data = &f.handlers[handler];
         let pc = self.throwers[handler];
-        self.at = self.flow.steps.partition_point(|step| step.pc < pc);
+        self.at = self.flow.steps.partition_point(|step| step.at < pc);
         let caught = handler_data
             .catch
             .and_then(|target| self.flow.step_at(target));
         let kept = |slot: usize| {
-            slot < self.flow.first_pending
-                && caught.is_some_and(|step| self.flow.live.contains(step, slot))
+            let is_cell = !self.flow.cells.is_empty() && slot >= self.flow.first_cell;
+            is_cell
+                || slot < self.flow.first_pending
+                    && caught.is_some_and(|step| self.flow.live.contains(step, slot))
         };
         let under_way = (self.flow.first_iterator..state.len())
             .filter(|&slot| state[slot].holds() && !kept(slot));
@@ -934,6 +1334,7 @@ impl<'a> Body<'a> {
         let handler = landing_of(self.f, pc)?;
         self.f.handlers[handler]
             .catch
+            .filter(|target| self.covers(target.0))
             .map(|_| self.flow.starts.len() + handler)
     }
 
@@ -947,19 +1348,20 @@ impl<'a> Body<'a> {
         let from = self.current;
         if !self.emitting {
             self.edges.insert((from, block));
-            let joined: State = match &self.entry[block] {
+            let mut joined: State = match &self.entry[block] {
                 None => state
                     .iter()
                     .enumerate()
-                    .map(|(slot, &value)| value.join(value, self.is_live(step, slot)))
+                    .map(|(slot, &value)| value.join(value, self.is_live(step, slot), self.world))
                     .collect(),
                 Some(old) => old
                     .iter()
                     .zip(state)
                     .enumerate()
-                    .map(|(slot, (&old, &new))| old.join(new, self.is_live(step, slot)))
+                    .map(|(slot, (&old, &new))| old.join(new, self.is_live(step, slot), self.world))
                     .collect(),
             };
+            self.join_cells(&mut joined);
             for (slot, &value) in joined.iter().enumerate() {
                 self.note_rep(slot, value);
             }
@@ -1000,6 +1402,10 @@ impl<'a> Body<'a> {
     /// it was joined into.
     fn adapt(&mut self, state: &State, to: &State) {
         for (slot, (&old, &new)) in state.iter().zip(to).enumerate() {
+            if old.literal != LOADED && new.literal == LOADED && new.rep() != Rep::Empty {
+                self.line(&format!("r{slot} = rt.constant({});", old.literal));
+                continue;
+            }
             let absent = old.rep() == Rep::Empty || old == Slot::UNDEF;
             let same = old.rep() == new.rep() && !absent;
             if same || new.rep() == Rep::Empty || new == Slot::UNDEF {
@@ -1065,8 +1471,101 @@ impl<'a> Body<'a> {
             (Rep::Int, None) => format!("r{slot}.to_raw_int()"),
             (Rep::Bool, None) => format!("r{slot}.to_raw_bool()"),
             (Rep::Float, None) => format!("r{slot}.to_raw_float()"),
+            // Only [`Body::constant_of`] may meet one that is not loaded.
+            _ if state[slot].literal != LOADED => format!("compile_error!(\"r{slot}\")"),
             _ => format!("r{slot}"),
         }
+    }
+
+    /// Gives a register that stands for a constant its value.
+    fn load_text(&mut self, state: &mut State, slot: usize) {
+        let literal = state[slot].literal;
+        if literal != LOADED {
+            let text = match self.literal_word(literal).as_str() {
+                "0x0" => format!("rt.constant({literal})"),
+                word => format!("Aot2Val({word})"),
+            };
+            self.line(&format!("r{slot} = {text};"));
+            state[slot].literal = LOADED;
+        }
+    }
+
+    /// Loads what step `index` reads, unless it can do with the constants.
+    fn load_operands(&mut self, state: &mut State, index: usize) {
+        if state.iter().all(|slot| slot.literal == LOADED) || self.reads_literals(index) {
+            return;
+        }
+        let mut row = vec![0; self.flow.slots.div_ceil(64)];
+        self.flow.reads(self.f, index, &mut row);
+        for slot in 0..state.len() {
+            if row[slot / 64] >> (slot % 64) & 1 != 0 && !self.is_only_key(index, slot) {
+                self.load_text(state, slot);
+            }
+        }
+    }
+
+    /// Whether a write only reads a register as the key it writes to, which
+    /// [`Self::key`] then takes from the constants.
+    fn is_only_key(&self, index: usize, slot: usize) -> bool {
+        let Kind::Op(op) = self.flow.steps[index].kind else {
+            return false;
+        };
+        match op {
+            I::ArraySet { array, key, src } => {
+                key.index() == slot && array.index() != slot && src.index() != slot
+            }
+            I::AssignPath { path, src } | I::AssignPathFromLocal { path, src, .. } => {
+                src.index() != slot
+                    && self.f.paths.get(path.index()).is_some_and(|path| {
+                        !matches!(path.base, phera_bytecode::PathBase::Register(base)
+                            if base.index() == slot)
+                            && path.steps.iter().all(|step| match step {
+                                phera_bytecode::Step::DynamicProperty(name) => name.index() != slot,
+                                _ => true,
+                            })
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the code for a step takes care of registers that stand for a
+    /// constant itself.
+    fn reads_literals(&self, index: usize) -> bool {
+        use phera_bytecode::BinaryOp::{Identical, NotIdentical};
+        let Kind::Op(op) = self.flow.steps[index].kind else {
+            return false;
+        };
+        matches!(
+            op,
+            I::Clear { .. }
+                | I::ClearSet { .. }
+                | I::Move { .. }
+                | I::Assign { .. }
+                | I::AssignTake { .. }
+                | I::Fetch { .. }
+                | I::FetchProp { .. }
+                | I::FetchIndex { .. }
+                | I::IssetPath { .. }
+                | I::Binary {
+                    op: Identical | NotIdentical,
+                    ..
+                }
+                | I::BinaryBranch {
+                    op: Identical | NotIdentical,
+                    ..
+                }
+                | I::BinaryBranchIf {
+                    op: Identical | NotIdentical,
+                    ..
+                }
+        )
+    }
+
+    /// Whether a register may stand for a constant. A parameter may not: a
+    /// trace reads it from the local.
+    fn may_stand(&self, slot: usize) -> bool {
+        slot >= self.f.parameters.len()
     }
 
     /// The bits of a register for a table-described array.
@@ -1174,6 +1673,8 @@ impl<'a> Body<'a> {
             counted: old.counted && mask.intersects(COUNTED),
             owned: old.owned,
             class: old.class,
+            literal: old.literal,
+            byte: old.byte,
         };
         if new.rep() == old.rep() {
             state[slot] = new;
@@ -1206,7 +1707,7 @@ impl<'a> Body<'a> {
         let first = made
             .filter(|bound| bound.make < at && at < bound.call)
             .fold(at, |first, bound| first.min(bound.make));
-        self.flow.steps[first].pc
+        self.flow.steps[first].at
     }
 
     fn site(&mut self, state: &State) -> usize {
@@ -1272,7 +1773,7 @@ impl<'a> Body<'a> {
             let _ = write!(
                 text,
                 "PendingCall {{ init_pc: {}, receiver: {receiver}, args: &[{}] }}, ",
-                self.flow.init_pc(self.f, plan),
+                self.flow.init_pc(plan),
                 args.join(", ")
             );
         }
@@ -1380,7 +1881,11 @@ impl<'a> Body<'a> {
     fn class_operand(&mut self, state: &State, class: SymbolId) -> Option<String> {
         let dense = |class: ClassRef| format!("DENSE_CLASS | {}", class.0);
         match self.class_word(class) {
-            None => Some(self.symbol_id(class).to_string()),
+            None => {
+                let name = &self.unit.symbols.get(class.index())?.name;
+                let known = self.world.named_class(name).map(dense);
+                Some(known.unwrap_or_else(|| self.symbol_id(class).to_string()))
+            }
             Some("self") => self.scope.map(dense),
             Some("parent") => self.world.class(self.scope?).parent.map(dense),
             Some(_) => self.called_class(state),
@@ -1403,13 +1908,45 @@ impl<'a> Body<'a> {
         Some(format!("DENSE_CLASS | {temp}"))
     }
 
+    /// The name of the generated function.
+    fn name(&self) -> String {
+        match self.start {
+            Some(pc) => loop_name(self.target, pc),
+            None => body_name(self.target),
+        }
+    }
+
     fn static_name(&self) -> String {
-        body_name(self.target).to_uppercase()
+        self.name().to_uppercase()
+    }
+
+    /// Steps in blocks that this body can come to.
+    fn reached(&self) -> usize {
+        let ends = self.flow.starts.iter().skip(1).copied();
+        let ends = ends.chain([self.flow.steps.len()]);
+        let blocks = self.flow.starts.iter().zip(ends).zip(&self.entry);
+        blocks
+            .filter(|(_, entry)| entry.is_some())
+            .map(|((start, end), _)| end - start)
+            .sum()
+    }
+
+    /// The registers a body that starts at a loop takes over.
+    fn wanted(&self) -> impl Iterator<Item = (usize, Slot)> {
+        let state = self.entry[self.root].iter().flatten().copied();
+        state
+            .enumerate()
+            .filter(|&(_, value)| value.rep() != Rep::Empty && value != Slot::UNDEF)
+            .filter(|(slot, _)| !self.idle.contains(slot))
     }
 
     /// The parameters as `enter` and the slow calls take them.
     fn parameters(&self) -> String {
-        let list: Vec<String> = (0..self.f.parameters.len()).map(|i| self.raw(i)).collect();
+        let place = |local| match self.cell(local) {
+            Some(cell) => format!("shown_cell(r{cell}, {})", self.raw(local)),
+            None => self.raw(local),
+        };
+        let list: Vec<String> = (0..self.f.parameters.len()).map(place).collect();
         format!("&[{}]", list.join(", "))
     }
 
@@ -1418,7 +1955,7 @@ impl<'a> Body<'a> {
     fn signature(&self) -> (String, String) {
         let mut parameters = String::new();
         let mut locals = String::new();
-        for index in 0..self.f.parameters.len() {
+        for index in 0..arity(self.f) {
             let slot = parameter(self.world, self.target, self.f, index);
             let _ = write!(parameters, ", a{index}: {}", parameter_type(slot));
         }
@@ -1426,7 +1963,15 @@ impl<'a> Body<'a> {
             if self.reps[slot] == 0 {
                 continue;
             }
-            let argument = (slot < self.f.parameters.len())
+            // A reference starts in a slot of its own.
+            let place = slot.checked_sub(self.flow.first_cell);
+            let given = place.and_then(|place| self.flow.cells.get(place));
+            let given = given.copied().filter(|&local| self.takes_reference(local));
+            if let Some(local) = given {
+                let _ = writeln!(locals, "    let mut r{slot} = a{local};");
+                continue;
+            }
+            let argument = (slot < arity(self.f) && !self.takes_reference(slot))
                 .then(|| parameter(self.world, self.target, self.f, slot));
             let (name, start) = match self.pure(slot) {
                 Some(Rep::Int) => ("i", "0i64".to_owned()),
@@ -1466,17 +2011,66 @@ impl<'a> Body<'a> {
         )
     }
 
-    fn render_body(&self, code: &str) -> Result<String, SkipReason> {
-        let (parameters, locals) = self.signature();
-        let name = body_name(self.target);
-        let arity = self.f.parameters.len();
+    /// The first lines of a body that starts at a loop: it takes the
+    /// registers from an array, in the order of [`Body::wanted`].
+    fn loop_head(&self) -> String {
+        let wanted: Vec<_> = self.wanted().collect();
+        let names: Vec<String> = wanted.iter().map(|(slot, _)| format!("a{slot}")).collect();
         let mut text = format!(
-            "/// {}\n#[inline(never)]\npub fn {name}_a{arity}<R: Aot2Runtime>(rt: &mut R, this: u32{parameters}) -> Aot2Exit {{\n{locals}",
-            doc(&self.f.name)
+            "/// {}, from a loop on\n#[inline(never)]\npub fn {}<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {{\n    let &[{}] = regs else {{ return Aot2Exit::DECLINED }};\n",
+            doc(&self.f.name),
+            self.name(),
+            names.join(", ")
         );
-        text.push_str(&self.switch_off_check());
+        for slot in 0..self.flow.slots {
+            if self.reps[slot] == 0 {
+                continue;
+            }
+            let given = wanted.iter().find(|(wanted, _)| *wanted == slot);
+            let given = given.map(|&(_, value)| {
+                let word = Self::unbox(value, &format!("a{slot}"));
+                (value.rep(), word)
+            });
+            let (name, start) = match (self.pure(slot), given) {
+                (Some(Rep::Int), given) => ("i", given.map_or("0i64".to_owned(), |it| it.1)),
+                (Some(Rep::Bool), given) => ("b", given.map_or("false".to_owned(), |it| it.1)),
+                (Some(Rep::Float), given) => ("f", given.map_or("0f64".to_owned(), |it| it.1)),
+                (_, None) => ("r", "Aot2Val::UNDEF".to_owned()),
+                (_, Some((rep, word))) => (
+                    "r",
+                    match rep {
+                        Rep::Int => format!("Aot2Val::raw_int({word})"),
+                        Rep::Bool => format!("Aot2Val::raw_bool({word})"),
+                        Rep::Float => format!("Aot2Val::raw_float({word})"),
+                        _ => word,
+                    },
+                ),
+            };
+            let _ = writeln!(text, "    let mut {name}{slot} = {start};");
+        }
+        text
+    }
+
+    fn render_body(&self, code: &str) -> Result<String, SkipReason> {
+        let arity = arity(self.f);
+        let mut text = if self.start.is_some() {
+            self.loop_head()
+        } else {
+            let (parameters, locals) = self.signature();
+            let mut text = format!(
+                "/// {}\n#[inline(never)]\npub fn {}_a{arity}<R: Aot2Runtime>(rt: &mut R, this: u32{parameters}) -> Aot2Exit {{\n{locals}",
+                doc(&self.f.name),
+                self.name(),
+            );
+            text.push_str(&self.switch_off_check());
+            text
+        };
+        let entry = match self.start {
+            Some(_) => String::new(),
+            None => self.entry_wrapper(),
+        };
         if self.sites.is_empty() {
-            let _ = write!(text, "{code}}}\n{}", self.entry_wrapper());
+            let _ = write!(text, "{code}}}\n{entry}");
             return Ok(text);
         }
         // Dense numbers for the registers any site mentions. Parameters come
@@ -1490,8 +2084,21 @@ impl<'a> Body<'a> {
                 slots.push(slot);
             }
         }
-        if slots.len() > MAX_SLOTS {
-            return Err(SkipReason::TooManySlots);
+        // Behind its register: the interpreter gets the reference.
+        debug_assert!(slots.is_sorted());
+        let is_wide = |&slot: &usize| slot >= usize::from(abi::CELL);
+        if slots.len() > abi::MAX_SLOTS || slots.iter().any(is_wide) {
+            return Err(SkipReason::TooManySlots(slots.len() as u32));
+        }
+        // A trace reads the word of a reference as one.
+        let is_raw = |site: &SiteDraft| {
+            (0..arity).any(|local| {
+                let rep = site.state[local].rep();
+                self.bound(&site.state, local).is_some() && !matches!(rep, Rep::Boxed | Rep::Empty)
+            })
+        };
+        if self.sites.iter().any(is_raw) {
+            return Err(SkipReason::ReferenceParameter);
         }
         let registers: Vec<String> = slots.iter().map(|&slot| self.raw(slot)).collect();
         let registers = registers.join(", ");
@@ -1516,7 +2123,7 @@ impl<'a> Body<'a> {
                 );
             }
         }
-        text.push_str(&self.entry_wrapper());
+        text.push_str(&entry);
         text.push_str(&self.render_table(&slots));
         Ok(text)
     }
@@ -1525,17 +2132,19 @@ impl<'a> Body<'a> {
     /// interpreter, even by the compiled callers that call it directly.
     /// Their frames wait on the shadow stack, as for any slow call.
     fn switch_off_check(&self) -> String {
-        if !self
+        // The runtime looks before it enters a closure, and is the only one
+        // that does.
+        let observes = self
             .compiled
             .get(&self.target)
-            .is_some_and(|it| it.observes)
-        {
+            .is_some_and(|it| it.observes);
+        if !observes || self.world.is_closure(self.target) {
             return String::new();
         }
         let table = self.static_name();
         let mut boxed = Vec::new();
         let mut drops = String::new();
-        for index in 0..self.f.parameters.len() {
+        for index in 0..arity(self.f) {
             let slot = parameter(self.world, self.target, self.f, index);
             boxed.push(match slot.rep() {
                 Rep::Int => {
@@ -1557,7 +2166,7 @@ impl<'a> Body<'a> {
     /// an optional one that was not passed.
     fn entry_wrapper(&self) -> String {
         let name = body_name(self.target);
-        let arity = self.f.parameters.len();
+        let arity = arity(self.f);
         let names: Vec<String> = (0..arity).map(|index| format!("a{index}")).collect();
         let mut text = format!(
             "pub fn {name}<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {{\n    let &[{}] = args else {{ return Aot2Exit::DECLINED }};\n",
@@ -1576,24 +2185,45 @@ impl<'a> Body<'a> {
     }
 
     fn render_table(&self, slots: &[usize]) -> String {
-        let bits = |state: &State, test: &dyn Fn(Slot) -> bool| -> u64 {
+        let bits = |state: &State, test: &dyn Fn(Slot) -> bool| -> abi::SlotMask {
             slots
                 .iter()
                 .enumerate()
                 .filter(|&(_, &slot)| test(state[slot]))
-                .fold(0, |bits, (dense, _)| bits | 1 << dense)
+                .fold(abi::SlotMask::EMPTY, |mut bits, (dense, _)| {
+                    bits.insert(dense);
+                    bits
+                })
         };
-        let mut reps: Vec<abi::RepSet> = Vec::new();
+        let mut reps: Vec<(abi::RepSet, Vec<(u16, u32)>)> = Vec::new();
         let mut sites = String::new();
         for site in &self.sites {
+            // A trace asks for the parameters at their own places.
+            let is_shown = |slot: usize| {
+                slot < self.f.parameters.len() && self.bound(&site.state, slot).is_some()
+            };
+            let mut boxed = bits(&site.state, &|slot| {
+                slot.rep() == Rep::Boxed && slot != Slot::UNDEF && slot.literal == LOADED
+            });
+            for (dense, _) in slots
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| is_shown(**slot))
+            {
+                boxed.insert(dense);
+            }
             let set = abi::RepSet {
-                boxed: bits(&site.state, &|slot| {
-                    slot.rep() == Rep::Boxed && slot != Slot::UNDEF
-                }),
+                boxed,
                 int: bits(&site.state, &|slot| slot.rep() == Rep::Int),
                 boolean: bits(&site.state, &|slot| slot.rep() == Rep::Bool),
                 float: bits(&site.state, &|slot| slot.rep() == Rep::Float),
+                literals: &[],
             };
+            let literals = slots.iter().zip(0..).filter_map(|(&slot, dense)| {
+                let literal = site.state[slot].literal;
+                (literal != LOADED).then_some((dense, literal))
+            });
+            let set = (set, literals.collect());
             let index = match reps.iter().position(|known| *known == set) {
                 Some(index) => index,
                 None => {
@@ -1601,28 +2231,33 @@ impl<'a> Body<'a> {
                     reps.len() - 1
                 }
             };
-            let taken = slots
-                .iter()
-                .enumerate()
-                .filter(|(_, slot)| site.taken.contains(slot))
-                .fold(0u64, |bits, (dense, _)| bits | 1 << dense);
+            let mut taken = abi::SlotMask::EMPTY;
+            for (dense, slot) in slots.iter().enumerate() {
+                if site.taken.contains(slot) {
+                    taken.insert(dense);
+                }
+            }
             let _ = writeln!(
                 sites,
-                "        Aot2Site::new({}, {}, {}, {}, {index}, {}, {:#x}, {taken:#x}),",
+                "        Aot2Site::new({}, {}, {}, {}, {index}, {}, {}, {}),",
                 site.pc,
                 site.callee,
                 site.flags,
                 site.take,
                 site.pending,
-                bits(&site.state, &Slot::holds),
+                bits(&site.state, &Slot::holds).text(),
+                taken.text(),
             );
         }
         let mut sets = String::new();
-        for set in &reps {
+        for (set, literals) in &reps {
             let _ = writeln!(
                 sets,
-                "        RepSet {{ boxed: {:#x}, int: {:#x}, boolean: {:#x}, float: {:#x} }},",
-                set.boxed, set.int, set.boolean, set.float
+                "        RepSet {{ boxed: {}, int: {}, boolean: {}, float: {}, literals: &{literals:?} }},",
+                set.boxed.text(),
+                set.int.text(),
+                set.boolean.text(),
+                set.float.text()
             );
         }
         let pending: Vec<String> = self
@@ -1630,13 +2265,16 @@ impl<'a> Body<'a> {
             .iter()
             .map(|text| format!("&[{text}]"))
             .collect();
-        let flags = if self.is_static {
-            abi::ShadowFrame::STATIC_CLASS
-        } else {
-            0
-        };
+        let mut flags = 0;
+        if self.is_static {
+            flags |= abi::ShadowFrame::STATIC_CLASS;
+        }
+        if self.world.is_closure(self.target) {
+            flags |= abi::ShadowFrame::CLOSURE;
+        }
+        let registers: Vec<usize> = slots.iter().map(|&slot| self.register(slot)).collect();
         format!(
-            "static {}: Aot2Fn = Aot2Fn {{\n    func_id: {},\n    frame_flags: {flags},\n    params: {},\n    slots: &{slots:?},\n    sites: &[\n{sites}    ],\n    reps: &[\n{sets}    ],\n    pending: &[{}],\n    statics: &{:?},\n}};\n",
+            "static {}: Aot2Fn = Aot2Fn {{\n    func_id: {},\n    frame_flags: {flags},\n    params: {},\n    slots: &{registers:?},\n    sites: &[\n{sites}    ],\n    reps: &[\n{sets}    ],\n    pending: &[{}],\n    statics: &{:?},\n}};\n",
             self.static_name(),
             self.world.layout.function_id(self.target),
             self.f.parameters.len(),

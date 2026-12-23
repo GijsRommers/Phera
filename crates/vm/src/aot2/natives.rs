@@ -14,19 +14,21 @@
 
 use phera_bytecode::TypeMask;
 use phera_extension_api::{FunctionEntry, NativeFn, NativeId, Registry, StringWindowFn};
-use phera_value::{ShortStr, Value};
+use phera_value::{PhpArray, ShortStr, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::abi::{Aot2Exit, Aot2Res, Aot2Val};
 use super::frames::call_at;
 use super::heap::Heap;
+use super::words::{WordNative, word_native};
 use super::world::Query;
 use crate::Vm;
 use crate::calls::callback_binding::ArgumentBinding;
 use crate::calls::fast_natives::eval_borrowed;
 use crate::calls::native_signature::{exact_types, native_type};
 use crate::calls::sync_native::{NativeLink, PureNative};
+use crate::typed_references::dissolve_property;
 
 /// Functions whose answer depends on their arguments only, so that calling
 /// one a second time, for its diagnostic, changes nothing. Parameters by
@@ -62,6 +64,7 @@ const FRAMELESS: &[(&str, TypeMask)] = &[
     ("array_sum", UNKNOWN),
     ("array_unique", TypeMask::ARRAY),
     ("array_values", TypeMask::ARRAY),
+    ("assert", TypeMask::BOOL),
     ("base64_decode", UNKNOWN),
     ("base64_encode", TypeMask::STRING),
     ("bin2hex", TypeMask::STRING),
@@ -130,12 +133,12 @@ const FRAMELESS: &[(&str, TypeMask)] = &[
     ("str_starts_with", TypeMask::BOOL),
     ("strcasecmp", TypeMask::INT),
     ("strcmp", TypeMask::INT),
-    ("stripos", UNKNOWN),
+    ("stripos", POSITION),
     ("strncasecmp", TypeMask::INT),
     ("strncmp", TypeMask::INT),
-    ("strpos", UNKNOWN),
+    ("strpos", POSITION),
     ("strrev", TypeMask::STRING),
-    ("strrpos", UNKNOWN),
+    ("strrpos", POSITION),
     ("strstr", UNKNOWN),
     ("strtolower", TypeMask::STRING),
     ("strtoupper", TypeMask::STRING),
@@ -152,6 +155,7 @@ const FRAMELESS: &[(&str, TypeMask)] = &[
 ];
 /// What it answers is not recorded here.
 const UNKNOWN: TypeMask = TypeMask(0);
+const POSITION: TypeMask = TypeMask::INT.union(TypeMask::FALSE);
 
 /// Functions that replace a variable of their caller and run no PHP code,
 /// with whether they do so for every argument. The others compare elements,
@@ -176,6 +180,23 @@ const BY_REFERENCE: &[(&str, bool)] = &[
     ("sort", false),
 ];
 
+/// Functions of [`BY_REFERENCE`] that raise nothing for an array and
+/// arguments of the declared types, so they can run on the array of a
+/// property without anybody seeing the property meanwhile. A full array is
+/// the exception, and is looked for before.
+pub const CHANGES_ARRAYS: &[&str] = &[
+    "array_pop",
+    "array_push",
+    "array_shift",
+    "array_unshift",
+    "end",
+    "krsort",
+    "ksort",
+    "next",
+    "prev",
+    "reset",
+];
+
 /// What a build has to know about a native function.
 pub struct NativeFacts {
     /// Lowercase.
@@ -185,6 +206,36 @@ pub struct NativeFacts {
     pub references: u32,
     /// What it answers; empty when that is not known.
     pub returns: TypeMask,
+    /// What the first arguments of a frameless call can be, so that it
+    /// answers unless something about the values themselves is unusual.
+    pub accepts: [TypeMask; FRAMELESS_ARGUMENTS],
+}
+
+/// The arguments of a call without a frame.
+const FRAMELESS_ARGUMENTS: usize = 3;
+
+/// See [`NativeFacts::accepts`].
+fn accepted(entry: &FunctionEntry) -> [TypeMask; FRAMELESS_ARGUMENTS] {
+    let numbers = matches!(entry.name, "max" | "min");
+    let lean = matches!(entry.handler, NativeFn::Lean(_));
+    std::array::from_fn(|index| {
+        let last = entry.params.last().filter(|last| last.variadic);
+        let Some(&(mut parameter)) = entry.params.get(index).or(last) else {
+            return UNKNOWN;
+        };
+        parameter.variadic = false;
+        let mask = exact_types(&parameter);
+        if numbers {
+            TypeMask::INT.union(TypeMask::FLOAT)
+        } else if mask.0 & TypeMask::MIXED.0 == TypeMask::MIXED.0 {
+            TypeMask(u16::MAX)
+        } else if !lean && mask.intersects(TypeMask::STRING) {
+            // `str_replace([..], [..], $text)` can convert elements.
+            TypeMask(mask.0 & !TypeMask::ARRAY.0)
+        } else {
+            mask
+        }
+    })
 }
 
 /// The natives of a registry, the frameless ones first: their places are
@@ -192,12 +243,15 @@ pub struct NativeFacts {
 pub fn native_facts(registry: &Registry) -> Vec<NativeFacts> {
     let mut facts: Vec<NativeFacts> = FRAMELESS
         .iter()
-        .filter(|(name, _)| registry.get_folded_function(name).is_some_and(is_quiet))
-        .map(|&(name, returns)| NativeFacts {
-            name: name.to_owned(),
-            frameless: true,
-            references: 0,
-            returns,
+        .filter_map(|&(name, returns)| {
+            let entry = registry.get_folded_function(name)?;
+            (is_quiet(entry) || word_native(name).is_some()).then(|| NativeFacts {
+                name: name.to_owned(),
+                frameless: true,
+                references: 0,
+                returns,
+                accepts: accepted(entry),
+            })
         })
         .collect();
     // A registered string window can read request settings but must
@@ -215,6 +269,7 @@ pub fn native_facts(registry: &Registry) -> Vec<NativeFacts> {
                 frameless: true,
                 references: 0,
                 returns: UNKNOWN,
+                accepts: accepted(entry),
             });
         }
     }
@@ -237,6 +292,7 @@ pub fn native_facts(registry: &Registry) -> Vec<NativeFacts> {
             frameless: false,
             references,
             returns: UNKNOWN,
+            accepts: [UNKNOWN; FRAMELESS_ARGUMENTS],
         });
     }
     facts
@@ -297,7 +353,12 @@ fn short_pad(heap: &Heap, args: &[Aot2Val]) -> Option<Aot2Val> {
 pub(super) enum Frameless {
     Pure(NativeLink),
     Pad(NativeLink),
-    String { arities: u8, body: StringWindowFn },
+    /// Answered from the words, or else as `Pure` does if it can.
+    Word(WordNative, Option<NativeLink>),
+    String {
+        arities: u8,
+        body: StringWindowFn,
+    },
     Missing,
 }
 
@@ -312,7 +373,9 @@ impl Vm {
                 let Some(link) = NativeLink::new(*entry, &self.registry) else {
                     return Frameless::Missing;
                 };
-                if let Some(body) = self.registry.string_window_body(entry.id) {
+                if let Some(word) = word_native(name) {
+                    Frameless::Word(word, is_quiet(entry).then_some(link))
+                } else if let Some(body) = self.registry.string_window_body(entry.id) {
                     let mut arities = 0;
                     for n in 1..=3 {
                         if link.takes(n) && link.accepts_string_window(n) {
@@ -345,6 +408,16 @@ impl Vm {
     ) -> Aot2Res {
         let link = match self.aot2.natives.get(native as usize).copied() {
             Some(Frameless::Pure(link)) => link,
+            Some(Frameless::Word(word, link)) => {
+                if let Some(answer) = word(self.request_heap_mut(), &args) {
+                    self.release_taken(&args, take);
+                    return Aot2Res::new(answer);
+                }
+                match link {
+                    Some(link) => link,
+                    None => return Aot2Res::DECLINED,
+                }
+            }
             Some(Frameless::Pad(link)) => {
                 if link.takes(N)
                     && let Some(answer) = short_pad(self.request_heap(), &args)
@@ -404,6 +477,7 @@ impl Vm {
         let Some(body) = link.lean else {
             return Aot2Res::DECLINED;
         };
+        self.classes.flush_recycled();
         let values: [Option<Value>; N] =
             std::array::from_fn(|i| Some(self.request_heap().export(args[i])));
         if link.pure.is_none() && !link.accepts(&values) {
@@ -551,6 +625,7 @@ impl Vm {
                 };
                 if let Some(body) = link.lean {
                     let strict = self.code.facts(caller).strict_types();
+                    self.classes.flush_recycled();
                     let raised = match self.run_lean_quietly(body, values, strict) {
                         Ok(answer) => {
                             self.release_taken(args, take);
@@ -590,9 +665,37 @@ impl Vm {
         })
     }
 
+    /// What a variable of the waiting body holds.
+    fn within_variable<T>(&self, word: Aot2Val, test: impl FnOnce(&Value) -> T) -> Option<T> {
+        if word.is_ref() {
+            return self.request_heap().within(word, test);
+        }
+        let mut temp = Value::Null;
+        Some(test(self.request_heap().view(word, &mut temp)))
+    }
+
     /// `preg_match($pattern, $text, $matches)`: the bits of `refs` mark the
     /// arguments that are variables of the waiting body.
     pub(super) fn native_with_references(
+        &mut self,
+        id: NativeId,
+        args: &mut [Aot2Val],
+        take: u32,
+        refs: u32,
+    ) -> Aot2Exit {
+        let exit = self.native_by_link(id, args, take, refs);
+        if exit != Aot2Exit::DECLINED {
+            return exit;
+        }
+        match self.registry.function_at(id).copied() {
+            Some(entry) => self.native_by_frame(entry, args, take, refs),
+            None => exit,
+        }
+    }
+
+    /// The call without a prepared one, for the functions of
+    /// [`BY_REFERENCE`] on arguments of the declared types.
+    fn native_by_link(
         &mut self,
         id: NativeId,
         args: &mut [Aot2Val],
@@ -604,9 +707,20 @@ impl Vm {
         let (Some((caller, frame)), Some(link)) = place else {
             return Aot2Exit::DECLINED;
         };
-        if count > 4 || !link.takes(count) || link.selects() {
+        let Some(entry) = self.registry.function_at(id) else {
+            return Aot2Exit::DECLINED;
+        };
+        // A link has the first few parameters: `preg_match()` takes five.
+        let is_longer = count > LINKED && count <= entry.params.len() && !link.selects();
+        if count > REFERRED || !link.takes(count) && !is_longer || link.selects() {
             return Aot2Exit::DECLINED;
         }
+        let accepts = |index: usize, value: &Option<Value>| match entry.params.get(index) {
+            Some(parameter) if index >= LINKED => value
+                .as_ref()
+                .is_some_and(|value| exact_types(parameter).intersects(native_type(value))),
+            _ => link.accepts_at(index, value),
+        };
         let Some(call) = call_at(&self.code, caller, frame.resume_pc as usize) else {
             return Aot2Exit::DECLINED;
         };
@@ -614,7 +728,7 @@ impl Vm {
         // Export the by-value arguments; a by-reference argument is validated
         // on a borrow of its word and only materialized into a fresh cell when
         // the call commits, so its value is moved, not copied and discarded.
-        let mut values = [const { None }; 4];
+        let mut values = [const { None }; REFERRED];
         for (index, (value, &arg)) in values.iter_mut().zip(args.iter()).enumerate() {
             if !is_variable(index) {
                 *value = Some(self.request_heap().export(arg));
@@ -622,23 +736,16 @@ impl Vm {
         }
         // `array_pop(array &$array)`: what the variable holds has to have the
         // type, as the reference made for it is new.
-        let entry = self.registry.function_at(id);
-        let fits = entry.is_some_and(|entry| {
-            entry
-                .params
-                .iter()
-                .enumerate()
-                .take(count)
-                .all(|(index, parameter)| {
-                    if !is_variable(index) {
-                        return true;
-                    }
-                    let mut temp = Value::Null;
-                    let value = self.request_heap().view(args[index], &mut temp);
-                    let mut parameter = *parameter;
-                    parameter.by_ref = false;
-                    exact_types(&parameter).intersects(native_type(value))
-                })
+        let mut parameters = entry.params.iter().enumerate().take(count);
+        let fits = parameters.all(|(index, parameter)| {
+            if !is_variable(index) {
+                return true;
+            }
+            let mut parameter = *parameter;
+            parameter.by_ref = false;
+            let expected = exact_types(&parameter);
+            let fits = |value: &Value| expected.intersects(native_type(value));
+            self.within_variable(args[index], fits) == Some(true)
         });
         let given = values
             .iter()
@@ -648,7 +755,7 @@ impl Vm {
         if !fits
             || !given
                 .into_iter()
-                .all(|(index, value)| link.accepts_at(index, value))
+                .all(|(index, value)| accepts(index, value))
         {
             return Aot2Exit::DECLINED;
         }
@@ -662,21 +769,17 @@ impl Vm {
         // The elements of a by-reference array are compared, which can call
         // `__toString()`; only an always-by-reference native may see objects.
         if !BY_REFERENCE[known].1 {
-            let mut temp = Value::Null;
-            let heap = self.request_heap();
+            let holds_object = |value: &Value| match value {
+                Value::Array(array) => array.iter().any(|(_, value)| {
+                    matches!(
+                        value,
+                        Value::Object(_) | Value::Array(_) | Value::Reference(_)
+                    )
+                }),
+                _ => false,
+            };
             let has_objects = (0..count).any(|index| {
-                if !is_variable(index) {
-                    return false;
-                }
-                match heap.view(args[index], &mut temp) {
-                    Value::Array(array) => array.iter().any(|(_, value)| {
-                        matches!(
-                            value,
-                            Value::Object(_) | Value::Array(_) | Value::Reference(_)
-                        )
-                    }),
-                    _ => false,
-                }
+                is_variable(index) && self.within_variable(args[index], holds_object) != Some(false)
             });
             if has_objects {
                 return Aot2Exit::DECLINED;
@@ -687,13 +790,18 @@ impl Vm {
         if link.lean.is_none() {
             self.flush_shadows();
         } else {
-            self.request_heap_mut().settle();
+            self.settle_objects();
         }
         // Commit: a by-reference argument moves its value into a fresh cell;
         // a moved by-value argument gives up its word.
         for (index, value) in values[..count].iter_mut().enumerate() {
             let arg = args[index];
-            if is_variable(index) {
+            if is_variable(index) && arg.is_ref() {
+                *value = Some(self.request_heap().export(arg));
+                if take >> index & 1 != 0 {
+                    self.request_heap_mut().dec(arg);
+                }
+            } else if is_variable(index) {
                 let taken = self.request_heap_mut().take(arg);
                 *value = Some(Value::Reference(Rc::new(RefCell::new(taken))));
             } else if take >> index & 1 != 0 && arg.is_rc() {
@@ -704,7 +812,7 @@ impl Vm {
             let strict = self.code.facts(caller).strict_types();
             match self.run_lean_quietly(body, &values[..count], strict) {
                 Ok(answer) => {
-                    self.write_back_refs(args, values);
+                    self.write_back_refs((args, refs), values);
                     return self.finish_callee(answer);
                 }
                 Err(raised) => {
@@ -727,13 +835,82 @@ impl Vm {
             values = arguments.map(Some);
             (place, result)
         };
-        self.write_back_refs(args, values);
+        self.write_back_refs((args, refs), values);
         self.after_native(place, result, call.dst)
     }
 
-    fn write_back_refs(&mut self, args: &mut [Aot2Val], values: [Option<Value>; 4]) {
-        for (arg, argument) in args.iter_mut().zip(values) {
-            if let Some(Value::Reference(cell)) = argument {
+    /// [`CHANGES_ARRAYS`] on the array in slot `slot` of an object.
+    pub(super) fn native_on_slot(
+        &mut self,
+        id: NativeId,
+        (this, slot): (u32, u32),
+        args: &[Aot2Val],
+        take: u32,
+    ) -> Option<Aot2Val> {
+        let link = self.native_link(id)?;
+        let body = link.lean?;
+        let count = args.len() + 1;
+        if count > REFERRED || link.selects() || !link.takes(count) {
+            return None;
+        }
+        self.request_heap_mut().settle();
+        let mut values = [const { None }; REFERRED];
+        for (index, &arg) in args.iter().enumerate() {
+            let value = Some(self.request_heap().export(arg));
+            if arg.is_ref() || index + 1 < LINKED && !link.accepts_at(index + 1, &value) {
+                return None;
+            }
+            values[index + 1] = value;
+        }
+        // The object keeps the slot; for the call it is empty.
+        let object = self.aot2_object(this)?;
+        let array = object.update(|properties| {
+            properties.layout()?;
+            let target = properties.slot_mut(slot as usize)?;
+            if target.is_reference() && !dissolve_property(object, target) {
+                return None;
+            }
+            let has_room = |array: &PhpArray| {
+                let next = array.next_free_index();
+                next.is_some_and(|next| next.checked_add(count as i64).is_some())
+            };
+            match target {
+                Value::Array(array) if has_room(array) => {
+                    Some(std::mem::replace(target, Value::Null))
+                }
+                _ => None,
+            }
+        });
+        let cell = Rc::new(RefCell::new(array.flatten()?));
+        values[0] = Some(Value::Reference(Rc::clone(&cell)));
+        let answer = self.run_lean_quietly(body, &values[..count], true);
+        values[0] = None;
+        let array = match Rc::try_unwrap(cell) {
+            Ok(cell) => cell.into_inner(),
+            Err(cell) => cell.borrow().clone(),
+        };
+        self.aot2_object(this)?.update(|properties| {
+            if let Some(target) = properties.slot_mut(slot as usize) {
+                *target = array;
+            }
+        });
+        debug_assert!(answer.is_ok(), "a function that raises nothing");
+        let answer = answer.ok()?;
+        self.release_taken(args, take);
+        Some(self.request_heap_mut().import(answer))
+    }
+
+    fn write_back_refs(
+        &mut self,
+        (args, refs): (&mut [Aot2Val], u32),
+        values: [Option<Value>; REFERRED],
+    ) {
+        for (index, (arg, argument)) in args.iter_mut().zip(values).enumerate() {
+            // One that is a reference in the body as well has the value.
+            if refs >> index & 1 != 0
+                && !arg.is_ref()
+                && let Some(Value::Reference(cell)) = argument
+            {
                 let value = match Rc::try_unwrap(cell) {
                     Ok(cell) => cell.into_inner(),
                     Err(cell) => cell.borrow().clone(),
@@ -761,6 +938,12 @@ impl Vm {
         link
     }
 }
+
+/// The parameters a [`NativeLink`] describes.
+const LINKED: usize = 4;
+
+/// The arguments a call that writes to its variables has at most.
+const REFERRED: usize = 6;
 
 /// Runs `f` on the borrowed slots of a native call's arguments: a counted
 /// word's heap cell, or a scalar temporary. Validating and answering a

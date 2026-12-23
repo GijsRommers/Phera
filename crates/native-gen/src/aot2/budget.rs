@@ -6,7 +6,7 @@
 //! body that needs `concat` pays for `concat`, the next one gets it for free.
 
 /// What the bodies and their helpers may take together.
-pub const DEFAULT_BUDGET: u32 = 56 * 1024;
+pub const DEFAULT_BUDGET: u32 = 128 * 1024;
 /// The same for a build with a profile, which says what is worth the room.
 /// The functions a request spends its time in call each other, so half of them
 /// gain less than half: on Laravel, 128 KiB were slower than none, and beyond
@@ -35,6 +35,8 @@ const HELPERS: &[Helper] = &[
     ("type_matches", 240, &["type_mask", "class_of"]),
     ("constant", 24, &[]),
     ("named_constant", 160, &[]),
+    ("assertions_off", 30, &[]),
+    ("collect", 200, &[]),
     ("class_constant", 200, &[]),
     ("class_name", 24, &[]),
     ("this_value", 24, &[]),
@@ -42,6 +44,7 @@ const HELPERS: &[Helper] = &[
     ("peek_prop_slot", 56, &[]),
     ("write_prop_slot", 160, &["inc_ref", "dec_ref"]),
     ("append_prop_slot", 240, &["append"]),
+    ("change_prop_slot", 280, &[]),
     ("write_prop_path", 320, &["write_dims"]),
     ("unset_prop_path", 240, &["unset_dims"]),
     ("peek_prop", 320, &[]),
@@ -85,6 +88,7 @@ const HELPERS: &[Helper] = &[
     ("can_call_method", 160, &[]),
     ("can_call_function", 120, &[]),
     ("can_call_static", 160, &[]),
+    ("class_loaded", 24, &[]),
     ("can_call_value", 160, &[]),
     ("instantiate", 280, &[]),
     ("constructor_failed", 40, &[]),
