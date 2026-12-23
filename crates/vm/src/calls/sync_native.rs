@@ -540,6 +540,17 @@ impl Vm {
                         None => Ok(Some(BatchExit::NativeCall(destination))),
                     }
                 }
+                CallTarget::Intrinsic(
+                    intrinsic @ (crate::intrinsics::Intrinsic::CallUserFunc
+                    | crate::intrinsics::Intrinsic::CallUserFuncArray),
+                ) => {
+                    let spread =
+                        matches!(intrinsic, crate::intrinsics::Intrinsic::CallUserFuncArray);
+                    match self.start_forwarded_call(destination, spread)? {
+                        Some(exit) => Ok(exit),
+                        None => Ok(Some(BatchExit::NativeCall(destination))),
+                    }
+                }
                 CallTarget::Intrinsic(crate::intrinsics::Intrinsic::FunctionExists) => {
                     Ok(self.function_exists_call(call, destination))
                 }

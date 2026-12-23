@@ -78,10 +78,13 @@ impl Vm {
             .then(|| self.failed_native.take())
             .flatten()
         {
-            let (file, line) = self.exception_location();
             let mut entry = PhpArray::new();
-            entry.insert(Field::File.key(), file);
-            entry.insert(Field::Line.key(), Value::Int(line as i64));
+            // `call_user_func('intdiv', 1, 0)`: a built-in called it.
+            if !self.in_native_callback(self.call_stack.depth()) {
+                let (file, line) = self.exception_location();
+                entry.insert(Field::File.key(), file);
+                entry.insert(Field::Line.key(), Value::Int(line as i64));
+            }
             if let Some((class, method, operator)) = native_method(&native.name) {
                 entry.insert(Field::Function.key(), name_value(method));
                 entry.insert(Field::Class.key(), name_value(class));
@@ -143,6 +146,13 @@ impl Vm {
         }
     }
 
+    /// Whether a built-in that is running at `depth` called what runs above.
+    fn in_native_callback(&self, depth: usize) -> bool {
+        self.native_callback_sites
+            .last()
+            .is_some_and(|site| site.boundary == depth)
+    }
+
     /// The PHP code that called the running function. None when a built-in or
     /// the runtime itself called it: a trace says "[internal function]".
     pub(crate) fn calling_frame(&self) -> Option<FrameView<'_>> {
@@ -153,10 +163,7 @@ impl Vm {
             .warning_site
             .as_ref()
             .is_some_and(|site| site.boundary == depth);
-        let callback = self
-            .native_callback_sites
-            .last()
-            .is_some_and(|site| site.boundary == depth);
+        let callback = self.in_native_callback(depth);
         let from_shutdown = self.request_end.shutting_down && depth == 1;
         let internal = warning || callback || from_shutdown || has_native_caller(&callee);
         depth
@@ -278,10 +285,12 @@ impl Vm {
                 break;
             }
             if warning && let Some(site) = self.error_handlers.warning_site.as_ref() {
+                let location = (!self.in_native_callback(depth))
+                    .then_some((site.location.file.as_str(), site.location.line));
                 append_native(
                     &mut trace,
                     &site.native.name,
-                    Some((&site.location.file, site.location.line)),
+                    location,
                     arguments.then(|| site.native.arguments.clone()),
                     None,
                 );

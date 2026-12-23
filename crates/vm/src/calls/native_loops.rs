@@ -124,6 +124,9 @@ enum Kind {
     /// A built-in whose own state decides each callback: a user sort
     /// (`sort`) or an extension's built-in (`extension`).
     Stepped,
+    /// `call_user_func` and `call_user_func_array`: one callback, whose
+    /// value is the result.
+    Forward,
 }
 
 /// `array_filter`'s mode: the value, the key (`ARRAY_FILTER_USE_KEY`) or
@@ -155,6 +158,97 @@ impl Vm {
         entry: FunctionEntry,
     ) -> Result<Option<Option<BatchExit>>, NativeError> {
         self.start_native_loop(destination, Some(entry))
+    }
+
+    /// `Call` of `call_user_func` or, with `spread`, `call_user_func_array` as
+    /// a built-in, which has its own frame in a trace. That is how PHP calls it
+    /// from a namespace (`call_user_func($callback, 1)` may mean
+    /// `App\call_user_func`), or with a spread or named argument.
+    #[inline(never)]
+    pub(crate) fn start_forwarded_call(
+        &mut self,
+        destination: Reg,
+        spread: bool,
+    ) -> Result<Option<Option<BatchExit>>, NativeError> {
+        let call = *self.call_stack.top_call()?;
+        let plain = call.is_plain()
+            && self
+                .call_stack
+                .top_named()
+                .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty)
+            && self.error_handlers.pending.is_empty();
+        if !plain {
+            return Ok(None);
+        }
+        let sent = call.sent as usize;
+        let [Some(callback), values @ ..] = &self.registers.values(call.base(), sent)[..] else {
+            return Ok(None);
+        };
+        if !callable_ready_for_loop(callback) {
+            return Ok(None);
+        }
+        let mut arguments = smallvec::SmallVec::<[Value; 4]>::new();
+        if spread {
+            let [Some(Value::Array(array))] = values else {
+                return Ok(None);
+            };
+            if array.keys().any(|key| !matches!(key, ArrayKey::Int(_))) {
+                return Ok(None);
+            }
+            arguments.extend(array.values().map(|value| value.deref().clone()));
+        } else {
+            for value in values {
+                let Some(value) = value else {
+                    return Ok(None);
+                };
+                arguments.push(value.deref().clone());
+            }
+        }
+        // A `string` parameter may have to run `__toString()` first.
+        if arguments.iter().any(Self::has_string_conversion) {
+            return Ok(None);
+        }
+        let callback = callback.clone();
+        let Ok(callee) = self.resolve_callable(&callback) else {
+            return Ok(None);
+        };
+        if !self.callback_runs_on_the_frame_stack(&callee) {
+            return Ok(None);
+        }
+        let mut retained = self.call_stack.native_arguments();
+        for index in 0..sent {
+            retained.push(self.registers.take(call.base() + index));
+        }
+        self.call_stack.pop_call()?;
+        self.registers.truncate(call.start());
+        self.push_native_callback(NativeCaller::Function {
+            name: if spread {
+                "call_user_func_array"
+            } else {
+                "call_user_func"
+            },
+            arguments: retained,
+        });
+        self.call_stack.native_loops.push(NativeLoop {
+            depth: self.call_stack.depth() + 1,
+            destination,
+            kind: Kind::Forward,
+            origin: callee.argument_binding.origin(ArgumentOrigin::Callback),
+            callee,
+            input: PhpArray::empty_rc(),
+            position: None,
+            second: None,
+            key: ArrayKey::Int(0),
+            result: PhpArray::new(),
+            carry: Value::Null,
+            sort: None,
+            extension: None,
+        });
+        if let Err(error) = self.enter_loop_callback_with(&mut arguments) {
+            self.abandon_native_loop();
+            return Err(error);
+        }
+        Ok(Some(None))
     }
 
     fn start_native_loop(
@@ -290,7 +384,7 @@ impl Vm {
         };
         if empty {
             let result = match kind {
-                Kind::Reduce => carry,
+                Kind::Reduce | Kind::Forward => carry,
                 Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::empty_array(),
                 Kind::Stepped => Value::Bool(true),
             };
@@ -315,7 +409,7 @@ impl Vm {
                     .len()
                     .max(second.as_ref().map_or(0, |array| array.len())),
             ),
-            Kind::Filter(_) | Kind::Reduce | Kind::Stepped => PhpArray::new(),
+            Kind::Filter(_) | Kind::Reduce | Kind::Stepped | Kind::Forward => PhpArray::new(),
         };
         let sort = sort.map(|(which, variable)| NativeSort::new(which, &input, variable));
         self.call_stack.native_loops.push(NativeLoop {
@@ -335,6 +429,8 @@ impl Vm {
         });
         match kind {
             Kind::Stepped => self.sort_step(None)?,
+            // `start_forwarded_call` begins that one.
+            Kind::Forward => return Err(internal_error!("a call without elements")),
             Kind::Map | Kind::Map2 | Kind::Filter(_) | Kind::Reduce => {
                 self.enter_element_callback()?
             }
@@ -624,7 +720,9 @@ impl Vm {
             Kind::Filter(FilterArguments::Key) => [Some(Value::from(key.clone())), None],
             Kind::Filter(FilterArguments::Both) => [Some(element), Some(Value::from(key.clone()))],
             Kind::Reduce => [Some(std::mem::take(&mut state.carry)), Some(element)],
-            Kind::Map2 | Kind::Stepped => return Err(internal_error!("native loop sort")),
+            Kind::Map2 | Kind::Stepped | Kind::Forward => {
+                return Err(internal_error!("native loop element"));
+            }
         };
         state.key = key;
         Ok(arguments)
@@ -681,6 +779,10 @@ impl Vm {
                 state.position.is_some()
             }
             Kind::Stepped => return self.sort_step(Some(value)),
+            Kind::Forward => {
+                state.carry = value.deref().clone();
+                false
+            }
         };
         if nan && filter {
             self.warn("unexpected NAN value was coerced to bool".into());
@@ -693,7 +795,7 @@ impl Vm {
         };
         self.finish_native_loop_site();
         let result = match state.kind {
-            Kind::Reduce => state.carry,
+            Kind::Reduce | Kind::Forward => state.carry,
             Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::Array(Rc::new(state.result)),
             Kind::Stepped => Value::Bool(true),
         };
@@ -790,7 +892,7 @@ pub(crate) fn try_continue_in_machine(
     let nan = matches!(value, Value::Double(float) if float.get().is_nan());
     let (kind, next_pos, next_second_pos, next_key, mut next_args, arg_count, target) = {
         let state = stack.native_loops.last()?;
-        if state.depth != depth + 1 || state.kind == Kind::Stepped {
+        if state.depth != depth + 1 || matches!(state.kind, Kind::Stepped | Kind::Forward) {
             return None;
         }
         if nan && matches!(state.kind, Kind::Filter(_)) {
@@ -844,7 +946,7 @@ pub(crate) fn try_continue_in_machine(
                 let (key, elem) = state.input.entry_at(next_pos?)?;
                 (key, [value.deref().clone(), elem.deref().clone()], 2)
             }
-            Kind::Stepped => return None,
+            Kind::Stepped | Kind::Forward => return None,
         };
         (
             state.kind,
@@ -894,7 +996,7 @@ pub(crate) fn try_continue_in_machine(
         Kind::Reduce => {
             *value = Value::Null;
         }
-        Kind::Stepped => {}
+        Kind::Stepped | Kind::Forward => {}
     }
     state.position = next_pos;
     state.key = next_key;
