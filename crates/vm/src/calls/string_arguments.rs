@@ -76,7 +76,7 @@ let operand = self.registers.one(slots.slot(index));
                 self.needs_string_coercion(&value, ty, crate::types::TypeChecking::Coerce)
             });
             let value = if convertible {
-                let entered = self.entered_function(function, &call, slots);
+                let entered = self.entered_function(function, &call, slots, parameter);
                 self.push_native_callback(NativeCaller::Entering(Box::new(entered)));
                 let converted = self.coerce_stringable(value).await;
                 self.native_callback_sites.pop();
@@ -102,6 +102,7 @@ let operand = self.registers.one(slots.slot(index));
         entry: FunctionIndex,
         call: &PreparedCall,
         slots: ArgumentSlots,
+        parameter: usize,
     ) -> EnteredFunction {
         let context = self.prepared_context(entry, call).method();
         let arguments = if self.error_handlers.trace_ignore_args {
@@ -125,7 +126,7 @@ let operand = self.registers.one(slots.slot(index));
             arguments,
             location: SourceLocation {
                 file: self.code.unit(entry).file.clone(),
-                line: function.definition_line as usize,
+                line: function.parameters[parameter].line as usize,
             },
         }
     }

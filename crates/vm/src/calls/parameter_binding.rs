@@ -39,6 +39,7 @@ impl Vm {
                 && !parameter.variadic
                 && self.registers.one(slots.slot(index)).as_slice()[0].is_none()
             {
+                self.bound_parameter = index as u32;
                 return Err(NativeError::argument_count_error(format!(
                     "{}(): Argument #{} (${}) not passed",
                     self.code.function_name(entry),
@@ -48,6 +49,7 @@ impl Vm {
             }
         }
         for index in 0..function.parameters.len() {
+            self.bound_parameter = index as u32;
             let parameter = &self.code.function(entry).parameters[index];
             if parameter.variadic {
                 self.collect_variadic((entry, call, slots), index, extra_named)?;
@@ -160,7 +162,7 @@ impl Vm {
         let ty = scoped.as_ref().unwrap_or(declared);
         let declared_at = crate::diagnostics::SourceLocation {
             file: unit.file.clone(),
-            line: self.code.function(entry).definition_line as usize,
+            line: self.code.function(entry).parameters[index].line as usize,
         };
         self.check_argument(
             value,

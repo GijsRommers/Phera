@@ -134,6 +134,7 @@ impl Compiler<'_> {
                 by_reference: false,
                 variadic: false,
                 name: "value".into(),
+                declared_at: hook.name.span.start,
                 default: None,
                 hooks: Vec::new(),
                 has_hook_list: false,

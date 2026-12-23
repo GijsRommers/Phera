@@ -568,6 +568,7 @@ fn guarded_methods_slots_and_leaf_facts_follow_the_seal() {
             by_reference: false,
             variadic: false,
             has_default: false,
+            line: 1,
             default_display: None,
         });
         unit.functions.push(caller);

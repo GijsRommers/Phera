@@ -106,13 +106,14 @@ impl Compiler<'_> {
         for (index, parameter) in parameters.iter().enumerate() {
             if let Some(default) = &parameter.default {
                 self.validate_parameter_default(parameter, default, line)?;
+                let received_at = self.lines.line(parameter.declared_at);
                 let param = self.local(&parameter.name)?;
                 let check = self.emit(
                     Instruction::DefaultCheck {
                         parameter: param,
                         passed: Target(0),
                     },
-                    line,
+                    received_at,
                 );
                 let decl = self
                     .function
@@ -138,7 +139,7 @@ impl Compiler<'_> {
                             },
                             source: src,
                         },
-                        line,
+                        received_at,
                     );
                 }
                 if let Some(declaration_type) = decl
@@ -149,7 +150,7 @@ impl Compiler<'_> {
                             local: param,
                             declaration_type,
                         },
-                        line,
+                        received_at,
                     );
                 }
                 self.patch(check, self.position());
