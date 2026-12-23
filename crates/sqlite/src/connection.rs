@@ -44,6 +44,22 @@ enum Request {
     FinishCursor(tokio::task::JoinHandle<()>),
 }
 
+/// How a database is opened, to open it a second time.
+pub struct Opening {
+    pub filename: String,
+    pub flags: i32,
+    pub timeout_ms: u64,
+}
+
+impl Opening {
+    pub(crate) fn open(&self) -> Result<Connection, Error> {
+        let flags = OpenFlags::from_bits_truncate(self.flags);
+        let connection = Connection::open_with_flags(&self.filename, flags)?;
+        connection.busy_timeout(Duration::from_millis(self.timeout_ms))?;
+        Ok(connection)
+    }
+}
+
 struct OpenTask {
     filename: String,
     flags: i32,
@@ -607,6 +623,28 @@ impl Database {
     {
         self.run(true, move |connection| operation(connection))
             .await
+    }
+
+    /// Like `call`, but blocks the calling thread.
+    pub(crate) fn wait<T, F>(&self, operation: F) -> Result<T, Error>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> T + Send + 'static,
+    {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        self.sender
+            .send(Request::Call {
+                operation: Box::new(move |connection| {
+                    let _ = sender.send(operation(connection));
+                }),
+                mutates: true,
+            })
+            .map_err(|_| Error::closed())?;
+        receiver.recv().map_err(|_| Error::closed())
+    }
+
+    pub(crate) fn files(&self) -> &Arc<Files> {
+        &self.files
     }
 
     async fn run<T, F>(&self, mutates: bool, operation: F) -> Result<T, Error>

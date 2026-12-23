@@ -7,9 +7,10 @@ mod cursor;
 mod data;
 mod lifetime;
 mod paths;
+mod session;
 mod tokens;
 
-pub use connection::Database;
+pub use connection::{Database, Opening};
 pub use cursor::{Query, Statement};
 pub use data::{Cell, Column, Description, Error, Execution, kind};
 pub use paths::{absolute, names_files};

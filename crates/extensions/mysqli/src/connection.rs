@@ -16,6 +16,7 @@ use phera_db_drivers::drivers::mysql::{Mysql, Outcome, Reply};
 use phera_db_drivers::drivers::{Driver, connection_error};
 use phera_db_drivers::dsn::{DriverName, Dsn};
 use phera_db_drivers::errors::DbError;
+use phera_db_drivers::placeholders::Syntax;
 use phera_db_drivers::pool::{self, Lease, Operation, Policy};
 use phera_db_drivers::session_log::SessionLog;
 use phera_extension_api::{
@@ -294,7 +295,7 @@ pub async fn connect(
         state.status = Status::Open(lease);
         let recording = context.is_snapshot_boot();
         state.origin = recording.then(|| Rc::new(fork::Origin::new(dsn, user, password, policy)));
-        state.session = SessionLog::new(recording);
+        state.session = SessionLog::new(recording, Syntax::MYSQL);
         state.error = None;
     }
     errors::set_connect_error(context, None);

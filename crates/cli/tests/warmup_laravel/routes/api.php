@@ -4,6 +4,7 @@ use App\Models\Note;
 use App\Models\Post;
 use App\Models\Stamp;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -21,6 +22,19 @@ Route::get('/post-statements', function () {
     Post::query()->orderBy('id')->paginate(2);
 
     return ['statements' => count(DB::getQueryLog())];
+});
+
+// A row that belongs to no post, which SQLite refuses only on a connection
+// with `pragma foreign_keys = 1`. Laravel's connector sends that once, when it
+// connects.
+Route::get('/orphan', function () {
+    try {
+        DB::table('tags')->insert(['post_id' => 999]);
+    } catch (QueryException $error) {
+        return ['refused' => $error->errorInfo];
+    }
+
+    return ['refused' => false];
 });
 
 // Everything a request could inherit from the worker's boot. Values that

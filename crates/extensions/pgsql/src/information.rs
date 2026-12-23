@@ -200,11 +200,11 @@ pub(crate) fn asynchronous_named<'a, const OP: usize>(
                 if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
                     return Ok(Value::Int(-1));
                 }
+                let sql = format!("SET client_encoding TO '{key}'");
+                let noted = sql.clone();
                 let status = connection::run(&lease, move |driver| {
                     Box::pin(async move {
-                        let results = driver
-                            .native_query(&format!("SET client_encoding TO '{key}'"))
-                            .await?;
+                        let results = driver.native_query(&sql).await?;
                         if let Some(error) = results.into_iter().find_map(|result| result.error) {
                             return Err(error);
                         }
@@ -214,7 +214,9 @@ pub(crate) fn asynchronous_named<'a, const OP: usize>(
                 .await;
                 match status {
                     Ok(Some(encoding)) => {
-                        state.borrow_mut().encoding = encoding;
+                        let mut state = state.borrow_mut();
+                        state.encoding = encoding;
+                        state.log.record(noted.into_bytes());
                         Ok(Value::Int(0))
                     }
                     _ => Ok(Value::Int(-1)),

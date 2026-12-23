@@ -10,6 +10,7 @@ use phera_db_drivers::drivers::{
 };
 use phera_db_drivers::dsn::{DriverName, Dsn, postgres};
 use phera_db_drivers::errors::DbError;
+use phera_db_drivers::placeholders::Syntax;
 use phera_db_drivers::pool::{self, BackgroundOperation, Lease, Operation, Policy};
 use phera_db_drivers::session_log::SessionLog;
 use phera_extension_api::{
@@ -40,6 +41,8 @@ pub struct Connection {
     reconnect: bool,
     /// What the script changed about the session, for a fork to replay.
     pub log: SessionLog,
+    /// The text `busy` runs, if it is one for the log.
+    pub noted: Option<String>,
 }
 
 #[derive(Clone)]
@@ -89,9 +92,12 @@ pub async fn lease(handle: &Handle) -> Result<Lease, NativeError> {
     let pid = run(&lease, move |postgres| {
         Box::pin(async move {
             for statement in statements {
-                postgres
+                let results = postgres
                     .native_query(&String::from_utf8_lossy(&statement))
                     .await?;
+                if let Some(error) = results.into_iter().find_map(|rows| rows.error) {
+                    return Err(error);
+                }
             }
             Ok(postgres.pid())
         })
@@ -161,6 +167,7 @@ pub fn fork_connection(
         },
         reconnect: state.lease.is_some() || state.reconnect,
         log: state.log.forked(),
+        noted: None,
     };
     Ok(Box::new(Rc::new(RefCell::new(copy))) as Box<dyn std::any::Any>)
 }
@@ -308,7 +315,8 @@ pub fn connect<const PERSISTENT: bool>(
                 credentials: Credentials { user, password },
                 policy,
                 reconnect: false,
-                log: SessionLog::new(context.is_snapshot_boot()),
+                log: SessionLog::new(context.is_snapshot_boot(), Syntax::POSTGRES),
+                noted: None,
             }));
             *object.native.borrow_mut() = Some(Box::new(state));
         }
@@ -356,7 +364,7 @@ pub fn reset(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_
                 state.pid = pid;
                 state.server_version = version;
                 state.encoding = "UTF8".into();
-                state.log = SessionLog::new(state.log.is_recording());
+                state.log = SessionLog::new(state.log.is_recording(), Syntax::POSTGRES);
                 Ok(Value::Bool(true))
             }
             Err(error) => {

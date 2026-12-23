@@ -39,6 +39,27 @@ impl Syntax {
         }
     }
 
+    /// The texts between the semicolons of `sql`.
+    pub(crate) fn statements(self, sql: &[u8]) -> impl Iterator<Item = &[u8]> + use<'_> {
+        let mut rest = Some(sql);
+        std::iter::from_fn(move || {
+            let bytes = rest?;
+            let mut at = 0;
+            while at < bytes.len() {
+                if let Some(region) = self.region(bytes, at) {
+                    at = region.end;
+                } else if bytes[at] == b';' {
+                    rest = Some(&bytes[at + 1..]);
+                    return Some(&bytes[..at]);
+                } else {
+                    at += 1;
+                }
+            }
+            rest = None;
+            Some(bytes)
+        })
+    }
+
     fn region(self, bytes: &[u8], at: usize) -> Option<Region> {
         match self {
             Self::Postgres { backslash_strings } => postgres(bytes, at, backslash_strings),

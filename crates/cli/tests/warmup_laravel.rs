@@ -400,6 +400,31 @@ fn a_connection_the_warm_up_opened_is_each_requests_own() {
     assert!(!log.contains("DEFECT"), "{log}");
 }
 
+/// Laravel's SQLite connector prepares and executes its pragmas when it
+/// connects, which was before the snapshot.
+#[test]
+fn foreign_keys_hold_on_a_connection_the_warm_up_opened() {
+    let Some(laravel) = Laravel::start() else {
+        return;
+    };
+    let (warmed, log) = laravel.warmed_by("/api/posts");
+    let warmed_state = get(&warmed, "/api/warmed", &[]).body;
+    assert!(
+        warmed_state.contains(r#""connections":{"sqlite":"opened"}"#),
+        "{warmed_state}"
+    );
+    let refused = get(&laravel.php, "/api/orphan", &[]).body;
+    assert!(
+        refused.contains("FOREIGN KEY constraint failed"),
+        "{refused}"
+    );
+    for _ in 0..3 {
+        assert_eq!(get(&warmed, "/api/orphan", &[]).body, refused);
+    }
+    let log = std::fs::read_to_string(log).expect("the server's log");
+    assert!(!log.contains("DEFECT"), "{log}");
+}
+
 #[test]
 fn a_worker_that_boots_again_handles_its_warm_up_requests_again() {
     let Some(laravel) = Laravel::start() else {

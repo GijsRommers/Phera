@@ -245,6 +245,9 @@ pub(crate) struct Files {
     directory: Mutex<Option<PathBuf>>,
     /// The last name completed, and what it was: SQLite's error tells it.
     last: Mutex<Option<(String, String)>>,
+    /// The URIs with options that were attached, each once: SQLite tells
+    /// only the path of an attached database.
+    uris: Mutex<Vec<String>>,
     registered: AtomicBool,
 }
 
@@ -254,12 +257,17 @@ impl Files {
             uri,
             directory: Mutex::new(None),
             last: Mutex::new(None),
+            uris: Mutex::new(Vec::new()),
             registered: AtomicBool::new(false),
         }
     }
 
     pub fn set_directory(&self, directory: Option<&Path>) {
         *lock(&self.directory) = directory.map(Path::to_owned);
+    }
+
+    pub fn attached_uris(&self) -> Vec<String> {
+        lock(&self.uris).clone()
     }
 
     /// `sql` with its file names completed when it runs, if it has any.
@@ -299,6 +307,13 @@ impl Files {
             (_, name) => return Value::try_from(name).unwrap_or(Value::Null),
         };
         let completed = absolute(&name, lock(&self.directory).as_deref(), self.uri);
+        if word == Word::Attach && self.uri && name.starts_with("file:") && name.contains('?') {
+            let uri = completed.as_ref().unwrap_or(&name);
+            let mut uris = lock(&self.uris);
+            if !uris.contains(uri) {
+                uris.push(uri.clone());
+            }
+        }
         match completed {
             Some(completed) if completed != name => {
                 *lock(&self.last) = Some((completed.clone(), name));
