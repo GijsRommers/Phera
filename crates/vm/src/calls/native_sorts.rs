@@ -108,7 +108,7 @@ impl NativeSort {
     pub(super) fn new(sort: UserSort, input: &PhpArray, variable: Rc<RefCell<Value>>) -> Self {
         let entries: Vec<(ArrayKey, Value)> = input
             .iter()
-            .map(|(key, value)| (key, value.clone()))
+            .map(|(key, value)| (key, input.copy_element(value)))
             .collect();
         let comparisons = Rc::new(Comparisons::default());
         let asking = comparisons.clone();

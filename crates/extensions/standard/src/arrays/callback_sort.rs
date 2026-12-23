@@ -115,7 +115,7 @@ async fn sort_with_callback(
     {
         Value::Array(array) => array
             .iter()
-            .map(|(key, value)| (key, value.clone()))
+            .map(|(key, value)| (key, array.copy_element(value)))
             .collect(),
         _ => return Err(super::not_a_variable()),
     };
