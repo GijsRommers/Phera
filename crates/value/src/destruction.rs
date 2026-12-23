@@ -331,6 +331,17 @@ impl ObjectIds {
         self.doomed.holds_released()
     }
 
+    /// Counts a live generator that has a `finally` block: its release has
+    /// work for the interpreter, as one of an object with a destructor.
+    pub fn expect_close(&self) {
+        self.doomed.due.set(self.doomed.due.get() + 1);
+    }
+
+    /// The end of what [`ObjectIds::expect_close`] counted.
+    pub fn no_longer_expect_close(&self) {
+        self.doomed.due.set(self.doomed.due.get().saturating_sub(1));
+    }
+
     /// A generator was released, which the interpreter has to close.
     pub fn close_generator(&self) {
         if !self.doomed.closed.get() {

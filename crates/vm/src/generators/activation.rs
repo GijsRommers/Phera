@@ -71,6 +71,17 @@ impl Activation {
         })
     }
 
+    /// What an abandoned generator still holds, the first one to release
+    /// last: its unfinished expressions go here, before its variables.
+    pub(super) fn into_values(mut self) -> Vec<Value> {
+        let storage = &mut self.storage;
+        storage.calls.clear();
+        storage.captures.clear();
+        storage.finally.clear();
+        storage.extras = None;
+        storage.registers.take_frame(0, self.frame.kind().prefix())
+    }
+
     /// The scalar interpreter has no access to the VM side tables.
     pub(super) fn local_registers(&mut self) -> Option<crate::calls::registers::Tail<'_>> {
         if !self.silence.is_empty()

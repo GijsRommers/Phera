@@ -41,6 +41,9 @@ struct Generator {
     name: Value,
     function: crate::code_table::FunctionIndex,
     closure: Option<Rc<Object>>,
+    /// Whether its function has a `finally` block, which can have to run
+    /// when the generator is released.
+    has_finally: bool,
     reference: bool,
     state: State,
     leaf: Option<Weak<Object>>,
@@ -108,8 +111,12 @@ impl Generator {
             State::Failed => State::Failed,
             State::Running => return Err("it is running".into()),
         };
+        if self.has_finally {
+            fork.ids().expect_close();
+        }
         Ok(Generator {
             releases,
+            has_finally: self.has_finally,
             pool: Rc::downgrade(fork.ids()),
             name: fork.value(&self.name),
             function: self.function,
@@ -215,6 +222,8 @@ impl Vm {
         let name = Value::from(frame.function().name.clone());
         let function = frame.frame.function;
         let closure = frame.closure().cloned();
+        let handlers = &frame.function().handlers;
+        let has_finally = handlers.iter().any(|handler| handler.finally.is_some());
         let destination = frame.frame.destination();
         let reference = frame.function().returns_reference;
         let constructed = if frame.frame.kind() == CallKind::Constructor {
@@ -237,7 +246,11 @@ impl Vm {
         let object = self.classes.allocate(class);
         let activation = self.suspend_generator_frame(activation::Storage::default())?;
         let first_generator = self.generator_releases.is_none();
+        if has_finally {
+            self.object_ids.expect_close();
+        }
         *object.native.borrow_mut() = Some(Box::new(Generator {
+            has_finally,
             releases: self.generator_release_queue(),
             pool: Rc::downgrade(&self.object_ids),
             name,

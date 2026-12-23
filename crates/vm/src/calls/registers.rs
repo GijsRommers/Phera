@@ -228,6 +228,13 @@ impl Registers {
         }
         self.top = start;
     }
+    /// Takes the values of a frame out, the first one to release last.
+    pub(crate) fn take_frame(&mut self, start: usize, base: usize) -> Vec<Value> {
+        let order = (start..base).rev().chain((base..self.top).rev());
+        let values = order.filter_map(|index| self.take_defined(index)).collect();
+        self.top = start;
+        values
+    }
     pub(crate) fn detach(&mut self, start: usize, out: &mut Registers) -> Result<(), NativeError> {
         if start > self.top {
             return Err(internal_error!("generator register window"));
