@@ -719,6 +719,25 @@ pub trait Context: NativeEnv {
         object.has(&phera_value::ArrayKey::str(name))
     }
 
+    /// Gives a variable that was passed by reference a value of another type.
+    /// A typed property that holds the reference converts or refuses it.
+    fn assign_reference(
+        &mut self,
+        reference: &Rc<RefCell<Value>>,
+        value: Value,
+    ) -> Result<(), crate::NativeError> {
+        *reference.borrow_mut() = value;
+        Ok(())
+    }
+
+    /// `(object) $value`.
+    fn to_object(&mut self, value: Value) -> crate::NativeResult {
+        if value.is_object() {
+            return Ok(value);
+        }
+        Err(crate::NativeError::error("No class to make an object of"))
+    }
+
     /// The property of a row of `array_column($rows, 'id')`, or none when the
     /// calling code sees no such property.
     fn column_property(
