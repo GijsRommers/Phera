@@ -48,8 +48,12 @@ pub(super) enum Kind {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Step {
-    /// The original instruction index, which is what an exit reports.
+    /// Where the step starts in the function, which is what a jump to it
+    /// names. That can be the guard of a built-in's name.
     pub pc: u32,
+    /// Its own instruction, behind such a guard. This is what an exit
+    /// reports: the call that waits, and where a refused step is repeated.
+    pub at: u32,
     pub kind: Kind,
     /// The step that follows, or the function's step count.
     pub next: usize,
@@ -274,15 +278,9 @@ impl Flow {
             .filter(move |plan| plan.init < step && step <= plan.call)
     }
 
-    /// The instruction that does the lookup of a call. A word also covers the
-    /// guards before it that the closed world made superfluous.
-    pub fn init_pc(&self, f: &Function, plan: &Plan) -> usize {
-        let start = self.steps[plan.init].pc as usize;
-        let guards = f.instructions[start..]
-            .iter()
-            .take_while(|op| matches!(op, I::GuardBuiltin { .. } | I::Nop))
-            .count();
-        start + guards
+    /// The instruction that does the lookup of a call.
+    pub fn init_pc(&self, plan: &Plan) -> usize {
+        self.steps[plan.init].at as usize
     }
 
     fn plan_calls(&mut self) -> Result<(), SkipReason> {
@@ -398,7 +396,7 @@ impl Flow {
             _ => false,
         };
         let changes = |step: &Step, from: Reg| match step.kind {
-            Kind::Bridge { last } => f.instructions[step.pc as usize..=steps[last].pc as usize]
+            Kind::Bridge { last } => f.instructions[step.at as usize..=steps[last].at as usize]
                 .iter()
                 .any(|&op| sends(op, from) || writes(f, Kind::Op(op), from)),
             kind => writes(f, kind, from),
@@ -714,7 +712,7 @@ impl Flow {
                 }
             }
             Kind::Bridge { last } => {
-                let range = step.pc as usize..=self.steps[last].pc as usize;
+                let range = step.at as usize..=self.steps[last].at as usize;
                 for &op in f.instructions.get(range).unwrap_or_default() {
                     if !operands(f, op, |reg| set(row, reg.index()), |_| {}) {
                         return row.fill(u64::MAX);
@@ -736,13 +734,21 @@ fn clear(row: &mut [u64], reg: Reg) {
 
 fn read_steps(word: &WordFunction<'_>) -> Result<Vec<Step>, SkipReason> {
     let mut steps = Vec::with_capacity(word.lines.len());
-    let mut push = |pc: u32, kind: Kind| steps.push(Step { pc, kind, next: 0 });
+    let mut push = |pc: u32, at: u32, kind: Kind| {
+        steps.push(Step {
+            pc,
+            at,
+            kind,
+            next: 0,
+        });
+    };
     let mut guards = word.guards.iter().peekable();
     for (index, &op) in word.ops.iter().enumerate() {
         let start = word.pc_map[index];
-        // The guard was proven away for this namespace epoch. Its position
-        // stays the word's, so an exit still repeats it.
+        // The guard was proven away for this namespace epoch. A jump still
+        // names it, but what the word does is the instruction behind it.
         let guarded = guards.next_if(|guard| guard.0 == start).is_some();
+        let own = start + u32::from(guarded);
         let in_range = |first: W, last: W| (first as u8..=last as u8).contains(&op.op);
         let method = in_range(W::CallThisMethod0, W::CallMethod3);
         let call_result = |flag: u8| {
@@ -755,6 +761,7 @@ fn read_steps(word: &WordFunction<'_>) -> Result<Vec<Step>, SkipReason> {
         if method {
             push(
                 start,
+                own,
                 Kind::Method {
                     site: MethodSiteId(op.imm as u32),
                     dst: Reg(op.a.into()),
@@ -766,6 +773,7 @@ fn read_steps(word: &WordFunction<'_>) -> Result<Vec<Step>, SkipReason> {
         if in_range(W::CallFramelessNative0, W::CallFramelessNative3) {
             push(
                 start,
+                own,
                 Kind::Frameless {
                     native: op.imm as u32,
                     args: Reg(op.b.into()),
@@ -780,6 +788,7 @@ fn read_steps(word: &WordFunction<'_>) -> Result<Vec<Step>, SkipReason> {
         if !fused {
             push(
                 start,
+                own,
                 match op.decode(&word.aux) {
                     Some(I::CallMethod { site, dst, result }) => Kind::Method { site, dst, result },
                     Some(op) => Kind::Op(op),
@@ -788,10 +797,10 @@ fn read_steps(word: &WordFunction<'_>) -> Result<Vec<Step>, SkipReason> {
             );
             continue;
         }
-        let mut pc = start + u32::from(guarded);
+        let mut pc = own;
         let mut first = true;
         op.expand(word.sites, word.arguments, &[], |op| {
-            push(if first { start } else { pc }, Kind::Op(op));
+            push(if first { start } else { pc }, pc, Kind::Op(op));
             first = false;
             pc += 1;
         })

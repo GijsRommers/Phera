@@ -499,7 +499,7 @@ static AOT2_U0_F6: Aot2Fn = Aot2Fn {
         Aot2Site::new(8, 5, 0, 3, 4, 0, SlotMask::low(0x60), SlotMask::low(0x60)),
         Aot2Site::new(3, 0, 2, 0, 5, 1, SlotMask::low(0x120), SlotMask::low(0x0)),
         Aot2Site::new(3, 0, 2, 0, 6, 1, SlotMask::low(0x100), SlotMask::low(0x0)),
-        Aot2Site::new(15, 13, 0, 0, 7, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
+        Aot2Site::new(16, 13, 0, 0, 7, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
         Aot2Site::new(21, 11, 0, 1, 8, 0, SlotMask::low(0x21), SlotMask::low(0xe0)),
         Aot2Site::new(33, 0, 0, 0, 9, 0, SlotMask::low(0x11), SlotMask::low(0x10)),
         Aot2Site::new(35, 0, 0, 0, 10, 0, SlotMask::low(0x2), SlotMask::low(0x0)),

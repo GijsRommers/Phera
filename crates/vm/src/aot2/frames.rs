@@ -690,6 +690,10 @@ impl Vm {
             self.set_position(pc);
             return Ok(());
         }
+        if call.is_none() && has(ShadowFrame::AWAIT_RESULT) {
+            // Going on behind it could make the call once more.
+            return Err(internal_error!("a frame waits where no call is"));
+        }
         let next = call.as_ref().map_or(pc + 1, |call| call.next);
         if has(ShadowFrame::PENDING_EXCEPTION) {
             // Handlers are found by the instruction before.

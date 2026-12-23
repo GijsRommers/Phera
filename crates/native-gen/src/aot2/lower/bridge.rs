@@ -175,11 +175,11 @@ impl Body<'_> {
         if self.flow.references.iter().any(inside) {
             return None;
         }
-        let mut first = self.behind_guards(step.pc);
+        let mut first = step.at as usize;
         let end = first + 1;
         for bound in &self.flow.references {
             if bound.call == self.at {
-                first = first.min(self.flow.steps[bound.make].pc as usize);
+                first = first.min(self.flow.steps[bound.make].at as usize);
             }
         }
         self.bridge(state, first, end)
@@ -196,7 +196,7 @@ impl Body<'_> {
     ) -> Option<Next> {
         let plan = self.flow.bridged.iter().find(|plan| plan.init == index)?;
         let plan = plan.clone();
-        let init = self.behind_guards(self.flow.steps[index].pc);
+        let init = self.flow.steps[index].at as usize;
         let (I::InitCall { function }, Kind::Op(I::Call { dst, result, .. })) =
             (self.f.instructions[init], self.flow.steps[last].kind)
         else {
@@ -261,23 +261,12 @@ impl Body<'_> {
 
     /// A call, or a closure with its captures, as a whole.
     pub(super) fn bridge_call(&mut self, state: &mut State, index: usize, last: usize) -> Next {
-        let first = self.behind_guards(self.flow.steps[index].pc);
-        let end = self.flow.steps[last].pc as usize + 1;
+        let first = self.flow.steps[index].at as usize;
+        let end = self.flow.steps[last].at as usize + 1;
         match self.bridge(state, first, end) {
             Some(next) => next,
             None => self.side_exit(state),
         }
-    }
-
-    /// The first instruction of a word that is not a guard the closed world
-    /// made superfluous.
-    pub(super) fn behind_guards(&self, pc: u32) -> usize {
-        let start = pc as usize;
-        let guards = self.f.instructions[start..]
-            .iter()
-            .take_while(|op| matches!(op, I::GuardBuiltin { .. } | I::Nop))
-            .count();
-        start + guards
     }
 
     /// Instructions `first..end`, run by the interpreter.
@@ -600,8 +589,8 @@ impl Body<'_> {
         self.temps = label;
         self.depth += 1;
         let mut slow = state.clone();
-        let first = self.flow.init_pc(self.f, plan);
-        let end = self.flow.steps[plan.call].pc as usize + 1;
+        let first = self.flow.init_pc(plan);
+        let end = self.flow.steps[plan.call].at as usize + 1;
         let bridged = self.bridge(&mut slow, first, end);
         let slow_text = self.take_text();
         self.depth += 1;

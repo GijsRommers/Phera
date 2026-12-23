@@ -440,7 +440,7 @@ static AOT2_U0_F9: Aot2Fn = Aot2Fn {
     params: 0,
     slots: &[0, 2],
     sites: &[
-        Aot2Site::new(0, 8, 0, 0, 0, 0, SlotMask::low(0x0), SlotMask::low(0x0)),
+        Aot2Site::new(1, 8, 0, 0, 0, 0, SlotMask::low(0x0), SlotMask::low(0x0)),
         Aot2Site::new(6, 0, 0, 0, 1, 0, SlotMask::low(0x2), SlotMask::low(0x0)),
         Aot2Site::new(7, 0, 0, 0, 2, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
     ],

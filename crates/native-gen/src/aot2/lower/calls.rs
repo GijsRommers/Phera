@@ -152,7 +152,7 @@ impl Body<'_> {
                         reg: bound.local,
                         take: false,
                     };
-                    repeat = repeat.min(self.flow.steps[bound.make].pc);
+                    repeat = repeat.min(self.flow.steps[bound.make].at);
                 }
             }
             if repeat != self.pc() {
@@ -564,7 +564,7 @@ impl Body<'_> {
         let Kind::Op(init) = self.flow.steps[plan.init].kind else {
             return self.side_exit(state);
         };
-        self.calling = names_callee(self.f, self.flow.steps[plan.init].pc);
+        self.calling = names_callee(self.f, self.flow.steps[plan.init].at);
         if let Some(spread) = plan.spread {
             return self.spread_call(state, (init, spread, held), args, dst, result);
         }
@@ -1373,7 +1373,7 @@ impl Body<'_> {
         let window = first.index()..first.index() + inputs + 1;
         if args != first
             || usize::from(count) != inputs + 1
-            || steps[start].pc >= steps[call].pc
+            || steps[start].at >= steps[call].at
             || steps[make].next != call
             || self.flow.is_start(call)
             || window.contains(&dst.index())
@@ -1424,7 +1424,7 @@ impl Body<'_> {
         }
         // Only a refusal can replay the reads. Exceptions, suspensions and
         // completed calls must publish the real call PC and write back once.
-        let repeat = steps[start].pc;
+        let repeat = steps[start].at;
         self.at = call;
         state[window].fill(Slot::EMPTY);
         let done = self.reference_call(
@@ -1452,19 +1452,13 @@ impl Body<'_> {
             return self.side_exit(state);
         };
         let args = window(first, count, true);
-        // The call itself stands behind the guard of its name.
-        let pc = self.pc();
-        let call = self.behind_guards(pc);
         if self.mode == Mode::Body
             && self.fallback.is_none()
             && !self.is_accepted(state, id, &args)
-            && let I::CallNativeDirect { function, .. } = self.f.instructions[call]
+            && let I::CallNativeDirect { function, .. } = self.f.instructions[self.pc() as usize]
         {
             let name = self.config.natives[id as usize].name.clone();
-            self.guards = call as u32 - pc;
-            let next = self.native_call(state, function, &name, args, dst, result);
-            self.guards = 0;
-            return next;
+            return self.native_call(state, function, &name, args, dst, result);
         }
         self.frameless(state, id, &args, dst.index(), discarded(result))
     }

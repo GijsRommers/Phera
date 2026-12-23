@@ -391,8 +391,6 @@ pub(super) struct Body<'a> {
     /// Inside an attempt ([`Body::attempt`]): its label, where a decline
     /// goes instead of to the interpreter.
     fallback: Option<usize>,
-    /// Guards at the start of the step that need not run again.
-    guards: u32,
     /// The next step, when the step being lowered did its work too.
     absorbed: Option<usize>,
     /// The instruction that names the callee of the call being lowered.
@@ -1029,7 +1027,6 @@ impl<'a> Body<'a> {
             nested: Vec::new(),
             failure: None,
             fallback: None,
-            guards: 0,
             absorbed: None,
             calling: 0,
             sent: Vec::new(),
@@ -1184,7 +1181,7 @@ impl<'a> Body<'a> {
             let mut start = self.out.len();
             self.nested.clear();
             self.targets = None;
-            self.passes_site();
+            self.passes_sites();
             let first = index;
             let next = if let Some(next) = self.statics_before(&mut state, index) {
                 next
@@ -1242,8 +1239,16 @@ impl<'a> Body<'a> {
 
     /// Notes that a call in a namespace ran, for which PHP then keeps the
     /// global function it found.
-    fn passes_site(&mut self) {
-        let pc = self.flow.steps[self.at].pc;
+    fn passes_sites(&mut self) {
+        let step = self.flow.steps[self.at];
+        self.passes_site(step.pc);
+        // `json_encode(strlen($text))`: the step is a guard behind a guard.
+        if step.at != step.pc {
+            self.passes_site(step.at);
+        }
+    }
+
+    fn passes_site(&mut self, pc: u32) {
         let (I::InitCall { function } | I::GuardBuiltin { function, .. }) =
             self.f.instructions[pc as usize]
         else {
@@ -1278,7 +1283,7 @@ impl<'a> Body<'a> {
         let f = self.f;
         let handler_data = &f.handlers[handler];
         let pc = self.throwers[handler];
-        self.at = self.flow.steps.partition_point(|step| step.pc < pc);
+        self.at = self.flow.steps.partition_point(|step| step.at < pc);
         let caught = handler_data
             .catch
             .and_then(|target| self.flow.step_at(target));
@@ -1702,7 +1707,7 @@ impl<'a> Body<'a> {
         let first = made
             .filter(|bound| bound.make < at && at < bound.call)
             .fold(at, |first, bound| first.min(bound.make));
-        self.flow.steps[first].pc + self.guards
+        self.flow.steps[first].at
     }
 
     fn site(&mut self, state: &State) -> usize {
@@ -1768,7 +1773,7 @@ impl<'a> Body<'a> {
             let _ = write!(
                 text,
                 "PendingCall {{ init_pc: {}, receiver: {receiver}, args: &[{}] }}, ",
-                self.flow.init_pc(self.f, plan),
+                self.flow.init_pc(plan),
                 args.join(", ")
             );
         }

@@ -51,6 +51,7 @@ code!(closures, "fixtures/aot2_host/closures.rs");
 code!(dynamic, "fixtures/aot2_host/dynamic.rs");
 code!(finish, "fixtures/aot2_host/finish.rs");
 code!(getters, "fixtures/aot2_host/getters.rs");
+code!(guards, "fixtures/aot2_host/guards.rs");
 code!(guesses, "fixtures/aot2_host/guesses.rs");
 code!(magic, "fixtures/aot2_host/magic.rs");
 code!(namespaces, "fixtures/aot2_host/namespaces.rs");
@@ -275,6 +276,11 @@ fn declarations_the_build_did_not_see_turn_compiled_code_off() {
 #[test]
 fn calls_in_a_namespace_keep_the_function_they_found() {
     check("namespaces", namespaces::TABLES);
+}
+
+#[test]
+fn a_call_behind_a_guard_is_made_once() {
+    check("guards", guards::TABLES);
 }
 
 #[test]
