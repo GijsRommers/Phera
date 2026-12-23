@@ -240,7 +240,7 @@ fn display_callable(callee: &Callee, original: &Value) -> NativeResult {
                 .receiver
                 .clone()
                 .map(Value::Object)
-                .unwrap_or_else(|| context.called.name_value.clone()),
+                .unwrap_or_else(|| context.scope.name_value.clone()),
         )?;
         pair.push(Value::from(method.name.as_str()))?;
         return Ok(Value::from(pair));

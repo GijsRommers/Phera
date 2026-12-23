@@ -101,17 +101,71 @@ pub struct MemberInfo {
     /// For a method in a class's member list, where the VM keeps its
     /// reflected function (see [`FunctionTarget::Member`]).
     pub method: Option<MethodHandle>,
-    /// For a plain instance property (no hooks, not virtual), where an
-    /// object keeps it, for the direct methods of `ReflectionProperty`.
+    /// For an instance property that is not virtual, where an object keeps
+    /// it, for the direct methods of `ReflectionProperty`.
     pub slot_access: Option<SlotAccess>,
     /// PHP strings shared by property reflectors of this declaration.
     pub property_names: Option<[Value; 2]>,
 }
 
-#[derive(Clone, Copy)]
+/// The reflector classes the engine makes objects of often: it finds each by
+/// its number instead of its name, and gives a new object its property
+/// values as it makes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum ReflectorKind {
+    Class,
+    Enum,
+    Function,
+    Method,
+    Parameter,
     Property,
     Attribute,
+    NamedType,
+    UnionType,
+    IntersectionType,
+}
+
+impl ReflectorKind {
+    /// Every kind, in declaration order: `ALL[n] as usize == n`.
+    pub const ALL: [Self; 10] = [
+        Self::Class,
+        Self::Enum,
+        Self::Function,
+        Self::Method,
+        Self::Parameter,
+        Self::Property,
+        Self::Attribute,
+        Self::NamedType,
+        Self::UnionType,
+        Self::IntersectionType,
+    ];
+
+    pub const fn class_name(self) -> &'static str {
+        match self {
+            Self::Class => "ReflectionClass",
+            Self::Enum => "ReflectionEnum",
+            Self::Function => "ReflectionFunction",
+            Self::Method => "ReflectionMethod",
+            Self::Parameter => "ReflectionParameter",
+            Self::Property => "ReflectionProperty",
+            Self::Attribute => "ReflectionAttribute",
+            Self::NamedType => "ReflectionNamedType",
+            Self::UnionType => "ReflectionUnionType",
+            Self::IntersectionType => "ReflectionIntersectionType",
+        }
+    }
+
+    /// Its declared properties, in order.
+    pub const fn properties(self) -> &'static [&'static str] {
+        match self {
+            Self::Method | Self::Property => &["name", "class"],
+            Self::Class | Self::Enum | Self::Function | Self::Parameter | Self::Attribute => {
+                &["name"]
+            }
+            Self::NamedType | Self::UnionType | Self::IntersectionType => &[],
+        }
+    }
 }
 
 /// Constructor arguments that are already available without evaluating PHP.
@@ -127,9 +181,25 @@ pub enum ConstructionArguments<'a> {
 pub struct SlotAccess {
     pub slot: usize,
     pub layout: Rc<phera_value::PropertyLayout>,
-    /// `None` when a write must take the general path: a readonly
-    /// property, or a type that names a class.
-    pub writes: Option<phera_bytecode::TypeMask>,
+    /// `None` when every write must take the general path.
+    pub writes: Option<SlotWrites>,
+    /// Reading or writing the property runs its `get` or `set` hook. The
+    /// raw reads and writes (`getRawValue()`, `setRawValue()`) do not.
+    pub has_get_hook: bool,
+    pub has_set_hook: bool,
+}
+
+/// What a write may store in a property without a conversion.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotWrites {
+    /// The built-in types the declaration allows.
+    pub mask: phera_bytecode::TypeMask,
+    /// The classes it names, in lowercase: an object is accepted when it is
+    /// of one of them, or of all for `A&B`.
+    pub classes: Box<[Box<str>]>,
+    pub intersection: bool,
+    /// Only a property without a value may be written.
+    pub is_readonly: bool,
 }
 
 impl SlotAccess {
@@ -153,7 +223,7 @@ impl SlotAccess {
     /// accepts without a conversion, and not a PHP reference.
     pub fn accepts(&self, value: &Value) -> bool {
         use phera_bytecode::TypeMask;
-        let Some(mask) = self.writes else {
+        let Some(writes) = &self.writes else {
             return false;
         };
         let own = match value {
@@ -164,10 +234,24 @@ impl SlotAccess {
             Value::Double(_) => TypeMask::FLOAT,
             Value::InternedStr(_) | Value::String(_) => TypeMask::STRING,
             Value::Array(_) => TypeMask::ARRAY,
-            Value::Object(_) => TypeMask::OBJECT,
+            Value::Object(object) => {
+                return writes.mask.intersects(TypeMask::OBJECT) || writes.names(object);
+            }
             _ => return false,
         };
-        mask.intersects(own)
+        writes.mask.intersects(own)
+    }
+}
+
+impl SlotWrites {
+    /// Whether the classes the declaration names accept `object`.
+    fn names(&self, object: &crate::value::Object) -> bool {
+        let mut classes = self.classes.iter();
+        if self.intersection {
+            classes.all(|name| object.class.is_instance_of(name))
+        } else {
+            classes.any(|name| object.class.is_instance_of(name))
+        }
     }
 }
 
@@ -508,6 +592,15 @@ pub struct ParameterInfo {
     pub default_display: Option<String>,
     pub internal: bool,
     pub attributes: Vec<Rc<AttributeInfo>>,
+    /// `name` as a PHP value, made once.
+    pub name_value: std::cell::OnceCell<Value>,
+}
+
+impl ParameterInfo {
+    pub fn name_value(&self) -> &Value {
+        self.name_value
+            .get_or_init(|| Value::from(self.name.as_str()))
+    }
 }
 
 #[derive(Clone)]
@@ -530,6 +623,24 @@ pub struct FunctionInfo {
     pub closure_scope: Option<String>,
     pub closure_called: Option<String>,
     pub attributes: Vec<Rc<AttributeInfo>>,
+    /// See [`FunctionInfo::names`].
+    pub names: std::cell::OnceCell<[Value; 2]>,
+}
+
+impl FunctionInfo {
+    /// The function's name, and for a method its class's, as the values of
+    /// a reflector's properties: made once, shared by its reflectors.
+    pub fn names(&self) -> &[Value] {
+        let names = self.names.get_or_init(|| {
+            [
+                Value::from(self.name.as_str()),
+                self.member
+                    .as_ref()
+                    .map_or(Value::Null, |member| Value::from(member.class.as_str())),
+            ]
+        });
+        &names[..1 + usize::from(self.member.is_some())]
+    }
 }
 
 #[derive(Clone)]

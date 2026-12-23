@@ -64,7 +64,7 @@ impl ExtractMode {
 
     /// Prefix rules apply to the original symbol's existence and identifier validity.
     fn name(self, name: String, status: SymbolStatus, prefix: &str) -> Option<String> {
-        let valid = valid_identifier(&name);
+        let valid = valid_identifier(&name) && name != "this";
         let name = match self {
             Self::Skip if status == SymbolStatus::Defined => return None,
             Self::Existing if status != SymbolStatus::Defined => return None,
@@ -178,15 +178,23 @@ impl Vm {
             ArrayKey::String(name) => name.to_string_lossy(),
             ArrayKey::Int(number) => number.to_string(),
         };
-        let Some(name) = settings.mode.name(
-            original.clone(),
-            self.extracted_symbol_status(&original),
-            &settings.prefix,
-        ) else {
+        // `$this` counts as defined where that keeps it from being written.
+        let status = match (original.as_str(), settings.mode) {
+            ("this", ExtractMode::Skip | ExtractMode::PrefixSame) => SymbolStatus::Defined,
+            ("this", _) => SymbolStatus::Missing,
+            _ => self.extracted_symbol_status(&original),
+        };
+        let Some(name) = settings
+            .mode
+            .name(original.clone(), status, &settings.prefix)
+        else {
             return Ok(false);
         };
         if name == "GLOBALS" {
             return Ok(false);
+        }
+        if name == "this" {
+            return Err(NativeError::error("Cannot re-assign $this"));
         }
         let register = self.named_slot(&name)?;
         if settings.binding == ExtractBinding::Reference {

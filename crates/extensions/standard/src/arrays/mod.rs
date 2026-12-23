@@ -47,10 +47,10 @@ pub(crate) fn register(registry: &mut Registry) {
     keys::register_sync_selectors(registry);
     search::register_sync_selectors(registry);
     sets::register_sync_selectors(registry);
+    tables::register_sync_selectors(registry);
     tables::register_quiet(registry);
     let modules = [
         build::FUNCTIONS,
-        callback_sets::FUNCTIONS,
         callback_sort::FUNCTIONS,
         combine::FUNCTIONS,
         filter::FUNCTIONS,
@@ -67,6 +67,11 @@ pub(crate) fn register(registry: &mut Registry) {
     ];
     for entry in modules.into_iter().flatten() {
         registry.function(*entry);
+    }
+    // Their callbacks are not declared as such, so this says that the
+    // functions are in their traces.
+    for entry in callback_sets::FUNCTIONS {
+        registry.function_with_native_frame(*entry);
     }
 }
 

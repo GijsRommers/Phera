@@ -2,6 +2,7 @@
 
 use crate::calls::call_view::CallView;
 use crate::calls::prepared_call::CallFlags;
+use crate::traversable_unpack::SpreadTarget;
 use crate::{AccessPath, Vm};
 use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
@@ -12,6 +13,20 @@ use std::{cell::RefCell, rc::Rc};
 struct UnpackedEntry {
     key: ArrayKey,
     value: Value,
+}
+
+pub(crate) fn not_unpackable(value: &Value, target: SpreadTarget) -> NativeError {
+    let message = format!(
+        "Only arrays and Traversables can be unpacked, {} given",
+        value.value_name()
+    );
+    match (target, value) {
+        // PHP throws a TypeError in an array for an object only.
+        (SpreadTarget::Array(_), Value::Object(_)) | (SpreadTarget::Arguments, _) => {
+            NativeError::type_error(message)
+        }
+        (SpreadTarget::Array(_), _) => NativeError::error(message),
+    }
 }
 
 impl Vm {
@@ -33,10 +48,7 @@ impl Vm {
             Value::Array(array) => array.clone(),
             Value::Object(object) if object.class.is_traversable() => return Ok(false),
             _ => {
-                return Err(NativeError::type_error(format!(
-                    "Only arrays and Traversables can be unpacked, {} given",
-                    source.value_name()
-                )));
+                return Err(not_unpackable(&source, SpreadTarget::Arguments));
             }
         };
         let snapshot = array.clone();

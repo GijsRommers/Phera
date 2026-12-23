@@ -58,7 +58,7 @@ fn flags(enabled: bool, bits: i64) -> i64 {
 
 impl ReflectionContext for Vm {
     fn reflect_allocate(&mut self, kind: ReflectorKind, names: &[Value]) -> Option<Rc<Object>> {
-        self.allocate_reflector(kind, names)
+        self.classes.allocate_reflector(kind, names)
     }
 
     fn reflect_construct_plain(

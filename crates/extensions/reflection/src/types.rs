@@ -2,11 +2,12 @@
 
 use std::rc::Rc;
 
+use phera_extension_api::reflection::ReflectorKind;
 use phera_extension_api::{
     ClassEntry, ClassKind, Context, MethodEntry, NativeResult, Object, Registry, Value,
 };
 
-use crate::{UNCLONEABLE, allocate, inspect, load, values};
+use crate::{UNCLONEABLE, allocate_reflector, inspect, load, values};
 
 #[derive(Clone)]
 pub(crate) struct ReflectedType {
@@ -83,6 +84,24 @@ pub(crate) fn make(context: &mut dyn Context, declared: Option<&str>) -> NativeR
     let Some(declared) = declared else {
         return Ok(Value::Null);
     };
+    let (kind, ty) = describe(declared);
+    allocate_reflector(context, kind, &[], ty)
+}
+
+/// [`make`] in a quiet method.
+pub(crate) fn quiet_make(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    declared: Option<&str>,
+) -> Option<Value> {
+    let Some(declared) = declared else {
+        return Some(Value::Null);
+    };
+    let (kind, ty) = describe(declared);
+    crate::quiet_reflector(env, kind, &[], ty)
+}
+
+/// The reflector class of a declared type, and what it reflects.
+fn describe(declared: &str) -> (ReflectorKind, ReflectedType) {
     let (kind, text) = if declared.contains('|') {
         let items = declared.split('|').collect::<Vec<_>>();
         if let [first, "null"] | ["null", first] = items.as_slice()
@@ -101,12 +120,12 @@ pub(crate) fn make(context: &mut dyn Context, declared: Option<&str>) -> NativeR
     } else {
         (Kind::Named, declared.to_owned())
     };
-    let name = match kind {
-        Kind::Named => "ReflectionNamedType",
-        Kind::Union => "ReflectionUnionType",
-        Kind::Intersection => "ReflectionIntersectionType",
+    let reflector = match kind {
+        Kind::Named => ReflectorKind::NamedType,
+        Kind::Union => ReflectorKind::UnionType,
+        Kind::Intersection => ReflectorKind::IntersectionType,
     };
-    allocate(context, name, None, ReflectedType { text, kind })
+    (reflector, ReflectedType { text, kind })
 }
 
 fn members(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {

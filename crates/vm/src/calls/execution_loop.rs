@@ -121,6 +121,9 @@ pub(crate) enum HandedBack {
     /// A lean native call ran in the loop and raised something for the VM
     /// to publish (`calls::lean_natives`).
     Lean(Box<crate::calls::lean_natives::LeanReplay>),
+    /// A method site's call of a native method for the VM to run
+    /// (`calls::native_sites`).
+    Method(Box<crate::calls::native_sites::SiteCall>),
 }
 
 pub(crate) struct Machine<'a> {
@@ -399,6 +402,12 @@ impl Vm {
                         Some(HandedBack::Native(value)) => return Ok(BatchExit::Returned(value)),
                         Some(HandedBack::Lean(replay)) => {
                             match self.after_lean::<TRACK_GENERATORS>(*replay, work)? {
+                                Some(exit) => return Ok(exit),
+                                None => continue,
+                            }
+                        }
+                        Some(HandedBack::Method(call)) => {
+                            match self.after_site_call::<TRACK_GENERATORS>(*call, work)? {
                                 Some(exit) => return Ok(exit),
                                 None => continue,
                             }

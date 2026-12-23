@@ -40,6 +40,8 @@ struct Encoder {
     error: Error,
     halted: bool,
     work: Stack,
+    /// The arguments of the call, for the trace of a hook that it runs.
+    arguments: Vec<Value>,
 }
 
 struct EncodingView {
@@ -83,6 +85,7 @@ async fn encode(context: &mut dyn Context, arguments: Vec<Value>) -> NativeResul
         arguments.first().cloned().unwrap_or_default(),
         0,
     ));
+    encoder.arguments = arguments;
     complete_encoding(context, encoder).await
 }
 
@@ -166,7 +169,7 @@ async fn complete_encoding(context: &mut dyn Context, mut encoder: Encoder) -> N
                     object: view.object.clone(),
                     purpose: PropertyPurpose::Json,
                     function: "json_encode",
-                    arguments: Vec::new(),
+                    arguments: encoder.arguments.clone(),
                     continuation: Box::new(PendingEncoding { encoder, view }),
                 }
                 .suspend());
@@ -199,6 +202,7 @@ impl Encoder {
             error: Error::None,
             halted: false,
             work: Stack::default(),
+            arguments: Vec::new(),
         }
     }
 

@@ -73,6 +73,7 @@ mod native_method;
 mod native_ready;
 mod native_retries;
 pub(crate) mod native_signature;
+pub(crate) mod native_sites;
 mod native_sorts;
 pub(crate) mod parameter_binding;
 pub(crate) mod pending;

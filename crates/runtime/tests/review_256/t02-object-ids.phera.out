@@ -46,10 +46,10 @@ collect c0
 1
 
 cycles n=3 r=true out=
-collect c2
-c0
+collect c0
 c1
+c2
 3
 
-cycles n=300 r=true out=80644e0c74d709d17fe3cc33ca7e1afc 1402
+cycles n=300 r=true out=9d3caa4c94a40e1cee9e697ebd6bd3fa 1402
 done

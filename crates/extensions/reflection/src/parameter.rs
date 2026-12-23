@@ -3,15 +3,15 @@
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{
-    FunctionInfo, FunctionTarget, ParameterDefault, ParameterInfo,
+    FunctionInfo, FunctionTarget, ParameterDefault, ParameterInfo, ReflectorKind,
 };
 use phera_extension_api::{
     ArrayKey, ClassEntry, Context, LocalFuture, MethodEntry, NativeResult, Object, Param,
-    ParamType, Registry, Value,
+    ParamType, PhpArray, Registry, Value,
 };
 
 use crate::class::{NAME_PROPERTY, reflect_class, target_class};
-use crate::{UNCLONEABLE, allocate, bind, engine, exception, inspect, load, receiver};
+use crate::{UNCLONEABLE, allocate_reflector, bind, engine, exception, inspect, load, receiver};
 
 #[derive(Clone)]
 pub(crate) struct ReflectedParameter {
@@ -66,6 +66,10 @@ pub(crate) fn register(registry: &mut Registry) {
                 .with_direct(|o, a| direct(o, a, |p| Value::Bool(crate::frameless::has_type(p)))),
                 MethodEntry::public("getType", &[], |c, o, _| {
                     crate::types::make(c, parameter(o)?.info()?.declared_type.as_deref())
+                })
+                .with_quiet(|env, this, _, _| {
+                    let parameter = parameter(this).ok()?;
+                    crate::types::quiet_make(env, parameter.info().ok()?.declared_type.as_deref())
                 }),
                 MethodEntry::public("allowsNull", &[], |_, o, _| {
                     data(o, |p| Value::Bool(crate::frameless::allows_null(p)))
@@ -230,18 +234,50 @@ pub(crate) fn make(
         function: function.clone(),
         position,
     };
-    let name = crate::frameless::parameter_name(parameter_info(function, position)?);
+    let name = parameter_info(function, position)?.name_value();
     let closure = match &value.function.target {
         FunctionTarget::Closure(closure) | FunctionTarget::ClosureInvoke(closure) => {
             closure.upgrade()
         }
         _ => None,
     };
-    let reflected = allocate(context, "ReflectionParameter", Some(name), value)?;
+    let reflected = allocate_reflector(
+        context,
+        ReflectorKind::Parameter,
+        std::slice::from_ref(name),
+        value,
+    )?;
     if let (Some(closure), Value::Object(object)) = (closure, &reflected) {
         crate::keep(object, Value::Object(closure));
     }
     Ok(reflected)
+}
+
+/// Every parameter of a function that is no closure, in a quiet method.
+pub(crate) fn quiet_all(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    function: &Rc<FunctionInfo>,
+) -> Option<Value> {
+    if matches!(
+        function.target,
+        FunctionTarget::Closure(_) | FunctionTarget::ClosureInvoke(_)
+    ) {
+        return None;
+    }
+    let mut parameters = PhpArray::with_capacity(function.parameters.len());
+    for (position, parameter) in function.parameters.iter().enumerate() {
+        let reflected = crate::quiet_reflector(
+            env,
+            ReflectorKind::Parameter,
+            std::slice::from_ref(parameter.name_value()),
+            ReflectedParameter {
+                function: function.clone(),
+                position,
+            },
+        )?;
+        parameters.push(reflected).ok()?;
+    }
+    Some(Value::from(parameters))
 }
 
 fn construct(

@@ -316,10 +316,17 @@ fn eval_i64_cmp(cmp: u8, a: i64, b: i64) -> bool {
 }
 
 /// The extra operand slots a fused float op keeps in the bytes of `imm`,
-/// each masked to the `fv` range.
+/// each masked to the `fv` range. Written out, because the compiler calls
+/// `<[u8; 4]>::map` as a function in some builds.
 #[inline(always)]
 fn slot_bytes(imm: i32) -> [usize; 4] {
-    imm.to_le_bytes().map(|b| (b & 31) as usize)
+    let [a, b, c, d] = imm.to_le_bytes();
+    [
+        usize::from(a & 31),
+        usize::from(b & 31),
+        usize::from(c & 31),
+        usize::from(d & 31),
+    ]
 }
 
 /// Tiny leaf unboxed inner-loop executor.

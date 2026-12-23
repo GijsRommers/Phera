@@ -794,15 +794,15 @@ pub(crate) fn resolve_method_site_fast(
             MethodKind::Native => match table.extra(packed) {
                 Some(extra) => match extra.method.body {
                     MethodBody::Native(entry)
-                        if site.arguments == 0
-                            && entry.params.is_empty()
-                            && packed.visibility() == Visibility::Public
+                        if packed.visibility() == Visibility::Public
                             && !shadowed_by_private_fast(scope, key, packed, classes) =>
                     {
-                        match entry.direct {
-                            Some(getter) => SiteOutcome::Getter(getter),
-                            None => SiteOutcome::Native,
-                        }
+                        crate::calls::native_signature::site_outcome(
+                            &extra.method,
+                            entry,
+                            site.arguments as usize,
+                        )
+                        .unwrap_or(SiteOutcome::Native)
                     }
                     _ => SiteOutcome::Native,
                 },

@@ -227,7 +227,9 @@ impl<'a> FrameView<'a> {
     /// IP has already advanced, so diagnostics use the previous instruction line.
     pub(crate) fn line(&self) -> usize {
         if self.ip() == 0 && self.function_id().is_some() {
-            return self.function().definition_line as usize;
+            let function = self.function();
+            // A type error of a parameter has the line of that parameter.
+            return self.extras.refused_at.unwrap_or(function.definition_line) as usize;
         }
         self.function()
             .lines

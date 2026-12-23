@@ -2,7 +2,7 @@
 
 use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
-use phera_value::Value;
+use phera_value::{ObjectIds, Value};
 
 use crate::Vm;
 
@@ -13,17 +13,36 @@ impl Vm {
         &mut self,
         register: Reg,
     ) -> Result<bool, NativeError> {
-        if self.current().is_some_and(|frame| {
-            frame
-                .slots(&self.registers)
-                .get(register.index())
-                .is_some_and(|slot| slot.is_some())
-        }) {
+        if !self.is_missing_operand(register) {
             return Ok(false);
         }
         self.read_local(register);
         self.drain_error_handlers().await?;
         Ok(true)
+    }
+
+    /// Whether an operand is a variable that was never assigned.
+    pub(crate) fn is_missing_operand(&self, register: Reg) -> bool {
+        self.current().is_none_or(|frame| {
+            frame
+                .slots(&self.registers)
+                .get(register.index())
+                .is_none_or(|slot| slot.is_none())
+        })
+    }
+
+    /// `[...$nope]`: PHP refuses the null of a missing variable even when the
+    /// warning's handler threw, whose exception is then the previous one.
+    pub(crate) async fn refuse_missing_operand(
+        &mut self,
+        register: Reg,
+        refusal: impl FnOnce() -> NativeError,
+    ) -> Result<(), NativeError> {
+        match self.warn_missing_operand(register).await {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(refusal()),
+            Err(thrown) => Err(self.chain_exceptions(thrown, refusal())),
+        }
     }
 
     /// The value of a local variable, or `None` when it was never assigned.
@@ -188,9 +207,33 @@ impl Registers {
             self.truncate(start);
         }
     }
+    /// The same where a value can have a destructor: what comes after it
+    /// waits until that has run, as PHP releases it then
+    /// ([`phera_value::Unreleased`]).
     #[cold]
-    pub(crate) fn release_frame(&mut self, start: usize, base: usize) {
-        self.release_returned(start, base);
+    pub(crate) fn release_frame(&mut self, ids: &ObjectIds, start: usize, base: usize) {
+        let mut order = (base..self.top).chain(start..base);
+        while let Some(index) = order.next() {
+            let Some(value) = self.take_defined(index) else {
+                continue;
+            };
+            if ids.holds_released() {
+                let mut rest = vec![value];
+                rest.extend(order.filter_map(|index| self.take_defined(index)));
+                rest.reverse();
+                ids.release_later(rest);
+                break;
+            }
+            drop(value);
+        }
+        self.top = start;
+    }
+    /// Takes the values of a frame out, the first one to release last.
+    pub(crate) fn take_frame(&mut self, start: usize, base: usize) -> Vec<Value> {
+        let order = (start..base).rev().chain((base..self.top).rev());
+        let values = order.filter_map(|index| self.take_defined(index)).collect();
+        self.top = start;
+        values
     }
     pub(crate) fn detach(&mut self, start: usize, out: &mut Registers) -> Result<(), NativeError> {
         if start > self.top {

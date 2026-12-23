@@ -65,13 +65,14 @@ impl Vm {
         // so its destructors go before those of the objects released later.
         let mut due: Vec<Doomed> = Vec::new();
         loop {
-            // Released generators close (run their `finally` blocks) with
-            // the destructors, in particular at the end of the request.
-            if due.is_empty() && self.generator_releases_pending() {
-                self.drain_generator_releases().await?;
-            }
-            due.extend(self.classes.ids().take_doomed().into_iter().rev());
+            self.classes.ids().take_doomed_into(&mut due);
             let Some(released) = due.pop() else {
+                // Generators of a pool that takes no more, at the end of the
+                // request, still close (run their `finally` blocks).
+                if self.generator_releases_pending() {
+                    self.drain_generator_releases().await?;
+                    continue;
+                }
                 break;
             };
             let result = match released {
@@ -80,6 +81,12 @@ impl Vm {
                 // before it comes free now that they have run.
                 Doomed::Id(id) => {
                     drop(id);
+                    Ok(())
+                }
+                Doomed::Generator => self.drain_generator_releases().await,
+                // The release goes on, up to the next destructor.
+                Doomed::Rest(values) => {
+                    drop(values);
                     Ok(())
                 }
                 Doomed::Resource(resource) => match self.registry.resource_release(resource.kind) {

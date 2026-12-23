@@ -66,22 +66,41 @@ impl Vm {
             self.failed_native = Some(crate::error_traces::NativeTrace::new("compact", &arguments));
             return Err(NativeError::error("Cannot call compact() dynamically"));
         }
-        let mut names: Vec<_> = arguments.into_iter().rev().collect();
+        // What is left to read: a value with the position of the argument it
+        // came in, or the end of the innermost array in `open`.
+        let mut names: Vec<_> = (1_usize..).zip(arguments.into_iter().map(Some)).collect();
+        names.reverse();
+        let mut open: Vec<Rc<PhpArray>> = Vec::new();
         let mut array = PhpArray::new();
-        while let Some(value) = names.pop() {
+        while let Some((position, value)) = names.pop() {
+            let Some(value) = value else {
+                open.pop();
+                continue;
+            };
+            let value = match value {
+                Value::Reference(shared) => shared.borrow().clone(),
+                value => value,
+            };
             match value {
-                Value::Array(values) => names.extend(
-                    values
-                        .values()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev(),
-                ),
+                Value::Array(values) => {
+                    if open.iter().any(|outer| Rc::ptr_eq(outer, &values)) {
+                        return Err(NativeError::error("Recursion detected"));
+                    }
+                    names.push((position, None));
+                    let start = names.len();
+                    names.extend(values.values().map(|value| (position, Some(value.clone()))));
+                    names[start..].reverse();
+                    open.push(values);
+                }
                 Value::InternedStr(_) | Value::String(_) => {
                     let s = value.str_ref().expect("checked string");
                     let name = s.to_string_lossy();
-                    let found = if self.in_global_scope() {
+                    let found = if name == "this" {
+                        let Some(this) = self.current().and_then(|frame| frame.this()) else {
+                            continue;
+                        };
+                        Some(Value::Object(this.clone()))
+                    } else if self.in_global_scope() {
                         self.request_global_value(&name)
                             .map(|value| value.deref().clone())
                     } else {
@@ -100,7 +119,10 @@ impl Vm {
                         self.warn(format!("compact(): Undefined variable ${name}"));
                     }
                 }
-                _ => {}
+                other => self.warn(format!(
+                    "compact(): Argument #{position} must be string or array of strings, {} given",
+                    other.value_name()
+                )),
             }
         }
         Ok(Value::Array(Rc::new(array)))

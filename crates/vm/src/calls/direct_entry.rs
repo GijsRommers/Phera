@@ -193,6 +193,13 @@ impl Machine<'_> {
                         None => break None,
                     }
                 }
+                // What an argument was computed from, such as the index of
+                // `$list[$i]`.
+                I::Clear { reg } => {
+                    drop(self.registers.take_defined(caller_base + reg.index()));
+                    ip += 1;
+                    continue;
+                }
                 I::LoadInt { dst, value } => {
                     let slots = &mut self.registers.tail_mut(caller_base);
                     store_integer::<false, _>(slots, dst, i64::from(value));

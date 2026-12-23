@@ -117,6 +117,11 @@ pub(crate) fn bound_properties(state: &dyn std::any::Any) -> Option<Vec<ArrayKey
     Some(references.slots.keys().cloned().collect())
 }
 
+/// Whether an object's native state is that bookkeeping.
+pub(crate) fn is_bookkeeping(state: &dyn std::any::Any) -> bool {
+    state.is::<ObjectReferences>()
+}
+
 /// Empty bookkeeping, for a fork's copy before it is bound again.
 pub(crate) fn empty_bookkeeping() -> Box<dyn std::any::Any> {
     Box::new(ObjectReferences::default())

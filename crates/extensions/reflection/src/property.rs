@@ -109,7 +109,7 @@ pub(crate) fn register(registry: &mut Registry) {
                     read(c, o, a, PropertyRead::Raw, "getRawValue")
                 })
                 .returning("mixed")
-                .with_direct(crate::property_slots::get_value),
+                .with_direct(crate::property_slots::get_raw_value),
                 MethodEntry::public(
                     "setRawValue",
                     const {
@@ -129,14 +129,14 @@ pub(crate) fn register(registry: &mut Registry) {
                     },
                 )
                 .returning("void")
-                .with_direct(crate::property_slots::set_value),
+                .with_direct(crate::property_slots::set_raw_value),
                 MethodEntry::public_async(
                     "setRawValueWithoutLazyInitialization",
                     const { &[crate::lazy::OBJECT, Param::new("value", ParamType::Mixed)] },
                     crate::lazy::write_property,
                 )
                 .returning("void")
-                .with_direct(crate::property_slots::set_value),
+                .with_direct(crate::property_slots::set_raw_value),
                 MethodEntry::public(
                     "skipLazyInitialization",
                     const { &[crate::lazy::OBJECT] },
@@ -165,6 +165,10 @@ pub(crate) fn register(registry: &mut Registry) {
                 )),
                 MethodEntry::public("getType", &[], |c, o, _| {
                     crate::types::make(c, reflected(o)?.declared_type.as_deref())
+                })
+                .with_quiet(|env, this, _, _| {
+                    let property = reflected(this).ok()?;
+                    crate::types::quiet_make(env, property.declared_type.as_deref())
                 }),
                 MethodEntry::public("getSettableType", &[], |c, o, _| {
                     let ty = engine(c)?.reflect_property_settable_type(&*reflected(o)?);

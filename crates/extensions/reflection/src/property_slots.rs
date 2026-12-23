@@ -14,7 +14,9 @@
 //! - the object is not lazy;
 //! - a write stores a value of a type the declaration accepts as it is,
 //!   into a slot that holds no PHP reference, and a property that is unset
-//!   only when the class has no property magic (`__set`).
+//!   only when the class has no property magic (`__set`);
+//! - the call runs no hook. `getRawValue()` and `setRawValue()` never do,
+//!   `getValue()` and `setValue()` do for a property that has one.
 //!
 //! Every other case answers `None`, and the method runs as before, with
 //! PHP's errors, conversions, hooks and lazy initialization.
@@ -56,10 +58,12 @@ fn write(slot: &SlotAccess, object: &Object, value: &Value) -> Option<Value> {
     if !slot.accepts(value) {
         return None;
     }
+    let is_readonly = slot.writes.as_ref()?.is_readonly;
     object
         .update(|properties| {
             match slot.read(properties)? {
                 Some(Value::Reference(_)) => return None,
+                Some(_) if is_readonly => return None,
                 // An unset property of a class with `__set` asks it.
                 None if object.class.has_property_magic() => return None,
                 _ => {}
@@ -85,13 +89,29 @@ pub(crate) fn is_initialized(reflection: &Object, arguments: &[Option<Value>]) -
     })
 }
 
-/// `getValue($object)` and `getRawValue($object)`: a property with a value.
+/// `getValue($object)`: a property with a value and without a `get` hook.
 pub(crate) fn get_value(reflection: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    get(reflection, arguments, |slot| !slot.has_get_hook)
+}
+
+/// `getRawValue($object)`: a property with a value.
+pub(crate) fn get_raw_value(reflection: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    get(reflection, arguments, |_| true)
+}
+
+fn get(
+    reflection: &Object,
+    arguments: &[Option<Value>],
+    allowed: impl FnOnce(&SlotAccess) -> bool,
+) -> Option<Value> {
     let [_] = arguments else {
         return None;
     };
     let object = target(arguments)?;
     with_slot(reflection, |slot| {
+        if !allowed(slot) {
+            return None;
+        }
         read(slot, object, |value| {
             value.map(|value| value.deref().clone())
         })
@@ -109,13 +129,31 @@ pub(crate) fn is_lazy(reflection: &Object, arguments: &[Option<Value>]) -> Optio
     })
 }
 
-/// `setValue($object, $value)`, `setRawValue($object, $value)` and
-/// `setRawValueWithoutLazyInitialization($object, $value)`, which are the
-/// same write for a property without hooks of an object that is not lazy.
+/// `setValue($object, $value)` for a property without a `set` hook.
 pub(crate) fn set_value(reflection: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    set(reflection, arguments, |slot| !slot.has_set_hook)
+}
+
+/// `setRawValue($object, $value)` and
+/// `setRawValueWithoutLazyInitialization($object, $value)`, which are the
+/// same write for an object that is not lazy.
+pub(crate) fn set_raw_value(reflection: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    set(reflection, arguments, |_| true)
+}
+
+fn set(
+    reflection: &Object,
+    arguments: &[Option<Value>],
+    allowed: impl FnOnce(&SlotAccess) -> bool,
+) -> Option<Value> {
     let [_, Some(value)] = arguments else {
         return None;
     };
     let object = target(arguments)?;
-    with_slot(reflection, |slot| write(slot, object, value))
+    with_slot(reflection, |slot| {
+        if !allowed(slot) {
+            return None;
+        }
+        write(slot, object, value)
+    })
 }

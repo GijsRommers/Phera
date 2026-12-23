@@ -1127,6 +1127,7 @@ fn decode_function(cur: &mut Cursor<'_>, pool: &StringPool) -> Result<Function, 
         let param_name = NameId(cur.u32()?);
         let ty_raw = cur.u32()?;
         let pflags = cur.u8()?;
+        let line = cur.u32()?;
         parameters.push(Parameter {
             default_display,
             name: param_name,
@@ -1134,6 +1135,7 @@ fn decode_function(cur: &mut Cursor<'_>, pool: &StringPool) -> Result<Function, 
             by_reference: (pflags & 1) != 0,
             variadic: (pflags & 2) != 0,
             has_default: (pflags & 4) != 0,
+            line,
         });
     }
 

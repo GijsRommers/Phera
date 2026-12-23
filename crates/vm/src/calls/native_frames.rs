@@ -75,6 +75,25 @@ impl Vm {
         }
     }
 
+    /// A synchronous intrinsic under its own frame, for the trace of what it
+    /// throws.
+    pub(crate) fn traced_synchronous_intrinsic(
+        &mut self,
+        intrinsic: crate::intrinsics::Intrinsic,
+        name: &str,
+        arguments: Vec<Value>,
+        origin: super::callback_binding::ArgumentOrigin,
+        dynamic: bool,
+    ) -> NativeResult {
+        let retained = self.retain_native_arguments(&arguments);
+        let pending = self.error_handlers.pending.len();
+        let result = self.synchronous_intrinsic(intrinsic, arguments, origin, dynamic);
+        if self.error_handlers.pending.len() > pending {
+            self.attach_native_diagnostics(pending, name, retained.as_slice());
+        }
+        self.finish_native_future(result, NativeFrame::Function(name), retained)
+    }
+
     /// Async handlers own their arguments. Keep small calls in the VM's future
     /// and borrow a buffer for larger calls.
     pub(super) fn retain_native_arguments(&mut self, arguments: &[Value]) -> NativeArguments {

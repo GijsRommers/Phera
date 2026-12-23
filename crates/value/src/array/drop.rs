@@ -8,7 +8,7 @@
 use super::PhpArray;
 use super::storage::{SCAN_LIMIT, Storage};
 use crate::destruction::Destruction;
-use crate::object::Object;
+use crate::object::{Object, ObjectIds};
 use crate::value::Value;
 use std::rc::Rc;
 
@@ -35,19 +35,32 @@ impl PhpArray {
     }
 
     /// Drops the values one by one. An array, object or reference that this
-    /// was the last owner of has its own values added to the list.
+    /// was the last owner of has its own values added to the list. At an
+    /// object with a destructor the rest waits for the interpreter.
     pub(crate) fn drop_values(mut work: Vec<Value>) {
-        Self::drain_values(&mut work);
-    }
-
-    fn drain_values(work: &mut Vec<Value>) {
-        while let Some(value) = work.pop() {
-            Self::release_value(value, work);
+        if let Some(pool) = Self::drain_values(&mut work) {
+            pool.release_later(work);
         }
     }
 
-    fn release_value(value: Value, work: &mut Vec<Value>) {
+    /// Returns where the rest of `work` has to wait, if it has to.
+    fn drain_values(work: &mut Vec<Value>) -> Option<Rc<ObjectIds>> {
+        while let Some(value) = work.pop() {
+            let stopped = Self::release_value(value, work);
+            if stopped.is_some() {
+                return stopped;
+            }
+        }
+        None
+    }
+
+    fn release_value(value: Value, work: &mut Vec<Value>) -> Option<Rc<ObjectIds>> {
         match value {
+            Value::Object(owner) if owner.waits_for_releases() => {
+                let pool = owner.pool();
+                work.push(Value::Object(owner));
+                return pool;
+            }
             Value::Array(owner) => {
                 if let Ok(mut array) = Rc::try_unwrap(owner) {
                     array.take_values(work);
@@ -55,9 +68,12 @@ impl PhpArray {
             }
             // Another owner keeps the object. One that waits for its
             // destructor is handed to the interpreter whole by its own `Drop`.
-            Value::Object(owner)
-                if Rc::strong_count(&owner) == 1 && owner.destruction() != Destruction::Due =>
-            {
+            Value::Object(owner) if Rc::strong_count(&owner) == 1 => {
+                if owner.destruction() == Destruction::Due {
+                    let pool = owner.pool();
+                    drop(owner);
+                    return pool.filter(|pool| pool.doomed.holds_released());
+                }
                 Self::release_object(owner, work);
             }
             Value::Reference(owner) => {
@@ -67,6 +83,7 @@ impl PhpArray {
             }
             scalar => drop(scalar),
         }
+        None
     }
 
     /// Frees an object after everything it holds, as PHP does: the object's
@@ -99,7 +116,10 @@ impl PhpArray {
 
     pub(crate) fn release_entries(values: impl Iterator<Item = Value>) {
         let mut work = Vec::new();
-        for value in values {
+        let mut values = values;
+        // Whether an object already said that no release waits.
+        let mut free = false;
+        while let Some(value) = values.next() {
             match value {
                 Value::Null
                 | Value::Boolean(_)
@@ -107,10 +127,24 @@ impl PhpArray {
                 | Value::Double(_)
                 | Value::InternedStr(_) => {}
                 Value::String(string) => drop(string),
-                Value::Resource(resource) => drop(resource),
+                // An object with another owner only loses this one.
+                Value::Object(owner)
+                    if Rc::strong_count(&owner) > 1 && (free || !owner.waits_for_releases()) =>
+                {
+                    free = true;
+                    drop(owner);
+                }
                 nested => {
-                    Self::release_value(nested, &mut work);
-                    Self::drain_values(&mut work);
+                    free = false;
+                    let stopped = Self::release_value(nested, &mut work)
+                        .or_else(|| Self::drain_values(&mut work));
+                    if let Some(pool) = stopped {
+                        let mut rest: Vec<Value> = Vec::new();
+                        push_owners(&mut rest, values);
+                        rest.reverse();
+                        rest.append(&mut work);
+                        return pool.release_later(rest);
+                    }
                 }
             }
         }

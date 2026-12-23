@@ -286,7 +286,7 @@ impl Vm {
         written: &str,
         policy_name: &str,
     ) -> Result<Callee, NativeError> {
-        let lower = phera_extension_api::folded_name(name.trim_start_matches('\\'));
+        let lower = phera_extension_api::folded_name(name.strip_prefix('\\').unwrap_or(name));
         if let Some(index) = self.function_table.get(&lower) {
             return Ok(self.function_callee(index));
         }

@@ -160,6 +160,39 @@ impl Vm {
         Ok(captured.unwrap_or(Value::Bool(true)))
     }
 
+    /// Whether the innermost buffer can be emptied without a handler, a
+    /// notice or output that has to go somewhere.
+    pub(super) fn discards_at_once(&self, operation: Operation) -> bool {
+        let writer = &self.output_writer;
+        operation.discards()
+            && writer.buffers.running.is_none()
+            && writer.buffers.pending.is_none()
+            && !writer.response_pending
+            && !self.headers_pending()
+            && writer.buffers.stack.last().is_some_and(|buffer| {
+                buffer.callback.is_none() && buffer.settings & operation.ability() != 0
+            })
+    }
+
+    /// [`Vm::change_buffer`] for a buffer that [`Vm::discards_at_once`].
+    pub(super) fn discard_at_once(&mut self, operation: Operation) -> NativeResult {
+        let stack = &mut self.output_writer.buffers.stack;
+        let buffer = stack
+            .last_mut()
+            .ok_or_else(|| internal_error!("output buffer"))?;
+        let captured = operation
+            .reads()
+            .then(|| Value::from(buffer.bytes.as_slice()));
+        if operation.removes() {
+            stack.pop();
+        } else {
+            buffer.bytes = Vec::new();
+            buffer.started = true;
+            buffer.processed = true;
+        }
+        Ok(captured.unwrap_or(Value::Bool(true)))
+    }
+
     fn buffer_notice(&mut self, function: OutputFunction, message: String) {
         if self.handles_diagnostic(8) {
             let native = crate::error_traces::NativeTrace::new(function.name(), &[]);

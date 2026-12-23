@@ -3,6 +3,7 @@
 use super::callback_binding::{ArgumentBinding, ArgumentOrigin};
 use super::native_frames::NativeFrame;
 use crate::Vm;
+use crate::error_traces::{NativeCallbackSite, NativeCaller};
 use phera_extension_api::{FunctionEntry, NativeError, NativeFn, NativeResult, SyncBody};
 use phera_value::Value;
 
@@ -31,6 +32,8 @@ pub(super) struct KeptArguments {
     retained: super::native_frames::NativeArguments,
     /// The published warning frame's id, when a handler is installed.
     site: Option<u64>,
+    /// Whether the call is in the traces of the PHP functions it calls.
+    framed: bool,
 }
 
 /// Where a native call that has to wait goes on.
@@ -337,11 +340,10 @@ impl Vm {
             let traced = binding.has_native_frame();
             if traced {
                 let trace = self.native_parameter_trace(entry.name, entry.params, arguments);
-                self.native_callback_sites
-                    .push(crate::error_traces::NativeCallbackSite {
-                        boundary: self.call_stack.depth(),
-                        native: crate::error_traces::NativeCaller::Saved(trace),
-                    });
+                self.native_callback_sites.push(NativeCallbackSite {
+                    boundary: self.call_stack.depth(),
+                    native: NativeCaller::Saved(trace),
+                });
             }
             let converted = self
                 .coerce_native_strings(entry.name, entry.params, arguments, origin)
@@ -394,7 +396,7 @@ impl Vm {
         }
         if self.registry.has_callback_frame(entry.name) {
             return AsyncBody {
-                future: self.native_callback_frame(entry.name, handler, arguments, traced),
+                future: self.native_callback_frame(entry, handler, arguments, traced),
                 kept: None,
             };
         }
@@ -429,7 +431,31 @@ impl Vm {
     ) -> KeptArguments {
         let mut retained = self.retain_native_arguments(arguments);
         let site = traced.then(|| self.publish_lazy_site(entry, retained.take()));
-        KeptArguments { retained, site }
+        // `array_walk($values, $callback)`, or `implode(', ', $stringables)`:
+        // the trace of the PHP code this calls names it.
+        let framed = arguments
+            .iter()
+            .any(|argument| matches!(&*argument.deref(), Value::Array(_) | Value::Object(_)))
+            || entry
+                .params
+                .iter()
+                .any(|param| param.ty == phera_extension_api::ParamType::Callable);
+        if framed {
+            let arguments = if traced {
+                self.retain_native_arguments(arguments)
+            } else {
+                retained.take()
+            };
+            self.push_native_callback(NativeCaller::Waiting {
+                name: entry.name,
+                arguments,
+            });
+        }
+        KeptArguments {
+            retained,
+            site,
+            framed,
+        }
     }
 
     /// The end of an asynchronous body's call: the kept arguments back, for
@@ -440,7 +466,19 @@ impl Vm {
         kept: KeptArguments,
         result: NativeResult,
     ) -> NativeResult {
-        let KeptArguments { mut retained, site } = kept;
+        let KeptArguments {
+            mut retained,
+            site,
+            framed,
+        } = kept;
+        if framed
+            && let Some(NativeCallbackSite {
+                native: NativeCaller::Waiting { arguments, .. },
+                ..
+            }) = self.native_callback_sites.pop()
+        {
+            retained = arguments;
+        }
         if let Some(id) = site {
             retained = self.withdraw_lazy_site(id);
         }
@@ -456,31 +494,55 @@ impl Vm {
     /// Publish the native frame while PHP callbacks are active, for Throwable::getTrace().
     fn native_callback_frame(
         &mut self,
-        name: &'static str,
+        entry: FunctionEntry,
         handler: phera_extension_api::AsyncFn,
         arguments: Vec<Value>,
         traced: bool,
     ) -> phera_extension_api::LocalFuture<'_, NativeResult> {
-        let native = self.native_function_trace(name, &arguments);
-        // The frame is built already, so a warning's frame is a copy of it.
-        let outer = traced.then(|| self.error_handlers.native_site.replace(native.clone()));
+        use crate::error_traces::NativeCaller;
+        let name = entry.name;
+        // The frame is built only for a trace that shows it, unless a
+        // warning needs a copy or it has to mask an argument.
+        let (native, outer) = if traced || entry.params.iter().any(|param| param.sensitive) {
+            let native = self.native_function_trace(name, &arguments);
+            let outer = traced.then(|| self.error_handlers.native_site.replace(native.clone()));
+            (NativeCaller::Saved(native), outer)
+        } else {
+            let mut kept = self.call_stack.native_arguments();
+            kept.extend(arguments.iter().cloned());
+            let native = NativeCaller::Function {
+                name,
+                arguments: kept,
+            };
+            (native, None)
+        };
         Box::pin(async move {
-            self.native_callback_sites
-                .push(crate::error_traces::NativeCallbackSite {
-                    boundary: self.call_stack.frames().len(),
-                    native: crate::error_traces::NativeCaller::Saved(native),
-                });
+            self.push_native_callback(native);
             let result = handler(self, arguments).await;
             if let Some(outer) = outer {
                 self.error_handlers.native_site = outer;
             }
             let site = self.native_callback_sites.pop();
+            if let Some(crate::error_traces::NativeCallbackSite {
+                native: NativeCaller::Function { arguments, .. },
+                ..
+            }) = site
+            {
+                if let Err(error) = &result {
+                    if crate::autoload::ClassMiss::is(error) {
+                        self.keep_missed_arguments(&arguments);
+                    }
+                    self.record_native_failure(error, NativeFrame::Function(name), &arguments);
+                }
+                self.call_stack.recycle_native_arguments(arguments);
+                return result;
+            }
             // Kept for a second call (see `calls::native_retries`).
             if let Err(error) = &result
                 && crate::autoload::ClassMiss::is(error)
             {
                 let trace = site.as_ref().and_then(|site| match &site.native {
-                    crate::error_traces::NativeCaller::Saved(trace) => Some(trace),
+                    NativeCaller::Saved(trace) => Some(trace),
                     _ => None,
                 });
                 self.keep_traced_arguments(name, trace);
@@ -489,7 +551,7 @@ impl Vm {
                 && self.needs_native_failure_frame(error)
             {
                 self.failed_native = site.and_then(|site| match site.native {
-                    crate::error_traces::NativeCaller::Saved(trace) => Some(trace),
+                    NativeCaller::Saved(trace) => Some(trace),
                     _ => None,
                 });
             }

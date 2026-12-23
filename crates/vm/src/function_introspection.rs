@@ -203,9 +203,13 @@ impl Vm {
             Intrinsic::Defined => ("defined", "constant_name"),
             _ => ("constant", "name"),
         };
+        let params = [Param::new(parameter, ParamType::String)];
+        if self.native_strings_needed(&params, &arguments, origin) {
+            self.coerce_native_strings(function, &params, &mut arguments, origin)
+                .await?;
+        }
         self.with_argument_origin(origin, |vm| {
-            let params = [Param::new(parameter, ParamType::String)];
-            phera_extension_api::prepare_call(function, &params, &mut arguments, vm)
+            vm.prepare_call_with_trace(function, &params, &mut arguments)
         })?;
         let Some(name) = arguments.first().and_then(Value::str_ref) else {
             return Err(internal_error!("constant or function name"));

@@ -299,10 +299,17 @@ impl Vm {
         arguments: Result<[Option<Value>; 2], NativeError>,
     ) -> Result<(), NativeError> {
         let entered = arguments.and_then(|arguments| self.try_enter_loop_callback(arguments));
-        if entered.is_err() {
-            self.abandon_native_loop();
-        }
-        entered
+        entered.map_err(|error| self.end_failed_loop(error))
+    }
+
+    /// Ends the innermost native loop with `error`, which gets its trace
+    /// while the built-in is still in it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn end_failed_loop(&mut self, error: NativeError) -> NativeError {
+        let error = self.materialize_error(error);
+        self.abandon_native_loop();
+        error
     }
 
     pub(super) fn try_enter_loop_callback(

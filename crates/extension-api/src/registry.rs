@@ -370,6 +370,9 @@ impl Registry {
         if let Some(module) = entries.registering_module {
             entries.function_modules.insert(entry.name, module);
         }
+        if entry.calls_back() {
+            entries.callback_frames.insert(entry.name);
+        }
         entries.function_order.push(entry.name);
         let id = crate::NativeId(entries.functions.len() as u32);
         entries.function_ids.insert(key, id);
@@ -663,6 +666,7 @@ impl Registry {
         let entries = self.entries_mut();
         let id = crate::NativeId(entries.functions.len() as u32 - 1);
         entries.callback_loops.push((id, start));
+        entries.callback_frames.insert(entry.name);
     }
 
     /// The callback loop of the function numbered `id`, if it has one.

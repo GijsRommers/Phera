@@ -231,6 +231,7 @@ fn empty_info(target: &FunctionTarget) -> FunctionInfo {
         closure_scope: None,
         closure_called: None,
         attributes: Vec::new(),
+        names: std::cell::OnceCell::new(),
     }
 }
 
@@ -333,6 +334,7 @@ impl crate::code_table::CodeTable {
                         }),
                     default_display: param.default_display.clone(),
                     internal: false,
+                    name_value: std::cell::OnceCell::new(),
                     default_constant: metadata
                         .filter(|_| optional)
                         .and_then(|meta| meta.default_constant.clone()),
@@ -423,6 +425,7 @@ fn native_parameter(position: usize, param: Param, stub: Option<StubParameter>) 
         default_display,
         internal: true,
         attributes: Vec::new(),
+        name_value: std::cell::OnceCell::new(),
     }
 }
 

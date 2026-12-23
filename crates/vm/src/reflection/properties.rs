@@ -220,6 +220,16 @@ impl Vm {
             }
             .suspend());
         }
+        // Before the value is converted, which can warn.
+        if property.is_readonly
+            && property.static_storage.is_none()
+            && object.is_some_and(|object| object.has(&property.key))
+        {
+            return Err(NativeError::error(format!(
+                "Cannot modify readonly property {}::${}",
+                property.declaring, property.name
+            )));
+        }
         let value = value_without_reference(value);
         let value = match &property.ty {
             Some(ty) => self.coerce_property_in_mode(value, property, ty, Some(false))?,
@@ -235,12 +245,6 @@ impl Vm {
             storage.value_initialized.set(true);
         } else {
             let object = required_object(object)?;
-            if property.is_readonly && object.has(&property.key) {
-                return Err(NativeError::error(format!(
-                    "Cannot modify readonly property {}::${}",
-                    property.declaring, property.name
-                )));
-            }
             if crate::property_storage::write_direct_at(object, &property.key, slot, &value, || {
                 true
             }) {

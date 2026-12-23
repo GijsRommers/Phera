@@ -110,7 +110,7 @@ async fn render(context: &mut dyn Context, mut export: Export, start: bool) -> N
             object: view.object.clone(),
             purpose: PropertyPurpose::Export,
             function: "var_export",
-            arguments: Vec::new(),
+            arguments: export.arguments.clone(),
             continuation: Box::new(PendingExport { export, view }),
         }
         .suspend());

@@ -71,14 +71,7 @@ pub(crate) fn direct_site(
 ) -> Option<(phera_extension_api::DirectMethod, DirectMasks)> {
     let handler = entry.direct?;
     let parameters = entry.params;
-    if entry.preparation.is_some()
-        || arguments > DIRECT_SITE_ARGUMENTS
-        || arguments > parameters.len()
-        || parameters
-            .iter()
-            .any(|param| param.by_ref || param.variadic)
-        || parameters[arguments..].iter().any(|param| !param.optional)
-    {
+    if arguments > DIRECT_SITE_ARGUMENTS || !takes_positional(entry, arguments) {
         return None;
     }
     let mut masks = [TypeMask::default(); DIRECT_SITE_ARGUMENTS];
@@ -86,6 +79,64 @@ pub(crate) fn direct_site(
         *mask = direct_types(parameter);
     }
     Some((handler, masks))
+}
+
+/// How a method site that passes `arguments` arguments calls the public
+/// native method `entry` without preparing a call, or `None` when the
+/// general sequence has to: a parameter by reference or variadic, too many
+/// or too few arguments, a method that waits, a static one, or one of
+/// `Exception` and `Error`, whose texts the VM makes itself
+/// ([`Vm::throwable_method_result`]).
+///
+/// [`Vm::throwable_method_result`]: crate::Vm::throwable_method_result
+pub(crate) fn site_outcome(
+    method: &crate::classes::Method,
+    entry: MethodEntry,
+    arguments: usize,
+) -> Option<crate::unit_caches::SiteOutcome> {
+    use crate::unit_caches::SiteOutcome;
+    if arguments == 0
+        && entry.params.is_empty()
+        && let Some(getter) = entry.direct
+    {
+        return Some(SiteOutcome::Getter(getter));
+    }
+    if let Some((handler, masks)) = direct_site(entry, arguments) {
+        return Some(SiteOutcome::Direct(handler, masks));
+    }
+    if !takes_positional(entry, arguments)
+        || arguments > SYNC_SITE_ARGUMENTS
+        || method.is_static
+        || matches!(method.declaring.as_str(), "Exception" | "Error")
+    {
+        return None;
+    }
+    match entry.quiet {
+        Some(quiet) if arguments <= DIRECT_SITE_ARGUMENTS => Some(SiteOutcome::Quiet(quiet)),
+        // A ready handler declines the calls it cannot finish, and those
+        // would be prepared after all.
+        _ if entry.ready.is_none()
+            && matches!(entry.handler, phera_extension_api::NativeMethod::Sync(_)) =>
+        {
+            Some(SiteOutcome::Sync)
+        }
+        _ => None,
+    }
+}
+
+/// The most arguments a method site passes to a synchronous method.
+pub(crate) const SYNC_SITE_ARGUMENTS: usize = 4;
+
+/// Whether `entry` takes this number of arguments, each of them by value
+/// and checked by its parameter alone.
+fn takes_positional(entry: MethodEntry, arguments: usize) -> bool {
+    entry.preparation.is_none()
+        && arguments <= entry.params.len()
+        && !entry
+            .params
+            .iter()
+            .any(|param| param.by_ref || param.variadic)
+        && entry.params[arguments..].iter().all(|param| param.optional)
 }
 
 /// Runs a direct handler on `object` with `arguments`, if each has a type

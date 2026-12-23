@@ -328,11 +328,11 @@ impl Vm {
     }
 }
 
-/// Where an object keeps a plain instance property, for the direct methods
-/// of `ReflectionProperty` (see `phera_extension_api::reflection::SlotAccess`):
-/// none for a static, virtual or hooked property. Writes take the slot only
-/// for a property that is not readonly, has no asymmetric visibility, and
-/// whose type names no class.
+/// Where an object keeps an instance property, for the direct methods of
+/// `ReflectionProperty` (see `phera_extension_api::reflection::SlotAccess`):
+/// none for a static or virtual property. Writes take the slot only for a
+/// property without asymmetric visibility, and of a type whose classes can
+/// be told by name alone.
 fn slot_access(
     slot: PropertySlot,
     property: &crate::classes::class::PropertyDefault,
@@ -342,21 +342,42 @@ fn slot_access(
     let PropertySlot::Instance(index) = slot else {
         return None;
     };
-    if is_virtual || property.hooks.is_some() {
+    if is_virtual {
         return None;
     }
-    let writes = (!property.is_readonly
-        && property.set_visibility.is_none()
-        && property.ty.as_ref().is_none_or(|ty| ty.classes.is_empty()))
-    .then(|| {
-        property
-            .ty
-            .as_ref()
-            .map_or(phera_bytecode::TypeMask::MIXED, |ty| ty.mask)
-    });
+    let hooks = property.hooks.as_ref().map(|linked| &linked.hooks);
     Some(phera_extension_api::reflection::SlotAccess {
         slot: index,
         layout: class.layout.clone()?,
-        writes,
+        writes: slot_writes(property, class),
+        has_get_hook: hooks.is_some_and(|hooks| hooks.get.is_some()),
+        has_set_hook: hooks.is_some_and(|hooks| hooks.set.is_some()),
+    })
+}
+
+fn slot_writes(
+    property: &crate::classes::class::PropertyDefault,
+    class: &Class,
+) -> Option<phera_extension_api::reflection::SlotWrites> {
+    if property.set_visibility.is_some() {
+        return None;
+    }
+    let (mask, classes, intersection): (_, Box<[Box<str>]>, _) = match &property.ty {
+        None => (phera_bytecode::TypeMask::MIXED, Box::default(), false),
+        Some(ty) => (
+            ty.mask,
+            crate::classes::property_table::declared_class_names(class, property, ty)?
+                .iter()
+                .map(|name| name.to_ascii_lowercase().into_boxed_str())
+                .collect(),
+            ty.intersection,
+        ),
+    };
+    Some(phera_extension_api::reflection::SlotWrites {
+        mask,
+        // `all` of no class at all would accept every object.
+        intersection: intersection && !classes.is_empty(),
+        classes,
+        is_readonly: property.is_readonly,
     })
 }

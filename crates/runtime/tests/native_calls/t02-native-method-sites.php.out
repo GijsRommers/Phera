@@ -1,0 +1,442 @@
+constructor ReflectionMethod:__construct
+constructor ReflectionMethod:__construct
+constructor ReflectionMethod:__construct
+parent ReflectionClass:A
+parent ReflectionClass:A
+parent ReflectionClass:A
+no parent false
+no parent false
+no parent false
+parameters ["a","b"]
+parameters ["a","b"]
+parameters ["a","b"]
+type "string"
+type "?A"
+type "string"
+traits {"T":"T"}
+traits {"T":"T"}
+traits {"T":"T"}
+method ReflectionMethod:m
+method ReflectionMethod:count
+method ReflectionMethod:t
+missing method ReflectionException: Method B::none0() does not exist @22
+#0 %DIR%/t02-native-method-sites.php(22): ReflectionClass->getMethod('none0')
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:22}(0)
+#2 %DIR%/t02-native-method-sites.php(22): line('missing method', Object(Closure))
+#3 {main}
+missing method ReflectionException: Method B::none1() does not exist @22
+#0 %DIR%/t02-native-method-sites.php(22): ReflectionClass->getMethod('none1')
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:22}(1)
+#2 %DIR%/t02-native-method-sites.php(22): line('missing method', Object(Closure))
+#3 {main}
+missing method ReflectionException: Method B::none2() does not exist @22
+#0 %DIR%/t02-native-method-sites.php(22): ReflectionClass->getMethod('none2')
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:22}(2)
+#2 %DIR%/t02-native-method-sites.php(22): line('missing method', Object(Closure))
+#3 {main}
+converted false
+converted false
+converted false
+[8192] ReflectionClass::hasMethod(): Passing null to parameter #1 ($name) of type string is deprecated @24
+null false
+[8192] ReflectionClass::hasMethod(): Passing null to parameter #1 ($name) of type string is deprecated @24
+null false
+[8192] ReflectionClass::hasMethod(): Passing null to parameter #1 ($name) of type string is deprecated @24
+null false
+array TypeError: ReflectionClass::hasMethod(): Argument #1 ($name) must be of type string, array given @25
+#0 %DIR%/t02-native-method-sites.php(25): ReflectionClass->hasMethod(Array)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:25}(0)
+#2 %DIR%/t02-native-method-sites.php(25): line('array', Object(Closure))
+#3 {main}
+array TypeError: ReflectionClass::hasMethod(): Argument #1 ($name) must be of type string, array given @25
+#0 %DIR%/t02-native-method-sites.php(25): ReflectionClass->hasMethod(Array)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:25}(1)
+#2 %DIR%/t02-native-method-sites.php(25): line('array', Object(Closure))
+#3 {main}
+array TypeError: ReflectionClass::hasMethod(): Argument #1 ($name) must be of type string, array given @25
+#0 %DIR%/t02-native-method-sites.php(25): ReflectionClass->hasMethod(Array)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:25}(2)
+#2 %DIR%/t02-native-method-sites.php(25): line('array', Object(Closure))
+#3 {main}
+too many ArgumentCountError: ReflectionClass::getConstructor() expects exactly 0 arguments, 2 given @26
+#0 %DIR%/t02-native-method-sites.php(26): ReflectionClass->getConstructor(1, 2)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:26}(0)
+#2 %DIR%/t02-native-method-sites.php(26): line('too many', Object(Closure))
+#3 {main}
+too many ArgumentCountError: ReflectionClass::getConstructor() expects exactly 0 arguments, 2 given @26
+#0 %DIR%/t02-native-method-sites.php(26): ReflectionClass->getConstructor(1, 2)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:26}(1)
+#2 %DIR%/t02-native-method-sites.php(26): line('too many', Object(Closure))
+#3 {main}
+too many ArgumentCountError: ReflectionClass::getConstructor() expects exactly 0 arguments, 2 given @26
+#0 %DIR%/t02-native-method-sites.php(26): ReflectionClass->getConstructor(1, 2)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:26}(2)
+#2 %DIR%/t02-native-method-sites.php(26): line('too many', Object(Closure))
+#3 {main}
+too few ArgumentCountError: ReflectionClass::getMethod() expects exactly 1 argument, 0 given @27
+#0 %DIR%/t02-native-method-sites.php(27): ReflectionClass->getMethod()
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:27}(0)
+#2 %DIR%/t02-native-method-sites.php(27): line('too few', Object(Closure))
+#3 {main}
+too few ArgumentCountError: ReflectionClass::getMethod() expects exactly 1 argument, 0 given @27
+#0 %DIR%/t02-native-method-sites.php(27): ReflectionClass->getMethod()
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:27}(1)
+#2 %DIR%/t02-native-method-sites.php(27): line('too few', Object(Closure))
+#3 {main}
+too few ArgumentCountError: ReflectionClass::getMethod() expects exactly 1 argument, 0 given @27
+#0 %DIR%/t02-native-method-sites.php(27): ReflectionClass->getMethod()
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:27}(2)
+#2 %DIR%/t02-native-method-sites.php(27): line('too few', Object(Closure))
+#3 {main}
+[2] Undefined variable $nothing @28
+#0 %DIR%/t02-native-method-sites.php(28): {closure:%DIR%/t02-native-method-sites.php:13}(2, 'Undefined varia...', FILE, 28)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:28}(0)
+#2 %DIR%/t02-native-method-sites.php(28): line('undefined', Object(Closure))
+[8192] ReflectionClass::hasMethod(): Passing null to parameter #1 ($name) of type string is deprecated @28
+undefined false
+[2] Undefined variable $nothing @28
+#0 %DIR%/t02-native-method-sites.php(28): {closure:%DIR%/t02-native-method-sites.php:13}(2, 'Undefined varia...', FILE, 28)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:28}(1)
+#2 %DIR%/t02-native-method-sites.php(28): line('undefined', Object(Closure))
+[8192] ReflectionClass::hasMethod(): Passing null to parameter #1 ($name) of type string is deprecated @28
+undefined false
+[2] Undefined variable $nothing @28
+#0 %DIR%/t02-native-method-sites.php(28): {closure:%DIR%/t02-native-method-sites.php:13}(2, 'Undefined varia...', FILE, 28)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:28}(2)
+#2 %DIR%/t02-native-method-sites.php(28): line('undefined', Object(Closure))
+[8192] ReflectionClass::hasMethod(): Passing null to parameter #1 ($name) of type string is deprecated @28
+undefined false
+reference true
+reference true
+reference true
+named ReflectionMethod:m
+named ReflectionMethod:m
+named ReflectionMethod:m
+spread ReflectionMethod:m
+spread ReflectionMethod:m
+spread ReflectionMethod:m
+multi-line ReflectionException: Method A::none() does not exist @35
+#0 %DIR%/t02-native-method-sites.php(35): ReflectionClass->getMethod('none')
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:32}(0)
+#2 %DIR%/t02-native-method-sites.php(32): line('multi-line', Object(Closure))
+#3 {main}
+multi-line ReflectionException: Method A::none() does not exist @35
+#0 %DIR%/t02-native-method-sites.php(35): ReflectionClass->getMethod('none')
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:32}(1)
+#2 %DIR%/t02-native-method-sites.php(32): line('multi-line', Object(Closure))
+#3 {main}
+multi-line ReflectionException: Method A::none() does not exist @35
+#0 %DIR%/t02-native-method-sites.php(35): ReflectionClass->getMethod('none')
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:32}(2)
+#2 %DIR%/t02-native-method-sites.php(32): line('multi-line', Object(Closure))
+#3 {main}
+invoke null
+invoke null
+invoke null
+instance B
+instance B
+instance B
+instance args 0
+instance args 1
+instance args 2
+constants {"X":1}
+constants {"X":1}
+constants {"X":1}
+constant ReflectionClassConstant:X
+constant ReflectionClassConstant:X
+constant ReflectionClassConstant:X
+interfaces ["Countable"]
+interfaces ["Countable"]
+interfaces ["Countable"]
+implements true
+implements ReflectionException: A is not an interface @44
+#0 %DIR%/t02-native-method-sites.php(44): ReflectionClass->implementsInterface('A')
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:44}(1)
+#2 %DIR%/t02-native-method-sites.php(44): line('implements', Object(Closure))
+#3 {main}
+implements ReflectionException: Interface "Nope" does not exist @44
+#0 %DIR%/t02-native-method-sites.php(44): ReflectionClass->implementsInterface('Nope')
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:44}(2)
+#2 %DIR%/t02-native-method-sites.php(44): line('implements', Object(Closure))
+#3 {main}
+subclass true
+subclass false
+subclass ReflectionException: Class "Nope" does not exist @45
+#0 %DIR%/t02-native-method-sites.php(45): ReflectionClass->isSubclassOf('Nope')
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:45}(2)
+#2 %DIR%/t02-native-method-sites.php(45): line('subclass', Object(Closure))
+#3 {main}
+default "Class \"Undefined\" not found"
+default "Class \"Undefined\" not found"
+default "Class \"Undefined\" not found"
+attributes []
+attributes []
+attributes []
+attributes filter Error: Class "Nope" not found @48
+#0 %DIR%/t02-native-method-sites.php(48): ReflectionClass->getAttributes('Nope', 2)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:48}(0)
+#2 %DIR%/t02-native-method-sites.php(48): line('attributes filt...', Object(Closure))
+#3 {main}
+attributes filter Error: Class "Nope" not found @48
+#0 %DIR%/t02-native-method-sites.php(48): ReflectionClass->getAttributes('Nope', 2)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:48}(1)
+#2 %DIR%/t02-native-method-sites.php(48): line('attributes filt...', Object(Closure))
+#3 {main}
+attributes filter Error: Class "Nope" not found @48
+#0 %DIR%/t02-native-method-sites.php(48): ReflectionClass->getAttributes('Nope', 2)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:48}(2)
+#2 %DIR%/t02-native-method-sites.php(48): line('attributes filt...', Object(Closure))
+#3 {main}
+closure null
+closure null
+closure null
+== other classes
+queue "v0"
+queue "v1"
+queue "v2"
+[8192] Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead @53
+#0 %DIR%/t02-native-method-sites.php(53): {closure:%DIR%/t02-native-method-sites.php:13}(8192, 'Method SplObjec...', FILE, 53)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:53}(0)
+#2 %DIR%/t02-native-method-sites.php(53): line('storage', Object(Closure))
+[8192] Method SplObjectStorage::contains() is deprecated since 8.5, use method SplObjectStorage::offsetExists() instead @53
+#0 %DIR%/t02-native-method-sites.php(53): {closure:%DIR%/t02-native-method-sites.php:13}(8192, 'Method SplObjec...', FILE, 53)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:53}(0)
+#2 %DIR%/t02-native-method-sites.php(53): line('storage', Object(Closure))
+storage true
+[8192] Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead @53
+#0 %DIR%/t02-native-method-sites.php(53): {closure:%DIR%/t02-native-method-sites.php:13}(8192, 'Method SplObjec...', FILE, 53)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:53}(1)
+#2 %DIR%/t02-native-method-sites.php(53): line('storage', Object(Closure))
+[8192] Method SplObjectStorage::contains() is deprecated since 8.5, use method SplObjectStorage::offsetExists() instead @53
+#0 %DIR%/t02-native-method-sites.php(53): {closure:%DIR%/t02-native-method-sites.php:13}(8192, 'Method SplObjec...', FILE, 53)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:53}(1)
+#2 %DIR%/t02-native-method-sites.php(53): line('storage', Object(Closure))
+storage true
+[8192] Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead @53
+#0 %DIR%/t02-native-method-sites.php(53): {closure:%DIR%/t02-native-method-sites.php:13}(8192, 'Method SplObjec...', FILE, 53)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:53}(2)
+#2 %DIR%/t02-native-method-sites.php(53): line('storage', Object(Closure))
+[8192] Method SplObjectStorage::contains() is deprecated since 8.5, use method SplObjectStorage::offsetExists() instead @53
+#0 %DIR%/t02-native-method-sites.php(53): {closure:%DIR%/t02-native-method-sites.php:13}(8192, 'Method SplObjec...', FILE, 53)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:53}(2)
+#2 %DIR%/t02-native-method-sites.php(53): line('storage', Object(Closure))
+storage true
+fixed 0
+fixed 1
+fixed OutOfBoundsException: Index invalid or out of range @54
+#0 %DIR%/t02-native-method-sites.php(54): SplFixedArray->offsetSet(2, 2)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:54}(2)
+#2 %DIR%/t02-native-method-sites.php(54): line('fixed', Object(Closure))
+#3 {main}
+list "x0"
+list "x1"
+list "x2"
+list bad OutOfRangeException: SplDoublyLinkedList::offsetGet(): Argument #1 ($index) is out of range @56
+#0 %DIR%/t02-native-method-sites.php(56): SplDoublyLinkedList->offsetGet(7)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:56}(0)
+#2 %DIR%/t02-native-method-sites.php(56): line('list bad', Object(Closure))
+#3 {main}
+list bad OutOfRangeException: SplDoublyLinkedList::offsetGet(): Argument #1 ($index) is out of range @56
+#0 %DIR%/t02-native-method-sites.php(56): SplDoublyLinkedList->offsetGet(8)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:56}(1)
+#2 %DIR%/t02-native-method-sites.php(56): line('list bad', Object(Closure))
+#3 {main}
+list bad OutOfRangeException: SplDoublyLinkedList::offsetGet(): Argument #1 ($index) is out of range @56
+#0 %DIR%/t02-native-method-sites.php(56): SplDoublyLinkedList->offsetGet(9)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:56}(2)
+#2 %DIR%/t02-native-method-sites.php(56): line('list bad', Object(Closure))
+#3 {main}
+ao {"a":2,"b":1}
+ao {"a":2,"b":1}
+ao {"a":2,"b":1}
+date "2024-02-01"
+date "2024-03-02"
+date DateMalformedStringException: DateTimeImmutable::modify(): Failed to parse time string (nonsense) at position 0 (n): The timezone could not be found in the database @58
+#0 %DIR%/t02-native-method-sites.php(58): DateTimeImmutable->modify('nonsense')
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:58}(2)
+#2 %DIR%/t02-native-method-sites.php(58): line('date', Object(Closure))
+#3 {main}
+date sub "2024-01-30T00:00:00+00:00"
+date sub "2024-01-30T00:00:00+00:00"
+date sub "2024-01-30T00:00:00+00:00"
+interval "1"
+interval "1"
+interval "1"
+iterator 3
+iterator 3
+iterator 3
+seek OutOfBoundsException: Seek position 9 is out of range @62
+#0 %DIR%/t02-native-method-sites.php(62): ArrayIterator->seek(9)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:62}(0)
+#2 %DIR%/t02-native-method-sites.php(62): line('seek', Object(Closure))
+#3 {main}
+seek OutOfBoundsException: Seek position 9 is out of range @62
+#0 %DIR%/t02-native-method-sites.php(62): ArrayIterator->seek(9)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:62}(1)
+#2 %DIR%/t02-native-method-sites.php(62): line('seek', Object(Closure))
+#3 {main}
+seek OutOfBoundsException: Seek position 9 is out of range @62
+#0 %DIR%/t02-native-method-sites.php(62): ArrayIterator->seek(9)
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:62}(2)
+#2 %DIR%/t02-native-method-sites.php(62): line('seek', Object(Closure))
+#3 {main}
+== autoload from a site
+load Loaded
+load Other
+int(5)
+int(5)
+array(2) {
+  ["Y"]=>
+  int(5)
+  ["X"]=>
+  int(1)
+}
+int(5)
+load Miss0
+subclass load ReflectionException: Class "Miss0" does not exist @68
+#0 %DIR%/t02-native-method-sites.php(68): ReflectionClass->isSubclassOf('Miss0')
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:68}(0)
+#2 %DIR%/t02-native-method-sites.php(68): line('subclass load', Object(Closure))
+#3 {main}
+load Miss1
+subclass load ReflectionException: Class "Miss1" does not exist @68
+#0 %DIR%/t02-native-method-sites.php(68): ReflectionClass->isSubclassOf('Miss1')
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:68}(1)
+#2 %DIR%/t02-native-method-sites.php(68): line('subclass load', Object(Closure))
+#3 {main}
+load Miss2
+subclass load ReflectionException: Class "Miss2" does not exist @68
+#0 %DIR%/t02-native-method-sites.php(68): ReflectionClass->isSubclassOf('Miss2')
+#1 %DIR%/t02-native-method-sites.php(9): {closure:%DIR%/t02-native-method-sites.php:68}(2)
+#2 %DIR%/t02-native-method-sites.php(68): line('subclass load', Object(Closure))
+#3 {main}
+== overriding and scope
+string(1) "B"
+string(1) "A"
+string(1) "B"
+bool(false)
+string(4) "mine"
+own
+string(1) "A"
+string(1) "B"
+bool(false)
+string(1) "B"
+string(1) "A"
+string(1) "B"
+bool(false)
+string(1) "E"
+bool(false)
+string(1) "E"
+bool(false)
+string(4) "mine"
+own
+string(1) "A"
+string(1) "B"
+bool(false)
+== lifetime
+[8192] Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead @76
+#0 %DIR%/t02-native-method-sites.php(76): {closure:%DIR%/t02-native-method-sites.php:13}(8192, 'Method SplObjec...', FILE, 76)
+~0
+removed 0
+[8192] Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead @76
+#0 %DIR%/t02-native-method-sites.php(76): {closure:%DIR%/t02-native-method-sites.php:13}(8192, 'Method SplObjec...', FILE, 76)
+~1
+removed 1
+[8192] Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead @76
+#0 %DIR%/t02-native-method-sites.php(76): {closure:%DIR%/t02-native-method-sites.php:13}(8192, 'Method SplObjec...', FILE, 76)
+~2
+removed 2
+set 0
+~f0
+set 1
+~f1
+set 2
+~f2
+unset
+~t0
+made 0
+~t1
+made 1
+~j0
+invoked 0
+~j1
+invoked 1
+== generators and closures
+1got s0
+2
+bool(false)
+1got s1
+2
+bool(false)
+47
+58
+== exceptions and static methods
+#0 %DIR%/t02-native-method-sites.php(90): raise('a\\d\n\x01 and more ...')
+#1 {main}
+DomainException: m in %DIR%/t02-native-method-sites.php:87
+Stack trace:
+#0 %DIR%/t02-native-method-sites.php(90): raise('a\\d\n\x01 and more ...')
+#1 {main}
+m871
+#0 {main}#0 {main}2m
+DomainException: m in %DIR%/t02-native-method-sites.php:87
+Stack trace:
+#0 %DIR%/t02-native-method-sites.php(90): raise('a\\d\n\x01 and more ...')
+#1 {main}
+
+Next Own: own in file:7
+Stack trace:
+#0 {main}
+#0 %DIR%/t02-native-method-sites.php(92): intdiv(1, 0)
+#1 {main}DivisionByZeroError: Division by zero in %DIR%/t02-native-method-sites.php:92
+Stack trace:
+#0 %DIR%/t02-native-method-sites.php(92): intdiv(1, 0)
+#1 {main}
+2024-02-03DateTimeImmutable
+Owntext
+#0 %DIR%/t02-native-method-sites.php(90): raise('a\\d\n\x01 and more ...')
+#1 {main}
+DomainException: m in %DIR%/t02-native-method-sites.php:87
+Stack trace:
+#0 %DIR%/t02-native-method-sites.php(90): raise('a\\d\n\x01 and more ...')
+#1 {main}
+m871
+#0 {main}#0 {main}2m
+DomainException: m in %DIR%/t02-native-method-sites.php:87
+Stack trace:
+#0 %DIR%/t02-native-method-sites.php(90): raise('a\\d\n\x01 and more ...')
+#1 {main}
+
+Next Own: own in file:7
+Stack trace:
+#0 {main}
+#0 %DIR%/t02-native-method-sites.php(92): intdiv(1, 0)
+#1 {main}DivisionByZeroError: Division by zero in %DIR%/t02-native-method-sites.php:92
+Stack trace:
+#0 %DIR%/t02-native-method-sites.php(92): intdiv(1, 0)
+#1 {main}
+2024-02-03DateTimeImmutable
+Owntext
+#0 %DIR%/t02-native-method-sites.php(90): raise('a\\d\n\x01 and more ...')
+#1 {main}
+DomainException: m in %DIR%/t02-native-method-sites.php:87
+Stack trace:
+#0 %DIR%/t02-native-method-sites.php(90): raise('a\\d\n\x01 and more ...')
+#1 {main}
+m871
+#0 {main}#0 {main}2m
+DomainException: m in %DIR%/t02-native-method-sites.php:87
+Stack trace:
+#0 %DIR%/t02-native-method-sites.php(90): raise('a\\d\n\x01 and more ...')
+#1 {main}
+
+Next Own: own in file:7
+Stack trace:
+#0 {main}
+#0 %DIR%/t02-native-method-sites.php(92): intdiv(1, 0)
+#1 {main}DivisionByZeroError: Division by zero in %DIR%/t02-native-method-sites.php:92
+Stack trace:
+#0 %DIR%/t02-native-method-sites.php(92): intdiv(1, 0)
+#1 {main}
+2024-02-03DateTimeImmutable
+Owntext

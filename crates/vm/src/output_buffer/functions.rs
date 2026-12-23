@@ -89,6 +89,19 @@ impl OutputFunction {
             _ => &[],
         }
     }
+
+    /// What the function does to the innermost buffer, if anything.
+    fn operation(self) -> Option<Operation> {
+        Some(match self {
+            Self::GetClean => Operation::GetClean,
+            Self::GetFlush => Operation::GetFlush,
+            Self::Clean => Operation::Clean,
+            Self::FlushBuffer => Operation::Flush,
+            Self::EndClean => Operation::EndClean,
+            Self::EndFlush => Operation::EndFlush,
+            _ => return None,
+        })
+    }
 }
 
 impl Vm {
@@ -98,22 +111,71 @@ impl Vm {
         mut arguments: Vec<Value>,
     ) -> NativeResult {
         prepare_call(function.name(), function.parameters(), &mut arguments, self)?;
-        let stack = &self.output_writer.buffers.stack;
         let operation = match function {
             OutputFunction::Start => return self.start_buffer(&arguments).await,
-            OutputFunction::Contents => {
-                return Ok(stack.last().map_or(Value::Bool(false), |buffer| {
-                    Value::from(buffer.bytes.as_slice())
-                }));
+            OutputFunction::Flush => {
+                self.flush_transport().await?;
+                return Ok(Value::Null);
             }
-            OutputFunction::Length => {
-                return Ok(stack.last().map_or(Value::Bool(false), |buffer| {
-                    Value::Int(buffer.bytes.len() as i64)
-                }));
+            _ => match function.operation() {
+                Some(operation) => operation,
+                None => return self.output_answer(function, &arguments),
+            },
+        };
+        self.change_buffer(function, operation).await
+    }
+
+    /// Whether the call starts or empties a buffer without a handler, or
+    /// only reads the buffers' state.
+    pub(crate) fn output_runs_at_once(
+        &self,
+        function: OutputFunction,
+        callback: Option<&Value>,
+        size: Option<&Value>,
+    ) -> bool {
+        match function {
+            // A handler hears of `ob_start(null, null)` before the buffer
+            // starts, so that call waits for it.
+            OutputFunction::Start => {
+                self.output_writer.buffers.running.is_none()
+                    && matches!(callback, None | Some(Value::Null))
+                    && (size.is_none() || self.error_handlers.error.is_none())
             }
-            OutputFunction::Level => return Ok(Value::Int(stack.len() as i64)),
+            OutputFunction::Flush => false,
+            _ => function
+                .operation()
+                .is_none_or(|operation| callback.is_none() && self.discards_at_once(operation)),
+        }
+    }
+
+    pub(crate) fn output_at_once(
+        &mut self,
+        function: OutputFunction,
+        mut arguments: Vec<Value>,
+    ) -> NativeResult {
+        prepare_call(function.name(), function.parameters(), &mut arguments, self)?;
+        if matches!(function, OutputFunction::Start) {
+            return Ok(self.push_buffer(DEFAULT_NAME.to_string(), None, &arguments));
+        }
+        match function.operation() {
+            Some(operation) => self.discard_at_once(operation),
+            None => self.output_answer(function, &arguments),
+        }
+    }
+
+    /// The functions that only read or set the state of the buffers.
+    fn output_answer(&mut self, function: OutputFunction, arguments: &[Value]) -> NativeResult {
+        let stack = &self.output_writer.buffers.stack;
+        Ok(match function {
+            OutputFunction::Contents => stack.last().map_or(Value::Bool(false), |buffer| {
+                Value::from(buffer.bytes.as_slice())
+            }),
+            OutputFunction::Length => stack.last().map_or(Value::Bool(false), |buffer| {
+                Value::Int(buffer.bytes.len() as i64)
+            }),
+            OutputFunction::Level => Value::Int(stack.len() as i64),
             OutputFunction::Status => {
-                if !args::bool(&arguments, 0).unwrap_or(false)
+                if !args::bool(arguments, 0).unwrap_or(false)
                     && let Some(buffer) = stack.last()
                 {
                     return Ok(buffer.status(stack.len() - 1));
@@ -122,32 +184,22 @@ impl Vm {
                 for (level, buffer) in stack.iter().enumerate() {
                     statuses.push(buffer.status(level))?;
                 }
-                return Ok(Value::from(statuses));
+                Value::from(statuses)
             }
             OutputFunction::ListHandlers => {
                 let mut names = PhpArray::new();
                 for buffer in stack {
                     names.push(Value::from(buffer.name.as_str()))?;
                 }
-                return Ok(Value::from(names));
+                Value::from(names)
             }
             OutputFunction::ImplicitFlush => {
                 self.output_writer
-                    .set_implicit_flush(args::bool(&arguments, 0).unwrap_or(true));
-                return Ok(Value::Null);
+                    .set_implicit_flush(args::bool(arguments, 0).unwrap_or(true));
+                Value::Null
             }
-            OutputFunction::Flush => {
-                self.flush_transport().await?;
-                return Ok(Value::Null);
-            }
-            OutputFunction::GetClean => Operation::GetClean,
-            OutputFunction::GetFlush => Operation::GetFlush,
-            OutputFunction::Clean => Operation::Clean,
-            OutputFunction::FlushBuffer => Operation::Flush,
-            OutputFunction::EndClean => Operation::EndClean,
-            OutputFunction::EndFlush => Operation::EndFlush,
-        };
-        self.change_buffer(function, operation).await
+            _ => return Err(internal_error!("output function")),
+        })
     }
 
     async fn start_buffer(&mut self, arguments: &[Value]) -> NativeResult {
@@ -156,7 +208,8 @@ impl Vm {
         let (name, callback) = if callable.is_null() {
             (DEFAULT_NAME.to_string(), None)
         } else {
-            match self.request_callable("ob_start", callable).await {
+            self.autoload_callable(callable).await?;
+            match self.resolve_native_callback("ob_start", 1, "callback", callable) {
                 Ok(callee) => (handler_name(callable, &callee.name), Some(callee)),
                 Err(NativeError::Throw { message, .. }) => {
                     let detail = message
@@ -169,13 +222,26 @@ impl Vm {
                 Err(error) => return Err(error),
             }
         };
+        // What the check reported is not for the new buffer.
+        if !self.error_handlers.pending.is_empty() {
+            self.drain_error_handlers().await?;
+        }
+        Ok(self.push_buffer(name, callback, arguments))
+    }
+
+    fn push_buffer(
+        &mut self,
+        name: String,
+        callback: Option<crate::calls::call_state::Callee>,
+        arguments: &[Value],
+    ) -> Value {
         let chunk = args::int(arguments, 1).unwrap_or(0).max(0) as usize;
         let flags = args::int(arguments, 2).unwrap_or(STDFLAGS);
         self.output_writer
             .buffers
             .stack
             .push(Buffer::new(name, callback, chunk, flags));
-        Ok(Value::Bool(true))
+        Value::Bool(true)
     }
 }
 

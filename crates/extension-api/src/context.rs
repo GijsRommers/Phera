@@ -32,6 +32,13 @@ pub enum RequestCallback {
     Shutdown,
 }
 
+/// What [`Context::column_property`] found.
+pub enum ColumnProperty<'a> {
+    Stored(Option<Value>),
+    /// `__isset()` and `__get()`, or a hook, have to run.
+    Code(LocalFuture<'a, Result<Option<Value>, NativeError>>),
+}
+
 /// Properties provided to an inspection operation that may run PHP code.
 pub enum PropertyView {
     Snapshot(Rc<PhpArray>),
@@ -412,6 +419,16 @@ pub trait Context: NativeEnv {
         Box::pin(std::future::ready(result))
     }
 
+    /// Runs the autoloader for the class a callable names, if it is missing.
+    /// The VM does it for `ParamType::Callable`; a function that finds its
+    /// callbacks elsewhere asks before it validates them.
+    fn load_callback<'a>(
+        &'a mut self,
+        _callable: &'a Value,
+    ) -> LocalFuture<'a, Result<(), NativeError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     /// Validates a callable before a native operation starts its work.
     fn validate_callback(
         &mut self,
@@ -700,6 +717,16 @@ pub trait Context: NativeEnv {
     /// Whether a stored property exists and is visible to the current PHP caller.
     fn has_visible_property(&self, object: &Object, name: &str) -> bool {
         object.has(&phera_value::ArrayKey::str(name))
+    }
+
+    /// The property of a row of `array_column($rows, 'id')`, or none when the
+    /// calling code sees no such property.
+    fn column_property(
+        &mut self,
+        object: &Rc<Object>,
+        name: &crate::ArrayKey,
+    ) -> ColumnProperty<'_> {
+        ColumnProperty::Stored(object.get(name).map(|value| value.deref().clone()))
     }
 
     /// Whether the caller can return a `PropertyViewRequest` and resume later.

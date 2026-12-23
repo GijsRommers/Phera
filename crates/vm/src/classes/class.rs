@@ -147,6 +147,10 @@ impl ClassHandle for Class {
         payload: &dyn std::any::Any,
         visit: &mut dyn FnMut(&Value),
     ) -> bool {
+        // Which properties are bound to a reference; it owns no value.
+        if crate::reference_holders::is_bookkeeping(payload) {
+            return true;
+        }
         self.hooks
             .as_ref()
             .and_then(|hooks| hooks.trace_native)

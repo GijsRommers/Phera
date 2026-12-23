@@ -57,6 +57,7 @@ mod closure_tests;
 mod closure_types;
 mod closures;
 mod code_table;
+mod column_properties;
 mod compile_failures;
 mod constant_listings;
 mod constant_table;
@@ -198,6 +199,7 @@ mod static_variables;
 mod string_comparison;
 mod string_offsets;
 mod stringable;
+mod synchronous_intrinsics;
 mod traversable_foreach;
 mod traversable_unpack;
 mod traversal;
@@ -297,6 +299,8 @@ pub struct Vm {
     /// The next PHP function that native code calls is nested too deep
     /// (`Context::nested_call`).
     refuse_next_call: bool,
+    /// The parameter whose argument is bound now, for the line of its error.
+    bound_parameter: u32,
     status: i32,
     error_handlers: error_handlers::ErrorHandlers,
     /// Whether output or a diagnostic needs to invoke a PHP callback.
@@ -423,6 +427,7 @@ impl Vm {
             constants: constant_table::ConstantTable::new(native.constants.clone()),
             frame_limit: DEFAULT_FRAME_LIMIT,
             refuse_next_call: false,
+            bound_parameter: 0,
             status: 0,
             error_handlers: error_handlers::ErrorHandlers::default(),
             pending_callbacks: false,

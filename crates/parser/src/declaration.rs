@@ -849,6 +849,7 @@ impl Parser<'_> {
         let variadic = self.eat(TokenKind::Ellipsis)?;
         let token = self.expect(TokenKind::Variable, "a parameter")?;
         let name = self.text_of(&token)[1..].to_string();
+        let declared_at = ty.as_ref().map_or(token.span.start, |ty| ty.span.start);
         let default = if self.eat(TokenKind::Assign)? {
             Some(self.parse_expr(0)?)
         } else {
@@ -872,6 +873,7 @@ impl Parser<'_> {
             by_reference,
             variadic,
             name,
+            declared_at,
             default,
             hooks,
             has_hook_list,

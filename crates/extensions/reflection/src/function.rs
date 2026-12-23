@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use phera_extension_api::reflection::{FunctionInfo, FunctionTarget, MemberInfo};
+use phera_extension_api::reflection::{FunctionInfo, FunctionTarget, MemberInfo, ReflectorKind};
 use phera_extension_api::{
     ArrayKey, ClassEntry, ClassKind, ConstantValue, Context, LocalFuture, MethodEntry,
     NativeResult, Object, Param, ParamType, PhpArray, PhpString, Registry, Value,
@@ -10,7 +10,7 @@ use phera_extension_api::{
 
 use crate::class::{NAME_PROPERTY, reflect_class, split};
 pub(crate) mod display;
-use crate::{UNCLONEABLE, allocate, bind, engine, exception, inspect, load, receiver};
+use crate::{UNCLONEABLE, allocate_reflector, bind, engine, exception, inspect, load, receiver};
 
 pub(crate) const ARGS: Param = Param::new("args", ParamType::Mixed).variadic();
 pub(crate) const ARRAY: Param = Param::new("args", ParamType::Array);
@@ -53,10 +53,9 @@ pub(crate) fn register(registry: &mut Registry) {
                 MethodEntry::public_async_named("invoke", &[ARGS], |c, o, a, names| {
                     Box::pin(async move {
                         let function = reflected(o.as_ref())?;
-                        let args = forwarded_arguments(a, 0, names)?;
-                        engine(c)?
-                            .reflect_invoke(function.target.clone(), None, args)
-                            .await
+                        let args = forwarded_arguments(a.clone(), 0, names)?;
+                        let traced = ("ReflectionFunction->invoke", o, a);
+                        call(c, traced, function.target.clone(), None, args).await
                     })
                 })
                 .tentative_return("mixed"),
@@ -64,9 +63,8 @@ pub(crate) fn register(registry: &mut Registry) {
                     Box::pin(async move {
                         let function = reflected(o.as_ref())?;
                         let args = argument_array(&a, 0);
-                        engine(c)?
-                            .reflect_invoke(function.target.clone(), None, args)
-                            .await
+                        let traced = ("ReflectionFunction->invokeArgs", o, a);
+                        call(c, traced, function.target.clone(), None, args).await
                     })
                 })
                 .tentative_return("mixed"),
@@ -200,7 +198,8 @@ const ABSTRACT_METHODS: &[MethodEntry] = &[
             Value::Int(f.parameters.iter().filter(|p| !p.optional).count() as i64)
         })
     }),
-    MethodEntry::public("getParameters", &[], parameters),
+    MethodEntry::public("getParameters", &[], parameters)
+        .with_quiet(|env, this, _, _| crate::parameter::quiet_all(env, &reflected(this).ok()?)),
     MethodEntry::public("getStaticVariables", &[], |c, o, _| {
         engine(c)?.reflect_statics(&reflected(o)?.target)
     }),
@@ -215,7 +214,9 @@ const ABSTRACT_METHODS: &[MethodEntry] = &[
     MethodEntry::public("getReturnType", &[], |c, o, _| {
         crate::types::make(c, reflected(o)?.return_type.as_deref())
     })
-    .with_direct(direct_no_return_type),
+    .with_quiet(|env, this, _, _| {
+        crate::types::quiet_make(env, reflected(this).ok()?.return_type.as_deref())
+    }),
     MethodEntry::public("hasTentativeReturnType", &[], |_, o, _| {
         data(o, |f| Value::Bool(f.tentative_return_type.is_some()))
     }),
@@ -228,24 +229,43 @@ const ABSTRACT_METHODS: &[MethodEntry] = &[
 
 pub(crate) fn make(context: &mut dyn Context, target: FunctionTarget) -> NativeResult {
     let function = engine(context)?.reflect_function(&target)?;
-    let class = if function.member.is_some() {
-        "ReflectionMethod"
-    } else {
-        "ReflectionFunction"
-    };
-    let value = allocate(context, class, Some(&function.name), function.clone())?;
-    if let Value::Object(object) = &value {
-        if matches!(
+    let value = allocate_reflector(
+        context,
+        reflector_kind(&function),
+        function.names(),
+        function.clone(),
+    )?;
+    if let Value::Object(object) = &value
+        && matches!(
             function.target,
             FunctionTarget::Closure(_) | FunctionTarget::ClosureInvoke(_)
-        ) {
-            keep_closure(object, &function.target);
-        }
-        if let Some(member) = &function.member {
-            set_class(object, member);
-        }
+        )
+    {
+        keep_closure(object, &function.target);
     }
     Ok(value)
+}
+
+fn reflector_kind(function: &FunctionInfo) -> ReflectorKind {
+    if function.member.is_some() {
+        ReflectorKind::Method
+    } else {
+        ReflectorKind::Function
+    }
+}
+
+/// [`make`] for a function reflected before, in a quiet method.
+pub(crate) fn quiet_make(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    target: &FunctionTarget,
+) -> Option<Value> {
+    let function = env.reflected_function(target)?;
+    crate::quiet_reflector(
+        env,
+        reflector_kind(&function),
+        function.names(),
+        function.clone(),
+    )
 }
 
 pub(crate) fn set_class(object: &Object, member: &MemberInfo) {
@@ -353,6 +373,27 @@ fn attributes(
     })
 }
 
+/// Calls a reflected function for the method `traced`, which a trace taken
+/// inside the function shows.
+pub(crate) fn call<'a>(
+    context: &'a mut dyn Context,
+    traced: (&'static str, Option<Rc<Object>>, Vec<Value>),
+    target: FunctionTarget,
+    receiver: Option<Rc<Object>>,
+    arguments: PhpArray,
+) -> LocalFuture<'a, NativeResult> {
+    Box::pin(async move {
+        let (name, this, shown) = traced;
+        context.push_callback_frame(name, this, shown);
+        let result = match engine(context) {
+            Ok(engine) => engine.reflect_invoke(target, receiver, arguments).await,
+            Err(error) => Err(error),
+        };
+        context.pop_callback_frame();
+        result
+    })
+}
+
 pub(crate) fn forwarded_arguments(
     args: Vec<Value>,
     skip: usize,
@@ -452,15 +493,4 @@ fn direct_no_attributes(object: &Object, arguments: &[Option<Value>]) -> Option<
         .attributes
         .is_empty()
         .then(|| Value::from(PhpArray::new()))
-}
-
-/// `getReturnType()` of a function with no declared return type: null. A
-/// declared one is an object (the ordinary call).
-fn direct_no_return_type(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
-    if !arguments.is_empty() {
-        return None;
-    }
-    let native = object.native.try_borrow().ok()?;
-    let function = native.as_ref()?.downcast_ref::<Rc<FunctionInfo>>()?;
-    function.return_type.is_none().then_some(Value::Null)
 }

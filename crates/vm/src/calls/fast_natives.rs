@@ -135,6 +135,14 @@ impl Machine<'_> {
                         )
                         .map(Value::from)
                     }
+                    CallTarget::Intrinsic(intrinsic)
+                        if matches!(
+                            callee.argument_binding,
+                            super::callback_binding::ArgumentBinding::Caller
+                        ) =>
+                    {
+                        self.intrinsic_answer(intrinsic, window)
+                    }
                     CallTarget::Native(id) => match self.registry.function_at(id)?.name {
                         // Empty searches still validate the callable. Only a
                         // Closure is known callable without running PHP or loading
@@ -161,6 +169,46 @@ impl Machine<'_> {
                     _ => None,
                 }
             })
+    }
+
+    /// The answer of a question about the running call or a callable that
+    /// loads no class and raises nothing.
+    fn intrinsic_answer(
+        &self,
+        intrinsic: crate::intrinsics::Intrinsic,
+        window: &[Option<Value>],
+    ) -> Option<Value> {
+        use crate::intrinsics::Intrinsic;
+        let named_function = |name: &Value| {
+            // The general call converts bytes that are not UTF-8 first.
+            let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+            (!name.contains(':')).then(|| {
+                let name = name.strip_prefix('\\').unwrap_or(name);
+                self.functions.exists(self.registry, name)
+            })
+        };
+        match (intrinsic, window) {
+            (Intrinsic::FunctionExists, [Some(name)]) => named_function(name).map(Value::Bool),
+            (Intrinsic::IsCallable, [Some(value)]) => match value {
+                Value::Object(object) if object.class.name() == "Closure" => {
+                    Some(Value::Bool(true))
+                }
+                Value::Object(_) | Value::Array(_) | Value::Reference(_) => None,
+                Value::String(_) | Value::InternedStr(_) => named_function(value).map(Value::Bool),
+                _ => Some(Value::Bool(false)),
+            },
+            (Intrinsic::FuncNumArgs, []) => {
+                let frame = *self.stack.current()?;
+                self.code.local(frame.function)?;
+                let arguments = &self.stack.current_extras().arguments;
+                let count = arguments
+                    .count
+                    .or(frame.passed())
+                    .unwrap_or_else(|| self.code.function(frame.function).parameters.len());
+                Some(Value::Int(count as i64))
+            }
+            _ => None,
+        }
     }
 
     /// `CallNativeDirect` of a pure built-in already linked in the unit cache.

@@ -6,7 +6,9 @@ use std::{
 };
 
 use phera_extension_api::reflection::lazy::{SKIP_DESTRUCTOR, SKIP_INITIALIZATION_ON_SERIALIZE};
-use phera_extension_api::reflection::{ClassInfo, ConstructionArguments, ReflectedClassKind};
+use phera_extension_api::reflection::{
+    ClassInfo, ConstructionArguments, ReflectedClassKind, ReflectorKind,
+};
 use phera_extension_api::{
     ArrayKey, ClassEntry, ConstantValue, Context, LocalFuture, MethodEntry, NativeError,
     NativeResult, Object, Param, ParamType, PhpArray, PropertyEntry, PropertyType, Registry, Value,
@@ -14,7 +16,7 @@ use phera_extension_api::{
 };
 
 use crate::{
-    UNCLONEABLE, allocate, bind_value, engine, exception, inspect, load, receiver, values,
+    UNCLONEABLE, allocate_reflector, bind_value, engine, exception, inspect, load, receiver, values,
 };
 
 pub(crate) const NAME_PROPERTY: PropertyEntry =
@@ -205,7 +207,13 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
                 })
             },
         ),
-        MethodEntry::public_async("getParentClass", &[], parent),
+        MethodEntry::public_async("getParentClass", &[], parent).with_quiet(|env, this, _, _| {
+            inspect(this, |class: &ReflectedClass| match &class.info.parent {
+                Some(name) => quiet_class(env, name),
+                None => Some(Value::Bool(false)),
+            })
+            .ok()?
+        }),
         MethodEntry::public("getInterfaceNames", &[], |_, o, _| {
             names(o, |r| &r.interfaces)
         }),
@@ -213,8 +221,10 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
         MethodEntry::public("getTraitAliases", &[], aliases),
         MethodEntry::public_async("getInterfaces", &[], |c, o, _| {
             relations(c, o, |r| &r.interfaces)
-        }),
-        MethodEntry::public_async("getTraits", &[], |c, o, _| relations(c, o, |r| &r.traits)),
+        })
+        .with_quiet(|_, this, _, _| no_relations(this, |r| &r.interfaces)),
+        MethodEntry::public_async("getTraits", &[], |c, o, _| relations(c, o, |r| &r.traits))
+            .with_quiet(|_, this, _, _| no_relations(this, |r| &r.traits)),
         MethodEntry::public_async(
             "isSubclassOf",
             const {
@@ -421,36 +431,31 @@ pub(crate) fn quiet_class(
     name: &str,
 ) -> Option<Value> {
     let info = env.class_info(name)?;
-    let reflector = if info.kind == ReflectedClassKind::Enum {
-        "ReflectionEnum"
-    } else {
-        "ReflectionClass"
-    };
-    let object = env.allocate(reflector)?;
-    bind_value(
-        &object,
-        Some(info.name_value.clone()),
+    let name = info.name_value.clone();
+    crate::quiet_reflector(
+        env,
+        reflector_kind(&info),
+        &[name],
         ReflectedClass { info, object: None },
     )
-    .ok()?;
-    Some(Value::Object(object))
+}
+
+fn reflector_kind(info: &ClassInfo) -> ReflectorKind {
+    if info.kind == ReflectedClassKind::Enum {
+        ReflectorKind::Enum
+    } else {
+        ReflectorKind::Class
+    }
 }
 
 pub(crate) async fn reflect_class(context: &mut dyn Context, name: &str) -> NativeResult {
     let info = engine(context)?.reflect_class(name).await?;
-    let reflector = if info.kind == ReflectedClassKind::Enum {
-        "ReflectionEnum"
-    } else {
-        "ReflectionClass"
-    };
-    allocate(
+    let name = info.name_value.clone();
+    allocate_reflector(
         context,
-        reflector,
-        Some(&info.name),
-        ReflectedClass {
-            info: info.clone(),
-            object: None,
-        },
+        reflector_kind(&info),
+        &[name],
+        ReflectedClass { info, object: None },
     )
 }
 
@@ -533,6 +538,15 @@ fn aliases(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nativ
         }
         Value::from(aliases)
     })
+}
+
+/// [`relations`] of a class without any.
+fn no_relations(this: Option<&Rc<Object>>, select: fn(&ClassInfo) -> &[String]) -> Option<Value> {
+    inspect(this, |class: &ReflectedClass| {
+        select(&class.info).is_empty()
+    })
+    .ok()?
+    .then(|| Value::from(PhpArray::new()))
 }
 
 fn relations(

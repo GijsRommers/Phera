@@ -37,6 +37,9 @@ pub struct Parameter {
     pub variadic: bool,
     /// Without the `$`.
     pub name: String,
+    /// Where the type starts, or the name of a parameter without one. PHP
+    /// reports a wrong argument on that line.
+    pub declared_at: usize,
     pub default: Option<Expression>,
     /// Hooks on a promoted property.
     pub hooks: Vec<PropertyHook>,

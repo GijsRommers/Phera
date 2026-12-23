@@ -21,21 +21,6 @@ pub(super) fn check_callback_or_null(function: &str, callable: &Value) -> Result
     check(function, "#2 ($callback)", callable, NullCallback::Allowed)
 }
 
-/// The same for the callbacks at the end of `array_udiff` and its
-/// relatives, which PHP names by number only.
-pub(super) fn check_trailing_callback(
-    function: &str,
-    number: usize,
-    callable: &Value,
-) -> Result<(), NativeError> {
-    check(
-        function,
-        &format!("#{number}"),
-        callable,
-        NullCallback::Rejected,
-    )
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NullCallback {
     Allowed,
