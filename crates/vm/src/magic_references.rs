@@ -276,7 +276,12 @@ impl Vm {
                     }
                 }
                 (Value::Array(array), PathKey::Index(Some(key))) => {
-                    let value = array.get(&key).cloned().unwrap_or_default();
+                    let value = if steps.peek().is_none() {
+                        array.get_for_reference_binding(&key)
+                    } else {
+                        array.get(&key).cloned()
+                    }
+                    .unwrap_or_default();
                     (PathKey::Index(Some(key)), value)
                 }
                 (Value::InternedStr(_) | Value::String(_), PathKey::Index(key)) => {
