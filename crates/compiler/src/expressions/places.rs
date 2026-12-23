@@ -34,10 +34,30 @@ impl Compiler<'_> {
         line: &mut usize,
     ) -> Result<(), CompileError> {
         self.declare_list_locals(target)?;
+        let keyed = target
+            .iter()
+            .flatten()
+            .next()
+            .is_some_and(|item| item.key.is_some());
         for (i, item) in target.iter().enumerate() {
             let Some(item) = item else {
+                if keyed {
+                    return Err(self.error(
+                        "Cannot use empty array entries in keyed array assignment",
+                        *line,
+                    ));
+                }
                 continue;
             };
+            if item.spread {
+                return Err(self.error("Spread operator is not supported in assignments", *line));
+            }
+            if item.key.is_some() != keyed {
+                return Err(self.error(
+                    "Cannot mix keyed and unkeyed array entries in assignments",
+                    *line,
+                ));
+            }
             let mark = self.mark_temporaries();
             let key = if let Some(key) = &item.key {
                 *line = self.lines.line(key.span.start);
