@@ -274,6 +274,13 @@ impl Tables<'_> {
                 handler.finally = handler
                     .finally
                     .map(|target| phera_bytecode::Target(offsets[target.index()]));
+                // `$typed = &$other` that throws leaves the reference here.
+                let binds = |instruction: &Instruction| matches!(instruction, Instruction::BindReference { src, .. } if *src == scratch);
+                if (handler.start.index()..handler.end.index()).any(|index| {
+                    function.instructions.get(index).is_some_and(binds)
+                }) {
+                    handler.cleanup.push(scratch);
+                }
                 handler
             })
             .collect();
